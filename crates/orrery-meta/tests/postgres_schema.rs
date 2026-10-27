@@ -75,6 +75,15 @@ impl TestDb {
     }
 
     async fn enqueue(&self, workspace: Uuid, key: &str, priority: i16) -> Option<Uuid> {
+        // The job's fairness group (the workspace) exists first.
+        sqlx::query(
+            "INSERT INTO job_groups (fairness_key, workspace_id) VALUES ($1::text, $1) \
+             ON CONFLICT (fairness_key) DO NOTHING",
+        )
+        .bind(workspace)
+        .execute(&self.pool)
+        .await
+        .unwrap();
         sqlx::query_scalar(
             "INSERT INTO jobs (workspace_id, kind, fairness_key, priority, idempotency_key, \
              rate_limit_keys, payload) \
@@ -243,6 +252,17 @@ async fn skip_locked_dequeue_hands_each_job_to_one_worker() {
             ("worker-c".to_owned(), 1),
         ]
     );
+
+    // A job cannot name a fairness group that does not exist.
+    let err = sqlx::query(
+        "INSERT INTO jobs (workspace_id, kind, fairness_key, idempotency_key) \
+         VALUES ($1, 'evaluate_run', 'no-such-group', 'orphan')",
+    )
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("jobs_fairness_key_fkey"), "{err}");
 
     // A leased job must name its owner and lease expiry.
     let err = sqlx::query("UPDATE jobs SET locked_by = NULL WHERE id = $1")

@@ -8,6 +8,17 @@
 -- jobs whose bucket is empty by moving run_after), then mark the rest leased
 -- with locked_by / locked_until and bump the group's last_leased_at.
 
+-- Fairness groups, served round-robin by last_leased_at. Every job belongs
+-- to one: enqueue upserts the group row in the same transaction
+-- (INSERT ... ON CONFLICT DO NOTHING), and the foreign key on jobs makes a
+-- job without a group impossible (the lease starts from the groups, so such
+-- a job would stay queued forever).
+CREATE TABLE job_groups (
+    fairness_key text PRIMARY KEY CHECK (fairness_key <> ''),
+    workspace_id uuid REFERENCES workspaces (id) ON DELETE CASCADE,
+    last_leased_at timestamptz NOT NULL DEFAULT '-infinity'
+);
+
 CREATE TABLE jobs (
     id uuid PRIMARY KEY DEFAULT uuidv7(),
     -- The tenant the job works for.
@@ -20,7 +31,7 @@ CREATE TABLE jobs (
     -- 0 interactive and online rules, 1 experiments, 2 backfills.
     priority smallint NOT NULL DEFAULT 1 CHECK (priority BETWEEN 0 AND 2),
     -- Round-robin fairness group (the workspace id by default).
-    fairness_key text NOT NULL CHECK (fairness_key <> ''),
+    fairness_key text NOT NULL REFERENCES job_groups (fairness_key),
     -- Provider keys of the rate-limit buckets this job draws from, for
     -- example 'cred:<credential id>' (requests) and
     -- 'cred:<credential id>:model:<model>' (tokens).
@@ -52,13 +63,6 @@ CREATE INDEX jobs_lease_idx ON jobs (fairness_key, priority, run_after, id) WHER
 CREATE INDEX jobs_expired_lease_idx ON jobs (locked_until) WHERE status = 'leased';
 -- Listing and monitoring.
 CREATE INDEX jobs_workspace_idx ON jobs (workspace_id, status, created_at);
-
--- Fairness groups, served round-robin by last_leased_at.
-CREATE TABLE job_groups (
-    fairness_key text PRIMARY KEY CHECK (fairness_key <> ''),
-    workspace_id uuid REFERENCES workspaces (id) ON DELETE CASCADE,
-    last_leased_at timestamptz NOT NULL DEFAULT '-infinity'
-);
 
 -- Token buckets, refilled lazily: at use, tokens = least(capacity,
 -- tokens + refill_per_second * (now() - updated_at)). Tokens may go negative
