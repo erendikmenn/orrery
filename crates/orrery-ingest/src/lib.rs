@@ -13,11 +13,15 @@
 //! - [`langsmith`]: the LangSmith wire format: run operations, feedback
 //!   objects, and how an operation becomes the fields and the placement of
 //!   a run event.
+//! - [`resolve`] and [`deferred`]: completing operations that do not
+//!   carry their whole identity.
 
 pub mod body;
 pub mod budget;
+pub mod deferred;
 pub mod error;
 pub mod json;
 pub mod langsmith;
+pub mod resolve;
 
 pub use error::{IngestError, RejectReason};
