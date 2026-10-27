@@ -1,4 +1,4 @@
-//! Runs queries against the real ClickHouse from
+//! Runs queries and changed-runs queries against the real ClickHouse from
 //! `deploy/docker-compose.yml` (`just test-integration`).
 //!
 //! A dataset of runs is written through the writer; every filter, sort and
@@ -16,8 +16,11 @@ use common::{TestDb, at, event, identity, project};
 use orrery_core::feedback::{NewFeedback, Score};
 use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope};
-use orrery_core::query::{RunQuery, RunSort, SortDirection, SortField, TimeRange};
+use orrery_core::query::{
+    ChangedRunsCursor, ChangedRunsQuery, RunQuery, RunSort, SortDirection, SortField, TimeRange,
+};
 use orrery_core::run::{EventKind, MergedRun, Payload, RunEvent, RunFields, RunSummary, RunType};
+use orrery_core::time::Timestamp;
 use orrery_core::usage::{CostUsage, TokenUsage, Usd};
 use orrery_storage::{Storage, StorageError, WriteBatch};
 use serde_json::json;
@@ -551,4 +554,118 @@ async fn every_sort_pages_through_every_run_once() {
         Err(StorageError::Invalid(_))
     ));
     fixture.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn changed_runs_follow_the_receive_watermark() {
+    let db = TestDb::new().await;
+    let scope = common::scope();
+    let received = |seconds: i64| Timestamp::now().saturating_add_micros(seconds * 1_000_000);
+    // Ten runs started a month ago and received now, one of them ending
+    // later (a long-running worker), and one received an hour ago.
+    let long_ago = at(0);
+    let mut events = Vec::new();
+    let mut ids = Vec::new();
+    for i in 0..10_i64 {
+        let (trace, run) = common::root();
+        let id = identity(scope, trace, run, long_ago.saturating_add_micros(i));
+        ids.push(id);
+        events.push(event(
+            id,
+            EventKind::Start,
+            1,
+            received(-3_600 + i),
+            RunFields {
+                name: Some(format!("run {i}")),
+                ..RunFields::default()
+            },
+        ));
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let watermark = received(-60);
+    let end = event(
+        ids[3],
+        EventKind::End,
+        2,
+        received(0),
+        RunFields {
+            end_time: Some(received(0)),
+            ..RunFields::default()
+        },
+    );
+    let fresh = event(
+        ids[7],
+        EventKind::Update,
+        3,
+        received(1),
+        RunFields {
+            tags: Some(vec!["late".to_owned()]),
+            ..RunFields::default()
+        },
+    );
+    db.storage
+        .write(WriteBatch::of_events(scope, vec![end, fresh]))
+        .await
+        .unwrap();
+
+    let query = ChangedRunsQuery::new(project(), watermark, 100);
+    let changed = db.storage.changed_runs(&scope, &query).await.unwrap();
+    let names: Vec<_> = changed.iter().map(|r| r.name.clone().unwrap()).collect();
+    assert_eq!(names, ["run 3", "run 7"]);
+    assert_eq!(changed[0].status, orrery_core::run::RunStatus::Success);
+    assert_eq!(changed[0].start_time, ids[3].start_time);
+
+    // An upper bound leaves out what arrived later (the rules' grace).
+    let mut bounded = query.clone();
+    bounded.until = Some(received(0));
+    assert_eq!(
+        db.storage
+            .changed_runs(&scope, &bounded)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // Keyset paging.
+    let mut paged = query.clone();
+    paged.limit = 1;
+    let first = db.storage.changed_runs(&scope, &paged).await.unwrap();
+    paged.after = ChangedRunsCursor::after(&first[0]);
+    let second = db.storage.changed_runs(&scope, &paged).await.unwrap();
+    assert_eq!(second[0].name.as_deref(), Some("run 7"));
+    // Filters apply to the merged state; search needs a time range.
+    let mut filtered = query.clone();
+    filtered.filter = Some(parse(json!({"op": "has_tag", "tag": "late"})));
+    assert_eq!(
+        db.storage
+            .changed_runs(&scope, &filtered)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    filtered.filter = Some(parse(json!({"op": "search", "query": "x"})));
+    assert!(matches!(
+        db.storage.changed_runs(&scope, &filtered).await,
+        Err(StorageError::Invalid(_))
+    ));
+    // Everything since an older watermark; nothing for another workspace.
+    let all = ChangedRunsQuery::new(project(), received(-7_200), 100);
+    assert_eq!(
+        db.storage.changed_runs(&scope, &all).await.unwrap().len(),
+        10
+    );
+    let other = WorkspaceScope::new(WorkspaceId::new_v7());
+    assert!(
+        db.storage
+            .changed_runs(&other, &all)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.drop().await;
 }

@@ -25,8 +25,8 @@ use std::collections::HashMap;
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
-use orrery_core::query::{RunPage, RunQuery};
-use orrery_core::run::RunDetail;
+use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
+use orrery_core::run::{RunDetail, RunSummary};
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
 use orrery_core::trace::TraceTree;
@@ -171,6 +171,14 @@ impl Storage for ClickHouseStorage {
         query: &RunQuery,
     ) -> Result<RunPage, StorageError> {
         self.query_runs_page(scope, query).await
+    }
+
+    async fn changed_runs(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<RunSummary>, StorageError> {
+        self.query_changed_runs(scope, query).await
     }
 
     async fn get_trace(

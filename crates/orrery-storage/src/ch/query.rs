@@ -1,8 +1,9 @@
-//! Runs queries (filters, full-text search, sort, keyset pagination) over
-//! the merged state (`runs_merged`).
+//! Runs queries (filters, full-text search, sort, keyset pagination) and
+//! the changed-runs query, over the merged state (`runs_merged`,
+//! `runs_changed`).
 
 use orrery_core::ids::WorkspaceScope;
-use orrery_core::query::{RunPage, RunQuery, RunSort, SortDirection, SortField};
+use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, RunSort, SortDirection, SortField};
 use orrery_core::run::RunSummary;
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
@@ -136,6 +137,13 @@ fn after(params: &mut Params, sort: RunSort, position: &Position) -> Result<Stri
     )
 }
 
+/// A `DateTime64(6)` literal text for a parameterized view argument.
+fn view_time(time: Timestamp) -> String {
+    time.to_datetime()
+        .format("%Y-%m-%d %H:%M:%S%.6f")
+        .to_string()
+}
+
 impl ClickHouseStorage {
     /// A page of runs.
     pub(crate) async fn query_runs_page(
@@ -223,6 +231,47 @@ impl ClickHouseStorage {
         }
         Ok(())
     }
+
+    /// Runs of a project changed after a watermark, in receive order.
+    pub(crate) async fn query_changed_runs(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<RunSummary>, StorageError> {
+        query.validate()?;
+        let mut params = Params::default();
+        let mut conditions = vec!["1".to_owned()];
+        if let Some(until) = query.until {
+            conditions.push(format!("last_received_at <= {}", params.time(until)));
+        }
+        if let Some(filter) = &query.filter {
+            conditions.push(compile_filter(&mut params, filter, None)?);
+        }
+        if let Some(after) = &query.after {
+            let received = params.time(after.last_received_at);
+            let start = params.time(after.start_time);
+            let run = params.bind("UUID", Value::Text(after.run_id.to_string()));
+            conditions.push(format!(
+                "(last_received_at, start_time, run_id) > ({received}, {start}, {run})"
+            ));
+        }
+        let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit)));
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM runs_changed(workspace_id = {{ws:UUID}}, \
+               project_id = {{project:UUID}}, since = {{since:DateTime64(6, 'UTC')}}) \
+             WHERE {} ORDER BY last_received_at, start_time, run_id LIMIT {limit}",
+            conditions.join(" AND "),
+        );
+        let rows = params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("project", query.project_id.to_string())
+            .param("since", view_time(query.since))
+            .fetch_all::<SummaryRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        rows.into_iter().map(SummaryRow::into_summary).collect()
+    }
 }
 
 #[cfg(test)]
@@ -267,5 +316,13 @@ mod tests {
             ..position
         };
         assert!(after(&mut params, name_sort, &bad_value).is_err());
+    }
+
+    #[test]
+    fn view_times_are_clickhouse_literals() {
+        assert_eq!(
+            view_time(Timestamp::parse("2026-10-27T17:44:24.932410Z").unwrap()),
+            "2026-10-27 17:44:24.932410"
+        );
     }
 }

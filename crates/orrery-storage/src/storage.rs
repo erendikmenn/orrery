@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
-use orrery_core::query::{RunPage, RunQuery};
-use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity};
+use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
+use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
 use orrery_core::trace::TraceTree;
 
@@ -154,6 +154,17 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         query: &RunQuery,
     ) -> Result<RunPage, StorageError>;
+
+    /// The runs of a project that received an event after `query.since`
+    /// (and at or before `query.until`), in receive order, whatever their
+    /// start time: a run that started long ago and ended just now is
+    /// found. Serves rule watermarks, live views and zombie sweeps. Filters
+    /// may not use full-text search here.
+    async fn changed_runs(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ChangedRunsQuery,
+    ) -> Result<Vec<RunSummary>, StorageError>;
 
     /// The tree of a trace, or `None` when no run of it is stored: every
     /// run as a payload-free skeleton in `dotted_order` order, with
