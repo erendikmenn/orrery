@@ -211,6 +211,17 @@ For OTLP spans the first rule that applies wins:
   `işik` match each other); `lowerUTF8` alone would turn `İ` into `i̇` (with a
   combining dot) and never match `i`. No other folding: `ß` does not match
   `ss`, and accents are significant (`über` does not match `uber`).
+- **Access path.** `run_events` is sorted by `(workspace_id, trace_id, …)`
+  and trace ids are random (OTel) or not time-ordered under ClickHouse's
+  UUID comparison (UUIDv7), so a project's hour is spread over its whole
+  month partition, and granule-level minmax or bloom indexes on
+  `start_time` / `project_id` prune nothing there (measured: 47 of 47
+  granules after a merge). A search over a project and time range therefore
+  first takes the candidate trace ids from `runs` (primary key on project
+  and `start_time`) and reads `run_events` with
+  `trace_id IN (<candidates>)` (its sort-key prefix) plus the text predicate
+  (tested: at most one granule per candidate trace instead of the
+  partition).
 - A match can come from an older event whose value was later overwritten
   (rare; accepted, [architecture 6.4](../architecture.md#64-clickhouse-layout)).
 

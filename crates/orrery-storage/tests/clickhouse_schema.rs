@@ -1210,6 +1210,92 @@ async fn changed_runs_are_found_without_scanning_the_project() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn search_in_a_time_range_reads_only_the_candidate_traces() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    // 200,000 single-run traces of 40 projects in October, one every 13 s.
+    // run_events is sorted by trace id, so a project's hour is spread over
+    // the whole month partition.
+    db.client
+        .query_raw(
+            "INSERT INTO run_events (workspace_id, project_id, trace_id, run_id, start_time, \
+             event_id, seq, kind, event_time, received_at, source, request_id, outputs) \
+             SELECT {ws:UUID}, toUUID(concat('0190f3a0-0000-7000-8000-0000000000', \
+             leftPad(toString(number % 40), 2, '0'))), generateUUIDv4(number) AS id, id, \
+             toDateTime64('2026-10-01 00:00:00', 6, 'UTC') + number * 13, generateUUIDv4(number + 1), \
+             number, 'end', now64(6), now64(6), 'langsmith', generateUUIDv4(number + 2), \
+             concat('{\"text\":\"', if(number % 7 = 0, 'Hello', 'bye'), ' ', toString(number), '\"}') \
+             FROM numbers(200000)",
+        )
+        .param("ws", ws.to_string())
+        .execute()
+        .await
+        .unwrap();
+    db.client
+        .query_raw("OPTIMIZE TABLE run_events FINAL")
+        .execute()
+        .await
+        .unwrap();
+
+    // Candidate traces come from runs (primary key on project and start
+    // time); run_events is then read by its sort-key prefix
+    // (workspace_id, trace_id) with the text predicate (data-model 4.3).
+    let search = |restriction: &str| {
+        format!(
+            "SELECT DISTINCT run_id FROM run_events \
+             WHERE workspace_id = {{ws:UUID}} AND project_id = {{project:UUID}} \
+               AND start_time >= {{from:DateTime64(6, 'UTC')}} \
+               AND start_time < {{to:DateTime64(6, 'UTC')}} {restriction} \
+               AND hasAllTokens({}, {NEEDLE})",
+            search_fold("outputs")
+        )
+    };
+    let sql = search(
+        "AND trace_id IN ( \
+           SELECT trace_id FROM runs_merged(workspace_id = {ws:UUID}) \
+           WHERE project_id = {project:UUID} \
+             AND start_time >= {from:DateTime64(6, 'UTC')} \
+             AND start_time < {to:DateTime64(6, 'UTC')})",
+    );
+    let params = [
+        ("ws", ws.to_string()),
+        ("project", "0190f3a0-0000-7000-8000-000000000003".to_owned()),
+        ("from", "2026-10-15 00:00:00".to_owned()),
+        ("to", "2026-10-15 01:00:00".to_owned()),
+        ("q", "hello".to_owned()),
+    ];
+    // Runs of project 3 in that hour whose number is a multiple of 7.
+    let expected = (0..200_000_u64)
+        .filter(|n| n % 40 == 3 && n % 7 == 0)
+        .filter(|n| (n * 13 >= 14 * 86_400) && (n * 13 < 14 * 86_400 + 3_600))
+        .count();
+    assert_eq!(db.rows(&sql, &params).await.len(), expected);
+    assert!(expected > 0);
+
+    // At most one granule per candidate trace (about 7 here), against the
+    // whole month partition without the trace restriction.
+    let granules_read = |plan: String| {
+        plan.lines()
+            .find_map(|line| line.trim().strip_prefix("Parts: "))
+            .and_then(|rest| rest.split_once("| Granules: "))
+            .unwrap_or_else(|| panic!("no read summary:\n{plan}"))
+            .1
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let restricted = granules_read(db.explain(&sql, &params).await);
+    let unrestricted = granules_read(db.explain(&search(""), &params).await);
+    assert!(
+        restricted * 3 <= unrestricted,
+        "read {restricted} granules with the trace restriction, {unrestricted} without"
+    );
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn feedback_and_attachments_replace_by_key() {
     let db = TestDb::new().await;
     let ws = Uuid::new_v4();
