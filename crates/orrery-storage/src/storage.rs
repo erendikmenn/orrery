@@ -11,6 +11,7 @@ use orrery_core::feedback::Feedback;
 use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity};
 use orrery_core::seq::SeqClock;
+use orrery_core::trace::TraceTree;
 
 use crate::error::StorageError;
 
@@ -95,6 +96,10 @@ impl WriteBatch {
     }
 }
 
+/// The most runs a trace load returns; `TraceTree::run_count` tells how
+/// many the trace holds.
+pub const MAX_TRACE_RUNS: u64 = 50_000;
+
 /// The stored identity of a run, for completing updates that omit it and
 /// for detecting duplicate creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +140,16 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         run_id: RunId,
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError>;
+
+    /// The tree of a trace, or `None` when no run of it is stored: every
+    /// run as a payload-free skeleton in `dotted_order` order, with
+    /// placeholders for parents that have not arrived. At most
+    /// [`MAX_TRACE_RUNS`] runs (the earliest) are returned.
+    async fn get_trace(
+        &self,
+        scope: &WorkspaceScope,
+        trace_id: TraceId,
+    ) -> Result<Option<TraceTree>, StorageError>;
 
     /// The stored identities of `run_ids` (at most 10,000); runs not
     /// stored are absent. Used to complete updates that omit their

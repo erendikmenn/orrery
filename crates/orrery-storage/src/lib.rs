@@ -15,4 +15,4 @@ mod storage;
 
 pub use ch::{ClickHouseConfig, ClickHouseStorage, WriterConfig};
 pub use error::StorageError;
-pub use storage::{FeedbackWrite, Storage, StoredIdentity, WriteBatch};
+pub use storage::{FeedbackWrite, MAX_TRACE_RUNS, Storage, StoredIdentity, WriteBatch};

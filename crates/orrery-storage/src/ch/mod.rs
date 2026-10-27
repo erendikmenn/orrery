@@ -8,6 +8,7 @@
 mod read_rows;
 mod rows;
 mod runs;
+mod trace;
 mod writer;
 
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
 use orrery_core::run::RunDetail;
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
+use orrery_core::trace::TraceTree;
 
 use self::writer::EventWriter;
 pub use self::writer::WriterConfig;
@@ -152,6 +154,14 @@ impl Storage for ClickHouseStorage {
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError> {
         self.read_run(scope, run_id, trace_id).await
+    }
+
+    async fn get_trace(
+        &self,
+        scope: &WorkspaceScope,
+        trace_id: TraceId,
+    ) -> Result<Option<TraceTree>, StorageError> {
+        self.read_trace(scope, trace_id).await
     }
 
     async fn run_identities(
