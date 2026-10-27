@@ -44,6 +44,8 @@ lint() {
   pnpm --dir ui lint
   step "ui: typecheck"
   pnpm --dir ui typecheck
+  step "api: OpenAPI lint"
+  uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
 }
 
 unit_tests() {

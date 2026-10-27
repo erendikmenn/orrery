@@ -59,6 +59,8 @@ crates/
 python/
   worker/           `orrery-worker` package (eval worker, src layout)
   e2e/              end-to-end tests driving real SDKs against orrery
+  tools/            repository tooling (OpenAPI lint)
+api/                openapi.yaml: the orrery API contract (/api/v1)
 ui/                 React SPA (pnpm)
 deploy/             docker compose for local ClickHouse + Postgres
 scripts/            helper scripts (check.sh mirrors `just check`)
@@ -164,7 +166,7 @@ Code, comments, commit messages and repository docs are written in English.
 | --- | --- |
 | `just check` | Everything CI runs without containers: install from lockfiles, lint, unit tests, build. Same as `scripts/check.sh`. **Must pass before every commit.** |
 | `just fmt` | Format Rust, Python and UI code in place. |
-| `just lint` | rustfmt check, clippy (`-D warnings`), ruff, mypy, oxlint + prettier, tsc. |
+| `just lint` | rustfmt check, clippy (`-D warnings`), ruff, mypy, oxlint + prettier, tsc, OpenAPI lint of `api/openapi.yaml`. |
 | `just test` | Unit tests: `cargo test`, pytest (without `e2e`), vitest. |
 | `just test-integration` | Starts the databases, then runs Rust tests marked `#[ignore]` (`cargo test -- --ignored`). |
 | `just e2e` | Starts the databases and `orrery --role all`, then runs `pytest -m e2e`. |
@@ -200,6 +202,7 @@ pnpm --dir ui lint
 pnpm --dir ui typecheck
 pnpm --dir ui test --run
 pnpm --dir ui build
+uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
 docker compose -f deploy/docker-compose.yml up -d --wait
 docker compose -f deploy/docker-compose.yml down
 scripts/e2e.sh

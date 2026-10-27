@@ -1,0 +1,4047 @@
+openapi: 3.1.0
+info:
+  title: orrery API
+  version: 0.1.0
+  summary: Query and management API of orrery, used by the UI, scripts and the eval worker.
+  description: |
+    orrery's own API, mounted at `/api/v1`. The LangSmith-compatible API
+    (`/langsmith`) and OTLP ingest (`/v1/traces`, gRPC) are separate contracts:
+    see `docs/contracts/langsmith-compat.md` and `docs/architecture.md`.
+    Field names and types follow `docs/contracts/data-model.md`.
+
+    Conventions:
+
+    - **Workspace scope.** Every resource belongs to one workspace. An API key
+      is scoped to one workspace and selects it. Callers that can act in
+      several workspaces (local mode, later user sessions) select one with the
+      `X-Workspace-Id` header; it is required for them and must match the
+      key's workspace otherwise. Ids are UUIDs and are unique per workspace.
+    - **Authentication.** `x-api-key: <key>` or `Authorization: Bearer <key>`.
+      In local mode on a loopback address, requests without a key act in the
+      default workspace. The worker API uses the worker token instead.
+    - **Pagination.** List endpoints are cursor-paginated: pass `limit` and
+      the previous page's `next_cursor` as `cursor`; `next_cursor` is `null`
+      on the last page. Cursors are opaque.
+    - **Time.** Timestamps are RFC 3339 strings in UTC with microsecond
+      precision. Durations are milliseconds.
+    - **Updates.** `PATCH` bodies follow JSON Merge Patch (RFC 7396): an
+      omitted field is unchanged, an explicit `null` clears a nullable field.
+    - **Errors.** Non-2xx responses have an `Error` body. Secrets never appear
+      in responses (provider secrets are write-only; an API key is returned
+      once, at creation).
+    - **Bounded queries.** Run, thread and stats queries take a time range; the
+      server rejects unbounded scans.
+  license:
+    # Private for now; see ADR 0009 and the open question on the repository license.
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://127.0.0.1:8484/api/v1
+    description: Local mode (`orrery --role all`).
+security:
+  - ApiKey: []
+  - BearerApiKey: []
+tags:
+  - name: Workspaces
+    description: Workspaces (tenants) visible to the caller.
+  - name: Projects
+    description: Tracing projects and experiment projects (LangSmith "sessions").
+  - name: Runs
+    description: Run queries, run detail, payloads and attachments.
+  - name: Traces
+    description: Trace trees for the trace view and waterfall.
+  - name: Threads
+    description: Root runs grouped by thread id.
+  - name: Stats
+    description: Project statistics over time.
+  - name: Feedback
+    description: Scores and annotations on runs, threads and projects.
+  - name: Feedback configs
+    description: How feedback keys are interpreted.
+  - name: Datasets
+    description: Versioned datasets.
+  - name: Examples
+    description: Dataset examples, read as of a version.
+  - name: Experiments
+    description: Experiments over datasets and their comparison.
+  - name: Evaluators
+    description: LLM-as-judge and code evaluators.
+  - name: Evaluator rules
+    description: Online and offline attachment of evaluators to runs.
+  - name: Annotation queues
+    description: Human review queues.
+  - name: Provider credentials
+    description: BYOK provider credentials (secrets are write-only).
+  - name: API keys
+    description: Workspace-scoped API keys.
+  - name: Worker
+    description: Job leasing for the Python eval worker (worker token only).
+
+paths:
+  /workspaces:
+    get:
+      tags: [Workspaces]
+      operationId: listWorkspaces
+      summary: List workspaces
+      description: The workspaces the caller can act in (one for a workspace API key).
+      responses:
+        '200':
+          description: The workspaces.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Workspaces]
+      operationId: createWorkspace
+      summary: Create a workspace
+      description: Creates a workspace in the caller's organization (local mode and organization administrators).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceCreate'
+      responses:
+        '201':
+          description: The created workspace.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /workspaces/{workspace_id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceIdPath'
+    get:
+      tags: [Workspaces]
+      operationId: getWorkspace
+      summary: Get a workspace
+      responses:
+        '200':
+          description: The workspace.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Workspaces]
+      operationId: updateWorkspace
+      summary: Rename a workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceUpdate'
+      responses:
+        '200':
+          description: The updated workspace.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /projects:
+    get:
+      tags: [Projects]
+      operationId: listProjects
+      summary: List projects
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - name: kind
+          in: query
+          description: Only projects of this kind.
+          schema:
+            $ref: '#/components/schemas/ProjectKind'
+        - name: name_contains
+          in: query
+          description: Case-insensitive substring of the name.
+          schema:
+            type: string
+        - name: reference_dataset_id
+          in: query
+          description: Only experiments on this dataset.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of projects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Projects]
+      operationId: createProject
+      summary: Create a tracing project
+      description: Experiment projects are created with `POST /experiments` or by the LangSmith SDK.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+      responses:
+        '201':
+          description: The created project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /projects/{project_id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Projects]
+      operationId: getProject
+      summary: Get a project
+      responses:
+        '200':
+          description: The project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Projects]
+      operationId: updateProject
+      summary: Update a project
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdate'
+      responses:
+        '200':
+          description: The updated project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Projects]
+      operationId: deleteProject
+      summary: Delete a project
+      description: Deletes the project; its runs, payloads and feedback are deleted asynchronously.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /runs/query:
+    post:
+      tags: [Runs]
+      operationId: queryRuns
+      summary: Query runs
+      description: |
+        Filters, full-text search, sort and cursor pagination over the merged
+        run state of one or more projects within a time range of
+        `start_time`. Returns previews of payloads only; fetch full values from
+        the run detail or payload endpoints.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunQuery'
+      responses:
+        '200':
+          description: A page of runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /runs/{run_id}:
+    parameters:
+      - $ref: '#/components/parameters/RunIdPath'
+      - $ref: '#/components/parameters/TraceIdHint'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Runs]
+      operationId: getRun
+      summary: Get run detail
+      description: The merged state of one run with inline payloads (offloaded payloads as previews and pointers).
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /runs/{run_id}/payloads/{field}:
+    parameters:
+      - $ref: '#/components/parameters/RunIdPath'
+      - name: field
+        in: path
+        required: true
+        description: The payload field.
+        schema:
+          $ref: '#/components/schemas/PayloadFieldName'
+      - $ref: '#/components/parameters/TraceIdHint'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Runs]
+      operationId: getRunPayload
+      summary: Get a full payload value
+      description: The complete current value of one payload field, fetched from the blob store when offloaded.
+      responses:
+        '200':
+          description: The JSON value (for `error`, a JSON string).
+          content:
+            application/json:
+              schema: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /runs/{run_id}/attachments/{name}:
+    parameters:
+      - $ref: '#/components/parameters/RunIdPath'
+      - name: name
+        in: path
+        required: true
+        description: Attachment name.
+        schema:
+          type: string
+      - $ref: '#/components/parameters/TraceIdHint'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Runs]
+      operationId: getRunAttachment
+      summary: Download a run attachment
+      responses:
+        '200':
+          description: The attachment bytes, with the stored content type.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /traces/{trace_id}:
+    parameters:
+      - name: trace_id
+        in: path
+        required: true
+        description: Trace id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Traces]
+      operationId: getTrace
+      summary: Get a trace tree
+      description: |
+        Every run of the trace as a payload-free skeleton, ordered by
+        `dotted_order`, for the trace tree and waterfall. Runs whose parent
+        has not arrived hang under a placeholder (`placeholder: true`).
+      responses:
+        '200':
+          description: The trace.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceTree'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /projects/{project_id}/threads/query:
+    parameters:
+      - $ref: '#/components/parameters/ProjectIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Threads]
+      operationId: queryThreads
+      summary: Query threads
+      description: Threads of a project (root runs grouped by `thread_id`) active in a time range.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ThreadQuery'
+      responses:
+        '200':
+          description: A page of threads, most recently active first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThreadPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /projects/{project_id}/threads/{thread_id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectIdPath'
+      - name: thread_id
+        in: path
+        required: true
+        description: Thread id.
+        schema:
+          type: string
+      - $ref: '#/components/parameters/WorkspaceHeader'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+    get:
+      tags: [Threads]
+      operationId: getThread
+      summary: Get a thread
+      description: The thread's summary and its turns (root runs) in start order.
+      responses:
+        '200':
+          description: The thread.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThreadDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /projects/{project_id}/stats:
+    parameters:
+      - $ref: '#/components/parameters/ProjectIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Stats]
+      operationId: getProjectStats
+      summary: Project statistics over time
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Start of the range (inclusive), by run `start_time`.
+          schema:
+            $ref: '#/components/schemas/Timestamp'
+        - name: to
+          in: query
+          required: true
+          description: End of the range (exclusive).
+          schema:
+            $ref: '#/components/schemas/Timestamp'
+        - name: interval
+          in: query
+          description: Bucket width.
+          schema:
+            type: string
+            enum: [1m, 5m, 15m, 1h, 6h, 1d]
+            default: 1h
+        - name: root_only
+          in: query
+          description: Count root runs only (traces). Token and cost totals always count model runs only.
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: Totals and buckets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectStats'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /feedback:
+    get:
+      tags: [Feedback]
+      operationId: listFeedback
+      summary: List feedback
+      description: At least one of `run_id`, `trace_id`, `project_id` or `thread_id` is required.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - name: run_id
+          in: query
+          description: Feedback on these runs.
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/Uuid'
+        - name: trace_id
+          in: query
+          description: Feedback on runs of this trace.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: project_id
+          in: query
+          description: Feedback in this project (on its runs, threads or the project itself).
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: thread_id
+          in: query
+          description: Feedback on this thread (requires `project_id`).
+          schema:
+            type: string
+        - name: key
+          in: query
+          description: Only these keys.
+          schema:
+            type: array
+            items:
+              type: string
+        - name: source_type
+          in: query
+          description: Only feedback from these sources.
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/FeedbackSourceType'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of feedback, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Feedback]
+      operationId: createFeedback
+      summary: Create feedback
+      description: Idempotent by `id` when the client supplies one.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackCreate'
+      responses:
+        '201':
+          description: The created feedback.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feedback'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /feedback/{feedback_id}:
+    parameters:
+      - name: feedback_id
+        in: path
+        required: true
+        description: Feedback id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Feedback]
+      operationId: getFeedback
+      summary: Get feedback
+      responses:
+        '200':
+          description: The feedback.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feedback'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Feedback]
+      operationId: updateFeedback
+      summary: Update feedback
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/FeedbackUpdate'
+      responses:
+        '200':
+          description: The updated feedback.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feedback'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Feedback]
+      operationId: deleteFeedback
+      summary: Delete feedback
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /feedback-configs:
+    get:
+      tags: [Feedback configs]
+      operationId: listFeedbackConfigs
+      summary: List feedback configs
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      responses:
+        '200':
+          description: All feedback configs of the workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FeedbackConfig'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /feedback-configs/{feedback_key}:
+    parameters:
+      - name: feedback_key
+        in: path
+        required: true
+        description: Feedback key.
+        schema:
+          type: string
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    put:
+      tags: [Feedback configs]
+      operationId: putFeedbackConfig
+      summary: Create or replace a feedback config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackConfigWrite'
+      responses:
+        '200':
+          description: The stored config.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackConfig'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [Feedback configs]
+      operationId: deleteFeedbackConfig
+      summary: Delete a feedback config
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /datasets:
+    get:
+      tags: [Datasets]
+      operationId: listDatasets
+      summary: List datasets
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - name: name_contains
+          in: query
+          description: Case-insensitive substring of the name.
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of datasets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Datasets]
+      operationId: createDataset
+      summary: Create a dataset
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetCreate'
+      responses:
+        '201':
+          description: The created dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dataset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /datasets/{dataset_id}:
+    parameters:
+      - $ref: '#/components/parameters/DatasetIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Datasets]
+      operationId: getDataset
+      summary: Get a dataset
+      responses:
+        '200':
+          description: The dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dataset'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Datasets]
+      operationId: updateDataset
+      summary: Update a dataset
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/DatasetUpdate'
+      responses:
+        '200':
+          description: The updated dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dataset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Datasets]
+      operationId: deleteDataset
+      summary: Delete a dataset
+      description: Soft delete; experiments keep their link to it.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /datasets/{dataset_id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/DatasetIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Datasets]
+      operationId: listDatasetVersions
+      summary: List dataset versions
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of versions, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetVersionPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /datasets/{dataset_id}/tags/{tag}:
+    parameters:
+      - $ref: '#/components/parameters/DatasetIdPath'
+      - name: tag
+        in: path
+        required: true
+        description: Tag name (`latest` is reserved).
+        schema:
+          type: string
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    put:
+      tags: [Datasets]
+      operationId: putDatasetTag
+      summary: Point a tag at a version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version:
+                  type: integer
+                  minimum: 1
+                  description: The dataset version the tag points at.
+      responses:
+        '200':
+          description: The tagged version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Datasets]
+      operationId: deleteDatasetTag
+      summary: Delete a tag
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /datasets/{dataset_id}/examples:
+    parameters:
+      - $ref: '#/components/parameters/DatasetIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Examples]
+      operationId: listExamples
+      summary: List examples
+      description: Examples as of a version (the latest by default). At most one of `version`, `tag` and `as_of` may be given.
+      parameters:
+        - $ref: '#/components/parameters/AsOfVersion'
+        - $ref: '#/components/parameters/AsOfTag'
+        - $ref: '#/components/parameters/AsOfTime'
+        - name: split
+          in: query
+          description: Only examples in these splits.
+          schema:
+            type: array
+            items:
+              type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of examples and the version they were read at.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExamplePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Examples]
+      operationId: createExamples
+      summary: Create examples
+      description: Creates all examples in one new dataset version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [examples]
+              properties:
+                examples:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    $ref: '#/components/schemas/ExampleCreate'
+      responses:
+        '201':
+          description: The new version and the example ids.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExampleWriteResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /datasets/{dataset_id}/examples/from-runs:
+    parameters:
+      - $ref: '#/components/parameters/DatasetIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Examples]
+      operationId: createExamplesFromRuns
+      summary: Create examples from runs
+      description: Copies each run's merged inputs (and, by default, outputs as reference outputs) into new examples with `source_run_id` set, in one new dataset version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamplesFromRuns'
+      responses:
+        '201':
+          description: The new version and the example ids.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExampleWriteResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /datasets/{dataset_id}/examples/{example_id}:
+    parameters:
+      - $ref: '#/components/parameters/DatasetIdPath'
+      - name: example_id
+        in: path
+        required: true
+        description: Example id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Examples]
+      operationId: getExample
+      summary: Get an example
+      parameters:
+        - $ref: '#/components/parameters/AsOfVersion'
+        - $ref: '#/components/parameters/AsOfTag'
+        - $ref: '#/components/parameters/AsOfTime'
+      responses:
+        '200':
+          description: The example as of the requested version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Example'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Examples]
+      operationId: updateExample
+      summary: Update an example
+      description: Creates a new dataset version with a new revision of the example.
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ExampleUpdate'
+      responses:
+        '200':
+          description: The example at the new version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Example'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Examples]
+      operationId: deleteExample
+      summary: Delete an example
+      description: Creates a new dataset version without the example; earlier versions still contain it.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /experiments:
+    get:
+      tags: [Experiments]
+      operationId: listExperiments
+      summary: List experiments
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - name: dataset_id
+          in: query
+          description: Only experiments on this dataset.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of experiments, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Experiments]
+      operationId: createExperiment
+      summary: Run an experiment
+      description: |
+        orrery's own runner: creates the experiment project, enqueues one
+        target job per example and repetition, and evaluator jobs for the
+        resulting runs. Experiments run by the LangSmith SDK's `evaluate()`
+        appear in the same list.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExperimentCreate'
+      responses:
+        '202':
+          description: The experiment, started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Experiment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /experiments/{experiment_id}:
+    parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        description: Experiment (project) id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Experiments]
+      operationId: getExperiment
+      summary: Get an experiment
+      responses:
+        '200':
+          description: The experiment with aggregates.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Experiment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /experiments/compare:
+    post:
+      tags: [Experiments]
+      operationId: compareExperiments
+      summary: Compare experiments
+      description: |
+        Side-by-side results per dataset example for experiments on the same
+        dataset, with per-experiment aggregates. Rows are ordered by example
+        id and paginated; aggregates are computed over all rows, server side.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExperimentComparisonQuery'
+      responses:
+        '200':
+          description: The comparison page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentComparison'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /evaluators:
+    get:
+      tags: [Evaluators]
+      operationId: listEvaluators
+      summary: List evaluators
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of evaluators.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Evaluators]
+      operationId: createEvaluator
+      summary: Create an evaluator
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluatorWrite'
+      responses:
+        '201':
+          description: The created evaluator.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluator'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /evaluators/{evaluator_id}:
+    parameters:
+      - name: evaluator_id
+        in: path
+        required: true
+        description: Evaluator id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Evaluators]
+      operationId: getEvaluator
+      summary: Get an evaluator
+      responses:
+        '200':
+          description: The evaluator.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluator'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Evaluators]
+      operationId: replaceEvaluator
+      summary: Replace an evaluator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluatorWrite'
+      responses:
+        '200':
+          description: The updated evaluator.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluator'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Evaluators]
+      operationId: deleteEvaluator
+      summary: Delete an evaluator
+      description: Soft delete; its rules are deleted.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /evaluator-rules:
+    get:
+      tags: [Evaluator rules]
+      operationId: listEvaluatorRules
+      summary: List evaluator rules
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - name: project_id
+          in: query
+          description: Only rules on this project.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: dataset_id
+          in: query
+          description: Only rules on this dataset.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: evaluator_id
+          in: query
+          description: Only rules of this evaluator.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of rules.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorRulePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Evaluator rules]
+      operationId: createEvaluatorRule
+      summary: Create an evaluator rule
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluatorRuleWrite'
+      responses:
+        '201':
+          description: The created rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /evaluator-rules/{rule_id}:
+    parameters:
+      - name: rule_id
+        in: path
+        required: true
+        description: Rule id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Evaluator rules]
+      operationId: getEvaluatorRule
+      summary: Get an evaluator rule
+      responses:
+        '200':
+          description: The rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorRule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Evaluator rules]
+      operationId: replaceEvaluatorRule
+      summary: Replace an evaluator rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluatorRuleWrite'
+      responses:
+        '200':
+          description: The updated rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Evaluator rules]
+      operationId: deleteEvaluatorRule
+      summary: Delete an evaluator rule
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /annotation-queues:
+    get:
+      tags: [Annotation queues]
+      operationId: listAnnotationQueues
+      summary: List annotation queues
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of queues.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnotationQueuePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Annotation queues]
+      operationId: createAnnotationQueue
+      summary: Create an annotation queue
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnnotationQueueWrite'
+      responses:
+        '201':
+          description: The created queue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnotationQueue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /annotation-queues/{queue_id}:
+    parameters:
+      - $ref: '#/components/parameters/QueueIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Annotation queues]
+      operationId: getAnnotationQueue
+      summary: Get an annotation queue
+      responses:
+        '200':
+          description: The queue with item counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnotationQueue'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Annotation queues]
+      operationId: replaceAnnotationQueue
+      summary: Replace an annotation queue's settings and rubric
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnnotationQueueWrite'
+      responses:
+        '200':
+          description: The updated queue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnotationQueue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Annotation queues]
+      operationId: deleteAnnotationQueue
+      summary: Delete an annotation queue
+      description: Feedback already submitted is kept.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /annotation-queues/{queue_id}/items:
+    parameters:
+      - $ref: '#/components/parameters/QueueIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Annotation queues]
+      operationId: listAnnotationQueueItems
+      summary: List queue items
+      parameters:
+        - name: status
+          in: query
+          description: Only items with this status.
+          schema:
+            $ref: '#/components/schemas/AnnotationItemStatus'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of items, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnotationQueueItemPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Annotation queues]
+      operationId: addAnnotationQueueItems
+      summary: Add runs or threads to a queue
+      description: Adding a target that is already in the queue is a no-op.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    $ref: '#/components/schemas/AnnotationTarget'
+      responses:
+        '201':
+          description: The items (new and existing).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AnnotationQueueItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /annotation-queues/{queue_id}/items/next:
+    parameters:
+      - $ref: '#/components/parameters/QueueIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Annotation queues]
+      operationId: getNextAnnotationQueueItem
+      summary: Get the next pending item
+      responses:
+        '200':
+          description: The oldest pending item.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnnotationQueueItem'
+        '204':
+          description: No pending items.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /annotation-queues/{queue_id}/items/{item_id}:
+    parameters:
+      - $ref: '#/components/parameters/QueueIdPath'
+      - $ref: '#/components/parameters/ItemIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    delete:
+      tags: [Annotation queues]
+      operationId: removeAnnotationQueueItem
+      summary: Remove an item from a queue
+      responses:
+        '204':
+          description: Removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /annotation-queues/{queue_id}/items/{item_id}/submit:
+    parameters:
+      - $ref: '#/components/parameters/QueueIdPath'
+      - $ref: '#/components/parameters/ItemIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Annotation queues]
+      operationId: submitAnnotationQueueItem
+      summary: Submit a review
+      description: |
+        Stores each rubric score as feedback (source type `app`, with the
+        queue and item ids in the source metadata) on the item's run or
+        thread, and marks the item completed or skipped. Required rubric keys
+        must be present unless the item is skipped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnnotationSubmission'
+      responses:
+        '200':
+          description: The item and the feedback written.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item, feedback]
+                properties:
+                  item:
+                    $ref: '#/components/schemas/AnnotationQueueItem'
+                  feedback:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Feedback'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /provider-credentials:
+    get:
+      tags: [Provider credentials]
+      operationId: listProviderCredentials
+      summary: List provider credentials
+      description: Never returns secrets.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      responses:
+        '200':
+          description: The credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProviderCredential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Provider credentials]
+      operationId: createProviderCredential
+      summary: Store a provider credential
+      description: The secret is encrypted at rest (AES-256-GCM envelope) and can never be read back.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderCredentialCreate'
+      responses:
+        '201':
+          description: The stored credential, without its secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /provider-credentials/{credential_id}:
+    parameters:
+      - $ref: '#/components/parameters/CredentialIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Provider credentials]
+      operationId: getProviderCredential
+      summary: Get a provider credential
+      responses:
+        '200':
+          description: The credential, without its secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderCredential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Provider credentials]
+      operationId: updateProviderCredential
+      summary: Update or rotate a provider credential
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/ProviderCredentialUpdate'
+      responses:
+        '200':
+          description: The updated credential, without its secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Provider credentials]
+      operationId: deleteProviderCredential
+      summary: Delete a provider credential
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /provider-credentials/{credential_id}/test:
+    parameters:
+      - $ref: '#/components/parameters/CredentialIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Provider credentials]
+      operationId: testProviderCredential
+      summary: Test a provider credential
+      description: Makes one minimal chat completion with the stored secret.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                model:
+                  type: string
+                  description: Model to test; defaults to the credential's default model.
+      responses:
+        '200':
+          description: The outcome (a failed call is a 200 with `ok` false).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialTestResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api-keys:
+    get:
+      tags: [API keys]
+      operationId: listApiKeys
+      summary: List API keys
+      description: Only prefixes and metadata; secrets are never stored.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      responses:
+        '200':
+          description: The keys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ApiKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [API keys]
+      operationId: createApiKey
+      summary: Create an API key
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreate'
+      responses:
+        '201':
+          description: The key, including the full secret. This is the only time it is returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api-keys/{api_key_id}:
+    parameters:
+      - name: api_key_id
+        in: path
+        required: true
+        description: API key id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    delete:
+      tags: [API keys]
+      operationId: revokeApiKey
+      summary: Revoke an API key
+      responses:
+        '204':
+          description: Revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /worker/jobs/lease:
+    post:
+      tags: [Worker]
+      operationId: leaseJobs
+      summary: Lease jobs
+      description: |
+        Long-polls (up to `wait_seconds`) for up to `max_jobs` eligible jobs,
+        chosen round-robin across workspaces and within rate limits, and
+        leases them to the worker.
+      security:
+        - WorkerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LeaseRequest'
+      responses:
+        '200':
+          description: The leased jobs (possibly none).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /worker/jobs/{job_id}/heartbeat:
+    parameters:
+      - $ref: '#/components/parameters/JobIdPath'
+    post:
+      tags: [Worker]
+      operationId: heartbeatJob
+      summary: Extend a lease
+      security:
+        - WorkerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [worker_id]
+              properties:
+                worker_id:
+                  type: string
+                  description: The worker holding the lease.
+                extend_seconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 600
+                  default: 60
+                  description: New lease length from now.
+      responses:
+        '200':
+          description: The new lease expiry.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [locked_until]
+                properties:
+                  locked_until:
+                    $ref: '#/components/schemas/Timestamp'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /worker/jobs/{job_id}/complete:
+    parameters:
+      - $ref: '#/components/parameters/JobIdPath'
+    post:
+      tags: [Worker]
+      operationId: completeJob
+      summary: Complete, fail or retry a job
+      security:
+        - WorkerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCompletion'
+      responses:
+        '200':
+          description: The job after completion.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /worker/jobs/{job_id}/credential:
+    parameters:
+      - $ref: '#/components/parameters/JobIdPath'
+    get:
+      tags: [Worker]
+      operationId: getJobCredential
+      summary: Get the provider credential of a leased job
+      description: |
+        Returns the decrypted provider secret, only to the worker that holds
+        the job's current lease (`worker_id`), only for the credential the
+        job references. Never cache, log or trace the response.
+      security:
+        - WorkerToken: []
+      parameters:
+        - name: worker_id
+          in: query
+          required: true
+          description: The worker holding the lease.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The credential with its secret.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeasedCredential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: x-api-key
+      description: A workspace-scoped API key (`orr_<id>_<secret>`).
+    BearerApiKey:
+      type: http
+      scheme: bearer
+      description: The same API key as a bearer token.
+    WorkerToken:
+      type: http
+      scheme: bearer
+      description: The worker token (`ORRERY_WORKER_TOKEN`), for the worker API only.
+
+  parameters:
+    WorkspaceHeader:
+      name: X-Workspace-Id
+      in: header
+      required: false
+      description: The workspace to act in, for callers that can act in several. Must match an API key's workspace.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    Cursor:
+      name: cursor
+      in: query
+      description: The `next_cursor` of the previous page.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    WorkspaceIdPath:
+      name: workspace_id
+      in: path
+      required: true
+      description: Workspace id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    ProjectIdPath:
+      name: project_id
+      in: path
+      required: true
+      description: Project id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    RunIdPath:
+      name: run_id
+      in: path
+      required: true
+      description: Run id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    TraceIdHint:
+      name: trace_id
+      in: query
+      description: The run's trace id, if known. Makes the lookup a primary-key read; without it the run is found by id first.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    DatasetIdPath:
+      name: dataset_id
+      in: path
+      required: true
+      description: Dataset id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    QueueIdPath:
+      name: queue_id
+      in: path
+      required: true
+      description: Annotation queue id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    ItemIdPath:
+      name: item_id
+      in: path
+      required: true
+      description: Queue item id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    CredentialIdPath:
+      name: credential_id
+      in: path
+      required: true
+      description: Provider credential id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    JobIdPath:
+      name: job_id
+      in: path
+      required: true
+      description: Job id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    AsOfVersion:
+      name: version
+      in: query
+      description: Read as of this dataset version.
+      schema:
+        type: integer
+        minimum: 1
+    AsOfTag:
+      name: tag
+      in: query
+      description: Read as of the version this tag points at.
+      schema:
+        type: string
+    AsOfTime:
+      name: as_of
+      in: query
+      description: Read as of the newest version created at or before this time.
+      schema:
+        $ref: '#/components/schemas/Timestamp'
+
+  responses:
+    BadRequest:
+      description: The request is malformed or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, invalid, expired or revoked credentials.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The credentials do not allow this action or workspace.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: The resource does not exist in this workspace.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: The request conflicts with the current state (for example a duplicate name).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Rate limited or overloaded; retry after the given delay.
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      examples: [01a17e76-9c64-738e-9cc4-e33934b7a2de]
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339, UTC, microsecond precision.
+      examples: ['2026-10-27T17:44:24.932410Z']
+    NullableUuid:
+      type: [string, 'null']
+      format: uuid
+    NullableTimestamp:
+      type: [string, 'null']
+      format: date-time
+    JsonObject:
+      type: object
+      additionalProperties: true
+    NextCursor:
+      type: [string, 'null']
+      description: Cursor of the next page; null on the last page.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable code, for example `not_found` or `name_taken`.
+            message:
+              type: string
+              description: Human-readable message. Never contains secrets.
+            details:
+              $ref: '#/components/schemas/JsonObject'
+
+    Workspace:
+      type: object
+      required: [id, organization_id, name, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    WorkspaceCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+    WorkspaceUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+
+    ProjectKind:
+      type: string
+      enum: [tracing, experiment]
+    Project:
+      type: object
+      required: [id, workspace_id, name, kind, metadata, start_time, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        workspace_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        kind:
+          $ref: '#/components/schemas/ProjectKind'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        reference_dataset_id:
+          $ref: '#/components/schemas/NullableUuid'
+        reference_dataset_version:
+          type: [integer, 'null']
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        heartbeat_ttl_seconds:
+          type: [integer, 'null']
+          description: Reserved for long-running runs (zombie detection).
+        last_run_start_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    ProjectCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        heartbeat_ttl_seconds:
+          type: integer
+          minimum: 1
+    ProjectUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: [string, 'null']
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        heartbeat_ttl_seconds:
+          type: [integer, 'null']
+          minimum: 1
+    ProjectPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    RunStatus:
+      type: string
+      enum: [pending, success, error, zombie]
+      description: Derived. `zombie` is reserved for heartbeat-enabled runs and not produced in v1.
+    RunField:
+      type: string
+      description: Run fields usable in filters and sorting.
+      enum:
+        - name
+        - run_type
+        - status
+        - start_time
+        - end_time
+        - latency_ms
+        - first_token_time
+        - prompt_tokens
+        - completion_tokens
+        - total_tokens
+        - prompt_cost
+        - completion_cost
+        - total_cost
+        - model
+        - provider
+        - thread_id
+        - reference_example_id
+        - trace_id
+        - parent_run_id
+        - error
+        - is_root
+    ScalarValue:
+      type: [string, number, boolean, 'null']
+    RunFilter:
+      description: |
+        A filter expression tree, also stored in evaluator rules. The
+        LangSmith comparator DSL parses into the same tree.
+      oneOf:
+        - $ref: '#/components/schemas/FilterAnd'
+        - $ref: '#/components/schemas/FilterOr'
+        - $ref: '#/components/schemas/FilterNot'
+        - $ref: '#/components/schemas/FilterComparison'
+        - $ref: '#/components/schemas/FilterIn'
+        - $ref: '#/components/schemas/FilterExists'
+        - $ref: '#/components/schemas/FilterHasTag'
+        - $ref: '#/components/schemas/FilterMetadata'
+        - $ref: '#/components/schemas/FilterFeedback'
+        - $ref: '#/components/schemas/FilterSearch'
+    FilterAnd:
+      type: object
+      required: [op, filters]
+      properties:
+        op:
+          const: and
+        filters:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/RunFilter'
+    FilterOr:
+      type: object
+      required: [op, filters]
+      properties:
+        op:
+          const: or
+        filters:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/RunFilter'
+    FilterNot:
+      type: object
+      required: [op, filter]
+      properties:
+        op:
+          const: not
+        filter:
+          $ref: '#/components/schemas/RunFilter'
+    FilterComparison:
+      type: object
+      required: [op, field, value]
+      properties:
+        op:
+          type: string
+          enum: [eq, neq, gt, gte, lt, lte]
+        field:
+          $ref: '#/components/schemas/RunField'
+        value:
+          $ref: '#/components/schemas/ScalarValue'
+    FilterIn:
+      type: object
+      required: [op, field, values]
+      properties:
+        op:
+          const: in
+        field:
+          $ref: '#/components/schemas/RunField'
+        values:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ScalarValue'
+    FilterExists:
+      type: object
+      required: [op, field]
+      properties:
+        op:
+          type: string
+          enum: [exists, not_exists]
+        field:
+          $ref: '#/components/schemas/RunField'
+    FilterHasTag:
+      type: object
+      required: [op, tag]
+      properties:
+        op:
+          const: has_tag
+        tag:
+          type: string
+    FilterMetadata:
+      type: object
+      required: [op, key]
+      description: Matches the flattened metadata index. Without `value`, matches runs that have the key.
+      properties:
+        op:
+          const: metadata
+        key:
+          type: string
+        value:
+          type: string
+    FilterFeedback:
+      type: object
+      required: [op, key]
+      description: Matches runs with feedback on `key`, optionally comparing its score.
+      properties:
+        op:
+          const: feedback
+        key:
+          type: string
+        score_op:
+          type: string
+          enum: [eq, neq, gt, gte, lt, lte]
+        score:
+          type: number
+    FilterSearch:
+      type: object
+      required: [op, query]
+      description: Full-text match (all tokens, case-insensitive) in inputs, outputs or error.
+      properties:
+        op:
+          const: search
+        query:
+          type: string
+          minLength: 1
+    TimeRange:
+      type: object
+      required: [from, to]
+      description: A half-open range [from, to) of run `start_time`.
+      properties:
+        from:
+          $ref: '#/components/schemas/Timestamp'
+        to:
+          $ref: '#/components/schemas/Timestamp'
+    RunQuery:
+      type: object
+      required: [project_ids, time_range]
+      properties:
+        project_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/Uuid'
+        time_range:
+          $ref: '#/components/schemas/TimeRange'
+        filter:
+          oneOf:
+            - $ref: '#/components/schemas/RunFilter'
+            - type: 'null'
+        search:
+          type: [string, 'null']
+          description: Full-text search over inputs, outputs and error (all tokens must match; offloaded payloads are searched by their previews).
+        root_only:
+          type: boolean
+          default: false
+        sort:
+          $ref: '#/components/schemas/RunSort'
+        include_feedback_stats:
+          type: boolean
+          default: true
+        cursor:
+          type: [string, 'null']
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+    RunSort:
+      type: object
+      required: [field]
+      properties:
+        field:
+          type: string
+          enum: [start_time, latency_ms, total_tokens, total_cost, name]
+          default: start_time
+        direction:
+          type: string
+          enum: [asc, desc]
+          default: desc
+    FeedbackKeyStats:
+      type: object
+      required: [n]
+      properties:
+        n:
+          type: integer
+          description: Number of feedback entries.
+        avg:
+          type: [number, 'null']
+          description: Mean score (booleans count as 1/0); null without scores.
+        values:
+          type: object
+          description: Count per categorical value.
+          additionalProperties:
+            type: integer
+        errors:
+          type: integer
+          description: Entries flagged as evaluator errors.
+        comments:
+          type: integer
+          description: Entries with a comment.
+    FeedbackStats:
+      type: object
+      description: Feedback statistics per key.
+      additionalProperties:
+        $ref: '#/components/schemas/FeedbackKeyStats'
+    RunSummary:
+      type: object
+      description: Merged run state for lists (payload previews only).
+      required: [id, trace_id, project_id, is_root, status, start_time, tags, metadata, event_count]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        parent_run_id:
+          $ref: '#/components/schemas/NullableUuid'
+        is_root:
+          type: boolean
+        name:
+          type: [string, 'null']
+          description: Null until an event naming the run arrives.
+        run_type:
+          type: [string, 'null']
+          description: Open string; LangSmith types are llm, chain, tool, retriever, embedding, prompt, parser.
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        latency_ms:
+          type: [number, 'null']
+        first_token_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        dotted_order:
+          type: [string, 'null']
+        thread_id:
+          type: [string, 'null']
+        reference_example_id:
+          $ref: '#/components/schemas/NullableUuid'
+        model:
+          type: [string, 'null']
+        provider:
+          type: [string, 'null']
+        tags:
+          type: array
+          items:
+            type: string
+        metadata:
+          type: object
+          description: The flattened metadata index (string values; others as JSON text, cut to 1 KiB). Exact metadata is in the run detail's `extra.metadata`.
+          additionalProperties:
+            type: string
+        inputs_preview:
+          type: [string, 'null']
+          description: The first 2,048 characters of the inputs JSON.
+        outputs_preview:
+          type: [string, 'null']
+        error_preview:
+          type: [string, 'null']
+        prompt_tokens:
+          type: [integer, 'null']
+        completion_tokens:
+          type: [integer, 'null']
+        total_tokens:
+          type: [integer, 'null']
+        prompt_cost:
+          type: [number, 'null']
+          description: USD.
+        completion_cost:
+          type: [number, 'null']
+        total_cost:
+          type: [number, 'null']
+        event_count:
+          type: integer
+        last_event_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        last_received_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+        last_heartbeat_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+        feedback_stats:
+          $ref: '#/components/schemas/FeedbackStats'
+    RunPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunSummary'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    PayloadFieldName:
+      type: string
+      enum: [inputs, outputs, error, events, extra, serialized]
+    PayloadValue:
+      type: object
+      description: |
+        One payload field. Inline values (≤ 64 KiB) come complete in `value`.
+        Offloaded values have `offloaded: true`, a `preview` and no `value`;
+        fetch them with `GET /runs/{run_id}/payloads/{field}`.
+      required: [offloaded]
+      properties:
+        value:
+          description: The JSON value when inline; absent when offloaded.
+        preview:
+          type: [string, 'null']
+          description: The first 8 KiB of the JSON text when offloaded (not valid JSON in general).
+        offloaded:
+          type: boolean
+        size_bytes:
+          type: [integer, 'null']
+          description: Size of the canonical JSON text, for offloaded values.
+    Attachment:
+      type: object
+      required: [name, content_type, size_bytes]
+      properties:
+        name:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        blake3:
+          type: string
+          description: BLAKE3 hash of the bytes (hex).
+    RunLink:
+      type: object
+      required: [trace_id, run_id]
+      properties:
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        run_id:
+          $ref: '#/components/schemas/Uuid'
+        attributes:
+          $ref: '#/components/schemas/JsonObject'
+    RunDetail:
+      description: Full merged run state.
+      allOf:
+        - $ref: '#/components/schemas/RunSummary'
+        - type: object
+          properties:
+            inputs:
+              $ref: '#/components/schemas/PayloadValue'
+            outputs:
+              $ref: '#/components/schemas/PayloadValue'
+            error:
+              $ref: '#/components/schemas/PayloadValue'
+            events:
+              $ref: '#/components/schemas/PayloadValue'
+            extra:
+              $ref: '#/components/schemas/PayloadValue'
+            serialized:
+              $ref: '#/components/schemas/PayloadValue'
+            usage_details:
+              oneOf:
+                - $ref: '#/components/schemas/JsonObject'
+                - type: 'null'
+            attributes:
+              description: Raw OpenTelemetry attributes (span, resource, scope) for OTLP runs.
+              oneOf:
+                - $ref: '#/components/schemas/JsonObject'
+                - type: 'null'
+            links:
+              type: array
+              items:
+                $ref: '#/components/schemas/RunLink'
+            attachments:
+              type: array
+              items:
+                $ref: '#/components/schemas/Attachment'
+            otel_trace_id:
+              type: string
+              pattern: '^[0-9a-f]{32}$'
+              description: The trace id in OpenTelemetry form.
+            otel_span_id:
+              type: string
+              pattern: '^[0-9a-f]{16}$'
+              description: The span id in OpenTelemetry form (first 8 bytes of the run id).
+
+    RunSkeleton:
+      type: object
+      description: A payload-free run for trace trees.
+      required: [id, project_id, status, start_time, depth, placeholder]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        parent_run_id:
+          $ref: '#/components/schemas/NullableUuid'
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: [string, 'null']
+        run_type:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        latency_ms:
+          type: [number, 'null']
+        dotted_order:
+          type: string
+          description: Stored for LangSmith runs, derived from the parent chain for OTLP runs.
+        depth:
+          type: integer
+          minimum: 0
+        total_tokens:
+          type: [integer, 'null']
+        total_cost:
+          type: [number, 'null']
+        model:
+          type: [string, 'null']
+        placeholder:
+          type: boolean
+          description: True for a parent that is referenced but has not arrived.
+    TraceTree:
+      type: object
+      required: [trace_id, runs, run_count]
+      properties:
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        runs:
+          type: array
+          description: Runs in `dotted_order` order.
+          items:
+            $ref: '#/components/schemas/RunSkeleton'
+        run_count:
+          type: integer
+        total_tokens:
+          type: [integer, 'null']
+          description: Sum over llm and embedding runs.
+        total_cost:
+          type: [number, 'null']
+        start_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+
+    ThreadQuery:
+      type: object
+      required: [time_range]
+      properties:
+        time_range:
+          $ref: '#/components/schemas/TimeRange'
+        search:
+          type: [string, 'null']
+          description: Full-text search over the turns' inputs and outputs.
+        cursor:
+          type: [string, 'null']
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+    ThreadSummary:
+      type: object
+      required: [thread_id, project_id, turn_count, first_start_time, last_start_time]
+      properties:
+        thread_id:
+          type: string
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        turn_count:
+          type: integer
+        error_count:
+          type: integer
+        first_start_time:
+          $ref: '#/components/schemas/Timestamp'
+        last_start_time:
+          $ref: '#/components/schemas/Timestamp'
+        last_end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        total_tokens:
+          type: [integer, 'null']
+        total_cost:
+          type: [number, 'null']
+        first_inputs_preview:
+          type: [string, 'null']
+        last_outputs_preview:
+          type: [string, 'null']
+        feedback_stats:
+          $ref: '#/components/schemas/FeedbackStats'
+    ThreadPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ThreadSummary'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    ThreadDetail:
+      type: object
+      required: [thread, turns, next_cursor]
+      properties:
+        thread:
+          $ref: '#/components/schemas/ThreadSummary'
+        turns:
+          type: array
+          description: Root runs of the thread in start order.
+          items:
+            $ref: '#/components/schemas/RunSummary'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    StatsBucket:
+      type: object
+      required: [start, run_count, error_count]
+      properties:
+        start:
+          $ref: '#/components/schemas/Timestamp'
+        run_count:
+          type: integer
+        error_count:
+          type: integer
+        error_rate:
+          type: [number, 'null']
+        latency_p50_ms:
+          type: [number, 'null']
+        latency_p99_ms:
+          type: [number, 'null']
+        first_token_p50_ms:
+          type: [number, 'null']
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        total_tokens:
+          type: integer
+        total_cost:
+          type: number
+    ProjectStats:
+      type: object
+      required: [project_id, from, to, interval, totals, buckets]
+      properties:
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        from:
+          $ref: '#/components/schemas/Timestamp'
+        to:
+          $ref: '#/components/schemas/Timestamp'
+        interval:
+          type: string
+        totals:
+          $ref: '#/components/schemas/StatsBucket'
+        buckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatsBucket'
+
+    FeedbackSourceType:
+      type: string
+      enum: [api, model, app]
+      description: '`app` is human feedback from the UI and annotation queues; `model` comes from evaluators.'
+    FeedbackTarget:
+      type: string
+      enum: [run, thread, project]
+    Score:
+      type: [number, boolean, 'null']
+    Feedback:
+      type: object
+      required: [id, target, key, source_type, created_at, modified_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        target:
+          $ref: '#/components/schemas/FeedbackTarget'
+        run_id:
+          $ref: '#/components/schemas/NullableUuid'
+        trace_id:
+          $ref: '#/components/schemas/NullableUuid'
+        project_id:
+          $ref: '#/components/schemas/NullableUuid'
+        thread_id:
+          type: [string, 'null']
+        key:
+          type: string
+        score:
+          $ref: '#/components/schemas/Score'
+        value:
+          description: Any JSON value.
+        comment:
+          type: [string, 'null']
+        correction:
+          description: Any JSON value.
+        source_type:
+          $ref: '#/components/schemas/FeedbackSourceType'
+        source_user_id:
+          type: [string, 'null']
+        source_user_name:
+          type: [string, 'null']
+        source_metadata:
+          $ref: '#/components/schemas/JsonObject'
+        source_run_id:
+          $ref: '#/components/schemas/NullableUuid'
+        comparative_experiment_id:
+          $ref: '#/components/schemas/NullableUuid'
+        feedback_group_id:
+          $ref: '#/components/schemas/NullableUuid'
+        feedback_config:
+          oneOf:
+            - $ref: '#/components/schemas/FeedbackConfigBody'
+            - type: 'null'
+        extra:
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        is_error:
+          type: boolean
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        modified_at:
+          $ref: '#/components/schemas/Timestamp'
+    FeedbackCreate:
+      type: object
+      required: [key]
+      description: Give `run_id` (and `trace_id` if known) for run feedback, `project_id` and `thread_id` for thread feedback, or only `project_id` for project feedback.
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        run_id:
+          $ref: '#/components/schemas/Uuid'
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        thread_id:
+          type: string
+        key:
+          type: string
+          minLength: 1
+        score:
+          $ref: '#/components/schemas/Score'
+        value:
+          description: Any JSON value.
+        comment:
+          type: string
+        correction:
+          description: Any JSON value.
+        source_type:
+          $ref: '#/components/schemas/FeedbackSourceType'
+        source_run_id:
+          $ref: '#/components/schemas/Uuid'
+        feedback_config:
+          $ref: '#/components/schemas/FeedbackConfigBody'
+        extra:
+          $ref: '#/components/schemas/JsonObject'
+    FeedbackUpdate:
+      type: object
+      properties:
+        score:
+          $ref: '#/components/schemas/Score'
+        value:
+          description: Any JSON value.
+        comment:
+          type: [string, 'null']
+        correction:
+          description: Any JSON value.
+    FeedbackPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Feedback'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    FeedbackCategory:
+      type: object
+      required: [value]
+      properties:
+        value:
+          type: number
+        label:
+          type: [string, 'null']
+    FeedbackConfigBody:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [continuous, categorical, freeform]
+        min:
+          type: [number, 'null']
+        max:
+          type: [number, 'null']
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackCategory'
+    FeedbackConfigWrite:
+      type: object
+      required: [config]
+      properties:
+        config:
+          $ref: '#/components/schemas/FeedbackConfigBody'
+        is_lower_score_better:
+          type: boolean
+          default: false
+    FeedbackConfig:
+      allOf:
+        - $ref: '#/components/schemas/FeedbackConfigWrite'
+        - type: object
+          required: [feedback_key, created_at, modified_at]
+          properties:
+            feedback_key:
+              type: string
+            created_at:
+              $ref: '#/components/schemas/Timestamp'
+            modified_at:
+              $ref: '#/components/schemas/Timestamp'
+
+    DataType:
+      type: string
+      enum: [kv, llm, chat]
+    Dataset:
+      type: object
+      required: [id, name, data_type, latest_version, example_count, created_at, modified_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        data_type:
+          $ref: '#/components/schemas/DataType'
+        inputs_schema:
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        outputs_schema:
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        latest_version:
+          type: integer
+          minimum: 0
+          description: 0 until the first example write.
+        example_count:
+          type: integer
+          description: Examples at the latest version.
+        experiment_count:
+          type: integer
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        modified_at:
+          $ref: '#/components/schemas/Timestamp'
+    DatasetCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        data_type:
+          $ref: '#/components/schemas/DataType'
+        inputs_schema:
+          $ref: '#/components/schemas/JsonObject'
+        outputs_schema:
+          $ref: '#/components/schemas/JsonObject'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+    DatasetUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: [string, 'null']
+        inputs_schema:
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        outputs_schema:
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+    DatasetPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Dataset'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    DatasetVersion:
+      type: object
+      required: [version, as_of, tags]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        as_of:
+          $ref: '#/components/schemas/Timestamp'
+        tags:
+          type: array
+          items:
+            type: string
+    DatasetVersionPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasetVersion'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    Example:
+      type: object
+      required: [id, dataset_id, inputs, metadata, splits, version, created_at, modified_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        dataset_id:
+          $ref: '#/components/schemas/Uuid'
+        inputs:
+          $ref: '#/components/schemas/JsonObject'
+        outputs:
+          description: Reference outputs.
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        splits:
+          type: array
+          items:
+            type: string
+        source_run_id:
+          $ref: '#/components/schemas/NullableUuid'
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Attachment'
+        version:
+          type: integer
+          description: The dataset version this revision was created at.
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        modified_at:
+          $ref: '#/components/schemas/Timestamp'
+    ExampleCreate:
+      type: object
+      required: [inputs]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        inputs:
+          $ref: '#/components/schemas/JsonObject'
+        outputs:
+          $ref: '#/components/schemas/JsonObject'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        splits:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        source_run_id:
+          $ref: '#/components/schemas/Uuid'
+    ExampleUpdate:
+      type: object
+      properties:
+        inputs:
+          $ref: '#/components/schemas/JsonObject'
+        outputs:
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        splits:
+          type: array
+          minItems: 1
+          items:
+            type: string
+    ExamplesFromRuns:
+      type: object
+      required: [runs]
+      properties:
+        runs:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            required: [run_id]
+            properties:
+              run_id:
+                $ref: '#/components/schemas/Uuid'
+              trace_id:
+                $ref: '#/components/schemas/Uuid'
+        use_outputs_as_reference:
+          type: boolean
+          default: true
+        splits:
+          type: array
+          minItems: 1
+          items:
+            type: string
+    ExampleWriteResult:
+      type: object
+      required: [version, as_of, example_ids]
+      properties:
+        version:
+          type: integer
+        as_of:
+          $ref: '#/components/schemas/Timestamp'
+        example_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/Uuid'
+    ExamplePage:
+      type: object
+      required: [items, version, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Example'
+        version:
+          type: integer
+          description: The dataset version the page was read at (0 for an empty dataset).
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    ExperimentTarget:
+      type: object
+      description: |
+        What orrery's runner executes per example: one chat completion through
+        a BYOK provider. Message contents are templates with `{{inputs.<key>}}`
+        placeholders.
+      required: [kind, provider_credential_id, model, messages]
+      properties:
+        kind:
+          const: chat_completion
+        provider_credential_id:
+          $ref: '#/components/schemas/Uuid'
+        model:
+          type: string
+        messages:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ChatMessageTemplate'
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+        max_tokens:
+          type: integer
+          minimum: 1
+    ChatMessageTemplate:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [system, user, assistant]
+        content:
+          type: string
+    ExperimentCreate:
+      type: object
+      required: [dataset_id, target]
+      properties:
+        name:
+          type: string
+          description: Defaults to the dataset name plus a random suffix.
+        description:
+          type: string
+        dataset_id:
+          $ref: '#/components/schemas/Uuid'
+        dataset_version:
+          type: integer
+          minimum: 1
+          description: Defaults to the latest version.
+        splits:
+          type: array
+          items:
+            type: string
+        target:
+          $ref: '#/components/schemas/ExperimentTarget'
+        evaluator_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/Uuid'
+        repetitions:
+          type: integer
+          minimum: 1
+          maximum: 10
+          default: 1
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+    ExperimentAggregates:
+      type: object
+      required: [run_count, error_count]
+      properties:
+        run_count:
+          type: integer
+          description: Root runs with a reference example.
+        error_count:
+          type: integer
+        latency_p50_ms:
+          type: [number, 'null']
+        latency_p99_ms:
+          type: [number, 'null']
+        total_tokens:
+          type: [integer, 'null']
+        total_cost:
+          type: [number, 'null']
+        feedback_stats:
+          $ref: '#/components/schemas/FeedbackStats'
+    Experiment:
+      type: object
+      required: [id, name, dataset_id, runner, start_time, metadata, example_count, aggregates]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        dataset_id:
+          $ref: '#/components/schemas/Uuid'
+        dataset_version:
+          type: [integer, 'null']
+        runner:
+          type: string
+          enum: [sdk, orrery]
+        status:
+          type: string
+          enum: [running, finished]
+          description: For orrery-run experiments, from the job states; SDK experiments are `finished` once no run is open.
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        metadata:
+          $ref: '#/components/schemas/JsonObject'
+        example_count:
+          type: integer
+        aggregates:
+          $ref: '#/components/schemas/ExperimentAggregates'
+    ExperimentPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Experiment'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    ExperimentComparisonQuery:
+      type: object
+      required: [experiment_ids]
+      properties:
+        experiment_ids:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/Uuid'
+        feedback_keys:
+          type: array
+          description: Only these keys in rows and aggregates (all by default).
+          items:
+            type: string
+        cursor:
+          type: [string, 'null']
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+    ComparisonFeedback:
+      type: object
+      required: [feedback_id, score]
+      properties:
+        feedback_id:
+          $ref: '#/components/schemas/Uuid'
+        score:
+          $ref: '#/components/schemas/Score'
+        value:
+          description: Any JSON value.
+        comment:
+          type: [string, 'null']
+        source_run_id:
+          $ref: '#/components/schemas/NullableUuid'
+    ComparisonRun:
+      type: object
+      required: [run_id, trace_id, status]
+      properties:
+        run_id:
+          $ref: '#/components/schemas/Uuid'
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        outputs_preview:
+          type: [string, 'null']
+        error_preview:
+          type: [string, 'null']
+        latency_ms:
+          type: [number, 'null']
+        total_tokens:
+          type: [integer, 'null']
+        total_cost:
+          type: [number, 'null']
+        feedback:
+          type: object
+          description: Feedback on the run per key.
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/ComparisonFeedback'
+    ComparisonRow:
+      type: object
+      required: [example_id, inputs_preview, results]
+      properties:
+        example_id:
+          $ref: '#/components/schemas/Uuid'
+        inputs_preview:
+          type: string
+        reference_outputs_preview:
+          type: [string, 'null']
+        results:
+          type: object
+          description: Root runs per experiment id (several with repetitions; empty if the experiment has no run for the example).
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/ComparisonRun'
+    ExperimentComparison:
+      type: object
+      required: [experiments, rows, next_cursor]
+      properties:
+        experiments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Experiment'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComparisonRow'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    LlmJudgeConfig:
+      type: object
+      required: [messages, output_schema, model]
+      properties:
+        messages:
+          type: array
+          minItems: 1
+          description: 'Templates with {{inputs.*}}, {{outputs.*}}, {{reference_outputs.*}} and {{metadata.*}} placeholders.'
+          items:
+            $ref: '#/components/schemas/ChatMessageTemplate'
+        output_schema:
+          $ref: '#/components/schemas/JsonObject'
+        model:
+          type: string
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+        max_tokens:
+          type: integer
+          minimum: 1
+    CodeEvaluatorConfig:
+      type: object
+      required: [source]
+      properties:
+        source:
+          type: string
+          description: Python source defining `evaluate(run, example) -> dict`.
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 300
+          default: 30
+    EvaluatorKind:
+      type: string
+      enum: [llm_judge, code]
+    EvaluatorWrite:
+      type: object
+      required: [name, kind, config]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        kind:
+          $ref: '#/components/schemas/EvaluatorKind'
+        config:
+          oneOf:
+            - $ref: '#/components/schemas/LlmJudgeConfig'
+            - $ref: '#/components/schemas/CodeEvaluatorConfig'
+        provider_credential_id:
+          description: Required for `llm_judge`.
+          $ref: '#/components/schemas/Uuid'
+        feedback_keys:
+          type: array
+          description: The feedback keys the evaluator writes.
+          items:
+            type: string
+    Evaluator:
+      allOf:
+        - $ref: '#/components/schemas/EvaluatorWrite'
+        - type: object
+          required: [id, feedback_keys, created_at, updated_at]
+          properties:
+            id:
+              $ref: '#/components/schemas/Uuid'
+            created_at:
+              $ref: '#/components/schemas/Timestamp'
+            updated_at:
+              $ref: '#/components/schemas/Timestamp'
+    EvaluatorPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Evaluator'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    RuleTargetKind:
+      type: string
+      enum: [project, dataset, experiment]
+      description: '`project`: online on new root runs; `dataset`: every experiment of the dataset; `experiment`: once on one experiment.'
+    EvaluatorRuleWrite:
+      type: object
+      required: [name, evaluator_id, target_kind]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        evaluator_id:
+          $ref: '#/components/schemas/Uuid'
+        enabled:
+          type: boolean
+          default: true
+        target_kind:
+          $ref: '#/components/schemas/RuleTargetKind'
+        project_id:
+          description: Required for `project` and `experiment` targets.
+          $ref: '#/components/schemas/Uuid'
+        dataset_id:
+          description: Required for `dataset` targets.
+          $ref: '#/components/schemas/Uuid'
+        filter:
+          oneOf:
+            - $ref: '#/components/schemas/RunFilter'
+            - type: 'null'
+        sampling_rate:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          default: 1
+        backfill_from:
+          description: Also evaluate past runs since this time (backfill priority).
+          $ref: '#/components/schemas/Timestamp'
+    EvaluatorRule:
+      allOf:
+        - $ref: '#/components/schemas/EvaluatorRuleWrite'
+        - type: object
+          required: [id, enabled, sampling_rate, created_at, updated_at]
+          properties:
+            id:
+              $ref: '#/components/schemas/Uuid'
+            watermark:
+              $ref: '#/components/schemas/NullableTimestamp'
+            created_at:
+              $ref: '#/components/schemas/Timestamp'
+            updated_at:
+              $ref: '#/components/schemas/Timestamp'
+    EvaluatorRulePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvaluatorRule'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    RubricItem:
+      type: object
+      required: [feedback_key]
+      properties:
+        feedback_key:
+          type: string
+          description: Must have a feedback config.
+        description:
+          type: string
+        value_descriptions:
+          type: object
+          additionalProperties:
+            type: string
+        score_descriptions:
+          type: object
+          additionalProperties:
+            type: string
+        is_required:
+          type: boolean
+          default: false
+    AnnotationQueueWrite:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        rubric_instructions:
+          type: string
+        rubric_items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RubricItem'
+        default_dataset_id:
+          $ref: '#/components/schemas/Uuid'
+        reviewers_per_item:
+          type: integer
+          minimum: 1
+          default: 1
+    AnnotationQueue:
+      allOf:
+        - $ref: '#/components/schemas/AnnotationQueueWrite'
+        - type: object
+          required: [id, rubric_items, item_counts, created_at, updated_at]
+          properties:
+            id:
+              $ref: '#/components/schemas/Uuid'
+            item_counts:
+              type: object
+              required: [pending, completed, skipped]
+              properties:
+                pending:
+                  type: integer
+                completed:
+                  type: integer
+                skipped:
+                  type: integer
+            created_at:
+              $ref: '#/components/schemas/Timestamp'
+            updated_at:
+              $ref: '#/components/schemas/Timestamp'
+    AnnotationQueuePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnnotationQueue'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    AnnotationItemStatus:
+      type: string
+      enum: [pending, completed, skipped]
+    AnnotationTarget:
+      oneOf:
+        - type: object
+          required: [target_kind, run_id, trace_id, project_id]
+          properties:
+            target_kind:
+              const: run
+            run_id:
+              $ref: '#/components/schemas/Uuid'
+            trace_id:
+              $ref: '#/components/schemas/Uuid'
+            project_id:
+              $ref: '#/components/schemas/Uuid'
+            run_start_time:
+              $ref: '#/components/schemas/Timestamp'
+        - type: object
+          required: [target_kind, project_id, thread_id]
+          properties:
+            target_kind:
+              const: thread
+            project_id:
+              $ref: '#/components/schemas/Uuid'
+            thread_id:
+              type: string
+    AnnotationQueueItem:
+      type: object
+      required: [id, queue_id, target_kind, project_id, status, added_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        queue_id:
+          $ref: '#/components/schemas/Uuid'
+        target_kind:
+          type: string
+          enum: [run, thread]
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        run_id:
+          $ref: '#/components/schemas/NullableUuid'
+        trace_id:
+          $ref: '#/components/schemas/NullableUuid'
+        run_start_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        thread_id:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/AnnotationItemStatus'
+        added_at:
+          $ref: '#/components/schemas/Timestamp'
+        reviewed_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+        reviewed_by:
+          type: [string, 'null']
+    AnnotationQueueItemPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnnotationQueueItem'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    AnnotationSubmission:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [completed, skipped]
+        reviewer:
+          type: string
+          description: Reviewer name, stored as the feedback's source user.
+        scores:
+          type: array
+          items:
+            type: object
+            required: [key]
+            properties:
+              key:
+                type: string
+              score:
+                $ref: '#/components/schemas/Score'
+              value:
+                description: Any JSON value.
+              comment:
+                type: string
+              correction:
+                description: Any JSON value.
+        add_to_dataset_id:
+          description: Also create an example from the item's run (run items only).
+          $ref: '#/components/schemas/Uuid'
+
+    ProviderCredential:
+      type: object
+      required: [id, name, provider, base_url, extra_headers, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        provider:
+          type: string
+          enum: [openai_compatible]
+        base_url:
+          type: string
+          format: uri
+          examples: [https://openrouter.ai/api/v1]
+        default_model:
+          type: [string, 'null']
+        extra_headers:
+          type: object
+          description: Non-secret request headers.
+          additionalProperties:
+            type: string
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        last_used_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+    ProviderCredentialCreate:
+      type: object
+      required: [name, base_url, api_key]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        provider:
+          type: string
+          enum: [openai_compatible]
+          default: openai_compatible
+        base_url:
+          type: string
+          format: uri
+        default_model:
+          type: string
+        extra_headers:
+          type: object
+          additionalProperties:
+            type: string
+        api_key:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: The provider secret. Write-only; never returned.
+    ProviderCredentialUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        base_url:
+          type: string
+          format: uri
+        default_model:
+          type: [string, 'null']
+        extra_headers:
+          type: object
+          additionalProperties:
+            type: string
+        api_key:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: A new secret (rotation). Write-only; never returned.
+    CredentialTestResult:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        model:
+          type: [string, 'null']
+        latency_ms:
+          type: [number, 'null']
+        error:
+          type: [string, 'null']
+          description: Provider error message, with secrets redacted.
+
+    ApiKey:
+      type: object
+      required: [id, name, prefix, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        prefix:
+          type: string
+          pattern: '^orr_[a-z2-7]{12}$'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        last_used_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+        expires_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+        revoked_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+    ApiKeyCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        expires_at:
+          $ref: '#/components/schemas/Timestamp'
+    ApiKeyCreated:
+      allOf:
+        - $ref: '#/components/schemas/ApiKey'
+        - type: object
+          required: [key]
+          properties:
+            key:
+              type: string
+              readOnly: true
+              description: The full key (`<prefix>_<secret>`). Returned only once.
+
+    JobKind:
+      type: string
+      enum: [evaluate_run, run_experiment_target]
+      description: More kinds are added over time; workers must ignore kinds they do not know by not requesting them.
+    LeaseRequest:
+      type: object
+      required: [worker_id, kinds]
+      properties:
+        worker_id:
+          type: string
+          minLength: 1
+        kinds:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/JobKind'
+        max_jobs:
+          type: integer
+          minimum: 1
+          maximum: 32
+          default: 1
+        wait_seconds:
+          type: integer
+          minimum: 0
+          maximum: 20
+          default: 20
+        lease_seconds:
+          type: integer
+          minimum: 10
+          maximum: 600
+          default: 60
+    Job:
+      type: object
+      required: [id, workspace_id, kind, payload, status, attempts, max_attempts]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        workspace_id:
+          $ref: '#/components/schemas/Uuid'
+        kind:
+          $ref: '#/components/schemas/JobKind'
+        payload:
+          $ref: '#/components/schemas/JsonObject'
+        status:
+          type: string
+          enum: [queued, leased, succeeded, failed, cancelled]
+        attempts:
+          type: integer
+        max_attempts:
+          type: integer
+        locked_until:
+          $ref: '#/components/schemas/NullableTimestamp'
+        idempotency_key:
+          type: string
+        last_error:
+          type: [string, 'null']
+    JobCompletion:
+      type: object
+      required: [worker_id, outcome]
+      properties:
+        worker_id:
+          type: string
+        outcome:
+          type: string
+          enum: [succeeded, failed, retry]
+          description: '`retry` reschedules with backoff (or after `retry_after_seconds`); `failed` is final.'
+        result:
+          $ref: '#/components/schemas/JsonObject'
+        error:
+          type: string
+          description: Error message, with secrets redacted.
+        retry_after_seconds:
+          type: integer
+          minimum: 0
+          description: A provider's Retry-After, honored for rescheduling.
+        usage:
+          type: object
+          description: Actual token usage, used to correct the rate-limit buckets.
+          properties:
+            prompt_tokens:
+              type: integer
+              minimum: 0
+            completion_tokens:
+              type: integer
+              minimum: 0
+    LeasedCredential:
+      type: object
+      required: [credential_id, base_url, api_key]
+      properties:
+        credential_id:
+          $ref: '#/components/schemas/Uuid'
+        base_url:
+          type: string
+          format: uri
+        default_model:
+          type: [string, 'null']
+        extra_headers:
+          type: object
+          additionalProperties:
+            type: string
+        api_key:
+          type: string
+          description: The decrypted provider secret. Keep in memory only; never log, trace or persist.
