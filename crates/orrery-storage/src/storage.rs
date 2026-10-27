@@ -6,9 +6,12 @@
 //! watermark). No engine type appears here, so another engine can
 //! implement the trait and pass the same conformance tests.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
-use orrery_core::feedback::Feedback;
-use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
+use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
+use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
+use orrery_core::page::Page;
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity};
 use orrery_core::seq::SeqClock;
 use orrery_core::trace::TraceTree;
@@ -130,7 +133,7 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
     async fn try_write(&self, batch: WriteBatch) -> Result<(), StorageError>;
 
     /// The merged state of a run with full payloads (offloaded ones as
-    /// previews and pointers) and attachments, or `None`. `trace_id`, when
+    /// previews and pointers), attachments and feedback stats, or `None`. `trace_id`, when
     /// known, makes the lookup a primary-key read. A run id stored under
     /// conflicting identities (a producer error) returns the most recently
     /// changed one.
@@ -159,6 +162,54 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         run_ids: &[RunId],
     ) -> Result<Vec<StoredIdentity>, StorageError>;
+
+    /// Creates feedback (at most 1,000 entries), idempotently by id: an
+    /// entry whose id exists rewrites it with the new content, keeping its
+    /// target and creation time. A run entry without a project gets the
+    /// run's project when the run is stored (else it is resolved at read
+    /// time). Returns the stored rows.
+    async fn create_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        entries: Vec<NewFeedback>,
+    ) -> Result<Vec<Feedback>, StorageError>;
+
+    /// One feedback entry, or `None` (also when deleted).
+    async fn get_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+    ) -> Result<Option<Feedback>, StorageError>;
+
+    /// Applies a JSON Merge Patch to an entry; `None` if it does not exist.
+    async fn update_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+        update: &FeedbackUpdate,
+    ) -> Result<Option<Feedback>, StorageError>;
+
+    /// Deletes an entry; `false` if it does not exist.
+    async fn delete_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+    ) -> Result<bool, StorageError>;
+
+    /// A page of feedback matching `query`, newest first.
+    async fn list_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        query: &FeedbackQuery,
+    ) -> Result<Page<Feedback>, StorageError>;
+
+    /// Feedback statistics per key of each run of `run_ids` (runs without
+    /// feedback are absent).
+    async fn feedback_stats(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<HashMap<RunId, FeedbackStats>, StorageError>;
 
     /// Checks that the engine answers.
     async fn ping(&self) -> Result<(), StorageError>;

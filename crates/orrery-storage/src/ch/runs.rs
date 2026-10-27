@@ -1,4 +1,5 @@
-//! Run lookups: one run by id and stored run identities.
+//! Run lookups: one run by id (with attachments and feedback stats) and
+//! stored run identities.
 
 use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
 use orrery_core::run::{Attachment, RunDetail, RunIdentity};
@@ -94,6 +95,12 @@ impl ClickHouseStorage {
         detail.attachments = self
             .attachments(scope, detail.summary.trace_id, run_id)
             .await?;
+        detail.summary.feedback_stats = Some(
+            self.run_feedback_stats(scope, &[run_id])
+                .await?
+                .remove(&run_id)
+                .unwrap_or_default(),
+        );
         Ok(Some(detail))
     }
 

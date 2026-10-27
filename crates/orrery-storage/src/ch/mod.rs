@@ -5,6 +5,8 @@
 //! (`{name:Type}`), never values spliced into SQL, and are always scoped by
 //! `workspace_id` through the parameterized views or the sort-key prefix.
 
+mod cursor;
+mod feedback;
 mod read_rows;
 mod rows;
 mod runs;
@@ -16,7 +18,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use clickhouse::Client;
-use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
+use std::collections::HashMap;
+
+use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
+use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
+use orrery_core::page::Page;
 use orrery_core::run::RunDetail;
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
@@ -170,6 +176,55 @@ impl Storage for ClickHouseStorage {
         run_ids: &[RunId],
     ) -> Result<Vec<StoredIdentity>, StorageError> {
         self.read_identities(scope, run_ids).await
+    }
+
+    async fn create_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        entries: Vec<NewFeedback>,
+    ) -> Result<Vec<Feedback>, StorageError> {
+        self.create_feedback_rows(scope, entries).await
+    }
+
+    async fn get_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+    ) -> Result<Option<Feedback>, StorageError> {
+        self.read_feedback(scope, id).await
+    }
+
+    async fn update_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+        update: &FeedbackUpdate,
+    ) -> Result<Option<Feedback>, StorageError> {
+        self.patch_feedback(scope, id, update).await
+    }
+
+    async fn delete_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+    ) -> Result<bool, StorageError> {
+        self.remove_feedback(scope, id).await
+    }
+
+    async fn list_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        query: &FeedbackQuery,
+    ) -> Result<Page<Feedback>, StorageError> {
+        self.list_feedback_page(scope, query).await
+    }
+
+    async fn feedback_stats(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<HashMap<RunId, FeedbackStats>, StorageError> {
+        self.run_feedback_stats(scope, run_ids).await
     }
 
     async fn ping(&self) -> Result<(), StorageError> {

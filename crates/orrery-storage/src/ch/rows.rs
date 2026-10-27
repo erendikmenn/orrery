@@ -7,13 +7,15 @@
 
 use std::collections::BTreeMap;
 
-use orrery_core::feedback::{Feedback, Score};
-use orrery_core::ids::WorkspaceId;
+use orrery_core::feedback::{Feedback, FeedbackSourceType, FeedbackTarget, Score};
+use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceId};
 use orrery_core::run::{Payload, RunAttachment, RunEvent, RunType};
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::error::StorageError;
 
 static NO_METADATA: BTreeMap<String, String> = BTreeMap::new();
 
@@ -249,6 +251,14 @@ fn json_text(value: Option<&serde_json::Value>) -> Option<String> {
     value.map(serde_json::Value::to_string)
 }
 
+fn parse_json(text: Option<&str>, column: &str) -> Result<Option<serde_json::Value>, StorageError> {
+    text.map(|t| {
+        serde_json::from_str(t)
+            .map_err(|_| StorageError::Corrupt(format!("feedback.{column} is not JSON")))
+    })
+    .transpose()
+}
+
 impl FeedbackRow {
     /// The row storing `feedback` in `workspace`.
     pub(crate) fn new(workspace: WorkspaceId, feedback: &Feedback, is_deleted: bool) -> Self {
@@ -284,6 +294,47 @@ impl FeedbackRow {
         }
     }
 
+    /// The feedback stored in this row.
+    pub(crate) fn into_feedback(self) -> Result<Feedback, StorageError> {
+        let target = u8::try_from(self.target)
+            .ok()
+            .and_then(FeedbackTarget::from_code)
+            .ok_or_else(|| StorageError::Corrupt("feedback.target".to_owned()))?;
+        let source_type: FeedbackSourceType = self
+            .source_type
+            .parse()
+            .map_err(|_| StorageError::Corrupt("feedback.source_type".to_owned()))?;
+        Ok(Feedback {
+            id: FeedbackId::from_uuid(self.id),
+            target,
+            run_id: (!self.run_id.is_nil()).then(|| RunId::from_uuid(self.run_id)),
+            trace_id: self.trace_id.map(TraceId::from_uuid),
+            run_start_time: self.run_start_time.map(Timestamp::from_micros),
+            project_id: self.project_id.map(ProjectId::from_uuid),
+            thread_id: self.thread_id,
+            key: self.key,
+            score: self
+                .score
+                .map(|score| Score::from_stored(score, self.score_is_bool == 1)),
+            value: parse_json(self.value.as_deref(), "value")?,
+            comment: self.comment,
+            correction: parse_json(self.correction.as_deref(), "correction")?,
+            source_type,
+            source_user_id: self.source_user_id,
+            source_user_name: self.source_user_name,
+            source_metadata: parse_json(self.source_metadata.as_deref(), "source_metadata")?,
+            source_run_id: self.source_run_id.map(RunId::from_uuid),
+            comparative_experiment_id: self.comparative_experiment_id,
+            feedback_group_id: self.feedback_group_id,
+            feedback_config: parse_json(self.feedback_config.as_deref(), "feedback_config")?,
+            extra: parse_json(self.extra.as_deref(), "extra")?,
+            is_error: self.is_error == 1,
+            created_at: Timestamp::from_micros(self.created_at),
+            modified_at: Timestamp::from_micros(self.modified_at),
+            version: self.version,
+        })
+    }
+
     /// Month partition of the row (`toYYYYMM(created_at)`).
     pub(crate) fn partition(&self) -> u32 {
         month_partition(Timestamp::from_micros(self.created_at))
@@ -300,8 +351,7 @@ pub(crate) fn month_partition(time: Timestamp) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use orrery_core::feedback::{FeedbackSourceType, NewFeedback};
-    use orrery_core::ids::{FeedbackId, RunId};
+    use orrery_core::feedback::NewFeedback;
     use serde_json::json;
 
     use super::*;
@@ -328,6 +378,16 @@ mod tests {
         assert_eq!(row.is_error, 1);
         assert_eq!(row.target, 1);
         assert_eq!(FeedbackRow::new(workspace, &feedback, true).is_deleted, 1);
+        assert_eq!(row.into_feedback().unwrap(), feedback);
+
+        let mut project_level = FeedbackRow::new(workspace, &feedback, false);
+        project_level.run_id = Uuid::nil();
+        assert_eq!(project_level.clone().into_feedback().unwrap().run_id, None);
+        project_level.target = 9;
+        assert!(matches!(
+            project_level.into_feedback(),
+            Err(StorageError::Corrupt(_))
+        ));
     }
 
     #[test]

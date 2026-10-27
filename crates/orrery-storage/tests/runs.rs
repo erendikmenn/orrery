@@ -42,7 +42,10 @@ async fn assert_reference(db: &TestDb, scope: WorkspaceScope, events: &[RunEvent
             .await
             .unwrap()
             .unwrap_or_else(|| panic!("{label}: run {} missing", id.run_id));
-        assert_eq!(stored, expected.detail(), "{label}: run {}", id.run_id);
+        let mut expected = expected.detail();
+        // No feedback in these tests: empty stats.
+        expected.summary.feedback_stats = Some(BTreeMap::new());
+        assert_eq!(stored, expected, "{label}: run {}", id.run_id);
     }
 }
 
