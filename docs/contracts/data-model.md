@@ -315,14 +315,15 @@ Computed at read time by `runs_merged` / `trace_runs`, never stored:
 
 | Field | Definition |
 | --- | --- |
-| `status` | `error` if `error` is set; else `success` if `end_time` is set; else `pending`. Later: `zombie` when the run has heartbeats, no `end_time`, and `last_heartbeat_at` is older than the project's `heartbeat_ttl_seconds`. |
+| `status` | `error` if `error` is set; else `success` if `end_time` is set; else `pending`. Later: `zombie` when the run has heartbeats, no `end_time`, and `now() - last_heartbeat_received_at` exceeds the project's `heartbeat_ttl_seconds`. |
 | `is_root` | `parent_run_id IS NULL` |
 | `latency_ms` | `end_time - start_time` in milliseconds (Float64), at least 0 (a JS `end_time` can precede its `start_time` by under a millisecond, [5.2](#52-event-time)), NULL while open |
 | `has_start` | a LangSmith create was received |
 | `event_count` | number of events (including duplicates) |
 | `first_event_time`, `last_event_time` | min / max `event_time` |
 | `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks use `last_received_at`, so clock skew cannot hide runs |
-| `last_heartbeat_at` | max `event_time` of heartbeat events, NULL without one |
+| `last_heartbeat_at` | max `event_time` of heartbeat events (the producer's time, for display), NULL without one |
+| `last_heartbeat_received_at` | max `received_at` of heartbeat events, NULL without one. Zombie detection uses it, so a producer clock running behind cannot make a live run look dead, and one running ahead cannot hide a dead one (tested). |
 | `depth` | number of `dotted_order` segments minus one (LangSmith runs) or the parent chain within the trace |
 
 ### 5.6 Implementation in ClickHouse

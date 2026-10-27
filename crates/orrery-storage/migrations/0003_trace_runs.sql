@@ -58,7 +58,8 @@ SELECT
     count() AS event_count,
     max(e.event_time) AS last_event_time,
     max(e.received_at) AS last_received_at,
-    nullIf(max(if(e.kind = 'heartbeat', e.event_time, toDateTime64(0, 6, 'UTC'))), toDateTime64(0, 6, 'UTC')) AS last_heartbeat_at
+    nullIf(max(if(e.kind = 'heartbeat', e.event_time, toDateTime64(0, 6, 'UTC'))), toDateTime64(0, 6, 'UTC')) AS last_heartbeat_at,
+    nullIf(max(if(e.kind = 'heartbeat', e.received_at, toDateTime64(0, 6, 'UTC'))), toDateTime64(0, 6, 'UTC')) AS last_heartbeat_received_at
 FROM run_events AS e
 WHERE e.workspace_id = {workspace_id:UUID} AND e.trace_id = {trace_id:UUID}
 GROUP BY e.workspace_id, e.project_id, e.trace_id, e.start_time, e.run_id;

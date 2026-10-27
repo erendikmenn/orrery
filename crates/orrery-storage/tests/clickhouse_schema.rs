@@ -514,6 +514,66 @@ async fn heartbeat_snapshots_never_override_other_events() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn zombie_detection_uses_the_heartbeat_receive_time() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+
+    // A producer whose clock runs 3 minutes behind sends a heartbeat that the
+    // server receives at 10:30:00. Zombie detection compares the server's
+    // receive time with now(), so this run is not stale; the producer's time
+    // is kept for display only.
+    db.insert_events(&[
+        ev(ws, run, "start", START, 1).set("name", "worker"),
+        ev(ws, run, "heartbeat", "2026-10-27 10:27:00.000000", 2)
+            .set("received_at", "2026-10-27 10:30:00.000000"),
+        ev(ws, run, "heartbeat", "2026-10-27 10:26:00.000000", 3)
+            .set("received_at", "2026-10-27 10:29:00.000000"),
+    ])
+    .await;
+    let expected = json!({
+        "last_heartbeat_at": "2026-10-27 10:27:00.000000",
+        "last_heartbeat_received_at": "2026-10-27 10:30:00.000000",
+    });
+    let params = [("ws", ws.to_string()), ("run", run.to_string())];
+    let merged = db
+        .rows(
+            "SELECT last_heartbeat_at, last_heartbeat_received_at \
+             FROM runs_merged(workspace_id = {ws:UUID}) WHERE run_id = {run:UUID}",
+            &params,
+        )
+        .await;
+    assert_eq!(merged, std::slice::from_ref(&expected));
+    let detail = db
+        .rows(
+            "SELECT last_heartbeat_at, last_heartbeat_received_at \
+             FROM trace_runs(workspace_id = {ws:UUID}, trace_id = {run:UUID}) \
+             WHERE run_id = {run:UUID}",
+            &params,
+        )
+        .await;
+    assert_eq!(detail, [expected]);
+
+    // A run without heartbeats has neither.
+    let quiet = Uuid::new_v4();
+    db.insert_events(&[ev(ws, quiet, "start", START, 4)]).await;
+    let rows = db
+        .rows(
+            "SELECT last_heartbeat_at, last_heartbeat_received_at \
+             FROM runs_merged(workspace_id = {ws:UUID}) WHERE run_id = {run:UUID}",
+            &[("ws", ws.to_string()), ("run", quiet.to_string())],
+        )
+        .await;
+    assert_eq!(
+        rows,
+        [json!({"last_heartbeat_at": null, "last_heartbeat_received_at": null})]
+    );
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn end_wins_an_event_time_tie_with_start() {
     let db = TestDb::new().await;
     let ws = Uuid::new_v4();

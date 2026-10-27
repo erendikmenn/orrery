@@ -56,8 +56,12 @@ CREATE TABLE IF NOT EXISTS runs
     last_event_time SimpleAggregateFunction(max, DateTime64(6, 'UTC')),
     first_received_at SimpleAggregateFunction(min, DateTime64(6, 'UTC')),
     last_received_at SimpleAggregateFunction(max, DateTime64(6, 'UTC')),
-    -- The Unix epoch means "no heartbeat received".
-    last_heartbeat_time SimpleAggregateFunction(max, DateTime64(6, 'UTC'))
+    -- The Unix epoch means "no heartbeat received". The producer's time of
+    -- the latest heartbeat (for display) and the server's receive time of
+    -- the latest heartbeat (for zombie detection, immune to producer clock
+    -- skew).
+    last_heartbeat_time SimpleAggregateFunction(max, DateTime64(6, 'UTC')),
+    last_heartbeat_received_time SimpleAggregateFunction(max, DateTime64(6, 'UTC'))
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(start_time)
@@ -98,7 +102,8 @@ SELECT
     max(e.event_time) AS last_event_time,
     min(e.received_at) AS first_received_at,
     max(e.received_at) AS last_received_at,
-    max(if(e.kind = 'heartbeat', e.event_time, toDateTime64(0, 6, 'UTC'))) AS last_heartbeat_time
+    max(if(e.kind = 'heartbeat', e.event_time, toDateTime64(0, 6, 'UTC'))) AS last_heartbeat_time,
+    max(if(e.kind = 'heartbeat', e.received_at, toDateTime64(0, 6, 'UTC'))) AS last_heartbeat_received_time
 FROM run_events AS e
 GROUP BY e.workspace_id, e.project_id, e.start_time, e.run_id;
 
@@ -119,7 +124,8 @@ SELECT
         greatest(toUnixTimestamp64Micro(assumeNotNull(end_time)) - toUnixTimestamp64Micro(start_time), 0) / 1000.,
         NULL
     ) AS latency_ms,
-    nullIf(last_heartbeat_time, toDateTime64(0, 6, 'UTC')) AS last_heartbeat_at
+    nullIf(last_heartbeat_time, toDateTime64(0, 6, 'UTC')) AS last_heartbeat_at,
+    nullIf(last_heartbeat_received_time, toDateTime64(0, 6, 'UTC')) AS last_heartbeat_received_at
 FROM
 (
     SELECT
@@ -155,7 +161,8 @@ FROM
         max(last_event_time) AS last_event_time,
         min(first_received_at) AS first_received_at,
         max(last_received_at) AS last_received_at,
-        max(last_heartbeat_time) AS last_heartbeat_time
+        max(last_heartbeat_time) AS last_heartbeat_time,
+        max(last_heartbeat_received_time) AS last_heartbeat_received_time
     FROM runs
     WHERE workspace_id = {workspace_id:UUID}
     GROUP BY workspace_id, project_id, start_time, run_id

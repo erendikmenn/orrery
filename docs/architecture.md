@@ -953,8 +953,9 @@ plus blob lifecycle rules).
   (outputs so far, token usage so far). A future orrery SDK `SpanProcessor`
   emits `start` on span start and periodic heartbeats for long spans.
 - **Zombie detection:** derived at read time, no writes needed: a run that has
-  sent at least one heartbeat, has no `end_time`, and whose last heartbeat is
-  older than the project's heartbeat TTL has status `zombie`. Runs that never
+  sent at least one heartbeat, has no `end_time`, and whose last heartbeat was
+  received longer ago than the project's heartbeat TTL has status `zombie`
+  (server receive time, so producer clock skew does not matter). Runs that never
   heartbeat stay `pending`, so ordinary long runs are not flagged. The `worker`
   role can later emit notifications for new zombies.
 - **Cross-process traces:** storage is keyed by `trace_id`, and ingest never
