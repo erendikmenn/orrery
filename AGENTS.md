@@ -163,6 +163,7 @@ Python:
 ```sh
 uv run --directory python ruff check
 uv run --directory python ruff format --check
+uv run --directory python mypy
 uv run --directory python pytest
 ```
 
