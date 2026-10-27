@@ -217,29 +217,47 @@ APIs), never directly to Postgres or ClickHouse.
 
 ### Configuration
 
-Already implemented: `--role` / `ORRERY_ROLE`, `--listen` / `ORRERY_LISTEN`
-(default `127.0.0.1:8484`) and `GET /healthz`. Planned settings (names may
-still change):
+Every setting is a flag of `orrery` with an `ORRERY_*` environment variable
+(the flag wins), typed and validated at startup by
+`crates/orrery-server/src/config.rs`, which reports every invalid setting at
+once by name and never echoes a value. Secrets are hidden from `--help`,
+redacted in `Debug` output and left out of the startup log line. Settings
+marked *validated* are checked now and used by the components that later
+milestones add.
 
 | Setting | Purpose | Local default |
 | --- | --- | --- |
-| `ORRERY_CLICKHOUSE_URL` | ClickHouse HTTP endpoint | `http://127.0.0.1:18123` (see `deploy/.env.example`) |
-| `ORRERY_DATABASE_URL` | Postgres connection URL | `postgres://...@127.0.0.1:15432/orrery` |
-| `ORRERY_BLOB_URL` | Blob store root (`file://` or `s3://`) | `file://./.orrery/blobs` |
-| `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener | `127.0.0.1:4317` |
-| `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption | none (required once a credential is stored) |
-| `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key` | `local` when listening on loopback |
-| `ORRERY_WORKER_TOKEN` | Shared secret for the worker API | generated per process in `all` mode |
-| `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
-| `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
-| `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process | generated per process in `all` mode |
+| `ORRERY_ROLE` | Server role: `all`, `api`, `ingest`, `worker` | `all` |
+| `ORRERY_LISTEN` | HTTP listener | `127.0.0.1:8484` |
+| `ORRERY_CLICKHOUSE_URL` | ClickHouse HTTP endpoint (`http://` or `https://`, no credentials in the URL) | `http://127.0.0.1:18123` (see `deploy/.env.example`) |
+| `ORRERY_CLICKHOUSE_USER`, `ORRERY_CLICKHOUSE_PASSWORD` | ClickHouse credentials (the password is a secret) | `orrery` / `orrery-dev` |
+| `ORRERY_CLICKHOUSE_DATABASE` | Database holding orrery's tables (created by the migrations) | `orrery` |
+| `ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS` | Server-side time limit of one query (`max_execution_time`), at least 1,000 | `30000` |
+| `ORRERY_WRITER_MAX_BATCH_ROWS`, `ORRERY_WRITER_MAX_BATCH_BYTES`, `ORRERY_WRITER_FLUSH_INTERVAL_MS` | Group commit: a group is inserted at this many rows or bytes, or this long after its first write | `100000`, 8 MiB, `250` |
+| `ORRERY_WRITER_BUFFER_BYTES` | Bytes of queued and in-flight writes before writers wait (or get 429/503) | 256 MiB |
+| `ORRERY_WRITER_CONCURRENCY` | Inserts running at once ([benchmarks](benchmarks.md)) | `8` |
+| `ORRERY_DATABASE_URL` | Postgres connection URL (a secret: it may hold the password) | `postgres://...@127.0.0.1:15432/orrery` |
+| `ORRERY_DATABASE_MAX_CONNECTIONS` | Postgres pool size | `10` |
+| `ORRERY_MIGRATE` | Apply pending ClickHouse and Postgres migrations at startup | on in the `all` role, off otherwise |
+| `ORRERY_BLOB_URL` | Blob store root (`file://` or `s3://`); *validated* | `file://./.orrery/blobs` |
+| `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener; *validated* | `127.0.0.1:4317` |
+| `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption; *validated* | none (required once a credential is stored) |
+| `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused on other listeners; *validated* | `local` when listening on loopback |
+| `ORRERY_WORKER_TOKEN` | Shared secret for the worker API, at least 32 characters; required in the `api` role; *validated* | generated per process in `all` mode |
+| `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists; *validated* | unset |
+| `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs); *validated* | the request's scheme and host |
+| `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; *validated* | generated per process in `all` mode |
 
-Planned admin commands: migrations (`migrate`), archive replay (`replay`),
-OpenAPI export (`openapi`), and tenancy bootstrap (section 7):
+Commands are subcommands next to the server flags, which are global and may
+come before or after them: `orrery migrate` applies the ClickHouse and
+Postgres migrations and exits (implemented). Planned: archive replay
+(`replay`), OpenAPI export (`openapi`), and tenancy bootstrap (section 7):
 `admin create-organization`, `admin create-workspace` and
 `admin create-api-key`, which write to Postgres directly and print a new key
-once. **Open question:** their exact CLI shape (subcommands next to the
-current flag-only CLI).
+once.
+
+On SIGTERM or Ctrl-C the HTTP server stops taking requests, then the storage
+writer stores every buffered write before the process exits.
 
 ## 5. Request flows
 
@@ -279,6 +297,16 @@ sequenceDiagram
   after the raw archive segment and the ClickHouse insert containing the
   request have both succeeded (group commit). If either fails, the request
   fails with 5xx and the SDK retries.
+- **The storage side of the group commit** is the writer of
+  `orrery-storage`: concurrent writes are inserted together, one `INSERT`
+  per table, at 100,000 rows, 8 MiB or 250 ms after the group's first
+  write, with at most 8 inserts at once ([configuration](#configuration)).
+  Queued writes hold permits of a 256 MiB byte budget, so a full buffer
+  makes writers wait, or fail at once with an overload error that ingest
+  turns into 429/503. Client-side batching was measured against
+  ClickHouse `async_insert` and one insert per request: it sustains more
+  events per second with a steadier p99 under load, and it is the batching
+  the raw archive needs anyway ([benchmarks](benchmarks.md)).
 - **Duplicates:** `POST /runs` for a run whose start event already exists
   returns **409**, which the SDK treats as success. In `/runs/batch` and
   `/runs/multipart`, duplicate creates are dropped and the request succeeds.
@@ -582,7 +610,10 @@ schema is called stable.
   name; the bytes are in the blob store.
 
 Filters on merged values (status, latency, tokens, metadata) are applied after
-the merge (`HAVING`), which is fine at v1 volumes. Full-text matches can come
+the merge (`HAVING`), which is fine at v1 volumes. A list page is chosen by
+merging only the columns its filter and order need, and the list columns
+(previews, tags, metadata, usage) are merged for the page's keys alone
+(late materialization; [benchmarks](benchmarks.md)). Full-text matches can come
 from an older event whose value was later overwritten; this is rare (inputs and
 outputs are usually set once) and accepted.
 
@@ -1054,12 +1085,20 @@ plus blob lifecycle rules).
 
 ### 16.3 A custom storage engine behind the Storage trait
 
-- `orrery-storage` exposes a `Storage` trait: append events, query runs with
-  the filter AST, load a trace, search, stats, feedback writes and reads. All
-  queries are time-bounded and workspace-scoped. ClickHouse is the first
-  implementation; no ClickHouse SQL exists outside this crate.
+- `orrery-storage` exposes a `Storage` trait (implemented): grouped durable
+  writes of events, feedback rows and attachments with backpressure, run
+  detail and stored identities, runs queries with the filter AST, full-text
+  search, sort and cursors, changed runs since a receive watermark, trace
+  trees, threads, project stats, and feedback writes, reads, lists and
+  stats. Every call takes a `WorkspaceScope` and every query is bounded (by
+  time, ids or a watermark). ClickHouse is the first implementation; no
+  ClickHouse SQL exists outside this crate, and no ClickHouse type appears
+  in the trait.
 - A conformance test suite defines the trait's behavior (merge semantics,
-  filters, pagination, search) and runs against every implementation.
+  filters, pagination, search) and runs against every implementation. The
+  ClickHouse tests compare every read with the reference merge of
+  `orrery-core` (`MergedRun::merge`) and every filter with a plain-Rust
+  evaluation, so another engine can reuse them.
 - Migration path to a Rust + S3 engine (DataFusion, Parquet, later Vortex):
   replay the raw archive into the new engine, dual-write new events, compare
   query results with shadow reads, then cut over per workspace. Payloads
@@ -1071,7 +1110,9 @@ Collected from the sections above:
 
 1. Whether `--role all` supervises a local `orrery-worker` subprocess
    ([section 4](#4-the-orrery-binary-and-its-roles)).
-2. CLI shape of the admin commands ([section 4](#configuration)).
+2. Resolved: commands are subcommands next to the global server flags
+   (`orrery migrate`); the admin commands follow the same shape
+   ([section 4](#configuration)).
 3. Target kinds for orrery's own experiment runner
    ([section 5.5](#55-offline-experiment)).
 4. Resolved: the OTel-to-run id mapping follows the LangSmith SDK's hybrid
