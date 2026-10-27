@@ -65,7 +65,7 @@ Use **ClickHouse (26.x)** as the v1 trace store, accessed only through the
 - **Search** uses the ClickHouse text index on the payload text columns of
   `run_events` (full values, or previews of offloaded values).
 - **Payloads over 64 KiB are offloaded** to the blob store, and every raw
-  ingested request is archived (ADR 0006).
+  ingested request is archived ([ADR 0006](0006-payload-offload-and-raw-event-archive.md)).
 - **Engine-independence rules:** no ClickHouse SQL outside `orrery-storage`;
   every query is workspace-scoped and time-bounded; filters are passed as an
   AST, never as SQL strings; event semantics are defined in `orrery-core`, not
@@ -79,7 +79,7 @@ Use **ClickHouse (26.x)** as the v1 trace store, accessed only through the
 
 ### Replay and fallback strategy
 
-The raw event archive (ADR 0006) is the source of truth from which any trace
+The raw event archive ([ADR 0006](0006-payload-offload-and-raw-event-archive.md)) is the source of truth from which any trace
 store can be rebuilt; ClickHouse holds a derived, rebuildable projection.
 
 - **Schema changes:** create the new tables, replay the archive into them, swap.

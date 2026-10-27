@@ -160,7 +160,7 @@ flowchart LR
 | --- | --- | --- |
 | ClickHouse (26.x; 26.8 LTS locally) | `run_events` (append-only events), `runs` (merged state), `feedback` | Columnar analytics over high-volume, append-heavy trace data; text index (GA since 26.2) for search ([ADR 0003](adr/0003-clickhouse-with-an-event-model.md)) |
 | Postgres 18 | Organizations, workspaces, projects, API keys, datasets, examples and versions, evaluators, rules, annotation queues, provider credentials, the job queue | Transactional metadata with constraints; `FOR UPDATE SKIP LOCKED` queue on the same database ([ADR 0004](adr/0004-postgres-for-metadata-and-the-job-queue.md)) |
-| Blob store (`object_store`: local filesystem now, S3 later) | Offloaded payload fields (> 64 KiB), attachments, the raw event archive, large example payloads | Keeps large bytes out of ClickHouse; the archive is the replay source (ADR 0006) |
+| Blob store (`object_store`: local filesystem now, S3 later) | Offloaded payload fields (> 64 KiB), attachments, the raw event archive, large example payloads | Keeps large bytes out of ClickHouse; the archive is the replay source ([ADR 0006](adr/0006-payload-offload-and-raw-event-archive.md)) |
 
 ### Crates and packages
 
