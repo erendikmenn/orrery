@@ -3,3 +3,9 @@
 //! Persists run events and serves run, trace and statistics queries. The
 //! first implementation targets ClickHouse; everything engine-specific stays
 //! behind a storage trait so another engine can replace it later.
+//!
+//! The ClickHouse schema lives in `migrations/` and is applied by
+//! [`migrations::migrate`]. Its semantics (the run event model and the merge
+//! rule) are specified in `docs/contracts/data-model.md`.
+
+pub mod migrations;
