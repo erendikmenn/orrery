@@ -554,6 +554,8 @@ async fn end_wins_an_event_time_tie_with_start() {
     assert_eq!(get(&row, "tags"), &json!(["end"]));
     assert_eq!(get(&row, "name"), "js-run");
     assert_eq!(get(&row, "status"), "success");
+    // The end precedes the start by 1 µs; latency is clamped at 0.
+    assert_eq!(get(&row, "latency_ms"), 0.0);
 
     db.drop().await;
 }

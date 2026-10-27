@@ -311,7 +311,7 @@ Computed at read time by `runs_merged` / `trace_runs`, never stored:
 | --- | --- |
 | `status` | `error` if `error` is set; else `success` if `end_time` is set; else `pending`. Later: `zombie` when the run has heartbeats, no `end_time`, and `last_heartbeat_at` is older than the project's `heartbeat_ttl_seconds`. |
 | `is_root` | `parent_run_id IS NULL` |
-| `latency_ms` | `end_time - start_time` in milliseconds (Float64), NULL while open |
+| `latency_ms` | `end_time - start_time` in milliseconds (Float64), at least 0 (a JS `end_time` can precede its `start_time` by under a millisecond, [5.2](#52-event-time)), NULL while open |
 | `has_start` | a LangSmith create was received |
 | `event_count` | number of events (including duplicates) |
 | `first_event_time`, `last_event_time` | min / max `event_time` |

@@ -112,9 +112,11 @@ SELECT
     *,
     multiIf(isNotNull(error_preview), 'error', isNotNull(end_time), 'success', 'pending') AS status,
     isNull(parent_run_id) AS is_root,
+    -- Clamped at 0: a JS end_time (whole milliseconds) can precede its
+    -- start_time (milliseconds plus a counter as microseconds).
     if(
         isNotNull(end_time),
-        (toUnixTimestamp64Micro(assumeNotNull(end_time)) - toUnixTimestamp64Micro(start_time)) / 1000.,
+        greatest(toUnixTimestamp64Micro(assumeNotNull(end_time)) - toUnixTimestamp64Micro(start_time), 0) / 1000.,
         NULL
     ) AS latency_ms,
     nullIf(last_heartbeat_time, toDateTime64(0, 6, 'UTC')) AS last_heartbeat_at
