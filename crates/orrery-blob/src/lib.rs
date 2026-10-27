@@ -1,5 +1,21 @@
 //! Blob store.
 //!
-//! Offloaded large inputs/outputs and the append-only archive of every raw
-//! ingested event. Backed by `object_store`: the local filesystem today, S3
-//! later.
+//! Large payloads, attachments and the append-only archive of every raw
+//! ingested request live in a blob store (`docs/architecture.md` sections
+//! 6.5 and 6.6, `docs/contracts/data-model.md` section 8), never in the
+//! trace engine. [`BlobStore`] runs on `object_store`: the local filesystem
+//! in local mode, S3 (or an S3-compatible service) in deployments.
+//!
+//! Every key starts with its kind and the workspace id ([`keys`]), and
+//! every read that a client can trigger is checked against the caller's
+//! workspace.
+
+mod error;
+mod http;
+pub mod keys;
+mod payload;
+mod store;
+
+pub use error::BlobError;
+pub use payload::MAX_FETCH_BYTES;
+pub use store::BlobStore;

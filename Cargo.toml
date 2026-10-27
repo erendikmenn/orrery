@@ -23,6 +23,15 @@ orrery-storage = { path = "crates/orrery-storage" }
 # Async runtime and HTTP / gRPC
 async-trait = "0.1.89"
 axum = "0.8.9"
+bytes = "1.12"
+http = "1.5"
+http-body-util = "0.1.5"
+hyper = "1.12"
+# The blob store's HTTP client: ring and the system's root certificates,
+# like sqlx (no reqwest, aws-lc-rs or bundled root certificates).
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2", "native-tokio", "ring", "tls12", "logging"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "tokio"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 prost = "0.14"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal"] }
 tonic = "0.14"
@@ -33,7 +42,7 @@ opentelemetry-proto = { version = "0.33", default-features = false, features = [
 
 # Storage
 clickhouse = { version = "0.15", features = ["uuid", "chrono"] }
-object_store = "0.14"
+object_store = { version = "0.14", default-features = false }
 sqlx = { version = "0.9", default-features = false, features = [
     "postgres",
     "runtime-tokio",
@@ -55,10 +64,12 @@ zeroize = { version = "1.9", features = ["derive"] }
 zstd = "0.14"
 
 # Hashing and signing
+blake3 = "1.8"
 sha2 = "0.11"
 subtle = "2.6"
 
 # Testing
+tempfile = "3.23"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # Errors, CLI, observability, configuration

@@ -1,0 +1,238 @@
+//! Blob key layout (`docs/contracts/data-model.md` section 8.3).
+//!
+//! Every key starts with its kind and the workspace id, so a tenant's
+//! blobs can be listed and deleted by prefix and a key can be checked
+//! against the caller's workspace before it is read ([`workspace_of`]).
+//! Dates are UTC: a run's blobs use the date of its identity `start_time`
+//! (the run's ClickHouse partition month), archive segments the hour they
+//! were received.
+
+use chrono::{Datelike as _, Timelike as _};
+use orrery_core::ids::{DatasetId, EventId, ExampleId, WorkspaceId, WorkspaceScope};
+use orrery_core::run::{PayloadField, RunIdentity};
+use orrery_core::time::Timestamp;
+use uuid::Uuid;
+
+/// The kind segment of run payload keys.
+pub const PAYLOADS: &str = "payloads";
+/// The kind segment of run attachment keys.
+pub const ATTACHMENTS: &str = "attachments";
+/// The kind segment of example payload and attachment keys.
+pub const EXAMPLES: &str = "examples";
+/// The kind segment of raw archive segments (followed by the format
+/// version).
+pub const ARCHIVE: &str = "archive";
+/// The archive format version in archive keys.
+pub const ARCHIVE_VERSION: &str = "v1";
+
+/// A payload field of a dataset example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExampleField {
+    /// The example's inputs.
+    Inputs,
+    /// The example's reference outputs.
+    Outputs,
+}
+
+impl ExampleField {
+    /// The field name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inputs => "inputs",
+            Self::Outputs => "outputs",
+        }
+    }
+}
+
+fn date_path(at: Timestamp) -> String {
+    let at = at.to_datetime();
+    format!("{:04}/{:02}/{:02}", at.year(), at.month(), at.day())
+}
+
+/// `payloads/{workspace}/{yyyy}/{mm}/{dd}/{run}/{event}/{field}.json.zst`
+pub fn payload_key(identity: &RunIdentity, event_id: EventId, field: PayloadField) -> String {
+    format!(
+        "{PAYLOADS}/{}/{}/{}/{}/{}.json.zst",
+        identity.workspace_id,
+        date_path(identity.start_time),
+        identity.run_id,
+        event_id,
+        field.as_str()
+    )
+}
+
+/// `attachments/{workspace}/{yyyy}/{mm}/{dd}/{run}/{event}/{part_index}`
+pub fn attachment_key(identity: &RunIdentity, event_id: EventId, part_index: u32) -> String {
+    format!(
+        "{ATTACHMENTS}/{}/{}/{}/{}/{part_index}",
+        identity.workspace_id,
+        date_path(identity.start_time),
+        identity.run_id,
+        event_id
+    )
+}
+
+/// `examples/{workspace}/{dataset}/{example}/{version}/{field}.json.zst`
+pub fn example_payload_key(
+    scope: &WorkspaceScope,
+    dataset_id: DatasetId,
+    example_id: ExampleId,
+    version: u64,
+    field: ExampleField,
+) -> String {
+    format!(
+        "{EXAMPLES}/{}/{dataset_id}/{example_id}/{version}/{}.json.zst",
+        scope.workspace_id(),
+        field.as_str()
+    )
+}
+
+/// `examples/{workspace}/{dataset}/{example}/{version}/attachments/{part_index}`
+pub fn example_attachment_key(
+    scope: &WorkspaceScope,
+    dataset_id: DatasetId,
+    example_id: ExampleId,
+    version: u64,
+    part_index: u32,
+) -> String {
+    format!(
+        "{EXAMPLES}/{}/{dataset_id}/{example_id}/{version}/attachments/{part_index}",
+        scope.workspace_id()
+    )
+}
+
+/// `archive/v1/{workspace}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment}.seg.zst`
+pub fn archive_segment_key(
+    workspace_id: WorkspaceId,
+    received_at: Timestamp,
+    node: &str,
+    segment_id: Uuid,
+) -> String {
+    let hour = received_at.to_datetime().hour();
+    format!(
+        "{ARCHIVE}/{ARCHIVE_VERSION}/{workspace_id}/{}/{hour:02}/{node}-{}.seg.zst",
+        date_path(received_at),
+        segment_id.as_hyphenated()
+    )
+}
+
+/// The workspace a key belongs to, if it is a key of a known kind.
+pub fn workspace_of(key: &str) -> Option<WorkspaceId> {
+    let mut segments = key.split('/');
+    let workspace = match segments.next()? {
+        PAYLOADS | ATTACHMENTS | EXAMPLES => segments.next()?,
+        ARCHIVE => {
+            if segments.next()? != ARCHIVE_VERSION {
+                return None;
+            }
+            segments.next()?
+        }
+        _ => return None,
+    };
+    // Only the canonical hyphenated form, so one workspace has one prefix.
+    let id = Uuid::try_parse(workspace).ok()?;
+    (id.as_hyphenated().to_string() == workspace).then(|| WorkspaceId::from_uuid(id))
+}
+
+/// Whether `key` belongs to the workspace of `scope`.
+pub fn belongs_to(key: &str, scope: &WorkspaceScope) -> bool {
+    workspace_of(key) == Some(scope.workspace_id())
+}
+
+#[cfg(test)]
+mod tests {
+    use orrery_core::ids::{ProjectId, TraceId};
+
+    use super::*;
+
+    fn identity() -> RunIdentity {
+        RunIdentity {
+            workspace_id: "01a17e76-9c64-738e-9cc4-e33934b7a2de".parse().unwrap(),
+            project_id: ProjectId::new_v7(),
+            trace_id: TraceId::new_v7(),
+            run_id: "01a17e76-0000-7000-8000-000000000001".parse().unwrap(),
+            start_time: Timestamp::parse("2026-03-04T05:06:07.123456Z").unwrap(),
+        }
+    }
+
+    #[test]
+    fn run_keys_follow_the_layout() {
+        let event: EventId = "01a17e76-0000-7000-8000-000000000002".parse().unwrap();
+        assert_eq!(
+            payload_key(&identity(), event, PayloadField::Outputs),
+            "payloads/01a17e76-9c64-738e-9cc4-e33934b7a2de/2026/03/04/\
+             01a17e76-0000-7000-8000-000000000001/01a17e76-0000-7000-8000-000000000002/\
+             outputs.json.zst"
+        );
+        assert_eq!(
+            attachment_key(&identity(), event, 3),
+            "attachments/01a17e76-9c64-738e-9cc4-e33934b7a2de/2026/03/04/\
+             01a17e76-0000-7000-8000-000000000001/01a17e76-0000-7000-8000-000000000002/3"
+        );
+    }
+
+    #[test]
+    fn example_and_archive_keys_follow_the_layout() {
+        let scope = WorkspaceScope::new(identity().workspace_id);
+        let dataset: DatasetId = "01a17e76-0000-7000-8000-00000000000d".parse().unwrap();
+        let example: ExampleId = "01a17e76-0000-7000-8000-00000000000e".parse().unwrap();
+        assert_eq!(
+            example_payload_key(&scope, dataset, example, 7, ExampleField::Inputs),
+            "examples/01a17e76-9c64-738e-9cc4-e33934b7a2de/01a17e76-0000-7000-8000-00000000000d/\
+             01a17e76-0000-7000-8000-00000000000e/7/inputs.json.zst"
+        );
+        assert_eq!(
+            example_attachment_key(&scope, dataset, example, 7, 0),
+            "examples/01a17e76-9c64-738e-9cc4-e33934b7a2de/01a17e76-0000-7000-8000-00000000000d/\
+             01a17e76-0000-7000-8000-00000000000e/7/attachments/0"
+        );
+        let segment = Uuid::parse_str("01a17e76-0000-7000-8000-0000000000ff").unwrap();
+        assert_eq!(
+            archive_segment_key(
+                scope.workspace_id(),
+                Timestamp::parse("2026-10-27T17:44:24Z").unwrap(),
+                "node-1",
+                segment
+            ),
+            "archive/v1/01a17e76-9c64-738e-9cc4-e33934b7a2de/2026/10/27/17/\
+             node-1-01a17e76-0000-7000-8000-0000000000ff.seg.zst"
+        );
+    }
+
+    #[test]
+    fn keys_name_their_workspace() {
+        let id = identity();
+        let scope = WorkspaceScope::new(id.workspace_id);
+        let other = WorkspaceScope::new(WorkspaceId::new_v7());
+        let event = EventId::new_v7();
+        let keys = [
+            payload_key(&id, event, PayloadField::Inputs),
+            attachment_key(&id, event, 0),
+            example_payload_key(
+                &scope,
+                DatasetId::new_v7(),
+                ExampleId::new_v7(),
+                1,
+                ExampleField::Outputs,
+            ),
+            archive_segment_key(id.workspace_id, Timestamp::now(), "n", Uuid::now_v7()),
+        ];
+        for key in &keys {
+            assert_eq!(workspace_of(key), Some(id.workspace_id), "{key}");
+            assert!(belongs_to(key, &scope));
+            assert!(!belongs_to(key, &other));
+        }
+        let ws = id.workspace_id.to_string();
+        for key in [
+            String::new(),
+            format!("other/{ws}/x"),
+            format!("archive/v2/{ws}/x"),
+            "payloads/not-a-uuid/x".to_owned(),
+            format!("payloads/{}/x", ws.to_uppercase()),
+            format!("payloads/{}/x", ws.replace('-', "")),
+            "payloads".to_owned(),
+        ] {
+            assert_eq!(workspace_of(&key), None, "{key}");
+        }
+    }
+}
