@@ -139,14 +139,27 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
         migrate(&config).await?;
     }
 
-    let listener = TcpListener::bind(config.listen)
-        .await
-        .with_context(|| format!("failed to bind {}", config.listen))?;
-    let addr = listener.local_addr()?;
-    tracing::info!(role = %config.role, %addr, "orrery listening");
-    serve(listener, shutdown_signal()).await?;
-    tracing::info!("orrery stopped");
-    Ok(())
+    // Every role reads or writes traces. The handle opens connections
+    // lazily; its writer must be flushed before the process exits.
+    let storage =
+        ClickHouseStorage::new(config.clickhouse.clone()).context("invalid ClickHouse settings")?;
+
+    let served = async {
+        let listener = TcpListener::bind(config.listen)
+            .await
+            .with_context(|| format!("failed to bind {}", config.listen))?;
+        let addr = listener.local_addr()?;
+        tracing::info!(role = %config.role, %addr, "orrery listening");
+        serve(listener, shutdown_signal()).await?;
+        anyhow::Ok(())
+    }
+    .await;
+
+    // Graceful shutdown: the HTTP server has stopped taking requests;
+    // store every buffered write before exiting.
+    storage.shutdown().await;
+    tracing::info!("storage flushed; orrery stopped");
+    served
 }
 
 /// Resolves on Ctrl-C, or on SIGTERM on Unix.
