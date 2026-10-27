@@ -3,7 +3,9 @@
 //!
 //! - [`info`]: `GET /info`, served by every role, without authentication.
 //! - [`ingest`]: `POST /runs`, `PATCH /runs/{id}`, `POST /runs/batch` and
-//!   `POST /runs/multipart`, in the processes that run ingest.
+//!   `POST /runs/multipart`, in the processes that run ingest, which also
+//!   serve [`runs`]: `GET /runs/{id}` (the `/langsmith/runs` prefix is
+//!   routed to them as a whole).
 //!
 //! Every other path under `/langsmith` is answered **501** with a JSON
 //! `detail`, never 404: the SDKs read a 404 from `/runs/multipart` as
@@ -11,10 +13,11 @@
 
 pub mod info;
 pub mod ingest;
+pub mod runs;
 
 use axum::Router;
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, get, post};
 use orrery_core::error::ErrorCode;
 
 use crate::error::LangSmithError;
@@ -37,7 +40,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             .route("/langsmith/runs", post(ingest::create_run))
             .route("/langsmith/runs/batch", post(ingest::batch))
             .route("/langsmith/runs/multipart", post(ingest::multipart))
-            .route("/langsmith/runs/{run_id}", patch(ingest::update_run));
+            .route(
+                "/langsmith/runs/{run_id}",
+                get(runs::read_run).patch(ingest::update_run),
+            );
     }
     router
         .route("/langsmith", any(not_implemented))

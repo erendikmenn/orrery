@@ -1,5 +1,6 @@
-//! The LangSmith ingest endpoints over HTTP, against real ClickHouse and
-//! Postgres (`docs/contracts/langsmith-compat.md` sections 2 to 4).
+//! The LangSmith-compatible endpoints over HTTP, against real ClickHouse
+//! and Postgres (`docs/contracts/langsmith-compat.md` sections 2 to 4 and
+//! 9).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +9,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use orrery_api::{AppParts, AppState, AuthConfig, AuthMode, Authenticator};
-use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore};
-use orrery_core::ids::{RunId, WorkspaceScope};
+use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore, UrlSigner};
+use orrery_core::ids::{FeedbackId, RunId, WorkspaceScope};
+use orrery_core::secret::SecretBytes;
 use orrery_core::time::Timestamp;
 use orrery_ingest::testing::{Multipart, dotted_order, gzip, zstd};
 use orrery_ingest::{IngestConfig, IngestStores, LangSmithIngest};
@@ -23,6 +25,7 @@ use url::Url;
 struct Fixture {
     ch: TestClickHouse,
     pg: TestDatabase,
+    blob: BlobStore,
     archive: Arc<ArchiveWriter>,
     ingest: LangSmithIngest,
     scope: WorkspaceScope,
@@ -61,7 +64,7 @@ impl Fixture {
             IngestStores {
                 storage: Arc::new(ch.storage.clone()),
                 meta: pg.meta.clone(),
-                blob,
+                blob: blob.clone(),
                 archive: Arc::clone(&archive),
             },
             IngestConfig::default(),
@@ -69,6 +72,7 @@ impl Fixture {
         Self {
             ch,
             pg,
+            blob,
             archive,
             ingest,
             scope,
@@ -80,11 +84,10 @@ impl Fixture {
     /// The process's router; `with_ingest` false is a process of the
     /// `api` role.
     fn router(&self, with_ingest: bool) -> Router {
-        let blob = BlobStore::in_memory();
         orrery_api::router(AppState::new(AppParts {
             storage: Arc::new(self.ch.storage.clone()),
             meta: self.pg.meta.clone(),
-            blob,
+            blob: self.blob.clone(),
             archive: Arc::clone(&self.archive),
             auth: Arc::new(Authenticator::new(
                 self.pg.meta.clone(),
@@ -92,7 +95,7 @@ impl Fixture {
                 AuthConfig::default(),
             )),
             ingest: with_ingest.then(|| self.ingest.clone()),
-            url_signer: None,
+            url_signer: Some(UrlSigner::new(&SecretBytes::new(vec![7; 32])).unwrap()),
             public_url: None,
         }))
     }
@@ -283,5 +286,172 @@ async fn authentication_and_unimplemented_endpoints() {
     let key = [("x-api-key", f.key.as_str())];
     let (status, _, _) = send(&api_role, empty("POST", "/langsmith/runs/multipart", &key)).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    f.drop().await;
+}
+
+async fn get_run(router: &Router, key: &str, id: &str) -> (StatusCode, Value) {
+    let request = Request::get(format!("/langsmith/runs/{id}"))
+        .header("x-api-key", key)
+        .header(header::HOST, "orrery.test")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body, _) = send(router, request).await;
+    (status, body)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn runs_read_back_in_the_langsmith_shape() {
+    let f = Fixture::new().await;
+    let router = f.router(true);
+    let (root, child) = (RunId::new_v7(), RunId::new_v7());
+    let (root_start, child_start) = (now_minus(10), now_minus(9));
+    let root_order = dotted_order(None, root_start, root);
+    let child_order = dotted_order(Some(&root_order), child_start, child);
+    let big = "x".repeat(70_000);
+    let child_post = json!({
+        "id": child.to_string(), "trace_id": root.to_string(), "dotted_order": child_order,
+        "parent_run_id": root.to_string(), "name": "llm", "run_type": "llm",
+        "start_time": child_start.to_rfc3339(), "session_name": "reads",
+    });
+    let mut child_patch = child_post.clone();
+    child_patch["end_time"] = json!(now_minus(8).to_rfc3339());
+    let feedback = FeedbackId::new_v7();
+    let multipart = Multipart::new()
+        .json(&format!("post.{root}"), &{
+            let mut root_run = run(root, root_start);
+            root_run["session_name"] = json!("reads");
+            root_run
+        })
+        .json(&format!("post.{child}"), &child_post)
+        .json(&format!("post.{child}.inputs"), &json!({"prompt": "hi"}))
+        .part(&format!("attachment.{child}.notes"), "text/plain; length=5", b"hello")
+        .json(&format!("patch.{child}"), &child_patch)
+        .json(
+            &format!("patch.{child}.outputs"),
+            &json!({"text": big, "usage_metadata": {
+                "input_tokens": 3, "output_tokens": 4, "total_tokens": 7,
+                "input_token_details": {"cache_read": 2}, "total_cost": 0.25,
+            }}),
+        )
+        .json(
+            &format!("feedback.{feedback}"),
+            &json!({"run_id": child.to_string(), "trace_id": root.to_string(), "key": "good", "score": true}),
+        );
+    let content_type = multipart.content_type();
+    let request = Request::post("/langsmith/runs/multipart")
+        .header("x-api-key", &f.key)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(multipart.finish()))
+        .unwrap();
+    assert_eq!(send(&router, request).await.0, StatusCode::ACCEPTED);
+
+    let (status, body) = get_run(&router, &f.key, &child.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "reads")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(body["id"], child.to_string());
+    assert_eq!(body["name"], "llm");
+    assert_eq!(body["run_type"], "llm");
+    assert_eq!(body["status"], "success");
+    assert_eq!(body["trace_id"], root.to_string());
+    assert_eq!(body["parent_run_id"], root.to_string());
+    assert_eq!(body["parent_run_ids"], json!([root.to_string()]));
+    assert_eq!(body["dotted_order"], child_order);
+    assert_eq!(body["session_id"], project.id.to_string());
+    assert_eq!(body["inputs"], json!({"prompt": "hi"}));
+    // The outputs were offloaded; the full value comes back.
+    assert_eq!(body["outputs"]["text"].as_str().unwrap().len(), 70_000);
+    assert_eq!(
+        (
+            body["prompt_tokens"].clone(),
+            body["completion_tokens"].clone(),
+            body["total_tokens"].clone()
+        ),
+        (json!(3), json!(4), json!(7))
+    );
+    assert_eq!(body["prompt_token_details"], json!({"cache_read": 2}));
+    assert_eq!(body["total_cost"], json!(0.25));
+    assert_eq!(body["feedback_stats"]["good"]["n"], 1);
+    assert!(body["app_path"].is_null());
+    let attachment = &body["s3_urls"]["attachment.notes"];
+    assert_eq!(attachment["mime_type"], "text/plain");
+    let url = attachment["presigned_url"].as_str().unwrap();
+    let path = url.strip_prefix("http://orrery.test").unwrap();
+    let response = router
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"hello");
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn incomplete_runs_never_read_with_null_required_fields() {
+    let f = Fixture::new().await;
+    let router = f.router(true);
+    // The end of a run whose create has not arrived.
+    let early = RunId::new_v7();
+    let start = now_minus(6);
+    let patch = json!({
+        "id": early.to_string(), "trace_id": early.to_string(),
+        "dotted_order": dotted_order(None, start, early), "end_time": now_minus(5).to_rfc3339(),
+        "session_name": "incomplete",
+    });
+    let request = Request::post("/langsmith/runs/batch")
+        .header("x-api-key", &f.key)
+        .body(Body::from(
+            serde_json::to_vec(&json!({"patch": [patch]})).unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(send(&router, request).await.0, StatusCode::ACCEPTED);
+    let (status, body) = get_run(&router, &f.key, &early.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "");
+    assert_eq!(body["run_type"], "chain");
+    assert_eq!(body["inputs"], json!({}));
+    assert_eq!(body["status"], "success");
+    assert_eq!(body["dotted_order"], dotted_order(None, start, early));
+
+    // A manual child of an unknown parent stores no dotted_order; it is
+    // derived from the trace.
+    let (orphan, parent) = (RunId::new_v7(), RunId::new_v7());
+    let create = json!({
+        "id": orphan.to_string(), "parent_run_id": parent.to_string(),
+        "start_time": start.to_rfc3339(), "name": "orphan",
+    });
+    let request = Request::post("/langsmith/runs")
+        .header("x-api-key", &f.key)
+        .body(Body::from(serde_json::to_vec(&create).unwrap()))
+        .unwrap();
+    assert_eq!(send(&router, request).await.0, StatusCode::ACCEPTED);
+    let (status, body) = get_run(&router, &f.key, &orphan.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    let derived = body["dotted_order"].as_str().unwrap();
+    assert!(derived.ends_with(&orphan.to_string()), "{derived}");
+    assert_eq!(body["parent_run_id"], parent.to_string());
+
+    let (status, body) = get_run(&router, &f.key, &RunId::new_v7().to_string()).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::NOT_FOUND, json!({"detail": "run not found"}))
+    );
+    let (status, _) = get_run(&router, &f.key, "nope").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let request = Request::get(format!("/langsmith/runs/{orphan}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&router, request).await.0, StatusCode::UNAUTHORIZED);
     f.drop().await;
 }
