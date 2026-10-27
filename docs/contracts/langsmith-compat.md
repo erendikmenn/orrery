@@ -399,8 +399,18 @@ operations without `trace_id`/`dotted_order` (manual `create_run` /
 - `POST /runs`: one operation as JSON (`client.py › _create_run_non_batch`;
   JS `createRun`). **202** `{}`; **409** if a start event for this run id
   already exists in the workspace (Python ignores 409; JS surfaces it). If
-  `trace_id`/`dotted_order` are absent, orrery treats the run as a root:
-  `trace_id = id`, `dotted_order` = its own segment from `start_time`.
+  `trace_id`/`dotted_order` are absent (a manual `create_run`, which never
+  fills them):
+  - without `parent_run_id`, the run is a root: `trace_id = id`,
+    `dotted_order` = its own segment from `start_time`;
+  - with `parent_run_id`, orrery looks up the parent's identity (the lookup
+    `PATCH` uses, [data-model.md 3.1](data-model.md#31-run-identity)) and
+    places the run in the parent's trace: `trace_id` = the parent's,
+    `dotted_order` = the parent's `dotted_order`, `.`, and the run's own
+    segment. A non-batched parent was acknowledged before the child was
+    sent, so it is normally found; only if the parent is unknown does the
+    run start its own trace (`trace_id = id`), keeping `parent_run_id` so the
+    trace view shows it under a placeholder.
 - `PATCH /runs/{run_id}`: one operation as JSON (`_update_run_non_batch`;
   JS `updateRun`). The path id wins over a body `id`. `end_time` is always
   present from the SDK. **202** `{}`. If the body lacks `trace_id` or
@@ -801,7 +811,9 @@ JS SDK at the versions above and cover, against a real orrery:
 2. Fallback: an orrery configured with `use_multipart_endpoint: false` still
    ingests through `/runs/batch`.
 3. `auto_batch_tracing=False` with `POST /runs`, `PATCH /runs/{id}` and a
-   duplicate `POST /runs` (409 ignored by Python).
+   duplicate `POST /runs` (409 ignored by Python), and a manual
+   `create_run(..., parent_run_id=…)` without `trace_id`/`dotted_order` that
+   lands in its parent's trace.
 4. Project create/read/update/list, including 409 on a duplicate name and
    null-ignoring PATCH.
 5. Dataset and example create/list/read/delete through multipart from both
