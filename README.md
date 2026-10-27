@@ -56,3 +56,5 @@ Contributor and agent conventions (commit rules, checks, secrets policy) are in
   model and the open questions.
 - [Architecture decision records](docs/adr/README.md): what was decided, why,
   and which alternatives were rejected.
+- [Benchmarks](docs/benchmarks.md): storage ingest throughput and query
+  latency, how to rerun them, and the decisions they back.
