@@ -352,7 +352,7 @@ async fn example_revisions_answer_as_of_reads() {
         let pool = db.pool.clone();
         async move {
             sqlx::query_scalar::<_, String>(
-                "SELECT inputs ->> 'q' FROM example_revisions \
+                "SELECT inputs::json ->> 'q' FROM example_revisions \
                  WHERE dataset_id = $1 AND version_from <= $2 \
                    AND (version_to IS NULL OR version_to > $2)",
             )
@@ -389,6 +389,92 @@ async fn example_revisions_answer_as_of_reads() {
     .await
     .unwrap_err();
     assert!(err.to_string().contains("duplicate key"), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn example_payloads_keep_nul_characters() {
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name) VALUES ($1, 'ocr') RETURNING id",
+    )
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dataset_versions (dataset_id, version, workspace_id) VALUES ($1, 1, $2)",
+    )
+    .bind(dataset)
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let example: Uuid = sqlx::query_scalar(
+        "INSERT INTO examples (dataset_id, workspace_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(dataset)
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let insert = |inputs: &'static str, outputs: Option<&'static str>| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO example_revisions \
+                 (example_id, dataset_id, workspace_id, version_from, inputs, outputs) \
+                 VALUES ($1, $2, $3, 1, $4, $5)",
+            )
+            .bind(example)
+            .bind(dataset)
+            .bind(ws)
+            .bind(inputs)
+            .bind(outputs)
+            .execute(&pool)
+            .await
+        }
+    };
+    // jsonb rejects \u0000 ("unsupported Unicode escape sequence"); the JSON
+    // text columns keep it byte for byte.
+    let page = r#"{"page":"col1\u0000col2"}"#;
+    insert(page, Some(r#"{"label":"a\u0000b"}"#)).await.unwrap();
+    let stored: String =
+        sqlx::query_scalar("SELECT inputs FROM example_revisions WHERE example_id = $1")
+            .bind(example)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, page);
+    assert!(
+        sqlx::query("SELECT $1::jsonb")
+            .bind(page)
+            .execute(&db.pool)
+            .await
+            .is_err()
+    );
+
+    // Still JSON objects only.
+    sqlx::query("DELETE FROM example_revisions WHERE example_id = $1")
+        .bind(example)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for (inputs, outputs) in [
+        ("[1, 2]", None),
+        ("not json", None),
+        ("{}", Some("\"text\"")),
+    ] {
+        let err = insert(inputs, outputs).await.unwrap_err();
+        assert!(
+            err.to_string().contains("check constraint"),
+            "{inputs}: {err}"
+        );
+    }
 
     db.drop().await;
 }

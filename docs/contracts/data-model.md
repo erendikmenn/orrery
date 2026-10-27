@@ -617,7 +617,7 @@ queue).
 | `workspace_keys` | Per-workspace data keys wrapped with the master key (`master_key_id`, 48-byte `wrapped_key`, 12-byte `nonce`); one active per workspace. |
 | `provider_credentials` | BYOK endpoint (`base_url`, `default_model`, non-secret `extra_headers`) and `secret_ciphertext` + `secret_nonce` under `workspace_key_id`. No plaintext column (tested). |
 | `projects` | Tracing projects and experiments; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. |
-| `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions` | [section 11](#11-datasets-examples-and-experiments). Offloaded example payloads: JSON column NULL, `*_ref` pointer. |
+| `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions` | [section 11](#11-datasets-examples-and-experiments). Example `inputs` / `outputs` are canonical JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, because `jsonb` rejects `\u0000` (tested). Offloaded example payloads: JSON column NULL, `*_ref` pointer. In the `jsonb` columns (example `metadata`, project `extra`, dataset `metadata`), NUL characters are replaced by U+FFFD at write. |
 | `feedback_configs` | Per workspace and key: continuous, categorical or freeform. |
 | `evaluators` | `llm_judge` (prompt messages, output schema, model; requires a credential) or `code` (source, timeout). |
 | `evaluator_rules` | `project` (online: filter AST, sampling rate, watermark), `dataset` (every experiment of a dataset), `experiment` (one experiment). |

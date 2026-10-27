@@ -151,7 +151,11 @@ single-operation endpoints (`POST /runs`, `PATCH /runs/{id}`, `POST
   and keeps the rest of the value.
 - **NUL.** `\u0000` is valid JSON (Python serializes a NUL character as
   `"x\u0000y"`, common in PDF and OCR text). Run payloads keep it (ClickHouse
-  strings hold any byte; canonical JSON writes it as `\u0000`).
+  strings hold any byte; canonical JSON writes it as `\u0000`). Example
+  inputs and outputs are stored as JSON text, not `jsonb`, so they keep it
+  too; in the Postgres `jsonb` columns (example metadata, project `extra`,
+  dataset metadata), which reject `\u0000`, NUL is replaced by U+FFFD
+  ([data-model.md 12](data-model.md#12-postgres-schema)).
 - Invalid UTF-8 bytes in a JSON part are decoded as U+FFFD as well; a part
   that is not JSON at all invalidates its operation (dropped as above).
 

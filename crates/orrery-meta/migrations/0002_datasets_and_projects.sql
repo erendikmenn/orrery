@@ -65,15 +65,19 @@ CREATE TABLE examples (
 -- version V selects revisions with version_from <= V < coalesce(version_to,
 -- infinity). Payloads over 64 KiB are offloaded to the blob store: the JSON
 -- column is then NULL and the *_ref column holds the blob pointer.
+--
+-- inputs and outputs are canonical JSON text, not jsonb: they are stored and
+-- returned, never queried, and jsonb rejects \u0000, which examples built
+-- from PDF or OCR text contain (docs/contracts/langsmith-compat.md 2.5).
 CREATE TABLE example_revisions (
     example_id uuid NOT NULL,
     dataset_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
     version_from bigint NOT NULL,
     version_to bigint,
-    inputs jsonb,
+    inputs text CHECK (inputs IS JSON OBJECT),
     inputs_ref text,
-    outputs jsonb,
+    outputs text CHECK (outputs IS JSON OBJECT),
     outputs_ref text,
     metadata jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(metadata) = 'object'),
     splits text[] NOT NULL DEFAULT '{base}' CHECK (cardinality(splits) > 0),
