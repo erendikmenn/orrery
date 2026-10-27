@@ -29,7 +29,8 @@ const THREAD_AGGREGATES: &str = "assumeNotNull(thread_id) AS thread, \
     min(start_time) AS first_start_time, max(start_time) AS last_start_time, \
     max(end_time) AS last_end_time, \
     argMin(inputs_preview, (start_time, run_id)) AS first_inputs_preview, \
-    argMax(outputs_preview, (start_time, run_id)) AS last_outputs_preview";
+    argMax(outputs_preview, (start_time, run_id)) AS last_outputs_preview, \
+    groupArray(toString(run_id)) AS turn_runs, groupArray(toString(trace_id)) AS turn_traces";
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct ThreadRow {
@@ -41,17 +42,21 @@ struct ThreadRow {
     last_end_time: Option<i64>,
     first_inputs_preview: Option<String>,
     last_outputs_preview: Option<String>,
+    /// The run ids of the turns, aligned with `turn_traces`.
+    turn_runs: Vec<String>,
+    turn_traces: Vec<String>,
 }
 
 /// A turn of a thread.
-#[derive(Debug, clickhouse::Row, Deserialize)]
-struct TurnRow {
+struct Turn {
     thread: String,
-    #[serde(with = "clickhouse::serde::uuid")]
     run_id: Uuid,
-    #[serde(with = "clickhouse::serde::uuid")]
     trace_id: Uuid,
 }
+
+/// How many ids one follow-up query sends as a parameter (parameters
+/// travel in the request URL).
+const IDS_PER_QUERY: usize = 5_000;
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct TraceUsageRow {
@@ -81,8 +86,25 @@ fn nanos(sum: i128) -> Usd {
 }
 
 impl ThreadRow {
-    fn into_summary(self, project_id: ProjectId) -> ThreadSummary {
-        ThreadSummary {
+    /// The summary and the turns of the thread.
+    fn split(self, project_id: ProjectId) -> Result<(ThreadSummary, Vec<Turn>), StorageError> {
+        let turns = self
+            .turn_runs
+            .iter()
+            .zip(&self.turn_traces)
+            .map(|(run, trace)| {
+                Ok(Turn {
+                    thread: self.thread.clone(),
+                    run_id: run
+                        .parse()
+                        .map_err(|_| StorageError::Corrupt("turn run id".to_owned()))?,
+                    trace_id: trace
+                        .parse()
+                        .map_err(|_| StorageError::Corrupt("turn trace id".to_owned()))?,
+                })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        let summary = ThreadSummary {
             thread_id: self.thread,
             project_id,
             turn_count: self.turn_count,
@@ -95,8 +117,29 @@ impl ThreadRow {
             first_inputs_preview: self.first_inputs_preview,
             last_outputs_preview: self.last_outputs_preview,
             feedback_stats: BTreeMap::new(),
-        }
+        };
+        Ok((summary, turns))
     }
+}
+
+/// The turns a threads query counts: root runs of the project with a
+/// thread id, started in the range, matching the search if any.
+fn turn_conditions(params: &mut Params, project_id: ProjectId, query: &ThreadQuery) -> String {
+    let projects = params.projects(&[project_id]);
+    let from = params.time(query.time_range.from);
+    let to = params.time(query.time_range.to);
+    let mut turns = vec![
+        format!("project_id IN {projects}"),
+        format!("start_time >= {from}"),
+        format!("start_time < {to}"),
+        "is_root = 1".to_owned(),
+        "isNotNull(thread_id)".to_owned(),
+    ];
+    if let Some(text) = &query.search {
+        let scope = SearchScope { projects, from, to };
+        turns.push(search_runs(params, &scope, text));
+    }
+    turns.join(" AND ")
 }
 
 impl ClickHouseStorage {
@@ -110,20 +153,7 @@ impl ClickHouseStorage {
     ) -> Result<ThreadPage, StorageError> {
         query.validate()?;
         let mut params = Params::default();
-        let projects = params.projects(&[project_id]);
-        let from = params.time(query.time_range.from);
-        let to = params.time(query.time_range.to);
-        let mut turns = vec![
-            format!("project_id IN {projects}"),
-            format!("start_time >= {from}"),
-            format!("start_time < {to}"),
-            "is_root = 1".to_owned(),
-            "isNotNull(thread_id)".to_owned(),
-        ];
-        if let Some(text) = &query.search {
-            let scope = SearchScope { projects, from, to };
-            turns.push(search_runs(&mut params, &scope, text));
-        }
+        let turns = turn_conditions(&mut params, project_id, query);
         let mut having = vec!["1".to_owned()];
         if let Some(cursor) = &query.cursor {
             let position: ThreadPosition = cursor::decode(THREADS_CURSOR, cursor)?;
@@ -132,11 +162,10 @@ impl ClickHouseStorage {
             having.push(format!("(last_start_time, thread) < ({last}, {thread})"));
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit) + 1));
-        let turn_conditions = turns.join(" AND ");
         let sql = format!(
             "SELECT * FROM ( \
                SELECT {THREAD_AGGREGATES} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-               WHERE {turn_conditions} GROUP BY thread_id) \
+               WHERE {turns} GROUP BY thread_id) \
              WHERE {} ORDER BY last_start_time DESC, thread DESC LIMIT {limit}",
             having.join(" AND "),
         );
@@ -146,10 +175,13 @@ impl ClickHouseStorage {
             .fetch_all::<ThreadRow>()
             .await
             .map_err(|e| classify(&e))?;
-        let mut items: Vec<ThreadSummary> = rows
-            .into_iter()
-            .map(|row| row.into_summary(project_id))
-            .collect();
+        let mut items = Vec::with_capacity(rows.len());
+        let mut turns = Vec::new();
+        for row in rows.into_iter().take(query.limit as usize + 1) {
+            let (summary, mut thread_turns) = row.split(project_id)?;
+            items.push(summary);
+            turns.append(&mut thread_turns);
+        }
         let limit = query.limit as usize;
         let next_cursor = if items.len() > limit {
             items.truncate(limit);
@@ -165,42 +197,9 @@ impl ClickHouseStorage {
         } else {
             None
         };
-        self.complete_threads(scope, project_id, query, &mut items)
+        self.add_totals_and_feedback(scope, project_id, query.time_range.from, &turns, &mut items)
             .await?;
         Ok(Page { items, next_cursor })
-    }
-
-    /// Adds model-run totals and feedback stats to threads of a page.
-    async fn complete_threads(
-        &self,
-        scope: &WorkspaceScope,
-        project_id: ProjectId,
-        query: &ThreadQuery,
-        threads: &mut [ThreadSummary],
-    ) -> Result<(), StorageError> {
-        if threads.is_empty() {
-            return Ok(());
-        }
-        let names: Vec<String> = threads.iter().map(|t| t.thread_id.clone()).collect();
-        let mut params = Params::default();
-        let from = params.time(query.time_range.from);
-        let to = params.time(query.time_range.to);
-        let list = params.bind("Array(String)", Value::TextList(names.clone()));
-        let project = params.bind("UUID", Value::Text(project_id.to_string()));
-        let sql = format!(
-            "SELECT assumeNotNull(thread_id) AS thread, run_id, trace_id \
-             FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE project_id = {project} AND start_time >= {from} AND start_time < {to} \
-               AND is_root = 1 AND thread_id IN {list}"
-        );
-        let turns = params
-            .apply(self.client.query_raw(&sql))
-            .param("ws", scope.workspace_id().as_uuid().to_string())
-            .fetch_all::<TurnRow>()
-            .await
-            .map_err(|e| classify(&e))?;
-        self.add_totals_and_feedback(scope, project_id, query.time_range.from, &turns, threads)
-            .await
     }
 
     async fn add_totals_and_feedback(
@@ -208,43 +207,49 @@ impl ClickHouseStorage {
         scope: &WorkspaceScope,
         project_id: ProjectId,
         earliest: Timestamp,
-        turns: &[TurnRow],
+        turns: &[Turn],
         threads: &mut [ThreadSummary],
     ) -> Result<(), StorageError> {
+        if threads.is_empty() {
+            return Ok(());
+        }
         // Model runs of the turns' traces (children start at or after
         // their turn, so after the earliest turn).
-        let traces: Vec<String> = turns.iter().map(|t| t.trace_id.to_string()).collect();
-        let mut params = Params::default();
-        let project = params.bind("UUID", Value::Text(project_id.to_string()));
-        let from = params.time(earliest);
-        let list = params.bind("Array(UUID)", Value::TextList(traces));
-        let sql = format!(
-            "SELECT trace_id, sum(total_tokens) AS tokens, sum(total_cost) AS cost \
-             FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE project_id = {project} AND start_time >= {from} AND trace_id IN {list} \
-               AND run_type IN ('llm', 'embedding') \
-             GROUP BY trace_id"
-        );
-        let usage: HashMap<Uuid, TraceUsageRow> = params
-            .apply(self.client.query_raw(&sql))
-            .param("ws", scope.workspace_id().as_uuid().to_string())
-            .fetch_all::<TraceUsageRow>()
-            .await
-            .map_err(|e| classify(&e))?
-            .into_iter()
-            .map(|row| (row.trace_id, row))
-            .collect();
+        let mut usage: HashMap<Uuid, TraceUsageRow> = HashMap::new();
+        for chunk in turns.chunks(IDS_PER_QUERY) {
+            let traces: Vec<String> = chunk.iter().map(|t| t.trace_id.to_string()).collect();
+            let mut params = Params::default();
+            let project = params.bind("UUID", Value::Text(project_id.to_string()));
+            let from = params.time(earliest);
+            let list = params.bind("Array(UUID)", Value::TextList(traces));
+            let sql = format!(
+                "SELECT trace_id, sum(total_tokens) AS tokens, sum(total_cost) AS cost \
+                 FROM runs_merged(workspace_id = {{ws:UUID}}) \
+                 WHERE project_id = {project} AND start_time >= {from} AND trace_id IN {list} \
+                   AND run_type IN ('llm', 'embedding') \
+                 GROUP BY trace_id"
+            );
+            let rows = params
+                .apply(self.client.query_raw(&sql))
+                .param("ws", scope.workspace_id().as_uuid().to_string())
+                .fetch_all::<TraceUsageRow>()
+                .await
+                .map_err(|e| classify(&e))?;
+            usage.extend(rows.into_iter().map(|row| (row.trace_id, row)));
+        }
 
-        let run_ids: Vec<RunId> = turns.iter().map(|t| RunId::from_uuid(t.run_id)).collect();
         let thread_of_run: HashMap<String, &str> = turns
             .iter()
             .map(|t| (t.run_id.to_string(), t.thread.as_str()))
             .collect();
         let names: Vec<String> = threads.iter().map(|t| t.thread_id.clone()).collect();
         let mut stats: HashMap<String, StatsAccumulator> = HashMap::new();
-        for group in self.run_feedback_groups(scope, &run_ids).await? {
-            if let Some(thread) = thread_of_run.get(&group.group) {
-                group.add_to(stats.entry((*thread).to_owned()).or_default());
+        for chunk in turns.chunks(IDS_PER_QUERY) {
+            let run_ids: Vec<RunId> = chunk.iter().map(|t| RunId::from_uuid(t.run_id)).collect();
+            for group in self.run_feedback_groups(scope, &run_ids).await? {
+                if let Some(thread) = thread_of_run.get(&group.group) {
+                    group.add_to(stats.entry((*thread).to_owned()).or_default());
+                }
             }
         }
         for group in self
@@ -291,7 +296,7 @@ impl ClickHouseStorage {
         query.validate()?;
         // The turns' keys through the thread_id bloom filter of
         // run_events, then only those runs are merged.
-        let turn_conditions = "project_id = {project:UUID} AND (start_time, run_id) IN ( \
+        let turns = "project_id = {project:UUID} AND (start_time, run_id) IN ( \
                SELECT start_time, run_id FROM run_events \
                WHERE workspace_id = {ws:UUID} AND project_id = {project:UUID} \
                  AND thread_id = {thread:String}) \
@@ -301,7 +306,7 @@ impl ClickHouseStorage {
             .client
             .query_raw(&format!(
                 "SELECT {THREAD_AGGREGATES} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-                 WHERE {turn_conditions} GROUP BY thread_id"
+                 WHERE {turns} GROUP BY thread_id"
             ))
             .param("ws", &ws)
             .param("project", project_id.to_string())
@@ -312,20 +317,7 @@ impl ClickHouseStorage {
         let Some(row) = row else {
             return Ok(None);
         };
-        let mut thread = row.into_summary(project_id);
-
-        let all_turns = self
-            .client
-            .query_raw(&format!(
-                "SELECT assumeNotNull(thread_id) AS thread, run_id, trace_id \
-                 FROM runs_merged(workspace_id = {{ws:UUID}}) WHERE {turn_conditions}"
-            ))
-            .param("ws", &ws)
-            .param("project", project_id.to_string())
-            .param("thread", thread_id)
-            .fetch_all::<TurnRow>()
-            .await
-            .map_err(|e| classify(&e))?;
+        let (mut thread, all_turns) = row.split(project_id)?;
         let first_start = thread.first_start_time;
         self.add_totals_and_feedback(
             scope,
@@ -337,7 +329,7 @@ impl ClickHouseStorage {
         .await?;
 
         let mut params = Params::default();
-        let mut conditions = vec![turn_conditions.to_owned()];
+        let mut conditions = vec![turns.to_owned()];
         if let Some(cursor) = &query.cursor {
             let position: TurnPosition = cursor::decode(TURNS_CURSOR, cursor)?;
             let start = params.time(Timestamp::from_micros(position.start_time));
