@@ -6,6 +6,7 @@
 //! implement them and are tested against the reference implementations in
 //! this crate.
 
+pub mod dotted_order;
 pub mod error;
 pub mod ids;
 pub mod seq;
