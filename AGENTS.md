@@ -94,6 +94,12 @@ supersede an ADR in [docs/adr/](docs/adr/README.md) in the same pull request.
 
 - One logical change per commit. Never batch unrelated changes.
 - Every commit must build and its tests must pass **at that commit**.
+- A document that says something is implemented or "(tested)", or links to
+  code, is committed together with or after that code and its tests, never
+  before: every link and claim must hold at every commit.
+- Tooling (lint scripts, `scripts/check.sh` steps, new dev dependencies) gets
+  its own `build:` or `ci:` commit; runtime code is `feat` or `fix`, even in
+  a scaffold.
 - Never leave work uncommitted at the end of a task.
 - Do not rewrite history: no `--amend` of existing commits, no rebase, no
   force push, no `reset --hard`, no branch switching unless the human asks.
