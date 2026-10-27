@@ -221,7 +221,18 @@ def python_packages() -> Iterator[Package]:
         yield Package("python", name, distribution.version, python_license(distribution.metadata))
 
 
+class NotInstalledError(RuntimeError):
+    """The dependencies to check are not installed."""
+
+
 def ui_packages(repo: Path) -> Iterator[Package]:
+    # pnpm reads licenses from node_modules; without it every package would
+    # be reported as "Unknown".
+    if not (repo / "ui" / "node_modules").is_dir():
+        raise NotInstalledError(
+            "ui/node_modules is missing: run `just install` "
+            "(pnpm --dir ui install --frozen-lockfile) first"
+        )
     output = subprocess.run(
         ["pnpm", "--dir", str(repo / "ui"), "licenses", "list", "--json"],
         check=True,
@@ -244,7 +255,11 @@ def main(argv: list[str]) -> int:
         print("usage: check_licenses.py <repository root>", file=sys.stderr)
         return 2
     repo = Path(argv[1]).resolve()
-    packages = [*rust_packages(repo), *python_packages(), *ui_packages(repo)]
+    try:
+        packages = [*rust_packages(repo), *python_packages(), *ui_packages(repo)]
+    except NotInstalledError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     problems = check(packages)
     for problem in problems:
         print(problem)

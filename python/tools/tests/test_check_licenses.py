@@ -115,3 +115,9 @@ def test_check_reports_unknown_and_disallowed_packages() -> None:
         "python: gpl-thing 1.0: license 'GPL-3.0-only' is not allowed (ADR 0009)",
         "rust: mystery 0.1.0: no SPDX license information",
     ]
+
+
+def test_ui_packages_need_installed_node_modules(tmp_path: Path) -> None:
+    (tmp_path / "ui").mkdir()
+    with pytest.raises(checker.NotInstalledError, match="just install"):
+        list(checker.ui_packages(tmp_path))
