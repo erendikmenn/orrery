@@ -597,7 +597,10 @@ sort key `(workspace_id, run_id, id)`).
   update, one delete) creates the next `dataset_versions.version`; its
   `created_at` is the LangSmith `as_of`. Tags point at versions; `latest` is
   implicit. "As of" a timestamp means the newest version created at or
-  before it.
+  before it, for reads and for setting a tag alike. An example's
+  `modified_at` is the `created_at` of its revision's version (written in the
+  same transaction); a dataset's `modified_at` is the later of its row's last
+  update and its latest version's `created_at`.
 - **Examples:** a stable `examples` row plus immutable `example_revisions`
   valid for `[version_from, version_to)`; an update closes the current
   revision and opens one; a delete only closes it (tested). Fields:

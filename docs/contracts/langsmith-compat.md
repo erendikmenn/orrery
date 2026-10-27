@@ -583,12 +583,13 @@ methods and `_uploadExamplesMultipart`.
 | `GET /datasets?name=&limit=1` | read by name, `has_dataset` | **200** array (empty when absent). |
 | `GET /datasets?…` | `id` (repeated), `data_type`, `name`, `name_contains`, `metadata` (JSON string), `limit`, `offset` | **200** array. |
 | `DELETE /datasets/{id}` | | **200**/**204** (soft delete; experiments keep their link). |
-| `PUT /datasets/{id}/tags` | `{as_of, tag}` | **200**; `as_of` must be an exact version timestamp. |
+| `PUT /datasets/{id}/tags` | `{as_of, tag}` | **200**; `as_of` resolves like a read: the tag points at the newest version created at or before `as_of` (**400** if there is none). The pytest plugin tags `dataset.modified_at` or an example's `modified_at`, which need not equal a version timestamp. |
 | `GET /datasets/{id}/versions?search=&limit=&offset=` | | **200** `[{tags, as_of}]`, newest first. |
 | `GET /datasets/{id}/version?as_of=` or `?tag=` | exactly one | **200** `{tags, as_of}`: the newest version at or before `as_of`, or the tagged one. |
 
 `Dataset` (`schemas.py › Dataset`): `id`, `name`, `created_at` required;
-`description`, `data_type`, `modified_at`, `example_count`, `session_count`,
+`description`, `data_type`, `modified_at` (the later of the dataset row's
+last update and its latest version's `created_at`), `example_count`, `session_count`,
 `last_session_start_time`, `inputs_schema_definition`,
 `outputs_schema_definition`, `transformations`, `metadata`. `tenant_id` comes
 from `GET /sessions?limit=1` (5).
