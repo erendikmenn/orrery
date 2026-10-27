@@ -31,6 +31,7 @@ struct IdentityRow {
     #[serde(with = "clickhouse::serde::uuid")]
     trace_id: Uuid,
     has_start: u8,
+    dotted_order: Option<String>,
 }
 
 impl ClickHouseStorage {
@@ -151,7 +152,8 @@ impl ClickHouseStorage {
             .client
             .query_raw(
                 "SELECT project_id, start_time, run_id, any(trace_id) AS trace_id, \
-                        max(has_start) AS has_start \
+                        max(has_start) AS has_start, \
+                        argMaxIfMerge(dotted_order) AS dotted_order \
                  FROM runs \
                  WHERE workspace_id = {ws:UUID} AND run_id IN {ids:Array(UUID)} \
                  GROUP BY project_id, start_time, run_id",
@@ -172,6 +174,7 @@ impl ClickHouseStorage {
                     start_time: Timestamp::from_micros(row.start_time),
                 },
                 has_start: row.has_start == 1,
+                dotted_order: row.dotted_order,
             })
             .collect())
     }

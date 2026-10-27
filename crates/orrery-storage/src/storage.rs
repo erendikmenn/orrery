@@ -106,14 +106,17 @@ impl WriteBatch {
 /// many the trace holds.
 pub const MAX_TRACE_RUNS: u64 = 50_000;
 
-/// The stored identity of a run, for completing updates that omit it and
-/// for detecting duplicate creates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The stored identity of a run, for completing updates that omit it,
+/// placing children that name only their parent, and detecting duplicate
+/// creates.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredIdentity {
     /// The identity.
     pub identity: RunIdentity,
     /// A start (LangSmith create) was received for it.
     pub has_start: bool,
+    /// The merged `dotted_order`, when one is stored (LangSmith runs).
+    pub dotted_order: Option<String>,
 }
 
 /// Trace storage: run events, merged runs, traces, threads, stats and
@@ -211,9 +214,10 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         trace_id: TraceId,
     ) -> Result<Option<TraceTree>, StorageError>;
 
-    /// The stored identities of `run_ids` (at most 10,000); runs not
-    /// stored are absent. Used to complete updates that omit their
-    /// identity and to detect duplicate creates.
+    /// The stored identities of `run_ids` (at most 10,000), with their
+    /// merged `dotted_order`; runs not stored are absent. Used to complete
+    /// updates that omit their identity, to place a child that names only
+    /// its parent, and to detect duplicate creates.
     async fn run_identities(
         &self,
         scope: &WorkspaceScope,

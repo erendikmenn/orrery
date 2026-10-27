@@ -545,7 +545,17 @@ async fn identities_attachments_and_missing_runs() {
     let (trace, run) = root();
     let id = identity(scope, trace, run, at(0));
     let other = identity(scope, trace, RunId::new_v7(), at(1));
-    let start = event(id, EventKind::Start, 1, at(0), fields());
+    let dotted = orrery_core::dotted_order::DottedOrder::root(at(0), run).to_text();
+    let start = event(
+        id,
+        EventKind::Start,
+        1,
+        at(0),
+        RunFields {
+            dotted_order: Some(dotted.clone()),
+            ..fields()
+        },
+    );
     let child_end = event(
         other,
         EventKind::End,
@@ -600,8 +610,10 @@ async fn identities_attachments_and_missing_runs() {
     assert_eq!(identities.len(), 2);
     assert_eq!(identities[0].identity, id);
     assert!(identities[0].has_start);
+    assert_eq!(identities[0].dotted_order.as_deref(), Some(dotted.as_str()));
     assert_eq!(identities[1].identity, other);
     assert!(!identities[1].has_start);
+    assert_eq!(identities[1].dotted_order, None);
     assert_eq!(identities[0].identity.project_id, project());
 
     assert!(
