@@ -12,6 +12,7 @@ current design as a whole is described in
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-rust-data-plane-python-eval-workers-react-ui.md) | Rust data plane, Python eval workers and a React UI | Accepted |
 | [0003](0003-clickhouse-with-an-event-model.md) | ClickHouse with an event model for trace storage | Accepted |
+| [0004](0004-postgres-for-metadata-and-the-job-queue.md) | Postgres for metadata and the job queue | Accepted |
 
 ## Writing a new ADR
 

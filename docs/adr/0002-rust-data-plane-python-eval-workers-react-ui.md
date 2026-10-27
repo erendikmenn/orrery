@@ -40,7 +40,7 @@ same artifacts.
   sqlx, `object_store`, `tracing`. Everything ships as one binary, `orrery`,
   with `--role all|api|ingest|worker`; `all` is local mode. The job queue
   semantics (fairness, rate limits, leases) are implemented here too
-  (ADR 0004).
+  ([ADR 0004](0004-postgres-for-metadata-and-the-job-queue.md)).
 - **Python 3.12 with uv** for the evaluation worker (`orrery-worker`) and the
   end-to-end tests. The worker executes evaluator work only: LLM-as-judge, code
   evaluators, experiment targets, and later decision models. It talks to
