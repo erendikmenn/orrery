@@ -1,0 +1,264 @@
+"""Check the licenses of every third-party dependency against the policy.
+
+Usage: python tools/check_licenses.py <repository root>
+
+The policy is ADR 0009 (an allowlist of permissive licenses) plus the
+exceptions recorded in ADR 0011. Three ecosystems are checked:
+
+- Rust: every package with a source in `cargo metadata --locked` (its SPDX
+  `license` field; a crate with only a license file fails).
+- Python: every distribution installed in the current environment, which
+  `uv run --locked` syncs from python/uv.lock (PEP 639 `License-Expression`,
+  else the license classifiers, else a short `License` field).
+- UI: every package reported by `pnpm licenses list --json` in ui/.
+
+SPDX expressions follow ADR 0009: `OR` needs one allowed option, `AND` needs
+all parts allowed. Prints one line per violation and exits 1 if there is any.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+# ADR 0009: licenses allowed for anything orrery links, bundles or ships,
+# including dev tooling. Compared case-insensitively.
+ALLOWED = frozenset(
+    {
+        "MIT",
+        "MIT-0",
+        "Apache-2.0",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "ISC",
+        "MPL-2.0",
+        "Unicode-3.0",
+        "Unicode-DFS-2016",
+        "Zlib",
+        "CC0-1.0",
+    }
+)
+# SPDX exceptions allowed after WITH (ADR 0009: Apache-2.0 with the LLVM
+# exception).
+ALLOWED_EXCEPTIONS = frozenset({"LLVM-exception"})
+
+# ADR 0011: per-package exceptions, (ecosystem, normalized name) -> license.
+PACKAGE_EXCEPTIONS = {
+    ("ui", "isbot"): "Unlicense",
+    ("python", "typing-extensions"): "PSF-2.0",
+}
+
+# Trove classifiers ("License :: OSI Approved :: <name>") and free-text
+# License fields seen in the lockfiles, mapped to SPDX ids. A license that is
+# neither SPDX nor listed here fails the check, so it gets looked at.
+LICENSE_NAMES = {
+    "mit license": "MIT",
+    "mit": "MIT",
+    "apache software license": "Apache-2.0",
+    "apache license 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0",
+    "bsd license": "BSD-3-Clause",
+    "3-clause bsd license": "BSD-3-Clause",
+    "bsd 3-clause license": "BSD-3-Clause",
+    "bsd 2-clause license": "BSD-2-Clause",
+    "isc license (iscl)": "ISC",
+    "isc license": "ISC",
+    "mozilla public license 2.0 (mpl 2.0)": "MPL-2.0",
+    "python software foundation license": "PSF-2.0",
+    "the unlicense (unlicense)": "Unlicense",
+    "zlib/libpng license": "Zlib",
+    "cc0 1.0 universal (cc0 1.0) public domain dedication": "CC0-1.0",
+}
+
+TOKEN = re.compile(r"\(|\)|[^\s()]+")
+
+
+class LicenseError(ValueError):
+    """An SPDX expression that cannot be parsed."""
+
+
+def _tokens(expression: str) -> list[str]:
+    # Old Cargo manifests write "MIT/Apache-2.0" for "MIT OR Apache-2.0".
+    return TOKEN.findall(expression.replace("/", " OR "))
+
+
+def allowed(expression: str, extra: Iterable[str] = ()) -> bool:
+    """Whether an SPDX license expression is allowed by the policy.
+
+    `extra` adds license ids allowed for this package only (an ADR 0011
+    exception).
+    """
+    ids = {name.lower() for name in ALLOWED} | {name.lower() for name in extra}
+    exceptions = {name.lower() for name in ALLOWED_EXCEPTIONS}
+    tokens = _tokens(expression)
+    if not tokens:
+        raise LicenseError("empty license expression")
+    position = 0
+
+    def peek() -> str | None:
+        return tokens[position] if position < len(tokens) else None
+
+    def take() -> str:
+        nonlocal position
+        if position >= len(tokens):
+            raise LicenseError(f"unexpected end of {expression!r}")
+        token = tokens[position]
+        position += 1
+        return token
+
+    def primary() -> bool:
+        token = take()
+        if token == "(":
+            value = disjunction()
+            if take() != ")":
+                raise LicenseError(f"unbalanced parentheses in {expression!r}")
+            return value
+        if token in (")",) or token.upper() in ("AND", "OR", "WITH"):
+            raise LicenseError(f"unexpected {token!r} in {expression!r}")
+        license_id = token.removesuffix("+").lower()
+        value = license_id in ids
+        if (peek() or "").upper() == "WITH":
+            take()
+            exception = take().lower()
+            value = value and exception in exceptions
+        return value
+
+    def conjunction() -> bool:
+        value = primary()
+        while (peek() or "").upper() == "AND":
+            take()
+            value = primary() and value
+        return value
+
+    def disjunction() -> bool:
+        value = conjunction()
+        while (peek() or "").upper() == "OR":
+            take()
+            value = conjunction() or value
+        return value
+
+    result = disjunction()
+    if position != len(tokens):
+        raise LicenseError(f"unexpected {tokens[position]!r} in {expression!r}")
+    return result
+
+
+def python_license(metadata: importlib.metadata.PackageMetadata) -> str | None:
+    """The SPDX expression of an installed distribution, if it can be told."""
+    expression = metadata.get("License-Expression")
+    if expression:
+        return expression.strip()
+    names = [
+        classifier.split("::")[-1].strip()
+        for classifier in metadata.get_all("Classifier") or []
+        if classifier.startswith("License ::")
+    ]
+    ids = [LICENSE_NAMES.get(name.lower()) for name in names if name != "OSI Approved"]
+    if ids and all(ids):
+        return " OR ".join(sorted({i for i in ids if i}))
+    field = (metadata.get("License") or "").strip()
+    if field and "\n" not in field and len(field) <= 60:
+        return LICENSE_NAMES.get(field.lower(), field)
+    return None
+
+
+def normalize(name: str) -> str:
+    """PEP 503 name normalization (also harmless for crate and npm names)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+@dataclass(frozen=True)
+class Package:
+    ecosystem: str
+    name: str
+    version: str
+    license: str | None
+
+
+def check(packages: Iterable[Package]) -> list[str]:
+    """One message per package whose license is unknown or not allowed."""
+    problems = []
+    for package in packages:
+        label = f"{package.ecosystem}: {package.name} {package.version}"
+        exception = PACKAGE_EXCEPTIONS.get((package.ecosystem, normalize(package.name)))
+        if package.license is None:
+            problems.append(f"{label}: no SPDX license information")
+            continue
+        try:
+            ok = allowed(package.license, [exception] if exception else [])
+        except LicenseError as error:
+            problems.append(f"{label}: {error}")
+            continue
+        if not ok:
+            problems.append(f"{label}: license {package.license!r} is not allowed (ADR 0009)")
+    return problems
+
+
+def rust_packages(repo: Path) -> Iterator[Package]:
+    output = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--locked"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    for package in json.loads(output)["packages"]:
+        if package["source"] is not None:
+            yield Package("rust", package["name"], package["version"], package["license"])
+
+
+def python_packages() -> Iterator[Package]:
+    for distribution in importlib.metadata.distributions():
+        name = distribution.metadata["Name"]
+        if normalize(name).startswith("orrery-"):
+            continue
+        yield Package("python", name, distribution.version, python_license(distribution.metadata))
+
+
+def ui_packages(repo: Path) -> Iterator[Package]:
+    output = subprocess.run(
+        ["pnpm", "--dir", str(repo / "ui"), "licenses", "list", "--json"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    for license_name, entries in json.loads(output).items():
+        for entry in entries:
+            for version in entry["versions"]:
+                yield Package(
+                    "ui",
+                    entry["name"],
+                    version,
+                    None if license_name == "Unknown" else license_name,
+                )
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
+        print("usage: check_licenses.py <repository root>", file=sys.stderr)
+        return 2
+    repo = Path(argv[1]).resolve()
+    packages = [*rust_packages(repo), *python_packages(), *ui_packages(repo)]
+    problems = check(packages)
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"{len(problems)} license problem(s)", file=sys.stderr)
+        return 1
+    counts = {
+        ecosystem: sum(1 for p in packages if p.ecosystem == ecosystem)
+        for ecosystem in ("rust", "python", "ui")
+    }
+    summary = ", ".join(f"{count} {ecosystem}" for ecosystem, count in counts.items())
+    print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

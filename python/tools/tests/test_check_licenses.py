@@ -1,0 +1,117 @@
+"""Tests for tools/check_licenses.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from email.message import Message
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1]
+
+
+def load_checker() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("check_licenses", TOOLS / "check_licenses.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["check_licenses"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+checker = load_checker()
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("MIT", True),
+        ("mit", True),
+        ("Apache-2.0", True),
+        ("GPL-3.0-only", False),
+        ("AGPL-3.0-or-later", False),
+        ("BUSL-1.1", False),
+        ("MIT OR GPL-3.0-only", True),
+        ("MIT AND GPL-3.0-only", False),
+        ("(MIT OR Apache-2.0) AND Unicode-3.0", True),
+        ("(MIT OR GPL-2.0-only) AND (BSD-3-Clause OR LGPL-2.1-or-later)", True),
+        ("Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", True),
+        ("Apache-2.0 WITH LLVM-exception", True),
+        ("GPL-2.0-only WITH Classpath-exception-2.0", False),
+        ("MIT/Apache-2.0", True),
+        ("Apache-2.0 OR BSL-1.0", True),
+        ("BSL-1.0", False),
+        ("Unlicense", False),
+        ("PSF-2.0", False),
+        ("MPL-2.0 AND (Apache-2.0 OR MIT)", True),
+    ],
+)
+def test_spdx_expressions_follow_adr_0009(expression: str, expected: bool) -> None:
+    assert checker.allowed(expression) is expected
+
+
+def test_package_exception_allows_only_its_license() -> None:
+    assert checker.allowed("Unlicense", ["Unlicense"])
+    assert not checker.allowed("GPL-3.0-only", ["Unlicense"])
+
+
+@pytest.mark.parametrize("expression", ["", "(MIT", "MIT)", "MIT OR", "AND MIT", "MIT MIT"])
+def test_malformed_expressions_are_errors(expression: str) -> None:
+    with pytest.raises(checker.LicenseError):
+        checker.allowed(expression)
+
+
+def metadata(**fields: Any) -> Message:
+    message = Message()
+    for name, value in fields.items():
+        for item in value if isinstance(value, list) else [value]:
+            message[name.replace("_", "-")] = item
+    return message
+
+
+def test_python_license_prefers_the_pep_639_expression() -> None:
+    meta = metadata(
+        License_Expression="MPL-2.0 AND (Apache-2.0 OR MIT)",
+        Classifier=["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"],
+    )
+    assert checker.python_license(cast(Any, meta)) == "MPL-2.0 AND (Apache-2.0 OR MIT)"
+
+
+def test_python_license_maps_classifiers_and_short_fields() -> None:
+    both = metadata(
+        Classifier=[
+            "License :: OSI Approved :: MIT License",
+            "License :: OSI Approved :: Apache Software License",
+        ]
+    )
+    assert checker.python_license(cast(Any, both)) == "Apache-2.0 OR MIT"
+    assert checker.python_license(cast(Any, metadata(License="3-Clause BSD License"))) == (
+        "BSD-3-Clause"
+    )
+    assert checker.python_license(cast(Any, metadata(License="BSD-2-Clause"))) == "BSD-2-Clause"
+    # A full license text instead of a name tells nothing.
+    assert checker.python_license(cast(Any, metadata(License="Copyright (c)\nPermission"))) is None
+
+
+def test_check_reports_unknown_and_disallowed_packages() -> None:
+    package = checker.Package
+    problems = checker.check(
+        [
+            package("rust", "serde", "1.0.0", "MIT OR Apache-2.0"),
+            package("ui", "isbot", "5.2.2", "Unlicense"),
+            package("python", "typing_extensions", "4.16.0", "PSF-2.0"),
+            package("ui", "other-unlicensed", "1.0.0", "Unlicense"),
+            package("python", "gpl-thing", "1.0", "GPL-3.0-only"),
+            package("rust", "mystery", "0.1.0", None),
+        ]
+    )
+    assert problems == [
+        "ui: other-unlicensed 1.0.0: license 'Unlicense' is not allowed (ADR 0009)",
+        "python: gpl-thing 1.0: license 'GPL-3.0-only' is not allowed (ADR 0009)",
+        "rust: mystery 0.1.0: no SPDX license information",
+    ]

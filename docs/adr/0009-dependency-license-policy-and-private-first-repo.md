@@ -1,6 +1,8 @@
 # 0009. Dependency license policy and a private-first repository
 
-- **Status:** Accepted
+- **Status:** Accepted; its open question on `isbot` and `typing_extensions`
+  and its planned enforcement are decided by
+  [0011](0011-license-exceptions-and-automated-license-checks.md)
 - **Date:** 2026-10-27
 
 ## Context
