@@ -1,0 +1,25 @@
+# Clippy configuration of orrery-api. Clippy reads the nearest clippy.toml,
+# so this file repeats the workspace settings (../../clippy.toml) and adds
+# what only this crate needs.
+
+# Product and project names that may appear in docs without backticks.
+# ".." keeps clippy's built-in list.
+doc-valid-idents = [
+    "ClickHouse",
+    "DataFusion",
+    "LangSmith",
+    "OpenInference",
+    "OpenRouter",
+    "OpenTelemetry",
+    "PostgreSQL",
+    "..",
+]
+
+# A workspace scope is the proof that a request was authenticated for one
+# workspace (docs/architecture.md section 7). Handlers get it from the
+# `Tenant` extractor; minting one anywhere else in this crate needs an
+# explicit, reviewed `#[allow(clippy::disallowed_methods)]`.
+disallowed-methods = [
+    { path = "orrery_core::ids::WorkspaceScope::new", reason = "take the scope from the authenticated `Tenant`" },
+    { path = "orrery_meta::Workspace::scope", reason = "take the scope from the authenticated `Tenant`" },
+]
