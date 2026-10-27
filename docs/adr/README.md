@@ -16,6 +16,7 @@ current design as a whole is described in
 | [0005](0005-langsmith-sdk-compatibility-and-otlp-ingest.md) | LangSmith SDK wire compatibility and OTLP as the ingest protocols | Accepted |
 | [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted |
 | [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted |
+| [0008](0008-testing-with-real-containers-and-openrouter.md) | Testing with real containers, real SDKs and OpenRouter | Accepted |
 
 ## Writing a new ADR
 

@@ -92,7 +92,7 @@ with the core of LangSmith:
 6. **Tenancy in every key.** `workspace_id` is the first column of every
    trace-storage sort key and is required by every query.
 7. **Real verification.** Tests run against real ClickHouse, Postgres, SDKs
-   and LLM providers, not mocks (ADR 0008).
+   and LLM providers, not mocks ([ADR 0008](adr/0008-testing-with-real-containers-and-openrouter.md)).
 
 ## 2. V1 scope
 
@@ -850,7 +850,7 @@ JSON becomes the bottleneck.
 
 ## 13. Testing strategy
 
-Details and rationale are in ADR 0008.
+Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-and-openrouter.md).
 
 | Layer | What | Runs in |
 | --- | --- | --- |

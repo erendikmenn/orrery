@@ -53,7 +53,7 @@ same artifacts.
   served by the Rust binary; there is no Node.js server at runtime.
 - The contracts between the languages are explicit and tested: OpenAPI between
   Rust and the UI, the worker API between Rust and Python, and the LangSmith and
-  OTLP wire formats between SDKs and Rust (end-to-end tests, ADR 0008).
+  OTLP wire formats between SDKs and Rust (end-to-end tests, [ADR 0008](0008-testing-with-real-containers-and-openrouter.md)).
 
 ## Consequences
 

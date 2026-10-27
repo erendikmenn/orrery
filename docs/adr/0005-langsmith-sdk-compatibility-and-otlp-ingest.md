@@ -72,7 +72,7 @@ internal services.
 
 **The contract is the real SDK.** The `langsmith` and OpenTelemetry SDK
 versions used by the end-to-end tests are pinned in `python/uv.lock`; an SDK
-upgrade is an explicit change that must pass those tests (ADR 0008).
+upgrade is an explicit change that must pass those tests ([ADR 0008](0008-testing-with-real-containers-and-openrouter.md)).
 
 ## Consequences
 
