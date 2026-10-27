@@ -1,0 +1,231 @@
+//! The ClickHouse implementation of the storage layer.
+//!
+//! Every ClickHouse statement of orrery lives under this module (and in
+//! `crate::migrations`). Reads use server-side query parameters
+//! (`{name:Type}`), never values spliced into SQL, and are always scoped by
+//! `workspace_id` through the parameterized views or the sort-key prefix.
+
+use std::time::Duration;
+
+use clickhouse::Client;
+use orrery_core::secret::SecretString;
+
+use crate::error::StorageError;
+use crate::migrations::{self, MigrationError, MigrationReport};
+
+/// How to reach ClickHouse.
+#[derive(Clone, Debug)]
+pub struct ClickHouseConfig {
+    /// HTTP(S) endpoint, for example `http://127.0.0.1:18123`.
+    pub url: String,
+    /// User name.
+    pub user: String,
+    /// Password.
+    pub password: SecretString,
+    /// The database holding orrery's tables (created by [`migrate`]).
+    ///
+    /// [`migrate`]: ClickHouseStorage::migrate
+    pub database: String,
+    /// Server-side limit on the execution time of one query
+    /// (`max_execution_time`).
+    pub query_timeout: Duration,
+}
+
+impl ClickHouseConfig {
+    /// The local development defaults of `deploy/.env.example`.
+    pub fn local() -> Self {
+        Self {
+            url: "http://127.0.0.1:18123".to_owned(),
+            user: "orrery".to_owned(),
+            password: SecretString::new("orrery-dev".to_owned()),
+            database: "orrery".to_owned(),
+            query_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Trace storage on ClickHouse.
+#[derive(Clone)]
+pub struct ClickHouseStorage {
+    /// Client bound to the orrery database.
+    client: Client,
+    config: ClickHouseConfig,
+}
+
+impl std::fmt::Debug for ClickHouseStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClickHouseStorage")
+            .field("url", &self.config.url)
+            .field("database", &self.config.database)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClickHouseStorage {
+    /// A storage handle for `config`. Connections are opened lazily (and
+    /// pooled), so this does not contact the server; see
+    /// [`ClickHouseStorage::ping`].
+    pub fn new(config: ClickHouseConfig) -> Result<Self, StorageError> {
+        migrations::validate_database_name(&config.database).map_err(|_| {
+            StorageError::Invalid(orrery_core::error::ValidationError::new(
+                "database",
+                "must be ASCII letters, digits and underscores",
+            ))
+        })?;
+        let client = base_client(&config).with_database(config.database.clone());
+        Ok(Self { client, config })
+    }
+
+    /// The configuration this handle was built from.
+    pub fn config(&self) -> &ClickHouseConfig {
+        &self.config
+    }
+
+    /// Checks that the server answers.
+    pub async fn ping(&self) -> Result<(), StorageError> {
+        self.client
+            .query("SELECT 1")
+            .fetch_one::<u8>()
+            .await
+            .map(|_| ())
+            .map_err(|err| classify(&err))
+    }
+
+    /// Creates the database if needed and applies every pending schema
+    /// migration (`crates/orrery-storage/migrations/`).
+    pub async fn migrate(&self) -> Result<MigrationReport, MigrationError> {
+        let admin = base_client(&self.config).with_database("default");
+        migrations::create_database(&admin, &self.config.database).await?;
+        let report = migrations::migrate(&self.client).await?;
+        // Inserts cache table metadata for row validation; the schema may
+        // have changed.
+        self.client.clear_cached_metadata().await;
+        Ok(report)
+    }
+}
+
+fn base_client(config: &ClickHouseConfig) -> Client {
+    Client::default()
+        .with_url(config.url.clone())
+        .with_user(config.user.clone())
+        .with_password(config.password.expose().clone())
+        .with_setting(
+            "max_execution_time",
+            config.query_timeout.as_secs().max(1).to_string(),
+        )
+}
+
+/// Turns a ClickHouse client error into a [`StorageError`] whose message
+/// carries no query text or stored values.
+pub(crate) fn classify(err: &clickhouse::error::Error) -> StorageError {
+    use clickhouse::error::Error;
+    let diagnostic = err.to_string();
+    match err {
+        Error::Network(_) => StorageError::Unavailable {
+            summary: "ClickHouse is unreachable".to_owned(),
+            diagnostic,
+        },
+        Error::TimedOut => StorageError::Unavailable {
+            summary: "ClickHouse timed out".to_owned(),
+            diagnostic,
+        },
+        Error::BadResponse(message) => {
+            let (code, name) = exception_code(message);
+            let summary = match (code, name) {
+                (Some(code), Some(name)) => format!("ClickHouse error {code} ({name})"),
+                (Some(code), None) => format!("ClickHouse error {code}"),
+                _ => "ClickHouse rejected the request".to_owned(),
+            };
+            // Overload and timeouts on the server are worth a retry.
+            if matches!(
+                name,
+                Some(
+                    "TIMEOUT_EXCEEDED"
+                        | "TOO_MANY_SIMULTANEOUS_QUERIES"
+                        | "MEMORY_LIMIT_EXCEEDED"
+                        | "TOO_MANY_PARTS"
+                        | "SOCKET_TIMEOUT"
+                        | "NETWORK_ERROR"
+                )
+            ) {
+                StorageError::Unavailable {
+                    summary,
+                    diagnostic,
+                }
+            } else {
+                StorageError::Backend {
+                    summary,
+                    diagnostic,
+                }
+            }
+        }
+        _ => StorageError::Backend {
+            summary: "ClickHouse client error".to_owned(),
+            diagnostic,
+        },
+    }
+}
+
+/// The numeric code and the name of a ClickHouse exception message
+/// (`Code: 62. DB::Exception: ... (SYNTAX_ERROR) (version ...)`).
+fn exception_code(message: &str) -> (Option<u32>, Option<&str>) {
+    let code = message.split_once("Code: ").and_then(|(_, rest)| {
+        let digits: &str = &rest[..rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len())];
+        digits.parse().ok()
+    });
+    let before_version = message
+        .rfind("(version")
+        .map_or(message, |end| &message[..end]);
+    let name = before_version
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(|rest| {
+            let start = rest.rfind('(')? + 1;
+            let name = &rest[start..];
+            (!name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+                .then_some(name)
+        });
+    (code, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exception_codes_are_extracted_without_the_message() {
+        let message = "Code: 62. DB::Exception: Syntax error: failed at position 8 ('secret'): \
+                       secret. (SYNTAX_ERROR) (version 26.8.2.1 (official build))";
+        assert_eq!(exception_code(message), (Some(62), Some("SYNTAX_ERROR")));
+        let err = classify(&clickhouse::error::Error::BadResponse(message.to_owned()));
+        assert_eq!(
+            err.to_string(),
+            "storage error: ClickHouse error 62 (SYNTAX_ERROR)"
+        );
+        assert!(!err.to_string().contains("secret"));
+        assert!(err.diagnostic().unwrap().contains("secret"));
+
+        let overloaded = "Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)";
+        assert!(
+            classify(&clickhouse::error::Error::BadResponse(
+                overloaded.to_owned()
+            ))
+            .is_retryable()
+        );
+        assert_eq!(exception_code("garbage"), (None, None));
+        assert_eq!(exception_code("Code: 1. no name"), (Some(1), None));
+        assert!(classify(&clickhouse::error::Error::TimedOut).is_retryable());
+    }
+
+    #[test]
+    fn invalid_database_names_are_rejected_and_secrets_hidden() {
+        let mut config = ClickHouseConfig::local();
+        config.database = "orrery; DROP".to_owned();
+        assert!(ClickHouseStorage::new(config).is_err());
+        let storage = ClickHouseStorage::new(ClickHouseConfig::local()).unwrap();
+        let debug = format!("{storage:?} {:?}", storage.config());
+        assert!(!debug.contains("orrery-dev"), "{debug}");
+    }
+}

@@ -202,7 +202,7 @@ pub async fn migrate(client: &Client) -> Result<MigrationReport, MigrationError>
     Ok(report)
 }
 
-fn validate_database_name(name: &str) -> Result<(), MigrationError> {
+pub(crate) fn validate_database_name(name: &str) -> Result<(), MigrationError> {
     let valid = !name.is_empty()
         && name.len() <= 128
         && !name.starts_with(|c: char| c.is_ascii_digit())

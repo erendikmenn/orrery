@@ -8,4 +8,9 @@
 //! [`migrations::migrate`]. Its semantics (the run event model and the merge
 //! rule) are specified in `docs/contracts/data-model.md`.
 
+mod ch;
+mod error;
 pub mod migrations;
+
+pub use ch::{ClickHouseConfig, ClickHouseStorage};
+pub use error::StorageError;
