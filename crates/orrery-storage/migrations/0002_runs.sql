@@ -1,11 +1,16 @@
 -- runs: merged run state, one logical row per run, maintained by the
 -- runs_mv materialized view from run_events.
 --
--- Every mergeable field is an argMaxIf state ordered by
--- (event_time, seq, event_id) and conditioned on the field being provided,
--- which implements field-level last-writer-wins where NULLs never overwrite
--- values. Background merges combine states in any order with the same
--- result. Reads must finalize with argMaxIfMerge(...) GROUP BY the run key
+-- Every mergeable field is an argMaxIf state ordered by the merge key and
+-- conditioned on the field being provided, which implements field-level
+-- last-writer-wins where NULLs never overwrite values. The merge key
+-- (docs/contracts/data-model.md section 5.3) is
+--   (precedence, event_time, phase, seq, event_id bytes):
+-- precedence 0 for heartbeats and 1 otherwise (heartbeat snapshots are
+-- provisional), phase = the kind's enum value (start < update < end at equal
+-- event_time), and the event id in RFC 9562 byte order (UUIDToNum), because
+-- ClickHouse's own UUID comparison does not follow byte order. Background
+-- merges combine states in any order with the same result. Reads must finalize with argMaxIfMerge(...) GROUP BY the run key
 -- (merge on read), which runs_merged does, so unmerged parts and open runs
 -- are always correct and visible.
 --
@@ -22,27 +27,27 @@ CREATE TABLE IF NOT EXISTS runs
 
     trace_id SimpleAggregateFunction(any, UUID),
 
-    name AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    run_type AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    parent_run_id AggregateFunction(argMaxIf, Nullable(UUID), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    dotted_order AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    end_time AggregateFunction(argMaxIf, Nullable(DateTime64(6, 'UTC')), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    first_token_time AggregateFunction(argMaxIf, Nullable(DateTime64(6, 'UTC')), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    reference_example_id AggregateFunction(argMaxIf, Nullable(UUID), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    thread_id AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    model AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    provider AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    tags AggregateFunction(argMaxIf, Array(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    metadata AggregateFunction(argMaxIf, Map(String, String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    inputs_preview AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    outputs_preview AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    error_preview AggregateFunction(argMaxIf, Nullable(String), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    prompt_tokens AggregateFunction(argMaxIf, Nullable(UInt64), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    completion_tokens AggregateFunction(argMaxIf, Nullable(UInt64), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    total_tokens AggregateFunction(argMaxIf, Nullable(UInt64), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    prompt_cost AggregateFunction(argMaxIf, Nullable(Decimal(18, 9)), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    completion_cost AggregateFunction(argMaxIf, Nullable(Decimal(18, 9)), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
-    total_cost AggregateFunction(argMaxIf, Nullable(Decimal(18, 9)), Tuple(DateTime64(6, 'UTC'), UInt64, UUID), UInt8),
+    name AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    run_type AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    parent_run_id AggregateFunction(argMaxIf, Nullable(UUID), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    dotted_order AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    end_time AggregateFunction(argMaxIf, Nullable(DateTime64(6, 'UTC')), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    first_token_time AggregateFunction(argMaxIf, Nullable(DateTime64(6, 'UTC')), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    reference_example_id AggregateFunction(argMaxIf, Nullable(UUID), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    thread_id AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    model AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    provider AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    tags AggregateFunction(argMaxIf, Array(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    metadata AggregateFunction(argMaxIf, Map(String, String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    inputs_preview AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    outputs_preview AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    error_preview AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    prompt_tokens AggregateFunction(argMaxIf, Nullable(UInt64), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    completion_tokens AggregateFunction(argMaxIf, Nullable(UInt64), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    total_tokens AggregateFunction(argMaxIf, Nullable(UInt64), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    prompt_cost AggregateFunction(argMaxIf, Nullable(Decimal(18, 9)), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    completion_cost AggregateFunction(argMaxIf, Nullable(Decimal(18, 9)), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
+    total_cost AggregateFunction(argMaxIf, Nullable(Decimal(18, 9)), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
 
     -- Event bookkeeping: rule watermarks, live views, zombie detection.
     has_start SimpleAggregateFunction(max, UInt8),
@@ -59,33 +64,34 @@ PARTITION BY toYYYYMM(start_time)
 ORDER BY (workspace_id, project_id, start_time, run_id);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS runs_mv TO runs AS
+WITH (toUInt8(e.kind != 'heartbeat'), e.event_time, toUInt8(e.kind), e.seq, UUIDToNum(e.event_id)) AS merge_key
 SELECT
     e.workspace_id AS workspace_id,
     e.project_id AS project_id,
     e.start_time AS start_time,
     e.run_id AS run_id,
     any(e.trace_id) AS trace_id,
-    argMaxIfState(e.name, (e.event_time, e.seq, e.event_id), isNotNull(e.name)) AS name,
-    argMaxIfState(e.run_type, (e.event_time, e.seq, e.event_id), isNotNull(e.run_type)) AS run_type,
-    argMaxIfState(e.parent_run_id, (e.event_time, e.seq, e.event_id), isNotNull(e.parent_run_id)) AS parent_run_id,
-    argMaxIfState(e.dotted_order, (e.event_time, e.seq, e.event_id), isNotNull(e.dotted_order)) AS dotted_order,
-    argMaxIfState(e.end_time, (e.event_time, e.seq, e.event_id), isNotNull(e.end_time)) AS end_time,
-    argMaxIfState(e.first_token_time, (e.event_time, e.seq, e.event_id), isNotNull(e.first_token_time)) AS first_token_time,
-    argMaxIfState(e.reference_example_id, (e.event_time, e.seq, e.event_id), isNotNull(e.reference_example_id)) AS reference_example_id,
-    argMaxIfState(e.thread_id, (e.event_time, e.seq, e.event_id), isNotNull(e.thread_id)) AS thread_id,
-    argMaxIfState(e.model, (e.event_time, e.seq, e.event_id), isNotNull(e.model)) AS model,
-    argMaxIfState(e.provider, (e.event_time, e.seq, e.event_id), isNotNull(e.provider)) AS provider,
-    argMaxIfState(e.tags, (e.event_time, e.seq, e.event_id), e.tags_set = 1) AS tags,
-    argMaxIfState(e.metadata, (e.event_time, e.seq, e.event_id), e.metadata_set = 1) AS metadata,
-    argMaxIfState(substringUTF8(e.inputs, 1, 2048), (e.event_time, e.seq, e.event_id), isNotNull(e.inputs)) AS inputs_preview,
-    argMaxIfState(substringUTF8(e.outputs, 1, 2048), (e.event_time, e.seq, e.event_id), isNotNull(e.outputs)) AS outputs_preview,
-    argMaxIfState(substringUTF8(e.error, 1, 2048), (e.event_time, e.seq, e.event_id), isNotNull(e.error)) AS error_preview,
-    argMaxIfState(e.prompt_tokens, (e.event_time, e.seq, e.event_id), isNotNull(e.prompt_tokens)) AS prompt_tokens,
-    argMaxIfState(e.completion_tokens, (e.event_time, e.seq, e.event_id), isNotNull(e.completion_tokens)) AS completion_tokens,
-    argMaxIfState(e.total_tokens, (e.event_time, e.seq, e.event_id), isNotNull(e.total_tokens)) AS total_tokens,
-    argMaxIfState(e.prompt_cost, (e.event_time, e.seq, e.event_id), isNotNull(e.prompt_cost)) AS prompt_cost,
-    argMaxIfState(e.completion_cost, (e.event_time, e.seq, e.event_id), isNotNull(e.completion_cost)) AS completion_cost,
-    argMaxIfState(e.total_cost, (e.event_time, e.seq, e.event_id), isNotNull(e.total_cost)) AS total_cost,
+    argMaxIfState(e.name, merge_key, isNotNull(e.name)) AS name,
+    argMaxIfState(e.run_type, merge_key, isNotNull(e.run_type)) AS run_type,
+    argMaxIfState(e.parent_run_id, merge_key, isNotNull(e.parent_run_id)) AS parent_run_id,
+    argMaxIfState(e.dotted_order, merge_key, isNotNull(e.dotted_order)) AS dotted_order,
+    argMaxIfState(e.end_time, merge_key, isNotNull(e.end_time)) AS end_time,
+    argMaxIfState(e.first_token_time, merge_key, isNotNull(e.first_token_time)) AS first_token_time,
+    argMaxIfState(e.reference_example_id, merge_key, isNotNull(e.reference_example_id)) AS reference_example_id,
+    argMaxIfState(e.thread_id, merge_key, isNotNull(e.thread_id)) AS thread_id,
+    argMaxIfState(e.model, merge_key, isNotNull(e.model)) AS model,
+    argMaxIfState(e.provider, merge_key, isNotNull(e.provider)) AS provider,
+    argMaxIfState(e.tags, merge_key, e.tags_set = 1) AS tags,
+    argMaxIfState(e.metadata, merge_key, e.metadata_set = 1) AS metadata,
+    argMaxIfState(substringUTF8(e.inputs, 1, 2048), merge_key, isNotNull(e.inputs)) AS inputs_preview,
+    argMaxIfState(substringUTF8(e.outputs, 1, 2048), merge_key, isNotNull(e.outputs)) AS outputs_preview,
+    argMaxIfState(substringUTF8(e.error, 1, 2048), merge_key, isNotNull(e.error)) AS error_preview,
+    argMaxIfState(e.prompt_tokens, merge_key, isNotNull(e.prompt_tokens)) AS prompt_tokens,
+    argMaxIfState(e.completion_tokens, merge_key, isNotNull(e.completion_tokens)) AS completion_tokens,
+    argMaxIfState(e.total_tokens, merge_key, isNotNull(e.total_tokens)) AS total_tokens,
+    argMaxIfState(e.prompt_cost, merge_key, isNotNull(e.prompt_cost)) AS prompt_cost,
+    argMaxIfState(e.completion_cost, merge_key, isNotNull(e.completion_cost)) AS completion_cost,
+    argMaxIfState(e.total_cost, merge_key, isNotNull(e.total_cost)) AS total_cost,
     max(toUInt8(e.kind = 'start')) AS has_start,
     toUInt64(count()) AS event_count,
     min(e.event_time) AS first_event_time,

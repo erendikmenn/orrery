@@ -4,8 +4,9 @@
 -- carries the run identity (workspace_id, project_id, trace_id, run_id,
 -- start_time); every other field is NULL (or *_set = 0 for Array/Map fields)
 -- when the event does not provide it. The current state of a run is the
--- field-level last-writer-wins merge of its events ordered by
--- (event_time, seq, event_id); see docs/contracts/data-model.md.
+-- field-level last-writer-wins merge of its events ordered by the merge key
+-- (precedence, event_time, phase, seq, event_id bytes), all derived from
+-- these columns; see docs/contracts/data-model.md section 5.3.
 --
 -- The sort key starts with (workspace_id, trace_id) so a whole trace, with
 -- every field of every event, is one contiguous range: trace loads and run

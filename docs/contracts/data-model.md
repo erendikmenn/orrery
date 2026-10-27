@@ -199,10 +199,12 @@ For OTLP spans the first rule that applies wins:
 | `start` | A LangSmith create (`POST /runs`, a `post` operation), even when it also carries `end_time` (a coalesced or complete run). |
 | `update` | A LangSmith update that does not set `end_time` (the SDKs always set it, so this comes from other clients). |
 | `end` | A LangSmith update that sets `end_time`; every OTLP span (OTel exports completed spans, so one span is one event carrying every field). |
-| `heartbeat` | Reserved for long-running runs: the run identity, the producer's time, optionally a partial snapshot. Sets `last_heartbeat_at`; other fields merge like any event. |
+| `heartbeat` | Reserved for long-running runs: the run identity, the producer's time, optionally a partial snapshot (outputs or token usage so far). Sets `last_heartbeat_at`. Snapshot values are provisional: they rank below every `start`, `update` and `end` ([5.3](#53-the-rule)). |
 
-The kind does not affect the merge. It feeds `has_start` (a LangSmith create
-was received, used for 409 detection) and `last_heartbeat_at`.
+The kind enters the merge only through the merge key ([5.3](#53-the-rule)):
+heartbeats rank below other events, and at equal `event_time` an `end` beats
+an `update`, which beats a `start`. It also feeds `has_start` (a LangSmith
+create was received, used for 409 detection) and `last_heartbeat_at`.
 
 ### 5.2 Event time
 
@@ -216,7 +218,17 @@ event describes:
   `received_at`;
 - for a heartbeat, the heartbeat's producer time.
 
-**Clock skew:** `event_time = min(producer_time, received_at + 5 minutes)`.
+**Never before the start:** for every event other than a `start`,
+`event_time = max(event_time, start_time)` (the run's identity start time).
+The JS SDK sends `start_time` as the millisecond time plus a per-run counter
+as microseconds (`run_trees.js › getMicrosecondPrecisionDatestring`) and
+`end_time` in whole milliseconds, so a JS run that ends within the
+millisecond it started has `end_time < start_time`. Its end is then ordered
+at the start's time and wins the tie by phase ([5.3](#53-the-rule)) instead
+of losing to the start for the fields both send (`name`, `tags`, `extra`).
+
+**Clock skew:** every producer time used above (including the `start_time`
+of the previous rule) is clamped: `min(producer_time, received_at + 5 minutes)`.
 A producer clock running ahead cannot pin a run's state into the future and
 make later server-timestamped updates lose. The stored field values (for
 example `end_time`) are never altered; only the ordering key is clamped. A
@@ -227,8 +239,17 @@ updates of the same fields; the SDKs never send server-timestamped updates
 ### 5.3 The rule
 
 For each field, the merged value is **the value from the event with the
-greatest `(event_time, seq, event_id)` among the events that provide the
-field** (field-level last-writer-wins; tuple order is lexicographic).
+greatest merge key among the events that provide the field** (field-level
+last-writer-wins). The merge key is compared lexicographically:
+
+| Component | Value |
+| --- | --- |
+| `precedence` | 0 for a `heartbeat`, 1 for every other kind |
+| `event_time` | [5.2](#52-event-time) |
+| `phase` | `start` 1 < `update` 2 < `end` 3 (`heartbeat` 4, compared only among heartbeats) |
+| `seq` | [3.2](#32-other-identifiers) |
+| `event_id` | the 16 bytes in RFC 9562 order (the order of the canonical string). ClickHouse compares `UUID` values by their 64-bit halves, which is not byte order, so the SQL compares `UUIDToNum(event_id)`; another engine must compare bytes. |
+
 
 - **NULLs never overwrite** (tested). A JSON `null` in a request is the same
   as an absent key.
@@ -242,9 +263,14 @@ field** (field-level last-writer-wins; tuple order is lexicographic).
 - **A payload and its blob pointer move together:** `inputs` and
   `inputs_ref` are chosen by the same condition (`inputs` provided), so a
   later inline value also clears an older pointer (tested).
-- **Ties:** equal `event_time` → greater `seq` wins (seq is per-process
-  monotonic); equal `seq` too (two processes) → greater `event_id` wins. A
-  later `event_time` beats a greater `seq` (tested).
+- **Heartbeat snapshots are provisional:** a heartbeat's value for a field
+  shows only while no `start`, `update` or `end` provides that field; among
+  heartbeats the latest wins. A snapshot sent after the end (a timer racing
+  the end) never replaces final outputs or usage (tested).
+- **Ties:** equal `event_time` → the later phase wins (an `end` beats a
+  `start`, whatever the seq; tested); then greater `seq` (per-process
+  monotonic); equal `seq` too (two processes) → greater `event_id` in byte
+  order wins (tested). A later `event_time` beats a greater `seq` (tested).
 - **Commutative and idempotent:** any delivery order, any duplication, any
   replay of the same events gives the same state, before and after
   ClickHouse's background merges (tested over all 24 orders of 4 events,
@@ -256,11 +282,14 @@ field** (field-level last-writer-wins; tuple order is lexicographic).
   status `pending` (tested).
 - **End before start:** the end event's fields are visible at once (status
   `success`, `name` NULL until the start arrives); when the start arrives the
-  run is complete. Fields both events set resolve by event time (tested).
+  run is complete. Fields both events set resolve by event time, and the end
+  wins a tie (tested).
 - **Update after end** applies normally: late token usage, metadata or
-  outputs replace older values (tested). An update that sets `end_time`
-  again is a correction and wins even if its value is earlier (tested).
-  `end_time` can be changed but never removed, so a run cannot be reopened.
+  outputs replace older values (tested). A second event that sets
+  `end_time` is ordered by that `end_time` ([5.2](#52-event-time)): a
+  correction to a later end time wins, one to an earlier end time loses to
+  the stored end (tested). `end_time` can be changed but never removed, so a
+  run cannot be reopened.
 - **Errors:** an event that sets `error` makes the status `error`, also after
   a successful end (tested).
 - **Duplicates:** a retried request is a new request (`request_id`, `seq`,
@@ -297,7 +326,7 @@ Computed at read time by `runs_merged` / `trace_runs`, never stored:
   log. Trace loads and run detail read one contiguous key range.
 - `runs` (`AggregatingMergeTree`, sort key `(workspace_id, project_id,
   start_time, run_id)`, same partitioning), fed by `runs_mv`: each field is an
-  `argMaxIf(field, (event_time, seq, event_id), <provided>)` state; event
+  `argMaxIf(field, merge_key, <provided>)` state ([5.3](#53-the-rule)); event
   bookkeeping uses `min`/`max`/`sum` simple aggregates. Payloads are kept only
   as previews (the first 2,048 code points) to keep list queries narrow.
 - Reads always finalize with `argMaxIfMerge(...) ... GROUP BY` the run key

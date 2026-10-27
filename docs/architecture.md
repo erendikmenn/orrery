@@ -479,18 +479,22 @@ provider, `reference_example_id`, `thread_id`, OTel `attributes` and `links`.
 A field that an event does not set is **null**, meaning "not provided".
 
 **Merge rule:** the current value of each field is the value from the event
-with the greatest `(event_time, seq)` among the events where that field is not
-null (field-level last-writer-wins; nulls never overwrite values). `event_id`
-breaks the vanishingly rare remaining ties so the result is deterministic.
+with the greatest merge key among the events where that field is not null
+(field-level last-writer-wins; nulls never overwrite values). The merge key is
+`(precedence, event_time, phase, seq, event_id)`: heartbeat snapshots rank
+below every other event, an `end` beats a `start` at equal `event_time`, and
+`event_id` (compared as bytes) breaks the remaining ties so the result is
+deterministic ([data model 5.3](contracts/data-model.md#53-the-rule)).
 
 - `event_time` is the producer's time for the event when the protocol has one
   (`start_time` for a start, `end_time` for an end, the span end time for a
   completed OTel span, the heartbeat time) and otherwise the server receive
+  time; an event other than a start is never ordered before the run's start
   time.
-- There is no special "end wins" rule. An end event normally has the latest
-  `event_time`; a later update that sets `end_time` again (a correction) wins,
-  which is intended. Late updates after the end (token usage, metadata)
-  apply normally.
+- An end event normally has the latest `event_time`; a second end is ordered
+  by its own `end_time`, so a correction to a later end time wins. Late
+  updates after the end (token usage, metadata) apply normally; late
+  heartbeat snapshots do not.
 - The merge is commutative and idempotent: any delivery order, retry or replay
   of the same events produces the same state. This is property-tested.
 

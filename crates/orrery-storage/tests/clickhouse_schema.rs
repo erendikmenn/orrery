@@ -396,7 +396,7 @@ async fn nulls_never_overwrite_and_explicit_empty_values_do() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
-async fn update_after_end_applies_and_corrections_win() {
+async fn update_after_end_applies_and_end_time_orders_corrections() {
     let db = TestDb::new().await;
     let ws = Uuid::new_v4();
     let run = Uuid::new_v4();
@@ -406,7 +406,8 @@ async fn update_after_end_applies_and_corrections_win() {
         ev(ws, run, "end", "2026-10-27 10:00:05.000000", 2)
             .set("end_time", "2026-10-27 10:00:05.000000")
             .set("outputs", r#"{"text":"done"}"#),
-        // Late token usage after the end.
+        // Late token usage after the end (an update without end_time is
+        // ordered by its receive time).
         ev(ws, run, "update", "2026-10-27 10:00:09.000000", 3)
             .set("total_tokens", 120)
             .metadata(json!({"late": "yes"})),
@@ -419,23 +420,140 @@ async fn update_after_end_applies_and_corrections_win() {
     assert_eq!(get(&row, "metadata"), &json!({"late": "yes"}));
     assert_eq!(get(&row, "outputs_preview"), r#"{"text":"done"}"#);
 
-    // A later event that sets end_time again is a correction and wins, even
-    // though its value is earlier. An error set after the end flips status.
-    db.insert_events(&[ev(ws, run, "update", "2026-10-27 10:00:10.000000", 4)
-        .set("end_time", "2026-10-27 10:00:04.000000")
+    // A second end is ordered by its own end_time (data-model 5.2): a
+    // correction to a later end time wins, and an error set with it flips
+    // the status after a successful end.
+    db.insert_events(&[ev(ws, run, "end", "2026-10-27 10:00:06.000000", 4)
+        .set("end_time", "2026-10-27 10:00:06.000000")
         .set("error", "Timeout: upstream")])
         .await;
     let row = db.run(ws, run).await.unwrap();
-    assert_eq!(get(&row, "end_time"), "2026-10-27 10:00:04.000000");
+    assert_eq!(get(&row, "end_time"), "2026-10-27 10:00:06.000000");
     assert_eq!(get(&row, "status"), "error");
     assert_eq!(get(&row, "error_preview"), "Timeout: upstream");
 
+    // A correction to an earlier end time loses to the stored end, even
+    // with a greater seq.
+    db.insert_events(&[ev(ws, run, "end", "2026-10-27 10:00:04.000000", 5)
+        .set("end_time", "2026-10-27 10:00:04.000000")])
+        .await;
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "end_time"), "2026-10-27 10:00:06.000000");
+
     // A heartbeat is recorded without changing fields.
-    db.insert_events(&[ev(ws, run, "heartbeat", "2026-10-27 10:00:11.000000", 5)])
+    db.insert_events(&[ev(ws, run, "heartbeat", "2026-10-27 10:00:11.000000", 6)])
         .await;
     let row = db.run(ws, run).await.unwrap();
     assert_eq!(get(&row, "last_heartbeat_at"), "2026-10-27 10:00:11.000000");
     assert_eq!(get(&row, "name"), "llm-call");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn heartbeat_snapshots_never_override_other_events() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+
+    // A long-running run: heartbeats carry partial snapshots, and the
+    // latest snapshot shows while nothing else provides those fields.
+    db.insert_events(&[
+        ev(ws, run, "start", START, 1).set("name", "worker"),
+        ev(ws, run, "heartbeat", "2026-10-27 11:00:00.000000", 2)
+            .set("outputs", r#"{"result":"partial 1"}"#)
+            .set("total_tokens", 100),
+        ev(ws, run, "heartbeat", "2026-10-27 11:30:00.000000", 3)
+            .set("outputs", r#"{"result":"partial 2"}"#)
+            .set("total_tokens", 300),
+    ])
+    .await;
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "status"), "pending");
+    assert_eq!(get(&row, "outputs_preview"), r#"{"result":"partial 2"}"#);
+    assert_eq!(get(&row, "total_tokens"), 300);
+
+    // The end, then a heartbeat stamped after it by a timer racing the end:
+    // the snapshot must not replace the final outputs or usage.
+    db.insert_events(&[
+        ev(ws, run, "end", "2026-10-27 12:00:00.000000", 4)
+            .set("end_time", "2026-10-27 12:00:00.000000")
+            .set("outputs", r#"{"result":"FINAL"}"#)
+            .set("total_tokens", 1000),
+        ev(ws, run, "heartbeat", "2026-10-27 12:00:00.010000", 5)
+            .set("outputs", r#"{"result":"partial so far"}"#)
+            .set("total_tokens", 640),
+    ])
+    .await;
+    for label in ["before merges", "after OPTIMIZE FINAL"] {
+        let row = db.run(ws, run).await.unwrap();
+        assert_eq!(get(&row, "status"), "success", "{label}");
+        assert_eq!(
+            get(&row, "outputs_preview"),
+            r#"{"result":"FINAL"}"#,
+            "{label}"
+        );
+        assert_eq!(get(&row, "total_tokens"), 1000, "{label}");
+        assert_eq!(
+            get(&row, "last_heartbeat_at"),
+            "2026-10-27 12:00:00.010000",
+            "{label}"
+        );
+        let detail = db.trace_run(ws, run, run).await.unwrap();
+        assert_eq!(get(&detail, "outputs"), r#"{"result":"FINAL"}"#, "{label}");
+        db.client
+            .query_raw("OPTIMIZE TABLE runs FINAL")
+            .execute()
+            .await
+            .unwrap();
+    }
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn end_wins_an_event_time_tie_with_start() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+
+    // The JS SDK sends start_time with a counter as microseconds and
+    // end_time in whole milliseconds, so a run that ends within the
+    // millisecond it started has end_time < start_time. Its end event is
+    // ordered no earlier than the start (data-model 5.2), so both events
+    // have event_time = start_time; the end must win the tie for the fields
+    // both send, even with a lower seq (separate requests, any order).
+    let start_time = "2026-10-27 10:00:00.123001";
+    let start = Ev(json!({
+        "workspace_id": ws,
+        "project_id": PROJECT,
+        "trace_id": run,
+        "run_id": run,
+        "start_time": start_time,
+        "event_id": Uuid::new_v4(),
+        "seq": 9,
+        "kind": "start",
+        "event_time": start_time,
+        "received_at": start_time,
+        "source": "langsmith",
+        "request_id": Uuid::new_v4(),
+    }))
+    .set("name", "js-run")
+    .tags(&["start"]);
+    let end = Ev(start.0.clone())
+        .set("event_id", Uuid::new_v4().to_string())
+        .set("seq", 3)
+        .set("kind", "end")
+        .set("end_time", "2026-10-27 10:00:00.123000")
+        .tags(&["end"]);
+    db.insert_events(&[end, start]).await;
+
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "tags"), &json!(["end"]));
+    assert_eq!(get(&row, "name"), "js-run");
+    assert_eq!(get(&row, "status"), "success");
 
     db.drop().await;
 }
@@ -479,6 +597,29 @@ async fn same_event_time_ties_break_on_seq_then_event_id() {
     ])
     .await;
     assert_eq!(get(&db.run(ws, run3).await.unwrap(), "name"), "high-id");
+
+    // Event ids compare as 16 bytes in RFC 9562 order. ClickHouse's own UUID
+    // comparison orders these two the other way round.
+    let run4 = Uuid::new_v4();
+    let low = "00000000-0000-0000-0000-000000000002";
+    let high = "00000000-0000-0001-0000-000000000001";
+    for order in [[low, high], [high, low]] {
+        let ws = Uuid::new_v4();
+        db.insert_events(
+            &order
+                .iter()
+                .map(|id| {
+                    ev(ws, run4, "update", t, 3)
+                        .set("event_id", *id)
+                        .set("name", if *id == high { "high-id" } else { "low-id" })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .await;
+        assert_eq!(get(&db.run(ws, run4).await.unwrap(), "name"), "high-id");
+        let detail = db.trace_run(ws, run4, run4).await.unwrap();
+        assert_eq!(get(&detail, "name"), "high-id");
+    }
 
     db.drop().await;
 }

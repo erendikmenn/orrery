@@ -1,6 +1,6 @@
 -- trace_runs: the full merged state of every run in one trace, merged on read
--- from run_events with the same rule as runs (field-level last-writer-wins by
--- (event_time, seq, event_id), NULLs never overwrite).
+-- from run_events with the same rule and merge key as runs (field-level
+-- last-writer-wins, NULLs never overwrite; see 0002_runs.sql).
 --
 -- Serves trace loads and run detail: run_events is sorted by
 -- (workspace_id, trace_id, ...), so this reads one contiguous range. Unlike
@@ -10,49 +10,50 @@
 -- as the payload text, because both use the payload's presence as the
 -- condition; the pointer is coalesced to '' inside the aggregate because
 -- ClickHouse's argMax skips rows whose argument is NULL, which would
--- otherwise keep a stale pointer after a later inline value. Source columns are qualified (e.*) because the output aliases
--- reuse their names.
+-- otherwise keep a stale pointer after a later inline value. Source columns
+-- are qualified (e.*) because the output aliases reuse their names.
 --   SELECT ... FROM trace_runs(workspace_id = '...', trace_id = '...')
 CREATE VIEW IF NOT EXISTS trace_runs AS
+WITH (toUInt8(e.kind != 'heartbeat'), e.event_time, toUInt8(e.kind), e.seq, UUIDToNum(e.event_id)) AS merge_key
 SELECT
     e.workspace_id AS workspace_id,
     e.project_id AS project_id,
     e.trace_id AS trace_id,
     e.start_time AS start_time,
     e.run_id AS run_id,
-    argMaxIf(e.name, (e.event_time, e.seq, e.event_id), isNotNull(e.name)) AS name,
-    argMaxIf(e.run_type, (e.event_time, e.seq, e.event_id), isNotNull(e.run_type)) AS run_type,
-    argMaxIf(e.parent_run_id, (e.event_time, e.seq, e.event_id), isNotNull(e.parent_run_id)) AS parent_run_id,
-    argMaxIf(e.dotted_order, (e.event_time, e.seq, e.event_id), isNotNull(e.dotted_order)) AS dotted_order,
-    argMaxIf(e.end_time, (e.event_time, e.seq, e.event_id), isNotNull(e.end_time)) AS end_time,
-    argMaxIf(e.first_token_time, (e.event_time, e.seq, e.event_id), isNotNull(e.first_token_time)) AS first_token_time,
-    argMaxIf(e.reference_example_id, (e.event_time, e.seq, e.event_id), isNotNull(e.reference_example_id)) AS reference_example_id,
-    argMaxIf(e.thread_id, (e.event_time, e.seq, e.event_id), isNotNull(e.thread_id)) AS thread_id,
-    argMaxIf(e.model, (e.event_time, e.seq, e.event_id), isNotNull(e.model)) AS model,
-    argMaxIf(e.provider, (e.event_time, e.seq, e.event_id), isNotNull(e.provider)) AS provider,
-    argMaxIf(e.tags, (e.event_time, e.seq, e.event_id), e.tags_set = 1) AS tags,
-    argMaxIf(e.metadata, (e.event_time, e.seq, e.event_id), e.metadata_set = 1) AS metadata,
-    argMaxIf(e.inputs, (e.event_time, e.seq, e.event_id), isNotNull(e.inputs)) AS inputs,
-    nullIf(argMaxIf(ifNull(e.inputs_ref, ''), (e.event_time, e.seq, e.event_id), isNotNull(e.inputs)), '') AS inputs_ref,
-    argMaxIf(e.outputs, (e.event_time, e.seq, e.event_id), isNotNull(e.outputs)) AS outputs,
-    nullIf(argMaxIf(ifNull(e.outputs_ref, ''), (e.event_time, e.seq, e.event_id), isNotNull(e.outputs)), '') AS outputs_ref,
-    argMaxIf(e.error, (e.event_time, e.seq, e.event_id), isNotNull(e.error)) AS error,
-    nullIf(argMaxIf(ifNull(e.error_ref, ''), (e.event_time, e.seq, e.event_id), isNotNull(e.error)), '') AS error_ref,
-    argMaxIf(e.events, (e.event_time, e.seq, e.event_id), isNotNull(e.events)) AS events,
-    nullIf(argMaxIf(ifNull(e.events_ref, ''), (e.event_time, e.seq, e.event_id), isNotNull(e.events)), '') AS events_ref,
-    argMaxIf(e.extra, (e.event_time, e.seq, e.event_id), isNotNull(e.extra)) AS extra,
-    nullIf(argMaxIf(ifNull(e.extra_ref, ''), (e.event_time, e.seq, e.event_id), isNotNull(e.extra)), '') AS extra_ref,
-    argMaxIf(e.serialized, (e.event_time, e.seq, e.event_id), isNotNull(e.serialized)) AS serialized,
-    nullIf(argMaxIf(ifNull(e.serialized_ref, ''), (e.event_time, e.seq, e.event_id), isNotNull(e.serialized)), '') AS serialized_ref,
-    argMaxIf(e.prompt_tokens, (e.event_time, e.seq, e.event_id), isNotNull(e.prompt_tokens)) AS prompt_tokens,
-    argMaxIf(e.completion_tokens, (e.event_time, e.seq, e.event_id), isNotNull(e.completion_tokens)) AS completion_tokens,
-    argMaxIf(e.total_tokens, (e.event_time, e.seq, e.event_id), isNotNull(e.total_tokens)) AS total_tokens,
-    argMaxIf(e.prompt_cost, (e.event_time, e.seq, e.event_id), isNotNull(e.prompt_cost)) AS prompt_cost,
-    argMaxIf(e.completion_cost, (e.event_time, e.seq, e.event_id), isNotNull(e.completion_cost)) AS completion_cost,
-    argMaxIf(e.total_cost, (e.event_time, e.seq, e.event_id), isNotNull(e.total_cost)) AS total_cost,
-    argMaxIf(e.usage_details, (e.event_time, e.seq, e.event_id), isNotNull(e.usage_details)) AS usage_details,
-    argMaxIf(e.attributes, (e.event_time, e.seq, e.event_id), isNotNull(e.attributes)) AS attributes,
-    argMaxIf(e.links, (e.event_time, e.seq, e.event_id), isNotNull(e.links)) AS links,
+    argMaxIf(e.name, merge_key, isNotNull(e.name)) AS name,
+    argMaxIf(e.run_type, merge_key, isNotNull(e.run_type)) AS run_type,
+    argMaxIf(e.parent_run_id, merge_key, isNotNull(e.parent_run_id)) AS parent_run_id,
+    argMaxIf(e.dotted_order, merge_key, isNotNull(e.dotted_order)) AS dotted_order,
+    argMaxIf(e.end_time, merge_key, isNotNull(e.end_time)) AS end_time,
+    argMaxIf(e.first_token_time, merge_key, isNotNull(e.first_token_time)) AS first_token_time,
+    argMaxIf(e.reference_example_id, merge_key, isNotNull(e.reference_example_id)) AS reference_example_id,
+    argMaxIf(e.thread_id, merge_key, isNotNull(e.thread_id)) AS thread_id,
+    argMaxIf(e.model, merge_key, isNotNull(e.model)) AS model,
+    argMaxIf(e.provider, merge_key, isNotNull(e.provider)) AS provider,
+    argMaxIf(e.tags, merge_key, e.tags_set = 1) AS tags,
+    argMaxIf(e.metadata, merge_key, e.metadata_set = 1) AS metadata,
+    argMaxIf(e.inputs, merge_key, isNotNull(e.inputs)) AS inputs,
+    nullIf(argMaxIf(ifNull(e.inputs_ref, ''), merge_key, isNotNull(e.inputs)), '') AS inputs_ref,
+    argMaxIf(e.outputs, merge_key, isNotNull(e.outputs)) AS outputs,
+    nullIf(argMaxIf(ifNull(e.outputs_ref, ''), merge_key, isNotNull(e.outputs)), '') AS outputs_ref,
+    argMaxIf(e.error, merge_key, isNotNull(e.error)) AS error,
+    nullIf(argMaxIf(ifNull(e.error_ref, ''), merge_key, isNotNull(e.error)), '') AS error_ref,
+    argMaxIf(e.events, merge_key, isNotNull(e.events)) AS events,
+    nullIf(argMaxIf(ifNull(e.events_ref, ''), merge_key, isNotNull(e.events)), '') AS events_ref,
+    argMaxIf(e.extra, merge_key, isNotNull(e.extra)) AS extra,
+    nullIf(argMaxIf(ifNull(e.extra_ref, ''), merge_key, isNotNull(e.extra)), '') AS extra_ref,
+    argMaxIf(e.serialized, merge_key, isNotNull(e.serialized)) AS serialized,
+    nullIf(argMaxIf(ifNull(e.serialized_ref, ''), merge_key, isNotNull(e.serialized)), '') AS serialized_ref,
+    argMaxIf(e.prompt_tokens, merge_key, isNotNull(e.prompt_tokens)) AS prompt_tokens,
+    argMaxIf(e.completion_tokens, merge_key, isNotNull(e.completion_tokens)) AS completion_tokens,
+    argMaxIf(e.total_tokens, merge_key, isNotNull(e.total_tokens)) AS total_tokens,
+    argMaxIf(e.prompt_cost, merge_key, isNotNull(e.prompt_cost)) AS prompt_cost,
+    argMaxIf(e.completion_cost, merge_key, isNotNull(e.completion_cost)) AS completion_cost,
+    argMaxIf(e.total_cost, merge_key, isNotNull(e.total_cost)) AS total_cost,
+    argMaxIf(e.usage_details, merge_key, isNotNull(e.usage_details)) AS usage_details,
+    argMaxIf(e.attributes, merge_key, isNotNull(e.attributes)) AS attributes,
+    argMaxIf(e.links, merge_key, isNotNull(e.links)) AS links,
     max(toUInt8(e.kind = 'start')) AS has_start,
     count() AS event_count,
     max(e.event_time) AS last_event_time,
