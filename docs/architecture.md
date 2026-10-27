@@ -676,7 +676,7 @@ its tables); ClickHouse migrations are owned by `orrery-storage`.
 ## 8. BYOK credential encryption
 
 Provider credentials (for example an OpenRouter API key) are encrypted at rest
-with an AES-256-GCM envelope (ADR 0007):
+with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)):
 
 1. **Master key:** `ORRERY_MASTER_KEY`, 32 random bytes (base64), with a key id
    so it can be rotated. orrery refuses to decrypt or store credentials without
@@ -999,7 +999,7 @@ Collected from the sections above:
 | Custom Rust LSM trace engine on S3 (DataFusion + Parquet, later Vortex) | ClickHouse with an event model behind the `Storage` trait, plus a raw archive for replay | Reach LangSmith parity first; the report itself names this as the fallback for teams with fewer than four storage engineers ([ADR 0003](adr/0003-clickhouse-with-an-event-model.md)) |
 | SQLite metastore and queue in local mode | Postgres in docker compose | One database dialect to build and test; SQLite local mode is deferred |
 | Built-in judges in Rust workers, Python only for ecosystem evaluators | All evaluators in Python workers | One evaluator runtime in v1; Rust keeps queue semantics ([ADR 0002](adr/0002-rust-data-plane-python-eval-workers-react-ui.md)) |
-| any-llm for the Python provider layer | An in-house thin OpenAI-compatible adapter over plain HTTP | Smallest possible dependency surface after the 2026 LiteLLM compromises (ADR 0007) |
+| any-llm for the Python provider layer | An in-house thin OpenAI-compatible adapter over plain HTTP | Smallest possible dependency surface after the 2026 LiteLLM compromises ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)) |
 | Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
 | Tantivy per segment, later a custom index | ClickHouse text index on preview columns | Comes with the chosen engine |
 | Arrow IPC for large UI payloads, SSE for live traces | JSON and polling | Simpler first; both remain open |

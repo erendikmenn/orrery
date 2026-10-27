@@ -15,6 +15,7 @@ current design as a whole is described in
 | [0004](0004-postgres-for-metadata-and-the-job-queue.md) | Postgres for metadata and the job queue | Accepted |
 | [0005](0005-langsmith-sdk-compatibility-and-otlp-ingest.md) | LangSmith SDK wire compatibility and OTLP as the ingest protocols | Accepted |
 | [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted |
+| [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted |
 
 ## Writing a new ADR
 
