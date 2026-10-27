@@ -5,9 +5,14 @@
 //! current state is the deterministic merge of its events
 //! (`docs/contracts/data-model.md` sections 4 and 5).
 
+mod event;
 mod payload;
 mod run_type;
 
+pub use event::{
+    EventKind, EventSource, MAX_CLOCK_SKEW_MICROS, METADATA_VALUE_MAX_BYTES, RunEvent, RunFields,
+    RunIdentity, UnknownName, event_time, metadata_index,
+};
 pub use payload::{
     BlobPointer, BlobPointerError, LIST_PREVIEW_CHARS, OFFLOAD_PREVIEW_BYTES,
     OFFLOAD_THRESHOLD_BYTES, Payload, PayloadField, truncate_chars, truncate_utf8,
