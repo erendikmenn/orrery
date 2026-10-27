@@ -34,7 +34,7 @@ should need as few services as possible. A SQLite local mode is deferred.
 - **Postgres 18 holds all metadata**, accessed with sqlx and versioned sqlx
   migrations owned by `orrery-meta`. Datasets and example revisions are
   versioned in Postgres; example payloads over 64 KiB are offloaded to the blob
-  store. Trace data and feedback never go into Postgres (ADR 0003).
+  store. Trace data and feedback never go into Postgres ([ADR 0003](0003-clickhouse-with-an-event-model.md)).
 - **The job queue is a set of Postgres tables** (`jobs`, `job_groups`,
   `rate_limit_buckets`) implemented in Rust in `orrery-queue`, copying
   Hatchet's semantics:

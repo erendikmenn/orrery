@@ -13,6 +13,7 @@ current design as a whole is described in
 | [0002](0002-rust-data-plane-python-eval-workers-react-ui.md) | Rust data plane, Python eval workers and a React UI | Accepted |
 | [0003](0003-clickhouse-with-an-event-model.md) | ClickHouse with an event model for trace storage | Accepted |
 | [0004](0004-postgres-for-metadata-and-the-job-queue.md) | Postgres for metadata and the job queue | Accepted |
+| [0005](0005-langsmith-sdk-compatibility-and-otlp-ingest.md) | LangSmith SDK wire compatibility and OTLP as the ingest protocols | Accepted |
 
 ## Writing a new ADR
 

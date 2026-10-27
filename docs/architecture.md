@@ -808,7 +808,7 @@ are thin adapters onto the same services the orrery API uses.
 | OTel | `POST /otel/v1/traces` |
 
 The authoritative list is whatever the pinned SDK versions call: end-to-end
-tests are the contract (ADR 0005). **Open question:** whether newer SDK paths
+tests are the contract ([ADR 0005](adr/0005-langsmith-sdk-compatibility-and-otlp-ingest.md)). **Open question:** whether newer SDK paths
 (for example the `/v1/platform/...` example upload endpoints) are needed for
 the pinned versions, and how much of LangSmith's run filter DSL
 (`and(eq(run_type, "llm"), gt(latency, 2))`) `POST /runs/query` supports in v1.
