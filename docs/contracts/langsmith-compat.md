@@ -229,7 +229,7 @@ Why each value (sources):
 - `dataset_examples_multipart_enabled: true` is **required by the JS SDK**:
   `createExample(s)` throws without it (`client.js ›
   _uploadExamplesMultipart`). With it, Python also creates and updates
-  examples through the multipart endpoints ([section 7](#7-datasets-and-examples)).
+  examples through the multipart endpoints ([section 7](#7-datasets-and-examples-p1)).
 - `examples_multipart_enabled: false`: the cross-dataset upsert endpoint
   `POST /v1/platform/examples/multipart` (`upsert_examples_multipart`) is P2.
 - `ch_query_enabled: true`, `sdb_query_enabled: false` keep both SDKs on the
