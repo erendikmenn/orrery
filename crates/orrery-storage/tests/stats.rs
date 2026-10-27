@@ -1,0 +1,198 @@
+//! Project statistics against the real ClickHouse from
+//! `deploy/docker-compose.yml` (`just test-integration`).
+
+mod common;
+
+use common::{TestDb, at, event, identity, project, scope};
+use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope};
+use orrery_core::run::{EventKind, Payload, RunEvent, RunFields, RunType};
+use orrery_core::stats::{StatsInterval, StatsQuery};
+use orrery_core::usage::{CostUsage, TokenUsage, Usd};
+use orrery_storage::{Storage, StorageError, WriteBatch};
+use uuid::Uuid;
+
+/// A root run started at `start` seconds lasting `latency_ms` (open when
+/// `None`), with an llm child of 10 tokens (6 + 4) costing $0.001.
+fn root_with_llm(
+    scope: WorkspaceScope,
+    start: i64,
+    latency_ms: Option<i64>,
+    failed: bool,
+    first_token_ms: Option<i64>,
+) -> Vec<RunEvent> {
+    let uuid = Uuid::now_v7();
+    let (trace, run) = (TraceId::from_uuid(uuid), RunId::from_uuid(uuid));
+    let root = identity(scope, trace, run, at(start));
+    let mut events = vec![event(
+        root,
+        EventKind::Start,
+        1,
+        at(start),
+        RunFields {
+            run_type: Some(RunType::new("chain")),
+            first_token_time: first_token_ms.map(|ms| at(start).saturating_add_micros(ms * 1_000)),
+            ..RunFields::default()
+        },
+    )];
+    if let Some(latency) = latency_ms {
+        let end = at(start).saturating_add_micros(latency * 1_000);
+        events.push(event(
+            root,
+            EventKind::End,
+            2,
+            end,
+            RunFields {
+                end_time: Some(end),
+                error: failed.then(|| Payload::inline("\"failed\"")),
+                // Repeats the child's usage: never counted.
+                tokens: TokenUsage {
+                    total_tokens: Some(10),
+                    ..TokenUsage::default()
+                },
+                ..RunFields::default()
+            },
+        ));
+    }
+    let child = identity(scope, trace, RunId::new_v7(), at(start));
+    let child_end = at(start).saturating_add_micros(50_000);
+    events.push(event(
+        child,
+        EventKind::End,
+        3,
+        child_end,
+        RunFields {
+            parent_run_id: Some(run),
+            run_type: Some(RunType::new("llm")),
+            end_time: Some(child_end),
+            tokens: TokenUsage {
+                prompt_tokens: Some(6),
+                completion_tokens: Some(4),
+                total_tokens: Some(10),
+            },
+            cost: CostUsage {
+                total_cost: Usd::from_dollars(0.001),
+                ..CostUsage::default()
+            },
+            ..RunFields::default()
+        },
+    ));
+    events
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn stats_bucket_counts_latencies_and_model_usage() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let mut events = Vec::new();
+    // Hour 0: four ended roots, one failed.
+    for (i, latency) in [100, 200, 300, 400].into_iter().enumerate() {
+        let start = i64::try_from(i).unwrap() * 60;
+        events.extend(root_with_llm(scope, start, Some(latency), i == 1, None));
+    }
+    // Hour 1: nothing. Hour 2: two open roots and one ended, streaming.
+    events.extend(root_with_llm(scope, 7_200, None, false, None));
+    events.extend(root_with_llm(scope, 7_260, None, false, None));
+    events.extend(root_with_llm(scope, 7_320, Some(1_000), false, Some(250)));
+    // Outside the range, and in another project or workspace.
+    events.extend(root_with_llm(scope, 10_800, Some(5), false, None));
+    let mut elsewhere = root_with_llm(scope, 30, Some(5), false, None);
+    let other_project = ProjectId::new_v7();
+    for event in &mut elsewhere {
+        event.identity.project_id = other_project;
+    }
+    events.extend(elsewhere);
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let intruder = WorkspaceScope::new(WorkspaceId::new_v7());
+    db.storage
+        .write(WriteBatch::of_events(
+            intruder,
+            root_with_llm(intruder, 0, Some(9), true, None),
+        ))
+        .await
+        .unwrap();
+
+    let query = StatsQuery {
+        from: at(0),
+        to: at(10_800),
+        interval: StatsInterval::OneHour,
+        root_only: true,
+    };
+    let stats = db
+        .storage
+        .project_stats(&scope, project(), &query)
+        .await
+        .unwrap();
+    assert_eq!(stats.buckets.len(), 3);
+    let bucket_starts: Vec<_> = stats.buckets.iter().map(|b| b.start).collect();
+    assert_eq!(bucket_starts, [at(0), at(3_600), at(7_200)]);
+
+    let first = &stats.buckets[0];
+    assert_eq!((first.run_count, first.error_count), (4, 1));
+    assert_eq!(first.error_rate, Some(0.25));
+    let p50 = first.latency_p50_ms.unwrap();
+    assert!((200.0..=300.0).contains(&p50), "{p50}");
+    assert!(first.latency_p99_ms.unwrap() >= 390.0);
+    assert_eq!(first.first_token_p50_ms, None);
+    // Model runs only: the chains' repeated usage is not counted.
+    assert_eq!(
+        (
+            first.prompt_tokens,
+            first.completion_tokens,
+            first.total_tokens
+        ),
+        (24, 16, 40)
+    );
+    assert_eq!(first.total_cost, Usd::from_dollars(0.004).unwrap());
+
+    let gap = &stats.buckets[1];
+    assert_eq!(gap.run_count, 0);
+    assert_eq!(gap.error_rate, None);
+    assert_eq!(gap.latency_p50_ms, None);
+
+    let last = &stats.buckets[2];
+    assert_eq!(last.run_count, 3);
+    assert_eq!(last.latency_p50_ms, Some(1_000.0));
+    assert_eq!(last.first_token_p50_ms, Some(250.0));
+
+    assert_eq!(stats.totals.run_count, 7);
+    assert_eq!(stats.totals.error_count, 1);
+    assert_eq!(stats.totals.total_tokens, 70);
+    assert_eq!(stats.totals.start, at(0));
+
+    // Counting every run: roots and their llm children.
+    let all_runs = StatsQuery {
+        root_only: false,
+        ..query
+    };
+    let stats = db
+        .storage
+        .project_stats(&scope, project(), &all_runs)
+        .await
+        .unwrap();
+    assert_eq!(stats.buckets[0].run_count, 8);
+    assert_eq!(stats.totals.run_count, 14);
+    assert_eq!(stats.totals.total_tokens, 70);
+
+    // Too many buckets are refused; an empty project is all zeros.
+    let too_fine = StatsQuery {
+        interval: StatsInterval::OneMinute,
+        to: at(1_000_000),
+        ..query
+    };
+    assert!(matches!(
+        db.storage.project_stats(&scope, project(), &too_fine).await,
+        Err(StorageError::Invalid(_))
+    ));
+    let empty = db
+        .storage
+        .project_stats(&scope, ProjectId::new_v7(), &query)
+        .await
+        .unwrap();
+    assert_eq!(empty.totals.run_count, 0);
+    assert!(empty.buckets.iter().all(|b| b.run_count == 0));
+    db.drop().await;
+}

@@ -12,6 +12,7 @@ mod read_rows;
 mod rows;
 mod runs;
 mod sql;
+mod stats;
 mod threads;
 mod trace;
 mod writer;
@@ -30,6 +31,7 @@ use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
 use orrery_core::run::{RunDetail, RunSummary};
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
+use orrery_core::stats::{ProjectStats, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
 use orrery_core::trace::TraceTree;
 
@@ -200,6 +202,15 @@ impl Storage for ClickHouseStorage {
         query: &ThreadTurnsQuery,
     ) -> Result<Option<ThreadDetail>, StorageError> {
         self.read_thread(scope, project_id, thread_id, query).await
+    }
+
+    async fn project_stats(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &StatsQuery,
+    ) -> Result<ProjectStats, StorageError> {
+        self.read_project_stats(scope, project_id, query).await
     }
 
     async fn get_trace(

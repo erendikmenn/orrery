@@ -15,6 +15,7 @@ use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
+use orrery_core::stats::{ProjectStats, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
 use orrery_core::trace::TraceTree;
 
@@ -188,6 +189,17 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         thread_id: &str,
         query: &ThreadTurnsQuery,
     ) -> Result<Option<ThreadDetail>, StorageError>;
+
+    /// Statistics of a project over a range of start time: totals and one
+    /// bucket per interval (gaps included). Run counts, errors, latency and
+    /// first-token percentiles count root runs only when
+    /// `query.root_only`; token and cost totals count model runs only.
+    async fn project_stats(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &StatsQuery,
+    ) -> Result<ProjectStats, StorageError>;
 
     /// The tree of a trace, or `None` when no run of it is stored: every
     /// run as a payload-free skeleton in `dotted_order` order, with

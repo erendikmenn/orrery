@@ -1,0 +1,192 @@
+//! Project statistics over time, from the merged state.
+
+use std::collections::HashMap;
+
+use orrery_core::ids::{ProjectId, WorkspaceScope};
+use orrery_core::stats::{ProjectStats, StatsBucket, StatsQuery};
+use orrery_core::time::Timestamp;
+use orrery_core::usage::Usd;
+use serde::Deserialize;
+
+use super::sql::{Params, Value};
+use super::{ClickHouseStorage, classify};
+use crate::error::StorageError;
+
+/// The aggregates of one bucket. `counted` selects the runs that are
+/// counted (roots only, or all), `is_model` the runs whose usage counts.
+const AGGREGATES: &str = "countIf(counted) AS run_count, \
+    countIf(counted AND status = 'error') AS error_count, \
+    quantilesIf(0.5, 0.99)(ifNull(latency_ms, 0), counted AND isNotNull(latency_ms)) AS latency, \
+    quantileIf(0.5)(ifNull(first_token_ms, 0), counted AND isNotNull(first_token_ms)) \
+      AS first_token_p50, \
+    sumIf(ifNull(prompt_tokens, 0), is_model) AS prompt_tokens, \
+    sumIf(ifNull(completion_tokens, 0), is_model) AS completion_tokens, \
+    sumIf(ifNull(total_tokens, 0), is_model) AS total_tokens, \
+    sumIf(ifNull(total_cost, toDecimal64(0, 9)), is_model) AS total_cost";
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct BucketRow {
+    bucket: i64,
+    run_count: u64,
+    error_count: u64,
+    latency: Vec<f64>,
+    first_token_p50: f64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    total_tokens: u64,
+    total_cost: i128,
+}
+
+/// `None` for the NaN that ClickHouse quantiles return without values.
+fn finite(value: f64) -> Option<f64> {
+    value.is_finite().then_some(value)
+}
+
+impl BucketRow {
+    fn into_bucket(self, start: Timestamp) -> StatsBucket {
+        #[allow(clippy::cast_precision_loss)]
+        let error_rate =
+            (self.run_count > 0).then(|| self.error_count as f64 / self.run_count as f64);
+        let counted = self.run_count > 0;
+        StatsBucket {
+            start,
+            run_count: self.run_count,
+            error_count: self.error_count,
+            error_rate,
+            latency_p50_ms: self
+                .latency
+                .first()
+                .copied()
+                .and_then(finite)
+                .filter(|_| counted),
+            latency_p99_ms: self
+                .latency
+                .get(1)
+                .copied()
+                .and_then(finite)
+                .filter(|_| counted),
+            first_token_p50_ms: finite(self.first_token_p50).filter(|_| counted),
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+            total_tokens: self.total_tokens,
+            total_cost: Usd::from_nanos(i64::try_from(self.total_cost).unwrap_or(
+                if self.total_cost < 0 {
+                    i64::MIN
+                } else {
+                    i64::MAX
+                },
+            )),
+        }
+    }
+}
+
+impl ClickHouseStorage {
+    /// Totals and buckets of a project over a range of start time.
+    pub(crate) async fn read_project_stats(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &StatsQuery,
+    ) -> Result<ProjectStats, StorageError> {
+        query.validate()?;
+        let (buckets, totals) = tokio::try_join!(
+            self.stats_rows(scope, project_id, query, true),
+            self.stats_rows(scope, project_id, query, false),
+        )?;
+        let mut by_start: HashMap<i64, BucketRow> =
+            buckets.into_iter().map(|row| (row.bucket, row)).collect();
+        let buckets = query
+            .bucket_starts()
+            .map(|start| match by_start.remove(&start.as_micros()) {
+                Some(row) => row.into_bucket(start),
+                None => StatsBucket::empty(start),
+            })
+            .collect();
+        let totals = totals.into_iter().next().map_or_else(
+            || StatsBucket::empty(query.from),
+            |row| row.into_bucket(query.from),
+        );
+        Ok(ProjectStats {
+            project_id,
+            from: query.from,
+            to: query.to,
+            interval: query.interval,
+            totals,
+            buckets,
+        })
+    }
+
+    /// The aggregates per bucket (`by_bucket`) or over the whole range.
+    async fn stats_rows(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &StatsQuery,
+        by_bucket: bool,
+    ) -> Result<Vec<BucketRow>, StorageError> {
+        let mut params = Params::default();
+        let project = params.bind("UUID", Value::Text(project_id.to_string()));
+        let from = params.time(query.from);
+        let to = params.time(query.to);
+        let root_only = params.bind("UInt8", Value::UInt(u64::from(query.root_only)));
+        let width = params.bind(
+            "UInt32",
+            Value::UInt(u64::try_from(query.interval.seconds()).unwrap_or(3_600)),
+        );
+        let bucket = if by_bucket {
+            // Intervals are whole seconds, and toStartOfInterval returns a
+            // DateTime (seconds) for them.
+            format!(
+                "toInt64(toUnixTimestamp(toStartOfInterval(start_time, \
+                 toIntervalSecond({width})))) * 1000000"
+            )
+        } else {
+            "toInt64(0)".to_owned()
+        };
+        let sql = format!(
+            "SELECT {bucket} AS bucket, {AGGREGATES} \
+             FROM ( \
+               SELECT start_time, status, latency_ms, prompt_tokens, completion_tokens, \
+                      total_tokens, total_cost, \
+                      ({root_only} = 0 OR is_root = 1) AS counted, \
+                      run_type IN ('llm', 'embedding') AS is_model, \
+                      (toUnixTimestamp64Micro(first_token_time) \
+                        - toUnixTimestamp64Micro(start_time)) / 1000. AS first_token_ms \
+               FROM runs_merged(workspace_id = {{ws:UUID}}) \
+               WHERE project_id = {project} AND start_time >= {from} AND start_time < {to}) \
+             GROUP BY bucket ORDER BY bucket"
+        );
+        params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .fetch_all::<BucketRow>()
+            .await
+            .map_err(|e| classify(&e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_quantiles_and_rates_are_null() {
+        let row = BucketRow {
+            bucket: 0,
+            run_count: 0,
+            error_count: 0,
+            latency: vec![f64::NAN, f64::NAN],
+            first_token_p50: f64::NAN,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 5,
+            total_cost: i128::MAX,
+        };
+        let bucket = row.into_bucket(Timestamp::UNIX_EPOCH);
+        assert_eq!(bucket.error_rate, None);
+        assert_eq!(bucket.latency_p50_ms, None);
+        assert_eq!(bucket.first_token_p50_ms, None);
+        assert_eq!(bucket.total_tokens, 5);
+        assert_eq!(bucket.total_cost, Usd::from_nanos(i64::MAX));
+    }
+}
