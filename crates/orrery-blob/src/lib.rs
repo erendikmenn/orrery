@@ -15,9 +15,11 @@ mod error;
 mod http;
 pub mod keys;
 mod payload;
+pub mod signed_url;
 mod store;
 
 pub use attachment::{ATTACHMENT_BUFFER_BYTES, AttachmentWriter, BlobStream, collect};
 pub use error::BlobError;
 pub use payload::MAX_FETCH_BYTES;
+pub use signed_url::{SignedAttachment, UrlSigner};
 pub use store::BlobStore;

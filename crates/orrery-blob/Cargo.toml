@@ -8,10 +8,12 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
@@ -19,6 +21,9 @@ hyper-util.workspace = true
 object_store = { workspace = true, features = ["aws-base", "fs", "ring"] }
 orrery-core.workspace = true
 rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
 tracing.workspace = true
