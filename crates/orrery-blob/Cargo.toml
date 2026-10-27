@@ -11,6 +11,7 @@ async-trait.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
@@ -19,7 +20,8 @@ object_store = { workspace = true, features = ["aws-base", "fs", "ring"] }
 orrery-core.workspace = true
 rustls.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 zstd.workspace = true

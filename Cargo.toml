@@ -24,6 +24,7 @@ orrery-storage = { path = "crates/orrery-storage" }
 async-trait = "0.1.89"
 axum = "0.8.9"
 bytes = "1.12"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 http = "1.5"
 http-body-util = "0.1.5"
 hyper = "1.12"

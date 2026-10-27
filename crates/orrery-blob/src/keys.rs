@@ -134,6 +134,16 @@ pub fn workspace_of(key: &str) -> Option<WorkspaceId> {
     (id.as_hyphenated().to_string() == workspace).then(|| WorkspaceId::from_uuid(id))
 }
 
+/// Whether `key` is the key of a run or example attachment.
+pub fn is_attachment(key: &str) -> bool {
+    let segments: Vec<&str> = key.split('/').collect();
+    match segments.first().copied() {
+        Some(ATTACHMENTS) => segments.len() == 8,
+        Some(EXAMPLES) => segments.len() == 7 && segments.get(5) == Some(&"attachments"),
+        _ => false,
+    }
+}
+
 /// Whether `key` belongs to the workspace of `scope`.
 pub fn belongs_to(key: &str, scope: &WorkspaceScope) -> bool {
     workspace_of(key) == Some(scope.workspace_id())
@@ -217,6 +227,18 @@ mod tests {
             ),
             archive_segment_key(id.workspace_id, Timestamp::now(), "n", Uuid::now_v7()),
         ];
+        let attachments = [false, true, false, false];
+        assert!(is_attachment(&example_attachment_key(
+            &scope,
+            DatasetId::new_v7(),
+            ExampleId::new_v7(),
+            1,
+            0
+        )));
+        for (key, attachment) in keys.iter().zip(attachments) {
+            assert_eq!(is_attachment(key), attachment, "{key}");
+        }
+        assert!(!is_attachment("attachments/x"));
         for key in &keys {
             assert_eq!(workspace_of(key), Some(id.workspace_id), "{key}");
             assert!(belongs_to(key, &scope));

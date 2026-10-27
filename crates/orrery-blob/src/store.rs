@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::StreamExt as _;
+use futures_util::stream::BoxStream;
 use object_store::aws::AmazonS3Builder;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
@@ -176,6 +178,29 @@ impl BlobStore {
             .await
             .map_err(|err| BlobError::store("get", err))
     }
+
+    /// Streams the blob at `key`: its size and its bytes.
+    pub(crate) async fn get_stream(
+        &self,
+        key: &str,
+    ) -> Result<(u64, BoxStream<'static, Result<Bytes, BlobError>>), BlobError> {
+        let result = self
+            .store
+            .get(&path(key)?)
+            .await
+            .map_err(|err| BlobError::store("get", err))?;
+        let size = result.meta.size;
+        let stream = result
+            .into_stream()
+            .map(|chunk| chunk.map_err(|err| BlobError::store("get", err)))
+            .boxed();
+        Ok((size, stream))
+    }
+
+    /// The `object_store` backend.
+    pub(crate) fn backend(&self) -> &Arc<dyn ObjectStore> {
+        &self.store
+    }
 }
 
 /// A key as an `object_store` path. orrery's keys are already
@@ -213,6 +238,10 @@ mod tests {
             store.get("payloads/x/missing", 10).await,
             Err(BlobError::NotFound)
         ));
+        let (size, stream) = store.get_stream("payloads/x/y").await.unwrap();
+        assert_eq!(size, 5);
+        let chunks: Vec<_> = stream.collect().await;
+        assert_eq!(chunks.len(), 1);
         assert!(matches!(
             store.put("a/../b", Bytes::new()).await,
             Err(BlobError::ForeignKey)

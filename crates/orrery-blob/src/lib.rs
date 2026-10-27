@@ -10,12 +10,14 @@
 //! every read that a client can trigger is checked against the caller's
 //! workspace.
 
+mod attachment;
 mod error;
 mod http;
 pub mod keys;
 mod payload;
 mod store;
 
+pub use attachment::{ATTACHMENT_BUFFER_BYTES, AttachmentWriter, BlobStream, collect};
 pub use error::BlobError;
 pub use payload::MAX_FETCH_BYTES;
 pub use store::BlobStore;
