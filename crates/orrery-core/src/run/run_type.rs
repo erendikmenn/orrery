@@ -1,0 +1,289 @@
+//! Run types (`docs/contracts/data-model.md` section 4.2).
+//!
+//! `run_type` is an open string. LangSmith values are stored as sent; for
+//! OTLP spans the type is inferred from the instrumentation's attributes.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::usage::counts_toward_totals;
+
+/// The type of a run: `llm`, `chain`, `tool`, `retriever`, `embedding`,
+/// `prompt`, `parser`, or any other string.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RunType(String);
+
+impl RunType {
+    /// A model call.
+    pub const LLM: &'static str = "llm";
+    /// A composite step (the default).
+    pub const CHAIN: &'static str = "chain";
+    /// A tool call.
+    pub const TOOL: &'static str = "tool";
+    /// A retrieval step.
+    pub const RETRIEVER: &'static str = "retriever";
+    /// An embedding call.
+    pub const EMBEDDING: &'static str = "embedding";
+    /// Prompt formatting.
+    pub const PROMPT: &'static str = "prompt";
+    /// Output parsing.
+    pub const PARSER: &'static str = "parser";
+    /// A decision-model evaluation (reserved).
+    pub const DECISION: &'static str = "decision";
+
+    /// A run type with the given text, as sent.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The `chain` type, which runs default to.
+    pub fn chain() -> Self {
+        Self::new(Self::CHAIN)
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether runs of this type count toward token and cost totals.
+    pub fn counts_toward_totals(&self) -> bool {
+        counts_toward_totals(&self.0)
+    }
+}
+
+impl fmt::Display for RunType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for RunType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RunType({:?})", self.0)
+    }
+}
+
+impl From<&str> for RunType {
+    fn from(text: &str) -> Self {
+        Self::new(text)
+    }
+}
+
+/// The run type inferred for an OTLP span.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InferredRunType {
+    /// The run type.
+    pub run_type: RunType,
+    /// The span is an agent (OpenInference `AGENT`): the run is a `chain`
+    /// and its metadata gets `ls_agent = "true"`.
+    pub is_agent: bool,
+}
+
+impl InferredRunType {
+    fn plain(run_type: &str) -> Self {
+        Self {
+            run_type: RunType::new(run_type),
+            is_agent: false,
+        }
+    }
+}
+
+/// Infers the run type of an OTLP span from its string attributes
+/// (`attribute(name)` returns a non-empty string value or `None`). The first
+/// rule that applies wins:
+///
+/// 1. `langsmith.span.kind`, as is;
+/// 2. `openinference.span.kind` (`AGENT` is a `chain` marked as an agent,
+///    other kinds are lowercased);
+/// 3. `gen_ai.operation.name`;
+/// 4. `traceloop.span.kind`;
+/// 5. `langfuse.observation.type`;
+/// 6. otherwise `chain`.
+pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> InferredRunType {
+    let get = |name: &str| attribute(name).filter(|value| !value.is_empty());
+
+    if let Some(kind) = get("langsmith.span.kind") {
+        return InferredRunType::plain(kind);
+    }
+    if let Some(kind) = get("openinference.span.kind") {
+        return if kind.eq_ignore_ascii_case("AGENT") {
+            InferredRunType {
+                run_type: RunType::chain(),
+                is_agent: true,
+            }
+        } else {
+            InferredRunType::plain(&kind.to_ascii_lowercase())
+        };
+    }
+    if let Some(operation) = get("gen_ai.operation.name") {
+        let run_type = match operation {
+            "chat" | "text_completion" | "generate_content" => Some(RunType::LLM),
+            "embeddings" => Some(RunType::EMBEDDING),
+            "execute_tool" => Some(RunType::TOOL),
+            "invoke_agent" | "create_agent" | "invoke_workflow" => Some(RunType::CHAIN),
+            _ => None,
+        };
+        if let Some(run_type) = run_type {
+            return InferredRunType::plain(run_type);
+        }
+    }
+    if let Some(kind) = get("traceloop.span.kind") {
+        let run_type = match kind {
+            "workflow" | "task" | "agent" => Some(RunType::CHAIN),
+            "tool" => Some(RunType::TOOL),
+            _ => None,
+        };
+        if let Some(run_type) = run_type {
+            return InferredRunType::plain(run_type);
+        }
+    }
+    if let Some(kind) = get("langfuse.observation.type") {
+        let run_type = match kind {
+            "generation" => RunType::LLM,
+            "embedding" => RunType::EMBEDDING,
+            "tool" => RunType::TOOL,
+            "retriever" => RunType::RETRIEVER,
+            _ => RunType::CHAIN,
+        };
+        return InferredRunType::plain(run_type);
+    }
+    InferredRunType::plain(RunType::CHAIN)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn infer(attributes: &[(&str, &str)]) -> InferredRunType {
+        let map: HashMap<&str, &str> = attributes.iter().copied().collect();
+        infer_otlp_run_type(|name| map.get(name).copied())
+    }
+
+    fn infer_type(attributes: &[(&str, &str)]) -> String {
+        infer(attributes).run_type.as_str().to_owned()
+    }
+
+    #[test]
+    fn langsmith_kind_wins_as_is() {
+        assert_eq!(
+            infer_type(&[
+                ("langsmith.span.kind", "Retriever"),
+                ("openinference.span.kind", "LLM")
+            ]),
+            "Retriever"
+        );
+    }
+
+    #[test]
+    fn openinference_kinds_are_lowercased() {
+        for (kind, expected) in [
+            ("LLM", "llm"),
+            ("CHAIN", "chain"),
+            ("TOOL", "tool"),
+            ("RETRIEVER", "retriever"),
+            ("EMBEDDING", "embedding"),
+            ("PROMPT", "prompt"),
+            ("RERANKER", "reranker"),
+            ("GUARDRAIL", "guardrail"),
+            ("EVALUATOR", "evaluator"),
+            ("DECISION", "decision"),
+        ] {
+            assert_eq!(
+                infer(&[("openinference.span.kind", kind)]),
+                InferredRunType::plain(expected)
+            );
+        }
+        assert_eq!(
+            infer(&[
+                ("openinference.span.kind", "AGENT"),
+                ("gen_ai.operation.name", "chat")
+            ]),
+            InferredRunType {
+                run_type: RunType::chain(),
+                is_agent: true
+            }
+        );
+    }
+
+    #[test]
+    fn gen_ai_operations_map_to_types() {
+        for (operation, expected) in [
+            ("chat", "llm"),
+            ("text_completion", "llm"),
+            ("generate_content", "llm"),
+            ("embeddings", "embedding"),
+            ("execute_tool", "tool"),
+            ("invoke_agent", "chain"),
+            ("create_agent", "chain"),
+            ("invoke_workflow", "chain"),
+        ] {
+            assert_eq!(
+                infer_type(&[("gen_ai.operation.name", operation)]),
+                expected
+            );
+        }
+        // An unknown operation falls through to the next rule.
+        assert_eq!(
+            infer_type(&[
+                ("gen_ai.operation.name", "teleport"),
+                ("traceloop.span.kind", "tool")
+            ]),
+            "tool"
+        );
+    }
+
+    #[test]
+    fn traceloop_and_langfuse_kinds_map_to_types() {
+        for (kind, expected) in [
+            ("workflow", "chain"),
+            ("task", "chain"),
+            ("agent", "chain"),
+            ("tool", "tool"),
+        ] {
+            assert_eq!(infer_type(&[("traceloop.span.kind", kind)]), expected);
+        }
+        assert_eq!(
+            infer_type(&[
+                ("traceloop.span.kind", "unknown"),
+                ("langfuse.observation.type", "generation")
+            ]),
+            "llm"
+        );
+        for (kind, expected) in [
+            ("generation", "llm"),
+            ("embedding", "embedding"),
+            ("tool", "tool"),
+            ("retriever", "retriever"),
+            ("span", "chain"),
+            ("event", "chain"),
+        ] {
+            assert_eq!(infer_type(&[("langfuse.observation.type", kind)]), expected);
+        }
+    }
+
+    #[test]
+    fn defaults_to_chain_and_ignores_empty_values() {
+        assert_eq!(infer_type(&[]), "chain");
+        assert_eq!(
+            infer_type(&[
+                ("langsmith.span.kind", ""),
+                ("gen_ai.operation.name", "chat")
+            ]),
+            "llm"
+        );
+    }
+
+    #[test]
+    fn run_types_serialize_as_strings() {
+        let run_type = RunType::new("llm");
+        assert_eq!(serde_json::to_string(&run_type).unwrap(), "\"llm\"");
+        assert!(run_type.counts_toward_totals());
+        assert!(!RunType::chain().counts_toward_totals());
+        assert_eq!(RunType::from("tool").to_string(), "tool");
+    }
+}
