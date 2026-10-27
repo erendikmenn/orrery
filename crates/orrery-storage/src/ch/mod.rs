@@ -133,6 +133,30 @@ impl ClickHouseStorage {
         &self.config
     }
 
+    /// Inserts `batch` with its own `INSERT` statements (retried like the
+    /// writer's), bypassing the group-commit writer; with `async_insert`,
+    /// as ClickHouse asynchronous inserts that wait for the server's flush.
+    /// For the writer benchmark,
+    /// which compares both strategies; services write through
+    /// [`Storage::write`].
+    #[doc(hidden)]
+    pub async fn insert_unbatched(
+        &self,
+        batch: &WriteBatch,
+        async_insert: bool,
+    ) -> Result<(), StorageError> {
+        batch.check_scope()?;
+        let client = if async_insert {
+            self.client
+                .clone()
+                .with_setting("async_insert", "1")
+                .with_setting("wait_for_async_insert", "1")
+        } else {
+            self.client.clone()
+        };
+        writer::insert_with_retries(&client, &self.config.writer, &[batch]).await
+    }
+
     /// Creates the database if needed and applies every pending schema
     /// migration (`crates/orrery-storage/migrations/`).
     pub async fn migrate(&self) -> Result<MigrationReport, MigrationError> {

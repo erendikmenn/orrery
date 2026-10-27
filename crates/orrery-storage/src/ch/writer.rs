@@ -322,7 +322,7 @@ fn clone_error(err: &StorageError) -> StorageError {
     }
 }
 
-async fn insert_with_retries(
+pub(crate) async fn insert_with_retries(
     client: &Client,
     config: &WriterConfig,
     batches: &[&WriteBatch],
