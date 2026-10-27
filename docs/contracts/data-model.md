@@ -162,8 +162,9 @@ queries), **D** = `trace_runs` (trace and run detail).
   escapes for non-ASCII), so full-text search sees the characters.
 - The raw OTel attribute map is always kept in `attributes`, whatever the
   mapping extracted. Mapping rules are data-driven and versioned; an event's
-  rule version is recorded in the archive envelope so replay can use either
-  the old or the current rules. Explicit OpenInference attributes win over
+  rule version is recorded in the archive envelope, so replay can use either
+  the recorded or the current rules, under the replay rule in
+  [8.4](#84-raw-event-archive). Explicit OpenInference attributes win over
   values inferred from `gen_ai.*`.
 - Run fields not listed (LangSmith `manifest_id`, `app_path`, `in_dataset`,
   `child_run_ids`) are derived or not stored.
@@ -275,6 +276,11 @@ last-writer-wins). The merge key is compared lexicographically:
   replay of the same events gives the same state, before and after
   ClickHouse's background merges (tested over all 24 orders of 4 events,
   before and after `OPTIMIZE ... FINAL`).
+- **One key, one content:** an `event_id` identifies immutable content, so
+  two stored events with the same merge key are byte-identical. The merge
+  cannot order two different contents under one key: ClickHouse's `argMax`
+  picks either, and the pick can change after a background merge. Replay
+  keeps this invariant ([8.4](#84-raw-event-archive)).
 
 ### 5.4 Consequences
 
@@ -438,7 +444,16 @@ as received (still compressed if they arrived compressed). Envelope:
 
 Credentials (`x-api-key`, `Authorization`, cookies) are never archived.
 Replay feeds records through the same decoding with `request_id` and `seq`
-from the envelope, producing identical events.
+from the envelope, so it reproduces each event's `event_id` and `seq`.
+
+**Replay rule.** Because a replayed event keeps its merge key
+([5.3](#53-the-rule)), replay may write into tables that already hold the
+original events only if it reproduces them byte for byte: with each record's
+recorded `mapping_rules` version and the model prices as of its
+`received_at` ([section 9](#9-tokens-and-cost)). A replay that changes values (a mapping fix, new rules, repricing, a
+schema change) writes into fresh tables, which replace the live ones once
+the replay has caught up (dual-writing new ingest meanwhile); it never
+appends changed events next to the originals.
 
 ## 9. Tokens and cost
 
@@ -462,9 +477,11 @@ from the envelope, producing identical events.
     non-integer counts are dropped.
 - **Cost:** a cost reported by the producer is stored as is. Otherwise, when
   `model`, `provider` and token counts are known, ingest computes it from the
-  workspace's `model_prices` (falling back to built-in defaults): the newest
-  `valid_from ≤ start_time` row whose `model_pattern` matches, highest
-  `priority` first. Price changes do not rewrite stored costs (replay does).
+  workspace's `model_prices` (falling back to built-in defaults): among the
+  rows created at or before the event's `received_at` (price rows are added,
+  never edited), the newest `valid_from ≤ start_time` row whose
+  `model_pattern` matches, highest `priority` first. Price changes do not rewrite stored costs; a repricing
+  replay into fresh tables does ([8.4](#84-raw-event-archive)).
 - **Aggregation:** token and cost totals of traces, threads, projects,
   experiments and stats sum **only runs with `run_type` `llm` or
   `embedding`**. Parent runs often repeat their child's usage (observed: a
