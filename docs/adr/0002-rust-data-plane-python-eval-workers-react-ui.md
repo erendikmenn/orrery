@@ -1,6 +1,8 @@
 # 0002. Rust data plane, Python eval workers and a React UI
 
-- **Status:** Accepted
+- **Status:** Accepted; partially superseded by [0010](0010-checked-in-contracts.md):
+  the OpenAPI document is written by hand and checked in
+  (`api/openapi.yaml`), not published by the Rust API
 - **Date:** 2026-10-27
 
 ## Context

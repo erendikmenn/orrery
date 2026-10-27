@@ -1,6 +1,9 @@
 # 0005. LangSmith SDK wire compatibility and OTLP as the ingest protocols
 
-- **Status:** Accepted
+- **Status:** Accepted; partially superseded by [0010](0010-checked-in-contracts.md):
+  the `/langsmith` surface and its priorities are those of
+  `docs/contracts/langsmith-compat.md`, which makes the SDK's annotation-queue
+  endpoints P2 (orrery's queues are managed through `/api/v1`)
 - **Date:** 2026-10-27
 
 ## Context
