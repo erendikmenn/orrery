@@ -2382,7 +2382,14 @@ components:
     RunFilter:
       description: |
         A filter expression tree, also stored in evaluator rules. The
-        LangSmith comparator DSL parses into the same tree.
+        LangSmith comparator DSL parses into the same tree. Values must
+        have their field's type (numbers for latency, tokens and costs,
+        RFC 3339 strings for times, UUIDs for ids, status names, booleans
+        for `is_root`); ordering operators apply to strings, times and
+        numbers only. Comparisons are two-valued: a comparison with a field
+        that has no value is false, except `neq`, which is true, so
+        `not(eq(f, v))` equals `neq(f, v)`; `eq`/`neq` with `null` test
+        whether the field is set.
       oneOf:
         - $ref: '#/components/schemas/FilterAnd'
         - $ref: '#/components/schemas/FilterOr'
@@ -2493,7 +2500,7 @@ components:
     FilterSearch:
       type: object
       required: [op, query]
-      description: Full-text match (all tokens, case-insensitive, including non-ASCII text) in inputs, outputs or error; see data-model.md section 4.3 for the folding rules.
+      description: Full-text match (all tokens within one of inputs, outputs or error, case-insensitive, including non-ASCII text); see data-model.md section 4.3 for the folding rules.
       properties:
         op:
           const: search
@@ -2546,6 +2553,7 @@ components:
     RunSort:
       type: object
       required: [field]
+      description: Ties are broken by `start_time` and then the run id, in the same direction; runs without a value of the sort field come last in both directions. A cursor belongs to one sort.
       properties:
         field:
           type: string
@@ -2810,6 +2818,7 @@ components:
             $ref: '#/components/schemas/RunSkeleton'
         run_count:
           type: integer
+          description: Number of stored runs in the trace. At most 50,000 runs (the earliest) are returned in `runs`.
         total_tokens:
           type: [integer, 'null']
           description: Sum over llm and embedding runs.
@@ -2863,7 +2872,9 @@ components:
         last_outputs_preview:
           type: [string, 'null']
         feedback_stats:
-          $ref: '#/components/schemas/FeedbackStats'
+          description: Feedback on the thread and on its turns, per key.
+          allOf:
+            - $ref: '#/components/schemas/FeedbackStats'
     ThreadPage:
       type: object
       required: [items, next_cursor]
