@@ -10,6 +10,7 @@ current design as a whole is described in
 | ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-rust-data-plane-python-eval-workers-react-ui.md) | Rust data plane, Python eval workers and a React UI | Accepted |
 
 ## Writing a new ADR
 
