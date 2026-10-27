@@ -31,6 +31,8 @@ mod projects;
 mod rows;
 mod store;
 mod tenancy;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use api_keys::{
     API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeys, CreatedApiKey, KeyRejection, StoredApiKey,

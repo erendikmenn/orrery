@@ -15,6 +15,11 @@ sqlx.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
+[features]
+# A fresh, migrated database per test, for the integration tests of other
+# crates (`orrery_meta::testing`).
+testing = []
+
 [dev-dependencies]
 tokio.workspace = true
 
