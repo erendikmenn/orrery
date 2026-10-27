@@ -1,0 +1,120 @@
+//! The blob store against an S3-compatible server.
+//!
+//! Runs when `ORRERY_TEST_S3_URL` names a bucket (`s3://bucket`) of a
+//! server configured through the standard variables (`AWS_ENDPOINT_URL`,
+//! `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`,
+//! `AWS_ALLOW_HTTP`); every run writes under a fresh prefix. Without the
+//! variable the test passes without doing anything, since no S3 server is
+//! part of `deploy/docker-compose.yml`.
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use orrery_blob::archive::{ArchiveConfig, ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
+use orrery_blob::{ArchiveWriter, BlobStore, collect};
+use orrery_core::ids::{
+    EventId, ProjectId, RequestId, RunId, TraceId, WorkspaceId, WorkspaceScope,
+};
+use orrery_core::run::{PayloadField, RunIdentity};
+use orrery_core::time::Timestamp;
+use url::Url;
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration (and ORRERY_TEST_S3_URL)"]
+async fn s3_stores_payloads_attachments_and_archive_segments() {
+    let Ok(bucket) = std::env::var("ORRERY_TEST_S3_URL") else {
+        eprintln!("ORRERY_TEST_S3_URL is not set; skipping the S3 test");
+        return;
+    };
+    let url = Url::parse(&format!(
+        "{}/orrery-it-{}",
+        bucket.trim_end_matches('/'),
+        uuid::Uuid::new_v4().simple()
+    ))
+    .unwrap();
+    let store = BlobStore::open(&url).await.unwrap();
+    store.check().await.unwrap();
+    store.check().await.unwrap();
+
+    let workspace = WorkspaceId::new_v7();
+    let scope = WorkspaceScope::new(workspace);
+    let identity = RunIdentity {
+        workspace_id: workspace,
+        project_id: ProjectId::new_v7(),
+        trace_id: TraceId::new_v7(),
+        run_id: RunId::new_v7(),
+        start_time: Timestamp::now(),
+    };
+
+    // An offloaded payload.
+    let text = format!("{{\"t\":\"{}\"}}", "x".repeat(200_000));
+    let payload = store
+        .store_run_payload(
+            &identity,
+            EventId::new_v7(),
+            PayloadField::Inputs,
+            text.clone(),
+        )
+        .await
+        .unwrap();
+    let pointer = payload.pointer.unwrap();
+    assert_eq!(store.fetch_payload(&scope, &pointer).await.unwrap(), text);
+
+    // A small attachment (one PUT) and a large one (a multipart upload).
+    for size in [10_usize, 20 * 1024 * 1024] {
+        let mut writer = store
+            .run_attachment_writer(&identity, EventId::new_v7(), 0, u64::MAX)
+            .unwrap();
+        let chunk = Bytes::from(vec![7_u8; 1024 * 1024]);
+        let mut left = size;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            writer.write(chunk.slice(..n)).await.unwrap();
+            left -= n;
+        }
+        let attachment = writer
+            .finish("a", "application/octet-stream")
+            .await
+            .unwrap();
+        let bytes = collect(
+            store
+                .open_attachment(&scope, &attachment.blob_key)
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bytes.len(), size);
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), attachment.blake3);
+    }
+
+    // Archive segments.
+    let writer = Arc::new(ArchiveWriter::start(
+        store.clone(),
+        ArchiveConfig::default(),
+    ));
+    let record = ArchiveRecord {
+        envelope: ArchiveEnvelope {
+            request_id: RequestId::new_v7(),
+            received_at: Timestamp::now(),
+            workspace_id: workspace,
+            protocol: ArchiveProtocol::OtlpHttpProtobuf,
+            path: "/v1/traces".to_owned(),
+            content_type: Some("application/x-protobuf".to_owned()),
+            content_encoding: Some("gzip".to_owned()),
+            project_hint: None,
+            seq_base: 1,
+            seq_count: 3,
+            mapping_rules: 1,
+        },
+        body: Bytes::from_static(b"\x0a\x00"),
+    };
+    let archived = writer.append(record.clone()).await.unwrap();
+    writer.shutdown().await;
+    let segments = store.list_archive_segments(workspace).await.unwrap();
+    assert_eq!(segments, [archived.segment_key.to_string()]);
+    assert_eq!(
+        store.read_archive_segment(&segments[0]).await.unwrap(),
+        [record]
+    );
+}
