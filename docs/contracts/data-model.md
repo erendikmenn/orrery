@@ -496,7 +496,7 @@ Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity
 | Run attachment | `attachments/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{part_index}` (name, content type, size and hash in `run_attachments`) |
 | Example payload field | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/{field}.json.zst` |
 | Example attachment | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/attachments/{part_index}` |
-| Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time) |
+| Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time; `{node}` is the writing process's node id, `[a-z0-9-]{1,63}`, and `{segment_uuid}` a fresh UUIDv7, so keys sort by hour, then node, then time) |
 
 ### 8.4 Raw event archive
 
@@ -506,10 +506,14 @@ annotation-queue submissions, feedback written by evaluator jobs, run and
 project deletions), is archived **before** it is acknowledged
 ([ADR 0006](../adr/0006-payload-offload-and-raw-event-archive.md)), so that
 replay can rebuild ClickHouse completely: human labels survive, and deleted
-feedback, runs and projects stay deleted. A segment
-is a zstd stream of records; a record is a big-endian u32 envelope length,
-the envelope as JSON, a big-endian u64 body length and the body bytes exactly
-as received (still compressed if they arrived compressed). Envelope:
+feedback, runs and projects stay deleted. A segment holds the records of
+one workspace and one receive hour from one group commit; it is one zstd
+frame with a content checksum, written once and never changed. A record is
+a big-endian u32 envelope length, the envelope as JSON (at most 64 KiB), a
+big-endian u64 body length and the body bytes exactly as received (still
+compressed if they arrived compressed). Envelope (`content_type`,
+`content_encoding` and `project_hint` are left out when the request had
+none):
 
 ```json
 {

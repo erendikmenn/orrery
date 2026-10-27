@@ -89,7 +89,7 @@ the UI, and document `LANGSMITH_WEB_URL`.
 | --- | --- | --- |
 | `x-api-key` | both (`client.py › _compute_headers`, `client.js` default headers) | Workspace-scoped orrery API key. Required unless local mode allows anonymous access ([architecture section 7](../architecture.md#7-tenancy-and-auth)). |
 | `X-Tenant-Id` / `x-tenant-id` | both, when `LANGSMITH_WORKSPACE_ID` (or `workspace_id`) is set | Workspace id. If present it must equal the key's workspace, else **403**. In local mode it selects the workspace. |
-| `Authorization: Bearer …`, `X-Service-Key`, `Cookie` | Python only for OAuth profiles and service auth (`_apply_auth_overrides`) | Not supported in v1: **401**. Exception: `/langsmith/otel/v1/traces` is OTLP ingest and accepts `Authorization: Bearer <orrery key>` like `/v1/traces`. |
+| `Authorization: Bearer …`, `X-Service-Key`, `Cookie` | Python only for OAuth profiles and service auth (`_apply_auth_overrides`) | Not supported in v1: a request that carries one of them and no `x-api-key` is answered with **401** (with an `x-api-key`, they are ignored). Exception: `/langsmith/otel/v1/traces` is OTLP ingest and accepts `Authorization: Bearer <orrery key>` like `/v1/traces`. |
 | `User-Agent` | `langsmith-py/<version>-httpx2`, `langsmith-js/<version>` | Logged; never used for behavior. |
 | `Accept: application/json` | both | |
 | `Content-Type` | `application/json`, or `multipart/form-data; boundary=…` | |
@@ -104,7 +104,12 @@ The application-level distributed-tracing headers `langsmith-trace` and
 ### 2.2 Authentication
 
 - An invalid, revoked or expired key: **401** `{"detail": "..."}`.
-- A key for workspace A with `X-Tenant-Id` B: **403**.
+- A key for workspace A with `X-Tenant-Id` B: **403**. An `X-Tenant-Id`
+  that is not a UUID is 403 as well, never 400 or 404. In local mode,
+  `X-Tenant-Id` must name a workspace of the default organization (403
+  otherwise).
+- Postgres unreachable while authenticating: **503** with `Retry-After`
+  (the SDKs retry), never 401.
 - `GET /info` is unauthenticated (the SDK reads it before anything else and
   falls back to defaults on failure, so it must not fail on auth).
 
@@ -700,8 +705,18 @@ payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expi
   deployment; local mode generates one at startup). The token binds the
   workspace and the blob key, expires after 1 hour, and is the only
   authorization: `GET /langsmith/attachments/{token}` needs no `x-api-key`,
-  verifies the signature and expiry (**403** otherwise), and streams the blob
-  with its content type and `Cache-Control: private, max-age=<remaining>`.
+  verifies the signature (in constant time, before parsing the payload),
+  the expiry and that the key is an attachment of the token's workspace
+  (**403** `{"detail": "invalid or expired attachment URL"}` otherwise;
+  **404** when the blob is gone), and streams the blob with its content
+  type (`application/octet-stream` if it is not a valid header value),
+  `Content-Length` and `Cache-Control: private, max-age=<remaining>`.
+- Because the content type is the uploader's, the response is always a
+  download: `Content-Disposition: attachment`,
+  `X-Content-Type-Options: nosniff` and
+  `Content-Security-Policy: sandbox; default-src 'none'`, so an uploaded
+  HTML file cannot run as a page of orrery's origin. Only processes that
+  hold `ORRERY_URL_SIGNING_KEY` serve the route.
 - The token is not logged (request logs show the route, not the path).
 - orrery's own API serves attachments with normal authentication
   (`GET /api/v1/runs/{run_id}/attachments/{name}`).
