@@ -132,8 +132,9 @@ request bodies in `detail`.
 **Operations are validated one at a time.** In `/runs/batch` and
 `/runs/multipart`, an operation that fails validation (a `dotted_order` that
 contradicts `id`/`trace_id`/`parent_run_id` (4.3), an unknown `session_id`
-(4.7), a field part without its main part, a field of the wrong JSON type)
-is **dropped, logged with its run id and counted**
+(4.7), a field part without its main part, a `start_time` outside the
+accepted window ([data-model.md 3.1](data-model.md#31-run-identity)), a field
+of the wrong JSON type) is **dropped, logged with its run id and counted**
 (`orrery_ingest_rejected_operations_total{reason}`); every other operation and
 feedback part of the request is accepted and the response is 202. One bad
 string must not drop up to `size_limit` runs of unrelated traces, and a 422

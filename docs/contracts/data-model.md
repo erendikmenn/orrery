@@ -64,6 +64,17 @@ Every event carries the run identity, and it is **immutable** for a run:
 | `run_id` | UUID | LangSmith `id`; OTLP span id ([3.3](#33-otel-ids-and-langsmith-ids)). |
 | `start_time` | DateTime64(6, UTC) | The timestamp of the **last segment of `dotted_order`** when present, else the `start_time` field, else (OTLP) `start_time_unix_nano` truncated to microseconds. |
 
+- **Accepted `start_time` window:** `[received_at − 400 days, received_at + 1
+  day]` (both bounds configurable). `start_time` comes from the producer and
+  picks the month partition of every ClickHouse table, so an unbounded value
+  creates arbitrary partitions, and one group-commit insert block that spans
+  more than 100 months fails as a whole (`TOO_MANY_PARTS`, verified on 26.8),
+  failing every request, of every tenant, in that commit. An event outside
+  the window is rejected: dropped and logged in a LangSmith batch
+  ([langsmith-compat.md 2.5](langsmith-compat.md#25-validation-and-json-decoding)),
+  422 for a single operation, a rejected span in OTLP partial success. Within
+  the window a block spans at most 15 months. Imports and replays of older
+  data split their insert blocks by partition.
 - `start_time` and `project_id` are part of the `runs` sort key, so all events
   of a run must agree on them. They do by construction: the SDKs copy them
   from the run tree into every operation, and `dotted_order` never changes.
