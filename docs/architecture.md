@@ -11,7 +11,7 @@ The infrastructure choices come from the
 (Turkish, 2026-10-27). The report's long-term recommendation is a custom Rust +
 S3 trace engine; v1 deliberately starts from the report's ClickHouse fallback
 path with an event model and a raw event archive, so the custom engine stays a
-backend swap rather than a rewrite (ADR 0003). The
+backend swap rather than a rewrite ([ADR 0003](adr/0003-clickhouse-with-an-event-model.md)). The
 [deviations table](#18-deviations-from-the-research-report) lists every place
 where v1 differs from the report.
 
@@ -158,7 +158,7 @@ flowchart LR
 
 | Store | Holds | Why |
 | --- | --- | --- |
-| ClickHouse (26.x; 26.8 LTS locally) | `run_events` (append-only events), `runs` (merged state), `feedback` | Columnar analytics over high-volume, append-heavy trace data; text index (GA since 26.2) for search (ADR 0003) |
+| ClickHouse (26.x; 26.8 LTS locally) | `run_events` (append-only events), `runs` (merged state), `feedback` | Columnar analytics over high-volume, append-heavy trace data; text index (GA since 26.2) for search ([ADR 0003](adr/0003-clickhouse-with-an-event-model.md)) |
 | Postgres 18 | Organizations, workspaces, projects, API keys, datasets, examples and versions, evaluators, rules, annotation queues, provider credentials, the job queue | Transactional metadata with constraints; `FOR UPDATE SKIP LOCKED` queue on the same database (ADR 0004) |
 | Blob store (`object_store`: local filesystem now, S3 later) | Offloaded payload fields (> 64 KiB), attachments, the raw event archive, large example payloads | Keeps large bytes out of ClickHouse; the archive is the replay source (ADR 0006) |
 
@@ -996,7 +996,7 @@ Collected from the sections above:
 
 | Research report recommends | v1 does | Why |
 | --- | --- | --- |
-| Custom Rust LSM trace engine on S3 (DataFusion + Parquet, later Vortex) | ClickHouse with an event model behind the `Storage` trait, plus a raw archive for replay | Reach LangSmith parity first; the report itself names this as the fallback for teams with fewer than four storage engineers (ADR 0003) |
+| Custom Rust LSM trace engine on S3 (DataFusion + Parquet, later Vortex) | ClickHouse with an event model behind the `Storage` trait, plus a raw archive for replay | Reach LangSmith parity first; the report itself names this as the fallback for teams with fewer than four storage engineers ([ADR 0003](adr/0003-clickhouse-with-an-event-model.md)) |
 | SQLite metastore and queue in local mode | Postgres in docker compose | One database dialect to build and test; SQLite local mode is deferred |
 | Built-in judges in Rust workers, Python only for ecosystem evaluators | All evaluators in Python workers | One evaluator runtime in v1; Rust keeps queue semantics ([ADR 0002](adr/0002-rust-data-plane-python-eval-workers-react-ui.md)) |
 | any-llm for the Python provider layer | An in-house thin OpenAI-compatible adapter over plain HTTP | Smallest possible dependency surface after the 2026 LiteLLM compromises (ADR 0007) |
