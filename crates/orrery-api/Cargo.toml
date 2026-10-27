@@ -19,6 +19,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
 orrery-meta = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

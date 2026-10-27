@@ -4,6 +4,7 @@
 //! traces, feedback, datasets, experiments, evaluators and annotation queues.
 //! Every tenant-scoped handler takes an authenticated [`auth::Tenant`].
 
+pub mod attachments;
 pub mod auth;
 pub mod error;
 pub mod health;
@@ -16,10 +17,14 @@ pub use auth::{AuthConfig, AuthError, AuthMode, Authenticator, Principal, Tenant
 pub use error::{ApiError, LangSmithError};
 pub use state::{AppParts, AppState};
 
-/// Every HTTP route of the process.
+/// Every HTTP route of the process. Signed attachment downloads are
+/// served only by processes that hold the URL signing key.
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/healthz", get(health::healthz))
-        .route("/readyz", get(health::readyz))
-        .with_state(state)
+        .route("/readyz", get(health::readyz));
+    if state.url_signer().is_some() {
+        router = router.route(attachments::ATTACHMENT_ROUTE, get(attachments::download));
+    }
+    router.with_state(state)
 }

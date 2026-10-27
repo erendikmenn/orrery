@@ -1391,6 +1391,7 @@ name = "orrery-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "orrery-blob",
  "orrery-core",
  "orrery-meta",

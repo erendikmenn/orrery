@@ -22,4 +22,5 @@ doc-valid-idents = [
 disallowed-methods = [
     { path = "orrery_core::ids::WorkspaceScope::new", reason = "take the scope from the authenticated `Tenant`" },
     { path = "orrery_meta::Workspace::scope", reason = "take the scope from the authenticated `Tenant`" },
+    { path = "orrery_blob::SignedAttachment::scope", reason = "only the signed-URL download may act on a token's workspace" },
 ]
