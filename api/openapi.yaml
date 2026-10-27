@@ -18,7 +18,18 @@ info:
       key's workspace otherwise. Ids are UUIDs and are unique per workspace.
     - **Authentication.** `x-api-key: <key>` or `Authorization: Bearer <key>`.
       In local mode on a loopback address, requests without a key act in the
-      default workspace. The worker API uses the worker token instead.
+      default workspace. The worker API (`/worker/...`) uses the worker token
+      instead; for everything else a leased job uses its job key (below).
+    - **Job keys.** Each leased job comes with a `job_key`: a short-lived,
+      signed key accepted like an API key (`x-api-key`) on `/api/v1` and on the
+      LangSmith-compatible API, but only in the job's workspace, only while the
+      lease that issued it is current (same job, same attempt, before
+      `locked_until`), and only for what a job does: reading runs, traces,
+      datasets and examples; writing feedback (stored with source type
+      `model`); ingesting runs (the evaluator's own trace). Everything else
+      (API keys, credentials, workspaces, other jobs) is 403. The worker token
+      itself is never accepted outside `/worker/...`, so it is not a
+      cross-tenant key.
     - **Pagination.** List endpoints are cursor-paginated: pass `limit` and
       the previous page's `next_cursor` as `cursor`; `next_cursor` is `null`
       on the last page. Cursors are opaque.
@@ -1865,7 +1876,8 @@ paths:
       description: |
         Long-polls (up to `wait_seconds`) for up to `max_jobs` eligible jobs,
         chosen round-robin across workspaces and within rate limits, and
-        leases them to the worker.
+        leases them to the worker. Each job comes with a `job_key` for the
+        normal APIs (see Job keys above).
       security:
         - WorkerToken: []
       requestBody:
@@ -1886,7 +1898,7 @@ paths:
                   jobs:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Job'
+                      $ref: '#/components/schemas/LeasedJob'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2025,7 +2037,7 @@ components:
       type: apiKey
       in: header
       name: x-api-key
-      description: A workspace-scoped API key (`orr_<id>_<secret>`).
+      description: A workspace-scoped API key (`orr_<id>_<secret>`), or a leased job's `job_key` (`orrj_...`, limited to that job's workspace and needs).
     BearerApiKey:
       type: http
       scheme: bearer
@@ -4030,6 +4042,45 @@ components:
       type: integer
       minimum: 1
       description: The attempt number of a lease. One worker can hold up to 32 leases and can lease the same job again after its lease expired, so the worker id alone does not identify a lease.
+    LeasedJob:
+      description: A job in a lease response.
+      allOf:
+        - $ref: '#/components/schemas/Job'
+        - type: object
+          required: [job_key, locked_until]
+          properties:
+            job_key:
+              type: string
+              readOnly: true
+              description: |
+                The job key (`orrj_...`): a signed token naming the workspace,
+                job, attempt and expiry, accepted as `x-api-key` for this job's
+                reads and writes until the lease ends (see Job keys). Keep it
+                in memory only; never log or trace it.
+    EvaluateRunResult:
+      type: object
+      description: Result of an `evaluate_run` job.
+      required: [feedback_ids]
+      properties:
+        feedback_ids:
+          type: array
+          description: The feedback written (deterministic ids, data-model 3.2).
+          items:
+            $ref: '#/components/schemas/Uuid'
+        evaluator_run_id:
+          description: The root run of the evaluator's trace in the `evaluators` project.
+          $ref: '#/components/schemas/Uuid'
+    RunExperimentTargetResult:
+      type: object
+      description: |
+        Result of a `run_experiment_target` job. On completion orrery itself
+        enqueues the experiment's evaluator jobs for `run_id` (idempotent
+        keys derived from this job), so the worker needs no enqueue right.
+      required: [run_id]
+      properties:
+        run_id:
+          description: The target's root run, carrying `reference_example_id`.
+          $ref: '#/components/schemas/Uuid'
     JobCompletion:
       type: object
       required: [worker_id, attempt, outcome]
@@ -4043,7 +4094,10 @@ components:
           enum: [succeeded, failed, retry]
           description: '`retry` reschedules with backoff (or after `retry_after_seconds`); `failed` is final.'
         result:
-          $ref: '#/components/schemas/JsonObject'
+          description: Required with `succeeded`; its shape follows the job's kind.
+          oneOf:
+            - $ref: '#/components/schemas/EvaluateRunResult'
+            - $ref: '#/components/schemas/RunExperimentTargetResult'
         error:
           type: string
           description: Error message, with secrets redacted.

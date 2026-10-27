@@ -378,13 +378,13 @@ sequenceDiagram
     end
     E->>A: POST /api/v1/worker/jobs/lease (long poll)
     A->>P: fair, rate-limited lease with FOR UPDATE SKIP LOCKED
-    A-->>E: job with run reference and evaluator config
-    E->>A: fetch run inputs, outputs and reference outputs
-    E->>A: fetch the provider credential for the leased job
+    A-->>E: job with run reference, evaluator config and a job key
+    E->>A: fetch run inputs, outputs and reference outputs (job key)
+    E->>A: fetch the provider credential for the leased job (worker token, lease attempt)
     E->>L: chat completion with structured output
-    E->>A: ingest the evaluator run tree (traced)
-    E->>A: write feedback (source model, source_run_id)
-    E->>A: complete job with token usage
+    E->>A: ingest the evaluator run tree into the evaluators project (job key)
+    E->>A: write feedback: source model, source_run_id, deterministic id (job key)
+    E->>A: complete job with feedback ids and token usage
 ```
 
 - Rules are evaluated on **merged state after a grace period**, so late
@@ -427,8 +427,9 @@ sequenceDiagram
         A->>P: create the experiment project
         A->>Q: one target job per example
         E->>Q: lease target job via the worker API
-        E->>A: ingest the target run with reference_example_id
-        E->>Q: enqueue evaluator jobs for the run via the worker API
+        E->>A: ingest the target run with reference_example_id (job key)
+        E->>Q: complete the target job with the run id
+        Q->>Q: enqueue the experiment's evaluator jobs for that run
     end
     Note over A,Q: evaluator rules attached to the dataset also enqueue jobs for experiment runs
     U->>A: GET /api/v1/experiments/compare?ids=...
@@ -709,8 +710,14 @@ foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema
   created with the workspace by a database trigger, however the workspace is
   created. Runs without a project go to it, and the LangSmith SDKs need at
   least one project to learn the tenant id (`GET /sessions?limit=1`).
-- **Worker API:** the Python worker authenticates with `ORRERY_WORKER_TOKEN` and
-  acts on behalf of the workspace of the job it has leased.
+- **Worker API:** the Python worker authenticates to `/api/v1/worker/...` with
+  `ORRERY_WORKER_TOKEN`, which is accepted nowhere else. Each leased job comes
+  with a **job key**: a signed, short-lived key valid as `x-api-key` on the
+  normal APIs, only in the job's workspace, only while that lease (job and
+  attempt) is current, and only for a job's reads and writes (runs, datasets
+  and examples; feedback; ingesting the evaluator's trace). So the worker acts
+  for one workspace at a time and never holds a cross-tenant credential
+  ([api/openapi.yaml](../api/openapi.yaml), "Job keys").
 - **UI:** local mode needs no login. **Open question:** UI authentication
   outside local mode before SSO. Proposed for v1: an API-key login exchanged for
   an HttpOnly session cookie; a real user model arrives with SSO.
