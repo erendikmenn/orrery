@@ -41,8 +41,8 @@ is the deterministic merge of its events ([section 5](#5-merge-semantics)).
   another workspace's row (tested: `rows_cannot_reference_another_workspace`).
   Global rows (built-in model prices, global rate-limit buckets) have
   `workspace_id NULL`.
-- **Blob store:** every key starts with a kind and the workspace id
-  ([section 8](#8-payloads-offload-and-archive)).
+- **Blob store:** every key of tenant data starts with a kind and the
+  workspace id ([section 8](#8-payloads-offload-and-archive)).
 - Client-supplied ids (run ids, feedback ids, example ids, project ids) are
   unique per workspace, not globally: two workspaces may use the same run id
   (tested in ClickHouse) and the same example or project id (tested in
@@ -497,6 +497,7 @@ Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity
 | Example payload field | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/{field}.json.zst` |
 | Example attachment | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/attachments/{part_index}` |
 | Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time; `{node}` is the writing process's node id, `[a-z0-9-]{1,63}`, and `{segment_uuid}` a fresh UUIDv7, so keys sort by hour, then node, then time) |
+| Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store |
 
 ### 8.4 Raw event archive
 
