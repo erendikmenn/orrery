@@ -23,6 +23,7 @@
 //! explicit `AssertSqlSafe`), and every value is a bind parameter.
 
 mod api_keys;
+mod bootstrap;
 mod cursor;
 mod error;
 mod json;
@@ -33,6 +34,9 @@ mod tenancy;
 
 pub use api_keys::{
     API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeys, CreatedApiKey, KeyRejection, StoredApiKey,
+};
+pub use bootstrap::{
+    BOOTSTRAP_KEY_NAME, BOOTSTRAP_TENANT_NAME, BootstrappedTenant, KeyBootstrap, LocalTenant,
 };
 pub use error::MetaError;
 pub use projects::{
