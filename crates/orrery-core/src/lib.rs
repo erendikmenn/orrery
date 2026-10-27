@@ -6,6 +6,7 @@
 //! implement them and are tested against the reference implementations in
 //! this crate.
 
+pub mod api_key;
 pub mod dotted_order;
 pub mod error;
 pub mod feedback;

@@ -1185,6 +1185,7 @@ version = "0.1.0"
 name = "orrery-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "proptest",
  "serde",
