@@ -1,0 +1,448 @@
+//! Integration tests for the Postgres schema.
+//!
+//! These run against the real Postgres from `deploy/docker-compose.yml`
+//! (`just test-integration`). Each test applies the migrations to a fresh
+//! database named `orrery_it_<uuid>` and drops it at the end.
+//!
+//! Connection settings: `ORRERY_DATABASE_URL`, defaulting to
+//! `deploy/.env.example`.
+
+use std::str::FromStr as _;
+
+use orrery_meta::MIGRATOR;
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::{AssertSqlSafe, Row as _};
+use uuid::Uuid;
+
+fn admin_options() -> PgConnectOptions {
+    let url = std::env::var("ORRERY_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://orrery:orrery-dev@127.0.0.1:15432/orrery".to_owned());
+    PgConnectOptions::from_str(&url).unwrap()
+}
+
+/// A fresh database with every migration applied.
+struct TestDb {
+    name: String,
+    pool: PgPool,
+}
+
+impl TestDb {
+    async fn new() -> Self {
+        let name = format!("orrery_it_{}", Uuid::new_v4().simple());
+        let admin = PgPool::connect_with(admin_options()).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(admin_options().database(&name))
+            .await
+            .unwrap();
+        MIGRATOR.run(&pool).await.unwrap();
+        Self { name, pool }
+    }
+
+    async fn drop(self) {
+        self.pool.close().await;
+        let admin = PgPool::connect_with(admin_options()).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.name
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
+    }
+
+    /// Creates an organization and a workspace, returning the workspace id.
+    async fn workspace(&self) -> Uuid {
+        let org: Uuid =
+            sqlx::query_scalar("INSERT INTO organizations (name) VALUES ('org') RETURNING id")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO workspaces (organization_id, name) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(org)
+        .bind(format!("ws-{}", Uuid::new_v4().simple()))
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn enqueue(&self, workspace: Uuid, key: &str, priority: i16) -> Option<Uuid> {
+        sqlx::query_scalar(
+            "INSERT INTO jobs (workspace_id, kind, fairness_key, priority, idempotency_key, \
+             rate_limit_keys, payload) \
+             VALUES ($1, 'evaluate_run', $1::text, $2, $3, ARRAY['cred:test'], '{\"run_id\": 1}') \
+             ON CONFLICT (workspace_id, idempotency_key) DO NOTHING RETURNING id",
+        )
+        .bind(workspace)
+        .bind(priority)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+const NEXT_JOB: &str = "SELECT id FROM jobs \
+     WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 \
+     ORDER BY priority, run_after, id \
+     LIMIT 1 \
+     FOR UPDATE SKIP LOCKED";
+
+const LEASE_JOB: &str = "UPDATE jobs SET status = 'leased', locked_by = $2, \
+     locked_until = now() + interval '30 seconds', attempts = attempts + 1, updated_at = now() \
+     WHERE id = $1";
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn migrations_apply_to_a_fresh_database() {
+    let db = TestDb::new().await;
+
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables \
+         WHERE table_schema = 'public' AND table_name <> '_sqlx_migrations' ORDER BY table_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tables,
+        [
+            "annotation_queue_items",
+            "annotation_queue_rubric_items",
+            "annotation_queues",
+            "api_keys",
+            "dataset_version_tags",
+            "dataset_versions",
+            "datasets",
+            "evaluator_rules",
+            "evaluators",
+            "example_revisions",
+            "examples",
+            "feedback_configs",
+            "job_groups",
+            "jobs",
+            "model_prices",
+            "organizations",
+            "projects",
+            "provider_credentials",
+            "rate_limit_buckets",
+            "workspace_keys",
+            "workspaces",
+        ]
+    );
+
+    // Every tenant-owned table carries workspace_id.
+    let without_tenant: Vec<String> = sqlx::query_scalar(
+        "SELECT t.table_name::text FROM information_schema.tables t \
+         WHERE t.table_schema = 'public' \
+           AND t.table_name NOT IN ('_sqlx_migrations', 'organizations', 'workspaces') \
+           AND NOT EXISTS (SELECT 1 FROM information_schema.columns c \
+                           WHERE c.table_schema = 'public' AND c.table_name = t.table_name \
+                             AND c.column_name = 'workspace_id') \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(without_tenant.is_empty(), "{without_tenant:?}");
+
+    // Re-running is a no-op.
+    MIGRATOR.run(&db.pool).await.unwrap();
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn skip_locked_dequeue_hands_each_job_to_one_worker() {
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    let group = ws.to_string();
+
+    let backfill = db.enqueue(ws, "rule:r:run:1:evaluator:e", 2).await.unwrap();
+    let online = db.enqueue(ws, "rule:r:run:2:evaluator:e", 0).await.unwrap();
+    let experiment = db.enqueue(ws, "rule:r:run:3:evaluator:e", 1).await.unwrap();
+    // Enqueueing is idempotent.
+    assert_eq!(db.enqueue(ws, "rule:r:run:1:evaluator:e", 2).await, None);
+
+    // Two workers lease concurrently; neither sees the other's locked row.
+    let mut first = db.pool.begin().await.unwrap();
+    let mut second = db.pool.begin().await.unwrap();
+    let a: Uuid = sqlx::query_scalar(NEXT_JOB)
+        .bind(&group)
+        .fetch_one(&mut *first)
+        .await
+        .unwrap();
+    let b: Uuid = sqlx::query_scalar(NEXT_JOB)
+        .bind(&group)
+        .fetch_one(&mut *second)
+        .await
+        .unwrap();
+    assert_eq!(a, online, "highest priority class first");
+    assert_eq!(b, experiment, "the locked job is skipped, not waited on");
+    sqlx::query(LEASE_JOB)
+        .bind(a)
+        .bind("worker-a")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query(LEASE_JOB)
+        .bind(b)
+        .bind("worker-b")
+        .execute(&mut *second)
+        .await
+        .unwrap();
+    first.commit().await.unwrap();
+    second.commit().await.unwrap();
+
+    // The remaining job goes to the next lease; then the queue is empty.
+    let mut third = db.pool.begin().await.unwrap();
+    let c: Uuid = sqlx::query_scalar(NEXT_JOB)
+        .bind(&group)
+        .fetch_one(&mut *third)
+        .await
+        .unwrap();
+    assert_eq!(c, backfill);
+    sqlx::query(LEASE_JOB)
+        .bind(c)
+        .bind("worker-c")
+        .execute(&mut *third)
+        .await
+        .unwrap();
+    third.commit().await.unwrap();
+    let none: Option<Uuid> = sqlx::query_scalar(NEXT_JOB)
+        .bind(&group)
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(none, None);
+
+    let leased = sqlx::query(
+        "SELECT locked_by, attempts FROM jobs WHERE status = 'leased' ORDER BY locked_by",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    let owners: Vec<(String, i32)> = leased
+        .iter()
+        .map(|row| (row.get("locked_by"), row.get("attempts")))
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            ("worker-a".to_owned(), 1),
+            ("worker-b".to_owned(), 1),
+            ("worker-c".to_owned(), 1),
+        ]
+    );
+
+    // A leased job must name its owner and lease expiry.
+    let err = sqlx::query("UPDATE jobs SET locked_by = NULL WHERE id = $1")
+        .bind(a)
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("jobs_check"), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn rows_cannot_reference_another_workspace() {
+    let db = TestDb::new().await;
+    let ws_a = db.workspace().await;
+    let ws_b = db.workspace().await;
+
+    let dataset_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name) VALUES ($1, 'qa') RETURNING id",
+    )
+    .bind(ws_b)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    // An experiment in workspace A cannot point at workspace B's dataset.
+    let err = sqlx::query(
+        "INSERT INTO projects (workspace_id, name, kind, reference_dataset_id) \
+         VALUES ($1, 'exp', 'experiment', $2)",
+    )
+    .bind(ws_a)
+    .bind(dataset_b)
+    .execute(&db.pool)
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("foreign key"), "{err}");
+
+    // In its own workspace it can.
+    sqlx::query(
+        "INSERT INTO projects (workspace_id, name, kind, reference_dataset_id) \
+         VALUES ($1, 'exp', 'experiment', $2)",
+    )
+    .bind(ws_b)
+    .bind(dataset_b)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    // Project names are unique per workspace (the LangSmith 409 on create).
+    let err = sqlx::query("INSERT INTO projects (workspace_id, name) VALUES ($1, 'exp')")
+        .bind(ws_b)
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("projects_name_idx"), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn example_revisions_answer_as_of_reads() {
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name) VALUES ($1, 'qa') RETURNING id",
+    )
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    for version in 1..=3_i64 {
+        sqlx::query(
+            "INSERT INTO dataset_versions (dataset_id, version, workspace_id) VALUES ($1, $2, $3)",
+        )
+        .bind(dataset)
+        .bind(version)
+        .bind(ws)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let example: Uuid = sqlx::query_scalar(
+        "INSERT INTO examples (dataset_id, workspace_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(dataset)
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    // v1: created; v2: updated; v3: deleted.
+    sqlx::query(
+        "INSERT INTO example_revisions \
+         (example_id, dataset_id, workspace_id, version_from, version_to, inputs) \
+         VALUES ($1, $2, $3, 1, 2, '{\"q\": \"old\"}'), ($1, $2, $3, 2, 3, '{\"q\": \"new\"}')",
+    )
+    .bind(example)
+    .bind(dataset)
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let as_of = |version: i64| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT inputs ->> 'q' FROM example_revisions \
+                 WHERE dataset_id = $1 AND version_from <= $2 \
+                   AND (version_to IS NULL OR version_to > $2)",
+            )
+            .bind(dataset)
+            .bind(version)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(as_of(1).await.as_deref(), Some("old"));
+    assert_eq!(as_of(2).await.as_deref(), Some("new"));
+    assert_eq!(as_of(3).await, None);
+
+    // At most one current revision per example.
+    sqlx::query(
+        "INSERT INTO example_revisions (example_id, dataset_id, workspace_id, version_from, inputs) \
+         VALUES ($1, $2, $3, 3, '{}')",
+    )
+    .bind(example)
+    .bind(dataset)
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let err = sqlx::query(
+        "INSERT INTO example_revisions (example_id, dataset_id, workspace_id, version_from, inputs) \
+         VALUES ($1, $2, $3, 2, '{}')",
+    )
+    .bind(example)
+    .bind(dataset)
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("duplicate key"), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn provider_credentials_store_only_ciphertext() {
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    let key: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspace_keys (workspace_id, master_key_id, wrapped_key, nonce) \
+         VALUES ($1, 'local-1', $2, $3) RETURNING id",
+    )
+    .bind(ws)
+    .bind(vec![7_u8; 48])
+    .bind(vec![1_u8; 12])
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    let insert = |nonce_len: usize| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO provider_credentials \
+                 (workspace_id, name, base_url, workspace_key_id, secret_ciphertext, secret_nonce) \
+                 VALUES ($1, $2, 'https://openrouter.ai/api/v1', $3, $4, $5)",
+            )
+            .bind(ws)
+            .bind(format!("openrouter-{nonce_len}"))
+            .bind(key)
+            .bind(vec![9_u8; 40])
+            .bind(vec![2_u8; nonce_len])
+            .execute(&pool)
+            .await
+        }
+    };
+    insert(12).await.unwrap();
+    assert!(insert(16).await.is_err(), "nonces are 96 bits");
+
+    // No column could hold a plaintext secret.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'provider_credentials' ORDER BY ordinal_position",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        columns
+            .iter()
+            .all(|c| !c.contains("api_key") && c != "secret"),
+        "{columns:?}"
+    );
+
+    db.drop().await;
+}

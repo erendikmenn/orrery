@@ -1188,6 +1188,8 @@ name = "orrery-meta"
 version = "0.1.0"
 dependencies = [
  "sqlx",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
