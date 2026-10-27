@@ -77,7 +77,9 @@ CREATE INDEX evaluator_rules_project_idx ON evaluator_rules (project_id) WHERE e
 CREATE INDEX evaluator_rules_dataset_idx ON evaluator_rules (dataset_id) WHERE enabled;
 
 -- Annotation queues: humans review runs or threads with a rubric; each
--- submission is stored as feedback (source type "app") in ClickHouse.
+-- submission is stored as feedback (source type "app") in ClickHouse. One
+-- review per item in v1 (an item has one status and one reviewer); several
+-- reviewers per item would need a per-reviewer submissions table.
 CREATE TABLE annotation_queues (
     id uuid PRIMARY KEY DEFAULT uuidv7(),
     workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
@@ -85,7 +87,6 @@ CREATE TABLE annotation_queues (
     description text,
     rubric_instructions text,
     default_dataset_id uuid,
-    reviewers_per_item integer NOT NULL DEFAULT 1 CHECK (reviewers_per_item > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,

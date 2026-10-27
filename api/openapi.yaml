@@ -3700,10 +3700,6 @@ components:
             $ref: '#/components/schemas/RubricItem'
         default_dataset_id:
           $ref: '#/components/schemas/Uuid'
-        reviewers_per_item:
-          type: integer
-          minimum: 1
-          default: 1
     AnnotationQueue:
       allOf:
         - $ref: '#/components/schemas/AnnotationQueueWrite'
