@@ -1,0 +1,123 @@
+//! The engine-agnostic storage interface (`docs/architecture.md` section
+//! 16.3).
+//!
+//! Every method is scoped to one workspace through a
+//! [`WorkspaceScope`], and every query is bounded (by time, ids or a
+//! watermark). No engine type appears here, so another engine can
+//! implement the trait and pass the same conformance tests.
+
+use async_trait::async_trait;
+use orrery_core::feedback::Feedback;
+use orrery_core::ids::WorkspaceScope;
+use orrery_core::run::{RunAttachment, RunEvent};
+use orrery_core::seq::SeqClock;
+
+use crate::error::StorageError;
+
+/// One feedback row to write as is: a create or update (`deleted = false`)
+/// or a delete tombstone (`deleted = true`). The row's `version` decides
+/// which write wins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeedbackWrite {
+    /// The complete row.
+    pub feedback: Feedback,
+    /// Whether this write deletes the feedback.
+    pub deleted: bool,
+}
+
+/// Rows of one workspace to store together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WriteBatch {
+    /// The workspace every row belongs to.
+    pub scope: WorkspaceScope,
+    /// Run events (their identity names the same workspace).
+    pub events: Vec<RunEvent>,
+    /// Feedback rows.
+    pub feedback: Vec<FeedbackWrite>,
+    /// Run attachments (their identity names the same workspace).
+    pub attachments: Vec<RunAttachment>,
+    /// Store without waiting for other writes to group with (interactive
+    /// API writes); ingest leaves it off.
+    pub urgent: bool,
+}
+
+impl WriteBatch {
+    /// An empty batch for `scope`.
+    pub fn new(scope: WorkspaceScope) -> Self {
+        Self {
+            scope,
+            events: Vec::new(),
+            feedback: Vec::new(),
+            attachments: Vec::new(),
+            urgent: false,
+        }
+    }
+
+    /// A batch of `events`.
+    pub fn of_events(scope: WorkspaceScope, events: Vec<RunEvent>) -> Self {
+        Self {
+            events,
+            ..Self::new(scope)
+        }
+    }
+
+    /// Whether the batch holds no rows.
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.feedback.is_empty() && self.attachments.is_empty()
+    }
+
+    /// Number of rows.
+    pub fn len(&self) -> usize {
+        self.events.len() + self.feedback.len() + self.attachments.len()
+    }
+
+    /// Checks that every row belongs to the batch's workspace, so a bug in
+    /// a caller cannot write into another tenant.
+    pub fn check_scope(&self) -> Result<(), StorageError> {
+        let workspace = self.scope.workspace_id();
+        let foreign_event = self
+            .events
+            .iter()
+            .any(|e| e.identity.workspace_id != workspace);
+        let foreign_attachment = self
+            .attachments
+            .iter()
+            .any(|a| a.identity.workspace_id != workspace);
+        if foreign_event || foreign_attachment {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new(
+                    "workspace_id",
+                    "a row belongs to another workspace than the batch",
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Trace storage: run events, merged runs, traces, threads, stats and
+/// feedback.
+#[async_trait]
+pub trait Storage: Send + Sync + std::fmt::Debug {
+    /// The process-wide clock of `seq` values. Ingest reserves a block per
+    /// request from it, and feedback versions come from it, so all values
+    /// of a process are unique and increasing.
+    fn seq_clock(&self) -> &SeqClock;
+
+    /// Stores `batch` durably, waiting for buffer space when the write
+    /// buffer is full (backpressure). Returns once the rows are stored and
+    /// visible to reads.
+    async fn write(&self, batch: WriteBatch) -> Result<(), StorageError>;
+
+    /// Like [`Storage::write`], but fails with
+    /// [`StorageError::Overloaded`] instead of waiting when the buffer is
+    /// full, so a server can answer 429/503 at once.
+    async fn try_write(&self, batch: WriteBatch) -> Result<(), StorageError>;
+
+    /// Checks that the engine answers.
+    async fn ping(&self) -> Result<(), StorageError>;
+
+    /// Stops accepting writes and flushes every buffered write. Called on
+    /// graceful shutdown.
+    async fn shutdown(&self);
+}

@@ -11,6 +11,8 @@
 mod ch;
 mod error;
 pub mod migrations;
+mod storage;
 
-pub use ch::{ClickHouseConfig, ClickHouseStorage};
+pub use ch::{ClickHouseConfig, ClickHouseStorage, WriterConfig};
 pub use error::StorageError;
+pub use storage::{FeedbackWrite, Storage, WriteBatch};

@@ -5,13 +5,22 @@
 //! (`{name:Type}`), never values spliced into SQL, and are always scoped by
 //! `workspace_id` through the parameterized views or the sort-key prefix.
 
+mod rows;
+mod writer;
+
+use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use clickhouse::Client;
 use orrery_core::secret::SecretString;
+use orrery_core::seq::SeqClock;
 
+use self::writer::EventWriter;
+pub use self::writer::WriterConfig;
 use crate::error::StorageError;
 use crate::migrations::{self, MigrationError, MigrationReport};
+use crate::storage::{Storage, WriteBatch};
 
 /// How to reach ClickHouse.
 #[derive(Clone, Debug)]
@@ -29,6 +38,8 @@ pub struct ClickHouseConfig {
     /// Server-side limit on the execution time of one query
     /// (`max_execution_time`).
     pub query_timeout: Duration,
+    /// The group-commit writer.
+    pub writer: WriterConfig,
 }
 
 impl ClickHouseConfig {
@@ -40,16 +51,22 @@ impl ClickHouseConfig {
             password: SecretString::new("orrery-dev".to_owned()),
             database: "orrery".to_owned(),
             query_timeout: Duration::from_secs(30),
+            writer: WriterConfig::default(),
         }
     }
 }
 
 /// Trace storage on ClickHouse.
+///
+/// Cheap to clone: clones share the connection pool, the writer and the
+/// sequence clock.
 #[derive(Clone)]
 pub struct ClickHouseStorage {
     /// Client bound to the orrery database.
     client: Client,
-    config: ClickHouseConfig,
+    config: Arc<ClickHouseConfig>,
+    writer: Arc<EventWriter>,
+    seq: Arc<SeqClock>,
 }
 
 impl std::fmt::Debug for ClickHouseStorage {
@@ -62,9 +79,11 @@ impl std::fmt::Debug for ClickHouseStorage {
 }
 
 impl ClickHouseStorage {
-    /// A storage handle for `config`. Connections are opened lazily (and
-    /// pooled), so this does not contact the server; see
-    /// [`ClickHouseStorage::ping`].
+    /// A storage handle for `config`, with its writer running on the
+    /// current Tokio runtime. Connections are opened lazily (and pooled),
+    /// so this does not contact the server; see
+    /// [`ClickHouseStorage::ping`]. Call [`Storage::shutdown`] before the
+    /// runtime stops, or buffered writes are lost.
     pub fn new(config: ClickHouseConfig) -> Result<Self, StorageError> {
         migrations::validate_database_name(&config.database).map_err(|_| {
             StorageError::Invalid(orrery_core::error::ValidationError::new(
@@ -72,23 +91,27 @@ impl ClickHouseStorage {
                 "must be ASCII letters, digits and underscores",
             ))
         })?;
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new(
+                    "runtime",
+                    "ClickHouseStorage needs a Tokio runtime",
+                ),
+            ));
+        }
         let client = base_client(&config).with_database(config.database.clone());
-        Ok(Self { client, config })
+        let writer = EventWriter::start(client.clone(), config.writer.clone());
+        Ok(Self {
+            client,
+            config: Arc::new(config),
+            writer: Arc::new(writer),
+            seq: Arc::new(SeqClock::new()),
+        })
     }
 
     /// The configuration this handle was built from.
     pub fn config(&self) -> &ClickHouseConfig {
         &self.config
-    }
-
-    /// Checks that the server answers.
-    pub async fn ping(&self) -> Result<(), StorageError> {
-        self.client
-            .query("SELECT 1")
-            .fetch_one::<u8>()
-            .await
-            .map(|_| ())
-            .map_err(|err| classify(&err))
     }
 
     /// Creates the database if needed and applies every pending schema
@@ -101,6 +124,34 @@ impl ClickHouseStorage {
         // have changed.
         self.client.clear_cached_metadata().await;
         Ok(report)
+    }
+}
+
+#[async_trait]
+impl Storage for ClickHouseStorage {
+    fn seq_clock(&self) -> &SeqClock {
+        &self.seq
+    }
+
+    async fn write(&self, batch: WriteBatch) -> Result<(), StorageError> {
+        self.writer.write(batch).await
+    }
+
+    async fn try_write(&self, batch: WriteBatch) -> Result<(), StorageError> {
+        self.writer.try_write(batch).await
+    }
+
+    async fn ping(&self) -> Result<(), StorageError> {
+        self.client
+            .query("SELECT 1")
+            .fetch_one::<u8>()
+            .await
+            .map(|_| ())
+            .map_err(|err| classify(&err))
+    }
+
+    async fn shutdown(&self) {
+        self.writer.shutdown().await;
     }
 }
 
@@ -219,8 +270,8 @@ mod tests {
         assert!(classify(&clickhouse::error::Error::TimedOut).is_retryable());
     }
 
-    #[test]
-    fn invalid_database_names_are_rejected_and_secrets_hidden() {
+    #[tokio::test]
+    async fn invalid_database_names_are_rejected_and_secrets_hidden() {
         let mut config = ClickHouseConfig::local();
         config.database = "orrery; DROP".to_owned();
         assert!(ClickHouseStorage::new(config).is_err());

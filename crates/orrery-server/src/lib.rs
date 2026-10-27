@@ -13,7 +13,7 @@ use anyhow::Context as _;
 use axum::Router;
 use axum::routing::get;
 use clap::{Parser, Subcommand, ValueEnum};
-use orrery_storage::ClickHouseStorage;
+use orrery_storage::{ClickHouseStorage, Storage as _};
 use tokio::net::TcpListener;
 
 use crate::config::{Config, Settings};
@@ -107,10 +107,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 pub async fn migrate(config: &Config) -> anyhow::Result<()> {
     let storage =
         ClickHouseStorage::new(config.clickhouse.clone()).context("invalid ClickHouse settings")?;
-    let report = storage
-        .migrate()
-        .await
-        .context("ClickHouse migration failed")?;
+    let report = storage.migrate().await;
+    storage.shutdown().await;
+    let report = report.context("ClickHouse migration failed")?;
     tracing::info!(
         applied = ?report.applied,
         already_applied = report.already_applied.len(),

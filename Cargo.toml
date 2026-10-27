@@ -21,6 +21,7 @@ orrery-queue = { path = "crates/orrery-queue" }
 orrery-storage = { path = "crates/orrery-storage" }
 
 # Async runtime and HTTP / gRPC
+async-trait = "0.1.89"
 axum = "0.8.9"
 prost = "0.14"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal"] }

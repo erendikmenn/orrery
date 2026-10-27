@@ -17,7 +17,7 @@ use clap::{Args, ValueEnum};
 use orrery_core::api_key::ApiKey;
 use orrery_core::secret::{SecretBytes, SecretString};
 use orrery_meta::PostgresConfig;
-use orrery_storage::ClickHouseConfig;
+use orrery_storage::{ClickHouseConfig, WriterConfig};
 use url::Url;
 
 use crate::Role;
@@ -184,6 +184,54 @@ pub struct Settings {
     /// role, off otherwise).
     #[arg(long, env = "ORRERY_MIGRATE", global = true)]
     pub migrate: Option<bool>,
+
+    /// Storage writer: flush when the collected rows reach this count.
+    #[arg(
+        long,
+        default_value_t = 100_000,
+        env = "ORRERY_WRITER_MAX_BATCH_ROWS",
+        global = true
+    )]
+    pub writer_max_batch_rows: usize,
+
+    /// Storage writer: flush when the collected writes reach this many
+    /// bytes.
+    #[arg(
+        long,
+        default_value_t = 8 * 1024 * 1024,
+        env = "ORRERY_WRITER_MAX_BATCH_BYTES",
+        global = true
+    )]
+    pub writer_max_batch_bytes: usize,
+
+    /// Storage writer: flush at the latest this many milliseconds after the
+    /// first collected write.
+    #[arg(
+        long,
+        default_value_t = 250,
+        env = "ORRERY_WRITER_FLUSH_INTERVAL_MS",
+        global = true
+    )]
+    pub writer_flush_interval_ms: u64,
+
+    /// Storage writer: bytes of queued and in-flight writes before writers
+    /// wait (or get 429/503).
+    #[arg(
+        long,
+        default_value_t = 256 * 1024 * 1024,
+        env = "ORRERY_WRITER_BUFFER_BYTES",
+        global = true
+    )]
+    pub writer_buffer_bytes: usize,
+
+    /// Storage writer: inserts running at once.
+    #[arg(
+        long,
+        default_value_t = 4,
+        env = "ORRERY_WRITER_CONCURRENCY",
+        global = true
+    )]
+    pub writer_concurrency: usize,
 }
 
 /// A validated configuration.
@@ -299,6 +347,7 @@ impl Settings {
         if !(1..=1_000).contains(&self.database_max_connections) {
             problems.add("ORRERY_DATABASE_MAX_CONNECTIONS must be between 1 and 1000");
         }
+        let writer = self.writer_config(&mut problems);
         let blob_url = problems.check(
             parse_blob_url(&self.blob_url),
             "ORRERY_BLOB_URL must be file://<path> or s3://<bucket>[/<prefix>]",
@@ -351,6 +400,7 @@ impl Settings {
                 password: self.clickhouse_password,
                 database: self.clickhouse_database,
                 query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms),
+                writer,
             },
             postgres: PostgresConfig {
                 url: self.database_url,
@@ -371,6 +421,34 @@ impl Settings {
 }
 
 impl Settings {
+    /// The storage writer's tuning.
+    fn writer_config(&self, problems: &mut Problems) -> WriterConfig {
+        if self.writer_max_batch_rows == 0 {
+            problems.add("ORRERY_WRITER_MAX_BATCH_ROWS must be at least 1");
+        }
+        if self.writer_max_batch_bytes < 1024 {
+            problems.add("ORRERY_WRITER_MAX_BATCH_BYTES must be at least 1024");
+        }
+        if !(1..=60_000).contains(&self.writer_flush_interval_ms) {
+            problems.add("ORRERY_WRITER_FLUSH_INTERVAL_MS must be between 1 and 60000");
+        }
+        if self.writer_buffer_bytes < self.writer_max_batch_bytes {
+            problems
+                .add("ORRERY_WRITER_BUFFER_BYTES must be at least ORRERY_WRITER_MAX_BATCH_BYTES");
+        }
+        if !(1..=64).contains(&self.writer_concurrency) {
+            problems.add("ORRERY_WRITER_CONCURRENCY must be between 1 and 64");
+        }
+        WriterConfig {
+            max_batch_rows: self.writer_max_batch_rows,
+            max_batch_bytes: self.writer_max_batch_bytes,
+            flush_interval: Duration::from_millis(self.writer_flush_interval_ms),
+            buffer_bytes: self.writer_buffer_bytes,
+            max_concurrent_inserts: self.writer_concurrency,
+            ..WriterConfig::default()
+        }
+    }
+
     /// `local` by default on loopback listeners, `api-key` otherwise;
     /// `local` is refused on other listeners.
     fn auth_mode(&self, problems: &mut Problems) -> AuthMode {
@@ -569,6 +647,17 @@ mod tests {
         );
         assert!(config.migrate_on_startup);
         assert!(!resolve(&["--role", "worker"]).unwrap().migrate_on_startup);
+        let tuned = resolve(&[
+            "--writer-flush-interval-ms",
+            "50",
+            "--writer-concurrency",
+            "8",
+        ])
+        .unwrap()
+        .clickhouse
+        .writer;
+        assert_eq!(tuned.flush_interval, Duration::from_millis(50));
+        assert_eq!(tuned.max_concurrent_inserts, 8);
     }
 
     #[test]
@@ -600,10 +689,14 @@ mod tests {
             "5",
             "--database-max-connections",
             "0",
+            "--writer-flush-interval-ms",
+            "0",
+            "--writer-concurrency",
+            "0",
         ])
         .unwrap_err();
         let message = err.to_string();
-        assert_eq!(err.problems.len(), 12, "{message}");
+        assert_eq!(err.problems.len(), 14, "{message}");
         assert!(!message.contains("hunter2"), "{message}");
         for setting in [
             "ORRERY_CLICKHOUSE_URL",
@@ -618,6 +711,8 @@ mod tests {
             "ORRERY_PUBLIC_URL",
             "ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS",
             "ORRERY_DATABASE_MAX_CONNECTIONS",
+            "ORRERY_WRITER_FLUSH_INTERVAL_MS",
+            "ORRERY_WRITER_CONCURRENCY",
         ] {
             assert!(
                 message.contains(setting),
