@@ -1,0 +1,414 @@
+//! Building parameterized ClickHouse SQL.
+//!
+//! Values never enter SQL text: [`Params`] hands out `{pN:Type}`
+//! placeholders and keeps the values, which are sent as server-side query
+//! parameters. Only identifiers and expressions chosen by this crate are
+//! spliced into the text.
+
+use clickhouse::query::Query;
+use orrery_core::filter::{CompareOp, FieldKind, FilterValue, RunField, RunFilter};
+use orrery_core::ids::ProjectId;
+use orrery_core::time::Timestamp;
+use serde::Serialize;
+
+/// A parameter value.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Value {
+    /// A string (also UUIDs and decimals in text form).
+    Text(String),
+    /// A signed integer.
+    Int(i64),
+    /// An unsigned integer.
+    UInt(u64),
+    /// A float.
+    Float(f64),
+    /// A list of strings (also UUIDs).
+    TextList(Vec<String>),
+    /// A list of signed integers.
+    IntList(Vec<i64>),
+    /// A list of floats.
+    FloatList(Vec<f64>),
+    /// A list of unsigned integers.
+    UIntList(Vec<u64>),
+}
+
+/// The parameters of one statement.
+#[derive(Debug, Default)]
+pub(crate) struct Params {
+    values: Vec<(String, Value)>,
+}
+
+impl Params {
+    /// A placeholder `{pN:ty}` bound to `value`.
+    pub(crate) fn bind(&mut self, ty: &str, value: Value) -> String {
+        let name = format!("p{}", self.values.len());
+        let placeholder = format!("{{{name}:{ty}}}");
+        self.values.push((name, value));
+        placeholder
+    }
+
+    /// A placeholder for a timestamp, as a `DateTime64(6, 'UTC')`
+    /// expression.
+    pub(crate) fn time(&mut self, time: Timestamp) -> String {
+        let micros = self.bind("Int64", Value::Int(time.as_micros()));
+        format!("fromUnixTimestamp64Micro({micros}, 'UTC')")
+    }
+
+    /// `(placeholder, placeholder, ...)` for project ids, as an `IN` list
+    /// the primary key can use.
+    pub(crate) fn projects(&mut self, projects: &[ProjectId]) -> String {
+        let list: Vec<String> = projects
+            .iter()
+            .map(|p| self.bind("UUID", Value::Text(p.to_string())))
+            .collect();
+        format!("({})", list.join(", "))
+    }
+
+    /// Attaches every parameter to `query`.
+    pub(crate) fn apply(self, mut query: Query) -> Query {
+        for (name, value) in self.values {
+            query = query.param(&name, value);
+        }
+        query
+    }
+}
+
+/// The search fold of data-model 4.3 applied to a column, written exactly
+/// as the text index definitions, or the index is not used.
+pub(crate) fn fold_column(column: &str) -> String {
+    format!("lowerUTF8(replaceAll(replaceAll(ifNull({column}, ''), 'İ', 'I'), 'ı', 'i'))")
+}
+
+/// The search fold applied to a search-text placeholder.
+pub(crate) fn fold_text(placeholder: &str) -> String {
+    format!("lowerUTF8(replaceAll(replaceAll({placeholder}, 'İ', 'I'), 'ı', 'i'))")
+}
+
+/// `hasAllTokens` of the search text in inputs, outputs or error.
+pub(crate) fn search_match(params: &mut Params, text: &str) -> String {
+    let needle = fold_text(&params.bind("String", Value::Text(text.to_owned())));
+    let columns: Vec<String> = ["inputs", "outputs", "error"]
+        .iter()
+        .map(|column| format!("hasAllTokens({}, {needle})", fold_column(column)))
+        .collect();
+    format!("({})", columns.join(" OR "))
+}
+
+/// Where full-text search looks: the projects and start-time range of the
+/// query, whose candidate traces bound the `run_events` read
+/// (data-model 4.3, "Access path").
+pub(crate) struct SearchScope {
+    /// The `IN` list of project placeholders.
+    pub projects: String,
+    /// Start-time lower bound expression.
+    pub from: String,
+    /// Start-time upper bound expression.
+    pub to: String,
+}
+
+/// The run ids of the scope that match `text`.
+pub(crate) fn search_runs(params: &mut Params, scope: &SearchScope, text: &str) -> String {
+    let matched = search_match(params, text);
+    format!(
+        "run_id IN ( \
+           SELECT run_id FROM run_events \
+           WHERE workspace_id = {{ws:UUID}} AND project_id IN {projects} \
+             AND start_time >= {from} AND start_time < {to} \
+             AND trace_id IN ( \
+               SELECT trace_id FROM runs \
+               WHERE workspace_id = {{ws:UUID}} AND project_id IN {projects} \
+                 AND start_time >= {from} AND start_time < {to}) \
+             AND {matched})",
+        projects = scope.projects,
+        from = scope.from,
+        to = scope.to,
+    )
+}
+
+/// The column (on the merged views) of a filter field.
+fn column(field: RunField) -> &'static str {
+    match field {
+        RunField::Name => "name",
+        RunField::RunType => "run_type",
+        RunField::Status => "status",
+        RunField::StartTime => "start_time",
+        RunField::EndTime => "end_time",
+        RunField::LatencyMs => "latency_ms",
+        RunField::FirstTokenTime => "first_token_time",
+        RunField::PromptTokens => "prompt_tokens",
+        RunField::CompletionTokens => "completion_tokens",
+        RunField::TotalTokens => "total_tokens",
+        RunField::PromptCost => "toFloat64(prompt_cost)",
+        RunField::CompletionCost => "toFloat64(completion_cost)",
+        RunField::TotalCost => "toFloat64(total_cost)",
+        RunField::Model => "model",
+        RunField::Provider => "provider",
+        RunField::ThreadId => "thread_id",
+        RunField::ReferenceExampleId => "reference_example_id",
+        RunField::TraceId => "trace_id",
+        RunField::ParentRunId => "parent_run_id",
+        RunField::Error => "error_preview",
+        RunField::IsRoot => "is_root",
+    }
+}
+
+fn operator(op: CompareOp) -> &'static str {
+    match op {
+        CompareOp::Eq => "=",
+        CompareOp::Neq => "!=",
+        CompareOp::Gt => ">",
+        CompareOp::Gte => ">=",
+        CompareOp::Lt => "<",
+        CompareOp::Lte => "<=",
+    }
+}
+
+/// A placeholder expression for one typed value.
+fn value(params: &mut Params, value: &FilterValue) -> String {
+    match value {
+        FilterValue::Text(text) => params.bind("String", Value::Text(text.clone())),
+        FilterValue::Id(id) => params.bind("UUID", Value::Text(id.to_string())),
+        FilterValue::Time(time) => params.time(*time),
+        FilterValue::Number(n) => params.bind("Float64", Value::Float(*n)),
+        FilterValue::Bool(b) => params.bind("UInt8", Value::UInt(u64::from(*b))),
+        FilterValue::Status(status) => {
+            params.bind("String", Value::Text(status.as_str().to_owned()))
+        }
+    }
+}
+
+/// `has(<array placeholder>, <comparable column>)` for an `in` filter.
+fn membership(params: &mut Params, field: RunField, values: &[FilterValue]) -> String {
+    let col = column(field);
+    let texts = |values: &[FilterValue]| -> Vec<String> {
+        values
+            .iter()
+            .filter_map(|v| match v {
+                FilterValue::Text(t) => Some(t.clone()),
+                FilterValue::Id(id) => Some(id.to_string()),
+                FilterValue::Status(s) => Some(s.as_str().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    match field.kind() {
+        FieldKind::Text | FieldKind::Status => {
+            let list = params.bind("Array(String)", Value::TextList(texts(values)));
+            format!("has({list}, {col})")
+        }
+        FieldKind::Id => {
+            let list = params.bind("Array(UUID)", Value::TextList(texts(values)));
+            format!("has({list}, {col})")
+        }
+        FieldKind::Time => {
+            let micros: Vec<i64> = values
+                .iter()
+                .filter_map(|v| match v {
+                    FilterValue::Time(t) => Some(t.as_micros()),
+                    _ => None,
+                })
+                .collect();
+            let list = params.bind("Array(Int64)", Value::IntList(micros));
+            format!("has({list}, toUnixTimestamp64Micro({col}))")
+        }
+        FieldKind::Number => {
+            let numbers: Vec<f64> = values
+                .iter()
+                .filter_map(|v| match v {
+                    FilterValue::Number(n) => Some(*n),
+                    _ => None,
+                })
+                .collect();
+            let list = params.bind("Array(Float64)", Value::FloatList(numbers));
+            format!("has({list}, toFloat64({col}))")
+        }
+        FieldKind::Bool => {
+            let flags: Vec<u64> = values
+                .iter()
+                .filter_map(|v| match v {
+                    FilterValue::Bool(b) => Some(u64::from(*b)),
+                    _ => None,
+                })
+                .collect();
+            let list = params.bind("Array(UInt8)", Value::UIntList(flags));
+            format!("has({list}, {col})")
+        }
+    }
+}
+
+/// Compiles a filter into a boolean SQL expression over the merged run
+/// columns. Every atom is two-valued (a null field makes a comparison
+/// false, and `neq` true), so `NOT` behaves as the AST says.
+/// `search` is where full-text nodes look; `None` refuses them.
+pub(crate) fn compile_filter(
+    params: &mut Params,
+    filter: &RunFilter,
+    search: Option<&SearchScope>,
+) -> Result<String, orrery_core::error::ValidationError> {
+    Ok(match filter {
+        RunFilter::And(children) | RunFilter::Or(children) => {
+            let joiner = if matches!(filter, RunFilter::And(_)) {
+                " AND "
+            } else {
+                " OR "
+            };
+            let parts = children
+                .iter()
+                .map(|child| compile_filter(params, child, search))
+                .collect::<Result<Vec<_>, _>>()?;
+            format!("({})", parts.join(joiner))
+        }
+        RunFilter::Not(child) => format!("NOT ({})", compile_filter(params, child, search)?),
+        RunFilter::Compare {
+            op,
+            field,
+            value: v,
+        } => {
+            let placeholder = value(params, v);
+            let when_null = u8::from(*op == CompareOp::Neq);
+            format!(
+                "ifNull({} {} {placeholder}, {when_null})",
+                column(*field),
+                operator(*op)
+            )
+        }
+        RunFilter::IsNull { field, is_null } => {
+            let function = if *is_null { "isNull" } else { "isNotNull" };
+            format!("{function}({})", column(*field))
+        }
+        RunFilter::In {
+            field,
+            values,
+            includes_null,
+        } => {
+            let member = format!("ifNull({}, 0)", membership(params, *field, values));
+            if *includes_null {
+                format!("({member} OR isNull({}))", column(*field))
+            } else {
+                member
+            }
+        }
+        RunFilter::HasTag(tag) => {
+            format!(
+                "has(tags, {})",
+                params.bind("String", Value::Text(tag.clone()))
+            )
+        }
+        RunFilter::Metadata { key, value: v } => {
+            let key = params.bind("String", Value::Text(key.clone()));
+            match v {
+                Some(v) => {
+                    let v = params.bind("String", Value::Text(v.clone()));
+                    format!("(mapContains(metadata, {key}) AND metadata[{key}] = {v})")
+                }
+                None => format!("mapContains(metadata, {key})"),
+            }
+        }
+        RunFilter::Feedback { key, score } => {
+            let key = params.bind("String", Value::Text(key.clone()));
+            let condition = match score {
+                Some(condition) => {
+                    let s = params.bind("Float64", Value::Float(condition.score));
+                    format!(" AND ifNull(score {} {s}, 0)", operator(condition.op))
+                }
+                None => String::new(),
+            };
+            format!(
+                "run_id IN (SELECT run_id FROM feedback FINAL \
+                 WHERE workspace_id = {{ws:UUID}} AND key = {key}{condition})"
+            )
+        }
+        RunFilter::Search(text) => match search {
+            Some(scope) => search_runs(params, scope, text),
+            None => {
+                return Err(orrery_core::error::ValidationError::new(
+                    "filter",
+                    "full-text search needs a time range",
+                ));
+            }
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn compile(filter: serde_json::Value) -> (String, Vec<(String, Value)>) {
+        let filter: RunFilter = serde_json::from_value(filter).unwrap();
+        let mut params = Params::default();
+        let scope = SearchScope {
+            projects: "({p:UUID})".to_owned(),
+            from: "f".to_owned(),
+            to: "t".to_owned(),
+        };
+        let sql = compile_filter(&mut params, &filter, Some(&scope)).unwrap();
+        (sql, params.values)
+    }
+
+    #[test]
+    fn values_become_parameters() {
+        let (sql, values) = compile(json!({
+            "op": "and",
+            "filters": [
+                {"op": "eq", "field": "name", "value": "x'); DROP TABLE runs; --"},
+                {"op": "neq", "field": "model", "value": "gpt"},
+                {"op": "gt", "field": "start_time", "value": "2026-10-27T00:00:00Z"}
+            ]
+        }));
+        assert_eq!(
+            sql,
+            "(ifNull(name = {p0:String}, 0) AND ifNull(model != {p1:String}, 1) AND \
+             ifNull(start_time > fromUnixTimestamp64Micro({p2:Int64}, 'UTC'), 0))"
+        );
+        assert!(!sql.contains("DROP"));
+        assert_eq!(
+            values[0].1,
+            Value::Text("x'); DROP TABLE runs; --".to_owned())
+        );
+    }
+
+    #[test]
+    fn every_node_compiles() {
+        let (sql, _) = compile(json!({
+            "op": "or",
+            "filters": [
+                {"op": "not", "filter": {"op": "has_tag", "tag": "t"}},
+                {"op": "in", "field": "status", "values": ["error", "pending"]},
+                {"op": "in", "field": "total_cost", "values": [0.5, null]},
+                {"op": "in", "field": "end_time", "values": ["2026-10-27T00:00:00Z"]},
+                {"op": "in", "field": "trace_id", "values": ["01a17e76-9c64-738e-9cc4-e33934b7a2de"]},
+                {"op": "in", "field": "is_root", "values": [true]},
+                {"op": "exists", "field": "error"},
+                {"op": "metadata", "key": "k", "value": "v"},
+                {"op": "metadata", "key": "k"},
+                {"op": "feedback", "key": "q", "score_op": "gte", "score": 0.5},
+                {"op": "search", "query": "refund"}
+            ]
+        }));
+        for fragment in [
+            "NOT (has(tags, ",
+            "has({p1:Array(String)}, status)",
+            "OR isNull(toFloat64(total_cost))",
+            "toUnixTimestamp64Micro(end_time)",
+            "Array(UUID)",
+            "isNotNull(error_preview)",
+            "mapContains(metadata",
+            "feedback FINAL",
+            "hasAllTokens(lowerUTF8(replaceAll(replaceAll(ifNull(inputs, ''), 'İ', 'I'), 'ı', 'i'))",
+            "trace_id IN ( SELECT trace_id FROM runs",
+        ] {
+            assert!(sql.contains(fragment), "{fragment} missing in {sql}");
+        }
+    }
+
+    #[test]
+    fn search_needs_a_scope() {
+        let filter: RunFilter =
+            serde_json::from_value(json!({"op": "search", "query": "x"})).unwrap();
+        assert!(compile_filter(&mut Params::default(), &filter, None).is_err());
+    }
+}

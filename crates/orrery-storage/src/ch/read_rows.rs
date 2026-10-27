@@ -14,6 +14,57 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 
+/// The columns of [`SummaryRow`], selected from `runs_merged` or
+/// `runs_changed`.
+pub(crate) const SUMMARY_COLUMNS: &str = "run_id, trace_id, project_id, parent_run_id, \
+    is_root, name, run_type, status, start_time, end_time, latency_ms, first_token_time, \
+    dotted_order, thread_id, reference_example_id, model, provider, tags, metadata, \
+    inputs_preview, outputs_preview, error_preview, prompt_tokens, completion_tokens, \
+    total_tokens, prompt_cost, completion_cost, total_cost, event_count, last_event_time, \
+    last_received_at, last_heartbeat_at";
+
+/// The merged list state of one run.
+#[derive(Debug, clickhouse::Row, Deserialize)]
+pub(crate) struct SummaryRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    pub run_id: Uuid,
+    #[serde(with = "clickhouse::serde::uuid")]
+    pub trace_id: Uuid,
+    #[serde(with = "clickhouse::serde::uuid")]
+    pub project_id: Uuid,
+    #[serde(with = "clickhouse::serde::uuid::option")]
+    pub parent_run_id: Option<Uuid>,
+    pub is_root: u8,
+    pub name: Option<String>,
+    pub run_type: Option<String>,
+    pub status: String,
+    pub start_time: i64,
+    pub end_time: Option<i64>,
+    pub latency_ms: Option<f64>,
+    pub first_token_time: Option<i64>,
+    pub dotted_order: Option<String>,
+    pub thread_id: Option<String>,
+    #[serde(with = "clickhouse::serde::uuid::option")]
+    pub reference_example_id: Option<Uuid>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub tags: Vec<String>,
+    pub metadata: BTreeMap<String, String>,
+    pub inputs_preview: Option<String>,
+    pub outputs_preview: Option<String>,
+    pub error_preview: Option<String>,
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub prompt_cost: Option<i64>,
+    pub completion_cost: Option<i64>,
+    pub total_cost: Option<i64>,
+    pub event_count: u64,
+    pub last_event_time: i64,
+    pub last_received_at: i64,
+    pub last_heartbeat_at: Option<i64>,
+}
+
 pub(crate) fn parse_status(status: &str) -> Result<RunStatus, StorageError> {
     RunStatus::ALL
         .into_iter()
@@ -27,6 +78,50 @@ fn time(micros: Option<i64>) -> Option<Timestamp> {
 
 fn usd(nanos: Option<i64>) -> Option<Usd> {
     nanos.map(Usd::from_nanos)
+}
+
+impl SummaryRow {
+    pub(crate) fn into_summary(self) -> Result<RunSummary, StorageError> {
+        Ok(RunSummary {
+            id: RunId::from_uuid(self.run_id),
+            trace_id: TraceId::from_uuid(self.trace_id),
+            project_id: ProjectId::from_uuid(self.project_id),
+            parent_run_id: self.parent_run_id.map(RunId::from_uuid),
+            is_root: self.is_root == 1,
+            name: self.name,
+            run_type: self.run_type.map(RunType::new),
+            status: parse_status(&self.status)?,
+            start_time: Timestamp::from_micros(self.start_time),
+            end_time: time(self.end_time),
+            latency_ms: self.latency_ms,
+            first_token_time: time(self.first_token_time),
+            dotted_order: self.dotted_order,
+            thread_id: self.thread_id,
+            reference_example_id: self.reference_example_id.map(ExampleId::from_uuid),
+            model: self.model,
+            provider: self.provider,
+            tags: self.tags,
+            metadata: self.metadata,
+            inputs_preview: self.inputs_preview,
+            outputs_preview: self.outputs_preview,
+            error_preview: self.error_preview,
+            tokens: TokenUsage {
+                prompt_tokens: self.prompt_tokens,
+                completion_tokens: self.completion_tokens,
+                total_tokens: self.total_tokens,
+            },
+            cost: CostUsage {
+                prompt_cost: usd(self.prompt_cost),
+                completion_cost: usd(self.completion_cost),
+                total_cost: usd(self.total_cost),
+            },
+            event_count: self.event_count,
+            last_event_time: Some(Timestamp::from_micros(self.last_event_time)),
+            last_received_at: Some(Timestamp::from_micros(self.last_received_at)),
+            last_heartbeat_at: time(self.last_heartbeat_at),
+            feedback_stats: None,
+        })
+    }
 }
 
 /// The columns of [`DetailRow`], selected from `trace_runs`.

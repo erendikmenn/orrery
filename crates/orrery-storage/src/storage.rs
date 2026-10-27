@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
+use orrery_core::query::{RunPage, RunQuery};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity};
 use orrery_core::seq::SeqClock;
 use orrery_core::trace::TraceTree;
@@ -143,6 +144,16 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         run_id: RunId,
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError>;
+
+    /// A page of runs of one or more projects whose start time lies in
+    /// the query's range, matching its filter and full-text search, in the
+    /// requested order, with payload previews (and feedback stats when
+    /// asked). Filters apply to the merged state.
+    async fn query_runs(
+        &self,
+        scope: &WorkspaceScope,
+        query: &RunQuery,
+    ) -> Result<RunPage, StorageError>;
 
     /// The tree of a trace, or `None` when no run of it is stored: every
     /// run as a payload-free skeleton in `dotted_order` order, with

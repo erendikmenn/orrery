@@ -7,9 +7,11 @@
 
 mod cursor;
 mod feedback;
+mod query;
 mod read_rows;
 mod rows;
 mod runs;
+mod sql;
 mod trace;
 mod writer;
 
@@ -23,6 +25,7 @@ use std::collections::HashMap;
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
+use orrery_core::query::{RunPage, RunQuery};
 use orrery_core::run::RunDetail;
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
@@ -160,6 +163,14 @@ impl Storage for ClickHouseStorage {
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError> {
         self.read_run(scope, run_id, trace_id).await
+    }
+
+    async fn query_runs(
+        &self,
+        scope: &WorkspaceScope,
+        query: &RunQuery,
+    ) -> Result<RunPage, StorageError> {
+        self.query_runs_page(scope, query).await
     }
 
     async fn get_trace(
