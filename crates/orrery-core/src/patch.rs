@@ -1,0 +1,78 @@
+//! JSON Merge Patch fields (RFC 7396), as the orrery API's `PATCH` bodies
+//! use them: an omitted field is unchanged, an explicit `null` clears a
+//! nullable field, a value sets it.
+
+use serde::{Deserialize, Deserializer};
+
+/// One field of a merge patch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Patch<T> {
+    /// The field was omitted.
+    #[default]
+    Unchanged,
+    /// The field was `null`.
+    Clear,
+    /// The field was set.
+    Set(T),
+}
+
+impl<T: Clone> Patch<T> {
+    /// Applies the patch to a nullable field.
+    pub fn apply_to(&self, target: &mut Option<T>) {
+        match self {
+            Self::Unchanged => {}
+            Self::Clear => *target = None,
+            Self::Set(value) => *target = Some(value.clone()),
+        }
+    }
+}
+
+impl<T> Patch<T> {
+    /// Whether the field was omitted.
+    pub const fn is_unchanged(&self) -> bool {
+        matches!(self, Self::Unchanged)
+    }
+}
+
+/// `deserialize_with` helper for a [`Patch`] field; combine with
+/// `#[serde(default)]` so an omitted field is [`Patch::Unchanged`].
+pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Patch<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(|value| value.map_or(Patch::Clear, Patch::Set))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Debug, Deserialize)]
+    struct Body {
+        #[serde(default, deserialize_with = "deserialize")]
+        name: Patch<String>,
+    }
+
+    fn parse(json: &str) -> Patch<String> {
+        serde_json::from_str::<Body>(json).unwrap().name
+    }
+
+    #[test]
+    fn distinguishes_omitted_null_and_values() {
+        assert_eq!(parse("{}"), Patch::Unchanged);
+        assert_eq!(parse(r#"{"name": null}"#), Patch::Clear);
+        assert_eq!(parse(r#"{"name": "x"}"#), Patch::Set("x".to_owned()));
+        assert!(parse("{}").is_unchanged());
+
+        let mut field = Some("old".to_owned());
+        Patch::Unchanged.apply_to(&mut field);
+        assert_eq!(field.as_deref(), Some("old"));
+        Patch::Set("new".to_owned()).apply_to(&mut field);
+        assert_eq!(field.as_deref(), Some("new"));
+        Patch::Clear.apply_to(&mut field);
+        assert_eq!(field, None);
+    }
+}
