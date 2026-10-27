@@ -91,6 +91,10 @@ macro_rules! uuid_id {
 }
 
 uuid_id!(
+    /// An organization: the owner of workspaces.
+    OrganizationId
+);
+uuid_id!(
     /// A workspace: the tenant. LangSmith's `tenant_id`.
     WorkspaceId
 );

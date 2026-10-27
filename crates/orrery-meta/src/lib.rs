@@ -5,6 +5,34 @@
 //! Postgres with versioned migrations. The job queue's tables live in the
 //! same migration sequence (`orrery-queue` owns the queue logic, not its
 //! DDL), so one ordered history describes the whole Postgres schema.
+//!
+//! [`MetaStore`] holds the connection pool and hands out one repository per
+//! table group. Every tenant-owned read and write takes a
+//! [`WorkspaceScope`](orrery_core::ids::WorkspaceScope), so a query that is
+//! not scoped to a workspace does not compile; only the tenancy lookups
+//! that authentication and the admin commands need are unscoped.
+//!
+//! **Queries are checked at run time, not at compile time.** sqlx's
+//! `query!` macros would need a database (or committed offline query data
+//! regenerated with `sqlx-cli` after every query or migration change) to
+//! build, and `just check` and CI's check job run without containers.
+//! Every statement here is instead executed by the integration tests
+//! against the real schema (`tests/`), which also covers what compile-time
+//! checks cannot: constraints, triggers and row-level semantics. SQL text
+//! is always a `&'static str` (sqlx 0.9 refuses other strings without an
+//! explicit `AssertSqlSafe`), and every value is a bind parameter.
+
+mod error;
+mod rows;
+mod store;
+mod tenancy;
+
+pub use error::MetaError;
+pub use store::MetaStore;
+pub use tenancy::{
+    Organization, Organizations, WORKSPACE_NAME_CONSTRAINT, WORKSPACE_ORGANIZATION_CONSTRAINT,
+    Workspace, Workspaces,
+};
 
 use std::str::FromStr as _;
 use std::time::Duration;
@@ -26,21 +54,6 @@ pub struct PostgresConfig {
     pub max_connections: u32,
     /// How long to wait for a free or new connection.
     pub acquire_timeout: Duration,
-}
-
-/// Errors of the metadata store.
-#[derive(Debug, thiserror::Error)]
-pub enum MetaError {
-    /// The connection URL does not parse. The URL is not repeated, since it
-    /// may hold a password.
-    #[error("invalid Postgres connection URL")]
-    InvalidUrl,
-    /// A database request failed.
-    #[error("Postgres error: {0}")]
-    Database(#[from] sqlx::Error),
-    /// Applying the migrations failed.
-    #[error("Postgres migration failed: {0}")]
-    Migrate(#[from] sqlx::migrate::MigrateError),
 }
 
 /// Opens a connection pool and checks that the database answers.

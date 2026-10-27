@@ -1,0 +1,46 @@
+//! The metadata store handle.
+
+use sqlx::PgPool;
+
+use crate::error::MetaError;
+use crate::tenancy::{Organizations, Workspaces};
+
+/// The metadata store: a Postgres connection pool and the repositories
+/// over it. Cheap to clone; every clone shares the pool.
+#[derive(Clone, Debug)]
+pub struct MetaStore {
+    pool: PgPool,
+}
+
+impl MetaStore {
+    /// A store over `pool` (see [`crate::connect`]).
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// The connection pool, for the job queue, which shares it.
+    pub const fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Checks that Postgres answers.
+    pub async fn ping(&self) -> Result<(), MetaError> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Closes the pool, waiting for checked-out connections.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
+    /// Organizations.
+    pub const fn organizations(&self) -> Organizations<'_> {
+        Organizations::new(&self.pool)
+    }
+
+    /// Workspaces.
+    pub const fn workspaces(&self) -> Workspaces<'_> {
+        Workspaces::new(&self.pool)
+    }
+}
