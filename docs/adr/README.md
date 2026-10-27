@@ -17,6 +17,7 @@ current design as a whole is described in
 | [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted |
 | [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted |
 | [0008](0008-testing-with-real-containers-and-openrouter.md) | Testing with real containers, real SDKs and OpenRouter | Accepted |
+| [0009](0009-dependency-license-policy-and-private-first-repo.md) | Dependency license policy and a private-first repository | Accepted |
 
 ## Writing a new ADR
 

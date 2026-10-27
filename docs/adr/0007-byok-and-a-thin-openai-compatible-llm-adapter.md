@@ -46,7 +46,7 @@ holds many tenants' keys, which makes it an attractive target.
 - **No LiteLLM**, as a library or as a proxy, anywhere in orrery's
   dependencies or deployment. Python dependencies are locked with hashes in
   `uv.lock`, and new dependencies follow the license and review rules of
-  ADR 0009.
+  [ADR 0009](0009-dependency-license-policy-and-private-first-repo.md).
 
 **BYOK at rest: AES-256-GCM envelope encryption.**
 
@@ -104,7 +104,7 @@ holds many tenants' keys, which makes it an attractive target.
   local mode, and about $0.40 per secret per month versus envelope encryption
   with one key.
 - **HashiCorp Vault or OpenBao.** Rejected: an extra always-on service for
-  every installation. Vault's license (BSL) is also not allowed (ADR 0009);
+  every installation. Vault's license (BSL) is also not allowed ([ADR 0009](0009-dependency-license-policy-and-private-first-repo.md));
   the OpenBao fork (MPL-2.0) would be allowed but has the same operational
   cost.
 - **One data key per credential instead of per workspace.** Rejected: a

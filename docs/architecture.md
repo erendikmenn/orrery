@@ -990,7 +990,7 @@ Collected from the sections above:
     ([section 12](#12-ui-architecture)).
 15. Per-workspace retention ([section 14](#14-deployment-local-now-aws-later)).
 16. Metrics crate ([section 15](#15-self-observability)).
-17. The repository license if orrery is open-sourced (ADR 0009).
+17. The repository license if orrery is open-sourced ([ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)).
 
 ## 18. Deviations from the research report
 

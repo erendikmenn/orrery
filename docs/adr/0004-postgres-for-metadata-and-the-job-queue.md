@@ -94,7 +94,7 @@ should need as few services as possible. A SQLite local mode is deferred.
 - **Kafka, SQS or another broker.** Rejected: no per-key fairness or dynamic
   rate limits, and either a heavy dependency (Kafka) or AWS-only (SQS).
 - **Restate or Inngest.** Rejected on license grounds (BSL and SSPL servers;
-  ADR 0009).
+  [ADR 0009](0009-dependency-license-policy-and-private-first-repo.md)).
 - **MySQL** (Opik's choice). Rejected: both support `SKIP LOCKED`, but MySQL
   offers no advantage for this workload, while Postgres adds `LISTEN/NOTIFY`
   for waking workers and JSONB for job payloads.
