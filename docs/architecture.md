@@ -970,6 +970,9 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 - Integration tests isolate themselves with fresh workspace ids (and fresh
   ClickHouse databases where schema changes are tested), so they can run in
   parallel against one container set.
+- `just lint` also checks the license of every Rust, Python and UI dependency
+  against the policy of [ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)
+  and the exceptions of [ADR 0011](adr/0011-license-exceptions-and-automated-license-checks.md).
 
 ## 14. Deployment: local now, AWS later
 
