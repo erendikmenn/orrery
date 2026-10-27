@@ -605,8 +605,9 @@ sort key `(workspace_id, run_id, id)`).
 - **Comparison:** experiments on one dataset version are compared per
   `reference_example_id`: each experiment's root runs for that example
   (outputs, latency, tokens, cost, status) and their feedback, plus
-  per-experiment aggregates (feedback stats, latency p50/p99, error rate,
-  tokens, cost), computed in ClickHouse.
+  per-experiment aggregates (feedback stats of the root runs, stats of the
+  project-level summary feedback that `evaluate()` writes with `run_id`
+  null, latency p50/p99, error rate, tokens, cost), computed in ClickHouse.
 
 ## 12. Postgres schema
 

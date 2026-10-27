@@ -3389,6 +3389,10 @@ components:
         total_cost:
           type: [number, 'null']
         feedback_stats:
+          description: Feedback on the experiment's root runs, per key.
+          $ref: '#/components/schemas/FeedbackStats'
+        summary_feedback_stats:
+          description: Project-level feedback on the experiment itself (`run_id` null), per key, such as the scores of the SDK's summary evaluators.
           $ref: '#/components/schemas/FeedbackStats'
     Experiment:
       type: object
