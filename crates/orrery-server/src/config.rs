@@ -227,7 +227,7 @@ pub struct Settings {
     /// Storage writer: inserts running at once.
     #[arg(
         long,
-        default_value_t = 4,
+        default_value_t = 8,
         env = "ORRERY_WRITER_CONCURRENCY",
         global = true
     )]

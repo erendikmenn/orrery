@@ -72,7 +72,7 @@ impl Default for WriterConfig {
             max_batch_bytes: 8 * 1024 * 1024,
             flush_interval: Duration::from_millis(250),
             buffer_bytes: 256 * 1024 * 1024,
-            max_concurrent_inserts: 4,
+            max_concurrent_inserts: 8,
             insert_timeout: Duration::from_secs(60),
             insert_retries: 2,
         }
