@@ -1,0 +1,60 @@
+# Local development databases for orrery.
+#
+#   docker compose -f deploy/docker-compose.yml up -d --wait
+#   docker compose -f deploy/docker-compose.yml down        # keep data
+#   docker compose -f deploy/docker-compose.yml down -v     # drop data
+#
+# Credentials are local-only development defaults, not secrets. Override them
+# (and the host ports) by copying deploy/.env.example to deploy/.env.
+# Ports are bound to 127.0.0.1 and offset from the defaults so they do not
+# clash with other local projects.
+
+name: orrery
+
+services:
+  clickhouse:
+    # 26.8 is the current ClickHouse LTS line.
+    image: clickhouse/clickhouse-server:26.8
+    environment:
+      CLICKHOUSE_DB: ${ORRERY_CLICKHOUSE_DB:-orrery}
+      CLICKHOUSE_USER: ${ORRERY_CLICKHOUSE_USER:-orrery}
+      CLICKHOUSE_PASSWORD: ${ORRERY_CLICKHOUSE_PASSWORD:-orrery-dev}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "127.0.0.1:${ORRERY_CLICKHOUSE_HTTP_PORT:-18123}:8123"
+      - "127.0.0.1:${ORRERY_CLICKHOUSE_NATIVE_PORT:-19000}:9000"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${ORRERY_POSTGRES_DB:-orrery}
+      POSTGRES_USER: ${ORRERY_POSTGRES_USER:-orrery}
+      POSTGRES_PASSWORD: ${ORRERY_POSTGRES_PASSWORD:-orrery-dev}
+    ports:
+      - "127.0.0.1:${ORRERY_POSTGRES_PORT:-15432}:5432"
+    volumes:
+      # Postgres 18 images keep PGDATA under /var/lib/postgresql/<major>/,
+      # so the volume is mounted one level up.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  clickhouse-data:
+  postgres-data:
