@@ -3,8 +3,9 @@
 //! Startup connects to every store and fails fast when one is unusable:
 //! Postgres must answer and the blob store must take a write, since every
 //! role needs them; ClickHouse connections are opened lazily (`/readyz`
-//! reports it). Then local mode resolves its default workspace and the
-//! archive writer starts. Shutdown flushes the archive
+//! reports it). Then the first tenant is bootstrapped if
+//! `ORRERY_BOOTSTRAP_API_KEY` is set, local mode resolves its default
+//! workspace, and the archive writer starts. Shutdown flushes the archive
 //! and trace writers together, then closes the Postgres pool.
 
 use std::sync::Arc;
@@ -13,7 +14,8 @@ use anyhow::{Context as _, anyhow};
 use orrery_api::{AppParts, AppState, AuthConfig, Authenticator};
 use orrery_blob::archive::node_id;
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobError, BlobStore, UrlSigner};
-use orrery_meta::MetaStore;
+use orrery_core::api_key::ApiKey;
+use orrery_meta::{KeyBootstrap, MetaStore};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 
 use crate::config::{AuthMode, Config};
@@ -36,7 +38,8 @@ fn blob_error(err: &BlobError) -> anyhow::Error {
 }
 
 impl App {
-    /// Connects to every store and resolves the authentication mode.
+    /// Connects to every store, bootstraps the first tenant if configured
+    /// and resolves the authentication mode.
     pub(crate) async fn start(config: &Config) -> anyhow::Result<Self> {
         let storage = Arc::new(
             ClickHouseStorage::new(config.clickhouse.clone())
@@ -53,6 +56,7 @@ impl App {
             .await
             .map_err(|err| blob_error(&err).context("the blob store does not accept writes"))?;
 
+        bootstrap(&meta, config).await?;
         let mode = auth_mode(&meta, config).await?;
         let auth = Arc::new(Authenticator::new(
             meta.clone(),
@@ -98,6 +102,29 @@ impl App {
     }
 }
 
+/// Registers `ORRERY_BOOTSTRAP_API_KEY` when no organization exists yet.
+async fn bootstrap(meta: &MetaStore, config: &Config) -> anyhow::Result<()> {
+    let Some(text) = &config.bootstrap_api_key else {
+        return Ok(());
+    };
+    let key = ApiKey::parse(text).context("invalid ORRERY_BOOTSTRAP_API_KEY")?;
+    let outcome = meta
+        .bootstrap_with_key(&key)
+        .await
+        .context("bootstrapping the first tenant failed")?;
+    if let KeyBootstrap::Created(created) = outcome {
+        tracing::info!(
+            organization = %created.organization.id,
+            workspace = %created.workspace.id,
+            key_prefix = key.prefix(),
+            "created the first organization and workspace with the bootstrap API key"
+        );
+    } else {
+        tracing::info!("ORRERY_BOOTSTRAP_API_KEY is ignored: an organization exists already");
+    }
+    Ok(())
+}
+
 /// The authentication mode; local mode needs its default workspace.
 async fn auth_mode(meta: &MetaStore, config: &Config) -> anyhow::Result<orrery_api::AuthMode> {
     match config.auth {
@@ -131,5 +158,132 @@ fn archive_config(config: &Config) -> ArchiveConfig {
         buffer_bytes: writer.buffer_bytes,
         max_concurrent_puts: writer.max_concurrent_inserts,
         ..ArchiveConfig::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+    use orrery_core::time::Timestamp;
+    use orrery_meta::testing::TestDatabase;
+
+    use super::*;
+    use crate::Cli;
+
+    fn config(db: &TestDatabase, blobs: &std::path::Path, extra: &[&str]) -> Config {
+        let url = format!("file://{}", blobs.display());
+        let mut args = vec![
+            "orrery",
+            "--database-url",
+            db.config.url.expose(),
+            "--blob-url",
+            &url,
+        ];
+        args.extend_from_slice(extra);
+        Cli::try_parse_from(args)
+            .unwrap()
+            .settings
+            .resolve()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn the_bootstrap_key_registers_the_first_tenant_once() {
+        let db = TestDatabase::create().await;
+        let blobs = tempfile::tempdir().unwrap();
+        let key = ApiKey::generate().unwrap();
+        let text = key.to_key_string();
+        let api_key_mode = [
+            "--listen",
+            "0.0.0.0:8484",
+            "--auth",
+            "api-key",
+            "--bootstrap-api-key",
+        ];
+
+        let mut args = api_key_mode.to_vec();
+        args.push(text.expose());
+        let app = App::start(&config(&db, blobs.path(), &args)).await.unwrap();
+        assert_eq!(app.state().auth().mode(), orrery_api::AuthMode::ApiKey);
+        let stored = db
+            .meta
+            .api_keys()
+            .lookup(key.prefix())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.check(&key, Timestamp::now()), Ok(()));
+        let org = db
+            .meta
+            .organizations()
+            .get_default()
+            .await
+            .unwrap()
+            .unwrap();
+        let workspace = db
+            .meta
+            .workspaces()
+            .get_default(org.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.workspace_id, workspace.id);
+        app.shutdown().await;
+
+        // A restart with another key changes nothing.
+        let other = ApiKey::generate().unwrap();
+        let other_text = other.to_key_string();
+        let mut args = api_key_mode.to_vec();
+        args.push(other_text.expose());
+        let app = App::start(&config(&db, blobs.path(), &args)).await.unwrap();
+        app.shutdown().await;
+        assert_eq!(
+            db.meta.api_keys().lookup(other.prefix()).await.unwrap(),
+            None
+        );
+        assert_eq!(db.meta.organizations().list().await.unwrap().len(), 1);
+
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn local_mode_starts_in_the_default_workspace() {
+        let db = TestDatabase::create().await;
+        let blobs = tempfile::tempdir().unwrap();
+        let config = config(
+            &db,
+            blobs.path(),
+            &["--listen", "127.0.0.1:8484", "--auth", "local"],
+        );
+        let app = App::start(&config).await.unwrap();
+        let tenant = db.meta.ensure_local_tenant().await.unwrap();
+        assert_eq!(
+            app.state().auth().mode(),
+            orrery_api::AuthMode::Local {
+                organization_id: tenant.organization.id,
+                workspace_id: tenant.workspace.id,
+            }
+        );
+        assert!(app.state().url_signer().is_some());
+        app.shutdown().await;
+        db.drop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn startup_fails_when_the_blob_store_refuses_writes() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let db = TestDatabase::create().await;
+        let blobs = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(blobs.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = App::start(&config(&db, blobs.path(), &[])).await;
+        std::fs::set_permissions(blobs.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let message = format!("{:#}", result.err().unwrap());
+        assert!(message.contains("blob store"), "{message}");
+        db.drop().await;
     }
 }

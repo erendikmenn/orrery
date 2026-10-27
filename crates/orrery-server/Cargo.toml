@@ -27,6 +27,8 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+orrery-meta = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tower = { workspace = true, features = ["util"] }
 
