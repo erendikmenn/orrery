@@ -16,6 +16,7 @@ pub mod patch;
 pub mod query;
 pub mod run;
 pub mod seq;
+pub mod stats;
 pub mod thread;
 pub mod time;
 pub mod usage;
