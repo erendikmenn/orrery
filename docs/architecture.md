@@ -698,8 +698,12 @@ foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema
   not compile. Integration tests check that one workspace cannot read another's
   data.
 - **Local mode** (`ORRERY_AUTH=local`, only allowed when listening on
-  loopback): requests without a key act in the default organization, workspace
-  and project created on first start. Keys still work and are still checked.
+  loopback): requests without a key act in the default organization and
+  workspace created on first start. Keys still work and are still checked.
+- **Default project:** every workspace has a tracing project named `default`,
+  created with the workspace by a database trigger, however the workspace is
+  created. Runs without a project go to it, and the LangSmith SDKs need at
+  least one project to learn the tenant id (`GET /sessions?limit=1`).
 - **Worker API:** the Python worker authenticates with `ORRERY_WORKER_TOKEN` and
   acts on behalf of the workspace of the job it has leased.
 - **UI:** local mode needs no login. **Open question:** UI authentication

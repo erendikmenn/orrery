@@ -103,7 +103,7 @@ paths:
       tags: [Workspaces]
       operationId: createWorkspace
       summary: Create a workspace
-      description: Creates a workspace in the caller's organization (local mode and organization administrators).
+      description: Creates a workspace in the caller's organization (local mode and organization administrators), together with its `default` tracing project.
       requestBody:
         required: true
         content:

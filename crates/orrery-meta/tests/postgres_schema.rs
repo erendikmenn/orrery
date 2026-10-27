@@ -171,6 +171,31 @@ async fn migrations_apply_to_a_fresh_database() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn every_workspace_starts_with_a_default_project() {
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    let projects: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, kind FROM projects WHERE workspace_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(projects, [("default".to_owned(), "tracing".to_owned())]);
+
+    // Its name is taken like any other.
+    let err = sqlx::query("INSERT INTO projects (workspace_id, name) VALUES ($1, 'default')")
+        .bind(ws)
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("projects_name_idx"), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn skip_locked_dequeue_hands_each_job_to_one_worker() {
     let db = TestDb::new().await;
     let ws = db.workspace().await;

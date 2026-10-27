@@ -139,3 +139,21 @@ CREATE TABLE projects (
 CREATE UNIQUE INDEX projects_name_idx ON projects (workspace_id, name) WHERE deleted_at IS NULL;
 CREATE INDEX projects_reference_dataset_idx ON projects (workspace_id, reference_dataset_id)
     WHERE reference_dataset_id IS NOT NULL;
+
+-- Every workspace has a tracing project named "default", created with the
+-- workspace (however it is created: API, admin command, local-mode
+-- bootstrap). LangSmith always has one, and the SDKs depend on it: they learn
+-- the tenant id from GET /sessions?limit=1 (Python retries that lookup for
+-- every example it lists until it succeeds; JS throws "No projects found to
+-- resolve tenant." in its URL helpers), and runs without a project go to it.
+CREATE FUNCTION create_default_project() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO projects (workspace_id, name) VALUES (NEW.id, 'default');
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER workspaces_default_project
+    AFTER INSERT ON workspaces
+    FOR EACH ROW EXECUTE FUNCTION create_default_project();

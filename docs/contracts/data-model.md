@@ -616,7 +616,7 @@ queue).
 
 | Table | Purpose and key rules |
 | --- | --- |
-| `organizations`, `workspaces` | Tenancy. Workspace names unique per organization. |
+| `organizations`, `workspaces` | Tenancy. Workspace names unique per organization. Inserting a workspace also creates its `default` tracing project (trigger; tested). |
 | `api_keys` | `prefix` (`orr_` + 12 base32 chars, unique) and `secret_sha256` (32 bytes); the key is `<prefix>_<secret>`. Never the secret. |
 | `workspace_keys` | Per-workspace data keys wrapped with the master key (`master_key_id`, 48-byte `wrapped_key`, 12-byte `nonce`); one active per workspace. |
 | `provider_credentials` | BYOK endpoint (`base_url`, `default_model`, non-secret `extra_headers`) and `secret_ciphertext` + `secret_nonce` under `workspace_key_id`. No plaintext column (tested). |
