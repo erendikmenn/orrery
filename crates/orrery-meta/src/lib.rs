@@ -22,12 +22,20 @@
 //! is always a `&'static str` (sqlx 0.9 refuses other strings without an
 //! explicit `AssertSqlSafe`), and every value is a bind parameter.
 
+mod cursor;
 mod error;
+mod json;
+mod projects;
 mod rows;
 mod store;
 mod tenancy;
 
 pub use error::MetaError;
+pub use projects::{
+    DEFAULT_PROJECT_NAME, ExperimentDataset, NewProject, PROJECT_DATASET_CONSTRAINT,
+    PROJECT_DATASET_VERSION_CONSTRAINT, PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project,
+    ProjectFilter, ProjectKind, ProjectUpdate, Projects,
+};
 pub use store::MetaStore;
 pub use tenancy::{
     Organization, Organizations, WORKSPACE_NAME_CONSTRAINT, WORKSPACE_ORGANIZATION_CONSTRAINT,

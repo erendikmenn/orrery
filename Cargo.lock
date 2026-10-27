@@ -1224,8 +1224,10 @@ version = "0.1.0"
 name = "orrery-meta"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "orrery-core",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",

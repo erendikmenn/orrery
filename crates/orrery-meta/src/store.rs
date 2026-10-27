@@ -3,6 +3,7 @@
 use sqlx::PgPool;
 
 use crate::error::MetaError;
+use crate::projects::Projects;
 use crate::tenancy::{Organizations, Workspaces};
 
 /// The metadata store: a Postgres connection pool and the repositories
@@ -42,5 +43,10 @@ impl MetaStore {
     /// Workspaces.
     pub const fn workspaces(&self) -> Workspaces<'_> {
         Workspaces::new(&self.pool)
+    }
+
+    /// Projects.
+    pub const fn projects(&self) -> Projects<'_> {
+        Projects::new(&self.pool)
     }
 }

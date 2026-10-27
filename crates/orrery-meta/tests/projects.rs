@@ -1,0 +1,452 @@
+//! Projects against a real Postgres.
+
+mod common;
+
+use common::TestDb;
+use orrery_core::ids::{DatasetId, ProjectId, WorkspaceScope};
+use orrery_core::patch::Patch;
+use orrery_core::time::Timestamp;
+use orrery_meta::{
+    DEFAULT_PROJECT_NAME, ExperimentDataset, MetaError, NewProject, PROJECT_DATASET_CONSTRAINT,
+    PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, ProjectFilter, ProjectKind, ProjectUpdate,
+};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => panic!("not an object"),
+    }
+}
+
+/// A dataset with versions 1 and 2, created with plain SQL (datasets have
+/// no repository yet).
+async fn dataset(db: &TestDb, scope: &WorkspaceScope) -> DatasetId {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name, latest_version) VALUES ($1, $2, 2) RETURNING id",
+    )
+    .bind(scope.workspace_id().as_uuid())
+    .bind(format!("ds-{}", Uuid::new_v4().simple()))
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    for version in [1_i64, 2] {
+        sqlx::query(
+            "INSERT INTO dataset_versions (dataset_id, version, workspace_id) VALUES ($1, $2, $3)",
+        )
+        .bind(id)
+        .bind(version)
+        .bind(scope.workspace_id().as_uuid())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    DatasetId::from_uuid(id)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn every_workspace_has_a_default_project() {
+    let db = TestDb::new().await;
+    let workspace = db.workspace().await;
+    let project = db
+        .meta
+        .projects()
+        .get_by_name(&workspace.scope(), DEFAULT_PROJECT_NAME)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(project.workspace_id, workspace.id);
+    assert_eq!(project.kind, ProjectKind::Tracing);
+    assert!(project.extra.is_empty());
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn projects_are_created_read_updated_and_deleted() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let projects = db.meta.projects();
+
+    let start = Timestamp::parse("2026-10-27T10:00:00.123456Z").unwrap();
+    let id = ProjectId::new_v7();
+    let created = projects
+        .create(
+            &scope,
+            NewProject {
+                id: Some(id),
+                name: "traces".to_owned(),
+                description: Some("about".to_owned()),
+                extra: object(json!({"metadata": {"team": "a\u{0}b"}})),
+                start_time: Some(start),
+                heartbeat_ttl_seconds: Some(300),
+                ..NewProject::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.id, id);
+    assert_eq!(created.workspace_id, scope.workspace_id());
+    assert_eq!(created.start_time, start);
+    assert_eq!(created.end_time, None);
+    assert_eq!(created.heartbeat_ttl_seconds, Some(300));
+    assert!(!created.is_experiment());
+    // jsonb cannot hold NUL; it is replaced, not rejected.
+    assert_eq!(
+        Value::Object(created.extra.clone()),
+        json!({"metadata": {"team": "a\u{FFFD}b"}})
+    );
+    assert_eq!(
+        projects.get(&scope, id).await.unwrap(),
+        Some(created.clone())
+    );
+    assert_eq!(
+        projects.get_by_name(&scope, "traces").await.unwrap(),
+        Some(created.clone())
+    );
+
+    // Merge patch: omitted fields stay, null clears, values set.
+    let end = Timestamp::parse("2026-10-27T11:00:00Z").unwrap();
+    let updated = projects
+        .update(
+            &scope,
+            id,
+            ProjectUpdate {
+                name: Some("renamed".to_owned()),
+                description: Patch::Clear,
+                end_time: Patch::Set(end),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.name, "renamed");
+    assert_eq!(updated.description, None);
+    assert_eq!(updated.end_time, Some(end));
+    assert_eq!(updated.extra, created.extra);
+    assert_eq!(updated.heartbeat_ttl_seconds, Some(300));
+    assert!(updated.updated_at >= created.updated_at);
+    let updated = projects
+        .update(
+            &scope,
+            id,
+            ProjectUpdate {
+                extra: Some(object(json!({"metadata": {}}))),
+                heartbeat_ttl_seconds: Patch::Clear,
+                end_time: Patch::Clear,
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(Value::Object(updated.extra), json!({"metadata": {}}));
+    assert_eq!(updated.heartbeat_ttl_seconds, None);
+    assert_eq!(updated.end_time, None);
+    assert_eq!(updated.name, "renamed");
+
+    // Deleting frees the name; a deleted project is gone for reads and
+    // writes.
+    assert!(projects.delete(&scope, id).await.unwrap());
+    assert!(!projects.delete(&scope, id).await.unwrap());
+    assert_eq!(projects.get(&scope, id).await.unwrap(), None);
+    assert_eq!(
+        projects
+            .update(&scope, id, ProjectUpdate::default())
+            .await
+            .unwrap(),
+        None
+    );
+    let again = projects
+        .create(&scope, NewProject::named("renamed"))
+        .await
+        .unwrap();
+    assert_ne!(again.id, id);
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn names_and_ids_conflict_only_within_a_workspace() {
+    let db = TestDb::new().await;
+    let a = db.scope().await;
+    let b = db.scope().await;
+    let projects = db.meta.projects();
+
+    let id = ProjectId::new_v7();
+    let named = |name: &str| NewProject {
+        id: Some(id),
+        ..NewProject::named(name)
+    };
+    projects.create(&a, named("p")).await.unwrap();
+    // The same id and name in another workspace.
+    projects.create(&b, named("p")).await.unwrap();
+
+    let err = projects
+        .create(&a, NewProject::named("p"))
+        .await
+        .unwrap_err();
+    assert!(err.violates(PROJECT_NAME_CONSTRAINT), "{err}");
+    let err = projects.create(&a, named("q")).await.unwrap_err();
+    assert!(err.violates(PROJECT_ID_CONSTRAINT), "{err}");
+    let other = projects
+        .create(&a, NewProject::named("other"))
+        .await
+        .unwrap();
+    let err = projects
+        .update(
+            &a,
+            other.id,
+            ProjectUpdate {
+                name: Some("p".to_owned()),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MetaError::Conflict { .. }), "{err}");
+    let err = projects
+        .create(
+            &a,
+            NewProject {
+                heartbeat_ttl_seconds: Some(0),
+                ..NewProject::named("zero ttl")
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MetaError::Invalid { .. }), "{err}");
+
+    // Workspace b cannot read, change or delete a's project.
+    let in_b = projects.get(&b, id).await.unwrap().unwrap();
+    assert_eq!(in_b.workspace_id, b.workspace_id());
+    assert_eq!(projects.get(&b, other.id).await.unwrap(), None);
+    assert_eq!(
+        projects
+            .update(&b, other.id, ProjectUpdate::default())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(!projects.delete(&b, other.id).await.unwrap());
+    assert!(projects.get(&a, other.id).await.unwrap().is_some());
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn experiments_reference_a_dataset_of_their_workspace() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let other = db.scope().await;
+    let projects = db.meta.projects();
+    let dataset_id = dataset(&db, &scope).await;
+
+    let experiment = projects
+        .create(
+            &scope,
+            NewProject {
+                experiment: Some(ExperimentDataset {
+                    dataset_id,
+                    version: Some(1),
+                }),
+                ..NewProject::named("experiment")
+            },
+        )
+        .await
+        .unwrap();
+    assert!(experiment.is_experiment());
+    assert_eq!(experiment.reference_dataset_id, Some(dataset_id));
+    assert_eq!(experiment.reference_dataset_version, Some(1));
+
+    // The SDK later records the version it used.
+    let updated = projects
+        .update(
+            &scope,
+            experiment.id,
+            ProjectUpdate {
+                reference_dataset_version: Some(2),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.reference_dataset_version, Some(2));
+
+    // A version that does not exist, and another workspace's dataset.
+    let err = projects
+        .update(
+            &scope,
+            experiment.id,
+            ProjectUpdate {
+                reference_dataset_version: Some(3),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MetaError::MissingReference { .. }), "{err}");
+    let err = projects
+        .create(
+            &other,
+            NewProject {
+                experiment: Some(ExperimentDataset {
+                    dataset_id,
+                    version: None,
+                }),
+                ..NewProject::named("foreign")
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(err.violates(PROJECT_DATASET_CONSTRAINT), "{err}");
+
+    let filter = ProjectFilter {
+        reference_dataset_id: Some(dataset_id),
+        ..ProjectFilter::default()
+    };
+    let page = projects.list(&scope, &filter, 10, None).await.unwrap();
+    assert_eq!(page.items, [updated]);
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn lists_are_filtered_and_paginated_newest_first() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let projects = db.meta.projects();
+    let dataset_id = dataset(&db, &scope).await;
+
+    let mut created = Vec::new();
+    for i in 0..5 {
+        created.push(
+            projects
+                .create(&scope, NewProject::named(format!("Alpha {i}")))
+                .await
+                .unwrap(),
+        );
+    }
+    let experiment = projects
+        .create(
+            &scope,
+            NewProject {
+                experiment: Some(ExperimentDataset {
+                    dataset_id,
+                    version: None,
+                }),
+                ..NewProject::named("beta experiment")
+            },
+        )
+        .await
+        .unwrap();
+    let deleted = projects
+        .create(&scope, NewProject::named("alpha deleted"))
+        .await
+        .unwrap();
+    projects.delete(&scope, deleted.id).await.unwrap();
+    // Another workspace's projects never show up.
+    let other = db.scope().await;
+    projects
+        .create(&other, NewProject::named("alpha elsewhere"))
+        .await
+        .unwrap();
+
+    let alpha = ProjectFilter {
+        name_contains: Some("ALPHA".to_owned()),
+        ..ProjectFilter::default()
+    };
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = projects
+            .list(&scope, &alpha, 2, cursor.as_deref())
+            .await
+            .unwrap();
+        assert!(page.items.len() <= 2);
+        seen.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    created.reverse();
+    assert_eq!(seen, created);
+
+    let experiments = projects
+        .list(
+            &scope,
+            &ProjectFilter {
+                kind: Some(ProjectKind::Experiment),
+                ..ProjectFilter::default()
+            },
+            50,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(experiments.items, std::slice::from_ref(&experiment));
+    assert_eq!(experiments.next_cursor, None);
+
+    let everything = projects
+        .list(&scope, &ProjectFilter::default(), 50, None)
+        .await
+        .unwrap();
+    // The five, the experiment and the default project.
+    assert_eq!(everything.items.len(), 7);
+    assert_eq!(everything.items[0], experiment);
+
+    let err = projects
+        .list(&scope, &ProjectFilter::default(), 2, Some("bogus"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MetaError::InvalidCursor), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn get_or_create_returns_one_project_under_concurrency() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+
+    let calls = (0..16).map(|_| {
+        let meta = db.meta.clone();
+        tokio::spawn(async move { meta.projects().get_or_create(&scope, "busy").await })
+    });
+    let mut ids = Vec::new();
+    for call in calls {
+        ids.push(call.await.unwrap().unwrap().id);
+    }
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+
+    // An existing project, including the default one, is returned as is.
+    let projects = db.meta.projects();
+    let default = projects
+        .get_by_name(&scope, DEFAULT_PROJECT_NAME)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        projects
+            .get_or_create(&scope, DEFAULT_PROJECT_NAME)
+            .await
+            .unwrap(),
+        default
+    );
+    // A deleted name is created again.
+    projects.delete(&scope, ids[0]).await.unwrap();
+    let recreated = projects.get_or_create(&scope, "busy").await.unwrap();
+    assert_ne!(recreated.id, ids[0]);
+
+    db.drop().await;
+}
