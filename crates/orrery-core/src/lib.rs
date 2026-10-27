@@ -15,6 +15,7 @@ pub mod page;
 pub mod patch;
 pub mod query;
 pub mod run;
+pub mod secret;
 pub mod seq;
 pub mod stats;
 pub mod thread;
