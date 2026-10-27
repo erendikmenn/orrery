@@ -1,0 +1,45 @@
+//! The LangSmith-compatible API, mounted at `/langsmith`
+//! (`docs/contracts/langsmith-compat.md`).
+//!
+//! - [`info`]: `GET /info`, served by every role, without authentication.
+//! - [`ingest`]: `POST /runs`, `PATCH /runs/{id}`, `POST /runs/batch` and
+//!   `POST /runs/multipart`, in the processes that run ingest.
+//!
+//! Every other path under `/langsmith` is answered **501** with a JSON
+//! `detail`, never 404: the SDKs read a 404 from `/runs/multipart` as
+//! "multipart is not supported" and give it up for good.
+
+pub mod info;
+pub mod ingest;
+
+use axum::Router;
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::{any, get, patch, post};
+use orrery_core::error::ErrorCode;
+
+use crate::error::LangSmithError;
+use crate::state::AppState;
+
+/// The answer to a LangSmith endpoint orrery does not implement.
+pub async fn not_implemented() -> Response {
+    LangSmithError::new(
+        ErrorCode::NotImplemented,
+        "this LangSmith endpoint is not implemented by orrery",
+    )
+    .into_response()
+}
+
+/// The `/langsmith` routes of a process with `state`.
+pub fn routes(state: &AppState) -> Router<AppState> {
+    let mut router = Router::new().route("/langsmith/info", get(info::info));
+    if state.ingest().is_some() {
+        router = router
+            .route("/langsmith/runs", post(ingest::create_run))
+            .route("/langsmith/runs/batch", post(ingest::batch))
+            .route("/langsmith/runs/multipart", post(ingest::multipart))
+            .route("/langsmith/runs/{run_id}", patch(ingest::update_run));
+    }
+    router
+        .route("/langsmith", any(not_implemented))
+        .route("/langsmith/{*path}", any(not_implemented))
+}

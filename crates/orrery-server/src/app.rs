@@ -5,8 +5,10 @@
 //! role needs them; ClickHouse connections are opened lazily (`/readyz`
 //! reports it). Then the first tenant is bootstrapped if
 //! `ORRERY_BOOTSTRAP_API_KEY` is set, local mode resolves its default
-//! workspace, and the archive writer starts. Shutdown flushes the archive
-//! and trace writers together, then closes the Postgres pool.
+//! workspace, and the archive writer starts, then LangSmith ingest in the
+//! roles that run it. Shutdown first lets ingest write the updates it
+//! deferred, then flushes the archive and trace writers together, then
+//! closes the Postgres pool.
 
 use std::sync::Arc;
 
@@ -15,9 +17,11 @@ use orrery_api::{AppParts, AppState, AuthConfig, Authenticator};
 use orrery_blob::archive::node_id;
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobError, BlobStore, UrlSigner};
 use orrery_core::api_key::ApiKey;
+use orrery_ingest::{IngestStores, LangSmithIngest};
 use orrery_meta::{KeyBootstrap, MetaStore};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 
+use crate::Role;
 use crate::config::{AuthMode, Config};
 
 /// The running process's stores and writers.
@@ -25,6 +29,7 @@ pub(crate) struct App {
     state: AppState,
     storage: Arc<ClickHouseStorage>,
     archive: Arc<ArchiveWriter>,
+    ingest: Option<LangSmithIngest>,
     meta: MetaStore,
 }
 
@@ -72,12 +77,25 @@ impl App {
             .context("invalid ORRERY_URL_SIGNING_KEY")?;
         tracing::info!(blob = blob.location(), "stores connected");
 
+        let storage_handle = Arc::clone(&storage) as Arc<dyn orrery_storage::Storage>;
+        let ingest = matches!(config.role, Role::All | Role::Ingest).then(|| {
+            LangSmithIngest::start(
+                IngestStores {
+                    storage: Arc::clone(&storage_handle),
+                    meta: meta.clone(),
+                    blob: blob.clone(),
+                    archive: Arc::clone(&archive),
+                },
+                config.ingest.clone(),
+            )
+        });
         let state = AppState::new(AppParts {
-            storage: Arc::clone(&storage) as Arc<dyn orrery_storage::Storage>,
+            storage: storage_handle,
             meta: meta.clone(),
             blob,
             archive: Arc::clone(&archive),
             auth,
+            ingest: ingest.clone(),
             url_signer,
             public_url: config.public_url.clone(),
         });
@@ -85,6 +103,7 @@ impl App {
             state,
             storage,
             archive,
+            ingest,
             meta,
         })
     }
@@ -94,9 +113,12 @@ impl App {
         self.state.clone()
     }
 
-    /// Writes every buffered archive record and trace write, then closes
-    /// the Postgres pool.
+    /// Writes the updates ingest deferred, then every buffered archive
+    /// record and trace write, then closes the Postgres pool.
     pub(crate) async fn shutdown(self) {
+        if let Some(ingest) = &self.ingest {
+            ingest.shutdown().await;
+        }
         tokio::join!(self.archive.shutdown(), self.storage.shutdown());
         self.meta.close().await;
     }

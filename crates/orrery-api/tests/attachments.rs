@@ -48,6 +48,7 @@ fn state(
             AuthMode::ApiKey,
             AuthConfig::default(),
         )),
+        ingest: None,
         url_signer: signer,
         public_url: public,
     })
@@ -197,7 +198,9 @@ async fn the_public_url_is_the_base_and_unsigned_processes_serve_nothing() {
         "{url}"
     );
 
-    // Without a signing key: no URLs, and the route is not served.
+    // Without a signing key: no URLs, and the route is not served (the
+    // LangSmith surface answers 501 for what it does not serve, never
+    // 404).
     let unsigned = state(&db, &blob, None, None);
     assert_eq!(
         signed_attachment_url(
@@ -214,7 +217,7 @@ async fn the_public_url_is_the_base_and_unsigned_processes_serve_nothing() {
         get(&unsigned, &format!("/langsmith/attachments/{token}"))
             .await
             .0,
-        StatusCode::NOT_FOUND
+        StatusCode::NOT_IMPLEMENTED
     );
 
     state_with_public.archive().shutdown().await;

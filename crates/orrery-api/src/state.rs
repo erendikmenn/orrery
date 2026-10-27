@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::FromRef;
 use orrery_blob::{ArchiveWriter, BlobStore, UrlSigner};
+use orrery_ingest::LangSmithIngest;
 use orrery_meta::MetaStore;
 use orrery_storage::Storage;
 use url::Url;
@@ -11,8 +12,9 @@ use url::Url;
 use crate::auth::Authenticator;
 
 /// What the process is connected to: the trace store, the metadata store,
-/// the blob store and the archive writer, authentication, and the
-/// settings handlers need. Cheap to clone.
+/// the blob store and the archive writer, authentication, LangSmith
+/// ingest (in the roles that run it), and the settings handlers need.
+/// Cheap to clone.
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
@@ -24,6 +26,7 @@ struct Inner {
     blob: BlobStore,
     archive: Arc<ArchiveWriter>,
     auth: Arc<Authenticator>,
+    ingest: Option<LangSmithIngest>,
     url_signer: Option<UrlSigner>,
     public_url: Option<Url>,
 }
@@ -40,6 +43,9 @@ pub struct AppParts {
     pub archive: Arc<ArchiveWriter>,
     /// Authentication.
     pub auth: Arc<Authenticator>,
+    /// LangSmith ingest (`all` and `ingest` roles); its routes are served
+    /// only when it is set.
+    pub ingest: Option<LangSmithIngest>,
     /// Signs attachment URLs (`api` and `all` roles).
     pub url_signer: Option<UrlSigner>,
     /// The external base URL for links (`ORRERY_PUBLIC_URL`).
@@ -56,6 +62,7 @@ impl AppState {
                 blob: parts.blob,
                 archive: parts.archive,
                 auth: parts.auth,
+                ingest: parts.ingest,
                 url_signer: parts.url_signer,
                 public_url: parts.public_url,
             }),
@@ -85,6 +92,11 @@ impl AppState {
     /// Authentication.
     pub fn auth(&self) -> &Arc<Authenticator> {
         &self.inner.auth
+    }
+
+    /// LangSmith ingest, in the roles that run it.
+    pub fn ingest(&self) -> Option<&LangSmithIngest> {
+        self.inner.ingest.as_ref()
     }
 
     /// The attachment URL signer, in roles that serve attachment URLs.

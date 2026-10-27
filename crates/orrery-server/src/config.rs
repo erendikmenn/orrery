@@ -16,6 +16,8 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use clap::{Args, ValueEnum};
 use orrery_core::api_key::ApiKey;
 use orrery_core::secret::{SecretBytes, SecretString};
+use orrery_ingest::IngestConfig;
+use orrery_ingest::body::BodyLimits;
 use orrery_meta::PostgresConfig;
 use orrery_storage::{ClickHouseConfig, WriterConfig};
 use url::Url;
@@ -232,6 +234,73 @@ pub struct Settings {
         global = true
     )]
     pub writer_concurrency: usize,
+
+    /// Ingest: the largest request body as sent (compressed or not).
+    #[arg(
+        long,
+        default_value_t = 64 * 1024 * 1024,
+        env = "ORRERY_INGEST_MAX_BODY_BYTES",
+        global = true
+    )]
+    pub ingest_max_body_bytes: usize,
+
+    /// Ingest: the most bytes a request body may decompress to.
+    #[arg(
+        long,
+        default_value_t = 256 * 1024 * 1024,
+        env = "ORRERY_INGEST_MAX_DECODED_BYTES",
+        global = true
+    )]
+    pub ingest_max_decoded_bytes: usize,
+
+    /// Ingest: bytes the requests in flight may hold together (raw
+    /// bodies and decoded JSON).
+    #[arg(
+        long,
+        default_value_t = 1024 * 1024 * 1024,
+        env = "ORRERY_INGEST_BUFFER_BYTES",
+        global = true
+    )]
+    pub ingest_buffer_bytes: usize,
+
+    /// Ingest: milliseconds a request waits for buffer space before it is
+    /// answered 429.
+    #[arg(
+        long,
+        default_value_t = 5_000,
+        env = "ORRERY_INGEST_BUFFER_WAIT_MS",
+        global = true
+    )]
+    pub ingest_buffer_wait_ms: u64,
+
+    /// Ingest: the oldest run start time accepted, in days before the
+    /// receive time.
+    #[arg(
+        long,
+        default_value_t = 400,
+        env = "ORRERY_INGEST_MAX_START_AGE_DAYS",
+        global = true
+    )]
+    pub ingest_max_start_age_days: u64,
+
+    /// Ingest: the latest run start time accepted, in hours after the
+    /// receive time.
+    #[arg(
+        long,
+        default_value_t = 24,
+        env = "ORRERY_INGEST_MAX_START_AHEAD_HOURS",
+        global = true
+    )]
+    pub ingest_max_start_ahead_hours: u64,
+
+    /// Ingest: runs whose identity is cached per process.
+    #[arg(
+        long,
+        default_value_t = 262_144,
+        env = "ORRERY_INGEST_IDENTITY_CACHE_RUNS",
+        global = true
+    )]
+    pub ingest_identity_cache_runs: usize,
 }
 
 /// A validated configuration.
@@ -264,6 +333,8 @@ pub struct Config {
     pub url_signing_key: Option<SecretBytes>,
     /// Apply migrations at startup.
     pub migrate_on_startup: bool,
+    /// LangSmith ingest (used by the `all` and `ingest` roles).
+    pub ingest: IngestConfig,
 }
 
 /// Every problem found in the settings. Messages name the setting, never
@@ -348,6 +419,7 @@ impl Settings {
             problems.add("ORRERY_DATABASE_MAX_CONNECTIONS must be between 1 and 1000");
         }
         let writer = self.writer_config(&mut problems);
+        let ingest = self.ingest_config(&mut problems);
         let blob_url = problems.check(
             parse_blob_url(&self.blob_url),
             "ORRERY_BLOB_URL must be file://<path> or s3://<bucket>[/<prefix>]",
@@ -416,6 +488,7 @@ impl Settings {
             public_url,
             url_signing_key,
             migrate_on_startup: self.migrate.unwrap_or(self.role == Role::All),
+            ingest,
         })
     }
 }
@@ -446,6 +519,56 @@ impl Settings {
             buffer_bytes: self.writer_buffer_bytes,
             max_concurrent_inserts: self.writer_concurrency,
             ..WriterConfig::default()
+        }
+    }
+
+    /// LangSmith ingest's limits and caches.
+    fn ingest_config(&self, problems: &mut Problems) -> IngestConfig {
+        const MIB: usize = 1024 * 1024;
+        if !(MIB..=1024 * MIB).contains(&self.ingest_max_body_bytes) {
+            problems.add("ORRERY_INGEST_MAX_BODY_BYTES must be between 1 MiB and 1 GiB");
+        }
+        if self.ingest_max_decoded_bytes < self.ingest_max_body_bytes
+            || self.ingest_max_decoded_bytes > 4096 * MIB
+        {
+            problems.add(
+                "ORRERY_INGEST_MAX_DECODED_BYTES must be at least ORRERY_INGEST_MAX_BODY_BYTES and at most 4 GiB",
+            );
+        }
+        // A request holds its raw body, its decoded body and what that
+        // decodes into.
+        let largest = self
+            .ingest_max_body_bytes
+            .saturating_add(self.ingest_max_decoded_bytes.saturating_mul(2));
+        if self.ingest_buffer_bytes < largest {
+            problems.add(
+                "ORRERY_INGEST_BUFFER_BYTES must be at least ORRERY_INGEST_MAX_BODY_BYTES plus twice ORRERY_INGEST_MAX_DECODED_BYTES",
+            );
+        }
+        if self.ingest_buffer_wait_ms > 60_000 {
+            problems.add("ORRERY_INGEST_BUFFER_WAIT_MS must be at most 60000");
+        }
+        if !(1..=36_500).contains(&self.ingest_max_start_age_days) {
+            problems.add("ORRERY_INGEST_MAX_START_AGE_DAYS must be between 1 and 36500");
+        }
+        if !(1..=8_760).contains(&self.ingest_max_start_ahead_hours) {
+            problems.add("ORRERY_INGEST_MAX_START_AHEAD_HOURS must be between 1 and 8760");
+        }
+        if self.ingest_identity_cache_runs < 1_024 {
+            problems.add("ORRERY_INGEST_IDENTITY_CACHE_RUNS must be at least 1024");
+        }
+        IngestConfig {
+            body: BodyLimits {
+                max_body_bytes: self.ingest_max_body_bytes,
+                max_decoded_bytes: self.ingest_max_decoded_bytes,
+                ..BodyLimits::default()
+            },
+            buffer_bytes: self.ingest_buffer_bytes,
+            buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms),
+            max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600),
+            max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600),
+            identity_cache_runs: self.ingest_identity_cache_runs,
+            ..IngestConfig::default()
         }
     }
 
@@ -658,6 +781,51 @@ mod tests {
         .writer;
         assert_eq!(tuned.flush_interval, Duration::from_millis(50));
         assert_eq!(tuned.max_concurrent_inserts, 8);
+        let ingest = resolve(&[
+            "--ingest-max-body-bytes",
+            "2097152",
+            "--ingest-max-start-age-days",
+            "30",
+            "--ingest-buffer-wait-ms",
+            "100",
+        ])
+        .unwrap()
+        .ingest;
+        assert_eq!(ingest.body.max_body_bytes, 2 * 1024 * 1024);
+        assert_eq!(ingest.max_start_age, Duration::from_secs(30 * 86_400));
+        assert_eq!(ingest.buffer_wait, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn ingest_limits_must_fit_the_buffer() {
+        if std::env::vars().any(|(name, _)| name.starts_with("ORRERY_INGEST_")) {
+            return;
+        }
+        let defaults = resolve(&[]).unwrap().ingest;
+        assert_eq!(defaults, IngestConfig::default());
+        let err = resolve(&[
+            "--ingest-buffer-bytes",
+            "1048576",
+            "--ingest-max-decoded-bytes",
+            "1024",
+            "--ingest-max-start-ahead-hours",
+            "0",
+            "--ingest-identity-cache-runs",
+            "1",
+        ])
+        .unwrap_err();
+        let message = err.to_string();
+        for setting in [
+            "ORRERY_INGEST_BUFFER_BYTES",
+            "ORRERY_INGEST_MAX_DECODED_BYTES",
+            "ORRERY_INGEST_MAX_START_AHEAD_HOURS",
+            "ORRERY_INGEST_IDENTITY_CACHE_RUNS",
+        ] {
+            assert!(
+                message.contains(setting),
+                "{setting} missing from {message}"
+            );
+        }
     }
 
     #[test]

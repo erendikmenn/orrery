@@ -10,6 +10,7 @@ publish.workspace = true
 axum.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
+orrery-ingest.workspace = true
 orrery-meta.workspace = true
 orrery-storage.workspace = true
 serde_json.workspace = true
@@ -20,7 +21,9 @@ url.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+orrery-ingest = { workspace = true, features = ["testing"] }
 orrery-meta = { workspace = true, features = ["testing"] }
+orrery-storage = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
 uuid.workspace = true

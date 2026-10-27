@@ -19,6 +19,7 @@ getrandom.workspace = true
 orrery-api.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
+orrery-ingest.workspace = true
 orrery-meta.workspace = true
 orrery-storage.workspace = true
 serde_json.workspace = true
