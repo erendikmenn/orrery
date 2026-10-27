@@ -2064,7 +2064,7 @@ components:
       name: X-Workspace-Id
       in: header
       required: false
-      description: The workspace to act in, for callers that can act in several. Must match an API key's workspace.
+      description: The workspace to act in, for callers that can act in several (local mode selects a workspace of the default organization with it). With an API key it must name the key's workspace (403 otherwise); a value that is not a UUID is 400.
       schema:
         $ref: '#/components/schemas/Uuid'
     Cursor:
