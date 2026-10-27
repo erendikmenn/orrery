@@ -62,7 +62,7 @@ python/
 ui/                 React SPA (pnpm)
 deploy/             docker compose for local ClickHouse + Postgres
 scripts/            helper scripts (check.sh mirrors `just check`)
-docs/               architecture.md, adr/ (decision records), research/
+docs/               architecture.md, adr/ (decision records), contracts/, research/
 .github/workflows/  CI definition
 ```
 

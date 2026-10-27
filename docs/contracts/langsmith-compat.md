@@ -1,0 +1,692 @@
+# LangSmith compatibility contract
+
+> **Status:** contract for v1, 2026-10-27. Implementation agents build the
+> `/langsmith` surface against this document; the end-to-end tests that drive
+> the real SDKs are the final arbiter ([ADR 0005](../adr/0005-langsmith-sdk-compatibility-and-otlp-ingest.md),
+> [ADR 0008](../adr/0008-testing-with-real-containers-and-openrouter.md)).
+> The internal model these endpoints write into is in
+> [data-model.md](data-model.md).
+
+## 0. Sources and how this was established
+
+Everything below was read from SDK source, not from LangSmith documentation,
+and the tracing, dataset and `evaluate()` paths were then observed on the wire.
+
+| SDK | Version | Source read |
+| --- | --- | --- |
+| Python `langsmith` | **0.14.13** (latest on PyPI, 2026-10-27) | the PyPI wheel; cross-checked with `langchain-ai/langsmith-sdk` at `290f06a` (tag `v0.14.9`) |
+| JS `langsmith` | **0.11.2** (latest on npm) | the npm package (`lib/*.js`) |
+
+Citations use `file › function` relative to the Python package root
+(`langsmith/`) or the JS package root (`langsmith/lib/`). Line numbers are not
+cited because they change between releases.
+
+**Wire observation.** Both SDKs were run unchanged (`@traceable` /
+`traceable`, a nested chain + llm run with `usage_metadata`, `create_dataset`,
+`create_examples`, `evaluate()` with one evaluator) against a recording stub
+server with `LANGSMITH_ENDPOINT=http://127.0.0.1:<port>/langsmith`. Every
+request path, header name, content encoding and multipart part name quoted in
+this document was seen in those recordings. The stub answered `/info` with the
+response in [section 3](#3-server-info-get-info).
+
+**Priorities.**
+
+- **P0** tracing: what `@traceable`, `RunTree`, the SDK wrappers and the
+  background batcher need. Without it nothing works.
+- **P1** feedback, projects, datasets and examples, and the complete
+  `evaluate()` / `aevaluate()` flow, including reading runs back.
+- **P2** nice to have: everything else the SDKs can call. A P2 endpoint that
+  is not implemented returns **501** with a JSON `detail` (never 404, see
+  [section 2.4](#24-status-codes-the-sdks-rely-on)).
+
+## 1. Mount point
+
+**Decision: the compatibility API is mounted at `/langsmith`.** Users set
+
+```sh
+LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith
+```
+
+**Verified: `LANGSMITH_ENDPOINT` may contain a path prefix.**
+
+- Python: `utils.get_api_url` only strips whitespace, quotes and a trailing
+  `/`. Every request goes through `client.py › _construct_url(api_url,
+  pathname)`, which concatenates the URL's path segments with the request
+  path. The only rewrite is for request paths that themselves start with
+  `api` (an endpoint ending in `/api` or `/api/v1` loses that suffix), which
+  no endpoint in this contract uses.
+- JS: `client.js › _getResponse` and every other call build
+  `` `${this.apiUrl}${path}` `` after stripping one trailing `/`.
+- "Platform" paths: `client.py › _dataset_examples_path` / `_platform_path`
+  and `client.js › _getPlatformEndpointPath` produce `/v1/platform/...`
+  unless the endpoint already ends in `/v1`, so with the prefix above they
+  land on `/langsmith/v1/platform/...`.
+- The LangSmith OTel exporter (`_internal/otel/_otel_client.py ›
+  get_otlp_tracer_provider`) appends `/otel/v1/traces` to the endpoint, giving
+  `/langsmith/otel/v1/traces`.
+- The generated v2 client (`client.py › _get_openapi_base_url`) strips only
+  `/api/v1` or `/api`, so it would target `/langsmith/v2/...` (P2, not used
+  by default; see [section 3](#3-server-info-get-info)).
+- Observed: with the prefixed endpoint the Python and JS SDKs sent every
+  request under `/langsmith/...` (`/info`, `/runs/multipart`, `/sessions`,
+  `/datasets`, `/examples`, `/v1/platform/datasets/{id}/examples`).
+
+Nothing orrery-specific is added under `/langsmith`; orrery's own API is
+`/api/v1` ([api/openapi.yaml](../../api/openapi.yaml)).
+
+**Links printed by the SDK.** `utils.get_host_url` turns a localhost
+endpoint into `http://localhost` and builds UI links such as
+`/o/{tenant_id}/datasets/{dataset_id}/compare?selectedSessions={id}` from it.
+They will not resolve on port 8484. P2: serve redirects for these paths from
+the UI, and document `LANGSMITH_WEB_URL`.
+
+## 2. Requests, authentication and errors
+
+### 2.1 Headers the SDKs send
+
+| Header | Sent by | Meaning for orrery |
+| --- | --- | --- |
+| `x-api-key` | both (`client.py › _compute_headers`, `client.js` default headers) | Workspace-scoped orrery API key. Required unless local mode allows anonymous access ([architecture section 7](../architecture.md#7-tenancy-and-auth)). |
+| `X-Tenant-Id` / `x-tenant-id` | both, when `LANGSMITH_WORKSPACE_ID` (or `workspace_id`) is set | Workspace id. If present it must equal the key's workspace, else **403**. In local mode it selects the workspace. |
+| `Authorization: Bearer …`, `X-Service-Key`, `Cookie` | Python only for OAuth profiles and service auth (`_apply_auth_overrides`) | Not supported in v1: **401**. |
+| `User-Agent` | `langsmith-py/<version>-httpx2`, `langsmith-js/<version>` | Logged; never used for behavior. |
+| `Accept: application/json` | both | |
+| `Content-Type` | `application/json`, or `multipart/form-data; boundary=…` | |
+| `Content-Encoding` | `zstd` (Python, see 4.4), `gzip` (JS, see 4.4) | Must be decoded. |
+| `X-Pre-Compressed-Size`, `X-Post-Compressed-Size` | Python with zstd | Informational; may be logged. |
+| `Transfer-Encoding: chunked` | JS multipart streaming | Must be accepted (no `Content-Length`). |
+
+The application-level distributed-tracing headers `langsmith-trace` and
+`baggage` are **never sent to the server**; see
+[section 4.8](#48-distributed-tracing-headers).
+
+### 2.2 Authentication
+
+- An invalid, revoked or expired key: **401** `{"detail": "..."}`.
+- A key for workspace A with `X-Tenant-Id` B: **403**.
+- `GET /info` is unauthenticated (the SDK reads it before anything else and
+  falls back to defaults on failure, so it must not fail on auth).
+
+### 2.3 Error body
+
+FastAPI-style JSON, which both SDKs include verbatim in their exception
+messages: `{"detail": "<human-readable message>"}`. Never include secrets or
+request bodies in `detail`.
+
+### 2.4 Status codes the SDKs rely on
+
+| Status | Python (`client.py › request_with_retries`, `_default_retry_config`) | JS (`utils/async_caller.js`, `utils/error.js`) | orrery rule |
+| --- | --- | --- | --- |
+| 2xx | success; bodies of run/feedback writes are not read | same | Writes of runs: **202** `{}`. Creates of sessions/datasets/examples return the created object (**200**). |
+| 404 | `LangSmithNotFoundError`; on `/runs/multipart` the client **permanently disables multipart** and falls back to `/runs/batch` (`_multipart_ingest_ops`; JS `drainAutoBatchQueue`) | same fallback | **Never return 404 from `/runs/multipart`** (not for unknown projects, not for unknown runs). Unimplemented endpoints return **501**, not 404. 404 only for a missing resource addressed by id. |
+| 409 | `LangSmithConflictError`; ignored on `POST /runs`, `/runs/batch` and `/runs/multipart` (treated as success!) | raised on non-batch `POST /runs` | `POST /runs` for an existing run: **409**. `POST /sessions` with a taken name (no `upsert`): **409** (`evaluate()` relies on it, see [section 8](#8-evaluate-and-aevaluate)). **Never 409 for `/runs/batch` or `/runs/multipart`**: the SDK would drop the whole batch silently; drop duplicate creates and return 202. |
+| 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). |
+| 413 | not retried; logged | not retried | Request (or decompressed body) too large. |
+| 422 | not retried; logged | on `/runs/multipart`, JS retries **once with a buffered body** assuming the host rejected chunked uploads | Malformed payloads only. Never for chunked transfer encoding. |
+| 401 / 403 | `LangSmithAuthError` / `LangSmithError`; 403 with `{"error": "org_scoped_key_requires_workspace"}` gets a special message | same | See 2.2. |
+
+## 3. Server info: `GET /info`
+
+**P0.** Read once per client (`client.py › Client.info`, `client.js ›
+_ensureServerInfo`) and cached; it steers batching, compression, feedback
+batching and the dataset endpoints. orrery returns exactly:
+
+```json
+{
+  "version": "0.15.0",
+  "license_expiration_time": null,
+  "batch_ingest_config": {
+    "use_multipart_endpoint": true,
+    "size_limit": 100,
+    "size_limit_bytes": 20971520,
+    "scale_up_nthreads_limit": 16,
+    "scale_up_qsize_trigger": 1000,
+    "scale_down_nempty_trigger": 4
+  },
+  "instance_flags": {
+    "zstd_compression_enabled": true,
+    "gzip_body_enabled": true,
+    "dataset_examples_multipart_enabled": true,
+    "examples_multipart_enabled": false,
+    "ch_query_enabled": true,
+    "sdb_query_enabled": false
+  },
+  "orrery": {"version": "<orrery version>"}
+}
+```
+
+Why each value (sources):
+
+- `version` is the LangSmith server API level orrery emulates. It must parse
+  as a PEP 440 version and be **≥ 0.8.10**, or Python never batches feedback
+  into multipart (`client.py › create_feedback`, `is_version_greater_or_equal`),
+  and **< 0.16.0**, so the SDKs warn that the v2 (SmithDB) resources
+  (`client.runs`, `client.threads`, … guarded by `_check_backend_version`,
+  JS `_checkStainlessVersion`) are not supported. An empty or missing version
+  disables feedback batching.
+- `batch_ingest_config` must contain **every** key above:
+  `_internal/_background_thread.py › tracing_control_thread_func` indexes
+  `size_limit`, `scale_up_nthreads_limit` and `scale_up_qsize_trigger`
+  directly when the object is present (a missing key kills the tracing
+  thread). `size_limit` is the maximum number of operations per batch;
+  `size_limit_bytes` caps a request body before compression (the Python
+  `_batch_ingest_run_ops` chunks `/runs/batch` bodies by it, and the zstd
+  frame is flushed when its uncompressed size reaches it).
+  `use_multipart_endpoint: false` would force `/runs/batch` (and disable
+  batched feedback).
+- `zstd_compression_enabled: true` makes Python compress multipart bodies with
+  zstd (`tracing_control_thread_func`; zstandard is a hard dependency of the
+  wheel). Compression is skipped with `LANGSMITH_DISABLE_RUN_COMPRESSION` or
+  in OTel/hybrid modes.
+- `gzip_body_enabled: true` makes JS gzip its streamed multipart bodies
+  (`client.js › drainAutoBatchQueue`).
+- `dataset_examples_multipart_enabled: true` is **required by the JS SDK**:
+  `createExample(s)` throws without it (`client.js ›
+  _uploadExamplesMultipart`). With it, Python also creates and updates
+  examples through the multipart endpoints ([section 7](#7-datasets-and-examples)).
+- `examples_multipart_enabled: false`: the cross-dataset upsert endpoint
+  `POST /v1/platform/examples/multipart` (`upsert_examples_multipart`) is P2.
+- `ch_query_enabled: true`, `sdb_query_enabled: false` keep both SDKs on the
+  classic read endpoints (`/runs/query`, `/runs/{id}`, `/datasets/{id}/runs`).
+  `QueryBackend.SMITHDB_ONLY` would switch them to `/v2/...` endpoints
+  (`_internal/_v2_migration_utils.py › get_query_backend`).
+- Extra keys (`orrery`) are ignored by both SDKs (pydantic's default
+  `extra="ignore"`).
+
+`GET /settings` (`client.py › _get_settings`) is used only by prompt-hub
+functions: P2.
+
+## 4. Tracing (P0)
+
+### 4.1 How the SDKs send runs
+
+- `@traceable`, `trace()`, the wrappers (`wrap_openai`, …) and LangChain
+  callbacks all end in `RunTree.post()` at start and `RunTree.patch()` at end
+  (`run_trees.py`), i.e. `Client.create_run` / `Client.update_run`.
+- With auto-batching (the default) the client queues operations and a
+  background thread sends them (`_internal/_background_thread.py`). An
+  operation is batched only if it carries both `trace_id` and `dotted_order`
+  (`client.py › _create_run`, `_update_run`); otherwise it is sent alone with
+  `POST /runs` or `PATCH /runs/{id}`.
+- Batches go to `POST /runs/multipart` unless `/info` says
+  `use_multipart_endpoint: false` or a previous multipart call returned 404;
+  then to `POST /runs/batch`.
+- **Coalescing.** In uncompressed mode, a `post` and a `patch` of the same run
+  that sit in the same batch are merged client side into one `post`
+  (`_internal/_operations.py › combine_serialized_queue_operations`; JS
+  `multipartIngestRuns`): patch fields that are not `null` overwrite the post's
+  fields. **In zstd mode Python writes every operation into the compressed
+  frame as it happens, so one request routinely contains both `post.{id}` and
+  `patch.{id}` for the same run** (observed). A request may therefore contain
+  several operations for one run, in any order relative to other runs.
+- Sampling (`LANGSMITH_TRACING_SAMPLING_RATE`) happens client side by trace id;
+  the server sees only sampled traces. `extra.metadata.ls_tracing_sample_rate`
+  records the rate.
+- Every run is sent by the process that executes it. A trace can therefore be
+  split across processes and arrive in any order (see 4.8).
+
+### 4.2 The run operation (wire fields)
+
+A `post` (create) or `patch` (update) operation is a JSON object. Fields not
+listed are ignored (JS sends `child_runs: []`; future SDKs add more).
+
+| Field | Type on the wire | In post | In patch | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | UUID string | always | always | Run id. UUIDv7 by default (`uuid7_from_datetime(start_time)`), UUIDv4 for evaluator runs; any UUID is valid. |
+| `trace_id` | UUID string | batched: always | batched: always | Root run's id ([4.3](#43-dotted_order-and-trace_id)). |
+| `dotted_order` | string | batched: always | batched: always | [4.3](#43-dotted_order-and-trace_id). |
+| `parent_run_id` | UUID or `null` | children | always (`null` for roots) | |
+| `name` | string | always | always (`RunTree.patch`) | |
+| `run_type` | string | always | always | `tool`, `chain`, `llm`, `retriever`, `embedding`, `prompt`, `parser`, or any other string. |
+| `start_time` | ISO 8601 string (Python `…+00:00`, JS `…Z`) **or** epoch milliseconds number | always | `RunTree.patch`: always | Both encodings must be accepted for every timestamp field. |
+| `end_time` | same as above | coalesced/complete runs | **always** (`update_run` defaults it to now) | Observed: JS sends `end_time` as an epoch-milliseconds **number** while sending `start_time` as a string. |
+| `session_name` | string or `null` | usually | usually | Project name ([4.7](#47-project-resolution)). |
+| `session_id` | UUID or `null` | when the project id is known | present, often `null` | |
+| `inputs` | JSON object | always | only if `LANGSMITH_EXCLUDE_INPUTS_ON_PATCH=false` (default `true`, `run_trees.py › _exclude_inputs_on_patch`) | Multipart: separate part. |
+| `outputs` | JSON object | `{}` at start | final outputs | Wrappers put token usage in `outputs.usage_metadata`. |
+| `error` | string or `null` | | on failure | Error message / traceback. |
+| `extra` | JSON object | always | always (full value) | `extra.metadata` (user metadata, inherited by children; `usage_metadata` may also appear here), `extra.runtime` (SDK/platform info), `extra.invocation_params`. |
+| `events` | JSON array | | full list | `[{name, time, kwargs?}]`; `new_token` events have `kwargs` stripped client side. |
+| `tags` | array of strings | always | full list | |
+| `serialized` | JSON object | `llm`/`prompt` runs only (`_run_transform`) | | Manifest of the runnable; other run types drop it. |
+| `reference_example_id` | UUID | experiment target roots | same | Links the run to a dataset example ([section 8](#8-evaluate-and-aevaluate)). |
+| `address` | string (agent LRN) | when `LANGSMITH_AGENT_*` is set and no project is named | | Agent addressing (`_internal/_addressing.py`): P2; v1 stores it in the raw archive, ignores it, and routes the run by `session_*` or to `default`. |
+| `attachments` | multipart parts only | | | [4.4](#44-post-runsmultipart). `/runs/batch` drops them with a warning. |
+
+**Null means "not provided".** Patches contain keys with `null` values
+(observed: `session_id: null`, `parent_run_id: null` on roots; Python's
+non-multipart `update_run` sends `name`, `run_type`, `tags`, … as `null` when
+not given). A `null` never clears a stored value. Objects and arrays
+(`extra`, `outputs`, `tags`, `events`) are **replaced as a whole**, never
+deep-merged: `RunTree.patch` always sends the full current value. Merge
+semantics: [data-model.md section 5](data-model.md#5-merge-semantics).
+
+**Token usage** reaches the server as data, not as dedicated fields:
+`outputs.usage_metadata` and/or `extra.metadata.usage_metadata`
+(`{input_tokens, output_tokens, total_tokens, input_token_details,
+output_token_details, input_cost?, output_cost?, total_cost?}`;
+`schemas.py › UsageMetadata`), the legacy LangChain
+`outputs.llm_output.token_usage`, model and provider in
+`extra.metadata.ls_model_name` / `ls_provider`, and first-token time in a
+`new_token` event. Observed: a parent `chain` that returns its child LLM's
+output dict carries the same `usage_metadata`, so totals must only count
+model runs ([data-model.md section 9](data-model.md#9-tokens-and-cost)).
+
+### 4.3 `dotted_order` and `trace_id`
+
+Defined by `run_trees.py › _create_current_dotted_order`,
+`RunTree.ensure_dotted_order`, `_parse_dotted_order`, `RunTree.infer_defaults`:
+
+- A segment is the run's start time formatted `%Y%m%dT%H%M%S%fZ` (UTC,
+  6 fractional digits) immediately followed by the run id (36-character UUID),
+  e.g. `20261027T174424932410Z01a17e76-9c64-738e-9cc4-e33934b7a2de`.
+- A run's `dotted_order` is its parent's `dotted_order`, a `.`, and its own
+  segment. A root has one segment.
+- Consequences orrery validates on every batched operation (**422** for a
+  violation, naming the run): the last segment's id equals `id`; the first
+  segment's id equals `trace_id`; with two or more segments, the
+  second-to-last segment's id equals `parent_run_id` when that is not `null`;
+  every segment parses.
+- The last segment's timestamp is the run's start time. orrery uses it as the
+  run's identity start time ([data-model.md section 3](data-model.md#3-identity));
+  it may differ from the `start_time` field below millisecond precision in
+  the JS SDK, which builds microseconds from a counter.
+- `trace_id` of a root is its own id (`infer_defaults`: `trace_id =
+  id` unless given); children inherit the parent's. Batched operations always
+  carry both fields.
+- Child start times are clamped to be ≥ the parent's (`RunTree.create_child`),
+  so lexicographic order of `dotted_order` is execution order within a trace.
+- `trace_id` / `dotted_order` are also how the SDK samples (`_filter_for_sampling`)
+  and orders its queue (`TracingQueueItem` priority = `dotted_order`).
+
+### 4.4 `POST /runs/multipart`
+
+**P0.** `client.py › _send_multipart_req`, `_send_compressed_multipart_req`,
+`_internal/_operations.py › serialized_run_operation_to_multipart_parts_and_context`,
+`serialized_feedback_operation_to_multipart_parts_and_context`,
+`_internal/_multipart.py`; JS `client.js › multipartIngestRuns`,
+`_sendMultipartRequest`, `_createMultipartStream`.
+
+Body: `multipart/form-data`. Part names (the `name` of each
+`Content-Disposition: form-data; name="…"`):
+
+| Part name | Content | Notes |
+| --- | --- | --- |
+| `post.{run_id}` | JSON: the operation without `inputs`, `outputs`, `events`, `extra`, `error`, `serialized`, `attachments` | Required for every `post` in the request. |
+| `patch.{run_id}` | same for a `patch` | Required for every `patch`. |
+| `post.{run_id}.{field}` / `patch.{run_id}.{field}` | JSON value of `field` ∈ `inputs`, `outputs`, `events`, `extra`, `error`, `serialized` | `error` is a JSON string. A field part without its main part is a 422. |
+| `attachment.{run_id}.{name}` | raw bytes | `name` never contains `.` (the SDKs refuse). Belongs to the run, not to an operation; P1 (stored in the blob store, [data-model.md section 8](data-model.md#8-payloads-offload-and-archive)). |
+| `feedback.{feedback_id}` | JSON feedback ([section 6](#6-feedback-p1)) | Sent in the same batches as runs (observed with `evaluate()`). Must be accepted from P0 on; stored per P1. |
+
+- Part `Content-Type`: `application/json` (Python, with a per-part
+  `Content-Length` header for in-memory parts) or `application/json;
+  length=<n>` (JS); attachments `<mime>` or `<mime>; length=<n>`. Parse the
+  media type before `;`.
+- Parts arrive grouped per operation, main part first, but order between
+  operations is arbitrary and the same run may appear as both `post` and
+  `patch` in one request (4.1). Process all `post` operations of a request
+  before its `patch` operations; the merge rule makes the result independent
+  of order anyway.
+- Python (zstd mode) sends `Content-Encoding: zstd` with the zstd frame of the
+  whole multipart body (final boundary included); JS may send
+  `Content-Encoding: gzip` with `Transfer-Encoding: chunked`. Without
+  compression, Python sends `Content-Length` and the plain body.
+- Size limits: compressed request ≤ 64 MiB, decompressed body ≤ 256 MiB
+  (configurable); beyond that **413**. The SDK's own limit is 20 MiB per
+  batch, but a single run with large attachments can exceed it.
+- Response: **202** `{}` once the request is durable and visible
+  ([architecture section 5.1](../architecture.md#51-langsmith-sdk-ingest)).
+  Duplicate creates are dropped, never 409. Never 404 (2.4).
+- A batch is atomic: either every operation in it is accepted or the request
+  fails (5xx is retried by the SDK; 422 for malformed input is not).
+
+### 4.5 `POST /runs/batch`
+
+**P0** (fallback). `client.py › _batch_ingest_run_ops`,
+`_post_batch_ingest_runs`, `batch_ingest_runs`; JS `batchIngestRuns`.
+
+Body: `{"post": [<operation>, …], "patch": [<operation>, …]}` with every field
+inline (including `inputs`, `outputs`, `extra`, …). Bodies are chunked by
+`size_limit_bytes`. No attachments, no feedback (the SDK sends feedback with
+`POST /feedback` instead). Response **202** `{}`; same duplicate, 404 and 409
+rules as multipart.
+
+### 4.6 `POST /runs` and `PATCH /runs/{run_id}`
+
+**P0.** Used when auto-batching is off (`auto_batch_tracing=False`), for
+operations without `trace_id`/`dotted_order` (manual `create_run` /
+`update_run`), and by the PyO3 client.
+
+- `POST /runs`: one operation as JSON (`client.py › _create_run_non_batch`;
+  JS `createRun`). **202** `{}`; **409** if a start event for this run id
+  already exists in the workspace (Python ignores 409; JS surfaces it). If
+  `trace_id`/`dotted_order` are absent, orrery treats the run as a root:
+  `trace_id = id`, `dotted_order` = its own segment from `start_time`.
+- `PATCH /runs/{run_id}`: one operation as JSON (`_update_run_non_batch`;
+  JS `updateRun`). The path id wins over a body `id`. `end_time` is always
+  present from the SDK. **202** `{}`. If the body lacks `trace_id` or
+  `dotted_order`, orrery resolves the run's identity from storage; if the run
+  is unknown, **404** (the SDK reports it; batched patches never need this
+  because they carry their identity).
+
+### 4.7 Project resolution
+
+- Each operation names its project by `session_id` (wins) or `session_name`.
+  With neither (and no resolvable `address`), the project is `default`
+  (`RunTree.session_name` defaults to `LANGSMITH_PROJECT` or `"default"`).
+- An unknown `session_name` creates a tracing project with that name on first
+  use (LangSmith behavior; `evaluate()` relies on it for the `evaluators`
+  project). An unknown `session_id` is a 422 for `POST /runs`/`PATCH` and
+  drops that operation with a logged error for batches (never a 404).
+- The project of a run is fixed by its first event (identity,
+  [data-model.md section 3](data-model.md#3-identity)).
+
+### 4.8 Distributed tracing headers
+
+`run_trees.py › RunTree.to_headers / from_headers / _Baggage`, JS
+`RunTree.toHeaders / fromHeaders`. These are **between the user's services**,
+never sent to orrery:
+
+- `langsmith-trace: <dotted_order of the parent run>`. The receiving process
+  derives `trace_id` (first segment), the parent id (last segment) and builds
+  children under that `dotted_order`. The parent is only a placeholder there;
+  the originating process posts it.
+- `baggage`: comma-separated `key=value` pairs, values URL-encoded:
+  `langsmith-metadata` (JSON), `langsmith-tags` (comma list),
+  `langsmith-project`, `langsmith-address`, `langsmith-replicas` (JSON).
+
+Server consequence: runs of one trace arrive from several processes, children
+can arrive long before their parent, and a parent may never arrive (its
+process crashed). orrery shows such children under a placeholder parent and
+never rejects a run because its parent is unknown.
+
+### 4.9 OTel mode
+
+`LANGSMITH_TRACING_MODE=otel|hybrid` (or legacy `LANGSMITH_OTEL_ENABLED`)
+exports spans with the OTLP/HTTP protobuf exporter to
+`{LANGSMITH_ENDPOINT}/otel/v1/traces` with headers `x-api-key` and
+`Langsmith-Project` (`_internal/otel/_otel_client.py`). That endpoint is
+orrery's OTLP ingest ([architecture section 11.3](../architecture.md#113-otlp)),
+P0. The exporter maps ids as `trace_id = run trace UUID (128 bits)` and
+`span_id = first 8 bytes of the run UUID` (`_internal/_otel_utils.py`); see
+[data-model.md section 3.3](data-model.md#33-otel-ids-and-langsmith-ids) for
+how orrery maps them back. Hybrid mode pointed entirely at orrery would ingest
+non-root runs twice (the OTel span id loses half of the run id); this is
+documented as unsupported.
+
+## 5. Projects (sessions) (P1)
+
+`client.py › create_project, read_project, update_project, has_project,
+list_projects, delete_project, _get_optional_tenant_id`; JS `createProject`,
+`readProject`, `updateProject`, `hasProject`, `listProjects`,
+`deleteProject`.
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `POST /sessions[?upsert=true]` | `{name, description, extra: {metadata?, …}, id?, reference_dataset_id?, num_examples?, num_repetitions?, evaluator_keys?, tag_value_ids?}`. Python sends a client `id`; JS does not. | **200** `TracerSession`. Name taken: **409** unless `upsert=true`, which updates and returns the existing project. `num_examples`, `num_repetitions`, `evaluator_keys` are transport-only progress hints (stored in `extra.__progress`); `tag_value_ids` is P2 and ignored. |
+| `GET /sessions/{id}?include_stats=…` | Python also sends `limit=1` | **200** `TracerSessionResult`; **404** unknown. |
+| `GET /sessions?name=&limit=1&include_stats=` | read by name, `has_project` | **200** JSON array (empty array, not 404, when no match: the SDK raises its own not-found). |
+| `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
+| `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side). |
+| `DELETE /sessions/{id}` | | **202**/**204**; runs are deleted asynchronously. |
+
+`TracerSession` (`schemas.py › TracerSession`, pydantic): `id`, `name`,
+`description`, `start_time`, `end_time`, `extra`, **`tenant_id` (required; the
+workspace id)**, **`reference_dataset_id` (required key, may be `null`)**.
+`TracerSessionResult` adds, when `include_stats=true`: `run_count`,
+`latency_p50`, `latency_p99` (seconds as numbers or ISO 8601 durations),
+`total_tokens`, `prompt_tokens`, `completion_tokens`, `total_cost`,
+`prompt_cost`, `completion_cost`, `last_run_start_time`, `feedback_stats`,
+`error_rate`, `first_token_p50`, `first_token_p99`, `session_feedback_stats`.
+
+## 6. Feedback (P1)
+
+`client.py › create_feedback, update_feedback, read_feedback, list_feedback,
+delete_feedback, _log_evaluation_feedback`; JS `createFeedback`,
+`_canBatchFeedback`, `_postFeedback`, `logEvaluationFeedback`.
+
+**Create** goes one of two ways:
+
+- **Batched** as a `feedback.{id}` multipart part when auto-batching is on,
+  multipart is enabled, `/info` `version` ≥ 0.8.10 (Python), `trace_id` is set
+  and `extend_trace_retention` is true (and, in JS, `run_id` is set).
+- Otherwise **`POST /feedback`** (JSON, `exclude_none`). Python retries 404
+  up to `stop_after_attempt` times (`retry_on=(LangSmithNotFoundError,)`)
+  because LangSmith returns 404 while the run is not yet visible. orrery
+  accepts feedback for runs it has not seen yet ([data-model.md section 10](data-model.md#10-feedback))
+  and does not return 404 for that.
+
+Feedback object (`schemas.py › FeedbackCreate`, observed):
+
+| Field | Notes |
+| --- | --- |
+| `id` | Client UUID (v7 from Python 0.14, v4 elsewhere). Re-sending the same id is idempotent. |
+| `run_id`, `trace_id` | Target run and its trace; `run_id` defaults to `trace_id`. Both `null` for project-level feedback. |
+| `session_id` | The target run's project (or the project itself for project-level feedback). Python warns when run feedback has no `session_id`. |
+| `start_time` | The target run's start time (lets LangSmith locate the run). |
+| `key` | Metric name. |
+| `score` | `bool`, `int`, `float` or `null` (Python rounds floats to 4 decimals). |
+| `value` | Any JSON value (string, number, bool, object) or `null`. |
+| `comment`, `correction` | String; JSON object or string. |
+| `feedback_source` | `{type: "api" \| "model" \| "app", metadata, user_id, user_name}`. **The evaluator run that produced the score is `feedback_source.metadata.__run.run_id`** (not a top-level field). |
+| `feedback_config` | `{type: continuous \| categorical \| freeform, min, max, categories}`. |
+| `comparative_experiment_id`, `feedback_group_id` | Pairwise experiments (P2 semantics, stored now). |
+| `extra` | Free JSON; evaluator errors set `extra.error = true`. |
+| `error` | Bool flag. |
+| `created_at`, `modified_at` | Client timestamps; orrery keeps its own. |
+| `extend_trace_retention`, `_skip_trace_upgrade` | Retention hints; ignored. |
+| `address` | Agent addressing; P2. |
+
+Other endpoints:
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `GET /feedback/{id}` | | **200** `Feedback` (`run_id`, `trace_id` keys required, may be `null`; `created_at`, `modified_at` required). |
+| `GET /feedback?run=&key=&source=&limit=&offset=` | `run`, `key`, `source` repeated; extra filters passed through `**kwargs` (`session`, `has_comment`, `has_score`, `level`, …) are P2 | **200** JSON array. |
+| `PATCH /feedback/{id}` | subset of `{score, value, correction, comment}` | **200**; omitted keys unchanged. |
+| `DELETE /feedback/{id}` | | **200**/**204**. |
+
+P2: `POST /feedback/tokens`, `GET /feedback/tokens`,
+`POST|GET /feedback/tokens/{token}` (presigned feedback), and the
+`/feedback-configs` endpoints (orrery manages feedback configs through its
+own API in v1).
+
+## 7. Datasets and examples (P1)
+
+`client.py › create_dataset, read_dataset, has_dataset, list_datasets,
+delete_dataset, update_dataset_tag, list_dataset_versions,
+read_dataset_version, create_examples, create_example,
+_upload_examples_multipart, _update_examples_multipart,
+_prepare_multipart_data, read_example, list_examples, update_example(s),
+delete_example(s), create_example_from_run`; JS the corresponding camelCase
+methods and `_uploadExamplesMultipart`.
+
+### 7.1 Datasets
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `POST /datasets` | `{name, description?, data_type: kv \| llm \| chat, inputs_schema_definition?, outputs_schema_definition?, transformations?, extra: {metadata, source}, tag_value_ids?}` | **200** `Dataset`; **409** when the name is taken. |
+| `GET /datasets/{id}` | Python adds `limit=1` | **200** `Dataset`; **404**. |
+| `GET /datasets?name=&limit=1` | read by name, `has_dataset` | **200** array (empty when absent). |
+| `GET /datasets?…` | `id` (repeated), `data_type`, `name`, `name_contains`, `metadata` (JSON string), `limit`, `offset` | **200** array. |
+| `DELETE /datasets/{id}` | | **200**/**204** (soft delete; experiments keep their link). |
+| `PUT /datasets/{id}/tags` | `{as_of, tag}` | **200**; `as_of` must be an exact version timestamp. |
+| `GET /datasets/{id}/versions?search=&limit=&offset=` | | **200** `[{tags, as_of}]`, newest first. |
+| `GET /datasets/{id}/version?as_of=` or `?tag=` | exactly one | **200** `{tags, as_of}`: the newest version at or before `as_of`, or the tagged one. |
+
+`Dataset` (`schemas.py › Dataset`): `id`, `name`, `created_at` required;
+`description`, `data_type`, `modified_at`, `example_count`, `session_count`,
+`last_session_start_time`, `inputs_schema_definition`,
+`outputs_schema_definition`, `transformations`, `metadata`. `tenant_id` comes
+from `GET /sessions?limit=1` (5).
+
+### 7.2 Examples
+
+With `dataset_examples_multipart_enabled` (3), creates and updates use the
+platform endpoints:
+
+- `POST /v1/platform/datasets/{dataset_id}/examples` (create) and
+  `PATCH /v1/platform/datasets/{dataset_id}/examples` (update), multipart:
+
+  | Part name | Content |
+  | --- | --- |
+  | `{example_id}` | JSON `{created_at?, metadata?, split?, source_run_id?, use_source_run_io?, use_source_run_attachments?}` |
+  | `{example_id}.inputs` | JSON object |
+  | `{example_id}.outputs` | JSON object (reference outputs) |
+  | `{example_id}.attachment.{name}` | bytes, `Content-Type: <mime>; length=<n>` |
+  | `{example_id}.attachments_operations` | update only: `{rename: {old: new}, retain: [names]}` |
+
+  JS uses `FormData`, so parts carry `filename="blob"`. Python generates ids
+  client side; JS generates them when missing. Response **200**
+  `{"example_ids": [...], "count": n, "as_of": "<version timestamp>"}`
+  (`schemas.py › UpsertExamplesResponse`). One request is one new dataset
+  version. `use_source_run_io: true` copies the source run's inputs and
+  outputs server side; `split` is a string or a list, stored as the example's
+  splits and returned in `metadata.dataset_split`.
+- `GET /examples/{id}?as_of=` → **200** `Example` (`id`, `dataset_id`,
+  `inputs`, `outputs`, `metadata`, `created_at`, `modified_at`,
+  `source_run_id`, `attachment_urls?`).
+- `GET /examples?dataset=&id=&as_of=&splits=&inline_s3_urls=&filter=&metadata=&select=&exclude_default_fields=&limit=&offset=`
+  → **200** array. `as_of` is a timestamp or a tag; `filter` (the LangSmith
+  comparator DSL over examples) is P2; `metadata` is a JSON object string
+  (all keys must match).
+- `DELETE /examples/{id}`, `DELETE /examples?example_ids=…` → **200**/**204**
+  (closes the example's revision; earlier versions still contain it).
+- `attachment_urls` entries are `{"attachment.<name>": {presigned_url,
+  mime_type}}`; `presigned_url` may be a path relative to the endpoint
+  (`_convert_stored_attachments_to_attachments_dict` joins it with the API
+  URL), so orrery serves attachment bytes under `/langsmith/...` with the
+  same API key.
+
+P2: the legacy JSON endpoints used when the flag is off
+(`POST /examples`, `POST /examples/bulk`, `PATCH /examples/{id}`,
+`PATCH /examples/bulk`), `POST /v1/platform/examples/multipart` (upsert),
+`POST /v1/platform/datasets/examples/delete` (hard delete),
+`GET /datasets/{id}/versions/diff`, `GET|PUT /datasets/{id}/splits`,
+`POST /datasets/upload` (CSV), dataset sharing and `/public/...` endpoints,
+`GET /datasets/{id}/openai_ft`.
+
+`create_example_from_run` reads the run (`GET /runs/{id}`) and creates the
+example client side, so it needs no endpoint of its own.
+
+## 8. `evaluate()` and `aevaluate()`
+
+**P1.** `evaluation/_runner.py › evaluate, _ExperimentManager,
+_ExperimentManagerMixin._create_experiment, _forward, _run_evaluators,
+_apply_summary_evaluators, _end, _load_traces_for_experiment,
+_load_examples_map`; `evaluation/_arunner.py` (same endpoints);
+`client.py › _log_evaluation_feedback`; JS `evaluation/_runner.js ›
+_ExperimentManager`. Observed sequence (Python; JS is the same except where
+noted):
+
+1. `GET /info`.
+2. Resolve the data: `GET /datasets?name=<name>&limit=1` (or by id), then
+   `GET /examples?dataset=<id>&offset=0&limit=100&inline_s3_urls=true`
+   (paged; `as_of` and `splits` when the caller passes a version or splits).
+3. `GET /sessions?limit=1` (tenant id for URLs).
+4. **Create the experiment**: `POST /sessions` with
+   `{name: "<prefix>-<8 hex>", id, description, reference_dataset_id,
+   extra: {metadata: {revision_id, __ls_runner: "py_sdk_evaluate", git: {…},
+   …user metadata}}, num_repetitions, evaluator_keys}`. On **409** the SDK
+   retries with a 6-hex suffix up to 10 times.
+5. **Target runs** (per example, per repetition): normal tracing into the
+   experiment project (`session_name` = experiment name). The root run's post
+   and patch carry `reference_example_id` = example id;
+   `extra.metadata` carries `example_version` (the example's `modified_at`),
+   `num_repetitions`, the experiment metadata, `ls_method: "traceable"`. With
+   `error_handling="ignore"`, `reference_example_id` is set only on success.
+6. **Evaluators**: each evaluator call is traced as its own trace in the
+   project **`evaluators`** (Python: run id is a UUIDv4;
+   `extra.metadata` has `experiment`, `reference_example_id`,
+   `reference_run_id`, `target_run_id`; JS also sets
+   `reference_example_id` on the evaluator root run). Its result becomes
+   feedback on the target root run: `{run_id, trace_id, session_id:
+   <experiment id>, start_time: <target run start>, key, score, value,
+   comment, correction, feedback_source: {type: "model", metadata: {__run:
+   {run_id: <evaluator run id>}}}, feedback_config, extra}`, sent as a
+   `feedback.{id}` multipart part in the same batches as the runs. Evaluator
+   exceptions produce feedback with `extra.error: true` and the exception in
+   `comment`.
+7. **Summary evaluators** (`_apply_summary_evaluators`): project-level feedback
+   with `run_id: null`, `session_id: <experiment id>`, sent with
+   `POST /feedback` (no `trace_id`, so never batched).
+8. **End**: `PATCH /sessions/{experiment id}` with `{name: null, description:
+   null, end_time: null, extra: {metadata: {…previous…, dataset_version:
+   <max example modified_at>, dataset_splits: ["base", …]}}}`. The SDKs do
+   **not** set `end_time`; orrery derives "finished" from run activity.
+9. Results stay client side (`ExperimentResults`); `client.flush()` /
+   `awaitPendingTraceBatches()` drains the queue.
+
+Reading experiments back (also P1):
+
+- `evaluate(target=<existing experiment>, …)` and `get_test_results` load
+  runs with **`POST /runs/query`** `{session: [<id>], is_root: true, select:
+  [...]}` (cursor-paginated) and examples with
+  `GET /examples?dataset=<reference_dataset_id>&as_of=<metadata.dataset_version>`;
+  `GET /sessions/{id}` or `?name=` resolves the experiment.
+- The UI's comparison view uses orrery's API, not these endpoints.
+
+P2: `evaluate_comparative` (`POST /datasets/comparative` returning a
+`ComparativeExperiment`; feedback with `comparative_experiment_id` /
+`feedback_group_id`), `POST /datasets/{id}/runs` (`get_experiment_results`,
+deprecated), `POST /sessions/{id}/insights`.
+
+## 9. Reading runs (P1)
+
+| Endpoint | Source | Contract |
+| --- | --- | --- |
+| `GET /runs/{run_id}` | `client.py › read_run`; JS `readRun` | **200** `Run`: `id`, `name`, `run_type`, `start_time`, `end_time`, `inputs`, `outputs`, `error`, `extra`, `events`, `tags`, `trace_id`, `dotted_order`, `parent_run_id`, `parent_run_ids`, `session_id`, `reference_example_id`, `status`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_token_details`, `completion_token_details`, `prompt_cost`, `completion_cost`, `total_cost`, `first_token_time`, `feedback_stats`, `app_path`, `s3_urls` (attachments, as in 7.2). Full payload values (offloaded ones fetched from the blob store). |
+| `POST /runs/query` | `client.py › list_runs, _get_cursor_paginated_list`; JS `listRuns` | Body: any of `session` (list), `id`, `trace`, `parent_run`, `run_type`, `reference_example`, `is_root`, `error`, `start_time`, `query`, `filter`, `trace_filter`, `tree_filter`, `select`, `limit`, `cursor`. Response `{"runs": [Run…], "cursors": {"next": <opaque string or null>}}`; the SDK repeats the body with `cursor` until `next` is null or `runs` is empty. `filter` is LangSmith's comparator DSL (`and(eq(run_type, "llm"), gt(latency, 2))`): v1 supports `and`, `or`, `not`, `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `has` (tags), `search`, `in` on `id`, `name`, `run_type`, `status`, `error`, `start_time`, `end_time`, `latency`, `total_tokens`, `total_cost`, `tags`, `metadata_key`/`metadata_value`, `feedback_key`/`feedback_score`, `thread_id`; anything else is **400** naming the unsupported part. `trace_filter`/`tree_filter` are P2 (400). |
+| `POST /runs/stats` | `get_run_stats` | P2. |
+| `GET|PUT|DELETE /runs/{id}/share`, `/public/{token}/...` | sharing | P2. |
+| `POST /runs/group` | JS only | P2. |
+
+## 10. Everything else is P2
+
+Prompt hub (`/repos`, `/commits`, `/likes`, `/settings`, hub directories),
+annotation queues through the SDK (`/annotation-queues…`: orrery's queues are
+managed through `/api/v1` in v1), `/feedback-configs`, presigned feedback
+tokens, comparative experiments, `/runs/stats`, sharing and `/public`
+endpoints, insights (`/sessions/{id}/insights`, `/workspaces/current/secrets`),
+the v2 (SmithDB) resources under `/v2/...` and `/v1/platform/...` other than
+the dataset-examples endpoints in 7.2, agent addressing (`address`,
+`/agents`), sandboxes, and replicas (`LANGSMITH_RUNS_ENDPOINTS`, which are
+plain extra destinations and need nothing from the server).
+
+## 11. JS SDK differences (summary)
+
+| Topic | Python 0.14.13 | JS 0.11.2 |
+| --- | --- | --- |
+| Compression | zstd frame, `X-Pre/Post-Compressed-Size` | gzip stream, `Transfer-Encoding: chunked`; retries once buffered on 422 |
+| Coalescing | not in zstd mode | post+patch in one batch merged into one `post` |
+| Timestamps | ISO 8601 strings | `start_time` string, `end_time` epoch ms number (observed) |
+| Part content type | `application/json` + per-part `Content-Length` | `application/json; length=<n>` |
+| Examples create | multipart if flag on, else JSON `/examples/bulk` | **multipart only** (throws if the flag is off) |
+| Non-batch `POST /runs` 409 | ignored | raised to the caller |
+| Feedback batching | needs `version` ≥ 0.8.10 and `trace_id` | needs `trace_id` and `run_id` |
+| Project create | sends a client `id` | no `id` |
+| Run ids | UUIDv7 from start time | UUIDv7 with a counter |
+
+## 12. Contract tests
+
+The end-to-end suite (`python/e2e`, `just e2e`) must pin `langsmith` and the
+JS SDK at the versions above and cover, against a real orrery:
+
+1. `@traceable` nested runs with zstd multipart (Python) and gzip streaming
+   (JS); the merged runs read back through `GET /runs/{id}` and
+   `/api/v1`, including `usage_metadata` tokens.
+2. Fallback: an orrery configured with `use_multipart_endpoint: false` still
+   ingests through `/runs/batch`.
+3. `auto_batch_tracing=False` with `POST /runs`, `PATCH /runs/{id}` and a
+   duplicate `POST /runs` (409 ignored by Python).
+4. Project create/read/update/list, including 409 on a duplicate name and
+   null-ignoring PATCH.
+5. Dataset and example create/list/read/delete through multipart from both
+   SDKs, `as_of` reads and tags.
+6. `evaluate()` with an orrery-side LLM judge via OpenRouter (skips without
+   `OPENROUTER_API_KEY`): experiment project, `reference_example_id`, the
+   `evaluators` project, feedback with `__run`, summary feedback, the final
+   PATCH, and `evaluate()` on the existing experiment through
+   `/runs/query`.
+7. Distributed tracing: a child posted from a second process before its
+   parent.
