@@ -62,11 +62,17 @@ python/
 ui/                 React SPA (pnpm)
 deploy/             docker compose for local ClickHouse + Postgres
 scripts/            helper scripts (check.sh mirrors `just check`)
+docs/               architecture.md, research/ (the research report)
 .github/workflows/  CI definition
 ```
 
 `reports/` and `research_notes/` may exist locally with background research
-(in Turkish). They are gitignored and must never be committed.
+(in Turkish). They are gitignored and must never be committed. The one report
+the architecture is based on is committed, verbatim, as
+`docs/research/infrastructure-research.tr.md`.
+
+Read [docs/architecture.md](docs/architecture.md) before making structural
+changes; it describes the target design and its open questions.
 
 ## Toolchain
 

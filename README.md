@@ -32,6 +32,7 @@ python/   uv workspace: eval worker and end-to-end tests
 ui/       React single-page app (pnpm)
 deploy/   docker compose for local ClickHouse + Postgres
 scripts/  helper scripts (e.g. check.sh)
+docs/     architecture, decision records and background research
 ```
 
 ## Getting started
@@ -48,3 +49,8 @@ just ui-dev    # start the UI dev server
 
 Contributor and agent conventions (commit rules, checks, secrets policy) are in
 [AGENTS.md](AGENTS.md). Read it before changing anything.
+
+## Documentation
+
+- [Architecture](docs/architecture.md): goals, components, request flows, data
+  model and the open questions.

@@ -1,0 +1,1010 @@
+# orrery architecture
+
+> **Status:** target architecture for v1 (LangSmith core parity), as of
+> 2026-10-27. The repository is still a skeleton; this document describes what
+> is being built and the constraints every change must respect. Decisions are
+> recorded as ADRs under `docs/adr/` (ADR 0001). Anything not yet decided is
+> marked **Open question**.
+
+The infrastructure choices come from the
+[infrastructure research report](research/infrastructure-research.tr.md)
+(Turkish, 2026-10-27). The report's long-term recommendation is a custom Rust +
+S3 trace engine; v1 deliberately starts from the report's ClickHouse fallback
+path with an event model and a raw event archive, so the custom engine stays a
+backend swap rather than a rewrite (ADR 0003). The
+[deviations table](#18-deviations-from-the-research-report) lists every place
+where v1 differs from the report.
+
+## Contents
+
+1. [Goals and non-goals](#1-goals-and-non-goals)
+2. [V1 scope](#2-v1-scope)
+3. [System overview](#3-system-overview)
+4. [The orrery binary and its roles](#4-the-orrery-binary-and-its-roles)
+5. [Request flows](#5-request-flows)
+6. [Data model](#6-data-model)
+7. [Tenancy and auth](#7-tenancy-and-auth)
+8. [BYOK credential encryption](#8-byok-credential-encryption)
+9. [Job queue, rate limiting and fairness](#9-job-queue-rate-limiting-and-fairness)
+10. [Evaluators](#10-evaluators)
+11. [API surface](#11-api-surface)
+12. [UI architecture](#12-ui-architecture)
+13. [Testing strategy](#13-testing-strategy)
+14. [Deployment: local now, AWS later](#14-deployment-local-now-aws-later)
+15. [Self-observability](#15-self-observability)
+16. [Extension hooks](#16-extension-hooks)
+17. [Open questions](#17-open-questions)
+18. [Deviations from the research report](#18-deviations-from-the-research-report)
+19. [Architecture decision records](#19-architecture-decision-records)
+
+## 1. Goals and non-goals
+
+### Goals (v1)
+
+orrery is an agent tracing and evaluation platform. Its first goal is parity
+with the core of LangSmith:
+
+- The official `langsmith` Python and JS SDKs work **unchanged** when
+  `LANGSMITH_ENDPOINT` points at orrery, including `evaluate()`.
+- Any OpenTelemetry exporter can send traces over OTLP (HTTP protobuf, HTTP
+  JSON, gRPC), with OTel GenAI semantic conventions, OpenInference and
+  LangSmith/Langfuse-style attributes normalized into one internal model.
+- Traces can be searched, inspected, grouped into threads, scored with
+  feedback, collected into versioned datasets, evaluated in experiments by
+  LLM-as-judge and code evaluators, and reviewed in annotation queues.
+- One command runs everything locally; the same binary scales out by role.
+
+### Later goals (not built now, must not be blocked)
+
+| Later goal | What the v1 design already does for it |
+| --- | --- |
+| Long-running autonomous "AI workers": spans open for hours, separate start/update/heartbeat/end events, crashed "zombie" spans detected by heartbeat TTL | A run is a sequence of events from day one; `heartbeat` is a reserved event kind; open runs are visible; per-run `last_event_time` is kept ([section 16.1](#161-ai-workers-and-multi-agent-traces)) |
+| Multi-agent cross-process traces (W3C `traceparent`/`baggage`, LangSmith `langsmith-trace`, OTel span links) | Storage is keyed by trace id, never assembled per request; parents may arrive after children; OTLP span links are stored |
+| Decision-model evaluators (Cloudflare Clef / TypeSafe Jev "System One API": typed questions to calibrated probabilities) | A `DecisionProvider` interface is planned next to `LLMProvider`; feedback can hold full probability distributions |
+| Insights / failure clustering, replay | Every raw ingested request is archived append-only; payloads are kept outside the trace engine |
+| Custom Rust + S3 trace engine (DataFusion, Parquet, Vortex) replacing ClickHouse | All trace access goes through the `Storage` trait; the raw archive can be replayed into a new engine |
+| AWS deployment (S3 blobs, stateless roles on EKS), hosted multi-tenant SaaS with BYOK | Stateless roles, `object_store` for blobs, `workspace_id` leads every key, KMS-ready envelope encryption |
+
+### Non-goals for v1
+
+- Prompt hub, playground, deployments, insights agent, decision models,
+  alerts, SSO, billing, AWS infrastructure-as-code.
+- A SQLite local mode (deferred; local mode uses Postgres and ClickHouse in
+  docker compose).
+- Kafka or any other message broker.
+- Langfuse's proprietary ingestion API. Langfuse compatibility means OTLP plus
+  `langfuse.*` attribute mapping (Langfuse itself deprecated the old API).
+- A general-purpose log or metrics store.
+
+### Design principles
+
+1. **A run is a sequence of events**, not a mutable row. Current state is
+   derived by merging events.
+2. **Compatibility at the wire.** Existing SDKs must work without code
+   changes; the wire format is the contract, verified by end-to-end tests.
+3. **Everything raw is archived.** Storage can be rebuilt or replayed into
+   another engine from the archive.
+4. **Narrow interfaces around every stateful dependency**, each with
+   conformance tests: `Storage`, `BlobStore`, `JobQueue` and `KeyWrapper` in
+   Rust; `LLMProvider`, `DecisionProvider` and `CodeSandbox` in the Python
+   worker.
+5. **One binary, several roles.** Local mode and the cloud run the same code.
+6. **Tenancy in every key.** `workspace_id` is the first column of every
+   trace-storage sort key and is required by every query.
+7. **Real verification.** Tests run against real ClickHouse, Postgres, SDKs
+   and LLM providers, not mocks (ADR 0008).
+
+## 2. V1 scope
+
+| # | Area | v1 capability |
+| --- | --- | --- |
+| 1a | LangSmith-compatible ingest | `GET /info`, `POST /runs`, `PATCH /runs/{run_id}`, `POST /runs/batch`, `POST /runs/multipart` (optional zstd), 409 on duplicate run create, plus the project/session, feedback, dataset/example and `evaluate()` endpoints the SDK uses ([section 11.2](#112-langsmith-compatible-api)) |
+| 1b | OTLP ingest | Traces over HTTP (protobuf + JSON, gzip) and gRPC; GenAI semconv (`gen_ai.*`), OpenInference, `langsmith.*`/`langfuse.*` attributes normalized; raw attributes kept |
+| 2 | Tracing UI + API | Workspaces and tracing projects; runs table with filters (run type, status/error, latency, tokens, cost, tags, metadata key/values, time range, root-only); full-text search over inputs/outputs; trace tree + waterfall; run detail (inputs, outputs, error, metadata, events, token usage, cost); threads; project stats (volume, error rate, latency p50/p99, tokens, cost over time) |
+| 3 | Feedback | Create/list feedback on runs (key, score, value, comment, correction, source human/api/model); feedback stats in tables |
+| 4 | Datasets and experiments | Datasets with versioned examples (inputs, reference outputs, metadata, splits); examples from runs; experiments via SDK `evaluate()` or orrery's own runner; comparison view (side by side, per-example scores, aggregates) |
+| 5 | Evaluators | LLM-as-judge (prompt + output schema + model via an OpenAI-compatible BYOK provider, e.g. OpenRouter); Python code evaluators (minimally sandboxed); online rules on projects (filter + sampling rate); offline evaluators on datasets/experiments; evaluator executions are traced |
+| 6 | Annotation queues | Add runs or threads to queues; reviewer UI with a rubric; results stored as feedback |
+| 7 | Tenancy and auth | Organization > workspaces > projects; workspace-scoped API keys (`x-api-key`); simple local mode; BYOK credentials encrypted at rest (AES-256-GCM envelope, master key from env, KMS later) |
+
+## 3. System overview
+
+```mermaid
+flowchart LR
+    subgraph clients["Clients"]
+        lsdk["langsmith SDK<br/>Python / JS"]
+        otel["OpenTelemetry SDK<br/>or Collector"]
+        browser["Browser<br/>React SPA"]
+    end
+
+    subgraph bin["orrery binary: --role all | api | ingest | worker"]
+        http["HTTP server<br/>axum"]
+        grpc["OTLP gRPC server<br/>tonic"]
+        ingest["Ingest pipeline<br/>decode, normalize, offload,<br/>archive, group commit"]
+        api["Query and management API<br/>LangSmith-compatible reads"]
+        bg["Worker role<br/>rule scheduler, lease reaper,<br/>experiment orchestration"]
+        queue["Job queue<br/>orrery-queue"]
+    end
+
+    pyw["orrery-worker<br/>Python eval workers"]
+    llm["LLM provider<br/>OpenAI-compatible, BYOK"]
+
+    ch[("ClickHouse<br/>run_events, runs, feedback")]
+    pg[("Postgres<br/>metadata, jobs")]
+    blob[("Blob store<br/>payloads, attachments,<br/>raw event archive")]
+
+    lsdk -- "/langsmith/*" --> http
+    otel -- "OTLP/HTTP" --> http
+    otel -- "OTLP/gRPC" --> grpc
+    browser -- "/api/v1/*, UI assets" --> http
+    http --> ingest
+    grpc --> ingest
+    http --> api
+    ingest --> ch
+    ingest --> blob
+    ingest --> pg
+    api --> ch
+    api --> pg
+    api --> blob
+    api --> queue
+    bg --> ch
+    bg --> queue
+    queue --> pg
+    pyw -- "lease jobs, read runs,<br/>write feedback and evaluator runs" --> http
+    pyw --> llm
+```
+
+### Stores
+
+| Store | Holds | Why |
+| --- | --- | --- |
+| ClickHouse (26.x; 26.8 LTS locally) | `run_events` (append-only events), `runs` (merged state), `feedback` | Columnar analytics over high-volume, append-heavy trace data; text index (GA since 26.2) for search (ADR 0003) |
+| Postgres 18 | Organizations, workspaces, projects, API keys, datasets, examples and versions, evaluators, rules, annotation queues, provider credentials, the job queue | Transactional metadata with constraints; `FOR UPDATE SKIP LOCKED` queue on the same database (ADR 0004) |
+| Blob store (`object_store`: local filesystem now, S3 later) | Offloaded payload fields (> 64 KiB), attachments, the raw event archive, large example payloads | Keeps large bytes out of ClickHouse; the archive is the replay source (ADR 0006) |
+
+### Crates and packages
+
+| Path | Responsibility |
+| --- | --- |
+| `crates/orrery-core` | Domain types shared by every crate: ids, run events, merge semantics, filter AST, feedback, errors |
+| `crates/orrery-storage` | The `Storage` trait and its ClickHouse implementation; owns all ClickHouse SQL and the schema migrations for ClickHouse |
+| `crates/orrery-meta` | Postgres metadata store (sqlx, migrations) |
+| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments |
+| `crates/orrery-ingest` | LangSmith-compatible and OTLP decoding, attribute normalization, offload, archive, group commit |
+| `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, UI assets |
+| `crates/orrery-queue` | Postgres-backed job queue: enqueue, fair rate-limited lease, completion, retries, reaper |
+| `crates/orrery-server` | The `orrery` binary: CLI, configuration, role selection, wiring, shutdown |
+| `python/worker` | `orrery-worker`: leases jobs, runs LLM-as-judge and code evaluators, writes feedback and evaluator runs through the orrery API |
+| `python/e2e` | End-to-end tests with the real `langsmith` and OpenTelemetry SDKs |
+| `ui/` | React SPA |
+
+No crate other than `orrery-storage` may issue ClickHouse SQL, and no crate
+other than `orrery-meta` and `orrery-queue` may issue Postgres SQL. This keeps
+the storage swap in [section 16.3](#163-a-custom-storage-engine-behind-the-storage-trait)
+contained.
+
+## 4. The orrery binary and its roles
+
+One Rust binary, `orrery`, runs every server role. The role is chosen with
+`--role` (env `ORRERY_ROLE`); `all` is the default and is local mode.
+
+| Role | Runs | Scales with |
+| --- | --- | --- |
+| `all` | Every role below in one process | One machine (local mode) |
+| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management endpoints (sessions, datasets, examples, feedback, annotation queues), the worker API for Python workers, UI assets | UI and SDK read traffic |
+| `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
+| `worker` | Background loops: online rule scheduler, experiment orchestration, lease reaper; later retention and zombie detection | Number of rules and jobs |
+
+Every role is stateless: all durable state is in ClickHouse, Postgres and the
+blob store. In a split deployment the load balancer routes by path prefix
+only: `/langsmith/runs`, `/langsmith/otel`, `/v1/traces` and gRPC go to
+`ingest`, everything else to `api`.
+
+The Python eval worker (`orrery-worker`) is a separate process in every mode.
+It talks to orrery only over HTTP (the worker API and the normal ingest/feedback
+APIs), never directly to Postgres or ClickHouse.
+
+**Open question:** whether `orrery --role all` should supervise a local
+`orrery-worker` subprocess so local mode is truly one command, or whether
+`just run` starts both.
+
+### Configuration
+
+Already implemented: `--role` / `ORRERY_ROLE`, `--listen` / `ORRERY_LISTEN`
+(default `127.0.0.1:8484`) and `GET /healthz`. Planned settings (names may
+still change):
+
+| Setting | Purpose | Local default |
+| --- | --- | --- |
+| `ORRERY_CLICKHOUSE_URL` | ClickHouse HTTP endpoint | `http://127.0.0.1:18123` (see `deploy/.env.example`) |
+| `ORRERY_DATABASE_URL` | Postgres connection URL | `postgres://...@127.0.0.1:15432/orrery` |
+| `ORRERY_BLOB_URL` | Blob store root (`file://` or `s3://`) | `file://./.orrery/blobs` |
+| `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener | `127.0.0.1:4317` |
+| `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption | none (required once a credential is stored) |
+| `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key` | `local` when listening on loopback |
+| `ORRERY_WORKER_TOKEN` | Shared secret for the worker API | generated per process in `all` mode |
+
+Planned admin commands: migrations (`migrate`), archive replay (`replay`), and
+OpenAPI export (`openapi`). **Open question:** their exact CLI shape
+(subcommands next to the current flag-only CLI).
+
+## 5. Request flows
+
+### 5.1 LangSmith SDK ingest
+
+The SDK's background thread batches operations and prefers
+`POST /runs/multipart`, falling back to `/runs/batch` if multipart returns 404.
+`post` and `patch` operations for the same run are coalesced client side when
+both are queued.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SDK as langsmith SDK
+    participant I as orrery ingest
+    participant M as Metadata cache and Postgres
+    participant B as Blob store
+    participant C as ClickHouse
+    SDK->>I: GET /langsmith/info
+    I-->>SDK: version, batch_ingest_config, instance_flags
+    SDK->>I: POST /langsmith/runs/multipart (zstd)
+    I->>M: authenticate x-api-key, resolve workspace and project (cached)
+    I->>I: decompress, parse post/patch/field/attachment/feedback parts
+    I->>I: assign request_id and a seq block, normalize ops into run events
+    I->>C: batched lookup of existing run starts (duplicate creates)
+    I->>B: put payload fields over 64 KiB and attachments
+    I->>I: add raw request and events to the group commit
+    par every 250 ms or 8 MiB, whichever comes first
+        I->>B: write raw archive segment
+    and
+        I->>C: INSERT INTO run_events (materialized view updates runs)
+    end
+    I-->>SDK: 202 Accepted
+```
+
+- **Acknowledgement means durable and visible:** the response is sent only
+  after the raw archive segment and the ClickHouse insert containing the
+  request have both succeeded (group commit). If either fails, the request
+  fails with 5xx and the SDK retries.
+- **Duplicates:** `POST /runs` for a run whose start event already exists
+  returns **409**, which the SDK treats as success. In `/runs/batch` and
+  `/runs/multipart`, duplicate creates are dropped and the request succeeds.
+  Duplicate detection is best-effort (batched lookup plus an in-process cache);
+  correctness never depends on it, because merges are idempotent with respect
+  to field values.
+- **Project resolution:** from `session_id` or `session_name` on the run, else
+  the `default` project. Unknown project names are created on first use, as
+  LangSmith does.
+- **Feedback parts** (`feedback.{id}`) in multipart requests are written to the
+  `feedback` table through the same group commit.
+
+### 5.2 OTLP ingest
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant O as OTel SDK or Collector
+    participant I as orrery ingest (HTTP or gRPC)
+    participant B as Blob store
+    participant C as ClickHouse
+    O->>I: ExportTraceServiceRequest (protobuf or JSON, gzip)
+    I->>I: authenticate, resolve project from header or resource attribute
+    I->>I: map each span to one run event (ids, times, status, kind, links)
+    I->>I: normalize gen_ai.*, OpenInference, langsmith.* and langfuse.* attributes
+    I->>B: offload large fields
+    par group commit
+        I->>B: write raw archive segment
+    and
+        I->>C: INSERT INTO run_events
+    end
+    I-->>O: ExportTraceServiceResponse with partial_success for rejected spans
+```
+
+- Endpoints: `POST /v1/traces` (the standard OTLP/HTTP path, so
+  `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8484` works),
+  `POST /langsmith/otel/v1/traces` (where the LangSmith SDK's OTel mode sends),
+  and the gRPC `TraceService/Export` on `ORRERY_OTLP_GRPC_LISTEN`.
+- Auth: `x-api-key` or `Authorization: Bearer`. Project: the `Langsmith-Project`
+  header, else a resource attribute (`langsmith.project`, `orrery.project`),
+  else `default`.
+- A completed OTel span becomes a single event that carries every field. If an
+  SDK later sends in-progress spans (our future heartbeat processor), they map
+  to `start`/`heartbeat` events of the same run.
+- Normalization rules are data-driven and versioned (the GenAI conventions are
+  still "Development" status and churn). Explicit OpenInference attributes win
+  over inferred ones; the raw attribute map is always kept.
+- Backpressure: per-workspace buffer limits; over budget, HTTP returns 429/503
+  with `Retry-After` and gRPC returns `UNAVAILABLE` with `RetryInfo`. Request
+  size limit follows the OTLP recommendation (64 MiB, configurable).
+
+### 5.3 UI query
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Browser (React SPA)
+    participant A as orrery API
+    participant P as Postgres
+    participant C as ClickHouse
+    participant B as Blob store
+    U->>A: GET /api/v1/projects/{id}/runs?filter=...&cursor=...
+    A->>P: resolve session to workspace scope, check project
+    A->>C: merge-on-read over runs, filters, time range, page
+    C-->>A: run rows with previews only
+    A->>C: feedback stats for the page
+    A-->>U: JSON page and next cursor
+    U->>A: GET /api/v1/traces/{trace_id}
+    A->>C: merged state of every run in the trace (skeleton, no payloads)
+    A-->>U: tree and timings for the waterfall
+    U->>A: GET /api/v1/runs/{run_id}/fields/outputs
+    A->>B: fetch the offloaded value if the field was offloaded
+    A-->>U: full value
+```
+
+- Every query carries a `WorkspaceScope` obtained from authentication and a
+  bounded time range; the storage layer refuses unbounded scans.
+- Full-text search runs against the text index on the `run_events` payload
+  text (full values, or previews of offloaded values) and resolves the matching
+  runs to their current state
+  ([section 6.4](#64-clickhouse-layout)).
+- Trace loads return a skeleton (ids, parent, name, type, times, status,
+  tokens, cost) so large traces stay small on the wire; payloads are fetched
+  per run on demand.
+
+### 5.4 Online evaluator job
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W as orrery worker role
+    participant C as ClickHouse
+    participant P as Postgres
+    participant E as orrery-worker (Python)
+    participant A as orrery API
+    participant L as LLM provider
+    loop every rule tick (seconds)
+        W->>P: load enabled rules and their watermarks
+        W->>C: ended runs ingested in (watermark, now - grace], filter, hash sampling
+        W->>P: insert jobs, ON CONFLICT (idempotency_key) DO NOTHING, advance watermark
+    end
+    E->>A: POST /api/v1/worker/jobs/lease (long poll)
+    A->>P: fair, rate-limited lease with FOR UPDATE SKIP LOCKED
+    A-->>E: job with run reference and evaluator config
+    E->>A: fetch run inputs, outputs and reference outputs
+    E->>A: fetch the provider credential for the leased job
+    E->>L: chat completion with structured output
+    E->>A: ingest the evaluator run tree (traced)
+    E->>A: write feedback (source model, source_run_id)
+    E->>A: complete job with token usage
+```
+
+- Rules are evaluated on **merged state after a grace period**, so late
+  updates (token usage, outputs) are seen. Sampling is deterministic:
+  `hash(rule_id, run_id) < sampling_rate`, so re-scans never change the sample.
+- The idempotency key `rule:{rule_id}:run:{run_id}:evaluator:{evaluator_id}`
+  makes re-scans and overlapping ticks harmless. Feedback written by a job has
+  a deterministic id derived from that key, so a retried job overwrites rather
+  than duplicates.
+- The watermark is based on ingest time (`last_ingested_at`), not on
+  client-reported end times, so clock skew cannot hide runs.
+
+### 5.5 Offline experiment
+
+An experiment is a tracing project linked to a dataset version; its root runs
+carry `reference_example_id`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant S as langsmith SDK evaluate()
+    participant U as Browser
+    participant A as orrery API
+    participant P as Postgres
+    participant Q as Job queue
+    participant E as orrery-worker
+    participant C as ClickHouse
+    alt SDK-driven experiment
+        S->>A: read dataset and examples (as_of a version)
+        S->>A: POST /langsmith/sessions with reference_dataset_id
+        loop each example, on the client
+            S->>A: target runs with reference_example_id (multipart ingest)
+            S->>A: feedback from client-side evaluators
+        end
+        S->>A: PATCH /langsmith/sessions/{id} with end_time
+    else orrery runner
+        U->>A: POST /api/v1/experiments (dataset, version, target, evaluators)
+        A->>P: create the experiment project
+        A->>Q: one target job per example
+        E->>Q: lease target job via the worker API
+        E->>A: ingest the target run with reference_example_id
+        E->>Q: enqueue evaluator jobs for the run via the worker API
+    end
+    Note over A,Q: evaluator rules attached to the dataset also enqueue jobs for experiment runs
+    U->>A: GET /api/v1/experiments/compare?ids=...
+    A->>C: per-example join of root runs and feedback, aggregates
+    A-->>U: side-by-side rows and aggregate scores
+```
+
+- Comparison aggregates are computed server side in ClickHouse, never in the
+  browser (Braintrust hit browser memory limits doing this client side).
+- **Open question:** which target kinds orrery's own runner supports in v1.
+  Proposed: an OpenAI-compatible chat target (message template + model +
+  provider credential); an HTTP endpoint target later.
+
+## 6. Data model
+
+### 6.1 Identifiers
+
+| Entity | Id | Source |
+| --- | --- | --- |
+| Organization, workspace, project, dataset, example, evaluator, rule, queue, credential, API key, job | UUID (v7 when generated by orrery) | Server-generated, or client-supplied where the LangSmith SDK supplies ids (examples, sessions, feedback) |
+| LangSmith run | `run_id`, `trace_id`: UUID | Client-supplied (UUIDv7 by default in current SDKs; v4 accepted) |
+| OTLP span | `trace_id`: the 16-byte OTel trace id as a UUID. `run_id`: UUID made of `trace_id[0..8] ‖ span_id`; `parent_run_id` built the same way from `parent_span_id` | Derived deterministically at ingest, so re-sent spans and links map to the same run without lookups. Raw OTel ids are kept in `otel_trace_id` / `otel_span_id` |
+| Run event | `event_id`: UUID derived from (`request_id`, operation index); `seq`: UInt64 | Assigned at ingest and recorded in the raw archive, so replay reproduces identical events |
+| Feedback | UUID | Client-supplied (SDK) or deterministic from the job idempotency key (evaluators) |
+
+`seq` comes from a per-process hybrid clock (microseconds since the epoch,
+bumped by one whenever it would not increase), so it is unique and increasing
+within a process and roughly time-ordered across processes. A request reserves
+a block of `n` values for its `n` operations.
+
+**Open question:** align the OTel-to-run id mapping with the LangSmith SDK's
+hybrid mode mapping, so a run sent through both protocols collapses into one.
+
+### 6.2 Run events and merge semantics
+
+A run is a sequence of events appended to `run_events`. Event kinds:
+
+| Kind | Produced by |
+| --- | --- |
+| `start` | LangSmith `POST /runs` and `post` operations |
+| `update` | LangSmith `PATCH /runs/{id}` and `patch` operations; late token usage or metadata |
+| `end` | Any event that completes the run; a completed OTel span is a single `end` event carrying every field |
+| `heartbeat` | Reserved for long-running runs ([section 16.1](#161-ai-workers-and-multi-agent-traces)); carries the run identity and optionally a partial snapshot |
+
+Every event carries the run identity (`workspace_id`, `project_id`, `trace_id`,
+`run_id`) and the run's `start_time`, plus any subset of the run fields: `name`,
+`run_type`, `parent_run_id`, `dotted_order`, `end_time`, `error`, `inputs`,
+`outputs`, `events`, `extra`/`metadata`, `tags`, token counts, costs, model and
+provider, `reference_example_id`, `thread_id`, OTel `attributes` and `links`.
+A field that an event does not set is **null**, meaning "not provided".
+
+**Merge rule:** the current value of each field is the value from the event
+with the greatest `(event_time, seq)` among the events where that field is not
+null (field-level last-writer-wins; nulls never overwrite values). `event_id`
+breaks the vanishingly rare remaining ties so the result is deterministic.
+
+- `event_time` is the producer's time for the event when the protocol has one
+  (`start_time` for a start, `end_time` for an end, the span end time for a
+  completed OTel span, the heartbeat time) and otherwise the server receive
+  time.
+- There is no special "end wins" rule. An end event normally has the latest
+  `event_time`; a later update that sets `end_time` again (a correction) wins,
+  which is intended. Late updates after the end (token usage, metadata)
+  apply normally.
+- The merge is commutative and idempotent: any delivery order, retry or replay
+  of the same events produces the same state. This is property-tested.
+
+Identity resolution: LangSmith operations carry `session_id`/`session_name`,
+`trace_id` and `dotted_order` (whose last segment encodes the run's start time);
+OTLP spans carry ids and start time. An update that omits them is completed
+from a run-identity lookup (an in-process cache, then ClickHouse).
+**Open question:** how to handle an update for a run that has not been seen yet
+(out-of-order delivery across batches): park it in a short retry buffer, or
+write it under the identity derivable from the request and merge by `run_id`
+at read time.
+
+**Open question:** clock skew between producers and the server. A producer
+whose clock runs ahead can make a later server-timestamped update lose to an
+earlier producer-timestamped event. Candidate fix: clamp producer timestamps to
+the receive time plus a tolerance.
+
+**Open question:** whether `metadata` and `tags` merge per key (union / per-key
+last-writer-wins) instead of as whole fields. v1 merges them as whole fields;
+the LangSmith SDK sends the full value on every patch.
+
+### 6.3 Derived fields
+
+| Field | Derivation |
+| --- | --- |
+| `status` | `error` if `error` is set; `success` if `end_time` is set; else `pending`. Later: `zombie` for heartbeat-enabled runs whose heartbeat is older than the project TTL |
+| `latency` | `end_time - start_time` |
+| `is_root`, depth | `parent_run_id` is null; depth from `dotted_order` or the parent chain |
+| `thread_id` | First present of metadata `thread_id`, `session_id`, `conversation_id` (LangSmith's thread keys), OTel `session.id`, `gen_ai.conversation.id`, `langfuse.session.id` |
+| Tokens | LangSmith `usage_metadata` / `extra` token fields, OTel `gen_ai.usage.*`, OpenInference `llm.token_count.*` |
+| Cost | The cost the client reported if any; else tokens times the model price from a per-workspace price table seeded with defaults |
+| `first_ingested_at`, `last_ingested_at`, `last_event_time`, `last_heartbeat_time`, `event_count` | Aggregated from events; used by rule watermarks, live views and zombie detection |
+
+**Open question:** the source and update process for default model prices.
+
+### 6.4 ClickHouse layout
+
+Initial sketch; the physical keys are validated with the workload benchmark
+before the first stable schema.
+
+- **`run_events`** (`MergeTree`, append-only): one row per event. Each
+  payload field (`inputs`, `outputs`, `events`, `extra`, `error`) is a `String`
+  column with JSON text: the full value when stored inline, the truncated
+  preview when offloaded ([section 6.5](#65-payload-offload)), next to
+  `<field>_ref` (blob pointer, empty when inline), `<field>_size` and
+  `<field>_hash`. Opaque JSON that is only stored and returned does not belong
+  in ClickHouse's `JSON` type. `metadata` is
+  `Map(LowCardinality(String), String)` with bloom-filter skip indexes on keys
+  and values; raw OTel attributes are kept as JSON text. Text indexes
+  (ClickHouse 26.2+) cover the `inputs`, `outputs` and `error` text.
+- **`runs`** (`AggregatingMergeTree`, fed by a materialized view from
+  `run_events`): one logical row per run. Each field is an
+  `argMaxIf(field, (event_time, seq, event_id), field IS NOT NULL)` state,
+  which implements the merge rule exactly. Reads finalize with
+  `argMaxIfMerge(...) ... GROUP BY` the run key, so parts that the background
+  merge has not combined yet are merged on read; open runs are always visible.
+  Sort key starts with `(workspace_id, project_id, start_time, run_id)`; a
+  projection or secondary table ordered by `(workspace_id, trace_id)` serves
+  trace loads.
+- **`feedback`** (`ReplacingMergeTree` by feedback id, versioned by
+  `modified_at`, with a soft-delete flag): feedback targets a run
+  (`run_id`, `trace_id`) or a thread (`project_id`, `thread_id`).
+
+Filters on merged values (status, latency, tokens, metadata) are applied after
+the merge (`HAVING`), which is fine at v1 volumes. Full-text matches can come
+from an older event whose value was later overwritten; this is rare (inputs and
+outputs are usually set once) and accepted.
+
+**Open question:** whether to add a "settled runs" table (runs that ended more
+than a grace period ago, materialized once as plain columns) plus per-minute
+rollups for stats, so most filters and dashboards avoid merge-on-read. This is
+Langfuse v4's insight applied only to finished runs, keeping open runs on the
+event path.
+
+### 6.5 Payload offload
+
+- At ingest, each of `inputs`, `outputs`, `events`, `extra` and `error` larger
+  than **64 KiB** (serialized) is written to the blob store. The event row keeps
+  a pointer, the size, a BLAKE3 hash and a truncated **preview** (default
+  8 KiB, cut on a UTF-8 boundary, JSON unicode escapes normalized for search).
+- Fields at or below the threshold are stored inline in full.
+- Attachments (LangSmith multipart `attachment.*` parts) always go to the blob
+  store; the run keeps name, content type, size and pointer.
+- Blob keys are partitioned by workspace and date:
+  `payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst`.
+- The UI and API return previews in lists and fetch full values on demand.
+
+**Open question:** content-addressed blob storage (deduplicating repeated
+system prompts and chat histories by BLAKE3). The hash is recorded from day
+one so this can be introduced later; it complicates retention (reference
+tracking), and no reviewed vendor documents doing it.
+
+### 6.6 Raw event archive and replay
+
+Every raw ingested request (LangSmith JSON or multipart body, OTLP protobuf or
+JSON) is archived append-only in the blob store **before** it is acknowledged.
+
+- Segments are written by the group commit:
+  `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst`.
+- A segment is a zstd-compressed sequence of length-prefixed records. Each
+  record is a JSON envelope (archive format version, `request_id`, receive
+  time, workspace, protocol, content type and encoding, the `seq` block
+  assigned to the request) followed by the raw body bytes as received.
+  Credentials (`x-api-key`, `Authorization`) are never archived.
+- `orrery replay` (planned) reads segments in order and runs them through the
+  same normalization and storage writes. Because `request_id` and `seq` come
+  from the archive, replay reproduces identical events: rebuilding ClickHouse,
+  backfilling a new schema, or loading a different engine all use this path.
+- Retried requests are archived again under a new `request_id`; their events
+  duplicate field values that merge idempotently.
+
+**Open question:** per-workspace segments produce many small objects in a
+multi-tenant deployment; shared segments with a per-workspace index may be
+needed for SaaS.
+
+### 6.7 Threads
+
+A thread is the set of root runs in a project that share a `thread_id`
+([section 6.3](#63-derived-fields)). The threads view groups root runs by
+`thread_id`: first and last activity, turn count, total tokens and cost, error
+count, and feedback. Threads need no separate table; the query groups the
+merged `runs` state.
+
+### 6.8 Feedback
+
+LangSmith-shaped: `run_id`, `trace_id`, `key`, `score` (number or boolean),
+`value` (any JSON value), `comment`, `correction` (JSON), `feedback_source`
+(`type` = `api`, `model` or `app`; `app` is human feedback from the UI, with the
+user and, for annotation queues, the queue id in metadata), `source_run_id` (the
+evaluator run that produced it), `created_at`, `modified_at`. orrery adds
+thread-targeted feedback for annotation queues. Feedback configurations (key
+type, score range, categories) live in Postgres. Feedback stats (count, mean
+score, value distribution per key) are aggregated in ClickHouse and joined into
+runs tables, thread tables and experiment comparisons.
+
+### 6.9 Datasets, examples and experiments
+
+- **Datasets** (Postgres): name, description, data type, optional input and
+  output JSON schemas.
+- **Versions:** every write to a dataset bumps its version (a monotonic integer
+  with a timestamp). Example rows are immutable revisions with
+  `[version_from, version_to)`; reading "as of" version or time `V` selects the
+  revisions valid at `V`. Named tags point at versions. This matches the SDK's
+  `as_of` reads.
+- **Examples:** inputs, reference outputs, metadata, splits, optional
+  `source_run_id` when created from a run. Example payloads over 64 KiB are
+  offloaded like run payloads.
+- **Experiments:** a project with `reference_dataset_id` and the dataset
+  version used; its root runs carry `reference_example_id`. Comparison joins
+  runs and feedback per example across experiments.
+
+### 6.10 Postgres schema overview
+
+| Table | Purpose |
+| --- | --- |
+| `organizations`, `workspaces` | Tenancy hierarchy |
+| `projects` | Tracing projects and experiments (`kind`, `reference_dataset_id`, heartbeat TTL later) |
+| `api_keys` | Workspace-scoped keys: id, prefix, SHA-256 of the secret, created/last used/revoked |
+| `workspace_keys` | Wrapped per-workspace data-encryption keys |
+| `provider_credentials` | BYOK provider config and encrypted secret |
+| `datasets`, `dataset_versions`, `dataset_version_tags`, `example_revisions` | Versioned datasets |
+| `evaluators`, `evaluator_rules` | Evaluator definitions; online/offline rules with filter, sampling rate and watermark |
+| `annotation_queues`, `annotation_queue_items` | Queues, rubrics and items (run or thread) |
+| `feedback_configs`, `model_prices` | Feedback key definitions; model price table |
+| `jobs`, `job_groups`, `rate_limit_buckets` | The job queue ([section 9](#9-job-queue-rate-limiting-and-fairness)) |
+
+Migrations are sqlx migrations owned by `orrery-meta` (and `orrery-queue` for
+its tables); ClickHouse migrations are owned by `orrery-storage`.
+
+## 7. Tenancy and auth
+
+- **Hierarchy:** organization > workspaces > projects. Every metadata row
+  belongs to a workspace (directly or through its parent); every ClickHouse
+  sort key starts with `workspace_id`; blob keys start with the workspace.
+- **API keys** are scoped to one workspace and sent as `x-api-key` (what the
+  LangSmith SDK sends) or `Authorization: Bearer`. Format `orr_<key_id>_<secret>`
+  (the prefix makes leaked keys easy to scan for). Only a SHA-256 hash of the
+  secret is stored; the key is shown once at creation.
+- **Scope enforcement:** authentication yields a `WorkspaceScope` value, and the
+  storage and metadata APIs require it as a parameter, so an unscoped query does
+  not compile. Integration tests check that one workspace cannot read another's
+  data.
+- **Local mode** (`ORRERY_AUTH=local`, only allowed when listening on
+  loopback): requests without a key act in the default organization, workspace
+  and project created on first start. Keys still work and are still checked.
+- **Worker API:** the Python worker authenticates with `ORRERY_WORKER_TOKEN` and
+  acts on behalf of the workspace of the job it has leased.
+- **UI:** local mode needs no login. **Open question:** UI authentication
+  outside local mode before SSO. Proposed for v1: an API-key login exchanged for
+  an HttpOnly session cookie; a real user model arrives with SSO.
+
+## 8. BYOK credential encryption
+
+Provider credentials (for example an OpenRouter API key) are encrypted at rest
+with an AES-256-GCM envelope (ADR 0007):
+
+1. **Master key:** `ORRERY_MASTER_KEY`, 32 random bytes (base64), with a key id
+   so it can be rotated. orrery refuses to decrypt or store credentials without
+   it.
+2. **Per-workspace data key (DEK):** 32 random bytes generated when the
+   workspace stores its first credential, wrapped with the master key
+   (AES-256-GCM, random 96-bit nonce, associated data =
+   `orrery/dek/v1 ‖ workspace_id`) and stored in `workspace_keys`.
+3. **Secret:** encrypted with the workspace DEK (AES-256-GCM, random 96-bit
+   nonce, associated data =
+   `orrery/provider-credential/v1 ‖ workspace_id ‖ credential_id`), so a
+   ciphertext cannot be moved to another row or workspace.
+
+- Decryption happens only in the `api` role, only for a worker that holds the
+  lease of a job referencing that credential (or for an explicit "test
+  connection" action). Plaintext is held in zeroized buffers and is never
+  logged, returned by read endpoints, archived or traced. Read endpoints show
+  only name, provider, base URL, model and timestamps.
+- Deleting a workspace's wrapped DEK makes all its credentials unreadable
+  (crypto-shredding).
+- **KMS later:** the wrapping step sits behind a `KeyWrapper` trait. An AWS KMS
+  implementation wraps DEKs with a shared CMK and encryption context
+  `workspace_id` (per-workspace or customer-managed CMKs as a premium option).
+  Rotation rewraps DEKs; secrets need no re-encryption.
+
+**Open question:** route evaluator LLM calls through an orrery-side proxy so
+plaintext keys never leave the Rust process (preferred for hosted SaaS), instead
+of handing the key to the Python worker for the duration of a leased job.
+
+## 9. Job queue, rate limiting and fairness
+
+The queue lives in Postgres and is implemented in Rust (`orrery-queue`); Python
+workers reach it only through the worker API (ADR 0004). Semantics follow
+Hatchet: keyed rate limits with token-weighted units, round-robin fairness
+across groups, retries that honor `Retry-After`, idempotent results.
+
+**`jobs` table (sketch):** `id`, `workspace_id`, `kind` (`evaluate_run`,
+`run_experiment_target`, ...), `payload` (JSON), `status` (`queued`, `leased`,
+`succeeded`, `failed`), `priority`, `fairness_key`, `rate_limit_keys`,
+`estimated_units`, `attempts`, `max_attempts`, `run_after`, `lease_owner`,
+`lease_expires_at`, `idempotency_key` (unique), `last_error`, timestamps.
+
+**Lease (one transaction):**
+
+1. Pick the next fairness group round-robin: the `job_groups` row with the
+   oldest `last_leased_at` that has eligible work, locked with
+   `FOR UPDATE SKIP LOCKED`. The group is the workspace, so one workspace's
+   backfill cannot starve another's online rules.
+2. Inside the group, take up to `n` eligible jobs ordered by priority class
+   (interactive and online, then experiments, then backfills) and id, locked
+   with `FOR UPDATE SKIP LOCKED`.
+3. For each job, debit its rate-limit buckets (`rate_limit_buckets`: capacity,
+   refill rate, current tokens). Keys are per credential (requests per minute)
+   and per credential and model (tokens per minute, debited with the job's
+   estimated tokens). A job whose bucket is empty gets `run_after` set to the
+   refill time and is skipped.
+4. Mark the leased jobs `leased` with `lease_expires_at`; bump
+   `job_groups.last_leased_at`.
+
+**Lifecycle:** workers extend leases with heartbeats; the `worker` role's
+reaper requeues expired leases. On completion the worker reports actual token
+usage, and the bucket is corrected by the difference. Failures retry with
+exponential backoff and jitter, honoring a provider `Retry-After` reported by
+the worker; a non-retryable error or exhausted `max_attempts` marks the job
+`failed`, visible in the API for manual retry. The lease endpoint long-polls (up to 20 s), woken by
+`LISTEN/NOTIFY` with a polling fallback.
+
+Hot bucket rows serialize leases per provider key. This is acceptable at v1
+volumes and is the first thing to revisit at SaaS scale.
+
+## 10. Evaluators
+
+| Kind | Configuration | Execution |
+| --- | --- | --- |
+| LLM-as-judge | Prompt template (variables from run inputs, outputs, reference outputs, metadata), output JSON schema (mapped to feedback keys, scores and comments), model, provider credential | Python worker, thin OpenAI-compatible adapter: one chat completion with `response_format` JSON schema where supported; the result is validated against the schema; an invalid result is an evaluator error (no repair loop, to keep token use small) |
+| Code (Python) | Source defining `evaluate(run, example) -> dict`, timeout | Python worker, in a separate `python -I` subprocess with an empty environment (no credentials), a temporary working directory, CPU and wall-clock limits, JSON over stdin/stdout |
+| Decision (later) | Typed questions (System One API) | `DecisionProvider` ([section 16.2](#162-decision-models)) |
+
+- **Rules** attach evaluators to a project (online, with filter and sampling
+  rate) or to a dataset (offline: applied to runs of every experiment on that
+  dataset). A rule can be backfilled over a past time range at backfill
+  priority.
+- **Evaluator executions are traced:** each execution is a run tree (an
+  evaluator chain run with the LLM call as a child, carrying token usage) in
+  the workspace's evaluator project. The resulting feedback points at it with
+  `source_run_id`, so the UI links from a score to the judge's reasoning and
+  cost.
+- **The v1 code sandbox is not a security boundary.** It prevents accidents
+  (credential leakage through the environment, runaway loops), not attacks.
+  This is acceptable while orrery is private and code evaluators are written by
+  workspace members. Before code evaluators are offered to untrusted tenants,
+  they need real isolation: Pyodide or Deno isolates locally, Lambda tenant
+  isolation or Firecracker in AWS, as the research report recommends.
+  **Open question:** network isolation for the v1 subprocess on Linux
+  (namespaces/seccomp) and the timeline for the stronger sandbox.
+
+## 11. API surface
+
+### 11.1 orrery API
+
+- Mounted at `/api/v1`, JSON, cursor pagination, workspace-scoped.
+- Resources: workspaces, projects, runs (query with the filter AST, search,
+  run detail, field fetch), traces, threads, project stats, feedback, datasets,
+  examples (including "create from runs"), experiments and comparison,
+  evaluators, rules, annotation queues and review, API keys, provider
+  credentials.
+- The worker API lives under `/api/v1/worker` (lease, heartbeat, complete,
+  credential for a leased job).
+- The OpenAPI document is generated from the Rust handlers (code-first) and
+  checked in; the UI's TypeScript types are generated from it with
+  `openapi-typescript`, and CI fails if either is stale.
+
+### 11.2 LangSmith-compatible API
+
+Mounted at `/langsmith`, so the SDK is configured with
+`LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith`. Paths and JSON shapes
+mirror LangSmith; nothing orrery-specific is added under this prefix. Handlers
+are thin adapters onto the same services the orrery API uses.
+
+| Group | Endpoints (initial list) |
+| --- | --- |
+| Info | `GET /info` returning `version`, `batch_ingest_config` and `instance_flags` (with the flags the pinned SDK reads, such as zstd support) |
+| Runs | `POST /runs`, `PATCH /runs/{run_id}`, `POST /runs/batch`, `POST /runs/multipart`, `GET /runs/{run_id}`, `POST /runs/query`, `POST /runs/stats` |
+| Projects (sessions) | `POST /sessions`, `GET /sessions`, `GET /sessions/{id}`, `PATCH /sessions/{id}`, `DELETE /sessions/{id}` |
+| Feedback | `POST /feedback`, `GET /feedback`, `GET /feedback/{id}`, `PATCH /feedback/{id}`, `DELETE /feedback/{id}`, plus `feedback.*` multipart parts |
+| Datasets and examples | `POST/GET/PATCH/DELETE /datasets`, dataset versions and tags, `POST /examples`, `POST /examples/bulk`, `GET /examples`, `GET/PATCH/DELETE /examples/{id}` |
+| Experiments (`evaluate()`) | Sessions with `reference_dataset_id`, runs with `reference_example_id`, feedback, session end |
+| Annotation queues | The queue endpoints the SDK exposes (create, list, add runs, read items) |
+| OTel | `POST /otel/v1/traces` |
+
+The authoritative list is whatever the pinned SDK versions call: end-to-end
+tests are the contract (ADR 0005). **Open question:** whether newer SDK paths
+(for example the `/v1/platform/...` example upload endpoints) are needed for
+the pinned versions, and how much of LangSmith's run filter DSL
+(`and(eq(run_type, "llm"), gt(latency, 2))`) `POST /runs/query` supports in v1.
+The DSL parses into the same filter AST the orrery API and rules use.
+
+### 11.3 OTLP
+
+`POST /v1/traces` and `POST /langsmith/otel/v1/traces` (protobuf and JSON,
+gzip) and gRPC `opentelemetry.proto.collector.trace.v1.TraceService/Export`.
+Metrics and logs are not accepted in v1.
+
+## 12. UI architecture
+
+- **Stack:** React 19 + TypeScript + Vite SPA (scaffolded), TanStack Router and
+  Query (scaffolded), TanStack Table and Virtual, Tailwind CSS v4; API types
+  generated from the OpenAPI document. No Next.js and no Node server: the
+  built assets are served by the Rust binary (embedded in release builds) at
+  `/`, with an SPA fallback for client routes.
+- **Development:** the Vite dev server proxies `/api` and `/langsmith` to
+  `orrery --role all` on `127.0.0.1:8484`.
+- **Routes:** workspace-scoped pages for projects, runs table, trace view,
+  threads, stats, datasets, experiments and comparison, annotation queue
+  review, and settings (API keys, provider credentials, evaluators, rules).
+- **State:** filters, time range and selection live in typed URL search params,
+  so every view is a shareable link. Server state lives in TanStack Query with
+  cursor pagination.
+- **Trace view:** the API returns a payload-free skeleton. The tree is built in
+  a Web Worker for large traces; tree rows are virtualized; the waterfall bars
+  are drawn on a canvas so traces with tens of thousands of runs stay
+  responsive. Payloads load per run on demand; large JSON is parsed off the
+  main thread and shown as a lazily expanded viewer.
+- **Live data:** polling for open traces in v1; server-sent events later
+  ([section 16.1](#161-ai-workers-and-multi-agent-traces)).
+- **Tests:** vitest with Testing Library now; Playwright later.
+
+**Open question:** whether large tables and aggregates should move from JSON to
+Arrow IPC (the research report's recommendation for big result sets) once
+JSON becomes the bottleneck.
+
+## 13. Testing strategy
+
+Details and rationale are in ADR 0008.
+
+| Layer | What | Runs in |
+| --- | --- | --- |
+| Rust unit | Parsers (LangSmith JSON and multipart, OTLP protobuf and JSON), normalization rules, merge semantics (including property tests that permute event order), filter AST, crypto envelope, queue state machine | `just test`, CI `check` |
+| Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical query results | `just test-integration` (tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
+| Python unit | Worker adapter, schema validation, code-evaluator subprocess | `just test` |
+| UI | vitest component and hook tests | `just test` |
+| End-to-end | A freshly built `orrery --role all`; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` with an orrery-side LLM judge) and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); real LLM calls through OpenRouter | `just e2e`, CI `e2e` |
+
+- LLM calls use `https://openrouter.ai/api/v1`, the key from
+  `OPENROUTER_API_KEY` and model `anthropic/claude-haiku-5.5` (override with
+  `ORRERY_TEST_MODEL`). Prompts are a few words and `max_tokens` is tiny. Tests
+  that need the key skip cleanly without it. The key is never printed, logged
+  or written; when a test registers it as a BYOK credential it travels only
+  through the API and is stored encrypted.
+- Integration tests isolate themselves with fresh workspace ids (and fresh
+  ClickHouse databases where schema changes are tested), so they can run in
+  parallel against one container set.
+
+## 14. Deployment: local now, AWS later
+
+| Concern | Local (v1) | AWS (later) |
+| --- | --- | --- |
+| orrery | `just run`: `orrery --role all` on `127.0.0.1:8484` | Same image; separate Deployments per role (`api`, `ingest`, `worker`) on EKS, Graviton (arm64) nodes, autoscaled |
+| Eval workers | `orrery-worker` process | Python worker Deployment autoscaled on queue depth |
+| ClickHouse | `clickhouse/clickhouse-server:26.8` in docker compose on `127.0.0.1:18123` | ClickHouse Cloud or self-managed ClickHouse |
+| Postgres | `postgres:18-alpine` in docker compose on `127.0.0.1:15432` | RDS / Aurora PostgreSQL |
+| Blob store | Local filesystem under `./.orrery/` (gitignored) | S3 (payloads, attachments, archive) with lifecycle rules |
+| Secrets | `ORRERY_MASTER_KEY` from the environment | KMS-wrapped DEKs; bootstrap secrets from a secrets manager; workload identity for S3 and KMS |
+| Traffic | Direct | Load balancer routing by path prefix; gRPC on its own listener |
+| Tenancy | One organization and workspace by default | Pool model: shared clusters, `workspace_id` everywhere; silo or BYOC for regulated customers later |
+
+**Open question:** per-workspace retention (ClickHouse TTL cannot vary per
+tenant directly; options are retention-class partitions or lightweight deletes,
+plus blob lifecycle rules).
+
+## 15. Self-observability
+
+- **Logs:** `tracing` with `tracing-subscriber`; human-readable locally, JSON in
+  deployments. Every request gets a request id (`x-request-id`, generated if
+  absent) attached to log lines and responses.
+- **Redaction:** `x-api-key`, `Authorization`, the worker token, provider
+  secrets and the master key are never logged; a redaction layer for headers
+  and credential types is covered by tests.
+- **Metrics:** a Prometheus text endpoint (`/metrics`): ingest requests, events,
+  bytes and rejections per protocol; group commit size and latency; archive and
+  ClickHouse write latency; blob operations; query latency per endpoint; queue
+  depth per kind and workspace, lease latency, job outcomes, rate-limit waits,
+  failed jobs. **Open question:** metrics crate choice.
+- **Traces:** orrery's own spans can be exported over OTLP to an external
+  endpoint (off by default). orrery never sends its own traces into the same
+  instance by default, to avoid feedback loops.
+- **Health:** `/healthz` (liveness, implemented) and `/readyz` (planned: checks
+  ClickHouse, Postgres and the blob store).
+- **Evaluator cost visibility:** because evaluator executions are traced, the
+  cost of evaluation shows up in orrery itself.
+
+## 16. Extension hooks
+
+### 16.1 AI workers and multi-agent traces
+
+- **Heartbeats:** the `heartbeat` event kind exists in the schema from day one.
+  A heartbeat carries the run identity and optionally a partial snapshot
+  (outputs so far, token usage so far). A future orrery SDK `SpanProcessor`
+  emits `start` on span start and periodic heartbeats for long spans.
+- **Zombie detection:** derived at read time, no writes needed: a run that has
+  sent at least one heartbeat, has no `end_time`, and whose last heartbeat is
+  older than the project's heartbeat TTL has status `zombie`. Runs that never
+  heartbeat stay `pending`, so ordinary long runs are not flagged. The `worker`
+  role can later emit notifications for new zombies.
+- **Cross-process traces:** storage is keyed by `trace_id`, and ingest never
+  assumes that a trace arrives in one request or from one process. Children may
+  arrive before parents; the trace view shows them under a placeholder until
+  the parent arrives. W3C `traceparent`/`baggage` and LangSmith
+  `langsmith-trace`/`baggage` propagation happen in the SDKs; the server only
+  needs this property.
+- **Span links:** OTLP span links are stored on the run (linked trace id, run
+  id and attributes) now, for fan-in/fan-out views later.
+- **Live views:** `last_ingested_at` supports incremental "what changed since"
+  queries; server-sent events stream these deltas later. Trace skeletons
+  without payloads keep very large traces loadable; server-side subtree paging
+  can be added behind the same endpoint.
+
+### 16.2 Decision models
+
+- The Python worker defines `LLMProvider` (chat, structured output, usage) and
+  will gain a sibling `DecisionProvider` speaking the System One API: a state
+  plus typed questions (`noul`, `choice`, `score`) in, calibrated probability
+  distributions out. Providers are BYOK like LLM providers.
+- The evaluator kind `decision` is reserved. Feedback can already store a full
+  probability distribution (in `value` and `extra`), so calibration (ECE,
+  reliability curves) can be computed later from feedback joined with human
+  labels from annotation queues.
+- OpenInference's `DECISION` span kind maps to `run_type = "decision"`;
+  `run_type` is an open string, so no schema change is needed.
+
+### 16.3 A custom storage engine behind the Storage trait
+
+- `orrery-storage` exposes a `Storage` trait: append events, query runs with
+  the filter AST, load a trace, search, stats, feedback writes and reads. All
+  queries are time-bounded and workspace-scoped. ClickHouse is the first
+  implementation; no ClickHouse SQL exists outside this crate.
+- A conformance test suite defines the trait's behavior (merge semantics,
+  filters, pagination, search) and runs against every implementation.
+- Migration path to a Rust + S3 engine (DataFusion, Parquet, later Vortex):
+  replay the raw archive into the new engine, dual-write new events, compare
+  query results with shadow reads, then cut over per workspace. Payloads
+  already live outside the engine and stay where they are.
+
+## 17. Open questions
+
+Collected from the sections above:
+
+1. Whether `--role all` supervises a local `orrery-worker` subprocess
+   ([section 4](#4-the-orrery-binary-and-its-roles)).
+2. CLI shape of the admin commands ([section 4](#configuration)).
+3. Target kinds for orrery's own experiment runner
+   ([section 5.5](#55-offline-experiment)).
+4. Aligning the OTel-to-run id mapping with the LangSmith SDK's hybrid mode
+   ([section 6.1](#61-identifiers)).
+5. Updates for runs not seen yet; producer clock skew; per-key merging of
+   `metadata` and `tags` ([section 6.2](#62-run-events-and-merge-semantics)).
+6. Source of default model prices ([section 6.3](#63-derived-fields)).
+7. Final ClickHouse sort keys, a settled-runs table and rollups
+   ([section 6.4](#64-clickhouse-layout)).
+8. Content-addressed payload storage ([section 6.5](#65-payload-offload)).
+9. Archive segment layout for multi-tenant S3
+   ([section 6.6](#66-raw-event-archive-and-replay)).
+10. UI authentication outside local mode ([section 7](#7-tenancy-and-auth)).
+11. An orrery-side LLM proxy so keys never leave Rust
+    ([section 8](#8-byok-credential-encryption)).
+12. Network isolation and the stronger code sandbox
+    ([section 10](#10-evaluators)).
+13. Newer LangSmith SDK paths and the scope of the run filter DSL
+    ([section 11.2](#112-langsmith-compatible-api)).
+14. JSON versus Arrow IPC for large UI result sets
+    ([section 12](#12-ui-architecture)).
+15. Per-workspace retention ([section 14](#14-deployment-local-now-aws-later)).
+16. Metrics crate ([section 15](#15-self-observability)).
+17. The repository license if orrery is open-sourced (ADR 0009).
+
+## 18. Deviations from the research report
+
+| Research report recommends | v1 does | Why |
+| --- | --- | --- |
+| Custom Rust LSM trace engine on S3 (DataFusion + Parquet, later Vortex) | ClickHouse with an event model behind the `Storage` trait, plus a raw archive for replay | Reach LangSmith parity first; the report itself names this as the fallback for teams with fewer than four storage engineers (ADR 0003) |
+| SQLite metastore and queue in local mode | Postgres in docker compose | One database dialect to build and test; SQLite local mode is deferred |
+| Built-in judges in Rust workers, Python only for ecosystem evaluators | All evaluators in Python workers | One evaluator runtime in v1; Rust keeps queue semantics (ADR 0002) |
+| any-llm for the Python provider layer | An in-house thin OpenAI-compatible adapter over plain HTTP | Smallest possible dependency surface after the 2026 LiteLLM compromises (ADR 0007) |
+| Pyodide/Deno locally and Lambda tenant isolation in AWS for code evaluators | A minimal subprocess sandbox | Private v1 with trusted authors; stronger isolation before untrusted tenants ([section 10](#10-evaluators)) |
+| Tantivy per segment, later a custom index | ClickHouse text index on preview columns | Comes with the chosen engine |
+| Arrow IPC for large UI payloads, SSE for live traces | JSON and polling | Simpler first; both remain open |
+| `IngestLog` with a local WAL, S3 segment flush, optional Kafka | Group commit to ClickHouse plus an append-only archive in the blob store | Same durability idea without a separate log in v1 |
+
+## 19. Architecture decision records
+
+Decisions are recorded as ADRs under `docs/adr/`.
