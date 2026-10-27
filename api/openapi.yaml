@@ -3077,7 +3077,7 @@ components:
       enum: [kv, llm, chat]
     Dataset:
       type: object
-      required: [id, name, data_type, latest_version, example_count, created_at, modified_at]
+      required: [id, name, data_type, latest_version, example_count, splits, created_at, modified_at]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -3104,6 +3104,12 @@ components:
         example_count:
           type: integer
           description: Examples at the latest version.
+        splits:
+          type: array
+          readOnly: true
+          description: The split names of the examples at the latest version, sorted (`base` when an example has no other split). For split filters and experiment creation.
+          items:
+            type: string
         experiment_count:
           type: integer
         created_at:
