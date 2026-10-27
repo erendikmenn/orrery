@@ -802,7 +802,8 @@ volumes and is the first thing to revisit at SaaS scale.
 | Decision (later) | Typed questions (System One API) | `DecisionProvider` ([section 16.2](#162-decision-models)) |
 
 - **Rules** attach evaluators to a project (online, with filter and sampling
-  rate) or to a dataset (offline: applied to runs of every experiment on that
+  rate; the filter can select any run, root or child, and defaults to root
+  runs) or to a dataset (offline: applied to runs of every experiment on that
   dataset). A rule can be backfilled over a past time range at backfill
   priority.
 - **Evaluator executions are traced:** each execution is a run tree (an

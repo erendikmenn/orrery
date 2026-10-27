@@ -42,8 +42,10 @@ CREATE TABLE evaluators (
 CREATE UNIQUE INDEX evaluators_name_idx ON evaluators (workspace_id, name) WHERE deleted_at IS NULL;
 
 -- Rules attach an evaluator to runs:
---   project:    online, on new root runs of a tracing project (filter +
---               sampling); watermark is the last ingest time considered.
+--   project:    online, on new runs of a tracing project that match the
+--               filter (any run, root or child: LangSmith rules often target
+--               child llm runs), with sampling; watermark is the last
+--               receive time considered.
 --   dataset:    offline, on the runs of every experiment on a dataset.
 --   experiment: offline, once, on the runs of one experiment project.
 -- Sampling is deterministic: hash(rule id, run id) < sampling_rate.
@@ -56,8 +58,8 @@ CREATE TABLE evaluator_rules (
     target_kind text NOT NULL CHECK (target_kind IN ('project', 'dataset', 'experiment')),
     project_id uuid,
     dataset_id uuid,
-    -- The run filter AST (RunFilter in api/openapi.yaml); NULL matches every
-    -- root run.
+    -- The run filter AST (RunFilter in api/openapi.yaml); is_root is an
+    -- ordinary filter field. NULL means {is_root = true}, the common case.
     filter jsonb,
     sampling_rate double precision NOT NULL DEFAULT 1
         CHECK (sampling_rate > 0 AND sampling_rate <= 1),

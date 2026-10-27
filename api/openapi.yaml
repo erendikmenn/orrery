@@ -3627,6 +3627,11 @@ components:
           description: Required for `dataset` targets.
           $ref: '#/components/schemas/Uuid'
         filter:
+          description: |
+            Which runs the rule evaluates: any run, root or child, that
+            matches (for example `run_type = llm` for every model call).
+            `is_root` is an ordinary filter field; `null` means
+            `is_root = true`.
           oneOf:
             - $ref: '#/components/schemas/RunFilter'
             - type: 'null'
