@@ -19,4 +19,5 @@ pub mod seq;
 pub mod stats;
 pub mod thread;
 pub mod time;
+pub mod trace;
 pub mod usage;
