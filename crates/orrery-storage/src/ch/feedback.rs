@@ -41,10 +41,11 @@ struct Position {
     id: Uuid,
 }
 
+/// Feedback entries of one target (`group`: a run id or a thread id), key
+/// and value, aggregated by ClickHouse.
 #[derive(Debug, clickhouse::Row, Deserialize)]
-struct StatsRow {
-    #[serde(with = "clickhouse::serde::uuid")]
-    run_id: Uuid,
+pub(crate) struct FeedbackGroup {
+    pub group: String,
     key: String,
     value: Option<String>,
     n: u64,
@@ -53,6 +54,27 @@ struct StatsRow {
     errors: u64,
     comments: u64,
 }
+
+impl FeedbackGroup {
+    /// Adds the group to `stats`.
+    pub(crate) fn add_to(&self, stats: &mut StatsAccumulator) {
+        let label = stored_label(self.value.as_deref());
+        stats.add_group(&StatsGroup {
+            key: &self.key,
+            value_label: label.as_deref(),
+            count: self.n,
+            scored: self.scored,
+            score_sum: self.score_sum,
+            errors: self.errors,
+            comments: self.comments,
+        });
+    }
+}
+
+/// The aggregates of [`FeedbackGroup`].
+const GROUP_AGGREGATES: &str = "key, value, count() AS n, countIf(isNotNull(score)) AS scored, \
+    sum(ifNull(score, 0)) AS score_sum, countIf(is_error = 1) AS errors, \
+    countIf(isNotNull(comment) AND comment != '') AS comments";
 
 /// The label of a stored value (JSON text) in feedback stats.
 fn stored_label(value: Option<&str>) -> Option<String> {
@@ -351,51 +373,77 @@ impl ClickHouseStorage {
         })
     }
 
+    /// Feedback on the given runs, grouped by run (`group` is the run id),
+    /// key and value.
+    pub(crate) async fn run_feedback_groups(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<FeedbackGroup>, StorageError> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = run_ids.iter().map(ToString::to_string).collect();
+        self.client
+            .query_raw(&format!(
+                "SELECT toString(run_id) AS group, {GROUP_AGGREGATES} \
+                 FROM feedback FINAL \
+                 WHERE workspace_id = {{ws:UUID}} AND run_id IN {{ids:Array(UUID)}} \
+                 GROUP BY run_id, key, value"
+            ))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("ids", ids)
+            .fetch_all::<FeedbackGroup>()
+            .await
+            .map_err(|e| classify(&e))
+    }
+
+    /// Thread feedback of a project's threads, grouped by thread (`group`
+    /// is the thread id), key and value.
+    pub(crate) async fn thread_feedback_groups(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        threads: &[String],
+    ) -> Result<Vec<FeedbackGroup>, StorageError> {
+        if threads.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.client
+            .query_raw(&format!(
+                "SELECT assumeNotNull(thread_id) AS group, {GROUP_AGGREGATES} \
+                 FROM feedback FINAL \
+                 WHERE workspace_id = {{ws:UUID}} AND target = 'thread' \
+                   AND project_id = {{project:UUID}} AND thread_id IN {{threads:Array(String)}} \
+                 GROUP BY thread_id, key, value"
+            ))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("project", project_id.to_string())
+            .param("threads", threads)
+            .fetch_all::<FeedbackGroup>()
+            .await
+            .map_err(|e| classify(&e))
+    }
+
     /// Feedback statistics per run.
     pub(crate) async fn run_feedback_stats(
         &self,
         scope: &WorkspaceScope,
         run_ids: &[RunId],
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError> {
-        if run_ids.is_empty() {
-            return Ok(HashMap::new());
+        let mut per_run: BTreeMap<String, StatsAccumulator> = BTreeMap::new();
+        for group in self.run_feedback_groups(scope, run_ids).await? {
+            group.add_to(per_run.entry(group.group.clone()).or_default());
         }
-        let ids: Vec<String> = run_ids.iter().map(ToString::to_string).collect();
-        let rows = self
-            .client
-            .query_raw(
-                "SELECT run_id, key, value, count() AS n, countIf(isNotNull(score)) AS scored, \
-                        sum(ifNull(score, 0)) AS score_sum, countIf(is_error = 1) AS errors, \
-                        countIf(isNotNull(comment) AND comment != '') AS comments \
-                 FROM feedback FINAL \
-                 WHERE workspace_id = {ws:UUID} AND run_id IN {ids:Array(UUID)} \
-                 GROUP BY run_id, key, value",
-            )
-            .param("ws", scope.workspace_id().as_uuid().to_string())
-            .param("ids", ids)
-            .fetch_all::<StatsRow>()
-            .await
-            .map_err(|e| classify(&e))?;
-        let mut per_run: BTreeMap<Uuid, StatsAccumulator> = BTreeMap::new();
-        for row in &rows {
-            let label = stored_label(row.value.as_deref());
-            per_run
-                .entry(row.run_id)
-                .or_default()
-                .add_group(&StatsGroup {
-                    key: &row.key,
-                    value_label: label.as_deref(),
-                    count: row.n,
-                    scored: row.scored,
-                    score_sum: row.score_sum,
-                    errors: row.errors,
-                    comments: row.comments,
-                });
-        }
-        Ok(per_run
+        per_run
             .into_iter()
-            .map(|(run, stats)| (RunId::from_uuid(run), stats.finish()))
-            .collect())
+            .map(|(run, stats)| {
+                let run = run
+                    .parse::<RunId>()
+                    .map_err(|_| StorageError::Corrupt("feedback run id".to_owned()))?;
+                Ok((run, stats.finish()))
+            })
+            .collect()
     }
 }
 

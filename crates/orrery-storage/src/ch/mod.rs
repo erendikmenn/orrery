@@ -12,6 +12,7 @@ mod read_rows;
 mod rows;
 mod runs;
 mod sql;
+mod threads;
 mod trace;
 mod writer;
 
@@ -23,12 +24,13 @@ use clickhouse::Client;
 use std::collections::HashMap;
 
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
-use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
+use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
 use orrery_core::run::{RunDetail, RunSummary};
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
+use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
 use orrery_core::trace::TraceTree;
 
 use self::writer::EventWriter;
@@ -179,6 +181,25 @@ impl Storage for ClickHouseStorage {
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError> {
         self.query_changed_runs(scope, query).await
+    }
+
+    async fn query_threads(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &ThreadQuery,
+    ) -> Result<ThreadPage, StorageError> {
+        self.query_thread_page(scope, project_id, query).await
+    }
+
+    async fn get_thread(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        thread_id: &str,
+        query: &ThreadTurnsQuery,
+    ) -> Result<Option<ThreadDetail>, StorageError> {
+        self.read_thread(scope, project_id, thread_id, query).await
     }
 
     async fn get_trace(

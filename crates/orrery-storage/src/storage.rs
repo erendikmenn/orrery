@@ -10,11 +10,12 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
-use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
+use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
+use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
 use orrery_core::trace::TraceTree;
 
 use crate::error::StorageError;
@@ -165,6 +166,28 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError>;
+
+    /// A page of a project's threads (root runs grouped by `thread_id`)
+    /// with a turn that started in the query's range, most recently active
+    /// first: turn and error counts, first and last activity, the first
+    /// input and last output previews, tokens and cost of the model runs in
+    /// the turns' traces, and feedback on the thread and its turns.
+    async fn query_threads(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &ThreadQuery,
+    ) -> Result<ThreadPage, StorageError>;
+
+    /// One thread over all its turns, with a page of turns in start order,
+    /// or `None` when the project has no turn with that thread id.
+    async fn get_thread(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        thread_id: &str,
+        query: &ThreadTurnsQuery,
+    ) -> Result<Option<ThreadDetail>, StorageError>;
 
     /// The tree of a trace, or `None` when no run of it is stored: every
     /// run as a payload-free skeleton in `dotted_order` order, with
