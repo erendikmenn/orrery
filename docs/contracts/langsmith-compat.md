@@ -89,7 +89,7 @@ the UI, and document `LANGSMITH_WEB_URL`.
 | --- | --- | --- |
 | `x-api-key` | both (`client.py › _compute_headers`, `client.js` default headers) | Workspace-scoped orrery API key. Required unless local mode allows anonymous access ([architecture section 7](../architecture.md#7-tenancy-and-auth)). |
 | `X-Tenant-Id` / `x-tenant-id` | both, when `LANGSMITH_WORKSPACE_ID` (or `workspace_id`) is set | Workspace id. If present it must equal the key's workspace, else **403**. In local mode it selects the workspace. |
-| `Authorization: Bearer …`, `X-Service-Key`, `Cookie` | Python only for OAuth profiles and service auth (`_apply_auth_overrides`) | Not supported in v1: **401**. |
+| `Authorization: Bearer …`, `X-Service-Key`, `Cookie` | Python only for OAuth profiles and service auth (`_apply_auth_overrides`) | Not supported in v1: **401**. Exception: `/langsmith/otel/v1/traces` is OTLP ingest and accepts `Authorization: Bearer <orrery key>` like `/v1/traces`. |
 | `User-Agent` | `langsmith-py/<version>-httpx2`, `langsmith-js/<version>` | Logged; never used for behavior. |
 | `Accept: application/json` | both | |
 | `Content-Type` | `application/json`, or `multipart/form-data; boundary=…` | |

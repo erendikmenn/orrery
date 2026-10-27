@@ -198,7 +198,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | Role | Runs | Scales with |
 | --- | --- | --- |
 | `all` | Every role below in one process | One machine (local mode) |
-| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management endpoints (sessions, datasets, examples, feedback, annotation queues), the worker API for Python workers, UI assets | UI and SDK read traffic |
+| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, datasets, examples, feedback, run reads; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers, UI assets | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
 | `worker` | Background loops: online rule scheduler, experiment orchestration, lease reaper; later retention and zombie detection | Number of rules and jobs |
 
@@ -317,7 +317,9 @@ sequenceDiagram
   `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8484` works),
   `POST /langsmith/otel/v1/traces` (where the LangSmith SDK's OTel mode sends),
   and the gRPC `TraceService/Export` on `ORRERY_OTLP_GRPC_LISTEN`.
-- Auth: `x-api-key` or `Authorization: Bearer`. Project: the `Langsmith-Project`
+- Auth: `x-api-key` (what the LangSmith OTel exporter sends) or
+  `Authorization: Bearer` (common for OTel exporters and Collectors), on both
+  OTLP paths, including `/langsmith/otel/v1/traces`. Project: the `Langsmith-Project`
   header, else a resource attribute (`langsmith.project`, `orrery.project`),
   else `default`.
 - A completed OTel span becomes a single event that carries every field. If an
@@ -340,7 +342,7 @@ sequenceDiagram
     participant P as Postgres
     participant C as ClickHouse
     participant B as Blob store
-    U->>A: GET /api/v1/projects/{id}/runs?filter=...&cursor=...
+    U->>A: POST /api/v1/runs/query (projects, time range, filter, cursor)
     A->>P: resolve session to workspace scope, check project
     A->>C: merge-on-read over runs, filters, time range, page
     C-->>A: run rows with previews only
@@ -349,7 +351,7 @@ sequenceDiagram
     U->>A: GET /api/v1/traces/{trace_id}
     A->>C: merged state of every run in the trace (skeleton, no payloads)
     A-->>U: tree and timings for the waterfall
-    U->>A: GET /api/v1/runs/{run_id}/fields/outputs
+    U->>A: GET /api/v1/runs/{run_id}/payloads/outputs
     A->>B: fetch the offloaded value if the field was offloaded
     A-->>U: full value
 ```
@@ -425,7 +427,7 @@ sequenceDiagram
             S->>A: target runs with reference_example_id (multipart ingest)
             S->>A: feedback from client-side evaluators
         end
-        S->>A: PATCH /langsmith/sessions/{id} with end_time
+        S->>A: PATCH /langsmith/sessions/{id} with final metadata (no end_time)
     else orrery runner
         U->>A: POST /api/v1/experiments (dataset, version, target, evaluators)
         A->>P: create the experiment project
@@ -436,7 +438,7 @@ sequenceDiagram
         Q->>Q: enqueue the experiment's evaluator jobs for that run
     end
     Note over A,Q: evaluator rules attached to the dataset also enqueue jobs for experiment runs
-    U->>A: GET /api/v1/experiments/compare?ids=...
+    U->>A: POST /api/v1/experiments/compare (experiment ids)
     A->>C: per-example join of root runs and feedback, aggregates
     A-->>U: side-by-side rows and aggregate scores
 ```
@@ -475,9 +477,9 @@ A run is a sequence of events appended to `run_events`. Event kinds:
 
 | Kind | Produced by |
 | --- | --- |
-| `start` | LangSmith `POST /runs` and `post` operations |
-| `update` | LangSmith `PATCH /runs/{id}` and `patch` operations; late token usage or metadata |
-| `end` | Any event that completes the run; a completed OTel span is a single `end` event carrying every field |
+| `start` | LangSmith `POST /runs` and `post` operations (also when they carry `end_time`) |
+| `update` | A LangSmith `PATCH /runs/{id}` or `patch` operation without `end_time` (the SDKs always set it, so this comes from other clients); late token usage or metadata |
+| `end` | A LangSmith `PATCH /runs/{id}` or `patch` operation with `end_time` (every SDK patch); a completed OTel span is a single `end` event carrying every field |
 | `heartbeat` | Reserved for long-running runs ([section 16.1](#161-ai-workers-and-multi-agent-traces)); carries the run identity and optionally a partial snapshot |
 
 Every event carries the run identity (`workspace_id`, `project_id`, `trace_id`,
@@ -531,12 +533,12 @@ the LangSmith SDK sends the full value on every patch.
 | Field | Derivation |
 | --- | --- |
 | `status` | `error` if `error` is set; `success` if `end_time` is set; else `pending`. Later: `zombie` for heartbeat-enabled runs whose heartbeat is older than the project TTL |
-| `latency` | `end_time - start_time` |
+| `latency_ms` | `end_time - start_time` in milliseconds, at least 0 |
 | `is_root`, depth | `parent_run_id` is null; depth from `dotted_order` or the parent chain |
 | `thread_id` | First present of metadata `thread_id`, `session_id`, `conversation_id` (LangSmith's thread keys), OTel `session.id`, `gen_ai.conversation.id`, `langfuse.session.id` |
 | Tokens | LangSmith `usage_metadata` / `extra` token fields, OTel `gen_ai.usage.*`, OpenInference `llm.token_count.*` |
 | Cost | The cost the client reported if any; else tokens times the model price from a per-workspace price table seeded with defaults |
-| `first_ingested_at`, `last_ingested_at`, `last_event_time`, `last_heartbeat_time`, `event_count` | Aggregated from events; used by rule watermarks, live views and zombie detection |
+| `first_received_at`, `last_received_at`, `first_event_time`, `last_event_time`, `last_heartbeat_at`, `last_heartbeat_received_at`, `event_count`, `has_start` | Aggregated from events; used by rule watermarks, live views and zombie detection ([data model 5.5](contracts/data-model.md#55-derived-fields)) |
 
 **Open question:** the source and update process for default model prices.
 
@@ -592,8 +594,9 @@ event path.
 
 ### 6.5 Payload offload
 
-- At ingest, each of `inputs`, `outputs`, `events`, `extra` and `error` larger
-  than **64 KiB** (serialized) is written to the blob store. The event row keeps
+- At ingest, each of `inputs`, `outputs`, `events`, `extra`, `error` and
+  `serialized` larger than **64 KiB** (serialized) is written to the blob
+  store. The event row keeps
   a pointer, the size, a BLAKE3 hash and a truncated **preview** (default
   8 KiB, cut on a UTF-8 boundary, JSON unicode escapes normalized for search).
 - Fields at or below the threshold are stored inline in full.
@@ -700,7 +703,11 @@ foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema
   belongs to a workspace (directly or through its parent); every ClickHouse
   sort key starts with `workspace_id`; blob keys start with the workspace.
 - **API keys** are scoped to one workspace and sent as `x-api-key` (what the
-  LangSmith SDK sends) or `Authorization: Bearer`. Format `orr_<key_id>_<secret>`
+  LangSmith SDK sends) or, on `/api/v1` and the OTLP endpoints,
+  `Authorization: Bearer`. The other `/langsmith` routes answer a Bearer token
+  with 401, as LangSmith's own OAuth profiles are not supported
+  ([LangSmith compatibility 2.1](contracts/langsmith-compat.md#21-headers-the-sdks-send)).
+  Format `orr_<key_id>_<secret>`
   (the prefix makes leaked keys easy to scan for). Only a SHA-256 hash of the
   secret is stored; the key is shown once at creation.
 - **Scope enforcement:** authentication yields a `WorkspaceScope` value, and the
@@ -775,11 +782,13 @@ workers reach it only through the worker API ([ADR 0004](adr/0004-postgres-for-m
 Hatchet: keyed rate limits with token-weighted units, round-robin fairness
 across groups, retries that honor `Retry-After`, idempotent results.
 
-**`jobs` table (sketch):** `id`, `workspace_id`, `kind` (`evaluate_run`,
-`run_experiment_target`, ...), `payload` (JSON), `status` (`queued`, `leased`,
-`succeeded`, `failed`), `priority`, `fairness_key`, `rate_limit_keys`,
-`estimated_units`, `attempts`, `max_attempts`, `run_after`, `lease_owner`,
-`lease_expires_at`, `idempotency_key` (unique), `last_error`, timestamps.
+**`jobs` table** (`crates/orrery-meta/migrations/0004_job_queue.sql`):
+`id`, `workspace_id`, `kind` (`evaluate_run`, `run_experiment_target`, ...),
+`payload` (JSON), `status` (`queued`, `leased`, `succeeded`, `failed`,
+`cancelled`), `priority`, `fairness_key` (references `job_groups`),
+`rate_limit_keys`, `estimated_units`, `attempts`, `max_attempts`,
+`run_after`, `locked_by`, `locked_until`, `idempotency_key` (unique per
+workspace), `last_error`, `result`, timestamps.
 
 **Lease (one transaction):** only job rows are locked with `SKIP LOCKED`;
 a group row is never held for the transaction, so concurrent leases of one
@@ -878,19 +887,23 @@ v1 keeps strict classes; the policy is to be chosen with measured workloads.
 
 Mounted at `/langsmith`, so the SDK is configured with
 `LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith`. Paths and JSON shapes
-mirror LangSmith; nothing orrery-specific is added under this prefix. Handlers
+mirror LangSmith; nothing orrery-specific is added under this prefix except
+the download route of attachment URLs. Handlers
 are thin adapters onto the same services the orrery API uses.
 
-| Group | Endpoints (initial list) |
+| Group | Endpoints (summary; the contract has the full list and priorities) |
 | --- | --- |
 | Info | `GET /info` returning `version`, `batch_ingest_config` and `instance_flags` (with the flags the pinned SDK reads, such as zstd support) |
-| Runs | `POST /runs`, `PATCH /runs/{run_id}`, `POST /runs/batch`, `POST /runs/multipart`, `GET /runs/{run_id}`, `POST /runs/query`, `POST /runs/stats` |
+| Runs | `POST /runs`, `PATCH /runs/{run_id}`, `POST /runs/batch`, `POST /runs/multipart`, `GET /runs/{run_id}`, `POST /runs/query` |
 | Projects (sessions) | `POST /sessions`, `GET /sessions`, `GET /sessions/{id}`, `PATCH /sessions/{id}`, `DELETE /sessions/{id}` |
 | Feedback | `POST /feedback`, `GET /feedback`, `GET /feedback/{id}`, `PATCH /feedback/{id}`, `DELETE /feedback/{id}`, plus `feedback.*` multipart parts |
-| Datasets and examples | `POST/GET/PATCH/DELETE /datasets`, dataset versions and tags, `POST /examples`, `POST /examples/bulk`, `GET /examples`, `GET/PATCH/DELETE /examples/{id}` |
-| Experiments (`evaluate()`) | Sessions with `reference_dataset_id`, runs with `reference_example_id`, feedback, session end |
-| Annotation queues | The queue endpoints the SDK exposes (create, list, add runs, read items) |
+| Datasets and examples | `POST/GET/DELETE /datasets`, dataset versions and tags, the multipart `/v1/platform/datasets/{id}/examples` endpoints, the legacy JSON `POST /examples`, `POST /examples/bulk`, `PATCH /examples/{id}`, `PATCH /examples/bulk`, `GET /examples`, `GET/DELETE /examples/{id}`, attachment downloads |
+| Experiments (`evaluate()`) | Sessions with `reference_dataset_id`, runs with `reference_example_id`, feedback, the final session PATCH |
 | OTel | `POST /otel/v1/traces` |
+
+P2 (501 until implemented): `POST /runs/stats`, the SDK's annotation-queue
+endpoints (orrery's queues are managed through `/api/v1` in v1), prompt hub,
+sharing and the v2 (SmithDB) resources, among others.
 
 The endpoint-by-endpoint contract, with priorities, is
 [docs/contracts/langsmith-compat.md](contracts/langsmith-compat.md); the
