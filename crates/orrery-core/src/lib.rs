@@ -2,3 +2,8 @@
 //!
 //! Runs, run events, traces, projects, feedback, datasets and the other core
 //! concepts are defined here, independent of any storage engine or transport.
+//! The semantics follow `docs/contracts/data-model.md`; storage engines
+//! implement them and are tested against the reference implementations in
+//! this crate.
+
+pub mod error;
