@@ -1489,6 +1489,7 @@ dependencies = [
  "orrery-core",
  "orrery-meta",
  "orrery-storage",
+ "serde_json",
  "tempfile",
  "tokio",
  "tower",

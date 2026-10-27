@@ -3,8 +3,10 @@
 //! A single binary runs every server role. `--role all` (the default) runs
 //! everything in one process for local development; the other roles let a
 //! deployment scale API, ingest and worker processes independently.
-//! `orrery migrate` applies the schema migrations and exits.
+//! `orrery migrate` applies the schema migrations and exits; `orrery admin`
+//! creates organizations, workspaces and API keys.
 
+pub mod admin;
 mod app;
 pub mod config;
 
@@ -69,10 +71,16 @@ pub struct Cli {
 }
 
 /// A one-off command instead of the server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Subcommand)]
+#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
 pub enum Command {
     /// Apply pending ClickHouse and Postgres schema migrations, then exit.
     Migrate,
+    /// Create organizations, workspaces and API keys in Postgres.
+    Admin {
+        /// The admin command.
+        #[command(subcommand)]
+        command: admin::AdminCommand,
+    },
 }
 
 /// Serves `router` on `listener` until `shutdown` resolves, then lets the
@@ -92,6 +100,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let config = cli.settings.resolve()?;
     match cli.command {
         Some(Command::Migrate) => migrate(&config).await,
+        Some(Command::Admin { command }) => {
+            admin::run(&config, command, &mut std::io::stdout().lock()).await
+        }
         None => run_server(config).await,
     }
 }
