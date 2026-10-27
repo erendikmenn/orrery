@@ -176,7 +176,7 @@ flowchart LR
 | `crates/orrery-core` | Domain types shared by every crate: ids, run events, merge semantics, filter AST, feedback, errors |
 | `crates/orrery-storage` | The `Storage` trait and its ClickHouse implementation; owns all ClickHouse SQL and the schema migrations for ClickHouse |
 | `crates/orrery-meta` | Postgres metadata store (sqlx, migrations) |
-| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments |
+| `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs |
 | `crates/orrery-ingest` | LangSmith-compatible and OTLP decoding, attribute normalization, offload, archive, group commit |
 | `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, UI assets |
 | `crates/orrery-queue` | Postgres-backed job queue: enqueue, fair rate-limited lease, completion, retries, reaper |
@@ -233,31 +233,47 @@ milestones add.
 | `ORRERY_CLICKHOUSE_USER`, `ORRERY_CLICKHOUSE_PASSWORD` | ClickHouse credentials (the password is a secret) | `orrery` / `orrery-dev` |
 | `ORRERY_CLICKHOUSE_DATABASE` | Database holding orrery's tables (created by the migrations) | `orrery` |
 | `ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS` | Server-side time limit of one query (`max_execution_time`), at least 1,000 | `30000` |
-| `ORRERY_WRITER_MAX_BATCH_ROWS`, `ORRERY_WRITER_MAX_BATCH_BYTES`, `ORRERY_WRITER_FLUSH_INTERVAL_MS` | Group commit: a group is inserted at this many rows or bytes, or this long after its first write | `100000`, 8 MiB, `250` |
-| `ORRERY_WRITER_BUFFER_BYTES` | Bytes of queued and in-flight writes before writers wait (or get 429/503) | 256 MiB |
-| `ORRERY_WRITER_CONCURRENCY` | Inserts running at once ([benchmarks](benchmarks.md)) | `8` |
+| `ORRERY_WRITER_MAX_BATCH_ROWS`, `ORRERY_WRITER_MAX_BATCH_BYTES`, `ORRERY_WRITER_FLUSH_INTERVAL_MS` | Group commit: a group is inserted at this many rows or bytes, or this long after its first write. The archive's group commit uses the same bytes and interval, so a request waits about as long for both | `100000`, 8 MiB, `250` |
+| `ORRERY_WRITER_BUFFER_BYTES` | Bytes of queued and in-flight writes before writers wait (or get 429/503); the trace writer and the archive writer each have a budget of this size | 256 MiB |
+| `ORRERY_WRITER_CONCURRENCY` | Inserts (and archive segment writes) running at once ([benchmarks](benchmarks.md)) | `8` |
 | `ORRERY_DATABASE_URL` | Postgres connection URL (a secret: it may hold the password) | `postgres://...@127.0.0.1:15432/orrery` |
 | `ORRERY_DATABASE_MAX_CONNECTIONS` | Postgres pool size | `10` |
 | `ORRERY_MIGRATE` | Apply pending ClickHouse and Postgres migrations at startup | on in the `all` role, off otherwise |
-| `ORRERY_BLOB_URL` | Blob store root (`file://` or `s3://`); *validated* | `file://./.orrery/blobs` |
+| `ORRERY_BLOB_URL` | Blob store root: `file://<path>` (created if missing; every write is fsynced before it returns) or `s3://<bucket>[/<prefix>]`, whose region, endpoint (for S3-compatible services) and credentials come from the standard `AWS_*` variables (`AWS_REGION`, `AWS_ENDPOINT_URL`, `AWS_ALLOW_HTTP`, static keys, web identity, ECS and instance credentials) | `file://./.orrery/blobs` |
 | `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener; *validated* | `127.0.0.1:4317` |
 | `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption; *validated* | none (required once a credential is stored) |
-| `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused on other listeners; *validated* | `local` when listening on loopback |
+| `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused on other listeners ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
 | `ORRERY_WORKER_TOKEN` | Shared secret for the worker API, at least 32 characters; required in the `api` role; *validated* | generated per process in `all` mode |
-| `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists; *validated* | unset |
-| `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs); *validated* | the request's scheme and host |
-| `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; *validated* | generated per process in `all` mode |
+| `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
+| `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
+| `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads | generated per process in `all` mode |
 
 Commands are subcommands next to the server flags, which are global and may
-come before or after them: `orrery migrate` applies the ClickHouse and
-Postgres migrations and exits (implemented). Planned: archive replay
-(`replay`), OpenAPI export (`openapi`), and tenancy bootstrap (section 7):
-`admin create-organization`, `admin create-workspace` and
-`admin create-api-key`, which write to Postgres directly and print a new key
-once.
+come before or after them:
 
-On SIGTERM or Ctrl-C the HTTP server stops taking requests, then the storage
-writer stores every buffered write before the process exits.
+- `orrery migrate` applies the ClickHouse and Postgres migrations and exits.
+- `orrery admin create-organization --name <name>`,
+  `orrery admin create-workspace [--organization <id>] --name <name>` (the
+  default organization when omitted) and
+  `orrery admin create-api-key --workspace <id> --name <name> [--expires-at <RFC 3339>]`
+  create tenants outside local mode ([section 7](#7-tenancy-and-auth)). They
+  write to Postgres directly (a migrated schema is required) and print one
+  JSON object on stdout; `create-api-key` prints the new key there, once.
+  Logs always go to stderr.
+- Planned: archive replay (`replay`) and OpenAPI export (`openapi`).
+
+Startup connects to every store and fails fast when Postgres does not
+answer or the blob store refuses a write (ClickHouse connections open
+lazily; `/readyz` reports them), registers `ORRERY_BOOTSTRAP_API_KEY` when
+no organization exists, resolves the local-mode default workspace
+(creating it on first start), and starts the archive writer. Archive
+segment keys carry a node id: `$HOSTNAME` (the pod name on Kubernetes)
+lowercased with other characters than `[a-z0-9-]` replaced, else
+`orrery-` and 8 random hex digits.
+
+On SIGTERM or Ctrl-C the HTTP server stops taking requests, then the
+archive writer and the storage writer store every buffered write, and the
+Postgres pool closes, before the process exits.
 
 ## 5. Request flows
 
@@ -638,6 +654,27 @@ event path.
   the pointer format and the keys of attachments and example payloads are in
   [data model section 8](contracts/data-model.md#8-payloads-offload-and-archive).
 - The UI and API return previews in lists and fetch full values on demand.
+  A read checks that the pointer's key belongs to the caller's workspace,
+  never decompresses more than the pointer's size (so a corrupt or hostile
+  blob cannot exhaust memory) and verifies the size and BLAKE3 hash.
+- Attachments stream in and out: up to 8 MiB is written with one request,
+  larger uploads become multipart uploads of 8 MiB parts (four in flight),
+  so an upload never has to fit in memory.
+- **The `BlobStore` interface** is a concrete type in `orrery-blob` over
+  `object_store`'s `ObjectStore` trait, which already abstracts the
+  backends (local filesystem, S3 and S3-compatible services, memory for
+  tests); `orrery-blob` adds the key layout, the offload format, the
+  archive and URL signing. The local filesystem backend fsyncs every write
+  (file and directory) before it returns, so acknowledged data survives a
+  crash. The S3 backend uses orrery's own HTTP client (hyper with rustls on
+  ring and the operating system's root certificates, like the Postgres
+  driver) instead of `object_store`'s reqwest client, whose rustls setup
+  adds aws-lc-rs and a platform verifier that depends (on some targets) on
+  `webpki-root-certs`, licensed CDLA-Permissive-2.0 and so refused by the
+  license policy ([ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md),
+  [ADR 0011](adr/0011-license-exceptions-and-automated-license-checks.md));
+  retries (5 within 30 s), request signing and credentials stay with
+  `object_store`.
 
 **Open question:** content-addressed blob storage (deduplicating repeated
 system prompts and chat histories by BLAKE3). The hash is recorded from day
@@ -654,6 +691,19 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
 
 - Segments are written by the group commit:
   `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst`.
+  The archive writer (`orrery-blob`) collects the records of concurrent
+  requests and flushes a group at 8 MiB, 10,000 records or 250 ms after its
+  first record (the `ORRERY_WRITER_*` tuning), as one segment per workspace
+  and receive hour, written in parallel. A request's append returns once
+  its segment is stored; a failed segment fails only its own records.
+  Queued records hold a byte budget, so a full buffer makes ingest wait or
+  answer 429/503.
+- **Durability.** Each segment is written once, under a fresh UUIDv7 key,
+  with one atomic put (a staged file renamed into place and fsynced on the
+  local filesystem, one PUT on S3), so it is never partially visible and
+  never overwritten. A crash loses only records that were not
+  acknowledged, which the clients retry; shutdown writes every queued
+  record first.
 - A segment is a zstd-compressed sequence of length-prefixed records. Each
   record is a JSON envelope (archive format version, `request_id`, receive
   time, workspace, protocol, content type and encoding, the `seq` block
@@ -711,7 +761,7 @@ runs tables, thread tables and experiment comparisons.
 
 | Table | Purpose |
 | --- | --- |
-| `organizations`, `workspaces` | Tenancy hierarchy |
+| `organizations`, `workspaces` | Tenancy hierarchy; the first organization and the first workspace of each organization are the defaults (`is_default`) |
 | `projects` | Tracing projects and experiments (`kind`, `reference_dataset_id`, heartbeat TTL later) |
 | `api_keys` | Workspace-scoped keys: id, prefix, SHA-256 of the secret, created/last used/revoked |
 | `workspace_keys` | Wrapped per-workspace data-encryption keys |
@@ -728,6 +778,20 @@ queue logic, not its DDL); ClickHouse migrations are owned by `orrery-storage`.
 Tenant rows reference each other through composite `(id, workspace_id)`
 foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema)).
 
+`orrery-meta` exposes one repository per table group on a `MetaStore`
+(organizations, workspaces, projects, API keys so far); every tenant-owned
+read and write takes a `WorkspaceScope`. Queries are checked at run time,
+not with sqlx's `query!` macros: those need a database, or offline query
+data regenerated with `sqlx-cli` after every query or migration change, to
+build, while `just check` and CI's check job run without containers.
+Instead every statement is executed by the integration tests against the
+real schema, which also covers constraints, triggers and row semantics that
+compile-time checks cannot. SQL text is always a `&'static str` (sqlx 0.9
+refuses other strings without an explicit `AssertSqlSafe`) and every value
+a bind parameter. sqlx uses rustls with ring and the system's root
+certificates (`tls-rustls-ring-native-roots`), avoiding the
+CDLA-Permissive-2.0 `webpki-roots`.
+
 ## 7. Tenancy and auth
 
 - **Hierarchy:** organization > workspaces > projects. Every metadata row
@@ -738,16 +802,44 @@ foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema
   `Authorization: Bearer`. The other `/langsmith` routes answer a Bearer token
   with 401, as LangSmith's own OAuth profiles are not supported
   ([LangSmith compatibility 2.1](contracts/langsmith-compat.md#21-headers-the-sdks-send)).
-  Format `orr_<key_id>_<secret>`
-  (the prefix makes leaked keys easy to scan for). Only a SHA-256 hash of the
-  secret is stored; the key is shown once at creation.
+  Format `orr_<key_id>_<secret>`: `orr_` and 12 random base32 characters
+  (60 bits, the public prefix, which makes leaked keys easy to scan for and
+  selects the row), then 32 random bytes in base64url. Only a SHA-256 hash of
+  the secret is stored; the key is shown once at creation. One SHA-256 is
+  enough because the secret has 256 bits of entropy: it cannot be
+  brute-forced from its hash, and a slow password hash (Argon2, bcrypt)
+  would only add latency to every request without adding security (those
+  protect low-entropy, human-chosen passwords; a pepper adds nothing for the
+  same reason). The stored hash is compared in constant time, before
+  revocation and expiry are looked at, so a caller without the secret
+  learns nothing about the key.
+- **Key lookups are cached** per process by prefix for 10 seconds (records
+  only, never presented keys, so a wrong secret is still refused), keeping
+  Postgres off the ingest hot path. A key revoked through another process
+  therefore keeps working there for up to 10 seconds; the process that
+  revokes it forgets it at once. A key's `last_used_at` is written in the
+  background at most once a minute per process. An unreachable Postgres is
+  answered with 503 (retryable), never 401.
 - **Scope enforcement:** authentication yields a `WorkspaceScope` value, and the
   storage and metadata APIs require it as a parameter, so an unscoped query does
-  not compile. Integration tests check that one workspace cannot read another's
-  data.
+  not compile. Handlers in `orrery-api` take the authenticated `Tenant` as an
+  argument (an axum extractor that rejects the request before the handler
+  runs) and pass its scope on; minting a scope anywhere else in that crate
+  is a clippy error (`disallowed-methods` in `crates/orrery-api/clippy.toml`)
+  unless explicitly allowed, which only authentication and the signed
+  attachment download do. Integration tests check that one workspace cannot
+  read another's data.
+- **Workspace headers:** `/api/v1` reads `X-Workspace-Id`, the LangSmith
+  routes `X-Tenant-Id` (what the SDKs send when `LANGSMITH_WORKSPACE_ID` is
+  set). With a key, a header naming another workspace than the key's is 403;
+  a value that is not a UUID is 400 on `/api/v1` and 403 on `/langsmith`
+  (which never answers 400 or 404 for it).
 - **Local mode** (`ORRERY_AUTH=local`, only allowed when listening on
   loopback): requests without a key act in the default organization and
-  workspace created on first start. Keys still work and are still checked.
+  workspace created on first start: the first organization ever created and
+  its first workspace, however they were created (database triggers mark
+  them). The workspace header selects another workspace of the default
+  organization (403 for any other). Keys still work and are still checked.
 - **Default project:** every workspace has a tracing project named `default`,
   created with the workspace by a database trigger, however the workspace is
   created. Runs without a project go to it, and the LangSmith SDKs need at
@@ -756,7 +848,11 @@ foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema
   deployment that listens on `0.0.0.0` (Docker, EKS) gets its first
   organization, workspace and key from `orrery admin create-organization`,
   `create-workspace` and `create-api-key` (run inside the deployment, against
-  Postgres), or from `ORRERY_BOOTSTRAP_API_KEY` at first start. Further keys
+  Postgres; [section 4](#configuration)), or from `ORRERY_BOOTSTRAP_API_KEY`
+  at first start: when no organization exists, startup creates a `default`
+  organization and workspace and registers the key, under a transaction-wide
+  advisory lock, so replicas starting together create one tenant. Once any
+  organization exists the setting is ignored, so it can stay set. Further keys
   of a workspace are created through `POST /api/v1/api-keys` with an existing
   key of that workspace. `POST /api/v1/workspaces` is local-mode only in v1:
   API keys are workspace-scoped and there is no organization-level principal
@@ -1000,7 +1096,13 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
   through the API and is stored encrypted.
 - Integration tests isolate themselves with fresh workspace ids (and fresh
   ClickHouse databases where schema changes are tested), so they can run in
-  parallel against one container set.
+  parallel against one container set. Crates above the metadata store get a
+  fresh, migrated Postgres database from `orrery_meta::testing` (feature
+  `testing`), so they never issue Postgres SQL themselves.
+- The blob store is tested on temporary directories and in memory; its S3
+  backend runs against an S3-compatible server when `ORRERY_TEST_S3_URL`
+  and the `AWS_*` variables are set (none is part of the compose file, so
+  the test does nothing otherwise).
 - `just lint` also checks the license of every Rust, Python and UI dependency
   against the policy of [ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)
   and the exceptions of [ADR 0011](adr/0011-license-exceptions-and-automated-license-checks.md).
@@ -1013,7 +1115,7 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Eval workers | `orrery-worker` process | Python worker Deployment autoscaled on queue depth |
 | ClickHouse | `clickhouse/clickhouse-server:26.8` in docker compose on `127.0.0.1:18123` | ClickHouse Cloud or self-managed ClickHouse |
 | Postgres | `postgres:18-alpine` in docker compose on `127.0.0.1:15432` | RDS / Aurora PostgreSQL |
-| Blob store | Local filesystem under `./.orrery/` (gitignored) | S3 (payloads, attachments, archive) with lifecycle rules |
+| Blob store | Local filesystem under `./.orrery/` (gitignored) | S3 (payloads, attachments, archive) with lifecycle rules, including one that aborts incomplete multipart uploads (a crash mid-upload leaves one behind) |
 | Secrets | `ORRERY_MASTER_KEY` from the environment | KMS-wrapped DEKs; bootstrap secrets from a secrets manager; workload identity for S3 and KMS |
 | Traffic | Direct | Load balancer routing by path prefix; gRPC on its own listener |
 | Tenancy | One organization and workspace by default | Pool model: shared clusters, `workspace_id` everywhere; silo or BYOC for regulated customers later |
@@ -1038,8 +1140,11 @@ plus blob lifecycle rules).
 - **Traces:** orrery's own spans can be exported over OTLP to an external
   endpoint (off by default). orrery never sends its own traces into the same
   instance by default, to avoid feedback loops.
-- **Health:** `/healthz` (liveness, implemented) and `/readyz` (planned: checks
-  ClickHouse, Postgres and the blob store).
+- **Health:** `/healthz` (liveness: answers `ok` without touching a
+  dependency) and `/readyz` (readiness: checks the trace store, Postgres and
+  the blob store concurrently, two seconds each, and answers 200 or 503 with
+  `{"status", "checks": {"trace_store", "postgres", "blob_store"}}`, each
+  `ok` or `unavailable`, never an error message).
 - **Evaluator cost visibility:** because evaluator executions are traced, the
   cost of evaluation shows up in orrery itself.
 
@@ -1111,8 +1216,8 @@ Collected from the sections above:
 1. Whether `--role all` supervises a local `orrery-worker` subprocess
    ([section 4](#4-the-orrery-binary-and-its-roles)).
 2. Resolved: commands are subcommands next to the global server flags
-   (`orrery migrate`); the admin commands follow the same shape
-   ([section 4](#configuration)).
+   (`orrery migrate`, `orrery admin create-organization|create-workspace|create-api-key`,
+   which print JSON on stdout; [section 4](#configuration)).
 3. Target kinds for orrery's own experiment runner
    ([section 5.5](#55-offline-experiment)).
 4. Resolved: the OTel-to-run id mapping follows the LangSmith SDK's hybrid

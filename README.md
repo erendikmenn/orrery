@@ -20,7 +20,7 @@ and to run calibrated decision-model evaluators on top of them.
 | Data plane and API | Rust (axum, tokio, tonic), one `orrery` binary with `--role all\|api\|ingest\|worker` |
 | Trace storage | ClickHouse (event model: runs are sequences of start/update/end events) |
 | Metadata and job queue | Postgres |
-| Blob store | `object_store` (local filesystem now, S3 later) |
+| Blob store | `object_store` (local filesystem, or S3 and S3-compatible services) |
 | Eval workers | Python 3.12 + uv |
 | UI | React 19 + TypeScript + Vite, TanStack Router/Query, Tailwind CSS v4 |
 
