@@ -176,8 +176,10 @@ Test conventions:
 
 - Rust tests that need ClickHouse or Postgres are marked
   `#[ignore = "needs containers: just test-integration"]` and read connection
-  settings from `ORRERY_CLICKHOUSE_URL` / `ORRERY_DATABASE_URL`, defaulting to
-  the values in `deploy/.env.example`.
+  settings from `ORRERY_CLICKHOUSE_URL` (with `ORRERY_CLICKHOUSE_USER` /
+  `ORRERY_CLICKHOUSE_PASSWORD`) / `ORRERY_DATABASE_URL`, defaulting to the
+  values in `deploy/.env.example`. Tests that apply migrations create a fresh
+  database named `orrery_it_<uuid>` and drop it when they finish.
 - Python end-to-end tests are marked `@pytest.mark.e2e` and use the
   `orrery_endpoint` fixture; they are deselected by plain `pytest`.
 - Tests that call an LLM use the `openrouter_api_key` fixture, which skips

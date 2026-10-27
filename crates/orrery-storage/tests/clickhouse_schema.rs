@@ -1,0 +1,825 @@
+//! Integration tests for the ClickHouse schema and its merge semantics.
+//!
+//! These run against the real ClickHouse from `deploy/docker-compose.yml`
+//! (`just test-integration`). Each test applies the migrations to a fresh
+//! database named `orrery_it_<uuid>` and drops it at the end.
+//!
+//! Connection settings: `ORRERY_CLICKHOUSE_URL`, `ORRERY_CLICKHOUSE_USER`,
+//! `ORRERY_CLICKHOUSE_PASSWORD`, defaulting to `deploy/.env.example`.
+
+use clickhouse::Client;
+use orrery_storage::migrations::{MIGRATIONS, MigrationError, create_database, migrate};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+const PROJECT: &str = "0190f3a0-0000-7000-8000-000000000001";
+const START: &str = "2026-10-27 10:00:00.000001";
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_owned())
+}
+
+fn base_client() -> Client {
+    Client::default()
+        .with_url(env_or("ORRERY_CLICKHOUSE_URL", "http://127.0.0.1:18123"))
+        .with_user(env_or("ORRERY_CLICKHOUSE_USER", "orrery"))
+        .with_password(env_or("ORRERY_CLICKHOUSE_PASSWORD", "orrery-dev"))
+        .with_database("default")
+        .with_setting("output_format_json_quote_64bit_integers", "0")
+}
+
+/// A fresh database with every migration applied.
+struct TestDb {
+    name: String,
+    client: Client,
+}
+
+impl TestDb {
+    async fn new() -> Self {
+        let name = format!("orrery_it_{}", Uuid::new_v4().simple());
+        create_database(&base_client(), &name).await.unwrap();
+        let client = base_client().with_database(name.clone());
+        let report = migrate(&client).await.unwrap();
+        assert_eq!(report.applied.len(), MIGRATIONS.len());
+        Self { name, client }
+    }
+
+    async fn drop(self) {
+        base_client()
+            .query_raw(&format!("DROP DATABASE IF EXISTS {}", self.name))
+            .execute()
+            .await
+            .unwrap();
+    }
+
+    /// Inserts rows into `table` as one INSERT, so they form one part.
+    async fn insert(&self, table: &str, rows: &[Value]) {
+        let body: Vec<String> = rows.iter().map(Value::to_string).collect();
+        self.client
+            .query_raw(&format!(
+                "INSERT INTO {table} FORMAT JSONEachRow\n{}",
+                body.join("\n")
+            ))
+            .execute()
+            .await
+            .unwrap();
+    }
+
+    /// Inserts each event with its own INSERT, so each event is its own part
+    /// and the merge happens across parts, as with real ingest batches.
+    async fn insert_events(&self, events: &[Ev]) {
+        for event in events {
+            self.insert("run_events", std::slice::from_ref(&event.0))
+                .await;
+        }
+    }
+
+    async fn rows(&self, sql: &str, params: &[(&str, String)]) -> Vec<Value> {
+        let mut query = self.client.query_raw(sql);
+        for (name, value) in params {
+            query = query.param(name, value);
+        }
+        let bytes = query
+            .fetch_bytes("JSONEachRow")
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The merged state of one run from `runs_merged`, or `None`.
+    async fn run(&self, workspace: Uuid, run: Uuid) -> Option<Value> {
+        let mut rows = self
+            .rows(
+                "SELECT name, run_type, status, is_root, parent_run_id, end_time, latency_ms, \
+                 tags, metadata, thread_id, inputs_preview, outputs_preview, error_preview, \
+                 total_tokens, toString(total_cost) AS total_cost, has_start, event_count, \
+                 last_heartbeat_at \
+                 FROM runs_merged(workspace_id = {ws:UUID}) WHERE run_id = {run:UUID}",
+                &[("ws", workspace.to_string()), ("run", run.to_string())],
+            )
+            .await;
+        assert!(rows.len() <= 1, "one run must merge to one row: {rows:?}");
+        rows.pop()
+    }
+
+    /// The merged state of one run from `trace_runs` (full payloads).
+    async fn trace_run(&self, workspace: Uuid, trace: Uuid, run: Uuid) -> Option<Value> {
+        let mut rows = self
+            .rows(
+                "SELECT name, status_end, inputs, inputs_ref, outputs, outputs_ref, tags, \
+                 event_count FROM ( \
+                    SELECT *, if(isNotNull(end_time), 'ended', 'open') AS status_end \
+                    FROM trace_runs(workspace_id = {ws:UUID}, trace_id = {trace:UUID}) \
+                 ) WHERE run_id = {run:UUID}",
+                &[
+                    ("ws", workspace.to_string()),
+                    ("trace", trace.to_string()),
+                    ("run", run.to_string()),
+                ],
+            )
+            .await;
+        assert!(rows.len() <= 1, "one run must merge to one row: {rows:?}");
+        rows.pop()
+    }
+}
+
+/// One `run_events` row under construction.
+#[derive(Clone, Debug)]
+struct Ev(Value);
+
+/// An event of run `run` (which is also its trace) in `workspace`.
+fn ev(workspace: Uuid, run: Uuid, kind: &str, event_time: &str, seq: u64) -> Ev {
+    Ev(json!({
+        "workspace_id": workspace,
+        "project_id": PROJECT,
+        "trace_id": run,
+        "run_id": run,
+        "start_time": START,
+        "event_id": Uuid::new_v4(),
+        "seq": seq,
+        "kind": kind,
+        "event_time": event_time,
+        "received_at": event_time,
+        "source": "langsmith",
+        "request_id": Uuid::new_v4(),
+    }))
+}
+
+impl Ev {
+    fn set(mut self, field: &str, value: impl Into<Value>) -> Self {
+        self.obj().insert(field.to_owned(), value.into());
+        self
+    }
+
+    fn tags(self, tags: &[&str]) -> Self {
+        self.set("tags", json!(tags)).set("tags_set", 1)
+    }
+
+    fn metadata(self, metadata: Value) -> Self {
+        self.set("metadata", metadata).set("metadata_set", 1)
+    }
+
+    fn obj(&mut self) -> &mut Map<String, Value> {
+        self.0.as_object_mut().unwrap()
+    }
+}
+
+fn get<'a>(row: &'a Value, field: &str) -> &'a Value {
+    row.get(field)
+        .unwrap_or_else(|| panic!("missing {field} in {row}"))
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn migrations_apply_once_and_reject_edited_history() {
+    let db = TestDb::new().await;
+
+    let tables = db
+        .rows(
+            "SELECT name, engine FROM system.tables WHERE database = {db:String} ORDER BY name",
+            &[("db", db.name.clone())],
+        )
+        .await;
+    let names: Vec<&str> = tables
+        .iter()
+        .map(|t| get(t, "name").as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "feedback",
+            "orrery_schema_migrations",
+            "run_attachments",
+            "run_events",
+            "runs",
+            "runs_merged",
+            "runs_mv",
+            "trace_runs",
+        ]
+    );
+
+    // Re-running is a no-op.
+    let again = migrate(&db.client).await.unwrap();
+    assert!(again.applied.is_empty());
+    assert_eq!(again.already_applied.len(), MIGRATIONS.len());
+
+    // The text indexes exist on the payload columns.
+    let indexes = db
+        .rows(
+            "SELECT name FROM system.data_skipping_indices \
+             WHERE database = {db:String} AND table = 'run_events' AND type = 'text' ORDER BY name",
+            &[("db", db.name.clone())],
+        )
+        .await;
+    assert_eq!(
+        indexes,
+        [
+            json!({"name": "idx_error_text"}),
+            json!({"name": "idx_inputs_text"}),
+            json!({"name": "idx_outputs_text"}),
+        ]
+    );
+
+    // An applied migration whose recorded checksum differs is refused.
+    db.client
+        .query_raw(
+            "INSERT INTO orrery_schema_migrations (version, name, checksum, applied_at) \
+             VALUES (1, 'run_events', 'edited', now64(3) + 1)",
+        )
+        .execute()
+        .await
+        .unwrap();
+    let err = migrate(&db.client).await.unwrap_err();
+    assert!(
+        matches!(err, MigrationError::ChecksumMismatch { version: 1, .. }),
+        "{err}"
+    );
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn open_run_is_visible_and_end_before_start_merges() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+
+    // An open run (start only) is visible as pending.
+    let open = Uuid::new_v4();
+    db.insert_events(&[ev(ws, open, "start", START, 1)
+        .set("name", "open")
+        .set("run_type", "chain")])
+        .await;
+    let row = db.run(ws, open).await.unwrap();
+    assert_eq!(get(&row, "status"), "pending");
+    assert_eq!(get(&row, "end_time"), &Value::Null);
+    assert_eq!(get(&row, "latency_ms"), &Value::Null);
+
+    // The end event arrives before the start event.
+    let run = Uuid::new_v4();
+    let end = ev(ws, run, "end", "2026-10-27 10:00:05.000000", 20)
+        .set("end_time", "2026-10-27 10:00:05.000000")
+        .set("outputs", r#"{"answer":"42"}"#)
+        .set("total_tokens", 7)
+        .set("total_cost", "0.000123");
+    db.insert_events(std::slice::from_ref(&end)).await;
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "status"), "success");
+    assert_eq!(get(&row, "has_start"), 0);
+    assert_eq!(get(&row, "name"), &Value::Null);
+
+    let start = ev(ws, run, "start", START, 10)
+        .set("name", "agent")
+        .set("run_type", "chain")
+        .set("inputs", r#"{"question":"6*7"}"#)
+        .tags(&["a"])
+        .metadata(json!({"thread_id": "t-1"}))
+        .set("thread_id", "t-1");
+    db.insert_events(&[start]).await;
+
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "name"), "agent");
+    assert_eq!(get(&row, "run_type"), "chain");
+    assert_eq!(get(&row, "status"), "success");
+    assert_eq!(get(&row, "is_root"), 1);
+    assert_eq!(get(&row, "end_time"), "2026-10-27 10:00:05.000000");
+    assert_eq!(get(&row, "latency_ms"), 4999.999);
+    assert_eq!(get(&row, "inputs_preview"), r#"{"question":"6*7"}"#);
+    assert_eq!(get(&row, "outputs_preview"), r#"{"answer":"42"}"#);
+    assert_eq!(get(&row, "tags"), &json!(["a"]));
+    assert_eq!(get(&row, "thread_id"), "t-1");
+    assert_eq!(get(&row, "total_tokens"), 7);
+    assert_eq!(get(&row, "total_cost"), "0.000123");
+    assert_eq!(get(&row, "has_start"), 1);
+    assert_eq!(get(&row, "event_count"), 2);
+
+    // The trace view merges the same way and returns full payloads.
+    let detail = db.trace_run(ws, run, run).await.unwrap();
+    assert_eq!(get(&detail, "name"), "agent");
+    assert_eq!(get(&detail, "status_end"), "ended");
+    assert_eq!(get(&detail, "outputs"), r#"{"answer":"42"}"#);
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn duplicates_and_retries_are_idempotent() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+
+    let start = ev(ws, run, "start", START, 1)
+        .set("name", "dup")
+        .set("inputs", r#"{"x":1}"#)
+        .tags(&["t"]);
+    // The identical event delivered twice (an archive replay: same event_id
+    // and seq), then a client retry of the same operation (new request, so
+    // new event_id and seq, same values).
+    let retry = start
+        .clone()
+        .set("event_id", Uuid::new_v4().to_string())
+        .set("seq", 2);
+    db.insert_events(&[start.clone(), start.clone(), retry])
+        .await;
+
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "name"), "dup");
+    assert_eq!(get(&row, "inputs_preview"), r#"{"x":1}"#);
+    assert_eq!(get(&row, "tags"), &json!(["t"]));
+    assert_eq!(get(&row, "status"), "pending");
+    assert_eq!(get(&row, "event_count"), 3);
+
+    // Duplicates inside one insert block merge the same way.
+    let run2 = Uuid::new_v4();
+    let s2 = ev(ws, run2, "start", START, 1).set("name", "block");
+    db.insert("run_events", &[s2.0.clone(), s2.0.clone()]).await;
+    let row = db.run(ws, run2).await.unwrap();
+    assert_eq!(get(&row, "name"), "block");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn nulls_never_overwrite_and_explicit_empty_values_do() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+
+    db.insert_events(&[
+        ev(ws, run, "start", START, 1)
+            .set("name", "keep-me")
+            .set("inputs", r#"{"q":"hi"}"#)
+            .tags(&["a", "b"])
+            .metadata(json!({"k": "v"}))
+            .set("thread_id", "t-9")
+            .set("prompt_tokens", 3),
+        // A later update that provides nothing: every field NULL / unset.
+        ev(ws, run, "update", "2026-10-27 10:00:01.000000", 2),
+        // A later update with explicit nulls in JSON is the same as absent.
+        ev(ws, run, "update", "2026-10-27 10:00:02.000000", 3)
+            .set("name", Value::Null)
+            .set("inputs", Value::Null)
+            .set("prompt_tokens", Value::Null),
+    ])
+    .await;
+
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "name"), "keep-me");
+    assert_eq!(get(&row, "inputs_preview"), r#"{"q":"hi"}"#);
+    assert_eq!(get(&row, "tags"), &json!(["a", "b"]));
+    assert_eq!(get(&row, "metadata"), &json!({"k": "v"}));
+    assert_eq!(get(&row, "thread_id"), "t-9");
+
+    // An explicitly provided empty value is a value: it replaces the old one.
+    db.insert_events(&[ev(ws, run, "update", "2026-10-27 10:00:03.000000", 4)
+        .tags(&[])
+        .metadata(json!({}))
+        .set("name", "")])
+        .await;
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "tags"), &json!([]));
+    assert_eq!(get(&row, "metadata"), &json!({}));
+    assert_eq!(get(&row, "name"), "");
+    assert_eq!(get(&row, "inputs_preview"), r#"{"q":"hi"}"#);
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn update_after_end_applies_and_corrections_win() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+
+    db.insert_events(&[
+        ev(ws, run, "start", START, 1).set("name", "llm-call"),
+        ev(ws, run, "end", "2026-10-27 10:00:05.000000", 2)
+            .set("end_time", "2026-10-27 10:00:05.000000")
+            .set("outputs", r#"{"text":"done"}"#),
+        // Late token usage after the end.
+        ev(ws, run, "update", "2026-10-27 10:00:09.000000", 3)
+            .set("total_tokens", 120)
+            .metadata(json!({"late": "yes"})),
+    ])
+    .await;
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "status"), "success");
+    assert_eq!(get(&row, "end_time"), "2026-10-27 10:00:05.000000");
+    assert_eq!(get(&row, "total_tokens"), 120);
+    assert_eq!(get(&row, "metadata"), &json!({"late": "yes"}));
+    assert_eq!(get(&row, "outputs_preview"), r#"{"text":"done"}"#);
+
+    // A later event that sets end_time again is a correction and wins, even
+    // though its value is earlier. An error set after the end flips status.
+    db.insert_events(&[ev(ws, run, "update", "2026-10-27 10:00:10.000000", 4)
+        .set("end_time", "2026-10-27 10:00:04.000000")
+        .set("error", "Timeout: upstream")])
+        .await;
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "end_time"), "2026-10-27 10:00:04.000000");
+    assert_eq!(get(&row, "status"), "error");
+    assert_eq!(get(&row, "error_preview"), "Timeout: upstream");
+
+    // A heartbeat is recorded without changing fields.
+    db.insert_events(&[ev(ws, run, "heartbeat", "2026-10-27 10:00:11.000000", 5)])
+        .await;
+    let row = db.run(ws, run).await.unwrap();
+    assert_eq!(get(&row, "last_heartbeat_at"), "2026-10-27 10:00:11.000000");
+    assert_eq!(get(&row, "name"), "llm-call");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn same_event_time_ties_break_on_seq_then_event_id() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let t = "2026-10-27 10:00:01.000000";
+
+    // Same event_time: the higher seq wins, whatever the insert order.
+    let run = Uuid::new_v4();
+    db.insert_events(&[
+        ev(ws, run, "update", t, 7).set("name", "seq-7"),
+        ev(ws, run, "update", t, 5).set("name", "seq-5"),
+    ])
+    .await;
+    assert_eq!(get(&db.run(ws, run).await.unwrap(), "name"), "seq-7");
+
+    // A later event_time beats a higher seq (seq only breaks ties).
+    let run2 = Uuid::new_v4();
+    db.insert_events(&[
+        ev(ws, run2, "update", "2026-10-27 10:00:02.000000", 1).set("name", "later-time"),
+        ev(ws, run2, "update", t, 99).set("name", "higher-seq"),
+    ])
+    .await;
+    assert_eq!(get(&db.run(ws, run2).await.unwrap(), "name"), "later-time");
+
+    // Same event_time and seq (two processes): the greater event_id wins.
+    let run3 = Uuid::new_v4();
+    let low = "00000000-0000-4000-8000-000000000001";
+    let high = "ffffffff-0000-4000-8000-000000000001";
+    db.insert_events(&[
+        ev(ws, run3, "update", t, 3)
+            .set("event_id", high)
+            .set("name", "high-id"),
+        ev(ws, run3, "update", t, 3)
+            .set("event_id", low)
+            .set("name", "low-id"),
+    ])
+    .await;
+    assert_eq!(get(&db.run(ws, run3).await.unwrap(), "name"), "high-id");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn every_delivery_order_gives_the_same_state() {
+    let db = TestDb::new().await;
+    let run = Uuid::new_v4();
+    let child = Uuid::new_v4();
+
+    // A start, a partial update, an end and a late update; every permutation
+    // is delivered to its own workspace, one part per event.
+    let events = |ws: Uuid| {
+        vec![
+            ev(ws, run, "start", START, 1)
+                .set("name", "root")
+                .set("run_type", "chain")
+                .set("inputs", r#"{"q":1}"#)
+                .tags(&["v1"]),
+            ev(ws, run, "update", "2026-10-27 10:00:01.000000", 2)
+                .tags(&["v2"])
+                .set("prompt_tokens", 10),
+            ev(ws, run, "end", "2026-10-27 10:00:03.000000", 3)
+                .set("end_time", "2026-10-27 10:00:03.000000")
+                .set("outputs", r#"{"a":2}"#)
+                .set("total_tokens", 30),
+            ev(ws, run, "update", "2026-10-27 10:00:04.000000", 4)
+                .metadata(json!({"score": "1"}))
+                .set("total_tokens", 31),
+        ]
+    };
+    let mut workspaces = Vec::new();
+    for order in permutations(4) {
+        let ws = Uuid::new_v4();
+        let base = events(ws);
+        let delivered: Vec<Ev> = order.iter().map(|&i| base[i].clone()).collect();
+        db.insert_events(&delivered).await;
+        // A child run in the same trace, so the trace view has two runs.
+        db.insert_events(&[ev(ws, child, "end", "2026-10-27 10:00:02.000000", 9)
+            .set("trace_id", run.to_string())
+            .set("parent_run_id", run.to_string())
+            .set("name", "child")
+            .set("end_time", "2026-10-27 10:00:02.000000")])
+            .await;
+        workspaces.push(ws);
+    }
+    assert_eq!(workspaces.len(), 24);
+
+    let expected = json!({
+        "name": "root",
+        "run_type": "chain",
+        "status": "success",
+        "is_root": 1,
+        "parent_run_id": null,
+        "end_time": "2026-10-27 10:00:03.000000",
+        "latency_ms": 2999.999,
+        "tags": ["v2"],
+        "metadata": {"score": "1"},
+        "thread_id": null,
+        "inputs_preview": "{\"q\":1}",
+        "outputs_preview": "{\"a\":2}",
+        "error_preview": null,
+        "total_tokens": 31,
+        "total_cost": null,
+        "has_start": 1,
+        "event_count": 4,
+        "last_heartbeat_at": null,
+    });
+    let check = |label: &'static str| {
+        let db = &db;
+        let workspaces = &workspaces;
+        let expected = &expected;
+        async move {
+            for ws in workspaces {
+                let row = db.run(*ws, run).await.unwrap();
+                assert_eq!(&row, expected, "{label}: workspace {ws}");
+                let child_row = db.run(*ws, child).await.unwrap();
+                assert_eq!(get(&child_row, "is_root"), 0);
+                let trace = db
+                    .rows(
+                        "SELECT run_id, name FROM trace_runs(workspace_id = {ws:UUID}, \
+                         trace_id = {trace:UUID}) ORDER BY start_time, run_id",
+                        &[("ws", ws.to_string()), ("trace", run.to_string())],
+                    )
+                    .await;
+                assert_eq!(trace.len(), 2, "{label}: trace of workspace {ws}");
+            }
+        }
+    };
+    check("before background merges").await;
+
+    // Background merges combine the aggregate states in some order; the
+    // result must not change.
+    db.client
+        .query_raw("OPTIMIZE TABLE runs FINAL")
+        .execute()
+        .await
+        .unwrap();
+    db.client
+        .query_raw("OPTIMIZE TABLE run_events FINAL")
+        .execute()
+        .await
+        .unwrap();
+    check("after OPTIMIZE FINAL").await;
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn tenants_do_not_leak() {
+    let db = TestDb::new().await;
+    let ws_a = Uuid::new_v4();
+    let ws_b = Uuid::new_v4();
+    // The same client-supplied run id in two workspaces.
+    let run = Uuid::new_v4();
+
+    db.insert_events(&[
+        ev(ws_a, run, "start", START, 1)
+            .set("name", "a-run")
+            .set("outputs", r#"{"secret":"alpha"}"#),
+        ev(ws_b, run, "start", START, 2)
+            .set("name", "b-run")
+            .set("outputs", r#"{"secret":"bravo"}"#),
+    ])
+    .await;
+
+    assert_eq!(get(&db.run(ws_a, run).await.unwrap(), "name"), "a-run");
+    assert_eq!(get(&db.run(ws_b, run).await.unwrap(), "name"), "b-run");
+    assert!(db.run(Uuid::new_v4(), run).await.is_none());
+
+    let all_a = db
+        .rows(
+            "SELECT name FROM runs_merged(workspace_id = {ws:UUID})",
+            &[("ws", ws_a.to_string())],
+        )
+        .await;
+    assert_eq!(all_a, [json!({"name": "a-run"})]);
+
+    let detail = db.trace_run(ws_a, run, run).await.unwrap();
+    assert_eq!(get(&detail, "name"), "a-run");
+    assert_eq!(get(&detail, "event_count"), 1);
+
+    // Search is scoped too.
+    let hits = db
+        .rows(
+            "SELECT DISTINCT run_id FROM run_events \
+             WHERE workspace_id = {ws:UUID} AND hasAnyTokens(outputs, ['bravo'])",
+            &[("ws", ws_a.to_string())],
+        )
+        .await;
+    assert!(hits.is_empty(), "{hits:?}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn offloaded_payloads_keep_pointer_and_preview_together() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+    // The pointer format of docs/contracts/data-model.md section 8.2.
+    let pointer = format!(
+        "orrery-blob:v1:70000:{}:payloads/{ws}/2026/10/27/{run}/{}/inputs.json.zst",
+        "ab".repeat(32),
+        Uuid::new_v4()
+    );
+
+    db.insert_events(&[
+        ev(ws, run, "start", START, 1)
+            .set("inputs", r#"{"big":"aaaa"#)
+            .set("inputs_ref", pointer.clone()),
+        ev(ws, run, "end", "2026-10-27 10:00:01.000000", 2)
+            .set("end_time", "2026-10-27 10:00:01.000000")
+            .set("outputs", r#"{"small":true}"#),
+    ])
+    .await;
+    let detail = db.trace_run(ws, run, run).await.unwrap();
+    assert_eq!(get(&detail, "inputs"), r#"{"big":"aaaa"#);
+    assert_eq!(get(&detail, "inputs_ref"), pointer.as_str());
+    assert_eq!(get(&detail, "outputs_ref"), &Value::Null);
+
+    // A later inline value replaces the offloaded one; its (absent) pointer
+    // wins with it.
+    db.insert_events(&[ev(ws, run, "update", "2026-10-27 10:00:02.000000", 3)
+        .set("inputs", r#"{"big":"replaced"}"#)])
+        .await;
+    let detail = db.trace_run(ws, run, run).await.unwrap();
+    assert_eq!(get(&detail, "inputs"), r#"{"big":"replaced"}"#);
+    assert_eq!(get(&detail, "inputs_ref"), &Value::Null);
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn full_text_search_is_case_insensitive_and_uses_the_index() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let hit = Uuid::new_v4();
+    let miss = Uuid::new_v4();
+
+    db.insert_events(&[
+        ev(ws, hit, "end", START, 1).set("outputs", r#"{"text":"The Quick brown Fox"}"#),
+        ev(ws, miss, "end", START, 2).set("outputs", r#"{"text":"lazy dog"}"#),
+    ])
+    .await;
+
+    let found = db
+        .rows(
+            "SELECT DISTINCT run_id FROM run_events \
+             WHERE workspace_id = {ws:UUID} AND hasAllTokens(outputs, ['quick', 'fox'])",
+            &[("ws", ws.to_string())],
+        )
+        .await;
+    assert_eq!(found, [json!({"run_id": hit.to_string()})]);
+
+    let plan = db
+        .rows(
+            "EXPLAIN indexes = 1 SELECT run_id FROM run_events \
+             WHERE workspace_id = {ws:UUID} AND hasAnyTokens(outputs, ['fox'])",
+            &[("ws", ws.to_string())],
+        )
+        .await;
+    let plan_text: String = plan
+        .iter()
+        .map(|line| get(line, "explain").as_str().unwrap().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        plan_text.contains("idx_outputs_text"),
+        "the text index must be used:\n{plan_text}"
+    );
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_and_attachments_replace_by_key() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    let run = Uuid::new_v4();
+    let kept = Uuid::new_v4();
+    let deleted = Uuid::new_v4();
+    let feedback = |id: Uuid, score: f64, version: u64, is_deleted: u8| {
+        json!({
+            "workspace_id": ws,
+            "project_id": PROJECT,
+            "run_id": run,
+            "id": id,
+            "target": "run",
+            "trace_id": run,
+            "key": "correctness",
+            "score": score,
+            "source_type": "api",
+            "created_at": "2026-10-27 10:00:00.000000",
+            "modified_at": "2026-10-27 10:00:00.000000",
+            "version": version,
+            "is_deleted": is_deleted,
+        })
+    };
+    db.insert("feedback", &[feedback(kept, 0.0, 1, 0)]).await;
+    db.insert("feedback", &[feedback(kept, 1.0, 2, 0)]).await;
+    // Re-sending the same version is a no-op.
+    db.insert("feedback", &[feedback(kept, 1.0, 2, 0)]).await;
+    db.insert("feedback", &[feedback(deleted, 0.5, 1, 0)]).await;
+    db.insert("feedback", &[feedback(deleted, 0.5, 2, 1)]).await;
+    // Another workspace's feedback on the same run id stays invisible.
+    let mut other = feedback(Uuid::new_v4(), 0.25, 1, 0);
+    other["workspace_id"] = json!(Uuid::new_v4());
+    db.insert("feedback", &[other]).await;
+
+    let rows = db
+        .rows(
+            "SELECT id, score FROM feedback FINAL \
+             WHERE workspace_id = {ws:UUID} AND run_id = {run:UUID} ORDER BY id",
+            &[("ws", ws.to_string()), ("run", run.to_string())],
+        )
+        .await;
+    assert_eq!(rows, [json!({"id": kept.to_string(), "score": 1})]);
+
+    let attachment = |name: &str, size: u64, seq: u64| {
+        json!({
+            "workspace_id": ws,
+            "project_id": PROJECT,
+            "trace_id": run,
+            "run_id": run,
+            "start_time": START,
+            "name": name,
+            "content_type": "image/png",
+            "size_bytes": size,
+            "blake3": "0".repeat(64),
+            "blob_key": format!("attachments/{ws}/{run}/{name}"),
+            "seq": seq,
+            "received_at": START,
+        })
+    };
+    db.insert("run_attachments", &[attachment("image", 10, 1)])
+        .await;
+    db.insert(
+        "run_attachments",
+        &[attachment("image", 20, 2), attachment("audio", 5, 3)],
+    )
+    .await;
+    let rows = db
+        .rows(
+            "SELECT name, size_bytes FROM run_attachments FINAL \
+             WHERE workspace_id = {ws:UUID} AND trace_id = {run:UUID} ORDER BY name",
+            &[("ws", ws.to_string()), ("run", run.to_string())],
+        )
+        .await;
+    assert_eq!(
+        rows,
+        [
+            json!({"name": "audio", "size_bytes": 5}),
+            json!({"name": "image", "size_bytes": 20}),
+        ]
+    );
+
+    db.drop().await;
+}
+
+/// Every permutation of `0..n`, in lexicographic order.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    fn go(prefix: &mut Vec<usize>, rest: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if rest.is_empty() {
+            out.push(prefix.clone());
+            return;
+        }
+        for i in 0..rest.len() {
+            let item = rest.remove(i);
+            prefix.push(item);
+            go(prefix, rest, out);
+            prefix.pop();
+            rest.insert(i, item);
+        }
+    }
+    let mut out = Vec::new();
+    go(&mut Vec::new(), &mut (0..n).collect(), &mut out);
+    out
+}
