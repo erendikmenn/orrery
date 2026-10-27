@@ -16,6 +16,13 @@
 --      is bumping (UPDATE ... WHERE fairness_key IN (SELECT ... FOR UPDATE
 --      SKIP LOCKED)), so the bump never blocks.
 -- postgres_schema.rs runs these statements with concurrent workers.
+--
+-- Fencing: a lease is identified by (locked_by, attempts), not by the worker
+-- alone (one worker holds up to 32 leases and may lease an expired job
+-- again). Heartbeat, complete and credential calls carry the attempt number
+-- from the lease response and update with
+--   WHERE id = $1 AND status = 'leased' AND locked_by = $2 AND attempts = $3,
+-- so a late call from an expired attempt changes nothing (409).
 
 -- Fairness groups, served round-robin by last_leased_at. Every job belongs
 -- to one: enqueue upserts the group row in the same transaction

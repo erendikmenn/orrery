@@ -416,6 +416,55 @@ async fn concurrent_workers_drain_one_tenant_in_parallel() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_late_completion_from_an_expired_attempt_is_fenced_off() {
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    let job = db.enqueue(ws, "fenced", 1).await.unwrap();
+    let complete = |attempt: i32| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE jobs SET status = 'succeeded', locked_by = NULL, locked_until = NULL, \
+                 finished_at = now(), updated_at = now() \
+                 WHERE id = $1 AND status = 'leased' AND locked_by = $2 AND attempts = $3",
+            )
+            .bind(job)
+            .bind("worker-w")
+            .bind(attempt)
+            .execute(&pool)
+            .await
+            .unwrap()
+            .rows_affected()
+        }
+    };
+
+    // Worker W leases the job (attempt 1); the attempt hangs, the lease
+    // expires and the reaper requeues the job; W leases it again (attempt 2).
+    assert_eq!(lease(&db.pool, "worker-w", 1).await, [job]);
+    sqlx::query(
+        "UPDATE jobs SET status = 'queued', locked_by = NULL, locked_until = NULL WHERE id = $1",
+    )
+    .bind(job)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(lease(&db.pool, "worker-w", 1).await, [job]);
+
+    // The late completion of attempt 1 matches nothing; attempt 2's does.
+    assert_eq!(complete(1).await, 0);
+    assert_eq!(complete(2).await, 1);
+    let status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "succeeded");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn leases_rotate_round_robin_across_tenants() {
     let db = TestDb::new().await;
     let ws_a = db.workspace().await;

@@ -1898,6 +1898,10 @@ paths:
       tags: [Worker]
       operationId: heartbeatJob
       summary: Extend a lease
+      description: |
+        Fenced by the lease: `worker_id` and `attempt` must match the job's
+        current lease, else 409 (the lease expired and the job was requeued
+        or leased again, possibly to the same worker).
       security:
         - WorkerToken: []
       requestBody:
@@ -1906,11 +1910,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [worker_id]
+              required: [worker_id, attempt]
               properties:
                 worker_id:
                   type: string
                   description: The worker holding the lease.
+                attempt:
+                  $ref: '#/components/schemas/LeaseAttempt'
                 extend_seconds:
                   type: integer
                   minimum: 1
@@ -1941,6 +1947,9 @@ paths:
       tags: [Worker]
       operationId: completeJob
       summary: Complete, fail or retry a job
+      description: |
+        Fenced like the heartbeat: a completion from an earlier attempt (a
+        late result after the lease expired) gets 409 and changes nothing.
       security:
         - WorkerToken: []
       requestBody:
@@ -1973,8 +1982,9 @@ paths:
       summary: Get the provider credential of a leased job
       description: |
         Returns the decrypted provider secret, only to the worker that holds
-        the job's current lease (`worker_id`), only for the credential the
-        job references. Never cache, log or trace the response.
+        the job's current lease (`worker_id` and `attempt`), only for the
+        credential the job references. Never cache, log or trace the
+        response.
       security:
         - WorkerToken: []
       parameters:
@@ -1984,6 +1994,12 @@ paths:
           description: The worker holding the lease.
           schema:
             type: string
+        - name: attempt
+          in: query
+          required: true
+          description: The attempt number of the lease (`Job.attempts` from the lease response).
+          schema:
+            $ref: '#/components/schemas/LeaseAttempt'
       responses:
         '200':
           description: The credential with its secret.
@@ -3990,6 +4006,7 @@ components:
           enum: [queued, leased, succeeded, failed, cancelled]
         attempts:
           type: integer
+          description: Attempts so far. In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and credential calls (send it back as `attempt`).
         max_attempts:
           type: integer
         locked_until:
@@ -3998,12 +4015,18 @@ components:
           type: string
         last_error:
           type: [string, 'null']
+    LeaseAttempt:
+      type: integer
+      minimum: 1
+      description: The attempt number of a lease. One worker can hold up to 32 leases and can lease the same job again after its lease expired, so the worker id alone does not identify a lease.
     JobCompletion:
       type: object
-      required: [worker_id, outcome]
+      required: [worker_id, attempt, outcome]
       properties:
         worker_id:
           type: string
+        attempt:
+          $ref: '#/components/schemas/LeaseAttempt'
         outcome:
           type: string
           enum: [succeeded, failed, retry]
