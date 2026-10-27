@@ -150,41 +150,47 @@ Code, comments, commit messages and repository docs are written in English.
 
 ## Running checks
 
-Rust (from the repo root):
+`just` is the entry point (`just` with no arguments lists the recipes):
+
+| Recipe | What it does |
+| --- | --- |
+| `just check` | Everything CI runs without containers: install from lockfiles, lint, unit tests, build. Same as `scripts/check.sh`. **Must pass before every commit.** |
+| `just fmt` | Format Rust, Python and UI code in place. |
+| `just lint` | rustfmt check, clippy (`-D warnings`), ruff, mypy, oxlint + prettier, tsc. |
+| `just test` | Unit tests: `cargo test`, pytest (without `e2e`), vitest. |
+| `just test-integration` | Starts the databases, then runs Rust tests marked `#[ignore]` (`cargo test -- --ignored`). |
+| `just e2e` | Starts the databases and `orrery --role all`, then runs `pytest -m e2e`. |
+| `just dev-up` / `just dev-down` / `just dev-reset` | Start / stop / stop and wipe the local ClickHouse + Postgres. |
+| `just run` | Run `orrery --role all` locally (extra args go to orrery). |
+| `just ui-dev` | Start the Vite dev server. |
+
+Test conventions:
+
+- Rust tests that need ClickHouse or Postgres are marked
+  `#[ignore = "needs containers: just test-integration"]` and read connection
+  settings from `ORRERY_CLICKHOUSE_URL` / `ORRERY_DATABASE_URL`, defaulting to
+  the values in `deploy/.env.example`.
+- Python end-to-end tests are marked `@pytest.mark.e2e` and use the
+  `orrery_endpoint` fixture; they are deselected by plain `pytest`.
+- Tests that call an LLM use the `openrouter_api_key` fixture, which skips
+  when the key is absent.
+
+The underlying commands, if you need to run one directly:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-```
-
-Python:
-
-```sh
 uv run --directory python ruff check
 uv run --directory python ruff format --check
 uv run --directory python mypy
 uv run --directory python pytest
-```
-
-UI:
-
-```sh
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui lint
+pnpm --dir ui typecheck
 pnpm --dir ui test --run
 pnpm --dir ui build
-```
-
-Local databases:
-
-```sh
 docker compose -f deploy/docker-compose.yml up -d --wait
 docker compose -f deploy/docker-compose.yml down
-```
-
-End-to-end tests (pytest tests marked `e2e`, deselected by default):
-
-```sh
-scripts/e2e.sh        # starts databases + orrery, then runs `pytest -m e2e`
+scripts/e2e.sh
 ```

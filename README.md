@@ -36,5 +36,15 @@ scripts/  helper scripts (e.g. check.sh)
 
 ## Getting started
 
+Requirements: Rust 1.94+, Python 3.12 with uv, Node 22.12+ with pnpm, Docker
+and [just](https://github.com/casey/just).
+
+```sh
+just check     # install deps, lint, unit tests, build (what CI runs)
+just dev-up    # start local ClickHouse + Postgres
+just run       # run orrery with every role in one process on 127.0.0.1:8484
+just ui-dev    # start the UI dev server
+```
+
 Contributor and agent conventions (commit rules, checks, secrets policy) are in
 [AGENTS.md](AGENTS.md). Read it before changing anything.

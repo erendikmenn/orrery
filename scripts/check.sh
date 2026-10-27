@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Runs every check CI runs that needs no containers. `just check` calls this
+# script, and so does CI, so the two cannot drift apart.
+#
+# Usage: scripts/check.sh [install|lint|test|build|all]   (default: all)
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+step() {
+  printf '\n==> %s\n' "$*"
+}
+
+require() {
+  for tool in "$@"; do
+    if ! command -v "${tool}" >/dev/null 2>&1; then
+      echo "error: '${tool}' is required but was not found on PATH" >&2
+      exit 1
+    fi
+  done
+}
+
+install_deps() {
+  require uv pnpm
+  step "python: uv sync"
+  uv sync --directory python --locked
+  step "ui: pnpm install"
+  pnpm --dir ui install --frozen-lockfile
+}
+
+lint() {
+  require cargo uv pnpm
+  step "rust: cargo fmt --check"
+  cargo fmt --all --check
+  step "rust: cargo clippy"
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  step "python: ruff check"
+  uv run --directory python --locked ruff check
+  step "python: ruff format --check"
+  uv run --directory python --locked ruff format --check
+  step "python: mypy"
+  uv run --directory python --locked mypy
+  step "ui: lint"
+  pnpm --dir ui lint
+  step "ui: typecheck"
+  pnpm --dir ui typecheck
+}
+
+unit_tests() {
+  require cargo uv pnpm
+  step "rust: cargo test"
+  cargo test --workspace --locked
+  step "python: pytest"
+  uv run --directory python --locked pytest
+  step "ui: vitest"
+  pnpm --dir ui test --run
+}
+
+build() {
+  require cargo pnpm
+  step "rust: cargo build"
+  cargo build --workspace --locked
+  step "ui: vite build"
+  pnpm --dir ui build
+}
+
+case "${1:-all}" in
+  install) install_deps ;;
+  lint) lint ;;
+  test) unit_tests ;;
+  build) build ;;
+  all)
+    install_deps
+    lint
+    unit_tests
+    build
+    printf '\nAll checks passed.\n'
+    ;;
+  *)
+    echo "usage: $0 [install|lint|test|build|all]" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,64 @@
+# orrery task runner. Run `just` to list the recipes.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+compose := "docker compose -f deploy/docker-compose.yml"
+
+# List the available recipes
+default:
+    @just --list --unsorted
+
+# Install Python and UI dependencies from the lockfiles
+install:
+    scripts/check.sh install
+
+# Start local ClickHouse and Postgres and wait until they are healthy
+dev-up:
+    {{ compose }} up -d --wait
+
+# Stop the local databases (data volumes are kept)
+dev-down:
+    {{ compose }} down
+
+# Stop the local databases and delete their data volumes
+dev-reset:
+    {{ compose }} down -v
+
+# Format Rust, Python and UI code in place
+fmt:
+    cargo fmt --all
+    uv run --directory python --locked ruff check --select I --fix
+    uv run --directory python --locked ruff format
+    pnpm --dir ui format
+
+# Run all linters and type checkers
+lint:
+    scripts/check.sh lint
+
+# Run unit tests (no containers needed)
+test:
+    scripts/check.sh test
+
+# Run integration tests against real ClickHouse and Postgres containers
+test-integration: dev-up
+    cargo test --workspace --locked -- --ignored
+
+# Run end-to-end tests against a freshly started orrery (args go to pytest)
+e2e *args:
+    scripts/e2e.sh {{ args }}
+
+# Build the orrery binary and the UI bundle
+build:
+    scripts/check.sh build
+
+# Run everything CI runs without containers (same as scripts/check.sh)
+check:
+    scripts/check.sh
+
+# Start the UI dev server
+ui-dev:
+    pnpm --dir ui dev
+
+# Run orrery locally with every role in one process (args go to orrery)
+run *args:
+    cargo run --locked -p orrery-server -- --role all {{ args }}
