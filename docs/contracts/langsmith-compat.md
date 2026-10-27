@@ -411,8 +411,22 @@ operations without `trace_id`/`dotted_order` (manual `create_run` /
 ### 4.7 Project resolution
 
 - Each operation names its project by `session_id` (wins) or `session_name`.
-  With neither (and no resolvable `address`), the project is `default`
+  A **`post`** with neither (and no resolvable `address`) goes to `default`
   (`RunTree.session_name` defaults to `LANGSMITH_PROJECT` or `"default"`).
+- A **`patch`** with neither names no project, and must not be read as
+  `default`: `Client.update_run` sends `session_id` and `session_name` as
+  `null` unless the caller passes them, and batches the patch whenever
+  `trace_id` and `dotted_order` are set, so `create_run(...,
+  project_name="X")` followed by `update_run(id, trace_id=…,
+  dotted_order=…, outputs=…)` would otherwise split the run into a pending
+  row in X and a finished row in `default`. Its project is completed from
+  the run's stored identity ([data-model.md 3.1](data-model.md#31-run-identity)):
+  the same request's `post` of the run, then the in-process identity cache,
+  then `run_events` by run id. A run that is still unknown (its `post` is in
+  a later request) is deferred: the operation (already archived) is kept
+  and resolved again at each group commit for up to 60 s of receive time,
+  then written to `default` with a warning and a metric
+  (`orrery_ingest_unresolved_project_total`) if the run never appeared.
 - An unknown `session_name` creates a tracing project with that name on first
   use (LangSmith behavior; `evaluate()` relies on it for the `evaluators`
   project). An unknown `session_id` is a 422 for `POST /runs`/`PATCH` and
@@ -799,15 +813,18 @@ JS SDK at the versions above and cover, against a real orrery:
    `/runs/query`.
 7. Distributed tracing: a child posted from a second process before its
    parent.
-8. `list_runs` and `read_run` from the Python SDK on a project ingested
+8. `create_run(..., project_name="X")` followed by a batched
+   `update_run(run_id, trace_id=…, dotted_order=…, outputs=…)` without a
+   project, in the same and in separate batches: one run, in X, finished.
+9. `list_runs` and `read_run` from the Python SDK on a project ingested
    through OTLP (including the SDK's own OTel mode) and on a run whose end
    arrived before its start: every row validates, `dotted_order` reflects
    the parent chain.
-9. Attachments with authentication enabled: an example attachment through
+10. Attachments with authentication enabled: an example attachment through
    `read_example` / `evaluate(..., include_attachments=True)` and a run
    attachment through `read_run` / `list_runs`, from both SDKs, read back
    byte for byte; a tampered or expired token gets 403.
-10. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
+11. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
    by UTF-16 index) and a NUL character (Python) in run inputs, example
    inputs and metadata; the other operations of the same batch are stored,
    JS keeps streaming (no 422), and the values read back with U+FFFD for the

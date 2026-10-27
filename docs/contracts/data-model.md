@@ -68,12 +68,23 @@ Every event carries the run identity, and it is **immutable** for a run:
   of a run must agree on them. They do by construction: the SDKs copy them
   from the run tree into every operation, and `dotted_order` never changes.
 - An event that carries its full identity is stored as is; orrery does **not**
-  look up stored identity for it (no read on the hot ingest path). Batched
-  LangSmith operations and OTLP spans always carry it.
-- An event without full identity (a non-batched `PATCH /runs/{id}` without
-  `trace_id`/`dotted_order`) is completed from the run's stored identity
-  (in-process cache, then `run_events` by `run_id` through the
-  `idx_run_id` bloom filter). An unknown run is rejected with 404.
+  look up stored identity for it (no read on the hot ingest path). OTLP spans
+  and LangSmith `post` operations always carry it (a `post` without a project
+  belongs to `default`).
+- An event without full identity is completed from the run's stored
+  identity: the same request's `post` of the run, then the in-process
+  identity cache, then `run_events` by `run_id` through the `idx_run_id`
+  bloom filter. Two cases:
+  - a non-batched `PATCH /runs/{id}` without `trace_id`/`dotted_order`: an
+    unknown run is rejected with 404;
+  - a LangSmith `patch` without `session_id` and `session_name` (Python's
+    `update_run` sends both as `null` unless the caller passes them, even
+    when it batches the patch): its project is unknown, not `default`. An
+    unknown run is deferred and resolved again at each group commit for up
+    to 60 s of receive time, then written to `default` with a warning
+    ([langsmith-compat.md 4.7](langsmith-compat.md#47-project-resolution)).
+    Replay applies the same rule by receive time, so it resolves the same
+    way.
 - If a producer sends conflicting identity for one run id (for example a
   patch naming another project), the events form separate rows. This is a
   producer error; orrery never merges across identities and logs it.
