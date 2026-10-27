@@ -62,7 +62,7 @@ python/
 ui/                 React SPA (pnpm)
 deploy/             docker compose for local ClickHouse + Postgres
 scripts/            helper scripts (check.sh mirrors `just check`)
-docs/               architecture.md, research/ (the research report)
+docs/               architecture.md, adr/ (decision records), research/
 .github/workflows/  CI definition
 ```
 
@@ -72,7 +72,9 @@ the architecture is based on is committed, verbatim, as
 `docs/research/infrastructure-research.tr.md`.
 
 Read [docs/architecture.md](docs/architecture.md) before making structural
-changes; it describes the target design and its open questions.
+changes; it describes the target design and its open questions. A change that
+alters an architectural decision must update that document and add or
+supersede an ADR in [docs/adr/](docs/adr/README.md) in the same pull request.
 
 ## Toolchain
 

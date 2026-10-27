@@ -3,7 +3,7 @@
 > **Status:** target architecture for v1 (LangSmith core parity), as of
 > 2026-10-27. The repository is still a skeleton; this document describes what
 > is being built and the constraints every change must respect. Decisions are
-> recorded as ADRs under `docs/adr/` (ADR 0001). Anything not yet decided is
+> recorded as ADRs under `docs/adr/` ([ADR 0001](adr/0001-record-architecture-decisions.md)). Anything not yet decided is
 > marked **Open question**.
 
 The infrastructure choices come from the
@@ -1007,4 +1007,5 @@ Collected from the sections above:
 
 ## 19. Architecture decision records
 
-Decisions are recorded as ADRs under `docs/adr/`.
+Decisions are recorded as ADRs under `docs/adr/`; the
+[ADR index](adr/README.md) lists them with their status.

@@ -1,0 +1,46 @@
+# Architecture decision records
+
+This directory records the significant architecture decisions behind orrery
+(see [ADR 0001](0001-record-architecture-decisions.md) for why and how). The
+current design as a whole is described in
+[`docs/architecture.md`](../architecture.md).
+
+## Index
+
+| ADR | Title | Status |
+| --- | --- | --- |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+
+## Writing a new ADR
+
+1. Copy the template below into `NNNN-kebab-case-title.md`, using the next
+   free number.
+2. Fill in every section. List the alternatives you rejected and why.
+3. Add a row to the index above and link the ADR from the relevant section of
+   `docs/architecture.md`.
+4. To change an accepted decision, write a new ADR and set the old one's status
+   to `Superseded by [NNNN](NNNN-kebab-case-title.md)`; do not rewrite the old
+   ADR.
+
+```markdown
+# NNNN. Title in sentence case
+
+- **Status:** Proposed | Accepted | Deprecated | Superseded by [NNNN](NNNN-title.md)
+- **Date:** YYYY-MM-DD
+
+## Context
+
+The forces at play: requirements, constraints, facts, what is uncertain.
+
+## Decision
+
+What we will do, stated concretely.
+
+## Consequences
+
+What becomes easier and what becomes harder, including the risks we accept.
+
+## Alternatives considered
+
+- **Alternative.** Why it was rejected.
+```

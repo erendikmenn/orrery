@@ -54,3 +54,5 @@ Contributor and agent conventions (commit rules, checks, secrets policy) are in
 
 - [Architecture](docs/architecture.md): goals, components, request flows, data
   model and the open questions.
+- [Architecture decision records](docs/adr/README.md): what was decided, why,
+  and which alternatives were rejected.
