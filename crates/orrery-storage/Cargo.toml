@@ -22,5 +22,9 @@ uuid.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 
+[[bench]]
+name = "storage"
+harness = false
+
 [lints]
 workspace = true
