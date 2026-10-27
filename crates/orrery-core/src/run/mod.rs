@@ -9,6 +9,7 @@ mod event;
 mod merge;
 mod payload;
 mod run_type;
+mod view;
 
 pub use event::{
     EventKind, EventSource, MAX_CLOCK_SKEW_MICROS, METADATA_VALUE_MAX_BYTES, RunEvent, RunFields,
@@ -20,3 +21,4 @@ pub use payload::{
     OFFLOAD_THRESHOLD_BYTES, Payload, PayloadField, truncate_chars, truncate_utf8,
 };
 pub use run_type::{InferredRunType, RunType, infer_otlp_run_type};
+pub use view::{Attachment, RunAttachment, RunDetail, RunSummary, list_preview};
