@@ -9,6 +9,7 @@
 pub mod dotted_order;
 pub mod error;
 pub mod feedback;
+pub mod filter;
 pub mod ids;
 pub mod page;
 pub mod patch;
