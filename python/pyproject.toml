@@ -13,8 +13,11 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT"]
 known-first-party = ["orrery_worker", "orrery_e2e"]
 
 [tool.pytest.ini_options]
-addopts = ["--import-mode=importlib", "--strict-markers"]
+# End-to-end tests need a running orrery and are deselected by default;
+# `scripts/e2e.sh` (or `just e2e`) starts one and runs `pytest -m e2e`.
+addopts = ["--import-mode=importlib", "--strict-markers", "-m", "not e2e"]
 testpaths = ["worker/tests", "e2e/tests"]
+markers = ["e2e: needs a running orrery (run with `just e2e`)"]
 
 [tool.mypy]
 python_version = "3.12"

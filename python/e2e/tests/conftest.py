@@ -4,6 +4,15 @@ import pytest
 
 
 @pytest.fixture
+def orrery_endpoint() -> str:
+    """Base URL of the orrery under test; set by ``scripts/e2e.sh``."""
+    endpoint = os.environ.get("ORRERY_E2E_ENDPOINT")
+    if not endpoint:
+        pytest.skip("ORRERY_E2E_ENDPOINT is not set; run the suite with `just e2e`")
+    return endpoint.rstrip("/")
+
+
+@pytest.fixture
 def openrouter_api_key() -> str:
     """The OpenRouter API key; skips the test cleanly when it is not set.
 

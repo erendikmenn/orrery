@@ -182,3 +182,9 @@ Local databases:
 docker compose -f deploy/docker-compose.yml up -d --wait
 docker compose -f deploy/docker-compose.yml down
 ```
+
+End-to-end tests (pytest tests marked `e2e`, deselected by default):
+
+```sh
+scripts/e2e.sh        # starts databases + orrery, then runs `pytest -m e2e`
+```
