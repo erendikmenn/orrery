@@ -34,11 +34,14 @@ pub enum ErrorCode {
     Unavailable,
     /// An unexpected server-side failure (HTTP 500).
     Internal,
+    /// An endpoint of a compatible API that orrery does not implement
+    /// (HTTP 501).
+    NotImplemented,
 }
 
 impl ErrorCode {
     /// Every variant, in declaration order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::InvalidRequest,
         Self::Unauthorized,
         Self::Forbidden,
@@ -49,6 +52,7 @@ impl ErrorCode {
         Self::Overloaded,
         Self::Unavailable,
         Self::Internal,
+        Self::NotImplemented,
     ];
 
     /// The stable string used as the `code` of API error bodies.
@@ -64,6 +68,7 @@ impl ErrorCode {
             Self::Overloaded => "overloaded",
             Self::Unavailable => "unavailable",
             Self::Internal => "internal",
+            Self::NotImplemented => "not_implemented",
         }
     }
 
@@ -80,6 +85,7 @@ impl ErrorCode {
             Self::Overloaded => 429,
             Self::Unavailable => 503,
             Self::Internal => 500,
+            Self::NotImplemented => 501,
         }
     }
 
@@ -158,6 +164,8 @@ mod tests {
         assert_eq!(ErrorCode::NotFound.as_str(), "not_found");
         assert_eq!(ErrorCode::NotFound.http_status(), 404);
         assert_eq!(ErrorCode::Overloaded.http_status(), 429);
+        assert_eq!(ErrorCode::NotImplemented.http_status(), 501);
+        assert!(!ErrorCode::NotImplemented.is_retryable());
         assert_eq!(ErrorCode::Unavailable.to_string(), "unavailable");
         assert!(ErrorCode::Unavailable.is_retryable());
         assert!(!ErrorCode::InvalidRequest.is_retryable());
