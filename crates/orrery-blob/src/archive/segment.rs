@@ -1,0 +1,414 @@
+//! The archive segment format (`docs/contracts/data-model.md` section 8.4).
+//!
+//! A segment is one zstd frame (with a content checksum) holding a
+//! sequence of records. A record is a big-endian `u32` envelope length,
+//! the envelope as JSON, a big-endian `u64` body length and the body bytes
+//! exactly as received (still compressed if they arrived compressed).
+
+use std::io::{Read, Write as _};
+
+use bytes::Bytes;
+use orrery_core::ids::{RequestId, WorkspaceId};
+use orrery_core::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::error::BlobError;
+
+/// The envelope format version written by this build.
+pub const ENVELOPE_VERSION: u32 = 1;
+/// The longest envelope a reader accepts.
+pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
+/// The longest record body a reader accepts.
+pub const MAX_RECORD_BODY_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// What kind of write a record holds, which says how to decode its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ArchiveProtocol {
+    /// `POST /runs/multipart`: the multipart body as received.
+    #[serde(rename = "langsmith-multipart")]
+    LangsmithMultipart,
+    /// `POST /runs/batch`.
+    #[serde(rename = "langsmith-batch")]
+    LangsmithBatch,
+    /// `POST /runs`.
+    #[serde(rename = "langsmith-run")]
+    LangsmithRun,
+    /// `PATCH /runs/{id}`.
+    #[serde(rename = "langsmith-patch")]
+    LangsmithPatch,
+    /// OTLP/HTTP with a protobuf body.
+    #[serde(rename = "otlp-http-protobuf")]
+    OtlpHttpProtobuf,
+    /// OTLP/HTTP with a JSON body.
+    #[serde(rename = "otlp-http-json")]
+    OtlpHttpJson,
+    /// OTLP/gRPC (the protobuf message).
+    #[serde(rename = "otlp-grpc")]
+    OtlpGrpc,
+    /// `POST /feedback`.
+    #[serde(rename = "langsmith-feedback")]
+    LangsmithFeedback,
+    /// `PATCH /feedback/{id}` (the feedback id is in `path`).
+    #[serde(rename = "langsmith-feedback-update")]
+    LangsmithFeedbackUpdate,
+    /// `DELETE /feedback/{id}` (empty body).
+    #[serde(rename = "langsmith-feedback-delete")]
+    LangsmithFeedbackDelete,
+    /// A normalized feedback write of orrery's own API, annotation queues
+    /// or evaluator jobs.
+    #[serde(rename = "orrery-feedback")]
+    OrreryFeedback,
+    /// A tombstone of deleted runs or a deleted project.
+    #[serde(rename = "orrery-delete")]
+    OrreryDelete,
+}
+
+/// The envelope of one archived request. It never holds credentials: the
+/// only request headers it records are the content type and encoding and
+/// the project hint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveEnvelope {
+    /// The request.
+    pub request_id: RequestId,
+    /// When it was received.
+    pub received_at: Timestamp,
+    /// Its workspace.
+    pub workspace_id: WorkspaceId,
+    /// What it is.
+    pub protocol: ArchiveProtocol,
+    /// The request path.
+    pub path: String,
+    /// The `Content-Type` header.
+    pub content_type: Option<String>,
+    /// The `Content-Encoding` header.
+    pub content_encoding: Option<String>,
+    /// The `Langsmith-Project` header.
+    pub project_hint: Option<String>,
+    /// The first `seq` of the request's block.
+    pub seq_base: u64,
+    /// The size of the request's `seq` block.
+    pub seq_count: u32,
+    /// The version of the attribute mapping rules applied at ingest.
+    pub mapping_rules: u32,
+}
+
+/// The JSON form of an envelope.
+#[derive(Serialize, Deserialize)]
+struct WireEnvelope {
+    v: u32,
+    request_id: RequestId,
+    received_at: Timestamp,
+    workspace_id: WorkspaceId,
+    protocol: ArchiveProtocol,
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_encoding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_hint: Option<String>,
+    seq_base: u64,
+    seq_count: u32,
+    mapping_rules: u32,
+}
+
+impl ArchiveEnvelope {
+    /// The envelope as JSON. Fails when it would exceed
+    /// [`MAX_ENVELOPE_BYTES`] (an absurd path or header).
+    pub fn to_json(&self) -> Result<Vec<u8>, BlobError> {
+        let wire = WireEnvelope {
+            v: ENVELOPE_VERSION,
+            request_id: self.request_id,
+            received_at: self.received_at,
+            workspace_id: self.workspace_id,
+            protocol: self.protocol,
+            path: self.path.clone(),
+            content_type: self.content_type.clone(),
+            content_encoding: self.content_encoding.clone(),
+            project_hint: self.project_hint.clone(),
+            seq_base: self.seq_base,
+            seq_count: self.seq_count,
+            mapping_rules: self.mapping_rules,
+        };
+        let json =
+            serde_json::to_vec(&wire).map_err(|_| BlobError::Internal("envelope encoding"))?;
+        if json.len() > MAX_ENVELOPE_BYTES {
+            return Err(BlobError::TooLarge {
+                limit: MAX_ENVELOPE_BYTES as u64,
+            });
+        }
+        Ok(json)
+    }
+
+    fn from_json(json: &[u8]) -> Result<Self, BlobError> {
+        let wire: WireEnvelope =
+            serde_json::from_slice(json).map_err(|_| BlobError::Corrupt("invalid envelope"))?;
+        if wire.v != ENVELOPE_VERSION {
+            return Err(BlobError::Corrupt("unknown envelope version"));
+        }
+        Ok(Self {
+            request_id: wire.request_id,
+            received_at: wire.received_at,
+            workspace_id: wire.workspace_id,
+            protocol: wire.protocol,
+            path: wire.path,
+            content_type: wire.content_type,
+            content_encoding: wire.content_encoding,
+            project_hint: wire.project_hint,
+            seq_base: wire.seq_base,
+            seq_count: wire.seq_count,
+            mapping_rules: wire.mapping_rules,
+        })
+    }
+}
+
+/// One archived request: its envelope and its body as received.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveRecord {
+    /// The envelope.
+    pub envelope: ArchiveEnvelope,
+    /// The body bytes exactly as received.
+    pub body: Bytes,
+}
+
+/// Encodes records (envelope JSON and body) as one segment.
+pub(crate) fn encode(records: &[(Vec<u8>, Bytes)], level: i32) -> Result<Vec<u8>, BlobError> {
+    let failed = |_| BlobError::Internal("segment compression failed");
+    let raw: usize = records.iter().map(|(e, b)| 12 + e.len() + b.len()).sum();
+    let mut encoder =
+        zstd::stream::Encoder::new(Vec::with_capacity(raw / 4 + 64), level).map_err(failed)?;
+    encoder.include_checksum(true).map_err(failed)?;
+    for (envelope, body) in records {
+        let envelope_len =
+            u32::try_from(envelope.len()).map_err(|_| BlobError::Internal("envelope too long"))?;
+        let body_len =
+            u64::try_from(body.len()).map_err(|_| BlobError::Internal("body too long"))?;
+        encoder
+            .write_all(&envelope_len.to_be_bytes())
+            .map_err(failed)?;
+        encoder.write_all(envelope).map_err(failed)?;
+        encoder.write_all(&body_len.to_be_bytes()).map_err(failed)?;
+        encoder.write_all(body).map_err(failed)?;
+    }
+    encoder.finish().map_err(failed)
+}
+
+/// Decodes a segment of the workspace `workspace`, checking every record's
+/// envelope against it.
+pub(crate) fn decode(
+    compressed: &[u8],
+    workspace: WorkspaceId,
+) -> Result<Vec<ArchiveRecord>, BlobError> {
+    let mut reader =
+        zstd::stream::Decoder::new(compressed).map_err(|_| BlobError::Corrupt("not zstd"))?;
+    let mut records = Vec::new();
+    loop {
+        let mut len = [0_u8; 4];
+        match read_exact_or_end(&mut reader, &mut len)? {
+            Read4::End => break,
+            Read4::Full => {}
+        }
+        let envelope_len = usize::try_from(u32::from_be_bytes(len))
+            .map_err(|_| BlobError::Corrupt("envelope too long"))?;
+        if envelope_len > MAX_ENVELOPE_BYTES {
+            return Err(BlobError::Corrupt("envelope too long"));
+        }
+        let envelope = read_bytes(&mut reader, envelope_len as u64)?;
+        let envelope = ArchiveEnvelope::from_json(&envelope)?;
+        if envelope.workspace_id != workspace {
+            return Err(BlobError::Corrupt("a record of another workspace"));
+        }
+        let mut len = [0_u8; 8];
+        reader
+            .read_exact(&mut len)
+            .map_err(|_| BlobError::Corrupt("truncated record"))?;
+        let body_len = u64::from_be_bytes(len);
+        if body_len > MAX_RECORD_BODY_BYTES {
+            return Err(BlobError::Corrupt("record body too long"));
+        }
+        let body = read_bytes(&mut reader, body_len)?;
+        records.push(ArchiveRecord {
+            envelope,
+            body: Bytes::from(body),
+        });
+    }
+    Ok(records)
+}
+
+enum Read4 {
+    Full,
+    End,
+}
+
+/// Reads `buf` fully, or reports a clean end of stream before its first
+/// byte.
+fn read_exact_or_end(reader: &mut impl Read, buf: &mut [u8]) -> Result<Read4, BlobError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let rest = buf.get_mut(filled..).unwrap_or_default();
+        match reader.read(rest) {
+            Ok(0) if filled == 0 => return Ok(Read4::End),
+            Ok(0) => return Err(BlobError::Corrupt("truncated record")),
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(BlobError::Corrupt("invalid zstd stream")),
+        }
+    }
+    Ok(Read4::Full)
+}
+
+/// Reads exactly `len` bytes without trusting `len` for the allocation.
+fn read_bytes(reader: &mut impl Read, len: u64) -> Result<Vec<u8>, BlobError> {
+    let mut bytes = Vec::with_capacity(usize::try_from(len.min(1 << 20)).unwrap_or(0));
+    reader
+        .take(len)
+        .read_to_end(&mut bytes)
+        .map_err(|_| BlobError::Corrupt("invalid zstd stream"))?;
+    if u64::try_from(bytes.len()).ok() != Some(len) {
+        return Err(BlobError::Corrupt("truncated record"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope(workspace: WorkspaceId, protocol: ArchiveProtocol) -> ArchiveEnvelope {
+        ArchiveEnvelope {
+            request_id: RequestId::new_v7(),
+            received_at: Timestamp::parse("2026-10-27T17:44:24.932410Z").unwrap(),
+            workspace_id: workspace,
+            protocol,
+            path: "/langsmith/runs/multipart".to_owned(),
+            content_type: Some("multipart/form-data; boundary=x".to_owned()),
+            content_encoding: Some("zstd".to_owned()),
+            project_hint: None,
+            seq_base: 1_798_000_000_000_000,
+            seq_count: 42,
+            mapping_rules: 1,
+        }
+    }
+
+    #[test]
+    fn envelopes_serialize_as_the_contract_shows() {
+        let workspace = WorkspaceId::new_v7();
+        let envelope = envelope(workspace, ArchiveProtocol::LangsmithMultipart);
+        let json: serde_json::Value = serde_json::from_slice(&envelope.to_json().unwrap()).unwrap();
+        assert_eq!(json["v"], 1);
+        assert_eq!(json["protocol"], "langsmith-multipart");
+        assert_eq!(json["received_at"], "2026-10-27T17:44:24.932410Z");
+        assert_eq!(json["workspace_id"], workspace.to_string());
+        assert_eq!(json["seq_base"], 1_798_000_000_000_000_u64);
+        assert_eq!(json["seq_count"], 42);
+        assert_eq!(json["mapping_rules"], 1);
+        assert_eq!(json["content_encoding"], "zstd");
+        assert!(json.get("project_hint").is_none());
+        for (protocol, name) in [
+            (ArchiveProtocol::OtlpGrpc, "otlp-grpc"),
+            (
+                ArchiveProtocol::LangsmithFeedbackDelete,
+                "langsmith-feedback-delete",
+            ),
+            (ArchiveProtocol::OrreryDelete, "orrery-delete"),
+        ] {
+            assert_eq!(serde_json::to_value(protocol).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn segments_round_trip() {
+        let workspace = WorkspaceId::new_v7();
+        let records = [
+            ArchiveRecord {
+                envelope: envelope(workspace, ArchiveProtocol::LangsmithBatch),
+                body: Bytes::from_static(br#"{"post": []}"#),
+            },
+            ArchiveRecord {
+                envelope: ArchiveEnvelope {
+                    project_hint: Some("p".to_owned()),
+                    ..envelope(workspace, ArchiveProtocol::LangsmithFeedbackDelete)
+                },
+                body: Bytes::new(),
+            },
+            ArchiveRecord {
+                envelope: envelope(workspace, ArchiveProtocol::OtlpHttpProtobuf),
+                body: Bytes::from((0..=255_u8).cycle().take(100_000).collect::<Vec<_>>()),
+            },
+        ];
+        let parts: Vec<_> = records
+            .iter()
+            .map(|r| (r.envelope.to_json().unwrap(), r.body.clone()))
+            .collect();
+        let segment = encode(&parts, 3).unwrap();
+        assert_eq!(decode(&segment, workspace).unwrap(), records);
+        assert!(
+            decode(&encode(&[], 3).unwrap(), workspace)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn damaged_segments_are_rejected() {
+        let workspace = WorkspaceId::new_v7();
+        let record = (
+            envelope(workspace, ArchiveProtocol::LangsmithRun)
+                .to_json()
+                .unwrap(),
+            Bytes::from_static(b"body"),
+        );
+        let segment = encode(std::slice::from_ref(&record), 3).unwrap();
+
+        // Another workspace's segment.
+        assert!(matches!(
+            decode(&segment, WorkspaceId::new_v7()),
+            Err(BlobError::Corrupt(_))
+        ));
+        // Truncated frames and flipped bytes fail the checksum or parse.
+        assert!(decode(&segment[..segment.len() - 1], workspace).is_err());
+        let mut flipped = segment.clone();
+        let middle = flipped.len() / 2;
+        flipped[middle] ^= 0xff;
+        assert!(decode(&flipped, workspace).is_err());
+        assert!(decode(b"not zstd", workspace).is_err());
+
+        // A record cut inside its body.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&u32::try_from(record.0.len()).unwrap().to_be_bytes());
+        raw.extend_from_slice(&record.0);
+        raw.extend_from_slice(&100_u64.to_be_bytes());
+        raw.extend_from_slice(b"short");
+        let cut = zstd::bulk::compress(&raw, 3).unwrap();
+        assert!(matches!(
+            decode(&cut, workspace),
+            Err(BlobError::Corrupt("truncated record"))
+        ));
+        // Lengths beyond the limits are refused before reading.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(
+            decode(&zstd::bulk::compress(&raw, 3).unwrap(), workspace),
+            Err(BlobError::Corrupt("envelope too long"))
+        ));
+        // An unknown envelope version.
+        let mut json: serde_json::Value = serde_json::from_slice(&record.0).unwrap();
+        json["v"] = 2.into();
+        let future = serde_json::to_vec(&json).unwrap();
+        let segment = encode(&[(future, Bytes::new())], 3).unwrap();
+        assert!(matches!(
+            decode(&segment, workspace),
+            Err(BlobError::Corrupt("unknown envelope version"))
+        ));
+    }
+
+    #[test]
+    fn oversized_envelopes_are_refused_at_write() {
+        let mut envelope = envelope(WorkspaceId::new_v7(), ArchiveProtocol::LangsmithRun);
+        envelope.path = "x".repeat(MAX_ENVELOPE_BYTES);
+        assert!(matches!(
+            envelope.to_json(),
+            Err(BlobError::TooLarge { .. })
+        ));
+    }
+}

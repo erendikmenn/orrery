@@ -10,6 +10,7 @@
 //! every read that a client can trigger is checked against the caller's
 //! workspace.
 
+pub mod archive;
 mod attachment;
 mod error;
 mod http;
@@ -18,6 +19,9 @@ mod payload;
 pub mod signed_url;
 mod store;
 
+pub use archive::{
+    ArchiveConfig, ArchiveEnvelope, ArchiveProtocol, ArchiveRecord, ArchiveWriter, ArchivedRecord,
+};
 pub use attachment::{ATTACHMENT_BUFFER_BYTES, AttachmentWriter, BlobStream, collect};
 pub use error::BlobError;
 pub use payload::MAX_FETCH_BYTES;
