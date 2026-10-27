@@ -8,8 +8,8 @@
 
 use async_trait::async_trait;
 use orrery_core::feedback::Feedback;
-use orrery_core::ids::WorkspaceScope;
-use orrery_core::run::{RunAttachment, RunEvent};
+use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
+use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity};
 use orrery_core::seq::SeqClock;
 
 use crate::error::StorageError;
@@ -95,6 +95,16 @@ impl WriteBatch {
     }
 }
 
+/// The stored identity of a run, for completing updates that omit it and
+/// for detecting duplicate creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredIdentity {
+    /// The identity.
+    pub identity: RunIdentity,
+    /// A start (LangSmith create) was received for it.
+    pub has_start: bool,
+}
+
 /// Trace storage: run events, merged runs, traces, threads, stats and
 /// feedback.
 #[async_trait]
@@ -113,6 +123,27 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
     /// [`StorageError::Overloaded`] instead of waiting when the buffer is
     /// full, so a server can answer 429/503 at once.
     async fn try_write(&self, batch: WriteBatch) -> Result<(), StorageError>;
+
+    /// The merged state of a run with full payloads (offloaded ones as
+    /// previews and pointers) and attachments, or `None`. `trace_id`, when
+    /// known, makes the lookup a primary-key read. A run id stored under
+    /// conflicting identities (a producer error) returns the most recently
+    /// changed one.
+    async fn get_run(
+        &self,
+        scope: &WorkspaceScope,
+        run_id: RunId,
+        trace_id: Option<TraceId>,
+    ) -> Result<Option<RunDetail>, StorageError>;
+
+    /// The stored identities of `run_ids` (at most 10,000); runs not
+    /// stored are absent. Used to complete updates that omit their
+    /// identity and to detect duplicate creates.
+    async fn run_identities(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<StoredIdentity>, StorageError>;
 
     /// Checks that the engine answers.
     async fn ping(&self) -> Result<(), StorageError>;

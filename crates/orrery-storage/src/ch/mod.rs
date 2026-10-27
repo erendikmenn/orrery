@@ -5,7 +5,9 @@
 //! (`{name:Type}`), never values spliced into SQL, and are always scoped by
 //! `workspace_id` through the parameterized views or the sort-key prefix.
 
+mod read_rows;
 mod rows;
+mod runs;
 mod writer;
 
 use std::sync::Arc;
@@ -13,6 +15,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use clickhouse::Client;
+use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
+use orrery_core::run::RunDetail;
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
 
@@ -20,7 +24,7 @@ use self::writer::EventWriter;
 pub use self::writer::WriterConfig;
 use crate::error::StorageError;
 use crate::migrations::{self, MigrationError, MigrationReport};
-use crate::storage::{Storage, WriteBatch};
+use crate::storage::{Storage, StoredIdentity, WriteBatch};
 
 /// How to reach ClickHouse.
 #[derive(Clone, Debug)]
@@ -139,6 +143,23 @@ impl Storage for ClickHouseStorage {
 
     async fn try_write(&self, batch: WriteBatch) -> Result<(), StorageError> {
         self.writer.try_write(batch).await
+    }
+
+    async fn get_run(
+        &self,
+        scope: &WorkspaceScope,
+        run_id: RunId,
+        trace_id: Option<TraceId>,
+    ) -> Result<Option<RunDetail>, StorageError> {
+        self.read_run(scope, run_id, trace_id).await
+    }
+
+    async fn run_identities(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<StoredIdentity>, StorageError> {
+        self.read_identities(scope, run_ids).await
     }
 
     async fn ping(&self) -> Result<(), StorageError> {
