@@ -1,0 +1,10 @@
+[package]
+name = "orrery-meta"
+description = "Metadata store for orrery (Postgres)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

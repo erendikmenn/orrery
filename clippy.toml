@@ -1,0 +1,12 @@
+# Product and project names that may appear in docs without backticks.
+# ".." keeps clippy's built-in list.
+doc-valid-idents = [
+    "ClickHouse",
+    "DataFusion",
+    "LangSmith",
+    "OpenInference",
+    "OpenRouter",
+    "OpenTelemetry",
+    "PostgreSQL",
+    "..",
+]

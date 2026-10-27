@@ -1,0 +1,70 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+# Shared dependency versions. Crates opt in with `name.workspace = true` and
+# only depend on what they actually use.
+[workspace.dependencies]
+# Internal crates
+orrery-api = { path = "crates/orrery-api" }
+orrery-blob = { path = "crates/orrery-blob" }
+orrery-core = { path = "crates/orrery-core" }
+orrery-ingest = { path = "crates/orrery-ingest" }
+orrery-meta = { path = "crates/orrery-meta" }
+orrery-queue = { path = "crates/orrery-queue" }
+orrery-storage = { path = "crates/orrery-storage" }
+
+# Async runtime and HTTP / gRPC
+axum = "0.8.9"
+prost = "0.14"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tonic = "0.14"
+tower = "0.5"
+
+# OpenTelemetry protocol types (prost-generated)
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "trace", "with-serde"] }
+
+# Storage
+clickhouse = { version = "0.15", features = ["uuid", "chrono"] }
+object_store = "0.14"
+sqlx = { version = "0.9", default-features = false, features = [
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls",
+    "uuid",
+    "chrono",
+    "json",
+    "migrate",
+    "macros",
+] }
+
+# Serialization, ids, time, compression
+chrono = { version = "0.4.45", features = ["serde"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
+zstd = "0.14"
+
+# Errors, CLI, observability
+anyhow = "1.0.100"
+clap = { version = "4.6", features = ["derive", "env"] }
+thiserror = "2.0"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"

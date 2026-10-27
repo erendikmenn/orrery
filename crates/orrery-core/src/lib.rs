@@ -1,0 +1,4 @@
+//! Domain types shared by every orrery crate.
+//!
+//! Runs, run events, traces, projects, feedback, datasets and the other core
+//! concepts are defined here, independent of any storage engine or transport.

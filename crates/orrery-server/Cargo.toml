@@ -1,0 +1,26 @@
+[package]
+name = "orrery-server"
+description = "The orrery server binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "orrery"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true
