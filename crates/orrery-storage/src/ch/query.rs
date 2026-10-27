@@ -123,7 +123,13 @@ fn after(params: &mut Params, sort: RunSort, position: &Position) -> Result<Stri
     let run = params.bind("UUID", Value::Text(position.run_id.to_string()));
     let tie = format!("(start_time, run_id) {cmp} ({start}, {run})");
     if sort.field == SortField::StartTime {
-        return Ok(tie);
+        // The plain bound reaches the primary key through the merge; the
+        // tuple comparison alone would be evaluated after it.
+        let bound = match sort.direction {
+            SortDirection::Asc => ">=",
+            SortDirection::Desc => "<=",
+        };
+        return Ok(format!("start_time {bound} {start} AND {tie}"));
     }
     let column = sort_column(sort.field);
     Ok(
@@ -156,11 +162,12 @@ impl ClickHouseStorage {
         let projects = params.projects(&query.project_ids);
         let from = params.time(query.time_range.from);
         let to = params.time(query.time_range.to);
-        let mut conditions = vec![
+        let range = vec![
             format!("project_id IN {projects}"),
             format!("start_time >= {from}"),
             format!("start_time < {to}"),
         ];
+        let mut conditions = range.clone();
         let search_scope = SearchScope { projects, from, to };
         if query.root_only {
             conditions.push("is_root = 1".to_owned());
@@ -176,11 +183,18 @@ impl ClickHouseStorage {
             conditions.push(after(&mut params, query.sort, &position)?);
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit) + 1));
+        // Late materialization: the page's keys are chosen merging only the
+        // columns the conditions and the order need; the full list columns
+        // are then merged for those keys alone, through the primary key.
+        let order = order_by(query.sort);
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE {} ORDER BY {} LIMIT {limit}",
-            conditions.join(" AND "),
-            order_by(query.sort),
+             WHERE {range} AND (start_time, run_id) IN ( \
+               SELECT start_time, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
+               WHERE {conditions} ORDER BY {order} LIMIT {limit}) \
+             ORDER BY {order}",
+            range = range.join(" AND "),
+            conditions = conditions.join(" AND "),
         );
         let select = params
             .apply(self.client.query_raw(&sql))
