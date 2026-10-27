@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn migrations_are_embedded_in_order() {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3, 4]);
+        assert_eq!(versions, [1, 2, 3, 4, 5]);
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());
         }

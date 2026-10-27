@@ -10,6 +10,7 @@
 use std::str::FromStr as _;
 
 use orrery_meta::MIGRATOR;
+use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Row as _};
 use uuid::Uuid;
@@ -28,6 +29,11 @@ struct TestDb {
 
 impl TestDb {
     async fn new() -> Self {
+        Self::migrated_to(i64::MAX).await
+    }
+
+    /// A fresh database with the migrations up to `version` applied.
+    async fn migrated_to(version: i64) -> Self {
         let name = format!("orrery_it_{}", Uuid::new_v4().simple());
         let admin = PgPool::connect_with(admin_options()).await.unwrap();
         sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}")))
@@ -40,7 +46,15 @@ impl TestDb {
             .connect_with(admin_options().database(&name))
             .await
             .unwrap();
-        MIGRATOR.run(&pool).await.unwrap();
+        let migrator = Migrator {
+            migrations: MIGRATOR
+                .iter()
+                .filter(|m| m.version <= version)
+                .cloned()
+                .collect(),
+            ..Migrator::DEFAULT
+        };
+        migrator.run(&pool).await.unwrap();
         Self { name, pool }
     }
 
@@ -190,6 +204,123 @@ async fn every_workspace_starts_with_a_default_project() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("projects_name_idx"), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_first_organization_and_workspace_are_the_defaults() {
+    let db = TestDb::new().await;
+
+    // Concurrent first inserts: exactly one default organization.
+    let inserts = (0..8).map(|i| {
+        let pool = db.pool.clone();
+        tokio::spawn(async move {
+            sqlx::query_as::<_, (Uuid, bool)>(
+                "INSERT INTO organizations (name) VALUES ($1) RETURNING id, is_default",
+            )
+            .bind(format!("org-{i}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        })
+    });
+    let mut organizations = Vec::new();
+    for insert in inserts {
+        organizations.push(insert.await.unwrap());
+    }
+    let defaults: Vec<Uuid> = organizations
+        .iter()
+        .filter(|(_, default)| *default)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(defaults.len(), 1, "{organizations:?}");
+
+    // The same for the workspaces of each organization.
+    for (org, _) in organizations.iter().take(2) {
+        let inserts = (0..8).map(|i| {
+            let pool = db.pool.clone();
+            let org = *org;
+            tokio::spawn(async move {
+                sqlx::query_scalar::<_, bool>(
+                    "INSERT INTO workspaces (organization_id, name) VALUES ($1, $2) \
+                     RETURNING is_default",
+                )
+                .bind(org)
+                .bind(format!("ws-{i}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            })
+        });
+        let mut flags = Vec::new();
+        for insert in inserts {
+            flags.push(insert.await.unwrap());
+        }
+        assert_eq!(flags.iter().filter(|f| **f).count(), 1, "{flags:?}");
+    }
+
+    // A second default is refused even when set explicitly.
+    let err = sqlx::query("UPDATE organizations SET is_default = true")
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("organizations_default_idx"),
+        "{err}"
+    );
+    let err = sqlx::query("UPDATE workspaces SET is_default = true WHERE organization_id = $1")
+        .bind(organizations[0].0)
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("workspaces_default_idx"), "{err}");
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn existing_rows_get_their_defaults_when_the_flags_arrive() {
+    let db = TestDb::migrated_to(4).await;
+    let mut organizations = Vec::new();
+    for name in ["first", "second"] {
+        let org: Uuid =
+            sqlx::query_scalar("INSERT INTO organizations (name) VALUES ($1) RETURNING id")
+                .bind(name)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        for workspace in ["a", "b"] {
+            sqlx::query("INSERT INTO workspaces (organization_id, name) VALUES ($1, $2)")
+                .bind(org)
+                .bind(workspace)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        organizations.push(org);
+    }
+    MIGRATOR.run(&db.pool).await.unwrap();
+
+    let defaults: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM organizations WHERE is_default")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(defaults, [organizations[0]]);
+    let workspaces: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT organization_id, name FROM workspaces WHERE is_default ORDER BY name, organization_id",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    let mut expected = vec![
+        (organizations[0], "a".to_owned()),
+        (organizations[1], "a".to_owned()),
+    ];
+    expected.sort();
+    assert_eq!(workspaces, expected);
 
     db.drop().await;
 }
