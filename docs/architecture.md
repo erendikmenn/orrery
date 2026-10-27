@@ -608,7 +608,10 @@ tracking), and no reviewed vendor documents doing it.
 ### 6.6 Raw event archive and replay
 
 Every raw ingested request (LangSmith JSON or multipart body, OTLP protobuf or
-JSON) is archived append-only in the blob store **before** it is acknowledged.
+JSON), and every other write that reaches ClickHouse (feedback writes and
+deletes through either API, annotation-queue submissions, run and project
+deletions as tombstones), is archived append-only in the blob store **before**
+it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archive)).
 
 - Segments are written by the group commit:
   `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst`.
@@ -912,7 +915,7 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Layer | What | Runs in |
 | --- | --- | --- |
 | Rust unit | Parsers (LangSmith JSON and multipart, OTLP protobuf and JSON), normalization rules, merge semantics (including property tests that permute event order), filter AST, crypto envelope, queue state machine | `just test`, CI `check` |
-| Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical query results | `just test-integration` (tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
+| Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical query results (with feedback updates and deletes and a project delete in the archive) | `just test-integration` (tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
 | Python unit | Worker adapter, schema validation, code-evaluator subprocess | `just test` |
 | UI | vitest component and hook tests | `just test` |
 | End-to-end | A freshly built `orrery --role all`; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` with an orrery-side LLM judge) and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); real LLM calls through OpenRouter | `just e2e`, CI `e2e` |

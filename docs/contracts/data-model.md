@@ -496,8 +496,13 @@ Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity
 
 ### 8.4 Raw event archive
 
-Every accepted ingest request is archived **before** it is acknowledged
-([ADR 0006](../adr/0006-payload-offload-and-raw-event-archive.md)). A segment
+Every accepted ingest request, and **every other write that reaches
+ClickHouse** (feedback created, updated or deleted through either API,
+annotation-queue submissions, feedback written by evaluator jobs, run and
+project deletions), is archived **before** it is acknowledged
+([ADR 0006](../adr/0006-payload-offload-and-raw-event-archive.md)), so that
+replay can rebuild ClickHouse completely: human labels survive, and deleted
+feedback, runs and projects stay deleted. A segment
 is a zstd stream of records; a record is a big-endian u32 envelope length,
 the envelope as JSON, a big-endian u64 body length and the body bytes exactly
 as received (still compressed if they arrived compressed). Envelope:
@@ -508,7 +513,7 @@ as received (still compressed if they arrived compressed). Envelope:
   "request_id": "<uuid>",
   "received_at": "<RFC 3339, microseconds>",
   "workspace_id": "<uuid>",
-  "protocol": "langsmith-multipart | langsmith-batch | langsmith-run | langsmith-patch | otlp-http-protobuf | otlp-http-json | otlp-grpc | langsmith-feedback",
+  "protocol": "langsmith-multipart | langsmith-batch | langsmith-run | langsmith-patch | otlp-http-protobuf | otlp-http-json | otlp-grpc | langsmith-feedback | langsmith-feedback-update | langsmith-feedback-delete | orrery-feedback | orrery-delete",
   "path": "/langsmith/runs/multipart",
   "content_type": "multipart/form-data; boundary=…",
   "content_encoding": "zstd",
@@ -519,9 +524,23 @@ as received (still compressed if they arrived compressed). Envelope:
 }
 ```
 
+| Protocol | Body |
+| --- | --- |
+| `langsmith-*`, `otlp-*` | the request body exactly as received |
+| `langsmith-feedback-update`, `langsmith-feedback-delete` | the `PATCH` body as received (empty for a delete); the feedback id is in `path` |
+| `orrery-feedback` | the normalized write as JSON: `{"op": "create" \| "update" \| "delete", "feedback": <the complete row written, including id and version>}`, from orrery's API, annotation-queue submissions and evaluator jobs |
+| `orrery-delete` | a tombstone: `{"kind": "project" \| "runs", "project_id", "run_ids"?}` |
+
 Credentials (`x-api-key`, `Authorization`, cookies) are never archived.
 Replay feeds records through the same decoding with `request_id` and `seq`
 from the envelope, so it reproduces each event's `event_id` and `seq`.
+
+**Deletes on replay.** Replay reads the tombstones of a workspace first
+(they are few) and skips every record they cover that was received before
+the tombstone: the events of a deleted project or runs, whatever segment
+holds them (segments are per workspace and hour, so they mix projects and
+cannot be dropped whole). Feedback deletes replay as writes of the
+tombstone row (`is_deleted = 1`) with their recorded version.
 
 **Replay rule.** Because a replayed event keeps its merge key
 ([5.3](#53-the-rule)), replay may write into tables that already hold the
