@@ -228,6 +228,7 @@ async fn migrations_apply_once_and_reject_edited_history() {
             "run_attachments",
             "run_events",
             "runs",
+            "runs_changed",
             "runs_merged",
             "runs_mv",
             "trace_runs",
@@ -1028,6 +1029,115 @@ async fn run_and_trace_lookups_prune_the_runs_table() {
             "{index} selected {selected} of {total} granules"
         );
     }
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn changed_runs_are_found_without_scanning_the_project() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    // 100,000 runs started (and received) one every 86 s from July to
+    // October, so the project spans four partitions and dozens of granules.
+    db.client
+        .query_raw(
+            "INSERT INTO run_events (workspace_id, project_id, trace_id, run_id, start_time, \
+             event_id, seq, kind, event_time, received_at, source, request_id, name) \
+             SELECT {ws:UUID}, {project:UUID}, generateUUIDv4(number), generateUUIDv4(number + 1), \
+             toDateTime64('2026-07-01 00:00:00', 6, 'UTC') + number * 86, generateUUIDv4(number + 2), \
+             number, 'start', toDateTime64('2026-07-01 00:00:00', 6, 'UTC') + number * 86, \
+             toDateTime64('2026-07-01 00:00:01', 6, 'UTC') + number * 86, 'langsmith', \
+             generateUUIDv4(number + 3), concat('run-', toString(number)) FROM numbers(100000)",
+        )
+        .param("ws", ws.to_string())
+        .param("project", PROJECT)
+        .execute()
+        .await
+        .unwrap();
+    // A run from July (a long-running worker) ends on October 8.
+    let params = [("ws", ws.to_string()), ("project", PROJECT.to_owned())];
+    db.client
+        .query_raw(
+            "INSERT INTO run_events (workspace_id, project_id, trace_id, run_id, start_time, \
+             event_id, seq, kind, event_time, received_at, source, request_id, end_time) \
+             SELECT workspace_id, project_id, trace_id, run_id, start_time, generateUUIDv4(), \
+             1000000, 'end', toDateTime64('2026-10-08 12:00:00', 6, 'UTC'), \
+             toDateTime64('2026-10-08 12:00:00', 6, 'UTC'), 'langsmith', generateUUIDv4(), \
+             toDateTime64('2026-10-08 12:00:00', 6, 'UTC') \
+             FROM runs_merged(workspace_id = {ws:UUID}) WHERE name = 'run-10'",
+        )
+        .param("ws", ws.to_string())
+        .execute()
+        .await
+        .unwrap();
+    // Merge, so the July part holds the changed run among old ones.
+    db.client
+        .query_raw("OPTIMIZE TABLE runs FINAL")
+        .execute()
+        .await
+        .unwrap();
+
+    let since = "2026-10-08 00:00:00";
+    let changed = db
+        .rows(
+            "SELECT name, status FROM runs_changed(workspace_id = {ws:UUID}, \
+             project_id = {project:UUID}, since = {since:DateTime64(6, 'UTC')}) \
+             ORDER BY start_time, run_id LIMIT 2",
+            &[
+                ("ws", ws.to_string()),
+                ("project", PROJECT.to_owned()),
+                ("since", since.to_owned()),
+            ],
+        )
+        .await;
+    assert_eq!(
+        changed,
+        [
+            json!({"name": "run-10", "status": "success"}),
+            json!({"name": "run-99461", "status": "pending"}),
+        ]
+    );
+    // Same runs as a full merge of the project.
+    let [expected, found] = [
+        "runs_merged(workspace_id = {ws:UUID}) WHERE project_id = {project:UUID} \
+         AND last_received_at > {since:DateTime64(6, 'UTC')}",
+        "runs_changed(workspace_id = {ws:UUID}, project_id = {project:UUID}, \
+         since = {since:DateTime64(6, 'UTC')})",
+    ]
+    .map(|from| format!("SELECT count() AS n FROM {from}"));
+    let with_since = [
+        ("ws", ws.to_string()),
+        ("project", PROJECT.to_owned()),
+        ("since", since.to_owned()),
+    ];
+    assert_eq!(
+        db.rows(&found, &with_since).await,
+        db.rows(&expected, &with_since).await
+    );
+
+    // The key scan reads a few granules, not the project's history.
+    let plan = db
+        .explain(
+            &format!(
+                "SELECT start_time, run_id FROM runs WHERE workspace_id = {{ws:UUID}} \
+                 AND project_id = {{project:UUID}} AND last_received_at > '{since}'"
+            ),
+            &params,
+        )
+        .await;
+    let (selected, total) = skip_index_granules(&plan, "idx_last_received");
+    assert!(selected <= 3, "selected {selected} of {total}:\n{plan}");
+    let table_granules: u64 = db
+        .rows(
+            "SELECT sum(marks) AS n FROM system.parts \
+             WHERE database = {db:String} AND table = 'runs' AND active",
+            &[("db", db.name.clone())],
+        )
+        .await[0]["n"]
+        .as_u64()
+        .unwrap();
+    assert!(table_granules >= 20, "{table_granules}");
 
     db.drop().await;
 }

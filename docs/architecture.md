@@ -371,7 +371,7 @@ sequenceDiagram
     participant L as LLM provider
     loop every rule tick (seconds)
         W->>P: load enabled rules and their watermarks
-        W->>C: ended runs ingested in (watermark, now - grace], filter, hash sampling
+        W->>C: runs_changed(since = watermark): ended runs received in (watermark, now - grace], filter, hash sampling
         W->>P: insert jobs, ON CONFLICT (idempotency_key) DO NOTHING, advance watermark
     end
     E->>A: POST /api/v1/worker/jobs/lease (long poll)
@@ -392,8 +392,10 @@ sequenceDiagram
   makes re-scans and overlapping ticks harmless. Feedback written by a job has
   a deterministic id derived from that key, so a retried job overwrites rather
   than duplicates.
-- The watermark is based on ingest time (`last_ingested_at`), not on
-  client-reported end times, so clock skew cannot hide runs.
+- The watermark is based on the server receive time (`last_received_at`,
+  read through the `runs_changed` view), not on client-reported end times, so
+  clock skew cannot hide runs, and each tick reads only the runs that changed
+  ([data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)).
 
 ### 5.5 Offline experiment
 
@@ -966,8 +968,8 @@ plus blob lifecycle rules).
   needs this property.
 - **Span links:** OTLP span links are stored on the run (linked trace id, run
   id and attributes) now, for fan-in/fan-out views later.
-- **Live views:** `last_ingested_at` supports incremental "what changed since"
-  queries; server-sent events stream these deltas later. Trace skeletons
+- **Live views:** `last_received_at` and the `runs_changed` view support
+  incremental "what changed since" queries; server-sent events stream these deltas later. Trace skeletons
   without payloads keep very large traces loadable; server-side subtree paging
   can be added behind the same endpoint.
 

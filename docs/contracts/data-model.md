@@ -324,7 +324,7 @@ API in `orrery-core` from the trace's runs.
 | `has_start` | a LangSmith create was received |
 | `event_count` | number of events (including duplicates) |
 | `first_event_time`, `last_event_time` | min / max `event_time` |
-| `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks use `last_received_at`, so clock skew cannot hide runs |
+| `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks, live views and zombie sweeps select by `last_received_at` through `runs_changed` ([5.6](#56-implementation-in-clickhouse)), so clock skew cannot hide runs |
 | `last_heartbeat_at` | max `event_time` of heartbeat events (the producer's time, for display), NULL without one |
 | `last_heartbeat_received_at` | max `received_at` of heartbeat events, NULL without one. Zombie detection uses it, so a producer clock running behind cannot make a live run look dead, and one running ahead cannot hide a dead one (tested). |
 | `depth` | number of `dotted_order` segments minus one (LangSmith runs), else the length of the run's parent chain within the trace (0 for a root or a run whose parent is missing) |
@@ -347,6 +347,14 @@ API in `orrery-core` from the trace's runs.
   skip indexes on `runs`, so an id lookup without the sort-key prefix reads a
   granule or two instead of the whole workspace (tested); predicates on
   merged fields apply after the merge.
+- **Changed since:** `runs_changed(workspace_id, project_id, since)` returns
+  the merged runs of a project that received an event after `since`. It
+  first selects the keys of rows with `last_received_at > since` from the raw
+  `runs` table, pruned by a minmax skip index, then merges only those runs
+  through the primary key, so the cost follows the number of changed runs,
+  not the project's history (tested with 100,000 runs). A start-time bound
+  would miss runs that started long ago and ended just now, which is the
+  long-running worker case.
 - **Caveat:** ClickHouse's `argMax` skips rows whose *argument* is NULL. For
   a field whose condition is its own presence this is harmless; a companion
   column (the `*_ref` pointers) is therefore coalesced to `''` inside the

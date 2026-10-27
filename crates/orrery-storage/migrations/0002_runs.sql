@@ -68,7 +68,12 @@ CREATE TABLE IF NOT EXISTS runs
     -- Lookups by id without the sort-key prefix (GET /runs/{id}, a trace's
     -- runs): prune granules instead of reading the whole workspace.
     INDEX idx_run_id run_id TYPE bloom_filter(0.001) GRANULARITY 1,
-    INDEX idx_trace_id trace_id TYPE bloom_filter(0.001) GRANULARITY 1
+    INDEX idx_trace_id trace_id TYPE bloom_filter(0.001) GRANULARITY 1,
+    -- "What changed since" scans (rule watermarks, live views, zombie
+    -- sweeps) filter on last_received_at, which is not in the sort key. A
+    -- run's rows are mostly received around its start_time, so per-granule
+    -- min/max values are tight and old granules are skipped (runs_changed).
+    INDEX idx_last_received last_received_at TYPE minmax GRANULARITY 1
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(start_time)
@@ -175,3 +180,25 @@ FROM
     WHERE workspace_id = {workspace_id:UUID}
     GROUP BY workspace_id, project_id, start_time, run_id, trace_id
 );
+
+-- runs_changed: the merged state of the runs of one project that received an
+-- event after `since` (rule watermarks, live views, zombie sweeps).
+--   SELECT ... FROM runs_changed(workspace_id = '...', project_id = '...',
+--                                since = '2026-10-27 10:00:00')
+-- last_received_at is a merged value, so filtering runs_merged on it would
+-- merge the project's whole history. Instead, the raw rows of runs are
+-- pruned with idx_last_received to the keys of runs that changed (any row of
+-- a changed run has a recent last_received_at, merged or not), and only
+-- those runs are merged, through the primary key. A run that started long
+-- ago and ended just now is found too, unlike with a start_time bound.
+CREATE VIEW IF NOT EXISTS runs_changed AS
+SELECT *
+FROM runs_merged(workspace_id = {workspace_id:UUID})
+WHERE project_id = {project_id:UUID}
+    AND (start_time, run_id) IN (
+        SELECT start_time, run_id
+        FROM runs
+        WHERE workspace_id = {workspace_id:UUID}
+            AND project_id = {project_id:UUID}
+            AND last_received_at > {since:DateTime64(6, 'UTC')}
+    );
