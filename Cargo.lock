@@ -1220,11 +1220,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "clap",
+ "getrandom 0.3.4",
+ "orrery-core",
+ "orrery-meta",
+ "orrery-storage",
  "tokio",
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

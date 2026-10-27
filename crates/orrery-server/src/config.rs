@@ -1,0 +1,674 @@
+//! Configuration (`docs/architecture.md` section 4, "Configuration").
+//!
+//! Every setting is a command-line flag with an `ORRERY_*` environment
+//! variable (the flag wins). [`Settings`] is what clap parses;
+//! [`Settings::resolve`] validates it into a [`Config`] at startup and
+//! reports every problem at once. Secrets are held in
+//! [`orrery_core::secret::Secret`], are hidden from `--help`, and appear in
+//! neither `Debug` output nor error messages.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use clap::{Args, ValueEnum};
+use orrery_core::api_key::ApiKey;
+use orrery_core::secret::{SecretBytes, SecretString};
+use orrery_meta::PostgresConfig;
+use orrery_storage::ClickHouseConfig;
+use url::Url;
+
+use crate::Role;
+
+/// How requests are authenticated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AuthMode {
+    /// Requests without a key act in the default workspace; loopback
+    /// listeners only.
+    Local,
+    /// Every request needs an API key.
+    ApiKey,
+}
+
+impl AuthMode {
+    /// The name used on the command line.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::ApiKey => "api-key",
+        }
+    }
+}
+
+// clap's value parsers return a Result.
+#[allow(clippy::unnecessary_wraps)]
+fn secret(value: &str) -> Result<SecretString, std::convert::Infallible> {
+    Ok(SecretString::new(value.to_owned()))
+}
+
+/// The settings as given on the command line and in the environment.
+#[derive(Debug, Args)]
+pub struct Settings {
+    /// Server role this process runs.
+    #[arg(long, value_enum, default_value_t = Role::All, env = "ORRERY_ROLE", global = true)]
+    pub role: Role,
+
+    /// Address the HTTP server listens on.
+    #[arg(
+        long,
+        default_value = "127.0.0.1:8484",
+        env = "ORRERY_LISTEN",
+        global = true
+    )]
+    pub listen: SocketAddr,
+
+    /// ClickHouse HTTP endpoint.
+    #[arg(
+        long,
+        default_value = "http://127.0.0.1:18123",
+        env = "ORRERY_CLICKHOUSE_URL",
+        global = true
+    )]
+    pub clickhouse_url: String,
+
+    /// ClickHouse user.
+    #[arg(
+        long,
+        default_value = "orrery",
+        env = "ORRERY_CLICKHOUSE_USER",
+        global = true
+    )]
+    pub clickhouse_user: String,
+
+    /// ClickHouse password (prefer the environment variable).
+    #[arg(
+        long,
+        default_value = "orrery-dev",
+        hide_default_value = true,
+        env = "ORRERY_CLICKHOUSE_PASSWORD",
+        hide_env_values = true,
+        value_parser = secret,
+        global = true
+    )]
+    pub clickhouse_password: SecretString,
+
+    /// ClickHouse database holding orrery's tables.
+    #[arg(
+        long,
+        default_value = "orrery",
+        env = "ORRERY_CLICKHOUSE_DATABASE",
+        global = true
+    )]
+    pub clickhouse_database: String,
+
+    /// Server-side time limit of one ClickHouse query, in milliseconds.
+    #[arg(
+        long,
+        default_value_t = 30_000,
+        env = "ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS",
+        global = true
+    )]
+    pub clickhouse_query_timeout_ms: u64,
+
+    /// Postgres connection URL (prefer the environment variable; it may
+    /// hold the password).
+    #[arg(
+        long,
+        default_value = "postgres://orrery:orrery-dev@127.0.0.1:15432/orrery",
+        hide_default_value = true,
+        env = "ORRERY_DATABASE_URL",
+        hide_env_values = true,
+        value_parser = secret,
+        global = true
+    )]
+    pub database_url: SecretString,
+
+    /// Postgres connection pool size.
+    #[arg(
+        long,
+        default_value_t = 10,
+        env = "ORRERY_DATABASE_MAX_CONNECTIONS",
+        global = true
+    )]
+    pub database_max_connections: u32,
+
+    /// Blob store root (`file://` or `s3://`).
+    #[arg(
+        long,
+        default_value = "file://./.orrery/blobs",
+        env = "ORRERY_BLOB_URL",
+        global = true
+    )]
+    pub blob_url: String,
+
+    /// OTLP gRPC listener.
+    #[arg(
+        long,
+        default_value = "127.0.0.1:4317",
+        env = "ORRERY_OTLP_GRPC_LISTEN",
+        global = true
+    )]
+    pub otlp_grpc_listen: SocketAddr,
+
+    /// Base64 256-bit master key for BYOK envelope encryption.
+    #[arg(long, env = "ORRERY_MASTER_KEY", hide_env_values = true, value_parser = secret, global = true)]
+    pub master_key: Option<SecretString>,
+
+    /// Authentication mode; `local` only on loopback (default there),
+    /// `api-key` otherwise.
+    #[arg(long, value_enum, env = "ORRERY_AUTH", global = true)]
+    pub auth: Option<AuthMode>,
+
+    /// Shared secret of the worker API (generated per process in the
+    /// `all` role).
+    #[arg(long, env = "ORRERY_WORKER_TOKEN", hide_env_values = true, value_parser = secret, global = true)]
+    pub worker_token: Option<SecretString>,
+
+    /// An `orr_...` key registered at first start when no organization
+    /// exists.
+    #[arg(long, env = "ORRERY_BOOTSTRAP_API_KEY", hide_env_values = true, value_parser = secret, global = true)]
+    pub bootstrap_api_key: Option<SecretString>,
+
+    /// External base URL for links orrery returns.
+    #[arg(long, env = "ORRERY_PUBLIC_URL", global = true)]
+    pub public_url: Option<String>,
+
+    /// Base64 256-bit HMAC key for attachment URLs (generated per process
+    /// in the `all` role).
+    #[arg(long, env = "ORRERY_URL_SIGNING_KEY", hide_env_values = true, value_parser = secret, global = true)]
+    pub url_signing_key: Option<SecretString>,
+
+    /// Apply pending migrations at startup (default: on in the `all`
+    /// role, off otherwise).
+    #[arg(long, env = "ORRERY_MIGRATE", global = true)]
+    pub migrate: Option<bool>,
+}
+
+/// A validated configuration.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The role this process runs.
+    pub role: Role,
+    /// HTTP listener.
+    pub listen: SocketAddr,
+    /// Trace storage.
+    pub clickhouse: ClickHouseConfig,
+    /// Metadata store.
+    pub postgres: PostgresConfig,
+    /// Blob store root.
+    pub blob_url: Url,
+    /// OTLP gRPC listener.
+    pub otlp_grpc_listen: SocketAddr,
+    /// BYOK master key (32 bytes), if configured.
+    pub master_key: Option<SecretBytes>,
+    /// Authentication mode.
+    pub auth: AuthMode,
+    /// Worker API token; set in the `all` and `api` roles.
+    pub worker_token: Option<SecretString>,
+    /// Key to register at first start.
+    pub bootstrap_api_key: Option<SecretString>,
+    /// External base URL (no trailing slash).
+    pub public_url: Option<Url>,
+    /// Attachment URL signing key (32 bytes); set in the `all` and `api`
+    /// roles.
+    pub url_signing_key: Option<SecretBytes>,
+    /// Apply migrations at startup.
+    pub migrate_on_startup: bool,
+}
+
+/// Every problem found in the settings. Messages name the setting, never
+/// its value.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConfigError {
+    /// One message per problem.
+    pub problems: Vec<String>,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid configuration:")?;
+        for problem in &self.problems {
+            write!(f, "\n  - {problem}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Collects problems while validating.
+#[derive(Default)]
+struct Problems(Vec<String>);
+
+impl Problems {
+    fn add(&mut self, message: impl Into<String>) {
+        self.0.push(message.into());
+    }
+
+    fn check<T, E>(&mut self, result: Result<T, E>, message: &str) -> Option<T> {
+        result.map_err(|_| self.add(message)).ok()
+    }
+}
+
+/// Decodes a base64 (standard or URL-safe) 256-bit key.
+fn decode_key(text: &str) -> Option<SecretBytes> {
+    let text = text.trim();
+    let bytes = STANDARD
+        .decode(text)
+        .or_else(|_| URL_SAFE_NO_PAD.decode(text))
+        .ok()?;
+    (bytes.len() == 32).then(|| SecretBytes::new(bytes))
+}
+
+/// 32 random bytes from the operating system.
+fn random_key() -> Result<SecretBytes, String> {
+    let mut bytes = vec![0_u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| "the system random number generator failed".to_owned())?;
+    Ok(SecretBytes::new(bytes))
+}
+
+/// The minimum length of a worker token.
+const MIN_WORKER_TOKEN_LEN: usize = 32;
+
+impl Settings {
+    /// Validates the settings into a [`Config`].
+    pub fn resolve(self) -> Result<Config, ConfigError> {
+        let mut problems = Problems::default();
+
+        let clickhouse_url = problems.check(
+            parse_http_url(&self.clickhouse_url),
+            "ORRERY_CLICKHOUSE_URL must be an http:// or https:// URL without credentials, query or fragment",
+        );
+        if orrery_storage::migrations::validate_database_name(&self.clickhouse_database).is_err() {
+            problems.add(
+                "ORRERY_CLICKHOUSE_DATABASE must be ASCII letters, digits and underscores, not starting with a digit",
+            );
+        }
+        if self.clickhouse_query_timeout_ms < 1_000 {
+            problems.add("ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS must be at least 1000");
+        }
+        let postgres_ok = Url::parse(self.database_url.expose()).is_ok_and(|url| {
+            matches!(url.scheme(), "postgres" | "postgresql") && url.host_str().is_some()
+        });
+        if !postgres_ok {
+            problems.add("ORRERY_DATABASE_URL must be a postgres:// or postgresql:// URL");
+        }
+        if !(1..=1_000).contains(&self.database_max_connections) {
+            problems.add("ORRERY_DATABASE_MAX_CONNECTIONS must be between 1 and 1000");
+        }
+        let blob_url = problems.check(
+            parse_blob_url(&self.blob_url),
+            "ORRERY_BLOB_URL must be file://<path> or s3://<bucket>[/<prefix>]",
+        );
+        let master_key = match &self.master_key {
+            Some(key) => problems.check(
+                decode_key(key.expose()).ok_or(()),
+                "ORRERY_MASTER_KEY must be 32 bytes in base64",
+            ),
+            None => None,
+        };
+
+        let auth = self.auth_mode(&mut problems);
+        let worker_token = self.resolve_worker_token(&mut problems);
+        let url_signing_key = self.resolve_url_signing_key(&mut problems);
+        if let Some(key) = &self.bootstrap_api_key
+            && ApiKey::parse(key).is_err()
+        {
+            problems.add("ORRERY_BOOTSTRAP_API_KEY must be an orr_<12 base32 characters>_<base64url secret> key");
+        }
+        let public_url = match &self.public_url {
+            Some(url) => problems.check(
+                parse_http_url(url).map(|mut url| {
+                    let path = url.path().trim_end_matches('/').to_owned();
+                    url.set_path(&path);
+                    url
+                }),
+                "ORRERY_PUBLIC_URL must be an http:// or https:// URL without credentials, query or fragment",
+            ),
+            None => None,
+        };
+
+        if !problems.0.is_empty() {
+            return Err(ConfigError {
+                problems: problems.0,
+            });
+        }
+        // Every value below was checked above.
+        let (Some(clickhouse_url), Some(blob_url)) = (clickhouse_url, blob_url) else {
+            return Err(ConfigError {
+                problems: vec!["internal error while validating the configuration".to_owned()],
+            });
+        };
+        Ok(Config {
+            role: self.role,
+            listen: self.listen,
+            clickhouse: ClickHouseConfig {
+                url: clickhouse_url.as_str().trim_end_matches('/').to_owned(),
+                user: self.clickhouse_user,
+                password: self.clickhouse_password,
+                database: self.clickhouse_database,
+                query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms),
+            },
+            postgres: PostgresConfig {
+                url: self.database_url,
+                max_connections: self.database_max_connections,
+                acquire_timeout: Duration::from_secs(10),
+            },
+            blob_url,
+            otlp_grpc_listen: self.otlp_grpc_listen,
+            master_key,
+            auth,
+            worker_token,
+            bootstrap_api_key: self.bootstrap_api_key,
+            public_url,
+            url_signing_key,
+            migrate_on_startup: self.migrate.unwrap_or(self.role == Role::All),
+        })
+    }
+}
+
+impl Settings {
+    /// `local` by default on loopback listeners, `api-key` otherwise;
+    /// `local` is refused on other listeners.
+    fn auth_mode(&self, problems: &mut Problems) -> AuthMode {
+        let loopback = self.listen.ip().is_loopback();
+        match self.auth {
+            Some(AuthMode::Local) if !loopback => {
+                problems.add(
+                    "ORRERY_AUTH=local is only allowed when ORRERY_LISTEN is a loopback address",
+                );
+                AuthMode::Local
+            }
+            Some(mode) => mode,
+            None if loopback => AuthMode::Local,
+            None => AuthMode::ApiKey,
+        }
+    }
+
+    /// The worker token: as given, generated in the `all` role, required
+    /// in the `api` role.
+    fn resolve_worker_token(&self, problems: &mut Problems) -> Option<SecretString> {
+        match &self.worker_token {
+            Some(token) if token.expose().len() < MIN_WORKER_TOKEN_LEN => {
+                problems.add(format!(
+                    "ORRERY_WORKER_TOKEN must be at least {MIN_WORKER_TOKEN_LEN} characters"
+                ));
+                None
+            }
+            Some(token) => Some(token.clone()),
+            None if self.role == Role::All => random_key()
+                .map_err(|e| problems.add(e))
+                .ok()
+                .map(|bytes| SecretString::new(URL_SAFE_NO_PAD.encode(bytes.expose()))),
+            None if self.role == Role::Api => {
+                problems.add("ORRERY_WORKER_TOKEN is required in the api role");
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// The attachment URL signing key: as given, generated in the `all`
+    /// role, required in the `api` role.
+    fn resolve_url_signing_key(&self, problems: &mut Problems) -> Option<SecretBytes> {
+        match &self.url_signing_key {
+            Some(key) => problems.check(
+                decode_key(key.expose()).ok_or(()),
+                "ORRERY_URL_SIGNING_KEY must be 32 bytes in base64",
+            ),
+            None if self.role == Role::All => random_key().map_err(|e| problems.add(e)).ok(),
+            None if self.role == Role::Api => {
+                problems.add(
+                    "ORRERY_URL_SIGNING_KEY is required in the api role (the same in every process)",
+                );
+                None
+            }
+            None => None,
+        }
+    }
+}
+
+fn parse_http_url(text: &str) -> Result<Url, ()> {
+    let url = Url::parse(text).map_err(|_| ())?;
+    let valid = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if valid { Ok(url) } else { Err(()) }
+}
+
+fn parse_blob_url(text: &str) -> Result<Url, ()> {
+    // `file://./x` is a relative path; url treats `.` as the host, so
+    // normalize it to the absolute form against the working directory.
+    if let Some(relative) = text.strip_prefix("file://./") {
+        let base = std::env::current_dir().map_err(|_| ())?;
+        return Url::from_directory_path(base.join(relative));
+    }
+    let url = Url::parse(text).map_err(|_| ())?;
+    let valid = match url.scheme() {
+        "file" => url.host_str().is_none_or(str::is_empty) && url.path().len() > 1,
+        "s3" => url.host_str().is_some_and(|bucket| !bucket.is_empty()),
+        _ => false,
+    };
+    if valid && url.query().is_none() && url.fragment().is_none() {
+        Ok(url)
+    } else {
+        Err(())
+    }
+}
+
+impl Config {
+    /// A summary for the startup log line, with credentials removed.
+    pub fn summary(&self) -> String {
+        let postgres = Url::parse(self.postgres.url.expose()).map_or_else(
+            |_| "<invalid>".to_owned(),
+            |url| {
+                format!(
+                    "{}:{}{}",
+                    url.host_str().unwrap_or(""),
+                    url.port().unwrap_or(5432),
+                    url.path()
+                )
+            },
+        );
+        format!(
+            "role={} listen={} clickhouse={}/{} postgres={} blob={} auth={} migrate={}",
+            self.role,
+            self.listen,
+            self.clickhouse.url,
+            self.clickhouse.database,
+            postgres,
+            self.blob_url,
+            self.auth.as_str(),
+            self.migrate_on_startup
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+    use crate::Cli;
+
+    fn settings(args: &[&str]) -> Settings {
+        let mut command_line = vec!["orrery"];
+        command_line.extend_from_slice(args);
+        Cli::try_parse_from(command_line).unwrap().settings
+    }
+
+    fn resolve(args: &[&str]) -> Result<Config, ConfigError> {
+        settings(args).resolve()
+    }
+
+    fn key(byte: u8) -> String {
+        STANDARD.encode([byte; 32])
+    }
+
+    #[test]
+    fn local_defaults_resolve_in_the_all_role() {
+        // Only meaningful when the environment does not override them.
+        let config = resolve(&[]).unwrap();
+        if std::env::var_os("ORRERY_CLICKHOUSE_URL").is_none() {
+            assert_eq!(config.clickhouse.url, "http://127.0.0.1:18123");
+        }
+        if std::env::var_os("ORRERY_ROLE").is_none() {
+            assert_eq!(config.role, Role::All);
+            assert!(config.migrate_on_startup);
+            // Generated per process in the all role.
+            assert!(config.worker_token.as_ref().unwrap().expose().len() >= 43);
+            assert_eq!(config.url_signing_key.as_ref().unwrap().expose().len(), 32);
+        }
+        if std::env::var_os("ORRERY_AUTH").is_none() && std::env::var_os("ORRERY_LISTEN").is_none()
+        {
+            assert_eq!(config.auth, AuthMode::Local);
+        }
+        assert!(config.blob_url.as_str().starts_with("file:///"));
+    }
+
+    #[test]
+    fn flags_override_and_parse() {
+        let config = resolve(&[
+            "--role",
+            "ingest",
+            "--clickhouse-url",
+            "https://ch.internal:8443/",
+            "--clickhouse-database",
+            "traces",
+            "--database-url",
+            "postgresql://u:p@db:5432/meta",
+            "--blob-url",
+            "s3://bucket/prefix",
+            "--master-key",
+            &key(1),
+            "--listen",
+            "0.0.0.0:8484",
+            "--public-url",
+            "https://orrery.example.com/base/",
+            "--migrate",
+            "true",
+        ])
+        .unwrap();
+        assert_eq!(config.role, Role::Ingest);
+        assert_eq!(config.clickhouse.url, "https://ch.internal:8443");
+        assert_eq!(config.clickhouse.database, "traces");
+        assert_eq!(config.blob_url.as_str(), "s3://bucket/prefix");
+        assert_eq!(config.master_key.unwrap().expose().len(), 32);
+        assert_eq!(config.auth, AuthMode::ApiKey);
+        assert_eq!(config.worker_token, None);
+        assert_eq!(config.url_signing_key, None);
+        assert_eq!(
+            config.public_url.unwrap().as_str(),
+            "https://orrery.example.com/base"
+        );
+        assert!(config.migrate_on_startup);
+        assert!(!resolve(&["--role", "worker"]).unwrap().migrate_on_startup);
+    }
+
+    #[test]
+    fn every_problem_is_reported_without_values() {
+        let err = resolve(&[
+            "--clickhouse-url",
+            "http://user:hunter2@ch:8123",
+            "--clickhouse-database",
+            "a-b",
+            "--database-url",
+            "mysql://u:hunter2@db/x",
+            "--blob-url",
+            "ftp://x",
+            "--master-key",
+            "hunter2",
+            "--listen",
+            "0.0.0.0:8484",
+            "--auth",
+            "local",
+            "--worker-token",
+            "hunter2",
+            "--bootstrap-api-key",
+            "orr_hunter2",
+            "--url-signing-key",
+            "hunter2",
+            "--public-url",
+            "ftp://x",
+            "--clickhouse-query-timeout-ms",
+            "5",
+            "--database-max-connections",
+            "0",
+        ])
+        .unwrap_err();
+        let message = err.to_string();
+        assert_eq!(err.problems.len(), 12, "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+        for setting in [
+            "ORRERY_CLICKHOUSE_URL",
+            "ORRERY_CLICKHOUSE_DATABASE",
+            "ORRERY_DATABASE_URL",
+            "ORRERY_BLOB_URL",
+            "ORRERY_MASTER_KEY",
+            "ORRERY_AUTH",
+            "ORRERY_WORKER_TOKEN",
+            "ORRERY_BOOTSTRAP_API_KEY",
+            "ORRERY_URL_SIGNING_KEY",
+            "ORRERY_PUBLIC_URL",
+            "ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS",
+            "ORRERY_DATABASE_MAX_CONNECTIONS",
+        ] {
+            assert!(
+                message.contains(setting),
+                "{setting} missing from {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_api_role_needs_shared_secrets() {
+        let err = resolve(&["--role", "api"]).unwrap_err();
+        assert_eq!(err.problems.len(), 2, "{err}");
+        let config = resolve(&[
+            "--role",
+            "api",
+            "--worker-token",
+            &"t".repeat(32),
+            "--url-signing-key",
+            &URL_SAFE_NO_PAD.encode([2_u8; 32]),
+        ])
+        .unwrap();
+        assert_eq!(config.url_signing_key.unwrap().expose(), &vec![2_u8; 32]);
+    }
+
+    #[test]
+    fn secrets_never_appear_in_debug_output_or_the_summary() {
+        let bootstrap = format!("orr_abcdefgh2345_{}", URL_SAFE_NO_PAD.encode([3_u8; 32]));
+        let parsed = settings(&[
+            "--clickhouse-password",
+            "hunter2",
+            "--database-url",
+            "postgres://u:hunter2@db/x",
+            "--worker-token",
+            &format!("hunter2{}", "x".repeat(32)),
+            "--bootstrap-api-key",
+            &bootstrap,
+        ]);
+        assert!(!format!("{parsed:?}").contains("hunter2"));
+        let config = parsed.resolve().unwrap();
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(!debug.contains(&bootstrap), "{debug}");
+        let summary = config.summary();
+        assert!(summary.contains("postgres=db:5432/x"), "{summary}");
+        assert!(!summary.contains("hunter2"), "{summary}");
+    }
+
+    #[test]
+    fn help_hides_secret_defaults() {
+        use clap::CommandFactory as _;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(!help.contains("orrery-dev"), "{help}");
+    }
+}

@@ -202,7 +202,10 @@ pub async fn migrate(client: &Client) -> Result<MigrationReport, MigrationError>
     Ok(report)
 }
 
-pub(crate) fn validate_database_name(name: &str) -> Result<(), MigrationError> {
+/// Checks that `name` is a database name orrery accepts: 1 to 128 ASCII
+/// letters, digits and underscores, not starting with a digit (so it can be
+/// used in DDL without quoting).
+pub fn validate_database_name(name: &str) -> Result<(), MigrationError> {
     let valid = !name.is_empty()
         && name.len() <= 128
         && !name.starts_with(|c: char| c.is_ascii_digit())

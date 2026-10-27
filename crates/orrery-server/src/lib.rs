@@ -3,15 +3,20 @@
 //! A single binary runs every server role. `--role all` (the default) runs
 //! everything in one process for local development; the other roles let a
 //! deployment scale API, ingest and worker processes independently.
+//! `orrery migrate` applies the schema migrations and exits.
+
+pub mod config;
 
 use std::fmt;
-use std::net::SocketAddr;
 
 use anyhow::Context as _;
 use axum::Router;
 use axum::routing::get;
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
+use orrery_storage::ClickHouseStorage;
 use tokio::net::TcpListener;
+
+use crate::config::{Config, Settings};
 
 /// The server role a process runs, selected with `--role`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -53,13 +58,20 @@ impl fmt::Display for Role {
     about = "Agent tracing and evaluation platform"
 )]
 pub struct Cli {
-    /// Server role this process runs.
-    #[arg(long, value_enum, default_value_t = Role::All, env = "ORRERY_ROLE")]
-    pub role: Role,
+    /// What to do; without a command, run the server.
+    #[command(subcommand)]
+    pub command: Option<Command>,
 
-    /// Address the HTTP server listens on.
-    #[arg(long, default_value = "127.0.0.1:8484", env = "ORRERY_LISTEN")]
-    pub listen: SocketAddr,
+    /// Settings shared by the server and every command.
+    #[command(flatten)]
+    pub settings: Settings,
+}
+
+/// A one-off command instead of the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Apply pending ClickHouse and Postgres schema migrations, then exit.
+    Migrate,
 }
 
 /// HTTP routes shared by every role.
@@ -81,19 +93,58 @@ where
         .await
 }
 
-/// Runs the process for the role selected in `cli` until a shutdown signal.
+/// Runs the command selected in `cli`, or the server until a shutdown
+/// signal.
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(cli.listen)
-        .await
-        .with_context(|| format!("failed to bind {}", cli.listen))?;
-    let addr = listener.local_addr()?;
+    let config = cli.settings.resolve()?;
+    match cli.command {
+        Some(Command::Migrate) => migrate(&config).await,
+        None => run_server(config).await,
+    }
+}
 
+/// Applies the ClickHouse and Postgres migrations.
+pub async fn migrate(config: &Config) -> anyhow::Result<()> {
+    let storage =
+        ClickHouseStorage::new(config.clickhouse.clone()).context("invalid ClickHouse settings")?;
+    let report = storage
+        .migrate()
+        .await
+        .context("ClickHouse migration failed")?;
+    tracing::info!(
+        applied = ?report.applied,
+        already_applied = report.already_applied.len(),
+        database = %config.clickhouse.database,
+        "ClickHouse schema is current"
+    );
+
+    let pool = orrery_meta::connect(&config.postgres)
+        .await
+        .context("cannot connect to Postgres")?;
+    let result = orrery_meta::migrate(&pool)
+        .await
+        .context("Postgres migration failed");
+    pool.close().await;
+    result?;
+    tracing::info!("Postgres schema is current");
+    Ok(())
+}
+
+async fn run_server(config: Config) -> anyhow::Result<()> {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        role = %cli.role,
-        %addr,
+        config = %config.summary(),
         "orrery starting"
     );
+    if config.migrate_on_startup {
+        migrate(&config).await?;
+    }
+
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .with_context(|| format!("failed to bind {}", config.listen))?;
+    let addr = listener.local_addr()?;
+    tracing::info!(role = %config.role, %addr, "orrery listening");
     serve(listener, shutdown_signal()).await?;
     tracing::info!("orrery stopped");
     Ok(())
@@ -147,16 +198,31 @@ mod tests {
     #[test]
     fn role_defaults_to_all() {
         let cli = Cli::try_parse_from(["orrery"]).unwrap();
-        assert_eq!(cli.role, Role::All);
+        if std::env::var_os("ORRERY_ROLE").is_none() {
+            assert_eq!(cli.settings.role, Role::All);
+        }
+        assert_eq!(cli.command, None);
     }
 
     #[test]
     fn every_role_parses_from_its_name() {
         for role in [Role::All, Role::Api, Role::Ingest, Role::Worker] {
             let cli = Cli::try_parse_from(["orrery", "--role", role.as_str()]).unwrap();
-            assert_eq!(cli.role, role);
+            assert_eq!(cli.settings.role, role);
             assert_eq!(role.to_string(), role.as_str());
         }
+    }
+
+    #[test]
+    fn migrate_takes_settings_before_and_after_it() {
+        let cli = Cli::try_parse_from(["orrery", "--role", "api", "migrate"]).unwrap();
+        assert_eq!(cli.command, Some(Command::Migrate));
+        assert_eq!(cli.settings.role, Role::Api);
+        let cli =
+            Cli::try_parse_from(["orrery", "migrate", "--clickhouse-database", "other"]).unwrap();
+        assert_eq!(cli.command, Some(Command::Migrate));
+        assert_eq!(cli.settings.clickhouse_database, "other");
+        assert!(Cli::try_parse_from(["orrery", "replay"]).is_err());
     }
 
     #[test]
