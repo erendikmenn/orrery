@@ -2,6 +2,7 @@
 
 use sqlx::PgPool;
 
+use crate::api_keys::ApiKeys;
 use crate::error::MetaError;
 use crate::projects::Projects;
 use crate::tenancy::{Organizations, Workspaces};
@@ -48,5 +49,10 @@ impl MetaStore {
     /// Projects.
     pub const fn projects(&self) -> Projects<'_> {
         Projects::new(&self.pool)
+    }
+
+    /// API keys.
+    pub const fn api_keys(&self) -> ApiKeys<'_> {
+        ApiKeys::new(&self.pool)
     }
 }

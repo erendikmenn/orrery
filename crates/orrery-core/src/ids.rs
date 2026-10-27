@@ -123,6 +123,10 @@ uuid_id!(
     ExampleId
 );
 uuid_id!(
+    /// An API key (its record; the key itself is never stored).
+    ApiKeyId
+);
+uuid_id!(
     /// One ingest request; recorded in the raw archive so replay
     /// reproduces the same event ids.
     RequestId

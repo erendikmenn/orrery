@@ -22,6 +22,7 @@
 //! is always a `&'static str` (sqlx 0.9 refuses other strings without an
 //! explicit `AssertSqlSafe`), and every value is a bind parameter.
 
+mod api_keys;
 mod cursor;
 mod error;
 mod json;
@@ -30,6 +31,9 @@ mod rows;
 mod store;
 mod tenancy;
 
+pub use api_keys::{
+    API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeys, CreatedApiKey, KeyRejection, StoredApiKey,
+};
 pub use error::MetaError;
 pub use projects::{
     DEFAULT_PROJECT_NAME, ExperimentDataset, NewProject, PROJECT_DATASET_CONSTRAINT,
