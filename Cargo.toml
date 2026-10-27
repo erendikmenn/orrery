@@ -36,7 +36,7 @@ object_store = "0.14"
 sqlx = { version = "0.9", default-features = false, features = [
     "postgres",
     "runtime-tokio",
-    "tls-rustls",
+    "tls-rustls-ring-native-roots",
     "uuid",
     "chrono",
     "json",
