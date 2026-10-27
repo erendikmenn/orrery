@@ -818,6 +818,14 @@ the worker; a non-retryable error or exhausted `max_attempts` marks the job
 Hot bucket rows serialize leases per provider key. This is acceptable at v1
 volumes and is the first thing to revisit at SaaS scale.
 
+**Open question:** priority starvation within one workspace. Priority
+classes are strict inside a group, so a steady stream of online-rule jobs
+that keeps the workers busy delays that workspace's experiment and backfill
+jobs indefinitely. Aging (ordering by `run_after` plus an offset per class)
+bounds that wait but lets a large experiment burst, once aged, delay new
+online jobs; weighted shares per class avoid both but complicate the lease.
+v1 keeps strict classes; the policy is to be chosen with measured workloads.
+
 ## 10. Evaluators
 
 | Kind | Configuration | Execution |
@@ -1073,7 +1081,9 @@ Collected from the sections above:
     ([section 12](#12-ui-architecture)).
 15. Per-workspace retention ([section 14](#14-deployment-local-now-aws-later)).
 16. Metrics crate ([section 15](#15-self-observability)).
-17. The repository license if orrery is open-sourced ([ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)).
+17. Priority starvation between job classes within a workspace
+    ([section 9](#9-job-queue-rate-limiting-and-fairness)).
+18. The repository license if orrery is open-sourced ([ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)).
 
 ## 18. Deviations from the research report
 
