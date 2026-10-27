@@ -1,5 +1,11 @@
 -- Versioned datasets and examples, and projects (LangSmith "sessions":
 -- tracing projects and experiments).
+--
+-- Examples and projects accept client-supplied ids (the LangSmith SDK sends
+-- them), and those are unique per workspace, not globally: their primary key
+-- is (id, workspace_id), so one workspace's ids can neither block another's
+-- (deterministic uuid5 example ids, a dataset imported twice) nor reveal
+-- that they exist elsewhere.
 
 CREATE TABLE datasets (
     id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -50,10 +56,13 @@ CREATE TABLE dataset_version_tags (
 
 -- The stable identity of an example. Its content lives in revisions.
 CREATE TABLE examples (
-    id uuid PRIMARY KEY DEFAULT uuidv7(),
+    id uuid NOT NULL DEFAULT uuidv7(),
     dataset_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (id, workspace_id),
+    -- Dataset ids are server-generated and global, so this is unique too;
+    -- revisions reference it.
     UNIQUE (id, dataset_id),
     FOREIGN KEY (dataset_id, workspace_id) REFERENCES datasets (id, workspace_id) ON DELETE CASCADE
 );
@@ -85,7 +94,7 @@ CREATE TABLE example_revisions (
     -- name -> {"blob_key", "content_type", "size_bytes", "blake3"}
     attachments jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(attachments) = 'object'),
     modified_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (example_id, version_from),
+    PRIMARY KEY (example_id, dataset_id, version_from),
     FOREIGN KEY (dataset_id, workspace_id) REFERENCES datasets (id, workspace_id) ON DELETE CASCADE,
     FOREIGN KEY (example_id, dataset_id) REFERENCES examples (id, dataset_id) ON DELETE CASCADE,
     FOREIGN KEY (dataset_id, version_from) REFERENCES dataset_versions (dataset_id, version),
@@ -94,7 +103,7 @@ CREATE TABLE example_revisions (
     CHECK (outputs IS NULL OR outputs_ref IS NULL)
 );
 
-CREATE UNIQUE INDEX example_revisions_current_idx ON example_revisions (example_id)
+CREATE UNIQUE INDEX example_revisions_current_idx ON example_revisions (example_id, dataset_id)
     WHERE version_to IS NULL;
 CREATE INDEX example_revisions_dataset_idx ON example_revisions (dataset_id, version_from, version_to);
 
@@ -102,7 +111,7 @@ CREATE INDEX example_revisions_dataset_idx ON example_revisions (dataset_id, ver
 -- experiment is a project linked to the dataset (and version) it ran on; its
 -- root runs carry reference_example_id. Runs themselves live in ClickHouse.
 CREATE TABLE projects (
-    id uuid PRIMARY KEY DEFAULT uuidv7(),
+    id uuid NOT NULL DEFAULT uuidv7(),
     workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
     name text NOT NULL CHECK (name <> ''),
     description text,
@@ -119,7 +128,7 @@ CREATE TABLE projects (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,
-    UNIQUE (id, workspace_id),
+    PRIMARY KEY (id, workspace_id),
     FOREIGN KEY (reference_dataset_id, workspace_id) REFERENCES datasets (id, workspace_id),
     FOREIGN KEY (reference_dataset_id, reference_dataset_version)
         REFERENCES dataset_versions (dataset_id, version),

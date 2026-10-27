@@ -306,6 +306,121 @@ async fn rows_cannot_reference_another_workspace() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn client_supplied_ids_are_unique_per_workspace() {
+    let db = TestDb::new().await;
+    let ws_a = db.workspace().await;
+    let ws_b = db.workspace().await;
+    // A deterministic (uuid5-style) example id and a client project id, as
+    // the LangSmith SDK sends them, used in two workspaces.
+    let example = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+    let project = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+
+    let dataset = |ws: Uuid, name: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO datasets (workspace_id, name) VALUES ($1, $2) RETURNING id",
+            )
+            .bind(ws)
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let insert_example = |ws: Uuid, dataset: Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query("INSERT INTO examples (id, dataset_id, workspace_id) VALUES ($1, $2, $3)")
+                .bind(example)
+                .bind(dataset)
+                .bind(ws)
+                .execute(&pool)
+                .await
+        }
+    };
+    let insert_project = |ws: Uuid, name: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query("INSERT INTO projects (id, workspace_id, name) VALUES ($1, $2, $3)")
+                .bind(project)
+                .bind(ws)
+                .bind(name)
+                .execute(&pool)
+                .await
+        }
+    };
+
+    let dataset_a = dataset(ws_a, "qa").await;
+    let dataset_b = dataset(ws_b, "qa").await;
+    insert_example(ws_a, dataset_a).await.unwrap();
+    insert_example(ws_b, dataset_b).await.unwrap();
+    insert_project(ws_a, "p").await.unwrap();
+    insert_project(ws_b, "p").await.unwrap();
+    for version in [1_i64, 2] {
+        for (ws, dataset) in [(ws_a, dataset_a), (ws_b, dataset_b)] {
+            sqlx::query(
+                "INSERT INTO dataset_versions (dataset_id, version, workspace_id) \
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(dataset)
+            .bind(version)
+            .bind(ws)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    }
+    // Both workspaces' examples have their own current revision.
+    for (ws, dataset) in [(ws_a, dataset_a), (ws_b, dataset_b)] {
+        sqlx::query(
+            "INSERT INTO example_revisions \
+             (example_id, dataset_id, workspace_id, version_from, inputs) \
+             VALUES ($1, $2, $3, 1, '{}')",
+        )
+        .bind(example)
+        .bind(dataset)
+        .bind(ws)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    // Within one workspace the ids stay unique: the same example id in
+    // another dataset and the same project id under another name conflict.
+    let dataset_a2 = dataset(ws_a, "qa-2").await;
+    let err = insert_example(ws_a, dataset_a2).await.unwrap_err();
+    assert!(err.to_string().contains("examples_pkey"), "{err}");
+    let err = insert_project(ws_a, "other").await.unwrap_err();
+    assert!(err.to_string().contains("projects_pkey"), "{err}");
+
+    // A deleted example (its revision closed) is reopened by a new revision
+    // on the same examples row.
+    sqlx::query(
+        "UPDATE example_revisions SET version_to = 2 \
+         WHERE example_id = $1 AND dataset_id = $2 AND version_to IS NULL",
+    )
+    .bind(example)
+    .bind(dataset_a)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO example_revisions (example_id, dataset_id, workspace_id, version_from, inputs) \
+         VALUES ($1, $2, $3, 2, '{\"again\": true}')",
+    )
+    .bind(example)
+    .bind(dataset_a)
+    .bind(ws_a)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn example_revisions_answer_as_of_reads() {
     let db = TestDb::new().await;
     let ws = db.workspace().await;

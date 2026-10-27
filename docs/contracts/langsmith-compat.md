@@ -581,6 +581,19 @@ platform endpoints:
   version. `use_source_run_io: true` copies the source run's inputs and
   outputs server side; `split` is a string or a list, stored as the example's
   splits and returned in `metadata.dataset_split`.
+
+  **Creating an example whose id exists.** Example ids are unique per
+  workspace ([data-model.md 2](data-model.md#2-tenancy-keys)). The request is
+  one dataset version and is applied all or nothing:
+
+  | The id is … | Result |
+  | --- | --- |
+  | unknown in the workspace | created |
+  | a live example of this dataset | **409** for the request, nothing written (the pytest plugin's `sync_example` uses deterministic uuid5 ids and relies on this 409 when pytest-xdist workers race) |
+  | a deleted example of this dataset | reopened: a new revision at the new version, same `examples` row |
+  | an example (live or deleted) of another dataset of the workspace | **409** (moving an example between datasets is not supported in v1) |
+  | used in another workspace | irrelevant: created, and nothing about the other workspace is revealed |
+
 - `GET /examples/{id}?as_of=` → **200** `Example` (`id`, `dataset_id`,
   `inputs`, `outputs`, `metadata`, `created_at`, `modified_at`,
   `source_run_id`, `attachment_urls?`).

@@ -43,8 +43,12 @@ is the deterministic merge of its events ([section 5](#5-merge-semantics)).
   `workspace_id NULL`.
 - **Blob store:** every key starts with a kind and the workspace id
   ([section 8](#8-payloads-offload-and-archive)).
-- Client-supplied ids (run ids, feedback ids, example ids) are unique per
-  workspace, not globally: two workspaces may use the same run id (tested).
+- Client-supplied ids (run ids, feedback ids, example ids, project ids) are
+  unique per workspace, not globally: two workspaces may use the same run id
+  (tested in ClickHouse) and the same example or project id (tested in
+  Postgres, where `examples` and `projects` have the primary key
+  `(id, workspace_id)`). So one workspace's ids can neither block another's
+  nor reveal that they exist elsewhere.
 
 ## 3. Identity
 
@@ -616,7 +620,7 @@ queue).
 | `api_keys` | `prefix` (`orr_` + 12 base32 chars, unique) and `secret_sha256` (32 bytes); the key is `<prefix>_<secret>`. Never the secret. |
 | `workspace_keys` | Per-workspace data keys wrapped with the master key (`master_key_id`, 48-byte `wrapped_key`, 12-byte `nonce`); one active per workspace. |
 | `provider_credentials` | BYOK endpoint (`base_url`, `default_model`, non-secret `extra_headers`) and `secret_ciphertext` + `secret_nonce` under `workspace_key_id`. No plaintext column (tested). |
-| `projects` | Tracing projects and experiments; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. |
+| `projects` | Tracing projects and experiments, keyed by `(id, workspace_id)`; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. |
 | `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions` | [section 11](#11-datasets-examples-and-experiments). Example `inputs` / `outputs` are canonical JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, because `jsonb` rejects `\u0000` (tested). Offloaded example payloads: JSON column NULL, `*_ref` pointer. In the `jsonb` columns (example `metadata`, project `extra`, dataset `metadata`), NUL characters are replaced by U+FFFD at write. |
 | `feedback_configs` | Per workspace and key: continuous, categorical or freeform. |
 | `evaluators` | `llm_judge` (prompt messages, output schema, model; requires a credential) or `code` (source, timeout). |
