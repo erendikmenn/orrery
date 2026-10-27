@@ -18,6 +18,7 @@ current design as a whole is described in
 | [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted |
 | [0008](0008-testing-with-real-containers-and-openrouter.md) | Testing with real containers, real SDKs and OpenRouter | Accepted |
 | [0009](0009-dependency-license-policy-and-private-first-repo.md) | Dependency license policy and a private-first repository | Accepted |
+| [0010](0010-checked-in-contracts.md) | Checked-in contracts for the LangSmith surface, the data model and the API | Accepted |
 
 ## Writing a new ADR
 
