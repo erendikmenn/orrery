@@ -113,11 +113,9 @@ impl TestDb {
     async fn trace_run(&self, workspace: Uuid, trace: Uuid, run: Uuid) -> Option<Value> {
         let mut rows = self
             .rows(
-                "SELECT name, status_end, inputs, inputs_ref, outputs, outputs_ref, tags, \
-                 event_count FROM ( \
-                    SELECT *, if(isNotNull(end_time), 'ended', 'open') AS status_end \
-                    FROM trace_runs(workspace_id = {ws:UUID}, trace_id = {trace:UUID}) \
-                 ) WHERE run_id = {run:UUID}",
+                "SELECT name, status, inputs, inputs_ref, outputs, outputs_ref, tags, \
+                 event_count FROM trace_runs(workspace_id = {ws:UUID}, trace_id = {trace:UUID}) \
+                 WHERE run_id = {run:UUID}",
                 &[
                     ("ws", workspace.to_string()),
                     ("trace", trace.to_string()),
@@ -127,6 +125,37 @@ impl TestDb {
             .await;
         assert!(rows.len() <= 1, "one run must merge to one row: {rows:?}");
         rows.pop()
+    }
+}
+
+impl TestDb {
+    /// Asserts that `runs_merged` (lists) and `trace_runs` (trace view)
+    /// derive the same fields for every run of a trace.
+    async fn assert_views_agree(&self, workspace: Uuid, trace: Uuid, label: &str) {
+        let derived = "run_id, status, is_root, latency_ms, has_start, event_count, \
+            first_event_time, last_event_time, first_received_at, last_received_at, \
+            last_heartbeat_at, last_heartbeat_received_at";
+        let params = [("ws", workspace.to_string()), ("trace", trace.to_string())];
+        let from_lists = self
+            .rows(
+                &format!(
+                    "SELECT {derived} FROM runs_merged(workspace_id = {{ws:UUID}}) \
+                     WHERE trace_id = {{trace:UUID}} ORDER BY run_id"
+                ),
+                &params,
+            )
+            .await;
+        let from_trace = self
+            .rows(
+                &format!(
+                    "SELECT {derived} FROM trace_runs(workspace_id = {{ws:UUID}}, \
+                     trace_id = {{trace:UUID}}) ORDER BY run_id"
+                ),
+                &params,
+            )
+            .await;
+        assert!(!from_lists.is_empty(), "{label}: no runs in trace {trace}");
+        assert_eq!(from_lists, from_trace, "{label}: workspace {workspace}");
     }
 }
 
@@ -303,7 +332,7 @@ async fn open_run_is_visible_and_end_before_start_merges() {
     // The trace view merges the same way and returns full payloads.
     let detail = db.trace_run(ws, run, run).await.unwrap();
     assert_eq!(get(&detail, "name"), "agent");
-    assert_eq!(get(&detail, "status_end"), "ended");
+    assert_eq!(get(&detail, "status"), "success");
     assert_eq!(get(&detail, "outputs"), r#"{"answer":"42"}"#);
 
     db.drop().await;
@@ -769,6 +798,7 @@ async fn every_delivery_order_gives_the_same_state() {
                     )
                     .await;
                 assert_eq!(trace.len(), 2, "{label}: trace of workspace {ws}");
+                db.assert_views_agree(*ws, run, label).await;
             }
         }
     };

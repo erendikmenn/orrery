@@ -311,7 +311,10 @@ last-writer-wins). The merge key is compared lexicographically:
 
 ### 5.5 Derived fields
 
-Computed at read time by `runs_merged` / `trace_runs`, never stored:
+Computed at read time, never stored. `runs_merged` and `trace_runs` compute
+every field below except `depth` with the same expressions (tested: both
+views agree); `depth` needs the run's ancestors and is computed by the trace
+API in `orrery-core` from the trace's runs.
 
 | Field | Definition |
 | --- | --- |
@@ -324,7 +327,7 @@ Computed at read time by `runs_merged` / `trace_runs`, never stored:
 | `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks use `last_received_at`, so clock skew cannot hide runs |
 | `last_heartbeat_at` | max `event_time` of heartbeat events (the producer's time, for display), NULL without one |
 | `last_heartbeat_received_at` | max `received_at` of heartbeat events, NULL without one. Zombie detection uses it, so a producer clock running behind cannot make a live run look dead, and one running ahead cannot hide a dead one (tested). |
-| `depth` | number of `dotted_order` segments minus one (LangSmith runs) or the parent chain within the trace |
+| `depth` | number of `dotted_order` segments minus one (LangSmith runs), else the length of the run's parent chain within the trace (0 for a root or a run whose parent is missing) |
 
 ### 5.6 Implementation in ClickHouse
 
