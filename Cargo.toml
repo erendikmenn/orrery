@@ -54,6 +54,10 @@ uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
 zeroize = { version = "1.9", features = ["derive"] }
 zstd = "0.14"
 
+# Hashing and signing
+sha2 = "0.11"
+subtle = "2.6"
+
 # Testing
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
