@@ -1,0 +1,541 @@
+# Canonical data model
+
+> **Status:** contract for v1, 2026-10-27. Every ingest path (LangSmith,
+> OTLP), every query path (orrery API, LangSmith-compatible reads, the
+> worker) and every storage engine implements this model. The ClickHouse
+> schema in [`crates/orrery-storage/migrations/`](../../crates/orrery-storage/migrations/)
+> and the Postgres schema in [`crates/orrery-meta/migrations/`](../../crates/orrery-meta/migrations/)
+> implement it; their integration tests
+> ([`clickhouse_schema.rs`](../../crates/orrery-storage/tests/clickhouse_schema.rs),
+> [`postgres_schema.rs`](../../crates/orrery-meta/tests/postgres_schema.rs))
+> check the rules marked **(tested)**. The LangSmith wire format is in
+> [langsmith-compat.md](langsmith-compat.md); orrery's own API in
+> [api/openapi.yaml](../../api/openapi.yaml).
+
+## 1. Overview
+
+A **run** (an OTel span) is a unit of work in a **trace**. orrery never
+updates a run in place: every create, update, end or heartbeat that a
+producer sends becomes an immutable **run event**, and a run's current state
+is the deterministic merge of its events ([section 5](#5-merge-semantics)).
+
+| Data | Store | Tables |
+| --- | --- | --- |
+| Run events and merged run state | ClickHouse | `run_events`, `runs` (+ `runs_mv`), views `runs_merged`, `trace_runs` |
+| Feedback | ClickHouse | `feedback` |
+| Run attachments (metadata) | ClickHouse | `run_attachments` |
+| Payloads over 64 KiB, attachment bytes, the raw request archive | Blob store | [section 8](#8-payloads-offload-and-archive) |
+| Tenancy, projects, datasets, examples, evaluators, rules, queues, credentials, jobs | Postgres | [section 12](#12-postgres-schema) |
+
+## 2. Tenancy keys
+
+- Hierarchy: organization > workspace > everything else. **A workspace is
+  the tenant.** LangSmith's `tenant_id` is orrery's `workspace_id`.
+- **ClickHouse:** every table has `workspace_id` as the first sort-key column,
+  and every read is scoped by it. `runs_merged` and `trace_runs` are
+  parameterized views that cannot be queried without a workspace id
+  (tested: `tenants_do_not_leak`).
+- **Postgres:** every tenant-owned row has `workspace_id` (tested), and
+  references between tenant rows use composite foreign keys
+  `(x_id, workspace_id) → x(id, workspace_id)`, so a row cannot point at
+  another workspace's row (tested: `rows_cannot_reference_another_workspace`).
+  Global rows (built-in model prices, global rate-limit buckets) have
+  `workspace_id NULL`.
+- **Blob store:** every key starts with a kind and the workspace id
+  ([section 8](#8-payloads-offload-and-archive)).
+- Client-supplied ids (run ids, feedback ids, example ids) are unique per
+  workspace, not globally: two workspaces may use the same run id (tested).
+
+## 3. Identity
+
+### 3.1 Run identity
+
+Every event carries the run identity, and it is **immutable** for a run:
+
+| Field | Type | Source |
+| --- | --- | --- |
+| `workspace_id` | UUID | The authenticated API key ([langsmith-compat.md 2.2](langsmith-compat.md#22-authentication)). |
+| `project_id` | UUID | LangSmith: `session_id`, else `session_name` (created on first use), else the `default` project. OTLP: span attribute `langsmith.trace.session_id`, else `langsmith.trace.session_name`, else the `Langsmith-Project` request header, else resource attribute `langsmith.project` or `orrery.project`, else `default`. |
+| `trace_id` | UUID | LangSmith `trace_id`; OTLP trace id ([3.3](#33-otel-ids-and-langsmith-ids)). |
+| `run_id` | UUID | LangSmith `id`; OTLP span id ([3.3](#33-otel-ids-and-langsmith-ids)). |
+| `start_time` | DateTime64(6, UTC) | The timestamp of the **last segment of `dotted_order`** when present, else the `start_time` field, else (OTLP) `start_time_unix_nano` truncated to microseconds. |
+
+- `start_time` and `project_id` are part of the `runs` sort key, so all events
+  of a run must agree on them. They do by construction: the SDKs copy them
+  from the run tree into every operation, and `dotted_order` never changes.
+- An event that carries its full identity is stored as is; orrery does **not**
+  look up stored identity for it (no read on the hot ingest path). Batched
+  LangSmith operations and OTLP spans always carry it.
+- An event without full identity (a non-batched `PATCH /runs/{id}` without
+  `trace_id`/`dotted_order`) is completed from the run's stored identity
+  (in-process cache, then `run_events` by `run_id` through the
+  `idx_run_id` bloom filter). An unknown run is rejected with 404.
+- If a producer sends conflicting identity for one run id (for example a
+  patch naming another project), the events form separate rows. This is a
+  producer error; orrery never merges across identities and logs it.
+
+### 3.2 Other identifiers
+
+| Id | Rule |
+| --- | --- |
+| `request_id` | UUIDv7 assigned when an ingest request is received; recorded in the raw archive. |
+| `seq` | UInt64 from a per-process hybrid clock: microseconds since the Unix epoch, bumped by one whenever it would not increase. A request with `n` operations reserves `n` consecutive values; operation `i` gets `base + i`. Recorded in the archive, so replay reproduces it. |
+| `event_id` | UUIDv5 in the namespace `6b1d3c6e-6f72-7265-7279-2d6576656e74` of the 20 bytes `request_id ‖ i` (`i` as big-endian u32). Deterministic, so replaying the archive reproduces identical events. |
+| Organizations, workspaces, projects, datasets, examples, evaluators, rules, queues, credentials, keys, jobs | UUIDv7 generated by orrery (`uuidv7()` in Postgres 18), except where the LangSmith SDK supplies one: session ids (Python), example ids, feedback ids. |
+| Feedback written by a job | UUIDv5 in the namespace `6b1d3c6e-6f72-7265-7279-2d6665656462` of `"<job idempotency key>/<feedback key>"`, so a retried job overwrites instead of duplicating. |
+| Evaluator runs written by a job | UUIDv5 in the namespace of feedback ids of `"<job idempotency key>/run"`. |
+
+### 3.3 OTel ids and LangSmith ids
+
+A deterministic mapping in both directions, compatible with the LangSmith
+SDK's own mapping (`langsmith/_internal/_otel_utils.py`, which sets
+`trace_id = UUID bits` and `span_id = first 8 bytes of the run UUID`):
+
+**OTel → orrery** (ingest; a bijection on valid OTel id pairs):
+
+```
+trace_id (UUID) = otel_trace_id                         (the same 16 bytes)
+run_id   (UUID) = otel_span_id ‖ otel_trace_id[8..16]   (8 + 8 bytes)
+parent_run_id   = otel_parent_span_id ‖ otel_trace_id[8..16]   (when the parent span id is set)
+```
+
+**orrery → OTel** (export, display, links; total):
+
+```
+otel_trace_id = trace_id bytes
+otel_span_id  = run_id[0..8]
+```
+
+Properties:
+
+- OTel → orrery → OTel is the identity, so raw OTel ids need no columns:
+  they are recomputed (`hex(trace_id)`, `hex(run_id[0..8])`).
+- A LangSmith **root** run (`trace_id = run_id`) exported by the SDK's OTel
+  mode maps back to the same `run_id`, so LangSmith-mode and OTel-mode roots
+  of one trace collapse. Non-root runs do not (the span id keeps only half of
+  the run id); pointing the SDK's hybrid mode entirely at orrery is therefore
+  unsupported ([langsmith-compat.md 4.9](langsmith-compat.md#49-otel-mode)).
+- The resulting UUIDs need not have RFC 9562 version or variant bits; UUID
+  columns store any 128 bits.
+- An all-zero OTel trace id or span id is invalid: the span is rejected and
+  reported through OTLP partial success.
+- Span links store `{trace_id, run_id, attributes}` with the same mapping.
+- A UUID is shown in OTel form as 32 lowercase hex digits (trace) or 16 (span).
+
+## 4. The run
+
+### 4.1 Fields
+
+Every field below is nullable in an event: NULL (for arrays and maps,
+`*_set = 0`) means "this event does not provide it". The "runs" column says
+where the merged value is available: **L** = `runs` / `runs_merged` (list
+queries), **D** = `trace_runs` (trace and run detail).
+
+| Field | ClickHouse type | In | LangSmith source | OTLP source (first present wins; mapping rules v1) |
+| --- | --- | --- | --- | --- |
+| `name` | `Nullable(String)` | L D | `name` | `langsmith.trace.name`, `langfuse.trace.name` (roots), span `name` |
+| `run_type` | `LowCardinality(Nullable(String))` | L D | `run_type` | [4.2](#42-run-types) |
+| `parent_run_id` | `Nullable(UUID)` | L D | `parent_run_id` | parent span id ([3.3](#33-otel-ids-and-langsmith-ids)) |
+| `dotted_order` | `Nullable(String)` | L D | `dotted_order` | none; derived at read time ([section 6](#6-dotted_order)) |
+| `end_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | `end_time` (ISO 8601 or epoch ms) | `end_time_unix_nano` |
+| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` |
+| `reference_example_id` | `Nullable(UUID)` | L D | `reference_example_id` | `langsmith.reference_example_id`, `orrery.reference_example_id` |
+| `thread_id` | `Nullable(String)` | L D | [section 7](#7-threads) | [section 7](#7-threads) |
+| `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name` |
+| `provider` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_provider` | `gen_ai.provider.name`, `gen_ai.system`, `llm.provider`, `llm.system` |
+| `tags` + `tags_set` | `Array(LowCardinality(String))`, `UInt8` | L D | `tags` | `langsmith.span.tags` (array or comma-separated), `tag.tags`, `langfuse.trace.tags` |
+| `metadata` + `metadata_set` | `Map(LowCardinality(String), String)`, `UInt8` | L D | top-level keys of `extra.metadata`: string values raw, other values as compact JSON, each value cut to 1 KiB (a filter index; the exact value stays in `extra`) | the flattened metadata assembled from `langsmith.metadata.*`, OpenInference `metadata` (JSON string), `langfuse.observation.metadata.*`, `langfuse.trace.metadata.*`, `traceloop.association.properties.*` |
+| `inputs` + `inputs_ref` | `Nullable(String)` ×2 | D (L: `inputs_preview`) | `inputs` (JSON object) | `input.value` (parsed when `input.mime_type` is JSON, else `{"input": value}`), `gen_ai.input.messages` + `gen_ai.system_instructions` → `{"messages": [...], "system": ...}`, indexed `gen_ai.prompt.{i}.*` / `llm.input_messages.{i}.*` → `{"messages": [...]}`, `langfuse.observation.input`, `traceloop.entity.input` |
+| `outputs` + `outputs_ref` | `Nullable(String)` ×2 | D (L: `outputs_preview`) | `outputs` | `output.value`, `gen_ai.output.messages`, indexed `gen_ai.completion.{i}.*` / `llm.output_messages.{i}.*`, `langfuse.observation.output`, `traceloop.entity.output` |
+| `error` + `error_ref` | `Nullable(String)` ×2 | D (L: `error_preview`) | `error` (string) | status `ERROR`: `status.message`, else `"<exception.type>: <exception.message>"` of the last `exception` span event, else `"error"` |
+| `events` + `events_ref` | `Nullable(String)` ×2 | D | `events` (JSON array) | span events as `[{"name", "time", "kwargs": <attributes>}]` |
+| `extra` + `extra_ref` | `Nullable(String)` ×2 | D | `extra` (full object, `metadata` included) | `{"metadata": <the assembled metadata>}` |
+| `serialized` + `serialized_ref` | `Nullable(String)` ×2 | D | `serialized` (llm and prompt runs only) | none |
+| `prompt_tokens`, `completion_tokens`, `total_tokens` | `Nullable(UInt64)` | L D | [section 9](#9-tokens-and-cost) | [section 9](#9-tokens-and-cost) |
+| `prompt_cost`, `completion_cost`, `total_cost` | `Nullable(Decimal(18, 9))` (USD) | L D | [section 9](#9-tokens-and-cost) | [section 9](#9-tokens-and-cost) |
+| `usage_details` | `Nullable(String)` (JSON) | D | the whole `usage_metadata` object (token and cost details) | `gen_ai.usage.*` and `llm.token_count.*` details as JSON |
+| `attributes` | `Nullable(String)` (JSON) | D | none | `{"span": {...}, "resource": {...}, "scope": {"name", "version", "attributes"}, "kind": "<SpanKind>", "trace_state": "...", "dropped": {"attributes", "events", "links"}}` |
+| `links` | `Nullable(String)` (JSON) | D | none | `[{"trace_id", "run_id", "attributes"}]` |
+| attachments | `run_attachments` rows | | multipart `attachment.{run_id}.{name}` | none |
+
+- JSON text is canonical: re-serialized as compact UTF-8 JSON (no `\uXXXX`
+  escapes for non-ASCII), so full-text search sees the characters.
+- The raw OTel attribute map is always kept in `attributes`, whatever the
+  mapping extracted. Mapping rules are data-driven and versioned; an event's
+  rule version is recorded in the archive envelope so replay can use either
+  the old or the current rules. Explicit OpenInference attributes win over
+  values inferred from `gen_ai.*`.
+- Run fields not listed (LangSmith `manifest_id`, `app_path`, `in_dataset`,
+  `child_run_ids`) are derived or not stored.
+
+### 4.2 Run types
+
+`run_type` is an open lowercase string. LangSmith values (`llm`, `chain`,
+`tool`, `retriever`, `embedding`, `prompt`, `parser`) are stored as sent.
+For OTLP spans the first rule that applies wins:
+
+1. `langsmith.span.kind` (the LangSmith OTel exporter), as is.
+2. `openinference.span.kind`: `LLM`→`llm`, `CHAIN`→`chain`, `TOOL`→`tool`,
+   `RETRIEVER`→`retriever`, `EMBEDDING`→`embedding`, `PROMPT`→`prompt`,
+   `AGENT`→`chain` (with `metadata.ls_agent = "true"`), `RERANKER`,
+   `GUARDRAIL`, `EVALUATOR`, `DECISION` → lowercased (`decision` is the
+   reserved type for decision-model evaluators).
+3. `gen_ai.operation.name`: `chat`, `text_completion`, `generate_content` →
+   `llm`; `embeddings` → `embedding`; `execute_tool` → `tool`;
+   `invoke_agent`, `create_agent`, `invoke_workflow` → `chain`.
+4. `traceloop.span.kind`: `workflow`, `task`, `agent` → `chain`; `tool` →
+   `tool`.
+5. `langfuse.observation.type`: `generation` → `llm`, `embedding` →
+   `embedding`, `tool` → `tool`, `retriever` → `retriever`, anything else →
+   `chain`.
+6. Otherwise `chain`.
+
+## 5. Merge semantics
+
+### 5.1 Event kinds
+
+| Kind | Produced by |
+| --- | --- |
+| `start` | A LangSmith create (`POST /runs`, a `post` operation), even when it also carries `end_time` (a coalesced or complete run). |
+| `update` | A LangSmith update that does not set `end_time` (the SDKs always set it, so this comes from other clients). |
+| `end` | A LangSmith update that sets `end_time`; every OTLP span (OTel exports completed spans, so one span is one event carrying every field). |
+| `heartbeat` | Reserved for long-running runs: the run identity, the producer's time, optionally a partial snapshot. Sets `last_heartbeat_at`; other fields merge like any event. |
+
+The kind does not affect the merge. It feeds `has_start` (a LangSmith create
+was received, used for 409 detection) and `last_heartbeat_at`.
+
+### 5.2 Event time
+
+`event_time` orders events. It is the producer's time for the change the
+event describes:
+
+- the operation's `end_time` if it sets one (LangSmith update or a create
+  that carries `end_time`; every OTLP span);
+- else, for a create, the run's `start_time`;
+- else (an update without `end_time`), the server receive time
+  `received_at`;
+- for a heartbeat, the heartbeat's producer time.
+
+**Clock skew:** `event_time = min(producer_time, received_at + 5 minutes)`.
+A producer clock running ahead cannot pin a run's state into the future and
+make later server-timestamped updates lose. The stored field values (for
+example `end_time`) are never altered; only the ordering key is clamped. A
+producer clock running behind can make its events lose to server-timestamped
+updates of the same fields; the SDKs never send server-timestamped updates
+(every patch sets `end_time`), so this only affects hand-written clients.
+
+### 5.3 The rule
+
+For each field, the merged value is **the value from the event with the
+greatest `(event_time, seq, event_id)` among the events that provide the
+field** (field-level last-writer-wins; tuple order is lexicographic).
+
+- **NULLs never overwrite** (tested). A JSON `null` in a request is the same
+  as an absent key.
+- **Explicit empty values do overwrite:** `tags: []`, `extra.metadata: {}`,
+  `name: ""` are values (tested). Arrays and maps therefore carry a
+  `*_set` flag instead of using emptiness as "absent".
+- **Objects and arrays are whole values.** `extra`, `outputs`, `tags`,
+  `events` and the `metadata` map are replaced, never deep-merged (the SDKs
+  send full values on every patch). The `metadata` map and `extra` come from
+  the same event field and so always agree.
+- **A payload and its blob pointer move together:** `inputs` and
+  `inputs_ref` are chosen by the same condition (`inputs` provided), so a
+  later inline value also clears an older pointer (tested).
+- **Ties:** equal `event_time` → greater `seq` wins (seq is per-process
+  monotonic); equal `seq` too (two processes) → greater `event_id` wins. A
+  later `event_time` beats a greater `seq` (tested).
+- **Commutative and idempotent:** any delivery order, any duplication, any
+  replay of the same events gives the same state, before and after
+  ClickHouse's background merges (tested over all 24 orders of 4 events,
+  before and after `OPTIMIZE ... FINAL`).
+
+### 5.4 Consequences
+
+- **Open runs are visible:** a run with only a start event is listed with
+  status `pending` (tested).
+- **End before start:** the end event's fields are visible at once (status
+  `success`, `name` NULL until the start arrives); when the start arrives the
+  run is complete. Fields both events set resolve by event time (tested).
+- **Update after end** applies normally: late token usage, metadata or
+  outputs replace older values (tested). An update that sets `end_time`
+  again is a correction and wins even if its value is earlier (tested).
+  `end_time` can be changed but never removed, so a run cannot be reopened.
+- **Errors:** an event that sets `error` makes the status `error`, also after
+  a successful end (tested).
+- **Duplicates:** a retried request is a new request (`request_id`, `seq`,
+  `event_id`) with the same values: the state does not change, `event_count`
+  grows (tested). A replayed archive record is byte-identical (same
+  `event_id` and `seq`) and also changes nothing. `POST /runs` for a run with
+  a start event already stored returns 409; batch endpoints drop duplicate
+  creates and succeed ([langsmith-compat.md 2.4](langsmith-compat.md#24-status-codes-the-sdks-rely-on)).
+  Correctness never depends on duplicate detection.
+- **Out-of-order across requests and processes:** no buffering; children may
+  precede parents, and the trace view shows them under a placeholder until
+  the parent arrives (or forever, if its process crashed).
+
+### 5.5 Derived fields
+
+Computed at read time by `runs_merged` / `trace_runs`, never stored:
+
+| Field | Definition |
+| --- | --- |
+| `status` | `error` if `error` is set; else `success` if `end_time` is set; else `pending`. Later: `zombie` when the run has heartbeats, no `end_time`, and `last_heartbeat_at` is older than the project's `heartbeat_ttl_seconds`. |
+| `is_root` | `parent_run_id IS NULL` |
+| `latency_ms` | `end_time - start_time` in milliseconds (Float64), NULL while open |
+| `has_start` | a LangSmith create was received |
+| `event_count` | number of events (including duplicates) |
+| `first_event_time`, `last_event_time` | min / max `event_time` |
+| `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks use `last_received_at`, so clock skew cannot hide runs |
+| `last_heartbeat_at` | max `event_time` of heartbeat events, NULL without one |
+| `depth` | number of `dotted_order` segments minus one (LangSmith runs) or the parent chain within the trace |
+
+### 5.6 Implementation in ClickHouse
+
+- `run_events` (`MergeTree`, sort key `(workspace_id, trace_id, run_id,
+  event_time, seq)`, partitioned by month of `start_time`): the append-only
+  log. Trace loads and run detail read one contiguous key range.
+- `runs` (`AggregatingMergeTree`, sort key `(workspace_id, project_id,
+  start_time, run_id)`, same partitioning), fed by `runs_mv`: each field is an
+  `argMaxIf(field, (event_time, seq, event_id), <provided>)` state; event
+  bookkeeping uses `min`/`max`/`sum` simple aggregates. Payloads are kept only
+  as previews (the first 2,048 code points) to keep list queries narrow.
+- Reads always finalize with `argMaxIfMerge(...) ... GROUP BY` the run key
+  (merge on read): `runs_merged(workspace_id = …)` for lists, filters and
+  stats, `trace_runs(workspace_id = …, trace_id = …)` for traces and run
+  detail. Predicates on `project_id`, `start_time` and `run_id` are pushed
+  into the primary key; predicates on merged fields apply after the merge.
+- **Caveat:** ClickHouse's `argMax` skips rows whose *argument* is NULL. For
+  a field whose condition is its own presence this is harmless; a companion
+  column (the `*_ref` pointers) is therefore coalesced to `''` inside the
+  aggregate and turned back into NULL after it.
+- Engine independence: these semantics are defined here and in
+  `orrery-core`; another engine must pass the same conformance tests.
+
+## 6. `dotted_order`
+
+- LangSmith runs: stored as sent after validation
+  ([langsmith-compat.md 4.3](langsmith-compat.md#43-dotted_order-and-trace_id)).
+  Segment format `%Y%m%dT%H%M%S%fZ<run uuid>`, joined by `.`; lexicographic
+  order is execution order within a trace.
+- OTLP runs: `dotted_order` is NULL in storage (a span does not know its
+  ancestors' start times, and children may arrive first). The trace API
+  derives it at read time by walking the parent chain within the trace,
+  building each segment from the run's `start_time` and `run_id`. A run whose
+  parent is missing starts a new chain under a placeholder.
+- Sibling order everywhere: `(start_time, run_id)`.
+
+## 7. Threads
+
+- A **thread** is the set of **root runs of one project that share a
+  `thread_id`**. No separate table: the threads view groups `runs_merged`
+  rows with `is_root AND thread_id IS NOT NULL` (first and last activity,
+  turn count, tokens, cost, errors, feedback).
+- `thread_id` is derived per event from the first present of:
+  - LangSmith `extra.metadata.thread_id`, `extra.metadata.session_id`,
+    `extra.metadata.conversation_id` (LangSmith's thread keys; the SDK
+    copies a parent's metadata to its children);
+  - OTLP `session.id` (OpenInference), `gen_ai.conversation.id`,
+    `langfuse.session.id`, and the same three keys under
+    `langsmith.metadata.*`.
+- Values are strings (numbers in decimal). The merged `thread_id` follows the
+  merge rule; it is not cleared by a later event without one.
+- The metadata key `session_id` is unrelated to the LangSmith operation field
+  `session_id` (the project).
+
+## 8. Payloads, offload and archive
+
+### 8.1 Offload rule
+
+- Applies at ingest to each payload field of each event (`inputs`,
+  `outputs`, `error`, `events`, `extra`, `serialized`) and to example
+  `inputs`/`outputs`.
+- Size is measured on the canonical JSON text ([4.1](#41-fields)).
+  **≤ 64 KiB (65,536 bytes): inline**, stored in full, `*_ref` NULL.
+  **> 64 KiB: offloaded**: the full canonical JSON is written to the blob
+  store zstd-compressed, the column holds a **preview** (the first 8 KiB,
+  cut on a UTF-8 character boundary; not valid JSON in general) and `*_ref`
+  holds the pointer.
+- Attachments always go to the blob store.
+
+### 8.2 Pointer format
+
+```
+orrery-blob:v1:<size_bytes>:<blake3_hex>:<key>
+```
+
+`size_bytes` is the uncompressed canonical size, `blake3_hex` the 64-hex
+BLAKE3 of the uncompressed bytes (recorded from day one for later
+content-addressed storage), `key` the blob key (may contain `/`; never `:`).
+Readers must reject other prefixes or versions.
+
+### 8.3 Blob key layout
+
+Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity
+`start_time`, so a run's blobs share its ClickHouse partition month.
+
+| Kind | Key |
+| --- | --- |
+| Run payload field | `payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst` |
+| Run attachment | `attachments/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{part_index}` (name, content type, size and hash in `run_attachments`) |
+| Example payload field | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/{field}.json.zst` |
+| Example attachment | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/attachments/{part_index}` |
+| Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time) |
+
+### 8.4 Raw event archive
+
+Every accepted ingest request is archived **before** it is acknowledged
+([ADR 0006](../adr/0006-payload-offload-and-raw-event-archive.md)). A segment
+is a zstd stream of records; a record is a big-endian u32 envelope length,
+the envelope as JSON, a big-endian u64 body length and the body bytes exactly
+as received (still compressed if they arrived compressed). Envelope:
+
+```json
+{
+  "v": 1,
+  "request_id": "<uuid>",
+  "received_at": "<RFC 3339, microseconds>",
+  "workspace_id": "<uuid>",
+  "protocol": "langsmith-multipart | langsmith-batch | langsmith-run | langsmith-patch | otlp-http-protobuf | otlp-http-json | otlp-grpc | langsmith-feedback",
+  "path": "/langsmith/runs/multipart",
+  "content_type": "multipart/form-data; boundary=…",
+  "content_encoding": "zstd",
+  "project_hint": "<Langsmith-Project header, if any>",
+  "seq_base": 1798000000000000,
+  "seq_count": 42,
+  "mapping_rules": 1
+}
+```
+
+Credentials (`x-api-key`, `Authorization`, cookies) are never archived.
+Replay feeds records through the same decoding with `request_id` and `seq`
+from the envelope, producing identical events.
+
+## 9. Tokens and cost
+
+- **Extraction (per event):**
+  - LangSmith: `outputs.usage_metadata`, else `extra.metadata.usage_metadata`
+    (`input_tokens` → `prompt_tokens`, `output_tokens` →
+    `completion_tokens`, `total_tokens`, `input_cost` → `prompt_cost`,
+    `output_cost` → `completion_cost`, `total_cost`), else
+    `outputs.llm_output.token_usage` (`prompt_tokens`, `completion_tokens`,
+    `total_tokens`). Details (`input_token_details`, `output_token_details`,
+    `*_cost_details`) go to `usage_details`.
+  - OTLP: `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`
+    (deprecated `gen_ai.usage.prompt_tokens` / `completion_tokens`),
+    `llm.token_count.prompt` / `completion` / `total` (OpenInference),
+    `llm.usage.total_tokens` (Traceloop); costs from `llm.cost.prompt` /
+    `completion` / `total`; cache and reasoning details
+    (`gen_ai.usage.cache_read.input_tokens`,
+    `llm.token_count.prompt_details.*`,
+    `llm.token_count.completion_details.*`) to `usage_details`.
+  - `total_tokens` missing but both parts present: their sum. Negative or
+    non-integer counts are dropped.
+- **Cost:** a cost reported by the producer is stored as is. Otherwise, when
+  `model`, `provider` and token counts are known, ingest computes it from the
+  workspace's `model_prices` (falling back to built-in defaults): the newest
+  `valid_from ≤ start_time` row whose `model_pattern` matches, highest
+  `priority` first. Price changes do not rewrite stored costs (replay does).
+- **Aggregation:** token and cost totals of traces, threads, projects,
+  experiments and stats sum **only runs with `run_type` `llm` or
+  `embedding`**. Parent runs often repeat their child's usage (observed: a
+  chain returning its LLM's output carries the same `usage_metadata`), so
+  summing every run would double count. Per-run values are always shown as
+  reported.
+
+## 10. Feedback
+
+Stored in ClickHouse `feedback` (`ReplacingMergeTree(version, is_deleted)`,
+sort key `(workspace_id, run_id, id)`).
+
+| Field | Type | Source |
+| --- | --- | --- |
+| `id` | UUID | Client id (LangSmith) or [3.2](#32-other-identifiers) for jobs. |
+| `target` | `run` \| `thread` \| `project` | `run_id` set → run; `thread_id` set → thread; else project-level (requires `project_id`). |
+| `run_id` | UUID (nil UUID when not a run) | LangSmith `run_id` (defaults to `trace_id`). |
+| `trace_id`, `run_start_time` | nullable | LangSmith `trace_id`, `start_time`. |
+| `project_id` | `Nullable(UUID)` | LangSmith `session_id`, else the run's identity if stored, else NULL and resolved through the run at read time (feedback may arrive before its run). |
+| `thread_id` | nullable | thread feedback (annotation queues). |
+| `key` | string | metric name |
+| `score`, `score_is_bool` | `Nullable(Float64)`, `UInt8` | numbers as is; booleans as 1/0 with `score_is_bool = 1` (returned as booleans) |
+| `value`, `correction`, `extra`, `feedback_config`, `source_metadata` | JSON text | as sent |
+| `comment` | string | |
+| `source_type` | `api` \| `model` \| `app` | `feedback_source.type`; `app` = human feedback from orrery's UI and annotation queues |
+| `source_user_id`, `source_user_name` | nullable | `feedback_source.user_*`; the reviewer for queue feedback |
+| `source_run_id` | nullable UUID | `feedback_source.metadata.__run.run_id`: the evaluator run that produced it |
+| `comparative_experiment_id`, `feedback_group_id` | nullable UUID | pairwise experiments |
+| `is_error` | UInt8 | LangSmith `error` flag or `extra.error` |
+| `created_at`, `modified_at` | DateTime64(6) | server times of the first and the latest write |
+| `version`, `is_deleted` | UInt64, UInt8 | `version` is a `seq`; a delete writes the row again with `is_deleted = 1` |
+
+- Writes are idempotent by `id`: create, update (read the current row by
+  `id`, write it back with changes and a new version), delete (tombstone).
+  `FINAL` reads drop superseded and deleted rows (tested).
+- Annotation-queue submissions put `queue_id` and `item_id` in
+  `source_metadata`.
+- **Feedback stats** (per run, thread, project or experiment), per key:
+  `{"n": count, "avg": mean score or null, "values": {"<value>": count},
+  "errors": count, "comments": count}`; booleans count as 1/0 in `avg`.
+
+## 11. Datasets, examples and experiments
+
+- **Dataset** (Postgres `datasets`): name, `data_type` (`kv`, `llm`, `chat`),
+  optional input/output JSON schemas, metadata, `latest_version`.
+- **Versions:** each write (one multipart request, one bulk create, one
+  update, one delete) creates the next `dataset_versions.version`; its
+  `created_at` is the LangSmith `as_of`. Tags point at versions; `latest` is
+  implicit. "As of" a timestamp means the newest version created at or
+  before it.
+- **Examples:** a stable `examples` row plus immutable `example_revisions`
+  valid for `[version_from, version_to)`; an update closes the current
+  revision and opens one; a delete only closes it (tested). Fields:
+  `inputs`, reference `outputs`, `metadata`, `splits` (default `{base}`;
+  returned to the SDK as `metadata.dataset_split`), `source_run_id`,
+  attachments.
+- **Example from a run:** `source_run_id` set; with `use_source_run_io` the
+  server copies the run's merged `inputs` and `outputs`.
+- **Experiment:** a `projects` row with `kind = 'experiment'`,
+  `reference_dataset_id` and `reference_dataset_version` (the dataset's
+  latest version at creation, re-resolved when the SDK later sets
+  `extra.metadata.dataset_version`). Its **root runs carry
+  `reference_example_id`**; with repetitions, several root runs share one
+  example.
+- **Evaluator runs** are separate traces (SDK: project `evaluators`; orrery
+  runner: the workspace's evaluator project); feedback links to them through
+  `source_run_id`.
+- **Comparison:** experiments on one dataset version are compared per
+  `reference_example_id`: each experiment's root runs for that example
+  (outputs, latency, tokens, cost, status) and their feedback, plus
+  per-experiment aggregates (feedback stats, latency p50/p99, error rate,
+  tokens, cost), computed in ClickHouse.
+
+## 12. Postgres schema
+
+Migrations: [`crates/orrery-meta/migrations/`](../../crates/orrery-meta/migrations/)
+(embedded as `orrery_meta::MIGRATOR`; one sequence for metadata and the job
+queue).
+
+| Table | Purpose and key rules |
+| --- | --- |
+| `organizations`, `workspaces` | Tenancy. Workspace names unique per organization. |
+| `api_keys` | `prefix` (`orr_` + 12 base32 chars, unique) and `secret_sha256` (32 bytes); the key is `<prefix>_<secret>`. Never the secret. |
+| `workspace_keys` | Per-workspace data keys wrapped with the master key (`master_key_id`, 48-byte `wrapped_key`, 12-byte `nonce`); one active per workspace. |
+| `provider_credentials` | BYOK endpoint (`base_url`, `default_model`, non-secret `extra_headers`) and `secret_ciphertext` + `secret_nonce` under `workspace_key_id`. No plaintext column (tested). |
+| `projects` | Tracing projects and experiments; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. |
+| `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions` | [section 11](#11-datasets-examples-and-experiments). Offloaded example payloads: JSON column NULL, `*_ref` pointer. |
+| `feedback_configs` | Per workspace and key: continuous, categorical or freeform. |
+| `evaluators` | `llm_judge` (prompt messages, output schema, model; requires a credential) or `code` (source, timeout). |
+| `evaluator_rules` | `project` (online: filter AST, sampling rate, watermark), `dataset` (every experiment of a dataset), `experiment` (one experiment). |
+| `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, rubric (feedback keys), items targeting a run (`run_id`, `trace_id`, `run_start_time`) or a thread (`project_id`, `thread_id`); status `pending`/`completed`/`skipped`. |
+| `model_prices` | Per provider and model pattern, per million tokens; workspace rows override global ones. |
+| `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, workspace, priority, fairness key, rate-limit (provider) keys, attempts, `run_after`, `locked_by`/`locked_until`, unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). |
+
+## 13. Open items
+
+- Whether to add a "settled runs" table and per-minute rollups for stats
+  (architecture open question 7); the merge rule above does not change.
+- Per-key merging of `metadata` and `tags` is not done in v1 (whole-field).
+- The exact OTLP attribute names of Langfuse and Traceloop instrumentations
+  are to be confirmed with captured fixtures when the OTLP decoder is built;
+  they live in the versioned mapping rules, so a correction is a new rule
+  version, not a schema change.
