@@ -500,7 +500,7 @@ list_projects, delete_project, _get_optional_tenant_id`; JS `createProject`,
 | `GET /sessions/{id}?include_stats=…` | Python also sends `limit=1` | **200** `TracerSessionResult`; **404** unknown. |
 | `GET /sessions?name=&limit=1&include_stats=` | read by name, `has_project` | **200** JSON array (empty array, not 404, when no match: the SDK raises its own not-found). |
 | `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
-| `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side). |
+| `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side), **except the reserved key `__progress`**, which orrery owns and keeps: `evaluate()`'s final PATCH sends `extra: {"metadata": …}` only (`_ExperimentManager._end` → `update_project(metadata=…)`), which would otherwise erase the progress hints and evaluator keys just when the comparison view needs them. A client value for `__progress` is ignored. |
 | `DELETE /sessions/{id}` | | **202**/**204**; runs are deleted asynchronously. |
 
 `TracerSession` (`schemas.py › TracerSession`, pydantic): `id`, `name`,
@@ -750,6 +750,7 @@ noted):
    null, end_time: null, extra: {metadata: {…previous…, dataset_version:
    <max example modified_at>, dataset_splits: ["base", …]}}}`. The SDKs do
    **not** set `end_time`; orrery derives "finished" from run activity.
+   `extra.__progress` survives this PATCH (section 5).
 9. Results stay client side (`ExperimentResults`); `client.flush()` /
    `awaitPendingTraceBatches()` drains the queue.
 
