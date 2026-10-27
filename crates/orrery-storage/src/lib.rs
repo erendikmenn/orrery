@@ -12,6 +12,8 @@ mod ch;
 mod error;
 pub mod migrations;
 mod storage;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use ch::{ClickHouseConfig, ClickHouseStorage, WriterConfig};
 pub use error::StorageError;

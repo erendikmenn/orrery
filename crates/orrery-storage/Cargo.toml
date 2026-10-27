@@ -19,6 +19,11 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
 
+[features]
+# A fresh, migrated database per test, for the integration tests of other
+# crates (`orrery_storage::testing`).
+testing = []
+
 [dev-dependencies]
 tokio.workspace = true
 

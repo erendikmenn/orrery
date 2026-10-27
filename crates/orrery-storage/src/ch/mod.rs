@@ -160,7 +160,7 @@ impl ClickHouseStorage {
     /// Creates the database if needed and applies every pending schema
     /// migration (`crates/orrery-storage/migrations/`).
     pub async fn migrate(&self) -> Result<MigrationReport, MigrationError> {
-        let admin = base_client(&self.config).with_database("default");
+        let admin = admin_client(&self.config);
         migrations::create_database(&admin, &self.config.database).await?;
         let report = migrations::migrate(&self.client).await?;
         // Inserts cache table metadata for row validation; the schema may
@@ -314,6 +314,12 @@ impl Storage for ClickHouseStorage {
     async fn shutdown(&self) {
         self.writer.shutdown().await;
     }
+}
+
+/// A client of the server's `default` database, for statements on whole
+/// databases (creating one in `migrate`, dropping a test database).
+pub(crate) fn admin_client(config: &ClickHouseConfig) -> Client {
+    base_client(config).with_database("default")
 }
 
 fn base_client(config: &ClickHouseConfig) -> Client {
