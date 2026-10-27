@@ -122,8 +122,38 @@ request bodies in `detail`.
 | 409 | `LangSmithConflictError`; ignored on `POST /runs`, `/runs/batch` and `/runs/multipart` (treated as success!) | raised on non-batch `POST /runs` | `POST /runs` for an existing run: **409**. `POST /sessions` with a taken name (no `upsert`): **409** (`evaluate()` relies on it, see [section 8](#8-evaluate-and-aevaluate)). **Never 409 for `/runs/batch` or `/runs/multipart`**: the SDK would drop the whole batch silently; drop duplicate creates and return 202. |
 | 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). |
 | 413 | not retried; logged | not retried | Request (or decompressed body) too large. |
-| 422 | not retried; logged | on `/runs/multipart`, JS retries **once with a buffered body** assuming the host rejected chunked uploads | Malformed payloads only. Never for chunked transfer encoding. |
+| 422 | not retried; logged | on `/runs/multipart`, JS assumes the host rejected chunked uploads: it sets `multipartStreamingDisabled` for the life of the client (which also ends gzip, applied only to streamed bodies) and retries **once with a buffered body** (`client.js › _sendMultipartRequest`) | Only for a body that cannot be read at all (a broken multipart envelope, a corrupt compression stream, a body that is not JSON). Never for chunked transfer encoding, never for one bad operation in a batch ([2.5](#25-validation-and-json-decoding)). |
+| 400 | `LangSmithError`, not retried | not retried | A request that parses but is invalid as a whole (for example an empty batch). Used instead of 422 on batch endpoints so JS keeps streaming. |
 | 401 / 403 | `LangSmithAuthError` / `LangSmithError`; 403 with `{"error": "org_scoped_key_requires_workspace"}` gets a special message | same | See 2.2. |
+
+### 2.5 Validation and JSON decoding
+
+**Operations are validated one at a time.** In `/runs/batch` and
+`/runs/multipart`, an operation that fails validation (a `dotted_order` that
+contradicts `id`/`trace_id`/`parent_run_id` (4.3), an unknown `session_id`
+(4.7), a field part without its main part, a field of the wrong JSON type)
+is **dropped, logged with its run id and counted**
+(`orrery_ingest_rejected_operations_total{reason}`); every other operation and
+feedback part of the request is accepted and the response is 202. One bad
+string must not drop up to `size_limit` runs of unrelated traces, and a 422
+would also switch JS to buffered uploads for good (2.4). The request fails as
+a whole only for an unreadable body (422) or a server error (5xx). The
+single-operation endpoints (`POST /runs`, `PATCH /runs/{id}`, `POST
+/feedback`) return 422 for an invalid operation.
+
+**JSON decoding is lenient where the SDKs produce invalid Unicode:**
+
+- **Lone surrogates.** JS's `JSON.stringify` writes a lone UTF-16 surrogate
+  as an escape (`JSON.stringify({t: "😀".slice(0, 1)})` gives
+  `{"t":"\ud83d"}`), which happens whenever a string is cut by UTF-16 index.
+  Strict decoders reject it (serde_json 1.0.154: "unexpected end of hex
+  escape"). orrery decodes an unpaired `\uD800`–`\uDFFF` escape as U+FFFD
+  and keeps the rest of the value.
+- **NUL.** `\u0000` is valid JSON (Python serializes a NUL character as
+  `"x\u0000y"`, common in PDF and OCR text). Run payloads keep it (ClickHouse
+  strings hold any byte; canonical JSON writes it as `\u0000`).
+- Invalid UTF-8 bytes in a JSON part are decoded as U+FFFD as well; a part
+  that is not JSON at all invalidates its operation (dropped as above).
 
 ## 3. Server info: `GET /info`
 
@@ -282,8 +312,9 @@ Defined by `run_trees.py › _create_current_dotted_order`,
   e.g. `20261027T174424932410Z01a17e76-9c64-738e-9cc4-e33934b7a2de`.
 - A run's `dotted_order` is its parent's `dotted_order`, a `.`, and its own
   segment. A root has one segment.
-- Consequences orrery validates on every batched operation (**422** for a
-  violation, naming the run): the last segment's id equals `id`; the first
+- Consequences orrery validates on every batched operation (a violating
+  operation is dropped and logged with its run id, [2.5](#25-validation-and-json-decoding);
+  **422** for `POST /runs`): the last segment's id equals `id`; the first
   segment's id equals `trace_id`; with two or more segments, the
   second-to-last segment's id equals `parent_run_id` when that is not `null`;
   every segment parses.
@@ -314,7 +345,7 @@ Body: `multipart/form-data`. Part names (the `name` of each
 | --- | --- | --- |
 | `post.{run_id}` | JSON: the operation without `inputs`, `outputs`, `events`, `extra`, `error`, `serialized`, `attachments` | Required for every `post` in the request. |
 | `patch.{run_id}` | same for a `patch` | Required for every `patch`. |
-| `post.{run_id}.{field}` / `patch.{run_id}.{field}` | JSON value of `field` ∈ `inputs`, `outputs`, `events`, `extra`, `error`, `serialized` | `error` is a JSON string. A field part without its main part is a 422. |
+| `post.{run_id}.{field}` / `patch.{run_id}.{field}` | JSON value of `field` ∈ `inputs`, `outputs`, `events`, `extra`, `error`, `serialized` | `error` is a JSON string. A field part without its main part is dropped and logged ([2.5](#25-validation-and-json-decoding)). |
 | `attachment.{run_id}.{name}` | raw bytes | `name` never contains `.` (the SDKs refuse). Belongs to the run, not to an operation; P1 (stored in the blob store, [data-model.md section 8](data-model.md#8-payloads-offload-and-archive)). |
 | `feedback.{feedback_id}` | JSON feedback ([section 6](#6-feedback-p1)) | Sent in the same batches as runs (observed with `evaluate()`). Must be accepted from P0 on; stored per P1. |
 
@@ -337,8 +368,11 @@ Body: `multipart/form-data`. Part names (the `name` of each
 - Response: **202** `{}` once the request is durable and visible
   ([architecture section 5.1](../architecture.md#51-langsmith-sdk-ingest)).
   Duplicate creates are dropped, never 409. Never 404 (2.4).
-- A batch is atomic: either every operation in it is accepted or the request
-  fails (5xx is retried by the SDK; 422 for malformed input is not).
+- Operations are validated one at a time; an invalid one is dropped and
+  logged and the rest is accepted ([2.5](#25-validation-and-json-decoding)).
+  What is accepted is written all-or-nothing: the archive segment and the
+  ClickHouse insert of the request either both succeed (202) or the request
+  fails with 5xx, which the SDK retries.
 
 ### 4.5 `POST /runs/batch`
 
@@ -690,3 +724,8 @@ JS SDK at the versions above and cover, against a real orrery:
    `/runs/query`.
 7. Distributed tracing: a child posted from a second process before its
    parent.
+8. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
+   by UTF-16 index) and a NUL character (Python) in run inputs, example
+   inputs and metadata; the other operations of the same batch are stored,
+   JS keeps streaming (no 422), and the values read back with U+FFFD for the
+   lone surrogate and the NUL intact in payloads.
