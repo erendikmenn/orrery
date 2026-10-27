@@ -114,7 +114,14 @@ paths:
       tags: [Workspaces]
       operationId: createWorkspace
       summary: Create a workspace
-      description: Creates a workspace in the caller's organization (local mode and organization administrators), together with its `default` tracing project.
+      description: |
+        Creates a workspace in the caller's organization, together with its
+        `default` tracing project. In v1 only local mode may call it (the
+        local principal acts as organization administrator); with API-key
+        auth it returns 403, because API keys are scoped to one workspace and
+        there is no organization-level principal before users and SSO.
+        Outside local mode, workspaces are created with
+        `orrery admin create-workspace` (docs/architecture.md section 7).
       requestBody:
         required: true
         content:
@@ -1828,6 +1835,11 @@ paths:
       tags: [API keys]
       operationId: createApiKey
       summary: Create an API key
+      description: |
+        Creates a key in the caller's workspace (so it needs an existing key
+        of that workspace, or local mode). A workspace's first key comes from
+        `orrery admin create-api-key` or `ORRERY_BOOTSTRAP_API_KEY`
+        (docs/architecture.md section 7).
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:

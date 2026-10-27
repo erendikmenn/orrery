@@ -230,12 +230,16 @@ still change):
 | `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption | none (required once a credential is stored) |
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key` | `local` when listening on loopback |
 | `ORRERY_WORKER_TOKEN` | Shared secret for the worker API | generated per process in `all` mode |
+| `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
 | `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process | generated per process in `all` mode |
 
-Planned admin commands: migrations (`migrate`), archive replay (`replay`), and
-OpenAPI export (`openapi`). **Open question:** their exact CLI shape
-(subcommands next to the current flag-only CLI).
+Planned admin commands: migrations (`migrate`), archive replay (`replay`),
+OpenAPI export (`openapi`), and tenancy bootstrap (section 7):
+`admin create-organization`, `admin create-workspace` and
+`admin create-api-key`, which write to Postgres directly and print a new key
+once. **Open question:** their exact CLI shape (subcommands next to the
+current flag-only CLI).
 
 ## 5. Request flows
 
@@ -710,6 +714,15 @@ foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema
   created with the workspace by a database trigger, however the workspace is
   created. Runs without a project go to it, and the LangSmith SDKs need at
   least one project to learn the tenant id (`GET /sessions?limit=1`).
+- **Bootstrap outside local mode:** local mode is loopback-only, so a
+  deployment that listens on `0.0.0.0` (Docker, EKS) gets its first
+  organization, workspace and key from `orrery admin create-organization`,
+  `create-workspace` and `create-api-key` (run inside the deployment, against
+  Postgres), or from `ORRERY_BOOTSTRAP_API_KEY` at first start. Further keys
+  of a workspace are created through `POST /api/v1/api-keys` with an existing
+  key of that workspace. `POST /api/v1/workspaces` is local-mode only in v1:
+  API keys are workspace-scoped and there is no organization-level principal
+  until users and SSO arrive.
 - **Worker API:** the Python worker authenticates to `/api/v1/worker/...` with
   `ORRERY_WORKER_TOKEN`, which is accepted nowhere else. Each leased job comes
   with a **job key**: a signed, short-lived key valid as `x-api-key` on the
