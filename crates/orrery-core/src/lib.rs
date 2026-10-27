@@ -13,6 +13,7 @@ pub mod filter;
 pub mod ids;
 pub mod page;
 pub mod patch;
+pub mod query;
 pub mod run;
 pub mod seq;
 pub mod thread;
