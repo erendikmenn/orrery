@@ -12,7 +12,6 @@
 //! frame may not ask for a window larger than
 //! 2^[`BodyLimits::zstd_window_log_max`] bytes.
 
-use std::io::Read as _;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -185,43 +184,36 @@ pub fn decode_stream(
 }
 
 /// The whole decoded body (for the JSON endpoints), at most
-/// `limits.max_decoded_bytes`. CPU-bound: call it on the blocking pool.
-pub fn decode_all(
-    raw: &[u8],
+/// `limits.max_decoded_bytes`, charged to `reservation` on top of `held`
+/// bytes as it is decoded: once for the decoded bytes and once for what
+/// they decode into. An uncompressed body is returned as is.
+pub async fn decode_to_bytes(
+    raw: Bytes,
     encoding: ContentEncoding,
     limits: BodyLimits,
-) -> Result<Vec<u8>, IngestError> {
-    let limit = limits.max_decoded_bytes;
-    let corrupt = |_| IngestError::Unreadable("corrupt compressed body");
-    let mut out = Vec::new();
-    // One byte more than the limit tells a body at the limit from a
-    // larger one.
-    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    match encoding {
-        ContentEncoding::Identity => {
-            if raw.len() > limit {
-                return Err(IngestError::DecodedTooLarge { limit });
-            }
-            out.extend_from_slice(raw);
+    reservation: &mut Reservation,
+    held: usize,
+) -> Result<Bytes, IngestError> {
+    if encoding == ContentEncoding::Identity {
+        let limit = limits.max_decoded_bytes;
+        if raw.len() > limit {
+            return Err(IngestError::DecodedTooLarge { limit });
         }
-        ContentEncoding::Gzip => {
-            flate2::read::MultiGzDecoder::new(raw)
-                .take(cap)
-                .read_to_end(&mut out)
-                .map_err(corrupt)?;
-        }
-        ContentEncoding::Zstd => {
-            let mut decoder = zstd::stream::read::Decoder::with_buffer(raw).map_err(corrupt)?;
-            decoder
-                .window_log_max(limits.zstd_window_log_max)
-                .map_err(corrupt)?;
-            decoder.take(cap).read_to_end(&mut out).map_err(corrupt)?;
-        }
+        reservation.ensure(held.saturating_add(raw.len())).await?;
+        return Ok(raw);
     }
-    if out.len() > limit {
-        return Err(IngestError::DecodedTooLarge { limit });
+    let mut decoded = BytesMut::new();
+    let mut chunks = decode_stream(raw, encoding, limits);
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk?;
+        let total = decoded.len() + chunk.len();
+        reservation
+            .ensure(held.saturating_add(total.saturating_mul(2)))
+            .await?;
+        decoded.extend_from_slice(&chunk);
+        tokio::task::coop::consume_budget().await;
     }
-    Ok(out)
+    Ok(decoded.freeze())
 }
 
 #[cfg(test)]
@@ -242,6 +234,25 @@ mod tests {
 
     fn zstd(data: &[u8]) -> Vec<u8> {
         zstd::bulk::compress(data, 3).unwrap()
+    }
+
+    async fn decode_all(
+        raw: &[u8],
+        encoding: ContentEncoding,
+        limits: BodyLimits,
+    ) -> Result<Vec<u8>, IngestError> {
+        let budget = MemoryBudget::new(1 << 30, Duration::from_millis(10));
+        let mut reservation = budget.reservation();
+        let decoded = decode_to_bytes(
+            Bytes::copy_from_slice(raw),
+            encoding,
+            limits,
+            &mut reservation,
+            0,
+        )
+        .await?;
+        assert!(reservation.reserved() >= decoded.len());
+        Ok(decoded.to_vec())
     }
 
     async fn collect_stream(
@@ -328,7 +339,7 @@ mod tests {
                 collect_stream(raw.clone(), encoding, limits).await.unwrap(),
                 data
             );
-            assert_eq!(decode_all(&raw, encoding, limits).unwrap(), data);
+            assert_eq!(decode_all(&raw, encoding, limits).await.unwrap(), data);
         }
         // Concatenated members and frames are one body.
         let mut members = gzip(b"ab");
@@ -340,7 +351,9 @@ mod tests {
             b"abcd"
         );
         assert_eq!(
-            decode_all(&members, ContentEncoding::Gzip, limits).unwrap(),
+            decode_all(&members, ContentEncoding::Gzip, limits)
+                .await
+                .unwrap(),
             b"abcd"
         );
         let mut frames = zstd(b"ab");
@@ -352,7 +365,9 @@ mod tests {
             b"abcd"
         );
         assert_eq!(
-            decode_all(&frames, ContentEncoding::Zstd, limits).unwrap(),
+            decode_all(&frames, ContentEncoding::Zstd, limits)
+                .await
+                .unwrap(),
             b"abcd"
         );
     }
@@ -375,7 +390,7 @@ mod tests {
                 Err(IngestError::DecodedTooLarge { limit }) if limit == 1 << 20
             ));
             assert!(matches!(
-                decode_all(&raw, encoding, limits),
+                decode_all(&raw, encoding, limits).await,
                 Err(IngestError::DecodedTooLarge { .. })
             ));
         }
@@ -391,7 +406,7 @@ mod tests {
                 Err(IngestError::Unreadable(_))
             ));
             assert!(matches!(
-                decode_all(&garbage, encoding, limits),
+                decode_all(&garbage, encoding, limits).await,
                 Err(IngestError::Unreadable(_))
             ));
         }
@@ -406,7 +421,11 @@ mod tests {
             zstd_window_log_max: 20,
             ..limits
         };
-        assert!(decode_all(&big_window, ContentEncoding::Zstd, small).is_err());
+        assert!(
+            decode_all(&big_window, ContentEncoding::Zstd, small)
+                .await
+                .is_err()
+        );
         assert!(
             collect_stream(big_window.clone(), ContentEncoding::Zstd, small)
                 .await
@@ -421,6 +440,7 @@ mod tests {
                     ..limits
                 }
             )
+            .await
             .unwrap(),
             data
         );

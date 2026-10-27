@@ -5,11 +5,11 @@
 //!
 //! 1. **Receive**: the raw body is read within the size limit and the
 //!    memory budget.
-//! 2. **Decode** ([`decode`], on the blocking pool): decompression,
-//!    multipart or JSON parsing, and each operation's typed fields, event
-//!    fields and draft placement. An invalid operation of a batch is
-//!    dropped and counted; the single-operation endpoints answer it with
-//!    422.
+//! 2. **Decode**: the body is decompressed as a stream, every decoded
+//!    byte charged to the memory budget, then ([`decode`], on the
+//!    blocking pool) each operation's typed fields, event fields and draft
+//!    placement are decoded. An invalid operation of a batch is dropped
+//!    and counted; the single-operation endpoints answer it with 422.
 //! 3. **Place** ([`place`]): projects are resolved (cached), stored
 //!    identities are fetched where the request needs them, and each
 //!    operation becomes a run event with its request's `event_id` and
@@ -268,16 +268,12 @@ impl LangSmithIngest {
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
     {
-        let request = self
+        let mut request = self
             .inner
             .receive(info, body, ArchiveProtocol::LangsmithBatch)
             .await?;
-        let (raw, encoding, limits) = (
-            request.raw.clone(),
-            request.encoding,
-            self.inner.config.body,
-        );
-        let decoded = blocking(move || decode_batch(&raw, encoding, limits)).await?;
+        let body = self.inner.decoded_body(&mut request).await?;
+        let decoded = blocking(move || decode_batch(&body)).await?;
         self.inner.ingest(request, decoded).await
     }
 
@@ -287,17 +283,12 @@ impl LangSmithIngest {
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
     {
-        let request = self
+        let mut request = self
             .inner
             .receive(info, body, ArchiveProtocol::LangsmithRun)
             .await?;
-        let (raw, encoding, limits) = (
-            request.raw.clone(),
-            request.encoding,
-            self.inner.config.body,
-        );
-        let candidate =
-            blocking(move || decode_single(&raw, encoding, limits, OpKind::Post, None)).await?;
+        let body = self.inner.decoded_body(&mut request).await?;
+        let candidate = blocking(move || decode_single(&body, OpKind::Post, None)).await?;
         self.inner
             .check_not_created(&request.scope, candidate.head.id)
             .await?;
@@ -316,18 +307,12 @@ impl LangSmithIngest {
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
     {
-        let request = self
+        let mut request = self
             .inner
             .receive(info, body, ArchiveProtocol::LangsmithPatch)
             .await?;
-        let (raw, encoding, limits) = (
-            request.raw.clone(),
-            request.encoding,
-            self.inner.config.body,
-        );
-        let candidate =
-            blocking(move || decode_single(&raw, encoding, limits, OpKind::Patch, Some(run_id)))
-                .await?;
+        let body = self.inner.decoded_body(&mut request).await?;
+        let candidate = blocking(move || decode_single(&body, OpKind::Patch, Some(run_id))).await?;
         self.inner.ingest_single(request, candidate).await
     }
 
@@ -377,6 +362,19 @@ impl Inner {
             raw,
             reservation,
         })
+    }
+
+    /// The decoded body of a JSON request, charged to its reservation.
+    async fn decoded_body(&self, request: &mut InFlight) -> Result<Bytes, IngestError> {
+        let held = request.raw.len();
+        body::decode_to_bytes(
+            request.raw.clone(),
+            request.encoding,
+            self.config.body,
+            &mut request.reservation,
+            held,
+        )
+        .await
     }
 
     /// Fails with [`IngestError::Conflict`] when a create of `run_id` is

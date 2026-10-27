@@ -10,7 +10,6 @@ use orrery_core::ids::RunId;
 use orrery_core::run::{Attachment, RunFields};
 use serde_json::{Map, Value};
 
-use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::error::{IngestError, RejectReason};
 use crate::json;
 use crate::langsmith::batch::{parse_batch, parse_single};
@@ -155,15 +154,9 @@ pub(super) fn decode_multipart(request: MultipartRequest) -> Decoded {
     decoded
 }
 
-/// The operations of a `/runs/batch` body.
-pub(super) fn decode_batch(
-    raw: &[u8],
-    encoding: ContentEncoding,
-    limits: BodyLimits,
-) -> Result<Decoded, IngestError> {
-    let body = body::decode_all(raw, encoding, limits)?;
-    let ops = parse_batch(&body)?;
-    drop(body);
+/// The operations of a decoded `/runs/batch` body.
+pub(super) fn decode_batch(body: &[u8]) -> Result<Decoded, IngestError> {
+    let ops = parse_batch(body)?;
     let mut decoded = Decoded {
         operations: u32::try_from(ops.len()).map_err(|_| IngestError::Invalid("too many runs"))?,
         ..Decoded::default()
@@ -180,18 +173,14 @@ pub(super) fn decode_batch(
     Ok(decoded)
 }
 
-/// The operation of a `POST /runs` (`path_id` `None`) or
+/// The operation of a decoded `POST /runs` (`path_id` `None`) or
 /// `PATCH /runs/{id}` body; an invalid one is an error.
 pub(super) fn decode_single(
-    raw: &[u8],
-    encoding: ContentEncoding,
-    limits: BodyLimits,
+    body: &[u8],
     kind: OpKind,
     path_id: Option<RunId>,
 ) -> Result<Candidate, IngestError> {
-    let body = body::decode_all(raw, encoding, limits)?;
-    let object = parse_single(&body)?;
-    drop(body);
+    let object = parse_single(body)?;
     candidate(0, kind, object, path_id, true, Vec::new()).map_err(|dropped| match dropped.detail {
         Some(err) => IngestError::InvalidOperation(err),
         None => IngestError::Internal("an operation was dropped without a reason"),

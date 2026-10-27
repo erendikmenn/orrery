@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 async-compression.workspace = true
 bytes.workspace = true
-flate2.workspace = true
+flate2 = { workspace = true, optional = true }
 futures-util.workspace = true
 memchr.workspace = true
 multer.workspace = true
@@ -24,16 +24,17 @@ tokio = { workspace = true, features = ["sync", "time", "rt"] }
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-zstd.workspace = true
+zstd = { workspace = true, optional = true }
 
 [features]
 # Building LangSmith request bodies like the SDKs, for the integration
 # tests and benchmarks of this crate and the crates above it
 # (`orrery_ingest::testing`).
-testing = []
+testing = ["dep:flate2", "dep:zstd"]
 
 [dev-dependencies]
 blake3.workspace = true
+flate2.workspace = true
 orrery-ingest = { path = ".", features = ["testing"] }
 orrery-meta = { workspace = true, features = ["testing"] }
 orrery-storage = { workspace = true, features = ["testing"] }
@@ -41,6 +42,7 @@ proptest.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 url.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true
