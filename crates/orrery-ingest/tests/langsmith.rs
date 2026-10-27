@@ -1,0 +1,615 @@
+//! LangSmith ingest against real ClickHouse and Postgres and a file blob
+//! store (`docs/contracts/langsmith-compat.md` sections 2 to 4).
+
+// Each test is one scenario from request to stored state, which reads
+// best as one function.
+#![allow(clippy::too_many_lines)]
+
+mod common;
+
+use std::time::Duration;
+
+use orrery_blob::ArchiveProtocol;
+use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId};
+use orrery_core::run::{RunStatus, RunType};
+use orrery_core::time::Timestamp;
+use orrery_ingest::testing::{Multipart, dotted_order, gzip, zstd};
+use orrery_ingest::{IngestConfig, IngestError, RejectReason};
+use orrery_storage::Storage as _;
+use serde_json::{Value, json};
+
+use crate::common::{Harness, chunked, json};
+
+fn now_minus(seconds: i64) -> Timestamp {
+    Timestamp::now().saturating_add_micros(-seconds * 1_000_000)
+}
+
+fn rfc(time: Timestamp) -> String {
+    time.to_rfc3339()
+}
+
+fn bytes(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn multipart_runs_round_trip_with_offload_attachments_and_feedback() {
+    let h = Harness::new().await;
+    let (root, child) = (RunId::new_v7(), RunId::new_v7());
+    let trace = TraceId::from_uuid(root.as_uuid());
+    let (root_start, child_start) = (now_minus(10), now_minus(9));
+    let root_order = dotted_order(None, root_start, root);
+    let child_order = dotted_order(Some(&root_order), child_start, child);
+    let big_input = json!({"document": "lorem ipsum ".repeat(8_000)});
+    let feedback_id = FeedbackId::new_v7();
+    let common =
+        |id: RunId, order: &str, parent: Option<RunId>, name: &str, run_type: &str, start| {
+            json!({
+                "id": id.to_string(), "trace_id": trace.to_string(), "dotted_order": order,
+                "parent_run_id": parent.map(|p| p.to_string()), "name": name,
+                "run_type": run_type, "start_time": rfc(start), "session_name": "proj-a",
+            })
+        };
+    let mut root_end = common(root, &root_order, None, "root", "chain", root_start);
+    root_end["end_time"] = json!(rfc(now_minus(1)));
+    let mut child_end = common(child, &child_order, Some(root), "llm", "llm", child_start);
+    child_end["end_time"] = json!(rfc(now_minus(2)));
+    let body = Multipart::new()
+        .json(&format!("post.{root}"), &common(root, &root_order, None, "root", "chain", root_start))
+        .json(&format!("post.{root}.inputs"), &big_input)
+        .json(
+            &format!("post.{root}.extra"),
+            &json!({"metadata": {"thread_id": "t-1"}}),
+        )
+        .json(&format!("post.{child}"), &common(child, &child_order, Some(root), "llm", "llm", child_start))
+        .json(&format!("post.{child}.inputs"), &json!({"prompt": "hi"}))
+        .part(&format!("attachment.{child}.image"), "image/png; length=4", b"\x89PNG")
+        .json(&format!("patch.{child}"), &child_end)
+        .json(
+            &format!("patch.{child}.outputs"),
+            &json!({"text": "hello", "usage_metadata": {"input_tokens": 5, "output_tokens": 2}}),
+        )
+        .json(
+            &format!("patch.{child}.extra"),
+            &json!({"metadata": {"ls_model_name": "m-1", "ls_provider": "openrouter"}}),
+        )
+        .json(&format!("patch.{root}"), &root_end)
+        .json(&format!("patch.{root}.outputs"), &json!({"answer": 42}))
+        .json(
+            &format!("feedback.{feedback_id}"),
+            &json!({"run_id": child.to_string(), "trace_id": trace.to_string(), "key": "score", "score": 1}),
+        );
+    let content_type = body.content_type();
+    let raw = zstd(&body.finish());
+    let outcome = h
+        .ingest
+        .multipart(
+            h.info(
+                "/langsmith/runs/multipart",
+                Some(&content_type),
+                Some("zstd"),
+            ),
+            chunked(&raw),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (outcome.accepted, outcome.rejected, outcome.feedback),
+        (4, 0, 1)
+    );
+
+    let project = h.project("proj-a").await.unwrap();
+    let child_run = h.run(child).await.unwrap();
+    let summary = &child_run.summary;
+    assert_eq!(summary.project_id, project);
+    assert_eq!(summary.trace_id, trace);
+    assert_eq!(summary.parent_run_id, Some(root));
+    assert_eq!(summary.name.as_deref(), Some("llm"));
+    assert_eq!(summary.run_type, Some(RunType::new("llm")));
+    assert_eq!(summary.status, RunStatus::Success);
+    assert_eq!(summary.dotted_order.as_deref(), Some(child_order.as_str()));
+    assert_eq!(summary.start_time, child_start);
+    assert_eq!(
+        (
+            summary.tokens.prompt_tokens,
+            summary.tokens.completion_tokens,
+            summary.tokens.total_tokens
+        ),
+        (Some(5), Some(2), Some(7))
+    );
+    assert_eq!(summary.model.as_deref(), Some("m-1"));
+    assert_eq!(summary.provider.as_deref(), Some("openrouter"));
+    assert_eq!(
+        json(&child_run.inputs.unwrap().text),
+        json!({"prompt": "hi"})
+    );
+    assert_eq!(child_run.attachments.len(), 1);
+    let attachment = &child_run.attachments[0];
+    assert_eq!(
+        (attachment.name.as_str(), attachment.content_type.as_str()),
+        ("image", "image/png")
+    );
+    assert_eq!(
+        attachment.blake3,
+        blake3::hash(b"\x89PNG").to_hex().as_str()
+    );
+    assert_eq!(
+        child_run.summary.feedback_stats.as_ref().unwrap()["score"].n,
+        1
+    );
+
+    // The root's inputs are over 64 KiB: offloaded with a preview.
+    let root_run = h.run(root).await.unwrap();
+    assert!(root_run.summary.is_root);
+    assert_eq!(root_run.summary.thread_id.as_deref(), Some("t-1"));
+    assert_eq!(json(&root_run.outputs.unwrap().text), json!({"answer": 42}));
+    let inputs = root_run.inputs.unwrap();
+    let pointer = inputs.pointer.expect("offloaded");
+    assert_eq!(inputs.text.len(), 8_192);
+    let full = h.blob.fetch_payload(&h.scope, &pointer).await.unwrap();
+    assert_eq!(json(&full), big_input);
+
+    let feedback =
+        h.ch.storage
+            .get_feedback(&h.scope, feedback_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(feedback.run_id, Some(child));
+
+    // The raw request is in the archive, as received.
+    let segments = h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap();
+    assert_eq!(segments.len(), 1);
+    let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
+    assert_eq!(records.len(), 1);
+    let envelope = &records[0].envelope;
+    assert_eq!(envelope.protocol, ArchiveProtocol::LangsmithMultipart);
+    assert_eq!(envelope.content_encoding.as_deref(), Some("zstd"));
+    assert_eq!(envelope.seq_count, 4);
+    assert_eq!(envelope.path, "/langsmith/runs/multipart");
+    assert_eq!(&records[0].body[..], &raw[..]);
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn invalid_operations_are_dropped_and_the_rest_is_stored() {
+    let h = Harness::new().await;
+    let start = now_minus(5);
+    let root = |id: RunId| {
+        json!({
+            "id": id.to_string(), "trace_id": id.to_string(),
+            "dotted_order": dotted_order(None, start, id), "name": "ok",
+            "run_type": "chain", "start_time": rfc(start),
+        })
+    };
+    let good = RunId::new_v7();
+    let mut bad_order = root(RunId::new_v7());
+    bad_order["dotted_order"] = json!(dotted_order(None, start, RunId::new_v7()));
+    let mut unknown_project = root(RunId::new_v7());
+    unknown_project["session_id"] = json!(ProjectId::new_v7().to_string());
+    let old = RunId::new_v7();
+    let old_start = now_minus(500 * 24 * 3600);
+    let too_old = json!({
+        "id": old.to_string(), "trace_id": old.to_string(),
+        "dotted_order": dotted_order(None, old_start, old), "start_time": rfc(old_start),
+    });
+    let mut wrong_type = root(RunId::new_v7());
+    wrong_type["name"] = json!(5);
+    let unknown_run = json!({"id": RunId::new_v7().to_string(), "end_time": rfc(start)});
+    let body = json!({
+        "post": [root(good), bad_order, unknown_project, too_old, wrong_type, 7],
+        "patch": [unknown_run],
+    });
+    let outcome = h
+        .ingest
+        .batch(
+            h.info("/langsmith/runs/batch", Some("application/json"), None),
+            chunked(&bytes(&body)),
+        )
+        .await
+        .unwrap();
+    assert_eq!((outcome.accepted, outcome.rejected), (1, 6));
+    let counters = h.ingest.counters();
+    for reason in [
+        RejectReason::InvalidDottedOrder,
+        RejectReason::UnknownProject,
+        RejectReason::OutOfWindow,
+        RejectReason::InvalidField,
+        RejectReason::InvalidJson,
+        RejectReason::UnknownRun,
+    ] {
+        assert_eq!(counters.rejected(reason), 1, "{reason:?}");
+    }
+    let stored = h.run(good).await.unwrap();
+    assert_eq!(
+        stored.summary.project_id,
+        h.project("default").await.unwrap()
+    );
+    assert!(h.run(old).await.is_none());
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn lenient_json_keeps_nul_and_replaces_lone_surrogates() {
+    let h = Harness::new().await;
+    let id = RunId::new_v7();
+    let start = now_minus(1);
+    // What JSON.stringify writes for "😀".slice(0, 1), and a NUL.
+    let lone = ["\\", "ud83d"].concat();
+    let nul = ["\\", "u0000"].concat();
+    let body = format!(
+        r#"{{"post": [{{"id": "{id}", "trace_id": "{id}", "dotted_order": "{order}",
+            "start_time": "{start}", "name": "cut{lone}",
+            "inputs": {{"text": "a{nul}b", "cut": "x{lone}"}}}}]}}"#,
+        order = dotted_order(None, start, id),
+        start = rfc(start),
+    );
+    let outcome = h
+        .ingest
+        .batch(
+            h.info("/langsmith/runs/batch", None, None),
+            chunked(body.as_bytes()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.accepted, 1);
+    let run = h.run(id).await.unwrap();
+    assert_eq!(run.summary.name.as_deref(), Some("cut\u{FFFD}"));
+    let inputs = json(&run.inputs.unwrap().text);
+    assert_eq!(inputs["text"], "a\u{0}b");
+    assert_eq!(inputs["cut"], "x\u{FFFD}");
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn duplicate_creates_are_dropped_in_batches_and_conflict_alone() {
+    let h = Harness::new().await;
+    let id = RunId::new_v7();
+    let start = now_minus(3);
+    let post = json!({
+        "id": id.to_string(), "trace_id": id.to_string(),
+        "dotted_order": dotted_order(None, start, id), "start_time": rfc(start), "name": "dup",
+    });
+    let mut patch = post.clone();
+    patch["end_time"] = json!(rfc(now_minus(1)));
+    let body = || {
+        let multipart = Multipart::new()
+            .json(&format!("post.{id}"), &post)
+            .json(&format!("patch.{id}"), &patch);
+        let content_type = multipart.content_type();
+        (content_type, gzip(&multipart.finish()))
+    };
+    for expected_duplicates in [0, 1] {
+        let (content_type, raw) = body();
+        let outcome = h
+            .ingest
+            .multipart(
+                h.info(
+                    "/langsmith/runs/multipart",
+                    Some(&content_type),
+                    Some("gzip"),
+                ),
+                chunked(&raw),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.duplicates, expected_duplicates);
+        assert_eq!(outcome.accepted, 2 - expected_duplicates);
+    }
+    assert_eq!(h.run(id).await.unwrap().summary.event_count, 3);
+    // POST /runs of a run created through a batch: 409.
+    let result = h
+        .ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            chunked(&bytes(&post)),
+        )
+        .await;
+    assert!(matches!(result, Err(IngestError::Conflict)), "{result:?}");
+
+    // A new run created twice with POST /runs.
+    let other = RunId::new_v7();
+    let create = json!({"id": other.to_string(), "start_time": rfc(start), "name": "single"});
+    h.ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            chunked(&bytes(&create)),
+        )
+        .await
+        .unwrap();
+    let again = h
+        .ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            chunked(&bytes(&create)),
+        )
+        .await;
+    assert!(matches!(again, Err(IngestError::Conflict)), "{again:?}");
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn single_operations_complete_their_identity() {
+    let h = Harness::new().await;
+    let (parent, child, orphan) = (RunId::new_v7(), RunId::new_v7(), RunId::new_v7());
+    let start = now_minus(20);
+    let single = |body: &Value| chunked(&bytes(body));
+    h.ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            single(&json!({
+                "id": parent.to_string(), "name": "parent", "run_type": "chain",
+                "start_time": rfc(start), "session_name": "manual", "inputs": {"a": 1},
+            })),
+        )
+        .await
+        .unwrap();
+    let stored_parent = h.run(parent).await.unwrap();
+    let parent_order = dotted_order(None, start, parent);
+    assert_eq!(stored_parent.summary.trace_id.as_uuid(), parent.as_uuid());
+    assert_eq!(
+        stored_parent.summary.dotted_order.as_deref(),
+        Some(parent_order.as_str())
+    );
+
+    // A manual child that names only its parent lands in its trace.
+    let child_start = now_minus(19);
+    h.ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            single(&json!({
+                "id": child.to_string(), "parent_run_id": parent.to_string(), "name": "child",
+                "run_type": "tool", "start_time": rfc(child_start), "session_name": "manual",
+            })),
+        )
+        .await
+        .unwrap();
+    // An update without identity and project completes from the store.
+    h.ingest
+        .update_run(
+            h.info(&format!("/langsmith/runs/{child}"), None, None),
+            child,
+            single(&json!({"end_time": rfc(now_minus(18)), "outputs": {"ok": true}})),
+        )
+        .await
+        .unwrap();
+    let stored_child = h.run(child).await.unwrap();
+    assert_eq!(stored_child.summary.trace_id.as_uuid(), parent.as_uuid());
+    assert_eq!(stored_child.summary.parent_run_id, Some(parent));
+    assert_eq!(
+        stored_child.summary.dotted_order,
+        Some(dotted_order(Some(&parent_order), child_start, child))
+    );
+    assert_eq!(
+        stored_child.summary.project_id,
+        h.project("manual").await.unwrap()
+    );
+    assert_eq!(stored_child.summary.status, RunStatus::Success);
+    assert_eq!(
+        json(&stored_child.outputs.unwrap().text),
+        json!({"ok": true})
+    );
+
+    // A child whose parent is unknown starts a trace of its own.
+    h.ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            single(&json!({
+                "id": orphan.to_string(), "parent_run_id": RunId::new_v7().to_string(),
+                "start_time": rfc(start),
+            })),
+        )
+        .await
+        .unwrap();
+    let stored_orphan = h.run(orphan).await.unwrap();
+    assert_eq!(stored_orphan.summary.trace_id.as_uuid(), orphan.as_uuid());
+    assert_eq!(stored_orphan.summary.dotted_order, None);
+
+    let unknown = RunId::new_v7();
+    let result = h
+        .ingest
+        .update_run(
+            h.info("/langsmith/runs/x", None, None),
+            unknown,
+            single(&json!({"end_time": rfc(start)})),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(IngestError::RunNotFound)),
+        "{result:?}"
+    );
+    let invalid = [
+        (
+            json!({"id": RunId::new_v7().to_string(), "start_time": rfc(start), "session_id": ProjectId::new_v7().to_string()}),
+            "unknown session",
+        ),
+        (
+            json!({"id": RunId::new_v7().to_string(), "start_time": rfc(now_minus(500 * 86_400))}),
+            "out of window",
+        ),
+        (
+            json!({"id": RunId::new_v7().to_string(), "dotted_order": "nope"}),
+            "dotted order",
+        ),
+        (json!({"id": RunId::new_v7().to_string()}), "no start time"),
+    ];
+    for (body, case) in invalid {
+        let result = h
+            .ingest
+            .create_run(h.info("/langsmith/runs", None, None), single(&body))
+            .await;
+        let code = orrery_core::error::HasErrorCode::error_code(&result.unwrap_err());
+        assert_eq!(code.http_status(), 422, "{case}");
+    }
+    h.drop().await;
+}
+
+/// Waits until `check` holds, for at most five seconds.
+async fn eventually<F, Fut>(mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    for _ in 0..100 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the condition did not hold in time");
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn updates_without_project_wait_for_their_create() {
+    let h = Harness::new().await;
+    let start = now_minus(30);
+    let post = |id: RunId| {
+        json!({
+            "id": id.to_string(), "trace_id": id.to_string(),
+            "dotted_order": dotted_order(None, start, id), "start_time": rfc(start),
+            "name": "late", "session_name": "proj-x", "inputs": {"q": 1},
+        })
+    };
+    // Python's update_run(..., trace_id=..., dotted_order=...): no project.
+    let patch = |id: RunId| {
+        json!({
+            "id": id.to_string(), "trace_id": id.to_string(),
+            "dotted_order": dotted_order(None, start, id), "end_time": rfc(now_minus(1)),
+            "outputs": {"done": true}, "session_id": null, "session_name": null,
+        })
+    };
+    let send = |posts: Vec<Value>, patches: Vec<Value>| {
+        let body = json!({"post": posts, "patch": patches});
+        h.ingest.batch(
+            h.info("/langsmith/runs/batch", None, None),
+            chunked(&bytes(&body)),
+        )
+    };
+    let (same, separate, early, never) = (
+        RunId::new_v7(),
+        RunId::new_v7(),
+        RunId::new_v7(),
+        RunId::new_v7(),
+    );
+    send(vec![post(same)], vec![patch(same)]).await.unwrap();
+    send(vec![post(separate)], vec![]).await.unwrap();
+    send(vec![], vec![patch(separate)]).await.unwrap();
+    let deferred = send(vec![], vec![patch(early)]).await.unwrap();
+    assert_eq!(deferred.deferred, 1);
+    assert_eq!(h.ingest.deferred_len(), 1);
+    send(vec![post(early)], vec![]).await.unwrap();
+    send(vec![], vec![patch(never)]).await.unwrap();
+
+    let project = h.project("proj-x").await.unwrap();
+    for id in [same, separate] {
+        let run = h.run(id).await.unwrap();
+        assert_eq!(run.summary.project_id, project);
+        assert_eq!(run.summary.status, RunStatus::Success);
+        assert!(run.inputs.is_some() && run.outputs.is_some());
+    }
+    eventually(|| async { h.run(early).await.is_some_and(|r| r.outputs.is_some()) }).await;
+    let run = h.run(early).await.unwrap();
+    assert_eq!(run.summary.project_id, project);
+    assert_eq!(run.summary.status, RunStatus::Success);
+    // One run, not a pending row in proj-x and a finished one elsewhere.
+    let identities =
+        h.ch.storage
+            .run_identities(&h.scope, &[early])
+            .await
+            .unwrap();
+    assert_eq!(identities.len(), 1);
+
+    // An update whose run never appears goes to default at shutdown (or
+    // after its window).
+    assert!(h.run(never).await.is_none());
+    h.ingest.shutdown().await;
+    let run = h.run(never).await.unwrap();
+    assert_eq!(run.summary.project_id, h.project("default").await.unwrap());
+    let counters = h.ingest.counters();
+    assert_eq!(counters.deferred, 2);
+    assert_eq!(counters.unresolved_project, 1);
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn oversized_and_unreadable_bodies_fail_as_a_whole() {
+    let mut config = IngestConfig::default();
+    config.body.max_body_bytes = 4 * 1024;
+    config.body.max_decoded_bytes = 64 * 1024;
+    let h = Harness::with_config(config).await;
+    let multipart = Multipart::new().part("x", "text/plain", &vec![b'a'; 8 * 1024]);
+    let content_type = multipart.content_type();
+    let body = multipart.finish();
+    let info = |encoding| h.info("/langsmith/runs/multipart", Some(&content_type), encoding);
+    let result = h.ingest.multipart(info(None), chunked(&body)).await;
+    assert!(
+        matches!(result, Err(IngestError::BodyTooLarge { .. })),
+        "{result:?}"
+    );
+    let bomb = Multipart::new().part("x", "text/plain", &vec![b'a'; 1 << 20]);
+    let bomb_type = bomb.content_type();
+    let result = h
+        .ingest
+        .multipart(
+            h.info("/langsmith/runs/multipart", Some(&bomb_type), Some("zstd")),
+            chunked(&zstd(&bomb.finish())),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(IngestError::DecodedTooLarge { .. })),
+        "{result:?}"
+    );
+    let result = h
+        .ingest
+        .multipart(info(Some("zstd")), chunked(b"not zstd"))
+        .await;
+    assert!(
+        matches!(result, Err(IngestError::Unreadable(_))),
+        "{result:?}"
+    );
+    let result = h.ingest.multipart(info(Some("br")), chunked(&[])).await;
+    assert!(
+        matches!(result, Err(IngestError::UnsupportedEncoding)),
+        "{result:?}"
+    );
+    let result = h
+        .ingest
+        .multipart(
+            h.info("/langsmith/runs/multipart", Some("application/json"), None),
+            chunked(&[]),
+        )
+        .await;
+    assert!(matches!(result, Err(IngestError::Invalid(_))), "{result:?}");
+    let result = h
+        .ingest
+        .batch(
+            h.info("/langsmith/runs/batch", None, None),
+            chunked(b"{\"post\": ["),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(IngestError::Unreadable(_))),
+        "{result:?}"
+    );
+    // Nothing of a failed request is archived.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        h.blob
+            .list_archive_segments(h.scope.workspace_id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    h.drop().await;
+}

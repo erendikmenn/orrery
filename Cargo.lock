@@ -1563,6 +1563,7 @@ name = "orrery-ingest"
 version = "0.1.0"
 dependencies = [
  "async-compression",
+ "blake3",
  "bytes",
  "flate2",
  "futures-util",
@@ -1570,15 +1571,18 @@ dependencies = [
  "multer",
  "orrery-blob",
  "orrery-core",
+ "orrery-ingest",
  "orrery-meta",
  "orrery-storage",
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "uuid",
  "zstd",
 ]

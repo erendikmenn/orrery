@@ -1,0 +1,211 @@
+//! Steps 4 and 5: offloading large payloads, then archiving and writing a
+//! request (`docs/architecture.md` section 5.1).
+//!
+//! The archive record (the raw body as received) and the trace store
+//! write (events, attachments, feedback) go through their group commits
+//! concurrently. The request is acknowledged only when both succeeded, so
+//! an acknowledged request is durable, visible and replayable; when
+//! either fails the request fails with a retryable status, and the
+//! client's retry is merged idempotently.
+
+use futures_util::StreamExt as _;
+use orrery_blob::{ArchiveEnvelope, ArchiveRecord};
+use orrery_core::feedback::NewFeedback;
+use orrery_core::ids::RunId;
+use orrery_core::run::{EventKind, Payload, PayloadField, RunEvent, RunFields};
+use orrery_core::seq::SeqBlock;
+use orrery_storage::WriteBatch;
+
+use super::decode::Dropped;
+use super::place::Placed;
+use super::{InFlight, IngestOutcome, Inner, MAPPING_RULES};
+use crate::error::IngestError;
+use crate::resolve::identities::CachedIdentity;
+
+/// Payload offloads running at once per request.
+const OFFLOAD_CONCURRENCY: usize = 8;
+/// Feedback entries per create.
+const FEEDBACK_CHUNK: usize = 1_000;
+
+/// The payloads of `fields` that must go to the blob store.
+fn offload_fields(fields: &RunFields) -> Vec<PayloadField> {
+    PayloadField::ALL
+        .into_iter()
+        .filter(|field| {
+            fields
+                .payload(*field)
+                .is_some_and(|p| !p.is_offloaded() && Payload::must_offload(p.text.len()))
+        })
+        .collect()
+}
+
+/// The identity cache entry of a written event.
+pub(super) fn cache_entry(event: &RunEvent) -> (RunId, CachedIdentity) {
+    (
+        event.identity.run_id,
+        CachedIdentity {
+            project_id: event.identity.project_id,
+            trace_id: event.identity.trace_id,
+            start_time: event.identity.start_time,
+            has_start: event.kind == EventKind::Start,
+        },
+    )
+}
+
+fn log_dropped(dropped: &Dropped) {
+    tracing::warn!(
+        run_id = dropped.run_id.map(|r| r.to_string()),
+        reason = dropped.reason.as_str(),
+        detail = dropped.detail.map(|d| d.to_string()),
+        "dropped a LangSmith operation"
+    );
+}
+
+impl Inner {
+    /// Writes payloads over the offload threshold to the blob store.
+    async fn offload(&self, events: &mut [&mut RunEvent]) -> Result<(), IngestError> {
+        let mut jobs = Vec::new();
+        for (position, event) in events.iter_mut().enumerate() {
+            for field in offload_fields(&event.fields) {
+                if let Some(payload) = event.fields.payload_mut(field).as_mut() {
+                    let text = std::mem::take(&mut payload.text);
+                    jobs.push((position, event.identity, event.event_id, field, text));
+                }
+            }
+        }
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let blob = &self.stores.blob;
+        let mut stored = futures_util::stream::iter(jobs.into_iter().map(
+            |(position, identity, event_id, field, text)| async move {
+                blob.store_run_payload(&identity, event_id, field, text)
+                    .await
+                    .map(|payload| (position, field, payload))
+            },
+        ))
+        .buffer_unordered(OFFLOAD_CONCURRENCY);
+        while let Some(result) = stored.next().await {
+            let (position, field, payload) = result?;
+            *events[position].fields.payload_mut(field) = Some(payload);
+        }
+        Ok(())
+    }
+
+    /// Archives the request and writes what it stores, concurrently.
+    async fn write(
+        &self,
+        record: ArchiveRecord,
+        batch: WriteBatch,
+        feedback: Vec<NewFeedback>,
+    ) -> Result<(), IngestError> {
+        let scope = batch.scope;
+        let storage = &self.stores.storage;
+        let archived = async {
+            self.stores
+                .archive
+                .append(record)
+                .await
+                .map(|_| ())
+                .map_err(IngestError::from)
+        };
+        let written = async {
+            if batch.is_empty() {
+                Ok(())
+            } else {
+                storage.write(batch).await.map_err(IngestError::from)
+            }
+        };
+        let feedback_written = async {
+            for chunk in feedback.chunks(FEEDBACK_CHUNK) {
+                storage.create_feedback(&scope, chunk.to_vec()).await?;
+            }
+            Ok::<(), IngestError>(())
+        };
+        let (archived, written, feedback_written) =
+            tokio::join!(archived, written, feedback_written);
+        archived.and(written).and(feedback_written)
+    }
+
+    /// Offloads, archives and writes a request, then records what it
+    /// stored and queues its deferred updates.
+    pub(super) async fn commit(
+        &self,
+        request: InFlight,
+        seq: SeqBlock,
+        placed: Vec<Placed>,
+        feedback: Vec<NewFeedback>,
+    ) -> Result<IngestOutcome, IngestError> {
+        let scope = request.scope;
+        let mut outcome = IngestOutcome::default();
+        let mut batch = WriteBatch::new(scope);
+        let mut deferred = Vec::new();
+        for placed in placed {
+            match placed {
+                Placed::Event(event, attachments) => {
+                    batch.events.push(event);
+                    batch.attachments.extend(attachments);
+                }
+                Placed::Deferred(event) => deferred.push(event),
+                Placed::Duplicate(run_id) => {
+                    tracing::debug!(%run_id, "dropped a duplicate create");
+                    outcome.duplicates += 1;
+                }
+                Placed::Dropped(dropped) => {
+                    log_dropped(&dropped);
+                    self.counters.rejected(dropped.reason);
+                    outcome.rejected += 1;
+                }
+            }
+        }
+        let mut events: Vec<&mut RunEvent> = batch
+            .events
+            .iter_mut()
+            .chain(deferred.iter_mut().map(|d| &mut d.event))
+            .collect();
+        self.offload(&mut events).await?;
+        let cached: Vec<(RunId, CachedIdentity)> = batch.events.iter().map(cache_entry).collect();
+        outcome.accepted = batch.events.len();
+        outcome.deferred = deferred.len();
+        outcome.feedback = feedback.len();
+
+        let record = ArchiveRecord {
+            envelope: ArchiveEnvelope {
+                request_id: request.request_id,
+                received_at: request.received_at,
+                workspace_id: scope.workspace_id(),
+                protocol: request.protocol,
+                path: request.path,
+                content_type: request.content_type,
+                content_encoding: request.content_encoding,
+                project_hint: None,
+                seq_base: seq.base,
+                seq_count: seq.count,
+                mapping_rules: MAPPING_RULES,
+            },
+            body: request.raw,
+        };
+        self.write(record, batch, feedback).await?;
+        drop(request.reservation);
+
+        for (run_id, entry) in cached {
+            self.identities.insert(scope.workspace_id(), run_id, entry);
+        }
+        self.counters.request();
+        self.counters.accepted(outcome.accepted);
+        self.counters.duplicates(outcome.duplicates);
+        self.counters.feedback(outcome.feedback);
+        if !deferred.is_empty() {
+            self.counters.deferred(deferred.len());
+            let overflow = self.deferred.push(deferred);
+            if !overflow.is_empty() {
+                tracing::warn!(
+                    count = overflow.len(),
+                    "the deferred-update queue is full; writing updates without project to default"
+                );
+                self.write_to_default(overflow).await;
+            }
+        }
+        Ok(outcome)
+    }
+}

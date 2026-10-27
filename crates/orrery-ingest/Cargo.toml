@@ -26,9 +26,21 @@ tracing.workspace = true
 uuid.workspace = true
 zstd.workspace = true
 
+[features]
+# Building LangSmith request bodies like the SDKs, for the integration
+# tests and benchmarks of this crate and the crates above it
+# (`orrery_ingest::testing`).
+testing = []
+
 [dev-dependencies]
+blake3.workspace = true
+orrery-ingest = { path = ".", features = ["testing"] }
+orrery-meta = { workspace = true, features = ["testing"] }
+orrery-storage = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

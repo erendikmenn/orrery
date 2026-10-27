@@ -13,15 +13,23 @@
 //! - [`langsmith`]: the LangSmith wire format: run operations, feedback
 //!   objects, and how an operation becomes the fields and the placement of
 //!   a run event.
-//! - [`resolve`] and [`deferred`]: completing operations that do not
+//! - [`pipeline`]: [`LangSmithIngest`], which takes a request from its
+//!   body to acknowledged events: decode, place, offload, archive and
+//!   write; [`resolve`] and [`deferred`] complete operations that do not
 //!   carry their whole identity.
 
 pub mod body;
 pub mod budget;
+pub mod counters;
 pub mod deferred;
 pub mod error;
 pub mod json;
 pub mod langsmith;
+pub mod pipeline;
 pub mod resolve;
+#[cfg(feature = "testing")]
+pub mod testing;
 
+pub use counters::CountersSnapshot;
 pub use error::{IngestError, RejectReason};
+pub use pipeline::{IngestConfig, IngestOutcome, IngestStores, LangSmithIngest, RequestInfo};
