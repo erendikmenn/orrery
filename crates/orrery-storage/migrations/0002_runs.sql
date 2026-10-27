@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS runs
     start_time DateTime64(6, 'UTC'),
     run_id UUID,
 
+    -- Part of the run identity, so every row of a run has the same value;
+    -- runs_merged groups by it, so trace_id predicates reach idx_trace_id.
     trace_id SimpleAggregateFunction(any, UUID),
 
     name AggregateFunction(argMaxIf, Nullable(String), Tuple(UInt8, DateTime64(6, 'UTC'), UInt8, UInt64, FixedString(16)), UInt8),
@@ -61,7 +63,12 @@ CREATE TABLE IF NOT EXISTS runs
     -- the latest heartbeat (for zombie detection, immune to producer clock
     -- skew).
     last_heartbeat_time SimpleAggregateFunction(max, DateTime64(6, 'UTC')),
-    last_heartbeat_received_time SimpleAggregateFunction(max, DateTime64(6, 'UTC'))
+    last_heartbeat_received_time SimpleAggregateFunction(max, DateTime64(6, 'UTC')),
+
+    -- Lookups by id without the sort-key prefix (GET /runs/{id}, a trace's
+    -- runs): prune granules instead of reading the whole workspace.
+    INDEX idx_run_id run_id TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX idx_trace_id trace_id TYPE bloom_filter(0.001) GRANULARITY 1
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(start_time)
@@ -111,7 +118,8 @@ GROUP BY e.workspace_id, e.project_id, e.start_time, e.run_id;
 -- Parameterized, so a read cannot forget the workspace scope:
 --   SELECT ... FROM runs_merged(workspace_id = '...') WHERE project_id = ...
 -- Predicates on project_id, start_time and run_id are pushed down into the
--- primary key; predicates on merged fields apply after the merge.
+-- primary key, and run_id and trace_id predicates into their bloom filters;
+-- predicates on merged fields apply after the merge.
 CREATE VIEW IF NOT EXISTS runs_merged AS
 SELECT
     *,
@@ -133,7 +141,7 @@ FROM
         project_id,
         start_time,
         run_id,
-        any(trace_id) AS trace_id,
+        trace_id,
         argMaxIfMerge(name) AS name,
         argMaxIfMerge(run_type) AS run_type,
         argMaxIfMerge(parent_run_id) AS parent_run_id,
@@ -165,5 +173,5 @@ FROM
         max(last_heartbeat_received_time) AS last_heartbeat_received_time
     FROM runs
     WHERE workspace_id = {workspace_id:UUID}
-    GROUP BY workspace_id, project_id, start_time, run_id
+    GROUP BY workspace_id, project_id, start_time, run_id, trace_id
 );

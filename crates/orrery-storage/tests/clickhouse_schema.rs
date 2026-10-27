@@ -951,6 +951,87 @@ async fn full_text_search_is_case_insensitive_and_uses_the_index() {
     db.drop().await;
 }
 
+/// The "Granules: selected/total" line of the skip index `index` in an
+/// `EXPLAIN indexes = 1` plan.
+fn skip_index_granules(plan: &str, index: &str) -> (u64, u64) {
+    let section = plan
+        .split_once(&format!("Name: {index}"))
+        .unwrap_or_else(|| panic!("{index} is not used:\n{plan}"))
+        .1;
+    let line = section
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Granules: "))
+        .unwrap_or_else(|| panic!("no granule count for {index}:\n{plan}"));
+    let (selected, total) = line.split_once('/').unwrap();
+    (selected.parse().unwrap(), total.parse().unwrap())
+}
+
+impl TestDb {
+    async fn explain(&self, sql: &str, params: &[(&str, String)]) -> String {
+        self.rows(&format!("EXPLAIN indexes = 1 {sql}"), params)
+            .await
+            .iter()
+            .map(|line| get(line, "explain").as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn run_and_trace_lookups_prune_the_runs_table() {
+    let db = TestDb::new().await;
+    let ws = Uuid::new_v4();
+    // 100,000 runs (about 13 granules) in one workspace and project.
+    db.client
+        .query_raw(
+            "INSERT INTO run_events (workspace_id, project_id, trace_id, run_id, start_time, \
+             event_id, seq, kind, event_time, received_at, source, request_id, name) \
+             SELECT {ws:UUID}, {project:UUID}, generateUUIDv4(number), generateUUIDv4(number + 1), \
+             toDateTime64('2026-10-01 00:00:00', 6, 'UTC') + number, generateUUIDv4(number + 2), \
+             number, 'start', now64(6), now64(6), 'langsmith', generateUUIDv4(number + 3), \
+             concat('run-', toString(number)) FROM numbers(100000)",
+        )
+        .param("ws", ws.to_string())
+        .param("project", PROJECT)
+        .execute()
+        .await
+        .unwrap();
+    let target = db
+        .rows(
+            "SELECT run_id, trace_id, name FROM runs_merged(workspace_id = {ws:UUID}) \
+             WHERE name = 'run-54321'",
+            &[("ws", ws.to_string())],
+        )
+        .await
+        .pop()
+        .unwrap();
+    let run = get(&target, "run_id").as_str().unwrap().to_owned();
+    let trace = get(&target, "trace_id").as_str().unwrap().to_owned();
+
+    for (column, id, index) in [
+        ("run_id", &run, "idx_run_id"),
+        ("trace_id", &trace, "idx_trace_id"),
+    ] {
+        let sql = format!(
+            "SELECT name FROM runs_merged(workspace_id = {{ws:UUID}}) WHERE {column} = {{id:UUID}}"
+        );
+        let params = [("ws", ws.to_string()), ("id", id.clone())];
+        assert_eq!(
+            db.rows(&sql, &params).await,
+            [json!({"name": "run-54321"})],
+            "{column}"
+        );
+        let (selected, total) = skip_index_granules(&db.explain(&sql, &params).await, index);
+        assert!(
+            selected <= 2 && total >= 10,
+            "{index} selected {selected} of {total} granules"
+        );
+    }
+
+    db.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn feedback_and_attachments_replace_by_key() {

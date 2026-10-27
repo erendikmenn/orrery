@@ -343,7 +343,10 @@ API in `orrery-core` from the trace's runs.
   (merge on read): `runs_merged(workspace_id = …)` for lists, filters and
   stats, `trace_runs(workspace_id = …, trace_id = …)` for traces and run
   detail. Predicates on `project_id`, `start_time` and `run_id` are pushed
-  into the primary key; predicates on merged fields apply after the merge.
+  into the primary key, and `run_id` / `trace_id` predicates into bloom-filter
+  skip indexes on `runs`, so an id lookup without the sort-key prefix reads a
+  granule or two instead of the whole workspace (tested); predicates on
+  merged fields apply after the merge.
 - **Caveat:** ClickHouse's `argMax` skips rows whose *argument* is NULL. For
   a field whose condition is its own presence this is harmless; a companion
   column (the `*_ref` pointers) is therefore coalesced to `''` inside the
