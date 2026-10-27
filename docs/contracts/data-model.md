@@ -229,7 +229,9 @@ For OTLP spans the first rule that applies wins:
   as a string, which the index tokenizer splits into tokens:
   `hasAllTokens(<fold(col)>, <fold(query)>)` ("all words"), `hasAnyTokens`
   for "any word". The column expression must be written exactly as in the
-  index definition, or the index is not used.
+  index definition, or the index is not used. A run matches a search when
+  all its tokens appear in one of its `inputs`, `outputs` or `error` (each
+  column is matched on its own).
 - Matching is therefore case-insensitive for non-ASCII text, and the result
   does not depend on whether the planner uses the index (tested with
   Turkish and German text, uppercase needles and `use_skip_indexes = 0`).
@@ -387,7 +389,7 @@ API in `orrery-core` from the trace's runs.
 | `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks, live views and zombie sweeps select by `last_received_at` through `runs_changed` ([5.6](#56-implementation-in-clickhouse)), so clock skew cannot hide runs |
 | `last_heartbeat_at` | max `event_time` of heartbeat events (the producer's time, for display), NULL without one |
 | `last_heartbeat_received_at` | max `received_at` of heartbeat events, NULL without one. Zombie detection uses it, so a producer clock running behind cannot make a live run look dead, and one running ahead cannot hide a dead one (tested). |
-| `depth` | number of `dotted_order` segments minus one (LangSmith runs), else the length of the run's parent chain within the trace (0 for a root or a run whose parent is missing) |
+| `depth` | the run's depth in the trace tree: 0 for a root; a run whose parent has not arrived hangs under a placeholder for it (for a LangSmith run, a placeholder for every missing ancestor its `dotted_order` names, with that segment's start time), so a LangSmith run's depth is always its number of `dotted_order` segments minus one and an OTLP run's is the length of its parent chain, placeholders included |
 
 ### 5.6 Implementation in ClickHouse
 
@@ -450,8 +452,10 @@ API in `orrery-core` from the trace's runs.
   - OTLP `session.id` (OpenInference), `gen_ai.conversation.id`,
     `langfuse.session.id`, and the same three keys under
     `langsmith.metadata.*`.
-- Values are strings (numbers in decimal). The merged `thread_id` follows the
-  merge rule; it is not cleared by a later event without one.
+- Values are strings (numbers in decimal); empty strings, other JSON types
+  and values longer than 1 KiB are not thread ids, so the next key is tried.
+  The merged `thread_id` follows the merge rule; it is not cleared by a later
+  event without one.
 - The metadata key `session_id` is unrelated to the LangSmith operation field
   `session_id` (the project).
 
@@ -612,7 +616,10 @@ sort key `(workspace_id, run_id, id)`).
 
 - Writes are idempotent by `id`: create, update (read the current row by
   `id`, write it back with changes and a new version), delete (tombstone).
-  `FINAL` reads drop superseded and deleted rows (tested).
+  A create of an id that exists rewrites the row with the new content but
+  keeps its `run_id`, `target` and `created_at`, so it stays under the same
+  sort key and partition. `FINAL` reads drop superseded and deleted rows
+  (tested).
 - Annotation-queue submissions put `queue_id` and `item_id` in
   `source_metadata`.
 - **Feedback stats** (per run, thread, project or experiment), per key:
