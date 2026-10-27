@@ -909,3 +909,43 @@ async fn provider_credentials_store_only_ciphertext() {
 
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn connect_and_migrate_are_idempotent() {
+    let name = format!("orrery_it_{}", Uuid::new_v4().simple());
+    let admin = PgPool::connect_with(admin_options()).await.unwrap();
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let url = std::env::var("ORRERY_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://orrery:orrery-dev@127.0.0.1:15432/orrery".to_owned());
+    let (base, _) = url.rsplit_once('/').unwrap();
+    let config = orrery_meta::PostgresConfig {
+        url: format!("{base}/{name}").into(),
+        max_connections: 2,
+        acquire_timeout: std::time::Duration::from_secs(5),
+    };
+    let pool = orrery_meta::connect(&config).await.unwrap();
+    // Twice, and concurrently: every process may migrate at startup.
+    let (first, second) = tokio::join!(orrery_meta::migrate(&pool), orrery_meta::migrate(&pool));
+    first.unwrap();
+    second.unwrap();
+    orrery_meta::migrate(&pool).await.unwrap();
+    let applied: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(applied, i64::try_from(MIGRATOR.iter().count()).unwrap());
+    pool.close().await;
+
+    sqlx::query(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+}

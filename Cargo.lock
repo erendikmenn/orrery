@@ -1202,7 +1202,9 @@ version = "0.1.0"
 name = "orrery-meta"
 version = "0.1.0"
 dependencies = [
+ "orrery-core",
  "sqlx",
+ "thiserror",
  "tokio",
  "uuid",
 ]
