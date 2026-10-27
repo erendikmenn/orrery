@@ -4,7 +4,15 @@ version = "0.1.0"
 description = "End-to-end tests driving real SDKs against a running orrery"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    # The SDKs under test (ADR 0005, ADR 0008; versions of
+    # docs/contracts/langsmith-compat.md). Exact pins: an upgrade is a
+    # deliberate change that must pass the end-to-end tests.
+    "langsmith==0.14.13",
+    "opentelemetry-sdk==1.45.1",
+    "opentelemetry-exporter-otlp-proto-http==1.45.1",
+    "opentelemetry-exporter-otlp-proto-grpc==1.45.1",
+]
 
 [build-system]
 requires = ["uv_build>=0.10.9,<0.11"]
