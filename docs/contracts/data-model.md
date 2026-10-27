@@ -191,6 +191,29 @@ For OTLP spans the first rule that applies wins:
    `chain`.
 6. Otherwise `chain`.
 
+### 4.3 Full-text search
+
+- Indexed text: the `inputs`, `outputs` and `error` columns of `run_events`
+  (the full canonical JSON when inline, the 8 KiB preview when offloaded),
+  each through a ClickHouse text index (tokenizer `splitByNonAlpha`).
+- **Search fold:** the index is built on, and every query applies to both
+  the column and the search text, the same expression:
+  `lowerUTF8(replaceAll(replaceAll(x, 'İ', 'I'), 'ı', 'i'))` (with
+  `ifNull(col, '')` for the column). The query passes the folded search text
+  as a string, which the index tokenizer splits into tokens:
+  `hasAllTokens(<fold(col)>, <fold(query)>)` ("all words"), `hasAnyTokens`
+  for "any word". The column expression must be written exactly as in the
+  index definition, or the index is not used.
+- Matching is therefore case-insensitive for non-ASCII text, and the result
+  does not depend on whether the planner uses the index (tested with
+  Turkish and German text, uppercase needles and `use_skip_indexes = 0`).
+- Turkish: `İ`/`I` and `ı`/`i` are folded together (so `IŞIK`, `ışık` and
+  `işik` match each other); `lowerUTF8` alone would turn `İ` into `i̇` (with a
+  combining dot) and never match `i`. No other folding: `ß` does not match
+  `ss`, and accents are significant (`über` does not match `uber`).
+- A match can come from an older event whose value was later overwritten
+  (rare; accepted, [architecture 6.4](../architecture.md#64-clickhouse-layout)).
+
 ## 5. Merge semantics
 
 ### 5.1 Event kinds

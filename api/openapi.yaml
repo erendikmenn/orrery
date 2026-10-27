@@ -2453,7 +2453,7 @@ components:
     FilterSearch:
       type: object
       required: [op, query]
-      description: Full-text match (all tokens, case-insensitive) in inputs, outputs or error.
+      description: Full-text match (all tokens, case-insensitive, including non-ASCII text) in inputs, outputs or error; see data-model.md section 4.3 for the folding rules.
       properties:
         op:
           const: search

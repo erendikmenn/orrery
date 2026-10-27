@@ -82,11 +82,19 @@ CREATE TABLE IF NOT EXISTS run_events
     INDEX idx_thread_id thread_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX idx_metadata_keys mapKeys(metadata) TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX idx_metadata_values mapValues(metadata) TYPE bloom_filter(0.01) GRANULARITY 1,
-    -- Full-text search (ClickHouse text index, GA since 26.2). Lowercased, so
-    -- search is case-insensitive; query with hasAnyTokens / hasAllTokens.
-    INDEX idx_inputs_text inputs TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(inputs)),
-    INDEX idx_outputs_text outputs TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(outputs)),
-    INDEX idx_error_text error TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(error))
+    -- Full-text search (ClickHouse text index, GA since 26.2), on the search
+    -- fold of each payload column (docs/contracts/data-model.md section 4.3):
+    --   lowerUTF8(replaceAll(replaceAll(ifNull(col, ''), 'İ', 'I'), 'ı', 'i'))
+    -- Queries apply the same expression to the column and to the needle
+    -- string, so matching is case-insensitive for non-ASCII text and does not
+    -- depend on whether the planner uses the index:
+    --   hasAllTokens(<fold(col)>, lowerUTF8(replaceAll(replaceAll({q:String}, 'İ', 'I'), 'ı', 'i')))
+    -- (A text index with a preprocessor would lowercase only the indexed
+    -- tokens, ASCII-only with lower(), and not the needles or rows read
+    -- without the index.)
+    INDEX idx_inputs_text lowerUTF8(replaceAll(replaceAll(ifNull(inputs, ''), 'İ', 'I'), 'ı', 'i')) TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_outputs_text lowerUTF8(replaceAll(replaceAll(ifNull(outputs, ''), 'İ', 'I'), 'ı', 'i')) TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_error_text lowerUTF8(replaceAll(replaceAll(ifNull(error, ''), 'İ', 'I'), 'ı', 'i')) TYPE text(tokenizer = splitByNonAlpha)
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(start_time)

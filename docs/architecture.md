@@ -551,7 +551,8 @@ schema is called stable.
   type. `metadata` is a flattened `Map(LowCardinality(String), String)` index
   with bloom-filter skip indexes on keys and values; raw OTel attributes are
   kept as JSON text. Text indexes (ClickHouse 26.2+, verified on 26.8) cover
-  the lowercased `inputs`, `outputs` and `error` text. Because the table is
+  the `inputs`, `outputs` and `error` text under a Unicode-aware search fold
+  ([data model 4.3](contracts/data-model.md#43-full-text-search)). Because the table is
   sorted by trace, the parameterized view `trace_runs(workspace_id, trace_id)`
   merges a whole trace on read from one key range; it serves trace loads and
   run detail.

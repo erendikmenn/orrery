@@ -860,9 +860,12 @@ async fn tenants_do_not_leak() {
     // Search is scoped too.
     let hits = db
         .rows(
-            "SELECT DISTINCT run_id FROM run_events \
-             WHERE workspace_id = {ws:UUID} AND hasAnyTokens(outputs, ['bravo'])",
-            &[("ws", ws_a.to_string())],
+            &format!(
+                "SELECT DISTINCT run_id FROM run_events \
+                 WHERE workspace_id = {{ws:UUID}} AND hasAnyTokens({}, {NEEDLE})",
+                search_fold("outputs")
+            ),
+            &[("ws", ws_a.to_string()), ("q", "bravo".to_owned())],
         )
         .await;
     assert!(hits.is_empty(), "{hits:?}");
@@ -909,45 +912,108 @@ async fn offloaded_payloads_keep_pointer_and_preview_together() {
     db.drop().await;
 }
 
+/// The search fold of a payload column: the expression the text indexes on
+/// `run_events` are built on (data-model 4.3). Queries must use it verbatim.
+fn search_fold(column: &str) -> String {
+    format!("lowerUTF8(replaceAll(replaceAll(ifNull({column}, ''), 'İ', 'I'), 'ı', 'i'))")
+}
+
+/// The search fold of the query parameter `q`, tokenized by the index's
+/// tokenizer when passed to `hasAnyTokens` / `hasAllTokens` as a string.
+const NEEDLE: &str = "lowerUTF8(replaceAll(replaceAll({q:String}, 'İ', 'I'), 'ı', 'i'))";
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn full_text_search_is_case_insensitive_and_uses_the_index() {
     let db = TestDb::new().await;
     let ws = Uuid::new_v4();
-    let hit = Uuid::new_v4();
-    let miss = Uuid::new_v4();
+    let english = Uuid::new_v4();
+    let turkish = Uuid::new_v4();
+    let german = Uuid::new_v4();
 
     db.insert_events(&[
-        ev(ws, hit, "end", START, 1).set("outputs", r#"{"text":"The Quick brown Fox"}"#),
-        ev(ws, miss, "end", START, 2).set("outputs", r#"{"text":"lazy dog"}"#),
+        ev(ws, english, "end", START, 1).set("outputs", r#"{"text":"The Quick brown Fox"}"#),
+        ev(ws, turkish, "end", START, 2).set(
+            "outputs",
+            r#"{"q":"Müşteri ŞİKAYET raporu: İSTANBUL ÇALIŞMA, ışık"}"#,
+        ),
+        ev(ws, german, "end", START, 3).set("outputs", r#"{"text":"ÜBER die Straße"}"#),
     ])
     .await;
+    let name = |id: Uuid| {
+        if id == english {
+            "english"
+        } else if id == turkish {
+            "turkish"
+        } else {
+            "german"
+        }
+    };
 
-    let found = db
-        .rows(
-            "SELECT DISTINCT run_id FROM run_events \
-             WHERE workspace_id = {ws:UUID} AND hasAllTokens(outputs, ['quick', 'fox'])",
-            &[("ws", ws.to_string())],
-        )
-        .await;
-    assert_eq!(found, [json!({"run_id": hit.to_string()})]);
+    // (needles, runs that contain all of them)
+    let cases: [(&str, &[Uuid]); 9] = [
+        ("quick fox", &[english]),
+        ("QUICK FOX", &[english]),
+        ("MÜŞTERİ şikayet", &[turkish]),
+        ("müşteri ŞİKAYET RAPORU", &[turkish]),
+        ("istanbul", &[turkish]),
+        ("İstanbul ÇALIŞMA", &[turkish]),
+        ("IŞIK", &[turkish]),
+        ("über STRASSE", &[]),
+        ("über straße", &[german]),
+    ];
+    for (needles, expected) in cases {
+        let mut expected: Vec<&str> = expected.iter().map(|id| name(*id)).collect();
+        expected.sort_unstable();
+        // The same answer with the index, without it, and evaluated per row
+        // in the SELECT list.
+        for (sql, settings) in [
+            (
+                "SELECT run_id FROM run_events WHERE workspace_id = {ws:UUID} AND {match}",
+                "",
+            ),
+            (
+                "SELECT run_id FROM run_events WHERE workspace_id = {ws:UUID} AND {match}",
+                " SETTINGS use_skip_indexes = 0",
+            ),
+            (
+                "SELECT run_id FROM (SELECT run_id, {match} AS m FROM run_events \
+                 WHERE workspace_id = {ws:UUID}) WHERE m",
+                "",
+            ),
+        ] {
+            let query = sql.replace(
+                "{match}",
+                &format!("hasAllTokens({}, {NEEDLE})", search_fold("outputs")),
+            ) + settings;
+            let rows = db
+                .rows(&query, &[("ws", ws.to_string()), ("q", needles.to_owned())])
+                .await;
+            let mut found: Vec<&str> = rows
+                .iter()
+                .map(|row| name(get(row, "run_id").as_str().unwrap().parse().unwrap()))
+                .collect();
+            found.sort_unstable();
+            assert_eq!(found, expected, "{needles:?} with {query}");
+        }
+    }
 
-    let plan = db
-        .rows(
-            "EXPLAIN indexes = 1 SELECT run_id FROM run_events \
-             WHERE workspace_id = {ws:UUID} AND hasAnyTokens(outputs, ['fox'])",
-            &[("ws", ws.to_string())],
-        )
-        .await;
-    let plan_text: String = plan
-        .iter()
-        .map(|line| get(line, "explain").as_str().unwrap().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        plan_text.contains("idx_outputs_text"),
-        "the text index must be used:\n{plan_text}"
-    );
+    for column in ["inputs", "outputs", "error"] {
+        let plan = db
+            .explain(
+                &format!(
+                    "SELECT run_id FROM run_events WHERE workspace_id = {{ws:UUID}} \
+                     AND hasAnyTokens({}, {NEEDLE})",
+                    search_fold(column)
+                ),
+                &[("ws", ws.to_string()), ("q", "Fox".to_owned())],
+            )
+            .await;
+        assert!(
+            plan.contains(&format!("Name: idx_{column}_text")),
+            "the text index on {column} must be used:\n{plan}"
+        );
+    }
 
     db.drop().await;
 }
