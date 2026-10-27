@@ -407,10 +407,12 @@ API in `orrery-core` from the trace's runs.
   Segment format `%Y%m%dT%H%M%S%fZ<run uuid>`, joined by `.`; lexicographic
   order is execution order within a trace.
 - OTLP runs: `dotted_order` is NULL in storage (a span does not know its
-  ancestors' start times, and children may arrive first). The trace API
-  derives it at read time by walking the parent chain within the trace,
-  building each segment from the run's `start_time` and `run_id`. A run whose
-  parent is missing starts a new chain under a placeholder.
+  ancestors' start times, and children may arrive first). The trace API and
+  the LangSmith-compatible reads derive it at read time by walking the parent
+  chain within the trace, building each segment from the run's `start_time`
+  and `run_id`. A run whose parent is missing starts a new chain under a
+  placeholder. LangSmith-compatible reads never return it, `name` or
+  `run_type` as `null` ([langsmith-compat.md 9](langsmith-compat.md#9-reading-runs-p1)).
 - Sibling order everywhere: `(start_time, run_id)`.
 
 ## 7. Threads

@@ -731,6 +731,22 @@ deprecated), `POST /sessions/{id}/insights`.
 | `GET /runs/{run_id}` | `client.py › read_run`; JS `readRun` | **200** `Run`: `id`, `name`, `run_type`, `start_time`, `end_time`, `inputs`, `outputs`, `error`, `extra`, `events`, `tags`, `trace_id`, `dotted_order`, `parent_run_id`, `parent_run_ids`, `session_id`, `reference_example_id`, `status`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_token_details`, `completion_token_details`, `prompt_cost`, `completion_cost`, `total_cost`, `first_token_time`, `feedback_stats`, `app_path`, `s3_urls` (attachments, [7.3](#73-attachment-urls)). Full payload values (offloaded ones fetched from the blob store). |
 | `POST /runs/query` | `client.py › list_runs, _get_cursor_paginated_list`; JS `listRuns` | Body: any of `session` (list), `id`, `trace`, `parent_run`, `run_type`, `reference_example`, `is_root`, `error`, `start_time`, `query`, `filter`, `trace_filter`, `tree_filter`, `select`, `limit`, `cursor`. Response `{"runs": [Run…], "cursors": {"next": <opaque string or null>}}`; the SDK repeats the body with `cursor` until `next` is null or `runs` is empty. `filter` is LangSmith's comparator DSL (`and(eq(run_type, "llm"), gt(latency, 2))`): v1 supports `and`, `or`, `not`, `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `has` (tags), `search`, `in` on `id`, `name`, `run_type`, `status`, `error`, `start_time`, `end_time`, `latency`, `total_tokens`, `total_cost`, `tags`, `metadata_key`/`metadata_value`, `feedback_key`/`feedback_score`, `thread_id`; anything else is **400** naming the unsupported part. `trace_filter`/`tree_filter` are P2 (400). |
 | `POST /runs/stats` | `get_run_stats` | P2. |
+
+**Never `null` in a `Run`.** Python validates every row with pydantic
+(`schemas.py › RunBase.name: str`, `run_type: str`, `Run.dotted_order: str =
+""`), and `list_runs` builds `Run(**row)` per row, so one `null` aborts the
+whole iteration (`list_runs` on a project, `evaluate()` on an existing
+experiment, `get_test_results`, `read_run`). The merged state can lack these
+fields (a run whose end arrived before its start; every OTLP run stores no
+`dotted_order`), so the compatibility reads fill them:
+
+| Field | Value when the merged state has none |
+| --- | --- |
+| `name` | `""` |
+| `run_type` | `"chain"` |
+| `dotted_order` | OTLP runs: derived from the parent chain within the trace ([data-model.md 6](data-model.md#6-dotted_order)), the same way the trace API derives it; a run whose ancestors are not stored starts the chain at the first stored ancestor; `/runs/query` derives it per page, from the skeletons of the page's traces. `""` only if nothing can be derived. |
+| `trace_id`, `id`, `start_time` | always present (run identity) |
+
 | `GET|PUT|DELETE /runs/{id}/share`, `/public/{token}/...` | sharing | P2. |
 | `POST /runs/group` | JS only | P2. |
 
@@ -783,11 +799,15 @@ JS SDK at the versions above and cover, against a real orrery:
    `/runs/query`.
 7. Distributed tracing: a child posted from a second process before its
    parent.
-8. Attachments with authentication enabled: an example attachment through
+8. `list_runs` and `read_run` from the Python SDK on a project ingested
+   through OTLP (including the SDK's own OTel mode) and on a run whose end
+   arrived before its start: every row validates, `dotted_order` reflects
+   the parent chain.
+9. Attachments with authentication enabled: an example attachment through
    `read_example` / `evaluate(..., include_attachments=True)` and a run
    attachment through `read_run` / `list_runs`, from both SDKs, read back
    byte for byte; a tampered or expired token gets 403.
-9. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
+10. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
    by UTF-16 index) and a NUL character (Python) in run inputs, example
    inputs and metadata; the other operations of the same batch are stored,
    JS keeps streaming (no 422), and the values read back with U+FFFD for the
