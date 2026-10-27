@@ -1,0 +1,536 @@
+//! Reading `POST /runs/multipart` bodies (`docs/contracts/langsmith-compat.md`
+//! section 4.4).
+//!
+//! The decoded body is parsed as a stream, part by part:
+//!
+//! - `post.{id}` / `patch.{id}`: an operation's main part, decoded at
+//!   once (it is small, and its start time places the run's
+//!   attachments);
+//! - `post.{id}.{field}` / `patch.{id}.{field}`: one field of the latest
+//!   operation of that kind and run, kept as bytes until the request is
+//!   decoded on the blocking pool;
+//! - `attachment.{id}.{name}`: streamed straight to the blob store, under
+//!   the latest operation of the run;
+//! - `feedback.{id}`: a feedback object, kept as bytes.
+//!
+//! A field part or attachment whose operation has no main part before it
+//! is dropped, and so is a part with a name of no known form. JSON parts
+//! are charged to the request's memory reservation; attachments never
+//! are, since they are not held.
+
+use std::collections::HashMap;
+
+use bytes::{Bytes, BytesMut};
+use futures_util::Stream;
+use orrery_blob::BlobStore;
+use orrery_core::dotted_order::DottedOrder;
+use orrery_core::ids::{EventId, FeedbackId, ProjectId, RequestId, RunId, TraceId, WorkspaceScope};
+use orrery_core::run::{Attachment, RunIdentity};
+use orrery_core::time::Timestamp;
+use serde_json::{Map, Value};
+
+use crate::budget::Reservation;
+use crate::error::{IngestError, RejectReason};
+use crate::json;
+use crate::langsmith::op::{OpKind, timestamp};
+
+/// The longest attachment name accepted.
+pub const MAX_ATTACHMENT_NAME_BYTES: usize = 1_024;
+/// The content type of an attachment that names none.
+pub const DEFAULT_ATTACHMENT_TYPE: &str = "application/octet-stream";
+
+/// The fields an operation may send as separate parts.
+const FIELD_PARTS: [&str; 6] = [
+    "inputs",
+    "outputs",
+    "events",
+    "extra",
+    "error",
+    "serialized",
+];
+
+/// What a part's name says it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PartName<'a> {
+    /// `post.{id}` or `patch.{id}`.
+    Main(OpKind, RunId),
+    /// `post.{id}.{field}` or `patch.{id}.{field}`.
+    Field(OpKind, RunId, &'static str),
+    /// `attachment.{id}.{name}`.
+    Attachment(RunId, &'a str),
+    /// `feedback.{id}`.
+    Feedback(FeedbackId),
+}
+
+impl<'a> PartName<'a> {
+    /// Parses a part name; `None` for a name of no known form.
+    pub fn parse(name: &'a str) -> Option<Self> {
+        let (prefix, rest) = name.split_once('.')?;
+        let (id, suffix) = match rest.split_once('.') {
+            Some((id, suffix)) => (id, Some(suffix)),
+            None => (rest, None),
+        };
+        let uuid = uuid::Uuid::try_parse(id).ok()?;
+        let kind = match prefix {
+            "post" => Some(OpKind::Post),
+            "patch" => Some(OpKind::Patch),
+            _ => None,
+        };
+        match (prefix, kind, suffix) {
+            (_, Some(kind), None) => Some(Self::Main(kind, RunId::from_uuid(uuid))),
+            (_, Some(kind), Some(field)) => FIELD_PARTS
+                .iter()
+                .find(|known| **known == field)
+                .map(|field| Self::Field(kind, RunId::from_uuid(uuid), field)),
+            ("attachment", None, Some(name)) => valid_attachment_name(name)
+                .then_some(Self::Attachment(RunId::from_uuid(uuid), name)),
+            ("feedback", None, None) => Some(Self::Feedback(FeedbackId::from_uuid(uuid))),
+            _ => None,
+        }
+    }
+}
+
+fn valid_attachment_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_ATTACHMENT_NAME_BYTES
+        && !name.contains('.')
+        && !name.chars().any(char::is_control)
+}
+
+/// The parts of one operation, in the order of the main parts.
+#[derive(Debug)]
+pub struct OpParts {
+    /// The operation's position among the request's operations.
+    pub index: u32,
+    /// Create or update.
+    pub kind: OpKind,
+    /// The run.
+    pub run_id: RunId,
+    /// The main part as a JSON object, or why it is unusable.
+    pub main: Result<Map<String, Value>, RejectReason>,
+    /// Field parts, as received.
+    pub fields: Vec<(&'static str, Bytes)>,
+    /// Attachments stored for the run under this operation.
+    pub attachments: Vec<Attachment>,
+    /// The start time the main part names, which places attachments.
+    start_time: Option<Timestamp>,
+}
+
+/// A multipart body, read.
+#[derive(Debug, Default)]
+pub struct MultipartRequest {
+    /// The operations.
+    pub ops: Vec<OpParts>,
+    /// Feedback parts, as received.
+    pub feedback: Vec<(FeedbackId, Bytes)>,
+    /// Parts dropped while reading, with the run they named (if any).
+    pub dropped: Vec<(RejectReason, Option<RunId>)>,
+    /// Number of parts.
+    pub parts: usize,
+}
+
+/// Where a request's attachments go.
+#[derive(Clone, Debug)]
+pub struct AttachmentSink<'a> {
+    /// The blob store.
+    pub blob: &'a BlobStore,
+    /// The request's workspace.
+    pub scope: WorkspaceScope,
+    /// The request, whose id derives the event ids in attachment keys.
+    pub request_id: RequestId,
+    /// The largest attachment.
+    pub limit: u64,
+}
+
+/// The start time a main part names, without decoding the operation:
+/// its `dotted_order`'s, else its `start_time` field.
+fn start_time_of(main: &Map<String, Value>) -> Option<Timestamp> {
+    match main.get("dotted_order") {
+        Some(Value::String(text)) => DottedOrder::parse(text).ok().map(|d| d.start_time()),
+        _ => main.get("start_time").and_then(timestamp),
+    }
+}
+
+/// The content type of an attachment part: its media type and
+/// parameters, without the `length` parameter the SDKs add.
+fn content_type_of(field: &multer::Field<'_>) -> String {
+    let Some(mime) = field.content_type() else {
+        return DEFAULT_ATTACHMENT_TYPE.to_owned();
+    };
+    let mut text = mime.essence_str().to_owned();
+    for (name, value) in mime.params() {
+        if name.as_str() != "length" {
+            text.push_str("; ");
+            text.push_str(name.as_str());
+            text.push('=');
+            text.push_str(value.as_str());
+        }
+    }
+    text
+}
+
+fn multipart_error(err: multer::Error) -> IngestError {
+    match err {
+        multer::Error::StreamReadFailed(inner) => match inner.downcast::<IngestError>() {
+            Ok(err) => *err,
+            Err(_) => IngestError::BodyRead,
+        },
+        multer::Error::StreamSizeExceeded { limit }
+        | multer::Error::FieldSizeExceeded { limit, .. } => IngestError::DecodedTooLarge {
+            limit: usize::try_from(limit).unwrap_or(usize::MAX),
+        },
+        _ => IngestError::Unreadable("broken multipart envelope"),
+    }
+}
+
+/// Reads one JSON part, charging it (twice: the bytes and their decoded
+/// form) to `reservation` on top of `held` bytes.
+async fn read_json_part(
+    field: &mut multer::Field<'_>,
+    reservation: &mut Reservation,
+    held: &mut usize,
+) -> Result<Bytes, IngestError> {
+    let mut bytes = BytesMut::new();
+    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
+        *held = held.saturating_add(chunk.len().saturating_mul(2));
+        reservation.ensure(*held).await?;
+        bytes.extend_from_slice(&chunk);
+        tokio::task::coop::consume_budget().await;
+    }
+    Ok(bytes.freeze())
+}
+
+/// Discards the rest of a part.
+async fn drain(field: &mut multer::Field<'_>) -> Result<(), IngestError> {
+    while field.chunk().await.map_err(multipart_error)?.is_some() {
+        tokio::task::coop::consume_budget().await;
+    }
+    Ok(())
+}
+
+/// Streams an attachment part to the blob store.
+async fn store_attachment(
+    field: &mut multer::Field<'_>,
+    sink: &AttachmentSink<'_>,
+    op: &OpParts,
+    start_time: Timestamp,
+    name: &str,
+) -> Result<Attachment, IngestError> {
+    // The key names the workspace, the start date, the run and the
+    // operation's event; the project and trace are not part of it.
+    let key_identity = RunIdentity {
+        workspace_id: sink.scope.workspace_id(),
+        project_id: ProjectId::from_uuid(uuid::Uuid::nil()),
+        trace_id: TraceId::from_uuid(op.run_id.as_uuid()),
+        run_id: op.run_id,
+        start_time,
+    };
+    let part_index =
+        u32::try_from(field.index()).map_err(|_| IngestError::Invalid("too many parts"))?;
+    let content_type = content_type_of(field);
+    let mut writer = sink.blob.run_attachment_writer(
+        &key_identity,
+        EventId::derive(sink.request_id, op.index),
+        part_index,
+        sink.limit,
+    )?;
+    loop {
+        match field.chunk().await {
+            Ok(Some(chunk)) => {
+                if let Err(err) = writer.write(chunk).await {
+                    writer.abort().await;
+                    return Err(err.into());
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                writer.abort().await;
+                return Err(multipart_error(err));
+            }
+        }
+    }
+    Ok(writer.finish(name, content_type).await?)
+}
+
+/// Reads a multipart body with `boundary` from the decoded `body`,
+/// storing attachments through `sink`. `held` is what the request's
+/// reservation already holds (its raw body).
+pub async fn read_multipart<S>(
+    body: S,
+    boundary: &str,
+    sink: &AttachmentSink<'_>,
+    reservation: &mut Reservation,
+    mut held: usize,
+) -> Result<MultipartRequest, IngestError>
+where
+    S: Stream<Item = Result<Bytes, IngestError>> + Send + 'static,
+{
+    let mut multipart = multer::Multipart::new(body, boundary.to_owned());
+    let mut request = MultipartRequest::default();
+    // The latest operation of a kind and run, and of a run.
+    let mut latest: HashMap<(OpKind, RunId), usize> = HashMap::new();
+    let mut latest_of_run: HashMap<RunId, usize> = HashMap::new();
+    while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
+        request.parts += 1;
+        let name = field.name().map(str::to_owned).unwrap_or_default();
+        match PartName::parse(&name) {
+            Some(PartName::Main(kind, run_id)) => {
+                let bytes = read_json_part(&mut field, reservation, &mut held).await?;
+                let main = match json::parse(&bytes) {
+                    Ok(Value::Object(map)) => Ok(map),
+                    Ok(_) | Err(_) => Err(RejectReason::InvalidJson),
+                };
+                let index = u32::try_from(request.ops.len())
+                    .map_err(|_| IngestError::Invalid("too many operations"))?;
+                let position = request.ops.len();
+                request.ops.push(OpParts {
+                    index,
+                    kind,
+                    run_id,
+                    start_time: main.as_ref().ok().and_then(start_time_of),
+                    main,
+                    fields: Vec::new(),
+                    attachments: Vec::new(),
+                });
+                latest.insert((kind, run_id), position);
+                latest_of_run.insert(run_id, position);
+            }
+            Some(PartName::Field(kind, run_id, field_name)) => {
+                let bytes = read_json_part(&mut field, reservation, &mut held).await?;
+                match latest.get(&(kind, run_id)) {
+                    Some(&position) => request.ops[position].fields.push((field_name, bytes)),
+                    None => request
+                        .dropped
+                        .push((RejectReason::MissingMainPart, Some(run_id))),
+                }
+            }
+            Some(PartName::Attachment(run_id, attachment)) => {
+                let op = latest_of_run
+                    .get(&run_id)
+                    .copied()
+                    .filter(|&position| request.ops[position].main.is_ok());
+                if let Some((position, start_time)) =
+                    op.and_then(|p| request.ops[p].start_time.map(|start| (p, start)))
+                {
+                    let stored = store_attachment(
+                        &mut field,
+                        sink,
+                        &request.ops[position],
+                        start_time,
+                        attachment,
+                    )
+                    .await?;
+                    request.ops[position].attachments.push(stored);
+                } else {
+                    drain(&mut field).await?;
+                    request
+                        .dropped
+                        .push((RejectReason::MissingMainPart, Some(run_id)));
+                }
+            }
+            Some(PartName::Feedback(id)) => {
+                let bytes = read_json_part(&mut field, reservation, &mut held).await?;
+                request.feedback.push((id, bytes));
+            }
+            None => {
+                drain(&mut field).await?;
+                request.dropped.push((RejectReason::InvalidPart, None));
+            }
+        }
+    }
+    if request.parts == 0 {
+        return Err(IngestError::Invalid("the batch is empty"));
+    }
+    Ok(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use futures_util::stream;
+    use orrery_core::ids::WorkspaceId;
+
+    use super::*;
+    use crate::budget::MemoryBudget;
+
+    const RUN: &str = "01a17e76-9c64-738e-9cc4-e33934b7a2de";
+    const DOTTED: &str = "20261027T174424932410Z01a17e76-9c64-738e-9cc4-e33934b7a2de";
+
+    #[test]
+    fn part_names_follow_the_sdks() {
+        let run: RunId = RUN.parse().unwrap();
+        assert_eq!(
+            PartName::parse(&format!("post.{RUN}")),
+            Some(PartName::Main(OpKind::Post, run))
+        );
+        assert_eq!(
+            PartName::parse(&format!("patch.{RUN}.outputs")),
+            Some(PartName::Field(OpKind::Patch, run, "outputs"))
+        );
+        assert_eq!(
+            PartName::parse(&format!("attachment.{RUN}.image")),
+            Some(PartName::Attachment(run, "image"))
+        );
+        assert!(matches!(
+            PartName::parse(&format!("feedback.{RUN}")),
+            Some(PartName::Feedback(_))
+        ));
+        for bad in [
+            "post",
+            "post.not-a-uuid",
+            &format!("post.{RUN}.unknown"),
+            &format!("attachment.{RUN}"),
+            &format!("attachment.{RUN}.a.b"),
+            &format!("attachment.{RUN}."),
+            &format!("feedback.{RUN}.x"),
+            &format!("other.{RUN}"),
+            "",
+        ] {
+            assert_eq!(PartName::parse(bad), None, "{bad}");
+        }
+    }
+
+    fn part(name: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "--B\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"blob\"\r\nContent-Type: {content_type}\r\n\r\n"
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\r\n");
+        out
+    }
+
+    async fn read(body: Vec<u8>, blob: &BlobStore) -> Result<MultipartRequest, IngestError> {
+        let budget = MemoryBudget::new(64 << 20, Duration::from_millis(10));
+        let mut reservation = budget.reservation();
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let sink = AttachmentSink {
+            blob,
+            scope,
+            request_id: RequestId::new_v7(),
+            limit: 1 << 20,
+        };
+        let chunks: Vec<Result<Bytes, IngestError>> = body
+            .chunks(7)
+            .map(|c| Ok(Bytes::copy_from_slice(c)))
+            .collect();
+        read_multipart(stream::iter(chunks), "B", &sink, &mut reservation, 0).await
+    }
+
+    #[tokio::test]
+    async fn parts_are_grouped_by_operation() {
+        let blob = BlobStore::in_memory();
+        let other = RunId::new_v7();
+        let mut body = Vec::new();
+        body.extend(part(
+            &format!("post.{RUN}"),
+            "application/json; length=60",
+            format!(r#"{{"dotted_order":"{DOTTED}","name":"a"}}"#).as_bytes(),
+        ));
+        body.extend(part(
+            &format!("post.{RUN}.inputs"),
+            "application/json",
+            br#"{"q":1}"#,
+        ));
+        body.extend(part(
+            &format!("attachment.{RUN}.image"),
+            "image/png; length=3",
+            b"PNG",
+        ));
+        body.extend(part(&format!("patch.{RUN}"), "application/json", b"{}"));
+        body.extend(part(
+            &format!("patch.{other}.outputs"),
+            "application/json",
+            b"{}",
+        ));
+        body.extend(part(
+            &format!("attachment.{other}.x"),
+            "text/plain",
+            b"orphan",
+        ));
+        body.extend(part(
+            &format!("feedback.{}", FeedbackId::new_v7()),
+            "application/json",
+            br#"{"key":"k"}"#,
+        ));
+        body.extend(part(
+            &format!("post.{other}"),
+            "application/json",
+            b"[not json",
+        ));
+        body.extend(part("something.else", "text/plain", b"x"));
+        body.extend_from_slice(b"--B--\r\n");
+
+        let request = read(body, &blob).await.unwrap();
+        assert_eq!(request.parts, 9);
+        assert_eq!(request.ops.len(), 3);
+        let post = &request.ops[0];
+        assert_eq!((post.index, post.kind), (0, OpKind::Post));
+        assert_eq!(post.main.as_ref().unwrap()["name"], "a");
+        assert_eq!(post.fields.len(), 1);
+        assert_eq!(post.fields[0].0, "inputs");
+        assert_eq!(&post.fields[0].1[..], br#"{"q":1}"#);
+        assert_eq!(post.attachments.len(), 1);
+        let attachment = &post.attachments[0];
+        assert_eq!(attachment.name, "image");
+        assert_eq!(attachment.content_type, "image/png");
+        assert_eq!(attachment.size_bytes, 3);
+        assert!(
+            attachment.blob_key.starts_with("attachments/"),
+            "{}",
+            attachment.blob_key
+        );
+        assert!(attachment.blob_key.contains("/2026/10/27/"));
+        assert_eq!(request.ops[1].kind, OpKind::Patch);
+        assert_eq!(request.ops[2].main, Err(RejectReason::InvalidJson));
+        assert_eq!(request.feedback.len(), 1);
+        assert_eq!(
+            request.dropped,
+            [
+                (RejectReason::MissingMainPart, Some(other)),
+                (RejectReason::MissingMainPart, Some(other)),
+                (RejectReason::InvalidPart, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn broken_envelopes_and_empty_bodies_fail_as_a_whole() {
+        let blob = BlobStore::in_memory();
+        assert!(matches!(
+            read(b"--B--\r\n".to_vec(), &blob).await,
+            Err(IngestError::Invalid(_))
+        ));
+        let mut truncated = part(&format!("post.{RUN}"), "application/json", b"{}");
+        truncated.truncate(truncated.len() - 4);
+        assert!(matches!(
+            read(truncated, &blob).await,
+            Err(IngestError::Unreadable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn decoding_errors_surface_unchanged() {
+        let blob = BlobStore::in_memory();
+        let budget = MemoryBudget::new(64 << 20, Duration::from_millis(10));
+        let mut reservation = budget.reservation();
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let sink = AttachmentSink {
+            blob: &blob,
+            scope,
+            request_id: RequestId::new_v7(),
+            limit: 1 << 20,
+        };
+        let chunks: Vec<Result<Bytes, IngestError>> = vec![
+            Ok(Bytes::from_static(b"--B\r\n")),
+            Err(IngestError::DecodedTooLarge { limit: 9 }),
+        ];
+        assert!(matches!(
+            read_multipart(stream::iter(chunks), "B", &sink, &mut reservation, 0).await,
+            Err(IngestError::DecodedTooLarge { limit: 9 })
+        ));
+    }
+}

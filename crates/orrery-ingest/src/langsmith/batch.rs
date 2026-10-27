@@ -1,0 +1,127 @@
+//! Reading `POST /runs/batch` bodies and single-operation bodies
+//! (`docs/contracts/langsmith-compat.md` sections 4.5 and 4.6).
+//!
+//! A batch is `{"post": [...], "patch": [...]}`. The body is repaired
+//! once ([`json::repair`]) and split into its operations without building
+//! the whole tree, so peak memory follows the largest operation rather
+//! than the batch. An element that is not a JSON object is dropped; a
+//! body that is not JSON is unreadable (422); one that is JSON but not a
+//! batch, or has no operation, is invalid (400).
+
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use serde_json::{Map, Value};
+
+use crate::error::{IngestError, RejectReason};
+use crate::json;
+use crate::langsmith::op::OpKind;
+
+#[derive(Deserialize)]
+struct Batch<'a> {
+    #[serde(borrow, default)]
+    post: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    patch: Option<&'a RawValue>,
+}
+
+fn whole_body_error(err: &serde_json::Error) -> IngestError {
+    if err.is_data() {
+        IngestError::Invalid("the body must be {\"post\": [...], \"patch\": [...]}")
+    } else {
+        IngestError::Unreadable("the body is not JSON")
+    }
+}
+
+/// One operation of a batch: its kind and its JSON object, or why it is
+/// dropped.
+pub type BatchOp = (OpKind, Result<Map<String, Value>, RejectReason>);
+
+/// The operations of a batch body, posts first.
+pub fn parse_batch(decoded: &[u8]) -> Result<Vec<BatchOp>, IngestError> {
+    let text = json::repair(decoded);
+    let batch: Batch<'_> = serde_json::from_str(&text).map_err(|e| whole_body_error(&e))?;
+    let mut ops = Vec::new();
+    for (kind, list) in [(OpKind::Post, batch.post), (OpKind::Patch, batch.patch)] {
+        let Some(list) = list else { continue };
+        if list.get() == "null" {
+            continue;
+        }
+        let items: Vec<&RawValue> = serde_json::from_str(list.get())
+            .map_err(|_| IngestError::Invalid("post and patch must be arrays of runs"))?;
+        for item in items {
+            let op = match serde_json::from_str::<Value>(item.get()) {
+                Ok(Value::Object(map)) => Ok(map),
+                Ok(_) | Err(_) => Err(RejectReason::InvalidJson),
+            };
+            ops.push((kind, op));
+        }
+    }
+    if ops.is_empty() {
+        return Err(IngestError::Invalid("the batch is empty"));
+    }
+    Ok(ops)
+}
+
+/// The operation of a single-operation body (`POST /runs`,
+/// `PATCH /runs/{id}`): a JSON object.
+pub fn parse_single(decoded: &[u8]) -> Result<Map<String, Value>, IngestError> {
+    match json::parse(decoded) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => Err(IngestError::InvalidOperation(
+            crate::langsmith::op::OpError::new("body", "must be a JSON object"),
+        )),
+        Err(_) => Err(IngestError::Unreadable("the body is not JSON")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_split_into_operations() {
+        let ops = parse_batch(
+            br#"{"post": [{"id": "a"}, 5, {"t": "\ud83d"}], "patch": [{"id": "b"}], "other": 1}"#,
+        )
+        .unwrap();
+        assert_eq!(ops.len(), 4);
+        assert_eq!(ops[0].0, OpKind::Post);
+        assert_eq!(ops[0].1.as_ref().unwrap()["id"], "a");
+        assert_eq!(ops[1].1, Err(RejectReason::InvalidJson));
+        assert_eq!(ops[2].1.as_ref().unwrap()["t"], "\u{FFFD}");
+        assert_eq!(ops[3].0, OpKind::Patch);
+        let ops = parse_batch(br#"{"patch": [{"id": "b"}], "post": null}"#).unwrap();
+        assert_eq!(ops.len(), 1);
+    }
+
+    #[test]
+    fn whole_body_errors_distinguish_unreadable_from_invalid() {
+        assert!(matches!(
+            parse_batch(b"{nope"),
+            Err(IngestError::Unreadable(_))
+        ));
+        assert!(matches!(parse_batch(b"[]"), Err(IngestError::Invalid(_))));
+        assert!(matches!(
+            parse_batch(br#"{"post": {}}"#),
+            Err(IngestError::Invalid(_))
+        ));
+        assert!(matches!(
+            parse_batch(br#"{"post": [], "patch": []}"#),
+            Err(IngestError::Invalid("the batch is empty"))
+        ));
+        assert!(matches!(parse_batch(b"{}"), Err(IngestError::Invalid(_))));
+    }
+
+    #[test]
+    fn single_bodies_are_objects() {
+        assert_eq!(parse_single(br#"{"id": "x"}"#).unwrap()["id"], "x");
+        assert!(matches!(
+            parse_single(b"[1]"),
+            Err(IngestError::InvalidOperation(_))
+        ));
+        assert!(matches!(
+            parse_single(b"{"),
+            Err(IngestError::Unreadable(_))
+        ));
+    }
+}
