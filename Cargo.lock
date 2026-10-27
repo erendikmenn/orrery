@@ -1391,13 +1391,17 @@ name = "orrery-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "orrery-blob",
  "orrery-core",
  "orrery-meta",
+ "orrery-storage",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tower",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -1480,6 +1484,8 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "getrandom 0.3.4",
+ "orrery-api",
+ "orrery-blob",
  "orrery-core",
  "orrery-meta",
  "orrery-storage",

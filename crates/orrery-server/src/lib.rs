@@ -5,17 +5,18 @@
 //! deployment scale API, ingest and worker processes independently.
 //! `orrery migrate` applies the schema migrations and exits.
 
+mod app;
 pub mod config;
 
 use std::fmt;
 
 use anyhow::Context as _;
 use axum::Router;
-use axum::routing::get;
 use clap::{Parser, Subcommand, ValueEnum};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 use tokio::net::TcpListener;
 
+use crate::app::App;
 use crate::config::{Config, Settings};
 
 /// The server role a process runs, selected with `--role`.
@@ -74,21 +75,13 @@ pub enum Command {
     Migrate,
 }
 
-/// HTTP routes shared by every role.
-pub fn router() -> Router {
-    Router::new().route("/healthz", get(healthz))
-}
-
-async fn healthz() -> &'static str {
-    "ok"
-}
-
-/// Serves the router on `listener` until `shutdown` resolves.
-pub async fn serve<F>(listener: TcpListener, shutdown: F) -> std::io::Result<()>
+/// Serves `router` on `listener` until `shutdown` resolves, then lets the
+/// requests in flight finish.
+pub async fn serve<F>(listener: TcpListener, router: Router, shutdown: F) -> std::io::Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    axum::serve(listener, router())
+    axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
         .await
 }
@@ -139,26 +132,22 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
         migrate(&config).await?;
     }
 
-    // Every role reads or writes traces. The handle opens connections
-    // lazily; its writer must be flushed before the process exits.
-    let storage =
-        ClickHouseStorage::new(config.clickhouse.clone()).context("invalid ClickHouse settings")?;
-
+    let app = App::start(&config).await?;
     let served = async {
         let listener = TcpListener::bind(config.listen)
             .await
             .with_context(|| format!("failed to bind {}", config.listen))?;
         let addr = listener.local_addr()?;
         tracing::info!(role = %config.role, %addr, "orrery listening");
-        serve(listener, shutdown_signal()).await?;
+        serve(listener, orrery_api::router(app.state()), shutdown_signal()).await?;
         anyhow::Ok(())
     }
     .await;
 
     // Graceful shutdown: the HTTP server has stopped taking requests;
     // store every buffered write before exiting.
-    storage.shutdown().await;
-    tracing::info!("storage flushed; orrery stopped");
+    app.shutdown().await;
+    tracing::info!("buffers flushed; orrery stopped");
     served
 }
 
@@ -242,9 +231,13 @@ mod tests {
         assert!(Cli::try_parse_from(["orrery", "--role", "scheduler"]).is_err());
     }
 
+    fn liveness() -> Router {
+        Router::new().route("/healthz", axum::routing::get(orrery_api::health::healthz))
+    }
+
     #[tokio::test]
     async fn healthz_returns_ok() {
-        let response = router()
+        let response = liveness()
             .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -260,7 +253,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve(listener, async {
+        let server = tokio::spawn(serve(listener, liveness(), async {
             let _ = stop_rx.await;
         }));
 
