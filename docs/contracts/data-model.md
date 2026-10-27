@@ -599,9 +599,12 @@ sort key `(workspace_id, run_id, id)`).
   `extra.metadata.dataset_version`). Its **root runs carry
   `reference_example_id`**; with repetitions, several root runs share one
   example.
-- **Evaluator runs** are separate traces (SDK: project `evaluators`; orrery
-  runner: the workspace's evaluator project); feedback links to them through
-  `source_run_id`.
+- **Evaluator runs** are separate traces in the workspace's tracing project
+  named **`evaluators`**, for the SDK's `evaluate()` and for orrery's own
+  evaluator jobs alike (created on first use, like any project named by a
+  run); feedback links to them through `source_run_id`. Runs written by a job
+  carry `extra.metadata.orrery_job_id`, and online rules skip such runs, so a
+  rule on the `evaluators` project cannot feed itself.
 - **Comparison:** experiments on one dataset version are compared per
   `reference_example_id`: each experiment's root runs for that example
   (outputs, latency, tokens, cost, status) and their feedback, plus

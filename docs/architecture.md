@@ -808,7 +808,9 @@ volumes and is the first thing to revisit at SaaS scale.
   priority.
 - **Evaluator executions are traced:** each execution is a run tree (an
   evaluator chain run with the LLM call as a child, carrying token usage) in
-  the workspace's evaluator project. The resulting feedback points at it with
+  the workspace's `evaluators` project, the same project the SDK's
+  `evaluate()` uses ([data model 11](contracts/data-model.md#11-datasets-examples-and-experiments)).
+  The resulting feedback points at it with
   `source_run_id`, so the UI links from a score to the judge's reasoning and
   cost.
 - **The v1 code sandbox is not a security boundary.** It prevents accidents
