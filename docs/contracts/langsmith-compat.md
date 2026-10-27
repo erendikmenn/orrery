@@ -121,7 +121,7 @@ request bodies in `detail`.
 | 2xx | success; bodies of run/feedback writes are not read | same | Writes of runs: **202** `{}`. Creates of sessions/datasets/examples return the created object (**200**). |
 | 404 | `LangSmithNotFoundError`; on `/runs/multipart` the client **permanently disables multipart** and falls back to `/runs/batch` (`_multipart_ingest_ops`; JS `drainAutoBatchQueue`) | same fallback | **Never return 404 from `/runs/multipart`** (not for unknown projects, not for unknown runs). Unimplemented endpoints return **501**, not 404. 404 only for a missing resource addressed by id. |
 | 409 | `LangSmithConflictError`; ignored on `POST /runs`, `/runs/batch` and `/runs/multipart` (treated as success!) | raised on non-batch `POST /runs` | `POST /runs` for an existing run: **409**. `POST /sessions` with a taken name (no `upsert`): **409** (`evaluate()` relies on it, see [section 8](#8-evaluate-and-aevaluate)). **Never 409 for `/runs/batch` or `/runs/multipart`**: the SDK would drop the whole batch silently; drop duplicate creates and return 202. |
-| 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). |
+| 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). Never on `GET /info` ([section 3](#3-server-info-get-info)). |
 | 413 | not retried; logged | not retried | Request (or decompressed body) too large. |
 | 422 | not retried; logged | on `/runs/multipart`, JS assumes the host rejected chunked uploads: it sets `multipartStreamingDisabled` for the life of the client (which also ends gzip, applied only to streamed bodies) and retries **once with a buffered body** (`client.js › _sendMultipartRequest`) | Only for a body that cannot be read at all (a broken multipart envelope, a corrupt compression stream, a body that is not JSON). Never for chunked transfer encoding, never for one bad operation in a batch ([2.5](#25-validation-and-json-decoding)). |
 | 400 | `LangSmithError`, not retried | not retried | A request that parses but is invalid as a whole (for example an empty batch). Used instead of 422 on batch endpoints so JS keeps streaming. |
@@ -164,7 +164,17 @@ single-operation endpoints (`POST /runs`, `PATCH /runs/{id}`, `POST
 
 **P0.** Read once per client (`client.py › Client.info`, `client.js ›
 _ensureServerInfo`) and cached; it steers batching, compression, feedback
-batching and the dataset endpoints. orrery returns exactly:
+batching and the dataset endpoints.
+
+**A failed `/info` is cached forever by Python:** `Client.info` sets
+`self._info = LangSmithInfo()` (all defaults, no `instance_flags`) on any
+exception and never fetches again; JS fetches again after a failure. A
+Python client created while orrery is starting, restarting or shedding load
+would then use the legacy JSON example endpoints for its whole life (7.2).
+So `GET /info` needs no authentication (2.2), is never subject to
+backpressure (never 429 or 503), depends on no database (it is answered as
+soon as the process listens), and is served by every role. orrery returns
+exactly:
 
 ```json
 {
@@ -631,9 +641,17 @@ platform endpoints:
 - `attachment_urls` entries are `{"attachment.<name>": {presigned_url,
   mime_type}}`; see [7.3](#73-attachment-urls) for `presigned_url`.
 
-P2: the legacy JSON endpoints used when the flag is off
-(`POST /examples`, `POST /examples/bulk`, `PATCH /examples/{id}`,
-`PATCH /examples/bulk`), `POST /v1/platform/examples/multipart` (upsert),
+- **P1 legacy JSON endpoints**, used by Python's `create_example`,
+  `create_examples`, `update_example` and `update_examples` when `/info` has
+  no `dataset_examples_multipart_enabled` flag, which is the case for the
+  rest of a client's life after one failed `/info` (section 3):
+  `POST /examples` (one example, JSON), `POST /examples/bulk` (a JSON array),
+  `PATCH /examples/{id}` and `PATCH /examples/bulk`. They are thin adapters
+  onto the multipart write path: same validation, one dataset version per
+  request, the same id rules (above), and the same responses (`Example`, or
+  the list of created examples).
+
+P2: `POST /v1/platform/examples/multipart` (upsert),
 `POST /v1/platform/datasets/examples/delete` (hard delete),
 `GET /datasets/{id}/versions/diff`, `GET|PUT /datasets/{id}/splits`,
 `POST /datasets/upload` (CSV), dataset sharing and `/public/...` endpoints,
