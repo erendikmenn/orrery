@@ -1,0 +1,40 @@
+# orrery
+
+orrery is an agent tracing and evaluation platform. Its first goal is parity with
+the core of LangSmith: the official `langsmith` Python/JS SDKs and any
+OpenTelemetry exporter should be able to send traces to orrery unchanged, and
+those traces can then be searched, inspected, scored with feedback, collected
+into datasets and evaluated in experiments.
+
+Longer term, orrery is built to trace long-running autonomous "AI workers"
+(spans that stay open for hours, heartbeats, multi-agent cross-process traces)
+and to run calibrated decision-model evaluators on top of them.
+
+> **Status: pre-alpha, private.** Nothing here is stable yet; APIs, schemas
+> and storage layout will change without notice.
+
+## Stack at a glance
+
+| Area | Technology |
+| --- | --- |
+| Data plane and API | Rust (axum, tokio, tonic), one `orrery` binary with `--role all\|api\|ingest\|worker` |
+| Trace storage | ClickHouse (event model: runs are sequences of start/update/end events) |
+| Metadata and job queue | Postgres |
+| Blob store | `object_store` (local filesystem now, S3 later) |
+| Eval workers | Python 3.12 + uv |
+| UI | React 19 + TypeScript + Vite, TanStack Router/Query, Tailwind CSS v4 |
+
+## Repository layout
+
+```
+crates/   Rust workspace (core types, storage, metadata, ingest, API, server binary)
+python/   uv workspace: eval worker and end-to-end tests
+ui/       React single-page app (pnpm)
+deploy/   docker compose for local ClickHouse + Postgres
+scripts/  helper scripts (e.g. check.sh)
+```
+
+## Getting started
+
+Contributor and agent conventions (commit rules, checks, secrets policy) are in
+[AGENTS.md](AGENTS.md). Read it before changing anything.

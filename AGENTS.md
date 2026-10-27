@@ -1,0 +1,183 @@
+# AGENTS.md
+
+Instructions for every human and AI agent working in this repository. These
+rules are not optional. If a rule blocks you, stop and say so instead of
+working around it.
+
+## What orrery is
+
+orrery is a private (possibly open-sourced later) agent tracing and evaluation
+platform. V1 goal: LangSmith core parity.
+
+- **Ingest:** LangSmith-SDK-compatible HTTP API (`/info`, `/runs`,
+  `/runs/batch`, `/runs/multipart`, projects, feedback, datasets, examples,
+  experiments) and OTLP traces over HTTP (protobuf + JSON) and gRPC, with
+  GenAI semconv / OpenInference / LangSmith-style attribute normalization.
+- **Tracing UI + API:** workspaces, projects, runs table with filters,
+  full-text search, trace tree and waterfall, run detail, threads, stats.
+- **Feedback, datasets, experiments, evaluators** (LLM-as-judge via an
+  OpenAI-compatible BYOK provider, code evaluators, online rules),
+  **annotation queues**, and **tenancy** (org > workspace > project, API keys
+  scoped to a workspace, BYOK credentials encrypted at rest).
+
+Later goals that the data model and architecture must **not block**:
+long-running spans with heartbeats and zombie detection, cross-process
+multi-agent traces (W3C traceparent/baggage, `langsmith-trace`, span links),
+decision-model evaluators, failure clustering, replay, a custom Rust + S3
+trace engine behind a storage trait, AWS / multi-tenant SaaS deployment.
+
+### Architecture decisions (already made)
+
+- One Rust binary `orrery` with `--role all|api|ingest|worker`; `all` is local
+  mode.
+- Trace storage in ClickHouse using an **event model**: a run is a sequence of
+  start/update/end (later heartbeat) events. Current run state is field-level
+  last-writer-wins by `(event_time, server-assigned seq)`; nulls never
+  overwrite values. Open spans must be visible. Large inputs/outputs
+  (> ~64 KiB) go to the blob store with a pointer and a truncated preview.
+  Every raw ingested event is also archived append-only in the blob store.
+- Metadata and the job queue live in Postgres (`FOR UPDATE SKIP LOCKED`,
+  per-tenant / per-provider fairness).
+- Eval workers are Python 3.12 with a thin OpenAI-compatible adapter.
+  **Do not add LiteLLM.**
+- UI: React 19 + TypeScript + Vite SPA, TanStack Router/Query/Table/Virtual,
+  Tailwind CSS v4, API types generated from OpenAPI; built assets are served
+  by the Rust binary.
+
+## Repository layout
+
+```
+crates/
+  orrery-core/      domain types shared by every crate
+  orrery-storage/   trace storage (ClickHouse), behind a storage trait
+  orrery-meta/      metadata store (Postgres, sqlx migrations)
+  orrery-blob/      blob store (object_store: local FS now, S3 later)
+  orrery-ingest/    LangSmith-compatible and OTLP ingestion
+  orrery-api/       HTTP API (axum)
+  orrery-queue/     Postgres-backed job queue
+  orrery-server/    the `orrery` binary (role selection, wiring)
+python/
+  worker/           `orrery-worker` package (eval worker, src layout)
+  e2e/              end-to-end tests driving real SDKs against orrery
+ui/                 React SPA (pnpm)
+deploy/             docker compose for local ClickHouse + Postgres
+scripts/            helper scripts (check.sh mirrors `just check`)
+.github/workflows/  CI definition
+```
+
+`reports/` and `research_notes/` may exist locally with background research
+(in Turkish). They are gitignored and must never be committed.
+
+## Toolchain
+
+- Rust stable **1.94** (edition 2024, MSRV 1.94). The machine uses Homebrew
+  Rust without rustup, so there is no `rust-toolchain.toml`; the MSRV is
+  declared as `rust-version` in the workspace `Cargo.toml`.
+- Python **3.12** with **uv**.
+- Node 26 with **pnpm** for the UI.
+- Docker (OrbStack locally) for ClickHouse and Postgres.
+- **just** as the task runner.
+
+## Engineering rules
+
+### Atomic commits
+
+- One logical change per commit. Never batch unrelated changes.
+- Every commit must build and its tests must pass **at that commit**.
+- Never leave work uncommitted at the end of a task.
+- Do not rewrite history: no `--amend` of existing commits, no rebase, no
+  force push, no `reset --hard`, no branch switching unless the human asks.
+
+### Commit message format
+
+[Conventional Commits](https://www.conventionalcommits.org/):
+
+```
+type(scope): imperative summary
+
+Optional body explaining why the change is needed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+```
+
+- `type` is one of `feat`, `fix`, `refactor`, `test`, `docs`, `build`,
+  `chore`, `ci`, `perf`.
+- The message **always** ends with a blank line followed by exactly the
+  `Co-Authored-By` trailer shown above.
+- Use `git commit -F <file>` or a heredoc so the trailer is exact.
+
+### Staging
+
+- Stage explicit paths only: `git add path/one path/two`.
+- **Never** use `git add -A`, `git add .` or `git commit -a`.
+- Never commit `research_notes/`, `reports/`, `.env*` (except
+  `.env.example`), keys, build outputs, `node_modules/`, `target/`, `.venv/`.
+
+### Secrets
+
+- Never print, log, or write the value of `OPENROUTER_API_KEY` or any other
+  secret anywhere: files, commits, test snapshots, logs, error messages.
+- Read secrets from the environment only.
+- Committed credentials are limited to obviously fake local-dev values (see
+  `deploy/.env.example`).
+
+### Dependency licenses
+
+Only permissive licenses are allowed: MIT, Apache-2.0, BSD, ISC, MPL-2.0,
+Unicode, Zlib, CC0. **No** AGPL, GPL, SSPL, BSL or ELv2 dependencies. Check
+the license before adding any dependency.
+
+### Language
+
+Code, comments, commit messages and repository docs are written in English.
+
+## Tests
+
+- **Rust:** unit tests next to the code; integration tests run against
+  **real** ClickHouse and Postgres containers (`deploy/docker-compose.yml`),
+  never mocks of those databases.
+- **Python:** pytest.
+- **UI:** vitest (Playwright later).
+- **End-to-end:** drive the real `langsmith` SDK and the OpenTelemetry SDK
+  against a running orrery and make real LLM calls through OpenRouter
+  (`https://openrouter.ai/api/v1`, key from `OPENROUTER_API_KEY`, default
+  model `anthropic/claude-haiku-5.5`, override with `ORRERY_TEST_MODEL`).
+  Keep token usage tiny. Tests that need the key must **skip cleanly** when
+  it is absent.
+- Prefer real verification over assumption: run the builds, tests and
+  containers you claim work. Stop containers you started for verification
+  when you are done.
+
+## Running checks
+
+Rust (from the repo root):
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Python:
+
+```sh
+uv run --directory python ruff check
+uv run --directory python ruff format --check
+uv run --directory python pytest
+```
+
+UI:
+
+```sh
+pnpm --dir ui install --frozen-lockfile
+pnpm --dir ui lint
+pnpm --dir ui test --run
+pnpm --dir ui build
+```
+
+Local databases:
+
+```sh
+docker compose -f deploy/docker-compose.yml up -d --wait
+docker compose -f deploy/docker-compose.yml down
+```
