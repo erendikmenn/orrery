@@ -71,8 +71,9 @@ LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith
   request under `/langsmith/...` (`/info`, `/runs/multipart`, `/sessions`,
   `/datasets`, `/examples`, `/v1/platform/datasets/{id}/examples`).
 
-Nothing orrery-specific is added under `/langsmith`; orrery's own API is
-`/api/v1` ([api/openapi.yaml](../../api/openapi.yaml)).
+Nothing orrery-specific is added under `/langsmith` except the download
+route of the attachment URLs it returns ([7.3](#73-attachment-urls));
+orrery's own API is `/api/v1` ([api/openapi.yaml](../../api/openapi.yaml)).
 
 **Links printed by the SDK.** `utils.get_host_url` turns a localhost
 endpoint into `http://localhost` and builds UI links such as
@@ -604,10 +605,7 @@ platform endpoints:
 - `DELETE /examples/{id}`, `DELETE /examples?example_ids=…` → **200**/**204**
   (closes the example's revision; earlier versions still contain it).
 - `attachment_urls` entries are `{"attachment.<name>": {presigned_url,
-  mime_type}}`; `presigned_url` may be a path relative to the endpoint
-  (`_convert_stored_attachments_to_attachments_dict` joins it with the API
-  URL), so orrery serves attachment bytes under `/langsmith/...` with the
-  same API key.
+  mime_type}}`; see [7.3](#73-attachment-urls) for `presigned_url`.
 
 P2: the legacy JSON endpoints used when the flag is off
 (`POST /examples`, `POST /examples/bulk`, `PATCH /examples/{id}`,
@@ -619,6 +617,50 @@ P2: the legacy JSON endpoints used when the flag is off
 
 `create_example_from_run` reads the run (`GET /runs/{id}`) and creates the
 example client side, so it needs no endpoint of its own.
+
+### 7.3 Attachment URLs
+
+`attachment_urls` (examples) and `s3_urls` (runs, [section 9](#9-reading-runs-p1))
+map `attachment.<name>` to `{presigned_url, mime_type}`. Both SDKs download
+every listed attachment eagerly: on `read_example`, `list_examples` (which
+`evaluate()` calls with `inline_s3_urls=true`), `read_run` and `list_runs`,
+whose default `select` includes `s3_urls`.
+
+What the SDKs do with `presigned_url` rules out relative paths and API-key
+authentication:
+
+- Python (`client.py › _convert_stored_attachments_to_attachments_dict`)
+  joins a relative value onto the endpoint path with `_construct_url`
+  (`attachments/abc` → `…/langsmith/attachments/abc`, but
+  `/langsmith/attachments/abc` → `…/langsmith/langsmith/attachments/abc`) and
+  downloads it with a bare `requests.get`: **no `x-api-key`**, no session
+  headers. A failure only logs a warning and yields a reader that raises
+  later.
+- JS (`client.js` `readExample`, `listExamples`) resolves it with
+  `new URL(value, apiUrl)`, standard URL resolution, which disagrees with
+  Python on both forms above.
+- Both use an absolute `http(s)://…` value unchanged.
+
+So orrery always returns an **absolute, self-authorizing URL**:
+
+```
+{base}/langsmith/attachments/{token}
+token = base64url(payload) "." base64url(HMAC-SHA256(key, payload))
+payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>}
+```
+
+- `{base}` is `ORRERY_PUBLIC_URL` when set, else the scheme and host of the
+  request that listed the attachment (the SDK just reached orrery there, so
+  it can reach the download too).
+- The HMAC key is `ORRERY_URL_SIGNING_KEY` (shared by every process of a
+  deployment; local mode generates one at startup). The token binds the
+  workspace and the blob key, expires after 1 hour, and is the only
+  authorization: `GET /langsmith/attachments/{token}` needs no `x-api-key`,
+  verifies the signature and expiry (**403** otherwise), and streams the blob
+  with its content type and `Cache-Control: private, max-age=<remaining>`.
+- The token is not logged (request logs show the route, not the path).
+- orrery's own API serves attachments with normal authentication
+  (`GET /api/v1/runs/{run_id}/attachments/{name}`).
 
 ## 8. `evaluate()` and `aevaluate()`
 
@@ -686,7 +728,7 @@ deprecated), `POST /sessions/{id}/insights`.
 
 | Endpoint | Source | Contract |
 | --- | --- | --- |
-| `GET /runs/{run_id}` | `client.py › read_run`; JS `readRun` | **200** `Run`: `id`, `name`, `run_type`, `start_time`, `end_time`, `inputs`, `outputs`, `error`, `extra`, `events`, `tags`, `trace_id`, `dotted_order`, `parent_run_id`, `parent_run_ids`, `session_id`, `reference_example_id`, `status`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_token_details`, `completion_token_details`, `prompt_cost`, `completion_cost`, `total_cost`, `first_token_time`, `feedback_stats`, `app_path`, `s3_urls` (attachments, as in 7.2). Full payload values (offloaded ones fetched from the blob store). |
+| `GET /runs/{run_id}` | `client.py › read_run`; JS `readRun` | **200** `Run`: `id`, `name`, `run_type`, `start_time`, `end_time`, `inputs`, `outputs`, `error`, `extra`, `events`, `tags`, `trace_id`, `dotted_order`, `parent_run_id`, `parent_run_ids`, `session_id`, `reference_example_id`, `status`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_token_details`, `completion_token_details`, `prompt_cost`, `completion_cost`, `total_cost`, `first_token_time`, `feedback_stats`, `app_path`, `s3_urls` (attachments, [7.3](#73-attachment-urls)). Full payload values (offloaded ones fetched from the blob store). |
 | `POST /runs/query` | `client.py › list_runs, _get_cursor_paginated_list`; JS `listRuns` | Body: any of `session` (list), `id`, `trace`, `parent_run`, `run_type`, `reference_example`, `is_root`, `error`, `start_time`, `query`, `filter`, `trace_filter`, `tree_filter`, `select`, `limit`, `cursor`. Response `{"runs": [Run…], "cursors": {"next": <opaque string or null>}}`; the SDK repeats the body with `cursor` until `next` is null or `runs` is empty. `filter` is LangSmith's comparator DSL (`and(eq(run_type, "llm"), gt(latency, 2))`): v1 supports `and`, `or`, `not`, `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `has` (tags), `search`, `in` on `id`, `name`, `run_type`, `status`, `error`, `start_time`, `end_time`, `latency`, `total_tokens`, `total_cost`, `tags`, `metadata_key`/`metadata_value`, `feedback_key`/`feedback_score`, `thread_id`; anything else is **400** naming the unsupported part. `trace_filter`/`tree_filter` are P2 (400). |
 | `POST /runs/stats` | `get_run_stats` | P2. |
 | `GET|PUT|DELETE /runs/{id}/share`, `/public/{token}/...` | sharing | P2. |
@@ -741,7 +783,11 @@ JS SDK at the versions above and cover, against a real orrery:
    `/runs/query`.
 7. Distributed tracing: a child posted from a second process before its
    parent.
-8. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
+8. Attachments with authentication enabled: an example attachment through
+   `read_example` / `evaluate(..., include_attachments=True)` and a run
+   attachment through `read_run` / `list_runs`, from both SDKs, read back
+   byte for byte; a tampered or expired token gets 403.
+9. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
    by UTF-16 index) and a NUL character (Python) in run inputs, example
    inputs and metadata; the other operations of the same batch are stored,
    JS keeps streaming (no 422), and the values read back with U+FFFD for the

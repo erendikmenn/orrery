@@ -230,6 +230,8 @@ still change):
 | `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption | none (required once a credential is stored) |
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key` | `local` when listening on loopback |
 | `ORRERY_WORKER_TOKEN` | Shared secret for the worker API | generated per process in `all` mode |
+| `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
+| `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process | generated per process in `all` mode |
 
 Planned admin commands: migrations (`migrate`), archive replay (`replay`), and
 OpenAPI export (`openapi`). **Open question:** their exact CLI shape
