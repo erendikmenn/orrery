@@ -752,22 +752,31 @@ across groups, retries that honor `Retry-After`, idempotent results.
 `estimated_units`, `attempts`, `max_attempts`, `run_after`, `lease_owner`,
 `lease_expires_at`, `idempotency_key` (unique), `last_error`, timestamps.
 
-**Lease (one transaction):**
+**Lease (one transaction):** only job rows are locked with `SKIP LOCKED`;
+a group row is never held for the transaction, so concurrent leases of one
+busy workspace run in parallel (holding the group row made 96% of the
+leases of a single-tenant backlog come back empty).
 
-1. Pick the next fairness group round-robin: the `job_groups` row with the
-   oldest `last_leased_at` that has eligible work, locked with
-   `FOR UPDATE SKIP LOCKED`. The group is the workspace, so one workspace's
-   backfill cannot starve another's online rules.
-2. Inside the group, take up to `n` eligible jobs ordered by priority class
-   (interactive and online, then experiments, then backfills) and id, locked
-   with `FOR UPDATE SKIP LOCKED`.
-3. For each job, debit its rate-limit buckets (`rate_limit_buckets`: capacity,
-   refill rate, current tokens). Keys are per credential (requests per minute)
-   and per credential and model (tokens per minute, debited with the job's
-   estimated tokens). A job whose bucket is empty gets `run_after` set to the
-   refill time and is skipped.
-4. Mark the leased jobs `leased` with `lease_expires_at`; bump
-   `job_groups.last_leased_at`.
+1. Read, without locking, the fairness groups that have eligible work,
+   ordered by `last_leased_at` (round-robin). The group is the workspace, so
+   one workspace's backfill cannot starve another's online rules.
+2. Walk those groups in order: from each, lock up to the remaining `n`
+   eligible jobs with `FOR UPDATE SKIP LOCKED`, in priority class
+   (interactive and online, then experiments, then backfills) and age
+   order; fall through to the next group while fewer than `n` are locked.
+3. For each job, debit its rate-limit buckets (`rate_limit_buckets`:
+   capacity, refill rate, current tokens). Keys are per credential (requests
+   per minute) and per credential and model (tokens per minute, debited with
+   the job's estimated tokens). A job whose bucket is empty gets `run_after`
+   set to the refill time and is skipped.
+4. Mark the leased jobs `leased` with `locked_by` and `locked_until`; bump
+   `job_groups.last_leased_at` of the groups used, skipping a group row that
+   another lease is bumping at that moment, so the bump never blocks.
+
+The migration header in `crates/orrery-meta/migrations/0004_job_queue.sql`
+has the statements; `postgres_schema.rs` runs them with eight concurrent
+workers draining one tenant's backlog (no empty lease, every job leased
+once) and checks the round-robin between tenants.
 
 **Lifecycle:** workers extend leases with heartbeats; the `worker` role's
 reaper requeues expired leases. On completion the worker reports actual token

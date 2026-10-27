@@ -275,6 +275,174 @@ async fn skip_locked_dequeue_hands_each_job_to_one_worker() {
     db.drop().await;
 }
 
+// The documented lease (0004_job_queue.sql, steps 1, 2 and 4; bucket debits
+// are stood in for by a short sleep inside the transaction).
+const LEASE_GROUPS: &str = "SELECT g.fairness_key FROM job_groups g \
+     WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.fairness_key = g.fairness_key \
+                   AND j.status = 'queued' AND j.run_after <= now()) \
+     ORDER BY g.last_leased_at, g.fairness_key \
+     LIMIT 8";
+
+const LEASE_JOBS: &str = "SELECT id FROM jobs \
+     WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 \
+     ORDER BY priority, run_after, id \
+     LIMIT $2 \
+     FOR UPDATE SKIP LOCKED";
+
+const MARK_LEASED: &str = "UPDATE jobs SET status = 'leased', locked_by = $2, \
+     locked_until = now() + interval '30 seconds', attempts = attempts + 1, updated_at = now() \
+     WHERE id = ANY($1)";
+
+const BUMP_GROUPS: &str = "UPDATE job_groups SET last_leased_at = clock_timestamp() \
+     WHERE fairness_key IN (SELECT fairness_key FROM job_groups \
+                            WHERE fairness_key = ANY($1) FOR UPDATE SKIP LOCKED)";
+
+/// Leases up to `n` jobs for `worker` with the documented algorithm.
+async fn lease(pool: &PgPool, worker: &str, n: usize) -> Vec<Uuid> {
+    let mut tx = pool.begin().await.unwrap();
+    let groups: Vec<String> = sqlx::query_scalar(LEASE_GROUPS)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let mut leased: Vec<Uuid> = Vec::new();
+    let mut used: Vec<String> = Vec::new();
+    for group in groups {
+        if leased.len() >= n {
+            break;
+        }
+        let ids: Vec<Uuid> = sqlx::query_scalar(LEASE_JOBS)
+            .bind(&group)
+            .bind(i64::try_from(n - leased.len()).unwrap())
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        if !ids.is_empty() {
+            used.push(group);
+            leased.extend(ids);
+        }
+    }
+    sqlx::query("SELECT pg_sleep(0.002)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(MARK_LEASED)
+        .bind(&leased)
+        .bind(worker)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(BUMP_GROUPS)
+        .bind(&used)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    leased
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn concurrent_workers_drain_one_tenant_in_parallel() {
+    const WORKERS: usize = 8;
+    const BATCH: usize = 4;
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    db.enqueue(ws, "first", 1).await.unwrap();
+    sqlx::query(
+        "INSERT INTO jobs (workspace_id, kind, fairness_key, idempotency_key) \
+         SELECT $1, 'evaluate_run', $1::text, 'job-' || i FROM generate_series(1, 1999) AS i",
+    )
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    // One tenant's backlog, eight workers leasing four jobs at a time. With
+    // the group row locked for the whole transaction, concurrent leases of
+    // the only group came back empty almost every time.
+    let pool = PgPoolOptions::new()
+        .max_connections(u32::try_from(WORKERS).unwrap() + 2)
+        .connect_with(admin_options().database(&db.name))
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for worker in 0..WORKERS {
+        let pool = pool.clone();
+        tasks.push(tokio::spawn(async move {
+            let name = format!("worker-{worker}");
+            let (mut jobs, mut empty_while_backlogged) = (Vec::new(), 0_usize);
+            loop {
+                let leased = lease(&pool, &name, BATCH).await;
+                if leased.is_empty() {
+                    let queued: i64 =
+                        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE status = 'queued'")
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                    if queued == 0 {
+                        break;
+                    }
+                    if usize::try_from(queued).unwrap() > WORKERS * BATCH {
+                        empty_while_backlogged += 1;
+                    }
+                }
+                jobs.extend(leased);
+            }
+            (jobs, empty_while_backlogged)
+        }));
+    }
+    let mut all = Vec::new();
+    for task in tasks {
+        let (jobs, empty) = task.await.unwrap();
+        assert!(!jobs.is_empty(), "every worker gets work");
+        assert_eq!(empty, 0, "no empty lease while the backlog is large");
+        all.extend(jobs);
+    }
+    pool.close().await;
+
+    // Every job leased exactly once.
+    assert_eq!(all.len(), 2000);
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 2000);
+    let attempts: Vec<i32> = sqlx::query_scalar("SELECT DISTINCT attempts FROM jobs")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, [1]);
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn leases_rotate_round_robin_across_tenants() {
+    let db = TestDb::new().await;
+    let ws_a = db.workspace().await;
+    let ws_b = db.workspace().await;
+    for i in 0..3 {
+        db.enqueue(ws_a, &format!("a-{i}"), 1).await.unwrap();
+        db.enqueue(ws_b, &format!("b-{i}"), 1).await.unwrap();
+    }
+    // Single-job leases alternate between the two workspaces.
+    let mut owners = Vec::new();
+    for _ in 0..6 {
+        let job = lease(&db.pool, "w", 1).await;
+        let ws: Uuid = sqlx::query_scalar("SELECT workspace_id FROM jobs WHERE id = $1")
+            .bind(job[0])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        owners.push(ws);
+    }
+    for pair in owners.windows(2) {
+        assert_ne!(pair[0], pair[1], "{owners:?}");
+    }
+    assert!(lease(&db.pool, "w", 1).await.is_empty());
+
+    db.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn rows_cannot_reference_another_workspace() {

@@ -1,12 +1,21 @@
 -- The job queue (docs/architecture.md section 9; ADR 0004). Implemented by
 -- orrery-queue; Python workers reach it only through the worker API.
 --
--- Lease (one transaction): pick the job_groups row with the oldest
--- last_leased_at that has eligible work (FOR UPDATE SKIP LOCKED), take up to
--- n eligible jobs of that group ordered by (priority, run_after, id)
--- (FOR UPDATE SKIP LOCKED), debit each job's rate-limit buckets (deferring
--- jobs whose bucket is empty by moving run_after), then mark the rest leased
--- with locked_by / locked_until and bump the group's last_leased_at.
+-- Lease (one transaction; only job rows are locked with SKIP LOCKED, never
+-- a group row for the whole transaction, so concurrent leases of one busy
+-- group proceed in parallel):
+--   1. Read, without locking, the groups that have eligible work, ordered by
+--      last_leased_at (round-robin), at most a few.
+--   2. Walk them in that order: from each, lock up to the remaining n
+--      eligible jobs (FOR UPDATE SKIP LOCKED) in the lease order below; fall
+--      through to the next group while fewer than n jobs are locked.
+--   3. Debit each job's rate-limit buckets; defer jobs whose bucket is empty
+--      by moving run_after.
+--   4. Mark the rest leased (locked_by, locked_until, attempts + 1) and bump
+--      last_leased_at of the groups used, skipping a group row another lease
+--      is bumping (UPDATE ... WHERE fairness_key IN (SELECT ... FOR UPDATE
+--      SKIP LOCKED)), so the bump never blocks.
+-- postgres_schema.rs runs these statements with concurrent workers.
 
 -- Fairness groups, served round-robin by last_leased_at. Every job belongs
 -- to one: enqueue upserts the group row in the same transaction
