@@ -88,17 +88,17 @@ impl Failure {
         }
     }
 
-    /// The failure in LangSmith's shape (an invalid field is 422).
+    /// The failure in LangSmith's shape: an invalid field is 422, as
+    /// `FastAPI` answers validation errors; a request that is invalid as a
+    /// whole (a body that stopped arriving) stays 400.
     pub fn langsmith(self) -> LangSmithError {
-        let code = match self.code {
-            ErrorCode::InvalidRequest => ErrorCode::Unprocessable,
-            code => code,
-        };
-        let detail = match self.field {
-            Some(field) if code == ErrorCode::Unprocessable => format!("{field}: {}", self.message),
-            _ => self.message,
-        };
-        LangSmithError::new(code, detail)
+        match self.field {
+            Some(field) if self.code == ErrorCode::InvalidRequest => LangSmithError::new(
+                ErrorCode::Unprocessable,
+                format!("{field}: {}", self.message),
+            ),
+            _ => LangSmithError::new(self.code, self.message),
+        }
     }
 
     /// The failure in the orrery API's shape (an invalid field is 400
@@ -223,6 +223,8 @@ mod tests {
         let api = invalid.api();
         assert_eq!(api.code, ErrorCode::InvalidRequest);
         assert_eq!(api.details.unwrap()["field"], "split");
+        let stalled = Failure::from(IngestError::BodyStalled).langsmith();
+        assert_eq!(stalled.code, ErrorCode::InvalidRequest);
         let missing = Failure::not_found("dataset");
         assert_eq!(missing.clone().langsmith().code, ErrorCode::NotFound);
         assert_eq!(missing.api().message, "dataset not found");
