@@ -27,6 +27,16 @@ pub const MAX_QUERY_RUN_IDS: usize = 1_000;
 pub const MAX_QUERY_KEYS: usize = 100;
 /// The largest offset of a feedback list query (LangSmith's offset pages).
 pub const MAX_QUERY_OFFSET: u32 = 1_000_000;
+/// The most keys one target's feedback stats hold: those with the most
+/// entries (then by key).
+pub const MAX_STATS_KEYS: usize = 100;
+/// The most values one key's stats count ([`KeyStats::values`]): the most
+/// frequent (then by label).
+pub const MAX_STATS_VALUES: usize = 20;
+/// The longest value, as compact JSON text, that stats count under its
+/// label ([`value_label`]); longer values (free text, LLM rationales) are
+/// counted in `n` only.
+pub const MAX_LABEL_BYTES: usize = 256;
 
 /// What a feedback entry is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -416,7 +426,8 @@ pub struct KeyStats {
     pub n: u64,
     /// Mean score (booleans count as 1 or 0); `None` without scores.
     pub avg: Option<f64>,
-    /// Count per categorical value.
+    /// Count per value label ([`value_label`]): at most
+    /// [`MAX_STATS_VALUES`], the most frequent.
     pub values: BTreeMap<String, u64>,
     /// Entries flagged as evaluator errors.
     pub errors: u64,
@@ -438,13 +449,31 @@ pub struct ProjectFeedbackStats {
 }
 
 /// The label of a feedback value in [`KeyStats::values`]: a string as is,
-/// other values as compact JSON, `null` none.
+/// other values as compact JSON; none for `null` and for a value whose
+/// compact JSON text is longer than [`MAX_LABEL_BYTES`].
 pub fn value_label(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(text) => Some(text.clone()),
-        other => Some(other.to_string()),
+    if value.is_null() {
+        return None;
     }
+    let text = value.to_string();
+    if text.len() > MAX_LABEL_BYTES {
+        return None;
+    }
+    match value {
+        Value::String(label) => Some(label.clone()),
+        _ => Some(text),
+    }
+}
+
+/// The [`MAX_STATS_VALUES`] most frequent of `values` (then by label).
+fn most_frequent(values: BTreeMap<String, u64>) -> BTreeMap<String, u64> {
+    if values.len() <= MAX_STATS_VALUES {
+        return values;
+    }
+    let mut counted: Vec<(String, u64)> = values.into_iter().collect();
+    counted.sort_by(|(a, ca), (b, cb)| cb.cmp(ca).then_with(|| a.cmp(b)));
+    counted.truncate(MAX_STATS_VALUES);
+    counted.into_iter().collect()
 }
 
 /// Accumulates [`FeedbackStats`] from entries or pre-aggregated groups.
@@ -516,22 +545,34 @@ impl StatsAccumulator {
         }
     }
 
+    /// Counts `count` entries of `key` under the value label `label`; their
+    /// other aggregates come with a group without a label.
+    pub fn add_value(&mut self, key: &str, label: &str, count: u64) {
+        let partial = self.keys.entry(key.to_owned()).or_default();
+        *partial.values.entry(label.to_owned()).or_default() += count;
+    }
+
     /// Whether nothing was added.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 
-    /// The statistics.
+    /// The statistics: the [`MAX_STATS_KEYS`] keys with the most entries,
+    /// each with its [`MAX_STATS_VALUES`] most frequent values.
     pub fn finish(self) -> FeedbackStats {
-        self.keys
-            .into_iter()
+        let mut keys: Vec<(String, Partial)> = self.keys.into_iter().collect();
+        if keys.len() > MAX_STATS_KEYS {
+            keys.sort_by(|(a, pa), (b, pb)| pb.n.cmp(&pa.n).then_with(|| a.cmp(b)));
+            keys.truncate(MAX_STATS_KEYS);
+        }
+        keys.into_iter()
             .map(|(key, p)| {
                 #[allow(clippy::cast_precision_loss)]
                 let avg = (p.scored > 0).then(|| p.sum / p.scored as f64);
                 let stats = KeyStats {
                     n: p.n,
                     avg,
-                    values: p.values,
+                    values: most_frequent(p.values),
                     errors: p.errors,
                     comments: p.comments,
                 };
@@ -730,6 +771,52 @@ mod tests {
         clear.apply(&mut row);
         assert_eq!(row.comment, None);
         assert_eq!(row.score, Some(Score::Number(0.5)));
+    }
+
+    #[test]
+    fn stats_count_short_values_and_the_busiest_keys_only() {
+        // Long values (free text) are counted in n, under no label.
+        assert_eq!(
+            value_label(&json!("x".repeat(MAX_LABEL_BYTES - 2))).map(|l| l.len()),
+            Some(MAX_LABEL_BYTES - 2)
+        );
+        assert_eq!(value_label(&json!("x".repeat(MAX_LABEL_BYTES - 1))), None);
+        assert_eq!(value_label(&json!([1, 2])).as_deref(), Some("[1,2]"));
+        assert_eq!(value_label(&Value::Null), None);
+        let mut acc = StatsAccumulator::new();
+        for value in 0..(MAX_STATS_VALUES as u64 + 5) {
+            let group = StatsGroup {
+                key: "many",
+                value_label: None,
+                count: value + 1,
+                scored: 0,
+                score_sum: 0.0,
+                errors: 0,
+                comments: 0,
+            };
+            acc.add_group(&group);
+            acc.add_value("many", &format!("v{value:03}"), value + 1);
+        }
+        for key in 0..MAX_STATS_KEYS {
+            acc.add_group(&StatsGroup {
+                key: &format!("k{key:03}"),
+                value_label: Some("x"),
+                count: 1,
+                scored: 0,
+                score_sum: 0.0,
+                errors: 0,
+                comments: 0,
+            });
+        }
+        let stats = acc.finish();
+        // The busiest keys win, then by name: "many" and k000..k098.
+        assert_eq!(stats.len(), MAX_STATS_KEYS);
+        assert!(stats.contains_key("many") && !stats.contains_key("k099"));
+        let many = &stats["many"];
+        assert_eq!(many.values.len(), MAX_STATS_VALUES);
+        // The most frequent values win.
+        assert!(!many.values.contains_key("v004") && many.values.contains_key("v005"));
+        assert_eq!(many.values["v024"], 25);
     }
 
     #[test]

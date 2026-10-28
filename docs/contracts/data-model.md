@@ -836,8 +836,13 @@ time range (as in LangSmith, which locates runs by the same fields).
   `{"n": count, "avg": mean score or null, "values": {"<value>": count},
   "errors": count, "comments": count}`; booleans count as 1/0 in `avg`;
   a value is counted under its label (a string as is, another value as
-  its compact JSON text). A project's stats are over the feedback on its
-  runs (and, separately, on the project itself).
+  its compact JSON text) when that text is at most 256 bytes long: longer
+  values (free text, LLM rationales) count in `n` only. Stats are
+  bounded whatever the feedback holds (computed in ClickHouse): at most
+  100 keys per run, thread, project or experiment (those with the most
+  entries, then by key) and at most 20 labels per key (the most frequent,
+  then by label). A project's stats are over the feedback on its runs
+  (and, separately, on the project itself).
 - **Run filters** select runs with feedback on a key, optionally with a
   score condition and a value condition met by the same entry
   (`FilterFeedback` in `api/openapi.yaml`; LangSmith's `feedback_key`,

@@ -21,7 +21,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use orrery_core::feedback::{
     Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackTarget,
-    NewFeedback, ProjectFeedbackStats, StatsAccumulator, StatsGroup, value_label,
+    MAX_LABEL_BYTES, MAX_STATS_KEYS, MAX_STATS_VALUES, NewFeedback, ProjectFeedbackStats,
+    StatsAccumulator, StatsGroup, value_label,
 };
 use orrery_core::filter::{CompareOp, ScalarValue, ScoreCondition, ValueCondition};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, WorkspaceScope};
@@ -172,40 +173,89 @@ pub(crate) fn filter_sql(
     )
 }
 
-/// Feedback entries of one target (`group`: a run id or a thread id), key
-/// and value, aggregated by ClickHouse.
+/// The feedback stats of one target (`stats_group`: a run id, a thread id
+/// or a target kind) and key, aggregated by ClickHouse ([`stats_sql`]).
 #[derive(Debug, clickhouse::Row, Deserialize)]
 pub(crate) struct FeedbackGroup {
-    pub group: String,
+    pub stats_group: String,
     key: String,
-    value: Option<String>,
     n: u64,
     scored: u64,
     score_sum: f64,
     errors: u64,
     comments: u64,
+    /// The most frequent stored values (JSON text) short enough for a
+    /// label, with their counts.
+    values: Vec<(String, u64)>,
 }
 
 impl FeedbackGroup {
     /// Adds the group to `stats`.
     pub(crate) fn add_to(&self, stats: &mut StatsAccumulator) {
-        let label = stored_label(self.value.as_deref());
-        stats.add_group(&StatsGroup {
-            key: &self.key,
-            value_label: label.as_deref(),
-            count: self.n,
-            scored: self.scored,
-            score_sum: self.score_sum,
-            errors: self.errors,
-            comments: self.comments,
-        });
+        add_stats(
+            stats,
+            &self.key,
+            [self.n, self.scored, self.errors, self.comments],
+            self.score_sum,
+            &self.values,
+        );
     }
 }
 
-/// The aggregates of [`FeedbackGroup`].
-pub(crate) const GROUP_AGGREGATES: &str = "key, value, count() AS n, countIf(isNotNull(score)) AS scored, \
-    sum(ifNull(score, 0)) AS score_sum, countIf(is_error = 1) AS errors, \
-    countIf(isNotNull(comment) AND comment != '') AS comments";
+/// Adds one key's aggregates (`n`, `scored`, `errors`, `comments`), score
+/// sum and counted values (stored JSON texts) to `stats`.
+pub(crate) fn add_stats(
+    stats: &mut StatsAccumulator,
+    key: &str,
+    [count, scored, errors, comments]: [u64; 4],
+    score_sum: f64,
+    values: &[(String, u64)],
+) {
+    stats.add_group(&StatsGroup {
+        key,
+        value_label: None,
+        count,
+        scored,
+        score_sum,
+        errors,
+        comments,
+    });
+    for (text, count) in values {
+        if let Some(label) = stored_label(Some(text)) {
+            stats.add_value(key, &label, *count);
+        }
+    }
+}
+
+/// The feedback stats of `entries`, a subquery of feedback entries with
+/// the columns `groups` (the targets the stats are of), `key`, `value`,
+/// `score`, `is_error` and `comment`: per target, the
+/// [`MAX_STATS_KEYS`] keys with the most entries; per key, its totals and
+/// the [`MAX_STATS_VALUES`] most frequent stored values at most
+/// [`MAX_LABEL_BYTES`] long. The result is bounded whatever the entries
+/// hold (values are free text: they once made one stats read hundreds of
+/// MiB).
+pub(crate) fn stats_sql(groups: &str, entries: &str) -> String {
+    format!(
+        "SELECT {groups}, key, sum(g_n) AS n, sum(g_scored) AS scored, \
+           sum(g_score_sum) AS score_sum, sum(g_errors) AS errors, \
+           sum(g_comments) AS comments, \
+           arraySlice(arraySort(v -> (-toInt64(v.2), v.1), \
+             groupArrayIf((assumeNotNull(label), g_n), isNotNull(label))), \
+             1, {MAX_STATS_VALUES}) AS values \
+         FROM ( \
+           SELECT {groups}, key, \
+             if(ifNull(length(value) <= {MAX_LABEL_BYTES}, 0), value, NULL) AS label, \
+             count() AS g_n, countIf(isNotNull(score)) AS g_scored, \
+             sum(ifNull(score, 0)) AS g_score_sum, countIf(is_error = 1) AS g_errors, \
+             countIf(isNotNull(comment) AND comment != '') AS g_comments \
+           FROM ({entries}) \
+           GROUP BY {groups}, key, label) \
+         GROUP BY {groups}, key \
+         ORDER BY {groups}, n DESC, key \
+         LIMIT {MAX_STATS_KEYS} BY {groups}"
+    )
+}
 
 /// The label of a stored value (JSON text) in feedback stats.
 pub(crate) fn stored_label(value: Option<&str>) -> Option<String> {
@@ -573,15 +623,15 @@ impl ClickHouseStorage {
         let to = params.time(latest.saturating_add_micros(START_SLACK_MICROS));
         let ids: Vec<String> = runs.iter().map(|r| r.run_id.to_string()).collect();
         let ids = params.bind("Array(UUID)", Value::TextList(ids));
-        let sql = format!(
-            "SELECT toString(run_id) AS group, {GROUP_AGGREGATES} \
+        let entries = format!(
+            "SELECT toString(run_id) AS stats_group, key, value, score, is_error, comment \
              FROM {TABLE} FINAL \
              WHERE workspace_id = {{ws:UUID}} AND target = 'run' AND run_id IN {ids} \
                AND ((project_id IN {projects} AND run_start_time >= {from} \
-                     AND run_start_time <= {to}) OR {unfiled}) \
-             GROUP BY run_id, key, value",
+                     AND run_start_time <= {to}) OR {unfiled})",
             unfiled = unfiled(&projects),
         );
+        let sql = stats_sql("stats_group", &entries);
         params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
@@ -602,13 +652,16 @@ impl ClickHouseStorage {
             return Ok(Vec::new());
         }
         self.client
-            .query_raw(&format!(
-                "SELECT assumeNotNull(thread_id) AS group, {GROUP_AGGREGATES} \
-                 FROM {TABLE} FINAL \
-                 WHERE workspace_id = {{ws:UUID}} AND project_id = {{project:UUID}} \
-                   AND run_start_time = {NO_TIME} AND target = 'thread' \
-                   AND thread_id IN {{threads:Array(String)}} \
-                 GROUP BY thread_id, key, value"
+            .query_raw(&stats_sql(
+                "stats_group",
+                &format!(
+                    "SELECT assumeNotNull(thread_id) AS stats_group, key, value, score, is_error, \
+                       comment \
+                     FROM {TABLE} FINAL \
+                     WHERE workspace_id = {{ws:UUID}} AND project_id = {{project:UUID}} \
+                       AND run_start_time = {NO_TIME} AND target = 'thread' \
+                       AND thread_id IN {{threads:Array(String)}}"
+                ),
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())
             .param("project", project_id.to_string())
@@ -631,15 +684,15 @@ impl ClickHouseStorage {
         let project = params.bind("UUID", Value::Text(project_id.to_string()));
         let projects = format!("({project})");
         let runs = of_projects(&mut params, &projects, range.map(|r| (r.from, r.to)));
-        let sql = format!(
-            "SELECT toString(target) AS group, {GROUP_AGGREGATES} \
+        let entries = format!(
+            "SELECT toString(target) AS stats_group, key, value, score, is_error, comment \
              FROM {TABLE} FINAL \
              WHERE workspace_id = {{ws:UUID}} \
                AND ((target = 'run' AND {runs}) \
                  OR (target = 'project' AND project_id = {project} \
-                     AND run_start_time = {NO_TIME})) \
-             GROUP BY target, key, value"
+                     AND run_start_time = {NO_TIME}))"
         );
+        let sql = stats_sql("stats_group", &entries);
         let groups = params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
@@ -648,7 +701,7 @@ impl ClickHouseStorage {
             .map_err(|e| classify(&e))?;
         let (mut on_runs, mut on_project) = (StatsAccumulator::new(), StatsAccumulator::new());
         for group in &groups {
-            match group.group.as_str() {
+            match group.stats_group.as_str() {
                 "project" => group.add_to(&mut on_project),
                 _ => group.add_to(&mut on_runs),
             }
@@ -667,7 +720,7 @@ impl ClickHouseStorage {
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError> {
         let mut per_run: BTreeMap<String, StatsAccumulator> = BTreeMap::new();
         for group in self.run_feedback_groups(scope, runs).await? {
-            group.add_to(per_run.entry(group.group.clone()).or_default());
+            group.add_to(per_run.entry(group.stats_group.clone()).or_default());
         }
         per_run
             .into_iter()
@@ -695,6 +748,31 @@ mod tests {
             stored_label(Some(r#"{"a":1}"#)).as_deref(),
             Some(r#"{"a":1}"#)
         );
+    }
+
+    #[test]
+    fn stats_are_bounded_per_target_and_key() {
+        let sql = stats_sql("g", "SELECT 1");
+        for fragment in [
+            format!("LIMIT {MAX_STATS_KEYS} BY g"),
+            format!("1, {MAX_STATS_VALUES}) AS values"),
+            format!("length(value) <= {MAX_LABEL_BYTES}"),
+            "GROUP BY g, key, label".to_owned(),
+        ] {
+            assert!(sql.contains(&fragment), "{fragment} missing in {sql}");
+        }
+        let mut stats = StatsAccumulator::new();
+        add_stats(
+            &mut stats,
+            "k",
+            [3, 2, 1, 0],
+            1.5,
+            &[("\"good\"".to_owned(), 2), ("not json".to_owned(), 1)],
+        );
+        let stats = stats.finish();
+        assert_eq!(stats["k"].n, 3);
+        assert_eq!(stats["k"].avg, Some(0.75));
+        assert_eq!(stats["k"].values, BTreeMap::from([("good".to_owned(), 2)]));
     }
 
     #[test]

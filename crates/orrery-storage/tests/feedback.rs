@@ -666,3 +666,68 @@ async fn project_stats_count_the_feedback_of_its_runs_and_of_itself() {
     assert!(empty.runs.is_empty() && empty.project.is_empty());
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn stats_stay_small_whatever_the_values_hold() {
+    use orrery_core::feedback::{MAX_LABEL_BYTES, MAX_STATS_KEYS, MAX_STATS_VALUES};
+    let db = TestDb::new().await;
+    let scope = scope();
+    let (trace, run) = root();
+    store_run(&db, scope, trace, run).await;
+    let mut entries = Vec::new();
+    // Free text (an LLM judge's rationale), every value unique and long:
+    // counted, never a label.
+    for i in 0..30 {
+        let mut entry = on_run(run, trace, "reasoning");
+        entry.value = Some(json!(format!("{i} {}", "x".repeat(10_000))));
+        entries.push(entry);
+    }
+    // Many distinct short values: the most frequent are labelled.
+    for i in 0..MAX_STATS_VALUES + 10 {
+        for _ in 0..=(i % 3) {
+            let mut entry = on_run(run, trace, "label");
+            entry.value = Some(json!(format!("v{i:02}")));
+            entries.push(entry);
+        }
+    }
+    // A value just short enough, and one just too long.
+    let mut short = on_run(run, trace, "edge");
+    short.value = Some(json!("s".repeat(MAX_LABEL_BYTES - 2)));
+    let mut long = on_run(run, trace, "edge");
+    long.value = Some(json!("l".repeat(MAX_LABEL_BYTES - 1)));
+    entries.extend([short, long]);
+    // More keys than the stats hold.
+    for key in 0..MAX_STATS_KEYS {
+        entries.push(on_run(run, trace, &format!("k{key:03}")));
+    }
+    db.storage.create_feedback(&scope, entries).await.unwrap();
+
+    let located = RunLocation {
+        project_id: project(),
+        start_time: at(0),
+        run_id: run,
+    };
+    let per_run = db.storage.feedback_stats(&scope, &[located]).await.unwrap();
+    let project_stats = db
+        .storage
+        .project_feedback_stats(&scope, project(), None)
+        .await
+        .unwrap();
+    for stats in [&per_run[&run], &project_stats.runs] {
+        assert_eq!(stats.len(), MAX_STATS_KEYS);
+        assert_eq!(stats["reasoning"].n, 30);
+        assert!(stats["reasoning"].values.is_empty());
+        let labels = &stats["label"];
+        assert_eq!(labels.values.len(), MAX_STATS_VALUES);
+        // Values counted three times win over those counted once.
+        assert_eq!(labels.values.get("v02"), Some(&3));
+        assert_eq!(labels.values.get("v00"), None);
+        assert_eq!(stats["edge"].n, 2);
+        assert_eq!(stats["edge"].values.len(), 1);
+        // The keys with the fewest entries (one each) are left out last
+        // by name.
+        assert!(stats.contains_key("k000") && !stats.contains_key("k099"));
+    }
+    db.drop().await;
+}

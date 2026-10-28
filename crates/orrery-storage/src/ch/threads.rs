@@ -350,7 +350,7 @@ impl ClickHouseStorage {
                 })
                 .collect();
             for group in self.run_feedback_groups(scope, &runs).await? {
-                if let Some(thread) = thread_of_run.get(&group.group) {
+                if let Some(thread) = thread_of_run.get(&group.stats_group) {
                     group.add_to(stats.entry((*thread).to_owned()).or_default());
                 }
             }
@@ -359,7 +359,7 @@ impl ClickHouseStorage {
             .thread_feedback_groups(scope, project_id, &names)
             .await?
         {
-            group.add_to(stats.entry(group.group.clone()).or_default());
+            group.add_to(stats.entry(group.stats_group.clone()).or_default());
         }
 
         for thread in threads.iter_mut() {

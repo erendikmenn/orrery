@@ -20,14 +20,14 @@ use orrery_core::experiment::{
     ExperimentRunStats, ExperimentsQuery, FeedbackEntry, MAX_AGGREGATED_EXPERIMENTS,
     MAX_FEEDBACK_PER_KEY, MAX_RUNS_PER_EXAMPLE, MAX_RUNS_PER_PAGE, PREVIEW_CHARS,
 };
-use orrery_core::feedback::{Score, StatsAccumulator, StatsGroup};
+use orrery_core::feedback::{Score, StatsAccumulator};
 use orrery_core::ids::{ExampleId, FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::feedback::{GROUP_AGGREGATES, NIL_PROJECT, NO_TIME, TABLE, stored_label};
+use super::feedback::{NIL_PROJECT, NO_TIME, TABLE, add_stats, stats_sql};
 use super::read_rows::parse_status;
 use super::sql::{Params, Value};
 use super::{ClickHouseStorage, classify, cursor};
@@ -89,34 +89,31 @@ impl RunStatsRow {
     }
 }
 
-/// Feedback of one experiment (on its counted root runs, or `summary`:
-/// on itself), key and value.
+/// Feedback stats of one experiment (on its counted root runs, or
+/// `summary`: on itself) and key ([`stats_sql`]).
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct FeedbackStatsRow {
     #[serde(with = "clickhouse::serde::uuid")]
     project_id: Uuid,
     summary: u8,
     key: String,
-    value: Option<String>,
     n: u64,
     scored: u64,
     score_sum: f64,
     errors: u64,
     comments: u64,
+    values: Vec<(String, u64)>,
 }
 
 impl FeedbackStatsRow {
     fn add_to(&self, stats: &mut StatsAccumulator) {
-        let label = stored_label(self.value.as_deref());
-        stats.add_group(&StatsGroup {
-            key: &self.key,
-            value_label: label.as_deref(),
-            count: self.n,
-            scored: self.scored,
-            score_sum: self.score_sum,
-            errors: self.errors,
-            comments: self.comments,
-        });
+        add_stats(
+            stats,
+            &self.key,
+            [self.n, self.scored, self.errors, self.comments],
+            self.score_sum,
+            &self.values,
+        );
     }
 }
 
@@ -390,8 +387,9 @@ impl ClickHouseStorage {
         // Run feedback is filed under the run's project, or unfiled (the
         // nil project, or the project at the epoch); the join keeps the
         // entries on counted root runs.
-        let sql = format!(
-            "SELECT r.project_id AS project_id, toUInt8(0) AS summary, {GROUP_AGGREGATES} \
+        let entries = format!(
+            "SELECT r.project_id AS project_id, toUInt8(0) AS summary, f.key AS key, \
+               f.value AS value, f.score AS score, f.is_error AS is_error, f.comment AS comment \
              FROM ( \
                SELECT run_id, key, value, score, is_error, comment FROM {TABLE} FINAL \
                WHERE workspace_id = {{ws:UUID}} AND target = 'run' \
@@ -400,14 +398,13 @@ impl ClickHouseStorage {
                SELECT project_id, run_id FROM {source} \
                WHERE is_root = 1 AND isNotNull(reference_example_id)) AS r \
              ON f.run_id = r.run_id \
-             GROUP BY r.project_id, key, value \
              UNION ALL \
-             SELECT project_id, toUInt8(1) AS summary, {GROUP_AGGREGATES} \
+             SELECT project_id, toUInt8(1) AS summary, key, value, score, is_error, comment \
              FROM {TABLE} FINAL \
              WHERE workspace_id = {{ws:UUID}} AND target = 'project' \
-               AND project_id IN {projects} AND run_start_time = {NO_TIME}{keys} \
-             GROUP BY project_id, key, value"
+               AND project_id IN {projects} AND run_start_time = {NO_TIME}{keys}"
         );
+        let sql = stats_sql("project_id, summary", &entries);
         params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
