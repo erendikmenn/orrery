@@ -406,3 +406,54 @@ async fn stats_reads_are_bounded_in_memory() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_latest_run_start_reads_one_granule_per_project() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    // 30,000 runs of one project, spread over a day.
+    let events: Vec<RunEvent> = (0..30_000_i64)
+        .map(|i| {
+            let uuid = Uuid::now_v7();
+            event(
+                identity(
+                    scope,
+                    TraceId::from_uuid(uuid),
+                    RunId::from_uuid(uuid),
+                    at(i * 2),
+                ),
+                EventKind::Start,
+                1,
+                at(i * 2),
+                RunFields::default(),
+            )
+        })
+        .collect();
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let starts = db
+        .storage
+        .last_run_starts(&scope, &[project(), ProjectId::new_v7()])
+        .await
+        .unwrap();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[&project()], at(59_998));
+    db.raw.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let read: u64 = db
+        .raw
+        .query(
+            "SELECT read_rows FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? \
+               AND query LIKE '%last_start%' AND event_date >= yesterday() \
+             ORDER BY event_time_microseconds DESC LIMIT 1",
+        )
+        .bind(&db.name)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(read <= 3 * 8_192, "{read} rows read");
+    db.drop().await;
+}

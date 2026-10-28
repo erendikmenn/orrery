@@ -22,6 +22,9 @@ struct LastStartRow {
     last_start: i64,
 }
 
+/// Projects whose latest run start one query reads.
+const LAST_START_PROJECTS_PER_QUERY: usize = 100;
+
 /// The aggregates of one bucket. `counted` selects the runs that are
 /// counted (roots only, or all), `is_model` the runs whose usage counts.
 ///
@@ -159,7 +162,10 @@ impl ClickHouseStorage {
 
     /// The latest run start time of each project. `start_time` is part of
     /// the sort key and the same in every row of a run, so the raw rows
-    /// of `runs` answer without merging.
+    /// of `runs` answer without merging, and each project's newest row is
+    /// read in reverse key order: one granule per project, not every row
+    /// of its lifetime ([`LAST_START_PROJECTS_PER_QUERY`] projects per
+    /// query).
     pub(crate) async fn read_last_run_starts(
         &self,
         scope: &WorkspaceScope,
@@ -176,28 +182,38 @@ impl ClickHouseStorage {
                 ),
             ));
         }
-        let ids: Vec<String> = project_ids.iter().map(ToString::to_string).collect();
-        let rows = self
-            .client
-            .query_raw(
-                "SELECT project_id, max(start_time) AS last_start FROM runs \
-                 WHERE workspace_id = {ws:UUID} AND project_id IN {ids:Array(UUID)} \
-                 GROUP BY project_id",
-            )
-            .param("ws", scope.workspace_id().as_uuid().to_string())
-            .param("ids", ids)
-            .fetch_all::<LastStartRow>()
-            .await
-            .map_err(|e| classify(&e))?;
-        Ok(rows
-            .into_iter()
-            .map(|row| {
+        let mut starts = HashMap::with_capacity(project_ids.len());
+        for chunk in project_ids.chunks(LAST_START_PROJECTS_PER_QUERY) {
+            let mut params = Params::default();
+            let newest: Vec<String> = chunk
+                .iter()
+                .map(|id| {
+                    let project = params.bind("UUID", Value::Text(id.to_string()));
+                    format!(
+                        "(SELECT project_id, start_time AS last_start FROM runs \
+                         WHERE workspace_id = {{ws:UUID}} AND project_id = {project} \
+                         ORDER BY workspace_id DESC, project_id DESC, start_time DESC LIMIT 1)"
+                    )
+                })
+                .collect();
+            let sql = format!(
+                "SELECT project_id, last_start FROM ({})",
+                newest.join(" UNION ALL ")
+            );
+            let rows = params
+                .apply(self.client.query_raw(&sql))
+                .param("ws", scope.workspace_id().as_uuid().to_string())
+                .fetch_all::<LastStartRow>()
+                .await
+                .map_err(|e| classify(&e))?;
+            starts.extend(rows.into_iter().map(|row| {
                 (
                     ProjectId::from_uuid(row.project_id),
                     Timestamp::from_micros(row.last_start),
                 )
-            })
-            .collect())
+            }));
+        }
+        Ok(starts)
     }
 
     /// The aggregates over the whole range (`total` 1), and per bucket
