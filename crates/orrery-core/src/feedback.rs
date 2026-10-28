@@ -254,6 +254,22 @@ pub struct NewFeedback {
     pub extra: Option<Value>,
     /// Flagged as an evaluator error.
     pub is_error: bool,
+    /// When and under which version the entry is written, when the writer
+    /// decides them (ingest: the request's receive time and `seq` block, so
+    /// a replay of the archive writes the same rows); the store assigns
+    /// both otherwise. Never read from or written to JSON: a client cannot
+    /// choose it.
+    #[serde(skip)]
+    pub written: Option<FeedbackStamp>,
+}
+
+/// The time and version of a feedback write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedbackStamp {
+    /// The write's time (`created_at` of a new entry, `modified_at`).
+    pub at: Timestamp,
+    /// The row version (a `seq`).
+    pub version: u64,
 }
 
 impl NewFeedback {
@@ -281,6 +297,7 @@ impl NewFeedback {
             feedback_config: None,
             extra: None,
             is_error: false,
+            written: None,
         }
     }
 

@@ -178,10 +178,16 @@ impl ClickHouseStorage {
             .reserve(u32::try_from(entries.len()).unwrap_or(u32::MAX));
         let mut rows = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate() {
-            let version = block
-                .get(u32::try_from(index).unwrap_or(u32::MAX))
-                .unwrap_or(block.base);
-            let mut row = entry.into_feedback(now, version)?;
+            let (at, version) = entry.written.map_or_else(
+                || {
+                    let version = block
+                        .get(u32::try_from(index).unwrap_or(u32::MAX))
+                        .unwrap_or(block.base);
+                    (now, version)
+                },
+                |stamp| (stamp.at, stamp.version),
+            );
+            let mut row = entry.into_feedback(at, version)?;
             if let Some(current) = existing.get(&row.id) {
                 // The row is rewritten under the same sort key and
                 // partition: its target and creation time are kept.
