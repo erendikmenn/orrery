@@ -375,6 +375,7 @@ pub async fn update(
     if let Some(name) = &body.name {
         check_name(name)?;
     }
+    let renamed = body.name.is_some();
     let mut extra = body.extra;
     if let Some(extra) = &mut extra {
         extra.remove(PROGRESS_KEY);
@@ -393,7 +394,17 @@ pub async fn update(
         .await
         .map_err(|e| meta_error(&e))?
         .ok_or_else(not_found)?;
+    if renamed {
+        forget_project(&state, tenant.scope(), id);
+    }
     Ok(Json(session_json(&project)).into_response())
+}
+
+/// Makes this process's ingest forget a deleted or renamed project.
+fn forget_project(state: &AppState, scope: &WorkspaceScope, id: ProjectId) {
+    if let Some(ingest) = state.ingest() {
+        ingest.forget_project(scope, id);
+    }
 }
 
 /// `DELETE /sessions/{session_id}`. The project disappears at once; its
@@ -411,6 +422,7 @@ pub async fn delete(
         .await
         .map_err(|e| meta_error(&e))?
     {
+        forget_project(&state, tenant.scope(), id);
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
         Err(not_found())

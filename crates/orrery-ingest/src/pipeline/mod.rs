@@ -40,7 +40,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::Stream;
 use orrery_blob::{ArchiveProtocol, ArchiveWriter, BlobStore};
-use orrery_core::ids::{RequestId, RunId, WorkspaceScope};
+use orrery_core::ids::{ProjectId, RequestId, RunId, WorkspaceScope};
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
 use orrery_meta::MetaStore;
@@ -237,6 +237,13 @@ impl Ingest {
     /// The counters.
     pub fn counters(&self) -> CountersSnapshot {
         self.inner.counters.snapshot()
+    }
+
+    /// Forgets what this process cached about project `project_id`:
+    /// call it after deleting or renaming the project, so runs sent next
+    /// never land in the deleted project or under the old name.
+    pub fn forget_project(&self, scope: &WorkspaceScope, project_id: ProjectId) {
+        self.inner.projects.forget(scope.workspace_id(), project_id);
     }
 
     /// Number of updates waiting for their run's project.

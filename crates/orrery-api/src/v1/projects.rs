@@ -236,6 +236,7 @@ pub async fn update(
     if let Some(name) = &body.name {
         check_name("name", name)?;
     }
+    let renamed = body.name.is_some();
     if let Patch::Set(ttl) = body.heartbeat_ttl_seconds {
         check_ttl(Some(ttl))?;
     }
@@ -257,6 +258,9 @@ pub async fn update(
         .await
         .map_err(name_taken)?
         .ok_or_else(|| ApiError::not_found("project"))?;
+    if renamed {
+        forget_project(&state, tenant.scope(), id);
+    }
     let starts = last_starts(&state, tenant.scope(), std::slice::from_ref(&project)).await?;
     Ok(Json(project_json(&project, starts.get(&project.id).copied())).into_response())
 }
@@ -270,9 +274,18 @@ pub async fn delete(
 ) -> Result<Response, ApiError> {
     let id: ProjectId = path_id(&project_id, "project")?;
     if state.meta().projects().delete(tenant.scope(), id).await? {
+        forget_project(&state, tenant.scope(), id);
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
         Err(ApiError::not_found("project"))
+    }
+}
+
+/// Makes this process's ingest forget a deleted or renamed project, so
+/// runs sent next never land in it or under its old name.
+fn forget_project(state: &AppState, scope: &WorkspaceScope, id: ProjectId) {
+    if let Some(ingest) = state.ingest() {
+        ingest.forget_project(scope, id);
     }
 }
 

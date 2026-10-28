@@ -3,9 +3,10 @@
 //! An operation names its project by `session_id` (which must exist) or
 //! `session_name` (created on first use, as LangSmith does). Both lookups
 //! are cached per process for [`ProjectResolver::ttl`], keeping Postgres
-//! off the ingest hot path; a project deleted meanwhile keeps receiving
-//! runs here for at most that long. The caches are bounded: when one is
-//! full it is emptied.
+//! off the ingest hot path. A project deleted or renamed through this
+//! process is forgotten at once ([`ProjectResolver::forget`]); one
+//! deleted through another process keeps receiving runs here for at most
+//! the TTL. The caches are bounded: when one is full it is emptied.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -34,6 +35,12 @@ impl<K: std::hash::Hash + Eq> Cache<K> {
             .get(key)
             .filter(|(_, at)| now.duration_since(*at) < ttl)
             .map(|(id, _)| *id)
+    }
+
+    fn remove_where(&self, mut doomed: impl FnMut(&K, ProjectId) -> bool) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.retain(|key, (id, _)| !doomed(key, *id));
+        }
     }
 
     fn insert(&self, key: K, id: ProjectId, now: Instant) {
@@ -109,6 +116,15 @@ impl ProjectResolver {
             self.ids.insert(key, id, now);
         }
         Ok(found)
+    }
+
+    /// Forgets project `id` of `workspace`, by id and by every name it
+    /// was looked up by: call it when the project is deleted or renamed,
+    /// so the next run naming it (or its old name) resolves afresh.
+    pub fn forget(&self, workspace: WorkspaceId, id: ProjectId) {
+        self.ids.remove_where(|key, _| *key == (workspace, id));
+        self.names
+            .remove_where(|(ws, _), cached| *ws == workspace && cached == id);
     }
 
     /// The workspace's `default` project, where runs without a project go.

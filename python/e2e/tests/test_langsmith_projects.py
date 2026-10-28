@@ -100,3 +100,27 @@ def test_projects_are_managed_through_the_sdk(orrery_endpoint: str) -> None:
     client.delete_project(project_id=str(other.id))
     client.delete_project(project_id=str(again.id))
     assert not client.has_project(name)
+
+
+def test_a_project_traced_again_right_after_its_deletion_lists_the_new_runs(
+    orrery_endpoint: str,
+) -> None:
+    """Deleting a project and tracing into its name again at once (common
+    in test fixtures and eval scripts): the new runs go to a new project of
+    that name and are listed there, never into the deleted one."""
+    client = ls.client(orrery_endpoint)
+    name = ls.unique_project("retrace")
+    with tracing_context(enabled=True, client=client, project_name=name):
+        step(1)
+    client.flush()
+    deleted = client.read_project(project_name=name)
+    client.delete_project(project_name=name)
+    assert not client.has_project(name)
+    with tracing_context(enabled=True, client=client, project_name=name):
+        step(2)
+    client.flush()
+    reborn = client.read_project(project_name=name)
+    assert reborn.id != deleted.id
+    runs = list(client.list_runs(project_name=name))
+    assert [run.inputs for run in runs] == [{"n": 2}]
+    assert all(run.session_id == reborn.id for run in runs)

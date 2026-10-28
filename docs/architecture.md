@@ -362,9 +362,12 @@ sequenceDiagram
   are only in the archive until a replay.
 - **Project resolution:** from `session_id` or `session_name` on the run, else
   the `default` project. Unknown project names are created on first use, as
-  LangSmith does. Both lookups are cached per process for 60 s, so a
-  deleted project can keep receiving runs in another process for that
-  long.
+  LangSmith does. Both lookups are cached per process for 60 s. A project
+  deleted or renamed through the process that ingests (always so in the
+  `all` role) is forgotten at once, so runs sent right after go to a new
+  project of that name; one deleted through another process (a split
+  deployment) can keep receiving runs in an `ingest` process for up to
+  60 s.
 - **Feedback parts** (`feedback.{id}`) in multipart requests are written to the
   `feedback` table through the same group commit.
 

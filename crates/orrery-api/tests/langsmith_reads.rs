@@ -677,3 +677,134 @@ async fn runs_are_queried_like_list_runs() {
     assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
     f.drop().await;
 }
+
+/// A root run of project `session`, started `seconds_ago`.
+fn root_run(session: &str, seconds_ago: i64) -> (RunId, Value) {
+    let id = RunId::new_v7();
+    let start = ago(seconds_ago);
+    let run = json!({
+        "id": id.to_string(), "trace_id": id.to_string(),
+        "dotted_order": orrery_ingest::testing::dotted_order(None, start, id),
+        "name": "r", "run_type": "chain", "start_time": start.to_rfc3339(),
+        "session_name": session,
+    });
+    (id, run)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn runs_sent_after_a_project_is_deleted_or_renamed_never_reach_it() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let project_of = |run: RunId| {
+        let storage = f.ch.storage.clone();
+        let scope = f.scope;
+        async move {
+            use orrery_storage::Storage as _;
+            storage
+                .get_run(&scope, run, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .summary
+                .project_id
+        }
+    };
+    let (first, run) = root_run("doomed", 10);
+    f.ingest_batch(&router, &json!({"post": [run]})).await;
+    let doomed = project_of(first).await;
+
+    // Deleted through LangSmith: the name is free at once, and the next
+    // run naming it creates a new project.
+    let answer = send(
+        &router,
+        request(
+            Method::DELETE,
+            &format!("/langsmith/sessions/{doomed}"),
+            key,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    let (second, run) = root_run("doomed", 9);
+    f.ingest_batch(&router, &json!({"post": [run]})).await;
+    let reborn = project_of(second).await;
+    assert_ne!(reborn, doomed);
+    let answer = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/langsmith/sessions/{reborn}"),
+            key,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.body["name"], "doomed");
+    // Its id is unknown at once too.
+    let (_, mut run) = root_run("ignored", 8);
+    run["session_id"] = json!(doomed.to_string());
+    run.as_object_mut().unwrap().remove("session_name");
+    let answer = send(
+        &router,
+        request(Method::POST, "/langsmith/runs", key, Some(&run)),
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        answer.body
+    );
+
+    // Renamed through LangSmith: the old name is free at once.
+    let answer = send(
+        &router,
+        request(
+            Method::PATCH,
+            &format!("/langsmith/sessions/{reborn}"),
+            key,
+            Some(&json!({"name": "renamed"})),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let (third, run) = root_run("doomed", 7);
+    f.ingest_batch(&router, &json!({"post": [run]})).await;
+    let third_project = project_of(third).await;
+    assert_ne!(third_project, reborn);
+
+    // Deleted and renamed through the orrery API: the same.
+    let answer = send(
+        &router,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/projects/{third_project}"),
+            key,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    let (fourth, run) = root_run("doomed", 6);
+    f.ingest_batch(&router, &json!({"post": [run]})).await;
+    let fourth_project = project_of(fourth).await;
+    assert_ne!(fourth_project, third_project);
+    let answer = send(
+        &router,
+        request(
+            Method::PATCH,
+            &format!("/api/v1/projects/{fourth_project}"),
+            key,
+            Some(&json!({"name": "renamed-again"})),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let (fifth, run) = root_run("doomed", 5);
+    f.ingest_batch(&router, &json!({"post": [run]})).await;
+    assert_ne!(project_of(fifth).await, fourth_project);
+    f.drop().await;
+}
