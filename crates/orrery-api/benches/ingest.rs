@@ -43,6 +43,7 @@
     clippy::too_many_lines
 )]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -55,9 +56,11 @@ use hyper_util::rt::TokioExecutor;
 use orrery_api::{AppParts, AppState, AuthConfig, AuthMode, Authenticator};
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore};
 use orrery_core::ids::RunId;
+use orrery_core::pricing::UsdPerMillion;
 use orrery_core::time::Timestamp;
 use orrery_ingest::testing::{Multipart, dotted_order, zstd};
 use orrery_ingest::{Ingest, IngestConfig, IngestStores};
+use orrery_meta::NewModelPrice;
 use orrery_meta::testing::TestDatabase;
 use orrery_storage::WriterConfig;
 use orrery_storage::testing::TestClickHouse;
@@ -372,6 +375,26 @@ fn main() {
             },
             IngestConfig::default(),
         );
+        // The llm runs' model has a price, so ingest computes the cost of
+        // every llm end event (data-model section 9).
+        pg.meta
+            .model_prices()
+            .create(
+                &scope,
+                &NewModelPrice {
+                    provider: None,
+                    model_pattern: "^m$".to_owned(),
+                    input: UsdPerMillion::parse("0.15").unwrap(),
+                    output: UsdPerMillion::parse("0.6").unwrap(),
+                    input_details: BTreeMap::new(),
+                    output_details: BTreeMap::new(),
+                    valid_from: None,
+                    priority: 0,
+                },
+            )
+            .await
+            .unwrap();
+        ingest.reload_prices().await.unwrap();
         let router = orrery_api::router(AppState::new(AppParts {
             storage: Arc::new(ch.storage.clone()),
             meta: pg.meta.clone(),
@@ -473,6 +496,10 @@ fn main() {
         counters.accepted,
         counters.rejected_total(),
         counters.duplicates
+    );
+    println!(
+        "Priced {} events from model prices.",
+        orrery_core::metrics::metrics().ingest_priced_events.get()
     );
     server.block_on(async {
         ingest.shutdown().await;
