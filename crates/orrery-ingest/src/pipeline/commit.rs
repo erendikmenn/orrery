@@ -98,6 +98,30 @@ pub(super) fn cache_entry(event: &RunEvent) -> (RunId, CachedIdentity) {
 }
 
 impl Inner {
+    /// Computes the costs of the events whose producer reported none
+    /// (`docs/contracts/data-model.md` section 9), from the cached prices
+    /// as of each event's receive time.
+    fn price(&self, events: &mut [&mut RunEvent]) {
+        let book = self.prices.book();
+        if book.is_empty() {
+            return;
+        }
+        let mut priced = 0_u64;
+        for event in events.iter_mut() {
+            if book.price_fields(
+                &mut event.fields,
+                event.identity.workspace_id,
+                event.identity.start_time,
+                event.received_at,
+            ) {
+                priced += 1;
+            }
+        }
+        if priced > 0 {
+            metrics().ingest_priced_events.inc_by(priced);
+        }
+    }
+
     /// Writes payloads over the offload threshold to the blob store.
     async fn offload(&self, events: &mut [&mut RunEvent]) -> Result<(), IngestError> {
         let mut jobs = Vec::new();
@@ -224,6 +248,7 @@ impl Inner {
             .iter_mut()
             .chain(deferred.iter_mut().map(|d| &mut d.event))
             .collect();
+        self.price(&mut events);
         self.offload(&mut events).await?;
         let cached: Vec<(RunId, CachedIdentity)> = batch.events.iter().map(cache_entry).collect();
         outcome.accepted = batch.events.len();

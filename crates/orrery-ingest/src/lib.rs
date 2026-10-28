@@ -18,9 +18,10 @@
 //! - [`shape`]: what a body decodes into, counted before decoding it, so
 //!   the memory budget bounds what decoding builds.
 //! - [`pipeline`]: [`Ingest`], which takes a request of either protocol from its
-//!   body to acknowledged events: decode, place, offload, archive and
-//!   write; [`resolve`] and [`deferred`] complete operations that do not
-//!   carry their whole identity.
+//!   body to acknowledged events: decode, place, price, offload, archive
+//!   and write; [`resolve`] and [`deferred`] complete operations that do
+//!   not carry their whole identity, and [`prices`] keeps the model prices
+//!   that cost the events whose producer reported none.
 
 pub mod body;
 pub mod budget;
@@ -31,6 +32,7 @@ pub mod json;
 pub mod langsmith;
 pub mod otlp;
 pub mod pipeline;
+pub mod prices;
 pub mod resolve;
 pub mod shape;
 #[cfg(feature = "testing")]

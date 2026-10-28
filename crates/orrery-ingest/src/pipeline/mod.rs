@@ -59,6 +59,7 @@ use crate::budget::{MemoryBudget, Reservation};
 use crate::counters::{CountersSnapshot, IngestCounters};
 use crate::deferred::DeferredQueue;
 use crate::error::{IngestError, RejectReason};
+use crate::prices::PriceCache;
 use crate::resolve::identities::IdentityCache;
 use crate::resolve::projects::ProjectResolver;
 use crate::shape::Shape;
@@ -112,6 +113,9 @@ pub struct IngestConfig {
     pub deferred_bytes: usize,
     /// How often deferred updates are resolved again.
     pub deferred_interval: Duration,
+    /// How often the model price table is checked for new rows
+    /// ([`crate::prices`]).
+    pub price_refresh_interval: Duration,
 }
 
 impl Default for IngestConfig {
@@ -127,6 +131,7 @@ impl Default for IngestConfig {
             project_cache_ttl: Duration::from_secs(60),
             deferred_bytes: 64 * 1024 * 1024,
             deferred_interval: Duration::from_millis(250),
+            price_refresh_interval: Duration::from_secs(30),
         }
     }
 }
@@ -192,6 +197,9 @@ struct InFlight {
 pub struct Ingest {
     inner: Arc<Inner>,
     task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// The price refresh loop and the notification that stops it.
+    price_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    price_stop: Arc<Notify>,
 }
 
 struct Inner {
@@ -202,6 +210,7 @@ struct Inner {
     identities: IdentityCache,
     counters: IngestCounters,
     deferred: DeferredQueue,
+    prices: Arc<PriceCache>,
     stop: Notify,
 }
 
@@ -250,15 +259,34 @@ impl Ingest {
             identities: IdentityCache::new(config.identity_cache_runs),
             counters: IngestCounters::default(),
             deferred: DeferredQueue::new(config.deferred_bytes),
+            prices: Arc::new(PriceCache::new(stores.meta.clone())),
             stop: Notify::new(),
             stores,
             config,
         });
         let task = tokio::spawn(deferral::resolve_loop(Arc::clone(&inner)));
+        let price_stop = Arc::new(Notify::new());
+        let price_task = tokio::spawn(crate::prices::refresh_loop(
+            Arc::clone(&inner.prices),
+            inner.config.price_refresh_interval,
+            Arc::clone(&price_stop),
+        ));
         Self {
             inner,
             task: Arc::new(Mutex::new(Some(task))),
+            price_task: Arc::new(Mutex::new(Some(price_task))),
+            price_stop,
         }
+    }
+
+    /// Loads the model prices now, whatever changed: at startup, and after
+    /// this process added a price, so the next event is priced with it.
+    /// Returns the number of rows.
+    pub async fn reload_prices(&self) -> Result<usize, IngestError> {
+        self.inner.prices.reload().await.map_err(|err| {
+            tracing::warn!(error = %err, "model prices could not be loaded");
+            IngestError::Unavailable("metadata store")
+        })
     }
 
     /// The configuration.
@@ -296,6 +324,11 @@ impl Ingest {
     /// resolved updates to their project, the rest to `default`. Call it
     /// after the HTTP server stopped and before the stores shut down.
     pub async fn shutdown(&self) {
+        self.price_stop.notify_one();
+        let price_task = self.price_task.lock().ok().and_then(|mut task| task.take());
+        if let Some(task) = price_task {
+            let _ = task.await;
+        }
         self.inner.stop.notify_one();
         let task = self.task.lock().ok().and_then(|mut task| task.take());
         if let Some(task) = task
