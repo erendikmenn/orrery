@@ -74,8 +74,15 @@ def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
         assert float(llm.total_cost) == pytest.approx(expected, abs=1e-9)
         assert float(llm.prompt_cost or 0) == pytest.approx(llm.prompt_tokens * 0.1 / 1e6, abs=1e-9)
         assert stored["total_cost"] == pytest.approx(expected, abs=1e-9)
-    # The chain repeats no usage of its own: its cost is unknown, not 0.
-    assert api.run(orrery_endpoint, root_id)["total_cost"] is None
+    # The root reports its trace's totals (LangSmith's rollup), through
+    # the SDK and the orrery API alike.
+    assert root.total_tokens == llm.total_tokens
+    assert root.prompt_tokens == llm.prompt_tokens
+    stored_root = api.run(orrery_endpoint, root_id)
+    assert stored_root["total_tokens"] == llm.total_tokens
+    assert stored_root["total_cost"] == stored["total_cost"]
+    # The root's own reported usage (none) is not its rollup.
+    assert stored_root["usage_details"] is None
     tree = api.trace(orrery_endpoint, root_id)
     assert [r["id"] for r in tree["runs"]] == [str(root_id), str(llm_id)]
     assert tree["total_tokens"] == llm.total_tokens
