@@ -67,5 +67,9 @@ harness = false
 name = "datasets"
 harness = false
 
+[[bench]]
+name = "experiments"
+harness = false
+
 [lints]
 workspace = true
