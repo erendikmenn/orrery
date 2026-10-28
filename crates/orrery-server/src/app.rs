@@ -89,6 +89,15 @@ impl App {
                 config.ingest.clone(),
             )
         });
+        if let Some(ingest) = &ingest {
+            // Costs are computed from the start: refuse to ingest without
+            // the price table rather than store events unpriced.
+            let prices = ingest
+                .reload_prices()
+                .await
+                .context("cannot load the model prices from Postgres")?;
+            tracing::info!(rows = prices, "model prices loaded");
+        }
         let api = matches!(config.role, Role::All | Role::Api).then(|| ApiConfig {
             max_start_age: config.ingest.max_start_age,
             max_start_ahead: config.ingest.max_start_ahead,
