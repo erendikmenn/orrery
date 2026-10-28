@@ -42,7 +42,7 @@ pub use bootstrap::{
 };
 pub use error::MetaError;
 pub use projects::{
-    DEFAULT_PROJECT_NAME, ExperimentDataset, NewProject, PROJECT_DATASET_CONSTRAINT,
+    DEFAULT_PROJECT_NAME, ExperimentDataset, NewProject, PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT,
     PROJECT_DATASET_VERSION_CONSTRAINT, PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project,
     ProjectFilter, ProjectKind, ProjectUpdate, Projects,
 };

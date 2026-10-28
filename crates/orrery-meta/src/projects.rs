@@ -14,6 +14,8 @@ use orrery_core::patch::Patch;
 use orrery_core::time::Timestamp;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
+use sqlx::postgres::{PgArguments, Postgres};
+use sqlx::query::QueryAs;
 use sqlx::types::Json;
 use uuid::Uuid;
 
@@ -34,6 +36,10 @@ pub const PROJECT_DATASET_CONSTRAINT: &str = "projects_reference_dataset_id_work
 /// The foreign key to the referenced dataset version of an experiment.
 pub const PROJECT_DATASET_VERSION_CONSTRAINT: &str =
     "projects_reference_dataset_id_reference_dataset_version_fkey";
+/// The key of `extra` that orrery owns: experiment progress hints
+/// (`docs/contracts/langsmith-compat.md` section 5). Replacing `extra`
+/// keeps the stored value and ignores one sent with the new `extra`.
+pub const PROGRESS_KEY: &str = "__progress";
 
 /// What a project holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,8 +154,12 @@ pub struct ProjectUpdate {
     pub name: Option<String>,
     /// A new description, or clear it.
     pub description: Patch<String>,
-    /// A new `extra` object (replaces the old one).
+    /// A new `extra` object: replaces the old one, except its
+    /// [`PROGRESS_KEY`], which is kept.
     pub extra: Option<Map<String, Value>>,
+    /// A new `extra.metadata` object (applied after `extra`); the other
+    /// keys of `extra` are kept.
+    pub metadata: Option<Map<String, Value>>,
     /// A new end time, or clear it.
     pub end_time: Patch<Timestamp>,
     /// A new heartbeat TTL, or clear it.
@@ -167,6 +177,58 @@ pub struct ProjectFilter {
     pub name_contains: Option<String>,
     /// Only experiments on this dataset.
     pub reference_dataset_id: Option<DatasetId>,
+    /// Only these projects.
+    pub ids: Option<Vec<ProjectId>>,
+    /// Only the project with exactly this name.
+    pub name: Option<String>,
+    /// Only projects without (`true`) or with (`false`) a reference
+    /// dataset.
+    pub reference_free: Option<bool>,
+    /// Only projects whose `extra.metadata` holds every key of this object
+    /// with an equal value (JSON containment).
+    pub metadata: Option<Map<String, Value>>,
+}
+
+/// The conditions of a [`ProjectFilter`], over `$1` (the workspace) to
+/// `$8`, bound by [`bind_filter`].
+macro_rules! project_filter {
+    () => {
+        "workspace_id = $1 AND deleted_at IS NULL \
+         AND ($2::text IS NULL OR kind = $2) \
+         AND ($3::text IS NULL OR strpos(lower(name), lower($3)) > 0) \
+         AND ($4::uuid IS NULL OR reference_dataset_id = $4) \
+         AND ($5::uuid[] IS NULL OR id = ANY($5)) \
+         AND ($6::text IS NULL OR name = $6) \
+         AND ($7::bool IS NULL OR (reference_dataset_id IS NULL) = $7) \
+         AND ($8::jsonb IS NULL OR coalesce(extra -> 'metadata', '{}'::jsonb) @> $8)"
+    };
+}
+
+/// Binds `$1` to `$8` of [`project_filter`].
+fn bind_filter<'q, O>(
+    query: QueryAs<'q, Postgres, O, PgArguments>,
+    scope: &WorkspaceScope,
+    filter: &ProjectFilter,
+) -> QueryAs<'q, Postgres, O, PgArguments> {
+    query
+        .bind(scope.workspace_id().as_uuid())
+        .bind(filter.kind.map(ProjectKind::as_str))
+        .bind(filter.name_contains.clone())
+        .bind(filter.reference_dataset_id.map(|id| id.as_uuid()))
+        .bind(
+            filter
+                .ids
+                .as_ref()
+                .map(|ids| ids.iter().map(ProjectId::as_uuid).collect::<Vec<_>>()),
+        )
+        .bind(filter.name.clone())
+        .bind(filter.reference_free)
+        .bind(
+            filter
+                .metadata
+                .clone()
+                .map(|metadata| Json(object_without_nul(metadata))),
+        )
 }
 
 #[derive(sqlx::FromRow)]
@@ -365,27 +427,21 @@ impl<'a> Projects<'a> {
         cursor: Option<&str>,
     ) -> Result<Page<Project>, MetaError> {
         let after = cursor.map(Cursor::decode).transpose()?;
-        let rows: Vec<ProjectRow> = sqlx::query_as(concat!(
+        let query = sqlx::query_as(concat!(
             "SELECT ",
             project_columns!(),
-            " FROM projects \
-             WHERE workspace_id = $1 AND deleted_at IS NULL \
-             AND ($2::text IS NULL OR kind = $2) \
-             AND ($3::text IS NULL OR strpos(lower(name), lower($3)) > 0) \
-             AND ($4::uuid IS NULL OR reference_dataset_id = $4) \
-             AND ($5::timestamptz IS NULL OR (created_at, id) < ($5, $6)) \
+            " FROM projects WHERE ",
+            project_filter!(),
+            " AND ($9::timestamptz IS NULL OR (created_at, id) < ($9, $10)) \
              ORDER BY created_at DESC, id DESC \
-             LIMIT $7"
-        ))
-        .bind(scope.workspace_id().as_uuid())
-        .bind(filter.kind.map(ProjectKind::as_str))
-        .bind(filter.name_contains.as_deref())
-        .bind(filter.reference_dataset_id.map(|id| id.as_uuid()))
-        .bind(after.map(|c| c.created_at.to_datetime()))
-        .bind(after.map(|c| c.id))
-        .bind(i64::from(limit) + 1)
-        .fetch_all(self.pool)
-        .await?;
+             LIMIT $11"
+        ));
+        let rows: Vec<ProjectRow> = bind_filter(query, scope, filter)
+            .bind(after.map(|c| c.created_at.to_datetime()))
+            .bind(after.map(|c| c.id))
+            .bind(i64::from(limit) + 1)
+            .fetch_all(self.pool)
+            .await?;
         let projects = rows
             .into_iter()
             .map(Project::try_from)
@@ -395,6 +451,31 @@ impl<'a> Projects<'a> {
             id: project.id.as_uuid(),
         });
         Ok(Page { items, next_cursor })
+    }
+
+    /// Live projects, newest first, skipping `offset` of them (LangSmith's
+    /// offset pagination of `GET /sessions`). `limit` is checked by the
+    /// caller.
+    pub async fn list_offset(
+        &self,
+        scope: &WorkspaceScope,
+        filter: &ProjectFilter,
+        offset: u64,
+        limit: u32,
+    ) -> Result<Vec<Project>, MetaError> {
+        let query = sqlx::query_as(concat!(
+            "SELECT ",
+            project_columns!(),
+            " FROM projects WHERE ",
+            project_filter!(),
+            " ORDER BY created_at DESC, id DESC OFFSET $9 LIMIT $10"
+        ));
+        let rows: Vec<ProjectRow> = bind_filter(query, scope, filter)
+            .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+            .bind(i64::from(limit))
+            .fetch_all(self.pool)
+            .await?;
+        rows.into_iter().map(Project::try_from).collect()
     }
 
     /// Applies `update` to the live project `id`; `None` if there is no
@@ -414,7 +495,11 @@ impl<'a> Projects<'a> {
             "UPDATE projects SET \
              name = coalesce($3, name), \
              description = CASE WHEN $4 THEN $5 ELSE description END, \
-             extra = coalesce($6, extra), \
+             extra = CASE WHEN $12::jsonb IS NULL THEN (",
+            replaced_extra!(),
+            ") ELSE jsonb_set((",
+            replaced_extra!(),
+            "), '{metadata}', $12::jsonb) END, \
              end_time = CASE WHEN $7 THEN $8 ELSE end_time END, \
              heartbeat_ttl_seconds = CASE WHEN $9 THEN $10 ELSE heartbeat_ttl_seconds END, \
              reference_dataset_version = coalesce($11, reference_dataset_version), \
@@ -434,6 +519,11 @@ impl<'a> Projects<'a> {
         .bind(set_ttl)
         .bind(ttl)
         .bind(update.reference_dataset_version)
+        .bind(
+            update
+                .metadata
+                .map(|metadata| Json(object_without_nul(metadata))),
+        )
         .fetch_optional(self.pool)
         .await?;
         row.map(TryInto::try_into).transpose()
@@ -454,6 +544,17 @@ impl<'a> Projects<'a> {
         Ok(result.rows_affected() == 1)
     }
 }
+
+/// The project's `extra` after replacing it with `$6` (if not NULL),
+/// keeping the stored [`PROGRESS_KEY`] and ignoring one in `$6`.
+macro_rules! replaced_extra {
+    () => {
+        "CASE WHEN $6::jsonb IS NULL THEN extra \
+         ELSE ($6::jsonb - '__progress') || CASE WHEN extra ? '__progress' \
+         THEN jsonb_build_object('__progress', extra -> '__progress') ELSE '{}'::jsonb END END"
+    };
+}
+use replaced_extra;
 
 /// A merge-patch field as two bind values: whether to write the column,
 /// and the value to write (NULL clears it).

@@ -1,5 +1,8 @@
 //! Projects against a real Postgres.
 
+// Scenario tests read best as one block.
+#![allow(clippy::too_many_lines)]
+
 mod common;
 
 use common::TestDb;
@@ -409,6 +412,173 @@ async fn lists_are_filtered_and_paginated_newest_first() {
         .unwrap_err();
     assert!(matches!(err, MetaError::InvalidCursor), "{err}");
 
+    // LangSmith's filters and offset pages.
+    let names = |items: &[orrery_meta::Project]| -> Vec<String> {
+        items.iter().map(|p| p.name.clone()).collect()
+    };
+    let by_ids = ProjectFilter {
+        ids: Some(vec![created[0].id, experiment.id, deleted.id]),
+        ..ProjectFilter::default()
+    };
+    let page = projects.list_offset(&scope, &by_ids, 0, 10).await.unwrap();
+    assert_eq!(names(&page), ["beta experiment", "Alpha 4"]);
+    let exact = ProjectFilter {
+        name: Some("Alpha 2".to_owned()),
+        ..ProjectFilter::default()
+    };
+    let page = projects.list_offset(&scope, &exact, 0, 1).await.unwrap();
+    assert_eq!(names(&page), ["Alpha 2"]);
+    let free = ProjectFilter {
+        reference_free: Some(true),
+        ..ProjectFilter::default()
+    };
+    assert_eq!(
+        projects
+            .list_offset(&scope, &free, 0, 50)
+            .await
+            .unwrap()
+            .len(),
+        6
+    );
+    let not_free = ProjectFilter {
+        reference_free: Some(false),
+        ..ProjectFilter::default()
+    };
+    let page = projects
+        .list_offset(&scope, &not_free, 0, 50)
+        .await
+        .unwrap();
+    assert_eq!(names(&page), ["beta experiment"]);
+    let mut offsets = Vec::new();
+    for offset in (0..7).step_by(3) {
+        offsets.extend(
+            projects
+                .list_offset(&scope, &alpha, offset, 3)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(offsets, created);
+    assert!(
+        projects
+            .list_offset(&scope, &alpha, 99, 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn metadata_filters_and_updates_keep_the_progress_key() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let projects = db.meta.projects();
+    let tagged = projects
+        .create(
+            &scope,
+            NewProject {
+                extra: object(json!({
+                    "metadata": {"team": "a", "dataset_version": "2026-10-27T00:00:00Z", "n": 1},
+                    "__progress": {"num_examples": 3},
+                })),
+                ..NewProject::named("tagged")
+            },
+        )
+        .await
+        .unwrap();
+    projects
+        .create(
+            &scope,
+            NewProject {
+                extra: object(json!({"metadata": {"team": "b"}})),
+                ..NewProject::named("other")
+            },
+        )
+        .await
+        .unwrap();
+    let matching = |metadata: Value| ProjectFilter {
+        metadata: Some(object(metadata)),
+        ..ProjectFilter::default()
+    };
+    for (metadata, expected) in [
+        (json!({"team": "a"}), vec!["tagged"]),
+        (json!({"team": "a", "n": 1}), vec!["tagged"]),
+        (json!({"team": "a", "n": 2}), vec![]),
+        (
+            json!({"dataset_version": "2026-10-27T00:00:00Z"}),
+            vec!["tagged"],
+        ),
+        (json!({}), vec!["other", "tagged", "default"]),
+    ] {
+        let page = projects
+            .list_offset(&scope, &matching(metadata.clone()), 0, 50)
+            .await
+            .unwrap();
+        let names: Vec<&str> = page.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, expected, "{metadata}");
+    }
+
+    // Replacing extra keeps the stored progress key and ignores a sent one.
+    let updated = projects
+        .update(
+            &scope,
+            tagged.id,
+            ProjectUpdate {
+                extra: Some(object(
+                    json!({"metadata": {"team": "c"}, "__progress": {"x": 1}}),
+                )),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        Value::Object(updated.extra),
+        json!({"metadata": {"team": "c"}, "__progress": {"num_examples": 3}})
+    );
+    // Setting metadata keeps every other key of extra.
+    let updated = projects
+        .update(
+            &scope,
+            tagged.id,
+            ProjectUpdate {
+                metadata: Some(object(json!({"team": "d\u{0}"}))),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        Value::Object(updated.extra),
+        json!({"metadata": {"team": "d\u{FFFD}"}, "__progress": {"num_examples": 3}})
+    );
+    // Without a stored progress key, none appears.
+    let plain = projects
+        .create(&scope, NewProject::named("plain"))
+        .await
+        .unwrap();
+    let updated = projects
+        .update(
+            &scope,
+            plain.id,
+            ProjectUpdate {
+                extra: Some(object(json!({"__progress": 1, "k": true}))),
+                metadata: Some(object(json!({"m": 1}))),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        Value::Object(updated.extra),
+        json!({"k": true, "metadata": {"m": 1}})
+    );
     db.drop().await;
 }
 
