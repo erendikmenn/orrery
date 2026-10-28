@@ -2,6 +2,8 @@
 //! (`docs/contracts/langsmith-compat.md`).
 //!
 //! - [`info`]: `GET /info`, served by every role, without authentication.
+//! - [`sessions`]: projects as sessions, in the processes that serve the
+//!   API.
 //! - [`ingest`]: `POST /runs`, `PATCH /runs/{id}`, `POST /runs/batch` and
 //!   `POST /runs/multipart`, in the processes that run ingest, which also
 //!   serve [`runs`]: `GET /runs/{id}` (the `/langsmith/runs` prefix is
@@ -14,7 +16,9 @@
 
 pub mod info;
 pub mod ingest;
+pub mod request;
 pub mod runs;
+pub mod sessions;
 
 use axum::Router;
 use axum::response::{IntoResponse as _, Response};
@@ -36,6 +40,19 @@ pub async fn not_implemented() -> Response {
 /// The `/langsmith` routes of a process with `state`.
 pub fn routes(state: &AppState) -> Router<AppState> {
     let mut router = Router::new().route("/langsmith/info", get(info::info));
+    if state.api().is_some() {
+        router = router
+            .route(
+                "/langsmith/sessions",
+                get(sessions::list).post(sessions::create),
+            )
+            .route(
+                "/langsmith/sessions/{session_id}",
+                get(sessions::read)
+                    .patch(sessions::update)
+                    .delete(sessions::delete),
+            );
+    }
     if state.ingest().is_some() {
         router = router
             .route("/langsmith/runs", post(ingest::create_run))
