@@ -2354,8 +2354,9 @@ components:
       description: Derived. `zombie` is reserved for heartbeat-enabled runs and not produced in v1.
     RunField:
       type: string
-      description: Run fields usable in filters and sorting.
+      description: Run fields usable in filters (`id` is the run id).
       enum:
+        - id
         - name
         - run_type
         - status
