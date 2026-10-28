@@ -658,13 +658,66 @@ appends changed events next to the originals.
       same.
   - `total_tokens` missing but both parts present: their sum. Negative or
     non-integer counts are dropped.
-- **Cost:** a cost reported by the producer is stored as is. Otherwise, when
-  `model`, `provider` and token counts are known, ingest computes it from the
-  workspace's `model_prices` (falling back to built-in defaults): among the
-  rows created at or before the event's `received_at` (price rows are added,
-  never edited), the newest `valid_from ≤ start_time` row whose
-  `model_pattern` matches, highest `priority` first. Price changes do not rewrite stored costs; a repricing
-  replay into fresh tables does ([8.4](#84-raw-event-archive)).
+- **Cost:** a cost reported by the producer (any of `prompt_cost`,
+  `completion_cost`, `total_cost`) is stored as is, and nothing is
+  computed for that event. Otherwise ingest computes the costs of an event
+  that itself provides `run_type` `llm` or `embedding`, a `model` and
+  `prompt_tokens` or `completion_tokens`, from the model prices
+  (`model_prices`, [section 12](#12-postgres-schema)). LangSmith computes
+  costs for `llm` runs only; orrery prices `embedding` runs too, since
+  they count toward totals.
+  - **Candidate rows:** the event's workspace's rows and the global rows
+    (`workspace_id` NULL) that were created at or before the event's
+    `received_at` (rows are only ever added), whose `valid_from` is at or
+    before the run's `start_time`, whose `provider` is NULL or equals the
+    event's provider ignoring ASCII case (an event without a provider
+    matches only NULL), and whose `model_pattern` matches the model: a
+    regular expression in the syntax of Rust's `regex` crate (RE2-like: no
+    look-around or backreferences, linear-time matching), searched anywhere
+    in the name, so `^…$` anchors it.
+  - **Choice:** any workspace row wins over every global row; then the
+    highest `priority`, the newest `valid_from`, the newest `created_at`,
+    the greatest id.
+  - **Computation** (LangSmith's greedy rule): for each token type the
+    row's `input_price_details` prices (`cache_read`, `cache_creation`,
+    `audio`, …) and the event's `usage_details.input_token_details` counts,
+    that count (at most the tokens still unpriced) at that price, then the
+    remaining `prompt_tokens` at `input_usd_per_million`;
+    `completion_tokens` likewise with `output_token_details` and
+    `output_price_details` (`reasoning`, …). Prices are USD per million
+    tokens; each amount is exact and rounded to the nearest 1e-9 USD
+    (half up). `prompt_cost` is set when `prompt_tokens` is known,
+    `completion_cost` when `completion_tokens` is, and `total_cost` is the
+    sum of the parts set; with only `total_tokens` known nothing is
+    computed. Prices that change above a prompt size (tiers) are not
+    modeled: the row's price applies to every token.
+  - Without a matching row the costs stay NULL: unknown, never 0. The
+    event that provides the token counts must also provide the model and
+    run type: both SDKs repeat `run_type` and `extra` (with
+    `ls_model_name`, `ls_provider`) in their end patch, and an OTLP span
+    is one event; a run whose usage arrives in an event without them is
+    not priced.
+  - Ingest keeps every row in memory, so pricing costs no Postgres round
+    trip: a process loads the table at startup (failing to start without
+    it), reloads it at once when it adds a row itself, and checks every
+    30 s whether the table changed (row count and newest `created_at`),
+    so a row added through another process applies there within about
+    30 s; events received meanwhile are priced without it.
+  - Price changes never rewrite stored costs; a repricing replay into
+    fresh tables does ([8.4](#84-raw-event-archive)).
+- **Default prices:** global rows of `source` `seed` (migration
+  `0007_default_model_prices.sql`: the current models of Anthropic,
+  OpenAI and Google, at the vendors' prices as listed by OpenRouter's
+  public models API on 2026-10-28), and of `source` `openrouter`, which
+  `orrery admin sync-prices` imports from that API: one row per model,
+  `provider` NULL, the pattern matching the model's OpenRouter id and its
+  dated canonical name, `prompt` and `completion` as the input and output
+  prices, `input_cache_read` / `input_cache_write` as `cache_read` /
+  `cache_creation`, `internal_reasoning` as `reasoning`. A model whose
+  price changed since the last import gets a new row valid from the
+  import; an unchanged one gets none. Imported rows win ties with seed
+  rows by being newer. No price table of another project (LiteLLM or
+  others) is copied.
 - **Aggregation:** token and cost totals of traces, threads, projects,
   experiments and stats sum **only runs with `run_type` `llm` or
   `embedding`**. Parent runs often repeat their child's usage (observed: a
@@ -766,7 +819,7 @@ queue).
 | `evaluators` | `llm_judge` (prompt messages, output schema, model; requires a credential) or `code` (source, timeout). |
 | `evaluator_rules` | `project` (online: filter AST, sampling rate, watermark), `dataset` (every experiment of a dataset), `experiment` (one experiment). |
 | `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, rubric (feedback keys), items targeting a run (`run_id`, `trace_id`, `run_start_time`) or a thread (`project_id`, `thread_id`); status `pending`/`completed`/`skipped`. |
-| `model_prices` | Per provider and model pattern, per million tokens; workspace rows override global ones. |
+| `model_prices` | Per model pattern and optional provider, in USD per million tokens, with optional per-token-type breakdowns (`input_price_details`, `output_price_details`: JSON objects of non-negative numbers); `source` `api` (workspace rows), `seed` or `openrouter` (global rows only); added, never changed, so costs are reproducible as of a receive time; workspace rows override global ones ([section 9](#9-tokens-and-cost)). |
 | `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, workspace, priority, fairness key, rate-limit (provider) keys, attempts, `run_after`, `locked_by`/`locked_until`, unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). |
 
 ## 13. Open items
@@ -779,5 +832,5 @@ queue).
   instrumentation emits the current GenAI attributes while its Ollama
   instrumentation still emits the indexed `gen_ai.prompt.{i}.*` form). A
   correction is a new rule version, not a schema change.
-- Costs are stored only as the producer reports them; computing them from
-  `model_prices` is not built yet (either protocol).
+- Prices that depend on the prompt size (tiers) and per-request charges
+  are not modeled; the base per-token price applies.

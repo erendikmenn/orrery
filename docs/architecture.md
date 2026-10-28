@@ -270,6 +270,12 @@ come before or after them:
   write to Postgres directly (a migrated schema is required) and print one
   JSON object on stdout; `create-api-key` prints the new key there, once.
   Logs always go to stderr.
+- `orrery admin sync-prices [--url <models API>] [--from-file <path>]`
+  imports global model prices from OpenRouter's public models API (or a
+  saved response of it): a row for each model with fixed prices that has
+  no imported row yet or whose price changed, in one transaction
+  ([data model 9](contracts/data-model.md#9-tokens-and-cost)). It prints
+  how many models it read, skipped and added.
 - Planned: archive replay (`replay`) and OpenAPI export (`openapi`).
 
 Startup connects to every store and fails fast when Postgres does not
@@ -700,10 +706,9 @@ the LangSmith SDK sends the full value on every patch.
 | `is_root`, depth | `parent_run_id` is null; depth from `dotted_order` or the parent chain |
 | `thread_id` | First present of metadata `thread_id`, `session_id`, `conversation_id` (LangSmith's thread keys), OTel `session.id`, `gen_ai.conversation.id`, `langfuse.session.id` |
 | Tokens | LangSmith `usage_metadata` / `extra` token fields, OTel `gen_ai.usage.*`, OpenInference `llm.token_count.*` |
-| Cost | The cost the client reported if any; else tokens times the model price from a per-workspace price table seeded with defaults |
+| Cost | The cost the producer reported if any; else, for `llm` and `embedding` events with a model and token counts, computed at ingest from `model_prices` as of the event's receive time: the workspace's own rows win over global rows (built-in seed rows and `orrery admin sync-prices` imports from OpenRouter's public models API), cached in memory per process ([data model 9](contracts/data-model.md#9-tokens-and-cost)) |
 | `first_received_at`, `last_received_at`, `first_event_time`, `last_event_time`, `last_heartbeat_at`, `last_heartbeat_received_at`, `event_count`, `has_start` | Aggregated from events; used by rule watermarks, live views and zombie detection ([data model 5.5](contracts/data-model.md#55-derived-fields)) |
 
-**Open question:** the source and update process for default model prices.
 
 ### 6.4 ClickHouse layout
 
@@ -1407,7 +1412,9 @@ Collected from the sections above:
 5. Per-key merging of `metadata` and `tags`
    ([section 6.2](#62-run-events-and-merge-semantics)). Updates for runs not
    seen yet and producer clock skew are resolved there.
-6. Source of default model prices ([section 6.3](#63-derived-fields)).
+6. Resolved: default model prices come from a reviewed seed migration and
+   `orrery admin sync-prices`, which imports OpenRouter's public models API
+   ([section 6.3](#63-derived-fields)).
 7. Final ClickHouse sort keys, a settled-runs table and rollups
    ([section 6.4](#64-clickhouse-layout)).
 8. Content-addressed payload storage ([section 6.5](#65-payload-offload)).
