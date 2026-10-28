@@ -53,5 +53,9 @@ harness = false
 name = "otlp"
 harness = false
 
+[[bench]]
+name = "query"
+harness = false
+
 [lints]
 workspace = true
