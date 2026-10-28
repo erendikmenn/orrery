@@ -2,8 +2,9 @@
 # Runs the end-to-end test suite against a freshly built orrery.
 #
 # Starts the local databases (deploy/docker-compose.yml, left running), builds
-# and starts `orrery --role all` on a dedicated port, waits for /healthz and
-# runs the pytest tests marked `e2e`. Extra arguments are passed to pytest.
+# and starts `orrery --role all` on a dedicated port, waits for /healthz,
+# runs the pytest tests marked `e2e` (extra arguments are passed to pytest),
+# then the JS SDK tests in js/e2e.
 #
 # Tests that call an LLM read OPENROUTER_API_KEY from the environment and skip
 # cleanly when it is not set.
@@ -42,3 +43,6 @@ if [[ "${healthy}" != true ]]; then
 fi
 
 ORRERY_E2E_ENDPOINT="${endpoint}" uv run --directory python --locked pytest -m e2e "$@"
+
+pnpm --dir js/e2e install --frozen-lockfile --silent
+ORRERY_E2E_ENDPOINT="${endpoint}" pnpm --dir js/e2e test

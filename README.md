@@ -29,6 +29,7 @@ and to run calibrated decision-model evaluators on top of them.
 ```
 crates/   Rust workspace (core types, storage, metadata, ingest, API, server binary)
 python/   uv workspace: eval worker and end-to-end tests
+js/e2e/   end-to-end tests of the langsmith JS SDK (pnpm)
 ui/       React single-page app (pnpm)
 deploy/   docker compose for local ClickHouse + Postgres
 scripts/  helper scripts (e.g. check.sh)

@@ -45,7 +45,9 @@ jobs:
         with:
           node-version: "26"
           cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
+          cache-dependency-path: |
+            ui/pnpm-lock.yaml
+            js/e2e/pnpm-lock.yaml
 
       - name: scripts/check.sh (same as `just check`)
         run: scripts/check.sh
@@ -86,6 +88,16 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: python/uv.lock
+
+      # The JS SDK tests (js/e2e) run after the Python ones.
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: js/e2e/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: js/e2e/pnpm-lock.yaml
 
       - name: scripts/e2e.sh (same as `just e2e`)
         # LLM-backed tests skip cleanly when the secret is not configured.

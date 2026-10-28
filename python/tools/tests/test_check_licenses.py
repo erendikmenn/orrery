@@ -121,3 +121,10 @@ def test_ui_packages_need_installed_node_modules(tmp_path: Path) -> None:
     (tmp_path / "ui").mkdir()
     with pytest.raises(checker.NotInstalledError, match="just install"):
         list(checker.ui_packages(tmp_path))
+
+
+def test_every_pnpm_project_needs_installed_node_modules(tmp_path: Path) -> None:
+    for _, directory in checker.PNPM_PROJECTS:
+        (tmp_path / directory).mkdir(parents=True)
+    with pytest.raises(checker.NotInstalledError, match="js/e2e/node_modules"):
+        list(checker.pnpm_packages(tmp_path, "js-e2e", "js/e2e"))

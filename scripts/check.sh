@@ -26,6 +26,8 @@ install_deps() {
   uv sync --directory python --locked
   step "ui: pnpm install"
   pnpm --dir ui install --frozen-lockfile
+  step "js e2e: pnpm install"
+  pnpm --dir js/e2e install --frozen-lockfile
 }
 
 lint() {

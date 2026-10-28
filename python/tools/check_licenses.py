@@ -3,7 +3,7 @@
 Usage: python tools/check_licenses.py <repository root>
 
 The policy is ADR 0009 (an allowlist of permissive licenses) plus the
-exceptions recorded in ADR 0011. Three ecosystems are checked:
+exceptions recorded in ADR 0011. Four package sets are checked:
 
 - Rust: every package with a source in `cargo metadata --locked` (its SPDX
   `license` field; a crate with only a license file fails).
@@ -11,6 +11,8 @@ exceptions recorded in ADR 0011. Three ecosystems are checked:
   `uv run --locked` syncs from python/uv.lock (PEP 639 `License-Expression`,
   else the license classifiers, else a short `License` field).
 - UI: every package reported by `pnpm licenses list --json` in ui/.
+- JS end-to-end tests: the same for js/e2e/ (the langsmith JS SDK under
+  test and its dependencies).
 
 SPDX expressions follow ADR 0009: `OR` needs one allowed option, `AND` needs
 all parts allowed. Prints one line per violation and exits 1 if there is any.
@@ -225,16 +227,22 @@ class NotInstalledError(RuntimeError):
     """The dependencies to check are not installed."""
 
 
-def ui_packages(repo: Path) -> Iterator[Package]:
+# The pnpm projects of the repository: (ecosystem label, directory).
+PNPM_PROJECTS = (("ui", "ui"), ("js-e2e", "js/e2e"))
+
+
+def pnpm_packages(repo: Path, ecosystem: str, directory: str) -> Iterator[Package]:
+    """The packages of the pnpm project in ``directory``."""
     # pnpm reads licenses from node_modules; without it every package would
     # be reported as "Unknown".
-    if not (repo / "ui" / "node_modules").is_dir():
+    project = repo / directory
+    if not (project / "node_modules").is_dir():
         raise NotInstalledError(
-            "ui/node_modules is missing: run `just install` "
-            "(pnpm --dir ui install --frozen-lockfile) first"
+            f"{directory}/node_modules is missing: run `just install` "
+            f"(pnpm --dir {directory} install --frozen-lockfile) first"
         )
     output = subprocess.run(
-        ["pnpm", "--dir", str(repo / "ui"), "licenses", "list", "--json"],
+        ["pnpm", "--dir", str(project), "licenses", "list", "--json"],
         check=True,
         capture_output=True,
         text=True,
@@ -243,11 +251,16 @@ def ui_packages(repo: Path) -> Iterator[Package]:
         for entry in entries:
             for version in entry["versions"]:
                 yield Package(
-                    "ui",
+                    ecosystem,
                     entry["name"],
                     version,
                     None if license_name == "Unknown" else license_name,
                 )
+
+
+def ui_packages(repo: Path) -> Iterator[Package]:
+    """The packages of the UI."""
+    return pnpm_packages(repo, "ui", "ui")
 
 
 def main(argv: list[str]) -> int:
@@ -256,7 +269,9 @@ def main(argv: list[str]) -> int:
         return 2
     repo = Path(argv[1]).resolve()
     try:
-        packages = [*rust_packages(repo), *python_packages(), *ui_packages(repo)]
+        packages = [*rust_packages(repo), *python_packages()]
+        for ecosystem, directory in PNPM_PROJECTS:
+            packages.extend(pnpm_packages(repo, ecosystem, directory))
     except NotInstalledError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -268,7 +283,7 @@ def main(argv: list[str]) -> int:
         return 1
     counts = {
         ecosystem: sum(1 for p in packages if p.ecosystem == ecosystem)
-        for ecosystem in ("rust", "python", "ui")
+        for ecosystem in ("rust", "python", *(label for label, _ in PNPM_PROJECTS))
     }
     summary = ", ".join(f"{count} {ecosystem}" for ecosystem, count in counts.items())
     print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011)")

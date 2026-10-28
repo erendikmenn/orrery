@@ -1,0 +1,17 @@
+{
+  "name": "orrery-e2e-js",
+  "private": true,
+  "version": "0.1.0",
+  "description": "End-to-end tests driving the langsmith JS SDK against a running orrery",
+  "type": "module",
+  "packageManager": "pnpm@12.15.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --import ./tests/clean-env.mjs --test --test-concurrency=1 tests/"
+  },
+  "dependencies": {
+    "langsmith": "0.11.2"
+  }
+}
