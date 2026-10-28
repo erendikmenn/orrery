@@ -977,6 +977,8 @@ async fn every_response_matches_the_contract() {
         StatusCode::NOT_FOUND
     );
 
+    datasets(&r, root, attached).await;
+
     // Every operation of a later milestone answers 501.
     for operation in orrery_api::v1::operations() {
         if operation.implemented {
@@ -1011,6 +1013,351 @@ async fn every_response_matches_the_contract() {
         }
     }
     f.drop().await;
+}
+
+/// The dataset and example operations: successes and common failures.
+async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
+    let (get, post, patch, delete, put) = (
+        Method::GET,
+        Method::POST,
+        Method::PATCH,
+        Method::DELETE,
+        Method::PUT,
+    );
+    let missing = uuid::Uuid::now_v7().to_string();
+    let created = r
+        .ok(
+            post.clone(),
+            "/datasets",
+            "/datasets",
+            Some(&json!({"name": "contract", "data_type": "kv",
+                         "inputs_schema": {"type": "object"}, "metadata": {"m": 1}})),
+        )
+        .await;
+    let dataset = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["latest_version"], 0);
+    for (body, status) in [
+        (json!({"name": "contract"}), StatusCode::CONFLICT),
+        (json!({"name": ""}), StatusCode::BAD_REQUEST),
+        (
+            json!({"name": "x", "data_type": "table"}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), "/datasets", "/datasets", Some(&body))
+                .await,
+            status
+        );
+    }
+    r.ok(
+        post.clone(),
+        "/datasets",
+        "/datasets",
+        Some(&json!({"name": "contract-2"})),
+    )
+    .await;
+    let page = r
+        .ok(get.clone(), "/datasets", "/datasets?limit=1", None)
+        .await;
+    let next = page["next_cursor"].as_str().unwrap().to_owned();
+    r.ok(
+        get.clone(),
+        "/datasets",
+        &format!("/datasets?limit=1&cursor={next}&name_contains=contract"),
+        None,
+    )
+    .await;
+    let route = "/datasets/{dataset_id}";
+    r.ok(get.clone(), route, &format!("/datasets/{dataset}"), None)
+        .await;
+    assert_eq!(
+        r.status(get.clone(), route, &format!("/datasets/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    r.ok(
+        patch.clone(),
+        route,
+        &format!("/datasets/{dataset}"),
+        Some(&json!({"description": "d", "outputs_schema": null})),
+    )
+    .await;
+    assert_eq!(
+        r.status(
+            patch.clone(),
+            route,
+            &format!("/datasets/{dataset}"),
+            Some(&json!({"name": "contract-2"}))
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+
+    // Examples: a create, a create from runs, conflicts and lists.
+    let route = "/datasets/{dataset_id}/examples";
+    let (a, b) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    let written = r
+        .ok(
+            post.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples"),
+            Some(&json!({"examples": [
+                {"id": a, "inputs": {"q": 1}, "outputs": {"a": 1}, "splits": ["train"],
+                 "metadata": {"k": "v"}},
+                {"id": b, "inputs": {"q": 2}, "source_run_id": root},
+            ]})),
+        )
+        .await;
+    assert_eq!(written["version"], 1);
+    for (uri, body, status) in [
+        (
+            format!("/datasets/{dataset}/examples"),
+            json!({"examples": [{"id": a, "inputs": {}}]}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            format!("/datasets/{dataset}/examples"),
+            json!({"examples": []}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/datasets/{missing}/examples"),
+            json!({"examples": [{"inputs": {}}]}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), route, &uri, Some(&body)).await,
+            status
+        );
+    }
+    let route = "/datasets/{dataset_id}/examples/from-runs";
+    let from_runs = r
+        .ok(
+            post.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/from-runs"),
+            Some(&json!({"runs": [{"run_id": attached}], "splits": ["test"]})),
+        )
+        .await;
+    let copied = from_runs["example_ids"][0].as_str().unwrap().to_owned();
+    assert_eq!(
+        r.status(
+            post.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/from-runs"),
+            Some(&json!({"runs": [{"run_id": missing}], "use_outputs_as_reference": false})),
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/datasets/{dataset_id}/examples";
+    let listed = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples?limit=2"),
+            None,
+        )
+        .await;
+    assert_eq!(listed["version"], 2);
+    let next = listed["next_cursor"].as_str().unwrap().to_owned();
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/datasets/{dataset}/examples?limit=2&cursor={next}"),
+        None,
+    )
+    .await;
+    let old = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples?version=1&split=train"),
+            None,
+        )
+        .await;
+    assert_eq!(old["items"].as_array().unwrap().len(), 1);
+    for (query, status) in [
+        ("tag=nope", StatusCode::NOT_FOUND),
+        ("tag=a&version=1", StatusCode::BAD_REQUEST),
+        ("as_of=yesterday", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            r.status(
+                get.clone(),
+                route,
+                &format!("/datasets/{dataset}/examples?{query}"),
+                None
+            )
+            .await,
+            status,
+            "{query}"
+        );
+    }
+
+    // One example: read, patch, its attachment, delete.
+    let route = "/datasets/{dataset_id}/examples/{example_id}";
+    let read = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{a}?version=1"),
+            None,
+        )
+        .await;
+    assert_eq!(read["splits"], json!(["train"]));
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{missing}"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let patched = r
+        .ok(
+            patch.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{a}"),
+            Some(&json!({"outputs": null, "splits": ["dev"]})),
+        )
+        .await;
+    assert_eq!(patched["version"], 3);
+    assert_eq!(patched["outputs"], Value::Null);
+    assert_eq!(
+        r.status(
+            patch.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{missing}"),
+            Some(&json!({"inputs": {}}))
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/datasets/{dataset_id}/examples/{example_id}/attachments/{name}";
+    let file = r
+        .call(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{copied}/attachments/notes"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(file.bytes, b"hi");
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{copied}/attachments/other"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/datasets/{dataset_id}/examples/{example_id}";
+    assert_eq!(
+        r.status(
+            delete.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{b}"),
+            None
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(
+            delete.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples/{b}"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Versions and tags.
+    let versions = r
+        .ok(
+            get.clone(),
+            "/datasets/{dataset_id}/versions",
+            &format!("/datasets/{dataset}/versions?limit=2"),
+            None,
+        )
+        .await;
+    assert_eq!(versions["items"][0]["version"], 4);
+    assert_eq!(
+        r.status(
+            get.clone(),
+            "/datasets/{dataset_id}/versions",
+            &format!("/datasets/{missing}/versions"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/datasets/{dataset_id}/tags/{tag}";
+    let tagged = r
+        .ok(
+            put.clone(),
+            route,
+            &format!("/datasets/{dataset}/tags/prod"),
+            Some(&json!({"version": 1})),
+        )
+        .await;
+    assert_eq!(tagged["tags"], json!(["prod"]));
+    for (tag, body, status) in [
+        ("latest", json!({"version": 1}), StatusCode::BAD_REQUEST),
+        ("prod", json!({"version": 99}), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            r.status(
+                put.clone(),
+                route,
+                &format!("/datasets/{dataset}/tags/{tag}"),
+                Some(&body)
+            )
+            .await,
+            status
+        );
+    }
+    r.ok(
+        get.clone(),
+        "/datasets/{dataset_id}/examples",
+        &format!("/datasets/{dataset}/examples?tag=prod"),
+        None,
+    )
+    .await;
+    for status in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+        assert_eq!(
+            r.status(
+                delete.clone(),
+                route,
+                &format!("/datasets/{dataset}/tags/prod"),
+                None
+            )
+            .await,
+            status
+        );
+    }
+    for status in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+        assert_eq!(
+            r.status(
+                delete.clone(),
+                "/datasets/{dataset_id}",
+                &format!("/datasets/{dataset}"),
+                None
+            )
+            .await,
+            status
+        );
+    }
 }
 
 #[test]

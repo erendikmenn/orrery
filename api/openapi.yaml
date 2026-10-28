@@ -1138,6 +1138,47 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /datasets/{dataset_id}/examples/{example_id}/attachments/{name}:
+    parameters:
+      - $ref: '#/components/parameters/DatasetIdPath'
+      - name: example_id
+        in: path
+        required: true
+        description: Example id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - name: name
+        in: path
+        required: true
+        description: Attachment name.
+        schema:
+          type: string
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Examples]
+      operationId: getExampleAttachment
+      summary: Download an example attachment
+      description: |
+        The attachment of the example as of the requested version (the
+        latest by default), as a download like run attachments
+        (`Content-Disposition: attachment`, `nosniff`, a sandboxing
+        `Content-Security-Policy`, never cached).
+      parameters:
+        - $ref: '#/components/parameters/AsOfVersion'
+        - $ref: '#/components/parameters/AsOfTag'
+        - $ref: '#/components/parameters/AsOfTime'
+      responses:
+        '200':
+          description: The attachment bytes, with the stored content type.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /experiments:
     get:

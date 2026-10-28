@@ -1,14 +1,16 @@
 //! orrery's own API, mounted at `/api/v1` (`api/openapi.yaml`).
 //!
 //! Every operation of the contract is routed: implemented ones by their
-//! handlers, the others (the next milestones' datasets, experiments,
-//! evaluators, rules, annotation queues, credentials and the worker API)
+//! handlers, the others (the next milestones' experiments, evaluators,
+//! rules, annotation queues, credentials and the worker API)
 //! by [`not_implemented`], which answers 501 with an `Error`
 //! body. [`operations`] lists them all, so a test can hold the router to
 //! the contract. Unknown paths under the prefix are 404, known paths with
 //! another method 405, both with an `Error` body.
 
 pub mod api_keys;
+pub mod datasets;
+pub mod examples;
 pub mod extract;
 pub mod feedback;
 pub mod feedback_configs;
@@ -92,6 +94,11 @@ impl Routes {
     fn later(self, method: &Method, path: &'static str) -> Self {
         self.add(method, path, not_implemented, false)
     }
+
+    /// The operations `group` adds.
+    fn with(self, group: fn(Self) -> Self) -> Self {
+        group(self)
+    }
 }
 
 /// Every operation of the API with its handler.
@@ -141,20 +148,7 @@ fn table() -> Routes {
             "/feedback-configs/{feedback_key}",
             feedback_configs::delete,
         )
-        .later(get, "/datasets")
-        .later(post, "/datasets")
-        .later(get, "/datasets/{dataset_id}")
-        .later(patch, "/datasets/{dataset_id}")
-        .later(delete, "/datasets/{dataset_id}")
-        .later(get, "/datasets/{dataset_id}/versions")
-        .later(put, "/datasets/{dataset_id}/tags/{tag}")
-        .later(delete, "/datasets/{dataset_id}/tags/{tag}")
-        .later(get, "/datasets/{dataset_id}/examples")
-        .later(post, "/datasets/{dataset_id}/examples")
-        .later(post, "/datasets/{dataset_id}/examples/from-runs")
-        .later(get, "/datasets/{dataset_id}/examples/{example_id}")
-        .later(patch, "/datasets/{dataset_id}/examples/{example_id}")
-        .later(delete, "/datasets/{dataset_id}/examples/{example_id}")
+        .with(dataset_routes)
         .later(get, "/experiments")
         .later(post, "/experiments")
         .later(get, "/experiments/{experiment_id}")
@@ -194,6 +188,57 @@ fn table() -> Routes {
         .later(post, "/worker/jobs/{job_id}/heartbeat")
         .later(post, "/worker/jobs/{job_id}/complete")
         .later(get, "/worker/jobs/{job_id}/credential")
+}
+
+/// The dataset and example operations.
+fn dataset_routes(routes: Routes) -> Routes {
+    let (get, post, put, patch, delete) = (
+        &Method::GET,
+        &Method::POST,
+        &Method::PUT,
+        &Method::PATCH,
+        &Method::DELETE,
+    );
+    routes
+        .serve(get, "/datasets", datasets::list)
+        .serve(post, "/datasets", datasets::create)
+        .serve(get, "/datasets/{dataset_id}", datasets::get)
+        .serve(patch, "/datasets/{dataset_id}", datasets::update)
+        .serve(delete, "/datasets/{dataset_id}", datasets::delete)
+        .serve(get, "/datasets/{dataset_id}/versions", datasets::versions)
+        .serve(put, "/datasets/{dataset_id}/tags/{tag}", datasets::put_tag)
+        .serve(
+            delete,
+            "/datasets/{dataset_id}/tags/{tag}",
+            datasets::delete_tag,
+        )
+        .serve(get, "/datasets/{dataset_id}/examples", examples::list)
+        .serve(post, "/datasets/{dataset_id}/examples", examples::create)
+        .serve(
+            post,
+            "/datasets/{dataset_id}/examples/from-runs",
+            examples::from_runs,
+        )
+        .serve(
+            get,
+            "/datasets/{dataset_id}/examples/{example_id}",
+            examples::get,
+        )
+        .serve(
+            patch,
+            "/datasets/{dataset_id}/examples/{example_id}",
+            examples::update,
+        )
+        .serve(
+            delete,
+            "/datasets/{dataset_id}/examples/{example_id}",
+            examples::delete,
+        )
+        .serve(
+            get,
+            "/datasets/{dataset_id}/examples/{example_id}/attachments/{name}",
+            examples::attachment,
+        )
 }
 
 /// Every operation of the API, implemented or not.

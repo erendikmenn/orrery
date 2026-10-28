@@ -1309,3 +1309,130 @@ async fn feedback_of_another_workspace_is_not_found() {
     assert_eq!(answer.body["score"], 1.0);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn datasets_of_another_workspace_are_not_found() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let created = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/datasets",
+            key,
+            Some(&json!({"name": "private"})),
+        ),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let dataset = created.body["id"].as_str().unwrap().to_owned();
+    let written = send(
+        &router,
+        request(
+            Method::POST,
+            &format!("/api/v1/datasets/{dataset}/examples"),
+            key,
+            Some(&json!({"examples": [{"inputs": {"q": 1}}]})),
+        ),
+    )
+    .await;
+    assert_eq!(written.status, StatusCode::CREATED, "{}", written.body);
+    let example = written.body["example_ids"][0].as_str().unwrap().to_owned();
+
+    let org = f.pg.meta.organizations().create("other").await.unwrap();
+    let workspace =
+        f.pg.meta
+            .workspaces()
+            .create(org.id, "other")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let other =
+        f.pg.meta
+            .api_keys()
+            .create(&workspace.scope(), "other", None)
+            .await
+            .unwrap()
+            .key
+            .expose()
+            .clone();
+    let other = Some(other.as_str());
+    let base = format!("/api/v1/datasets/{dataset}");
+    for (method, uri, body) in [
+        (Method::GET, base.clone(), None),
+        (Method::PATCH, base.clone(), Some(json!({"name": "mine"}))),
+        (Method::GET, format!("{base}/versions"), None),
+        (
+            Method::PUT,
+            format!("{base}/tags/prod"),
+            Some(json!({"version": 1})),
+        ),
+        (Method::DELETE, format!("{base}/tags/prod"), None),
+        (Method::GET, format!("{base}/examples"), None),
+        (
+            Method::POST,
+            format!("{base}/examples"),
+            Some(json!({"examples": [{"inputs": {}}]})),
+        ),
+        (
+            Method::POST,
+            format!("{base}/examples/from-runs"),
+            Some(json!({"runs": [{"run_id": uuid::Uuid::now_v7()}]})),
+        ),
+        (Method::GET, format!("{base}/examples/{example}"), None),
+        (
+            Method::PATCH,
+            format!("{base}/examples/{example}"),
+            Some(json!({"inputs": {}})),
+        ),
+        (Method::DELETE, format!("{base}/examples/{example}"), None),
+        (Method::DELETE, base.clone(), None),
+    ] {
+        let answer = send(&router, request(method.clone(), &uri, other, body.as_ref())).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+    let listed = send(
+        &router,
+        request(Method::GET, "/api/v1/datasets", other, None),
+    )
+    .await;
+    assert_eq!(listed.body["items"], json!([]));
+    // The same example id is free in the other workspace.
+    let mine = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/datasets",
+            other,
+            Some(&json!({"name": "private"})),
+        ),
+    )
+    .await;
+    let mine = mine.body["id"].as_str().unwrap().to_owned();
+    let reused = send(
+        &router,
+        request(
+            Method::POST,
+            &format!("/api/v1/datasets/{mine}/examples"),
+            other,
+            Some(&json!({"examples": [{"id": example, "inputs": {}}]})),
+        ),
+    )
+    .await;
+    assert_eq!(reused.status, StatusCode::CREATED, "{}", reused.body);
+    // The owner's dataset is untouched.
+    let answer = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("{base}/examples/{example}"),
+            key,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.body["inputs"], json!({"q": 1}));
+    f.drop().await;
+}
