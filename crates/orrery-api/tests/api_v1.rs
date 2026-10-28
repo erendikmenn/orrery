@@ -341,3 +341,95 @@ async fn projects_are_created_listed_patched_and_deleted() {
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn project_stats_count_roots_errors_and_model_usage() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let mut posts = Vec::new();
+    for (i, failed) in [false, true, false].into_iter().enumerate() {
+        let root = orrery_core::ids::RunId::new_v7();
+        let start = support::ago(600 - i64::try_from(i).unwrap() * 60);
+        let root_run = support::root_run(root, start, "stats", "root", "chain");
+        let order = root_run["dotted_order"].as_str().unwrap().to_owned();
+        let llm = support::child_run(
+            &support::Child {
+                id: orrery_core::ids::RunId::new_v7(),
+                trace: root,
+                parent: root,
+                parent_order: &order,
+                start,
+            },
+            "stats",
+            "llm",
+            "llm",
+        );
+        posts.push(support::ended(llm, 100, &support::usage(6, 4), None));
+        let error = failed.then_some("boom");
+        posts.push(support::ended(root_run, 200, &json!({"ok": true}), error));
+    }
+    f.ingest_batch(&router, &json!({ "post": posts })).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "stats")
+            .await
+            .unwrap()
+            .unwrap();
+    let range = |from: i64, to: i64| {
+        format!(
+            "from={}&to={}",
+            support::ago(from).to_rfc3339().replace('+', "%2B"),
+            support::ago(to).to_rfc3339().replace('+', "%2B"),
+        )
+    };
+    let base = format!("/api/v1/projects/{}/stats", project.id);
+    let uri = format!("{base}?{}&interval=15m", range(3_600, -60));
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let totals = &answer.body["totals"];
+    assert_eq!(totals["run_count"], 3);
+    assert_eq!(totals["error_count"], 1);
+    assert_eq!(totals["total_tokens"], 30);
+    assert_eq!(totals["prompt_tokens"], 18);
+    assert_eq!(answer.body["interval"], "15m");
+    assert_eq!(answer.body["project_id"], project.id.to_string());
+    let buckets = answer.body["buckets"].as_array().unwrap();
+    assert!(buckets.len() >= 4);
+    let counted: u64 = buckets
+        .iter()
+        .map(|b| b["run_count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, 3);
+    let uri = format!("{base}?{}&root_only=false", range(3_600, -60));
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.body["totals"]["run_count"], 6);
+    assert_eq!(answer.body["interval"], "1h");
+
+    for bad in [
+        String::new(),
+        range(60, 3_600),
+        format!("{}&interval=2h", range(3_600, 0)),
+        format!("{}&interval=1m", range(86_400 * 30, 0)),
+        "from=yesterday&to=today".to_owned(),
+    ] {
+        let uri = format!("{base}?{bad}");
+        let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}: {}",
+            answer.body
+        );
+    }
+    let uri = format!(
+        "/api/v1/projects/{}/stats?{}",
+        orrery_core::ids::ProjectId::new_v7(),
+        range(3_600, 0)
+    );
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    f.drop().await;
+}

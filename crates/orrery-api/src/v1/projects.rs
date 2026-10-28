@@ -1,4 +1,5 @@
-//! Projects (`api/openapi.yaml`, tag Projects).
+//! Projects (`api/openapi.yaml`, tag Projects) and their statistics (tag
+//! Stats).
 //!
 //! A project's `metadata` is the `metadata` object of its LangSmith
 //! session `extra`; the rest of `extra` (SDK settings, orrery's progress
@@ -15,6 +16,7 @@ use orrery_core::error::{ErrorCode, ValidationError};
 use orrery_core::ids::{DatasetId, ProjectId, WorkspaceScope};
 use orrery_core::page::{default_page_size, validate_limit};
 use orrery_core::patch::{self, Patch};
+use orrery_core::stats::{StatsInterval, StatsQuery};
 use orrery_core::time::Timestamp;
 use orrery_meta::{
     NewProject, PROJECT_NAME_CONSTRAINT, Project, ProjectFilter, ProjectKind, ProjectUpdate,
@@ -272,4 +274,41 @@ pub async fn delete(
     } else {
         Err(ApiError::not_found("project"))
     }
+}
+
+/// The query of `GET /projects/{project_id}/stats`.
+#[derive(Deserialize)]
+pub struct StatsParams {
+    from: Timestamp,
+    to: Timestamp,
+    #[serde(default)]
+    interval: StatsInterval,
+    #[serde(default = "yes")]
+    root_only: bool,
+}
+
+const fn yes() -> bool {
+    true
+}
+
+/// `GET /projects/{project_id}/stats`.
+pub async fn stats(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Path(project_id): Path<String>,
+    ApiQuery(params): ApiQuery<StatsParams>,
+) -> Result<Response, ApiError> {
+    let project = live_project(&state, tenant.scope(), &project_id).await?;
+    let query = StatsQuery {
+        from: params.from,
+        to: params.to,
+        interval: params.interval,
+        root_only: params.root_only,
+    };
+    query.validate()?;
+    let project_stats = state
+        .storage()
+        .project_stats(tenant.scope(), project.id, &query)
+        .await?;
+    Ok(Json(project_stats).into_response())
 }

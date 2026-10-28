@@ -113,7 +113,7 @@ fn table() -> Routes {
         .later(get, "/traces/{trace_id}")
         .later(post, "/projects/{project_id}/threads/query")
         .later(get, "/projects/{project_id}/threads/{thread_id}")
-        .later(get, "/projects/{project_id}/stats")
+        .serve(get, "/projects/{project_id}/stats", projects::stats)
         .later(get, "/feedback")
         .later(post, "/feedback")
         .later(get, "/feedback/{feedback_id}")

@@ -236,3 +236,21 @@ pub fn child_run(child: &Child<'_>, project: &str, name: &str, run_type: &str) -
         "inputs": {"prompt": name},
     })
 }
+
+/// `run` ended after `millis` with `outputs` (and `error`, if given).
+pub fn ended(mut run: Value, millis: i64, outputs: &Value, error: Option<&str>) -> Value {
+    let start = Timestamp::parse(run["start_time"].as_str().unwrap()).unwrap();
+    run["end_time"] = json!(start.saturating_add_micros(millis * 1_000).to_rfc3339());
+    run["outputs"] = outputs.clone();
+    if let Some(error) = error {
+        run["error"] = json!(error);
+    }
+    run
+}
+
+/// Outputs reporting token usage.
+pub fn usage(input: u64, output: u64) -> Value {
+    json!({"answer": "ok", "usage_metadata": {
+        "input_tokens": input, "output_tokens": output, "total_tokens": input + output,
+    }})
+}
