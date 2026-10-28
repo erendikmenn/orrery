@@ -7,6 +7,17 @@ use crate::error::MetaError;
 use crate::projects::Projects;
 use crate::tenancy::{Organizations, Workspaces};
 
+/// The connections of the metadata store's pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolStats {
+    /// Open connections, idle or in use.
+    pub open: u32,
+    /// Idle connections.
+    pub idle: usize,
+    /// The most connections the pool opens.
+    pub max: u32,
+}
+
 /// The metadata store: a Postgres connection pool and the repositories
 /// over it. Cheap to clone; every clone shares the pool.
 #[derive(Clone, Debug)]
@@ -23,6 +34,15 @@ impl MetaStore {
     /// The connection pool, for the job queue, which shares it.
     pub const fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The pool's connections: open, idle and the limit.
+    pub fn pool_stats(&self) -> PoolStats {
+        PoolStats {
+            open: self.pool.size(),
+            idle: self.pool.num_idle(),
+            max: self.pool.options().get_max_connections(),
+        }
     }
 
     /// Checks that Postgres answers.

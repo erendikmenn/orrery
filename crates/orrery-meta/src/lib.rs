@@ -46,7 +46,7 @@ pub use projects::{
     PROJECT_DATASET_VERSION_CONSTRAINT, PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project,
     ProjectFilter, ProjectKind, ProjectUpdate, Projects,
 };
-pub use store::MetaStore;
+pub use store::{MetaStore, PoolStats};
 pub use tenancy::{
     Organization, Organizations, WORKSPACE_NAME_CONSTRAINT, WORKSPACE_ORGANIZATION_CONSTRAINT,
     Workspace, Workspaces,
