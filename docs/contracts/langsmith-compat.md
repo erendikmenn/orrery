@@ -769,7 +769,9 @@ example client side, so it needs no endpoint of its own.
 map `attachment.<name>` to `{presigned_url, mime_type}`. Both SDKs download
 every listed attachment eagerly: on `read_example`, `list_examples` (which
 `evaluate()` calls with `inline_s3_urls=true`), `read_run` and `list_runs`,
-whose default `select` includes `s3_urls`.
+whose default `select` includes `s3_urls` in Python (JS `listRuns` returns
+them when `select` names `s3_urls`; JS refuses attachment names with
+periods).
 
 What the SDKs do with `presigned_url` rules out relative paths and API-key
 authentication:
