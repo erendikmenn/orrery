@@ -895,23 +895,77 @@ time range (as in LangSmith, which locates runs by the same fields).
   (copied inside the blob store); `use_source_run_attachments` copies the
   named ones only.
 - **Experiment:** a `projects` row with `kind = 'experiment'`,
-  `reference_dataset_id` and `reference_dataset_version` (the dataset's
-  latest version at creation, re-resolved when the SDK later sets
-  `extra.metadata.dataset_version`). Its **root runs carry
-  `reference_example_id`**; with repetitions, several root runs share one
-  example.
+  `reference_dataset_id` (a live dataset of the workspace when it is
+  created) and `reference_dataset_version` (the dataset's latest version
+  at creation, none while it has no version; re-resolved to the newest
+  version created at or before `extra.metadata.dataset_version` whenever
+  an update sets that key to a time, as the SDK's final PATCH does). Its
+  **root runs carry `reference_example_id`**; with repetitions, several
+  root runs share one example. The progress hints the SDK sends at
+  creation (`num_examples`, `num_repetitions`, `evaluator_keys`) are kept
+  in `extra.__progress`, which orrery owns (clients cannot write it); the
+  SDK's final PATCH adds `ended_at` there
+  ([langsmith-compat 5](langsmith-compat.md#5-projects-sessions-p1)).
+  Experiments are created by the SDK's `evaluate()` for now; orrery's own
+  runner (`POST /api/v1/experiments`) needs the job queue and the worker.
+- **Experiment status.** The SDKs never set `end_time`, so the status the
+  orrery API reports is derived from run activity, where an experiment's
+  *last activity* is the latest server receive time of an event of its
+  runs (its creation time without runs), so producer clocks do not
+  matter:
+  1. `finished` when the project has an `end_time`;
+  2. else `running` when one of its root runs is open (neither ended nor
+     failed) and its last activity is less than **1 hour** old (an open
+     root run silent for longer is abandoned; heartbeats will count as
+     activity);
+  3. else `finished` when the SDK ended it (`extra.__progress.ended_at`
+     is set): no root run is open at this point, so runs the SDK still
+     had queued when its final PATCH arrived reopen the experiment until
+     they end;
+  4. else `running` when its last activity is less than **5 minutes**
+     old (an experiment between two examples, or a client that does not
+     send the final PATCH);
+  5. else `finished`.
+
+  Once finished without a stored `end_time`, its end time is the latest
+  end time of its root runs.
 - **Evaluator runs** are separate traces in the workspace's tracing project
   named **`evaluators`**, for the SDK's `evaluate()` and for orrery's own
   evaluator jobs alike (created on first use, like any project named by a
   run); feedback links to them through `source_run_id`. Runs written by a job
   carry `extra.metadata.orrery_job_id`, and online rules skip such runs, so a
   rule on the `evaluators` project cannot feed itself.
-- **Comparison:** experiments on one dataset version are compared per
-  `reference_example_id`: each experiment's root runs for that example
-  (outputs, latency, tokens, cost, status) and their feedback, plus
-  per-experiment aggregates (feedback stats of the root runs, stats of the
-  project-level summary feedback that `evaluate()` writes with `run_id`
-  null, latency p50/p99, error rate, tokens, cost), computed in ClickHouse.
+- **Experiment aggregates** (computed in ClickHouse over every start time
+  a run of the experiment can have, as LangSmith session stats are):
+  `run_count` (its root runs that carry a `reference_example_id`),
+  `error_count` and `error_rate` of those, their latency p50 and p99 (the
+  deterministic quantiles of project stats), `example_count` (the distinct
+  examples they reference), tokens and cost summed over its model runs
+  (the totals of its traces), `feedback_stats` (feedback on those root
+  runs, per key as in [section 10](#10-feedback)) and
+  `summary_feedback_stats` (the project-level feedback that summary
+  evaluators write with `run_id` null). `repetitions` is the SDK's
+  `num_repetitions` (1 when not given).
+- **Comparison:** experiments on one dataset (1 to 10) are compared per
+  `reference_example_id`, computed in ClickHouse:
+  - **Rows** are the examples that a root run of at least one of them
+    references, ordered by example id (UUID byte order) and paged with a
+    cursor after the last example id of a page (1 to 200 rows).
+  - **Per experiment and row:** its root runs for that example, earliest
+    first by start time and id (at most 100 per experiment and example),
+    each with its status, outputs and error previews (the first 2,048
+    characters), latency, tokens and cost (its trace's totals, the root
+    run's rollup) and its feedback entries per key (newest first, at most
+    50 per key), with the evaluator run each came from.
+  - **Example previews:** the example's inputs and reference outputs (the
+    first 2,048 characters of their JSON text) at the comparison's
+    version, the newest `reference_dataset_version` of the compared
+    experiments (the dataset's latest when none has one): the revision
+    valid at that version, else the example's newest revision before it,
+    else its first. Null for an example that is not in the dataset, for a
+    deleted dataset, and for offloaded values (over 64 KiB).
+  - **Aggregates** of each experiment as above, on every page. A
+    `feedback_keys` list restricts the feedback of rows and aggregates.
 
 ## 12. Postgres schema
 

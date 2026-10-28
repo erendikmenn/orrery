@@ -663,6 +663,11 @@ sequenceDiagram
 
 - Comparison aggregates are computed server side in ClickHouse, never in the
   browser (Braintrust hit browser memory limits doing this client side).
+  Rows, aggregates, the derived experiment status and their limits are
+  specified in [data model section 11](contracts/data-model.md#11-datasets-examples-and-experiments).
+- orrery's runner (`POST /api/v1/experiments`) needs the job queue and the
+  eval worker; it answers 501 until they exist (next milestone), and
+  experiments come from the SDK's `evaluate()` meanwhile.
 - **Open question:** which target kinds orrery's own runner supports in v1.
   Proposed: an OpenAI-compatible chat target (message template + model +
   provider credential); an HTTP endpoint target later.

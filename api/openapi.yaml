@@ -1194,6 +1194,10 @@ paths:
             $ref: '#/components/schemas/Uuid'
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
+      description: |
+        Experiments of the workspace (projects of kind `experiment`), newest
+        first by creation, each with its aggregates over all its runs. The
+        experiments of a deleted dataset are listed too.
       responses:
         '200':
           description: A page of experiments, newest first.
@@ -1214,6 +1218,10 @@ paths:
         target job per example and repetition, and evaluator jobs for the
         resulting runs. Experiments run by the LangSmith SDK's `evaluate()`
         appear in the same list.
+
+        Not implemented yet (501): the runner needs the job queue and the
+        eval worker of the next milestone. Experiments are created by the
+        LangSmith SDK's `evaluate()` until then.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -1250,6 +1258,7 @@ paths:
       tags: [Experiments]
       operationId: getExperiment
       summary: Get an experiment
+      description: A project of another kind, or of another workspace, is 404.
       responses:
         '200':
           description: The experiment with aggregates.
@@ -1270,6 +1279,13 @@ paths:
         Side-by-side results per dataset example for experiments on the same
         dataset, with per-experiment aggregates. Rows are ordered by example
         id and paginated; aggregates are computed over all rows, server side.
+
+        A row is an example that a root run of at least one of the
+        experiments references (`reference_example_id`); experiments without
+        a run for it have an empty list. Every id must name an experiment of
+        the workspace (404 otherwise); experiments on different datasets are
+        400. An id given twice counts once. See
+        `docs/contracts/data-model.md` section 11 for the rules.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -3605,30 +3621,45 @@ components:
           $ref: '#/components/schemas/JsonObject'
     ExperimentAggregates:
       type: object
-      required: [run_count, error_count]
+      description: |
+        Over every run of the experiment (every start time one can have).
+        Runs, errors and latencies count its root runs that reference an
+        example; tokens and cost sum its model runs (`llm`, `embedding`),
+        which are the totals of its traces.
+      required: [run_count, error_count, error_rate, latency_p50_ms, latency_p99_ms, prompt_tokens, completion_tokens, total_tokens, total_cost, feedback_stats, summary_feedback_stats]
       properties:
         run_count:
           type: integer
           description: Root runs with a reference example.
         error_count:
           type: integer
+          description: Those of them that failed.
+        error_rate:
+          type: [number, 'null']
+          description: error_count / run_count; null without runs.
         latency_p50_ms:
           type: [number, 'null']
+          description: Over the ended root runs counted (deterministic sample of 8,192 above that many).
         latency_p99_ms:
           type: [number, 'null']
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
         total_tokens:
-          type: [integer, 'null']
+          type: integer
         total_cost:
           type: [number, 'null']
+          description: In USD; null when no model run has a cost (unknown, not 0).
         feedback_stats:
-          description: Feedback on the experiment's root runs, per key.
+          description: Feedback on the experiment's root runs that reference an example, per key.
           $ref: '#/components/schemas/FeedbackStats'
         summary_feedback_stats:
           description: Project-level feedback on the experiment itself (`run_id` null), per key, such as the scores of the SDK's summary evaluators.
           $ref: '#/components/schemas/FeedbackStats'
     Experiment:
       type: object
-      required: [id, name, dataset_id, runner, start_time, metadata, example_count, aggregates]
+      required: [id, name, dataset_id, runner, status, start_time, end_time, metadata, repetitions, evaluator_keys, example_count, aggregates]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -3640,21 +3671,44 @@ components:
           $ref: '#/components/schemas/Uuid'
         dataset_version:
           type: [integer, 'null']
+          description: The dataset version it ran on (`reference_dataset_version`); null when the dataset had no version.
         runner:
           type: string
           enum: [sdk, orrery]
+          description: '`sdk` for experiments of the LangSmith SDK''s `evaluate()`; `orrery` is reserved for orrery''s own runner.'
         status:
           type: string
           enum: [running, finished]
-          description: For orrery-run experiments, from the job states; SDK experiments are `finished` once no run is open.
+          description: |
+            Derived, since the SDKs never set an end time
+            (`docs/contracts/data-model.md` section 11): `finished` with an
+            `end_time`; else `running` while a root run is open and the
+            experiment had run activity within the last hour; else
+            `finished` once the SDK's final PATCH has arrived; else
+            `running` within 5 minutes of its last run activity (or its
+            creation), `finished` after.
         start_time:
           $ref: '#/components/schemas/Timestamp'
         end_time:
+          description: The stored end time, else, once finished, the latest end time of its root runs.
           $ref: '#/components/schemas/NullableTimestamp'
         metadata:
           $ref: '#/components/schemas/JsonObject'
+        repetitions:
+          type: integer
+          minimum: 1
+          description: Runs per example the experiment was started with (the SDK's `num_repetitions`; 1 when not given).
+        evaluator_keys:
+          type: array
+          description: The feedback keys its evaluators produce, as the SDK announced them (may be empty).
+          items:
+            type: string
+        planned_example_count:
+          type: [integer, 'null']
+          description: The examples the SDK announced it would run (`num_examples`).
         example_count:
           type: integer
+          description: Distinct examples its root runs reference.
         aggregates:
           $ref: '#/components/schemas/ExperimentAggregates'
     ExperimentPage:
@@ -3679,6 +3733,7 @@ components:
             $ref: '#/components/schemas/Uuid'
         feedback_keys:
           type: array
+          maxItems: 100
           description: Only these keys in rows and aggregates (all by default).
           items:
             type: string
@@ -3691,7 +3746,7 @@ components:
           default: 50
     ComparisonFeedback:
       type: object
-      required: [feedback_id, score]
+      required: [feedback_id, score, value, comment, source_run_id]
       properties:
         feedback_id:
           $ref: '#/components/schemas/Uuid'
@@ -3702,10 +3757,11 @@ components:
         comment:
           type: [string, 'null']
         source_run_id:
+          description: The evaluator run that produced it (the SDK's `__run`).
           $ref: '#/components/schemas/NullableUuid'
     ComparisonRun:
       type: object
-      required: [run_id, trace_id, status]
+      required: [run_id, trace_id, status, start_time, outputs_preview, error_preview, latency_ms, total_tokens, total_cost, feedback]
       properties:
         run_id:
           $ref: '#/components/schemas/Uuid'
@@ -3713,46 +3769,58 @@ components:
           $ref: '#/components/schemas/Uuid'
         status:
           $ref: '#/components/schemas/RunStatus'
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
         outputs_preview:
           type: [string, 'null']
+          description: The first 2,048 characters of the outputs' JSON text.
         error_preview:
           type: [string, 'null']
         latency_ms:
           type: [number, 'null']
         total_tokens:
           type: [integer, 'null']
+          description: The trace's total over its model runs (the root run's rollup); null when unknown.
         total_cost:
           type: [number, 'null']
         feedback:
           type: object
-          description: Feedback on the run per key.
+          description: Feedback on the run per key, newest first (at most 50 per key).
           additionalProperties:
             type: array
             items:
               $ref: '#/components/schemas/ComparisonFeedback'
     ComparisonRow:
       type: object
-      required: [example_id, inputs_preview, results]
+      required: [example_id, inputs_preview, reference_outputs_preview, results]
       properties:
         example_id:
           $ref: '#/components/schemas/Uuid'
         inputs_preview:
-          type: string
+          type: [string, 'null']
+          description: The first 2,048 characters of the example's inputs (JSON text) at the comparison's dataset version; null when the example is not in the dataset (or the dataset is deleted) and when the inputs are offloaded (over 64 KiB).
         reference_outputs_preview:
           type: [string, 'null']
+          description: Likewise for its reference outputs; also null without them.
         results:
           type: object
-          description: Root runs per experiment id (several with repetitions; empty if the experiment has no run for the example).
+          description: Root runs per experiment id, earliest first (several with repetitions, at most 100 per experiment; empty if the experiment has no run for the example). Every compared experiment has a key.
           additionalProperties:
             type: array
             items:
               $ref: '#/components/schemas/ComparisonRun'
     ExperimentComparison:
       type: object
-      required: [experiments, rows, next_cursor]
+      required: [dataset_id, dataset_version, experiments, rows, next_cursor]
       properties:
+        dataset_id:
+          $ref: '#/components/schemas/Uuid'
+        dataset_version:
+          type: [integer, 'null']
+          description: The version the example previews are read at, the newest of the experiments' (the latest when none has one).
         experiments:
           type: array
+          description: The compared experiments, in the requested order, with aggregates over all rows.
           items:
             $ref: '#/components/schemas/Experiment'
         rows:

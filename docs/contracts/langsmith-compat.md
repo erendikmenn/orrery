@@ -1019,19 +1019,32 @@ noted):
 8. **End**: `PATCH /sessions/{experiment id}` with `{name: null, description:
    null, end_time: null, extra: {metadata: {…previous…, dataset_version:
    <max example modified_at>, dataset_splits: ["base", …]}}}`. The SDKs do
-   **not** set `end_time`; orrery derives "finished" from run activity.
-   `extra.__progress` survives this PATCH (section 5).
+   **not** set `end_time`; orrery derives "finished" from run activity and
+   this PATCH ([data-model.md 11](data-model.md#11-datasets-examples-and-experiments)).
+   `extra.__progress` survives this PATCH (section 5). The PATCH can
+   arrive before the last batches of runs (the SDKs send runs from a
+   background queue), so the status rule does not trust it while a root
+   run is open.
 9. Results stay client side (`ExperimentResults`); `client.flush()` /
    `awaitPendingTraceBatches()` drains the queue.
 
 Reading experiments back (also P1):
 
-- `evaluate(target=<existing experiment>, …)` and `get_test_results` load
-  runs with **`POST /runs/query`** `{session: [<id>], is_root: true, select:
-  [...]}` (cursor-paginated) and examples with
+- `evaluate(target=<existing experiment>, …)` loads runs with
+  **`POST /runs/query`** `{session: [<id>], is_root: true}`
+  (cursor-paginated) and examples with
   `GET /examples?dataset=<reference_dataset_id>&as_of=<metadata.dataset_version>`;
-  `GET /sessions/{id}` or `?name=` resolves the experiment.
-- The UI's comparison view uses orrery's API, not these endpoints.
+  `GET /sessions/{id}` or `?name=` resolves the experiment. Its evaluator
+  feedback goes to the existing root runs, and it ends with the same final
+  PATCH.
+- `get_test_results` (Python, needs pandas) loads the root runs with
+  `POST /runs/query` `{session, is_root: true, select: [id,
+  reference_example_id, inputs, outputs, error, feedback_stats,
+  start_time, end_time]}` and their examples with
+  `GET /examples?id=…&id=…` (50 at a time).
+- `list_projects(reference_dataset_id=…)` is `GET /sessions?reference_dataset=<id>`.
+- The UI's comparison view uses orrery's API (`/api/v1/experiments`,
+  `POST /api/v1/experiments/compare`), not these endpoints.
 
 P2: `evaluate_comparative` (`POST /datasets/comparative` returning a
 `ComparativeExperiment`; feedback with `comparative_experiment_id` /
@@ -1226,7 +1239,14 @@ JS SDK at the versions above and cover, against a real orrery:
    `OPENROUTER_API_KEY`): experiment project, `reference_example_id`, the
    `evaluators` project, feedback with `__run`, summary feedback, the final
    PATCH, and `evaluate()` on the existing experiment through
-   `/runs/query`.
+   `/runs/query`. Python `evaluate()` and `aevaluate()` and JS
+   `evaluate()`, with a target calling OpenRouter, a client-side LLM judge
+   calling OpenRouter, a code evaluator, a summary evaluator and
+   `num_repetitions=2`, read back through the SDKs (`get_test_results`
+   included) and through `/api/v1/experiments` and
+   `/api/v1/experiments/compare`. **Pending (next milestone):** the
+   orrery-side judge, which needs the job queue and the eval worker; the
+   client-side judge covers the SDK path meanwhile.
 7. Distributed tracing: a child posted from a second process before its
    parent.
 8. `create_run(..., project_name="X")` followed by a batched
