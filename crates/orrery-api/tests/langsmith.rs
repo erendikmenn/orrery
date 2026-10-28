@@ -282,12 +282,43 @@ async fn authentication_and_unimplemented_endpoints() {
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
         assert!(body["detail"].is_string(), "{path}");
     }
+    // Other methods of served paths: P2 endpoints that match a served
+    // path (`get_run_stats`, JS `listGroupRuns`) and wrong methods.
+    let run = RunId::new_v7().to_string();
+    for (method, path) in [
+        ("POST", "/langsmith/runs/stats".to_owned()),
+        ("POST", "/langsmith/runs/group".to_owned()),
+        ("POST", "/langsmith/runs/rules".to_owned()),
+        ("DELETE", format!("/langsmith/runs/{run}")),
+        ("POST", "/langsmith/info".to_owned()),
+        ("GET", "/langsmith/runs/multipart".to_owned()),
+        ("GET", "/langsmith/otel/v1/traces".to_owned()),
+    ] {
+        let (status, body, _) = send(&router, empty(method, &path, &key_header(&f.key))).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+        assert!(body["detail"].is_string(), "{method} {path}");
+    }
+    let (status, body, _) = send(
+        &f.router(false),
+        empty(
+            "PUT",
+            &format!("/langsmith/sessions/{run}"),
+            &key_header(&f.key),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(body["detail"].is_string());
     // A process that does not run ingest never answers 404 for it.
     let api_role = f.router(false);
     let key = [("x-api-key", f.key.as_str())];
     let (status, _, _) = send(&api_role, empty("POST", "/langsmith/runs/multipart", &key)).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     f.drop().await;
+}
+
+fn key_header(key: &str) -> [(&str, &str); 1] {
+    [("x-api-key", key)]
 }
 
 async fn get_run(router: &Router, key: &str, id: &str) -> (StatusCode, Value) {

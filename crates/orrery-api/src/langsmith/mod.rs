@@ -11,9 +11,12 @@
 //!   `POST /otel/v1/traces`, OTLP ingest for the SDK's OpenTelemetry mode
 //!   ([`crate::otlp::http`]).
 //!
-//! Every other path under `/langsmith` is answered **501** with a JSON
-//! `detail`, never 404: the SDKs read a 404 from `/runs/multipart` as
-//! "multipart is not supported" and give it up for good.
+//! Every other path under `/langsmith`, and every other method of a served
+//! path (`POST /runs/stats` and `POST /runs/group` match
+//! `/runs/{run_id}`), is answered **501** with a JSON `detail`, never 404
+//! or an empty 405: the SDKs read a 404 from `/runs/multipart` as
+//! "multipart is not supported" and give it up for good, and put the
+//! `detail` in their exception messages.
 
 pub mod info;
 pub mod ingest;
@@ -73,4 +76,5 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     router
         .route("/langsmith", any(not_implemented))
         .route("/langsmith/{*path}", any(not_implemented))
+        .method_not_allowed_fallback(not_implemented)
 }

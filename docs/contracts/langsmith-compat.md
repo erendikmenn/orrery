@@ -945,6 +945,13 @@ the dataset-examples endpoints in 7.2, agent addressing (`address`,
 `/agents`), sandboxes, and replicas (`LANGSMITH_RUNS_ENDPOINTS`, which are
 plain extra destinations and need nothing from the server).
 
+Every such path, and every method a served path does not implement, is
+answered **501** with a JSON `detail`: `POST /runs/stats`
+(`get_run_stats`), `POST /runs/group` (JS `listGroupRuns`) and
+`POST /runs/rules` share the path of `GET /runs/{run_id}`, and
+`DELETE /runs/{run_id}` its method set, so they would otherwise get an
+empty 405 that the SDKs report without a reason.
+
 ## 11. JS SDK differences (summary)
 
 | Topic | Python 0.14.13 | JS 0.11.2 |
