@@ -26,6 +26,7 @@ fn unused_storage() -> ClickHouseStorage {
         user: "orrery".to_owned(),
         password: "unused".to_owned().into(),
         database: "orrery".to_owned(),
+        reads: orrery_storage::ReadLimits::default(),
         query_timeout: Duration::from_secs(5),
         writer: WriterConfig::default(),
     })

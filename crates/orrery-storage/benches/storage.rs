@@ -213,6 +213,7 @@ async fn fresh_storage() -> (String, ClickHouseStorage) {
         user: env_or("ORRERY_CLICKHOUSE_USER", "orrery"),
         password: env_or("ORRERY_CLICKHOUSE_PASSWORD", "orrery-dev").into(),
         database: name.clone(),
+        reads: orrery_storage::ReadLimits::default(),
         query_timeout: Duration::from_secs(120),
         writer: WriterConfig {
             max_concurrent_inserts: env_u64("ORRERY_BENCH_CONCURRENCY", 8) as usize,

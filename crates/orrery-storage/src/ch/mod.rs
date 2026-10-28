@@ -58,8 +58,33 @@ pub struct ClickHouseConfig {
     /// Server-side limit on the execution time of one query
     /// (`max_execution_time`).
     pub query_timeout: Duration,
+    /// Limits on reads.
+    pub reads: ReadLimits,
     /// The group-commit writer.
     pub writer: WriterConfig,
+}
+
+/// Limits on the reads of one process, so that heavy reads (merging every
+/// run of a long range) fail or wait instead of taking the ClickHouse
+/// server's memory from every tenant's reads and inserts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// The most memory one query may use (`max_memory_usage`); grouping
+    /// spills to disk past half of it (`max_bytes_before_external_group_by`)
+    /// before the query fails.
+    pub max_query_memory: u64,
+    /// Heavy reads (project statistics and totals, threads) running at
+    /// once; more wait for a turn.
+    pub heavy_concurrency: usize,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            max_query_memory: 4 * 1024 * 1024 * 1024,
+            heavy_concurrency: 4,
+        }
+    }
 }
 
 impl ClickHouseConfig {
@@ -70,6 +95,7 @@ impl ClickHouseConfig {
             user: "orrery".to_owned(),
             password: SecretString::new("orrery-dev".to_owned()),
             database: "orrery".to_owned(),
+            reads: ReadLimits::default(),
             query_timeout: Duration::from_secs(30),
             writer: WriterConfig::default(),
         }
@@ -87,6 +113,8 @@ pub struct ClickHouseStorage {
     config: Arc<ClickHouseConfig>,
     writer: Arc<EventWriter>,
     seq: Arc<SeqClock>,
+    /// Turns of heavy reads ([`ReadLimits::heavy_concurrency`]).
+    heavy: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for ClickHouseStorage {
@@ -123,6 +151,9 @@ impl ClickHouseStorage {
         let writer = EventWriter::start(client.clone(), config.writer.clone());
         Ok(Self {
             client,
+            heavy: Arc::new(tokio::sync::Semaphore::new(
+                config.reads.heavy_concurrency.max(1),
+            )),
             config: Arc::new(config),
             writer: Arc::new(writer),
             seq: Arc::new(SeqClock::new()),
@@ -132,6 +163,23 @@ impl ClickHouseStorage {
     /// The configuration this handle was built from.
     pub fn config(&self) -> &ClickHouseConfig {
         &self.config
+    }
+
+    /// Runs a heavy read when it gets a turn, within the read deadline
+    /// (the wait for a turn included).
+    async fn heavy<T>(
+        &self,
+        read: impl std::future::Future<Output = Result<T, StorageError>>,
+    ) -> Result<T, StorageError> {
+        self.bounded(async {
+            let _turn = self
+                .heavy
+                .acquire()
+                .await
+                .map_err(|_| StorageError::ShuttingDown)?;
+            read.await
+        })
+        .await
     }
 
     /// Runs a read (or a feedback change) within the query's time limit
@@ -240,7 +288,7 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &ThreadQuery,
     ) -> Result<ThreadPage, StorageError> {
-        self.bounded(self.query_thread_page(scope, project_id, query))
+        self.heavy(self.query_thread_page(scope, project_id, query))
             .await
     }
 
@@ -251,7 +299,7 @@ impl Storage for ClickHouseStorage {
         thread_id: &str,
         query: &ThreadTurnsQuery,
     ) -> Result<Option<ThreadDetail>, StorageError> {
-        self.bounded(self.read_thread(scope, project_id, thread_id, query))
+        self.heavy(self.read_thread(scope, project_id, thread_id, query))
             .await
     }
 
@@ -261,7 +309,7 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &StatsQuery,
     ) -> Result<ProjectStats, StorageError> {
-        self.bounded(self.read_project_stats(scope, project_id, query))
+        self.heavy(self.read_project_stats(scope, project_id, query))
             .await
     }
 
@@ -272,7 +320,7 @@ impl Storage for ClickHouseStorage {
         range: &TimeRange,
         root_only: bool,
     ) -> Result<StatsBucket, StorageError> {
-        self.bounded(self.read_project_totals(scope, project_id, range, root_only))
+        self.heavy(self.read_project_totals(scope, project_id, range, root_only))
             .await
     }
 
@@ -413,6 +461,14 @@ fn base_client(config: &ClickHouseConfig) -> Client {
         // async-insert buffer (on by default since ClickHouse 24.x) would
         // hold every group again for its adaptive 50 to 200 ms timeout.
         .with_setting("async_insert", "0")
+        .with_setting(
+            "max_memory_usage",
+            config.reads.max_query_memory.to_string(),
+        )
+        .with_setting(
+            "max_bytes_before_external_group_by",
+            (config.reads.max_query_memory / 2).to_string(),
+        )
 }
 
 /// Turns a ClickHouse client error into a [`StorageError`] whose message

@@ -362,3 +362,47 @@ async fn percentiles_of_many_runs_are_the_same_on_every_read() {
     }
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn stats_reads_are_bounded_in_memory() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    db.storage
+        .write(WriteBatch::of_events(
+            scope,
+            root_with_llm(scope, 0, Some(100), false, None),
+        ))
+        .await
+        .unwrap();
+    let query = StatsQuery {
+        from: at(0),
+        to: at(3_600),
+        interval: StatsInterval::OneHour,
+        root_only: true,
+    };
+    db.storage
+        .project_stats(&scope, project(), &query)
+        .await
+        .unwrap();
+    db.raw.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let settings: Vec<(String, String, String)> = db
+        .raw
+        .query(
+            "SELECT Settings['max_memory_usage'], Settings['max_bytes_before_external_group_by'], \
+                    Settings['optimize_aggregation_in_order'] \
+             FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? \
+               AND query LIKE '%GROUPING SETS%' AND event_date >= yesterday()",
+        )
+        .bind(&db.name)
+        .fetch_all()
+        .await
+        .unwrap();
+    let limit = orrery_storage::ReadLimits::default().max_query_memory;
+    assert_eq!(
+        settings,
+        [(limit.to_string(), (limit / 2).to_string(), "1".to_owned())]
+    );
+    db.drop().await;
+}

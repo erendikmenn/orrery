@@ -26,6 +26,7 @@ fn clickhouse(url: &str) -> ClickHouseStorage {
         user: env_or("ORRERY_CLICKHOUSE_USER", "orrery"),
         password: env_or("ORRERY_CLICKHOUSE_PASSWORD", "orrery-dev").into(),
         database: env_or("ORRERY_CLICKHOUSE_DATABASE", "orrery"),
+        reads: orrery_storage::ReadLimits::default(),
         query_timeout: Duration::from_secs(5),
         writer: WriterConfig::default(),
     })

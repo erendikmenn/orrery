@@ -30,6 +30,7 @@ pub fn config(database: &str) -> ClickHouseConfig {
         user: env_or("ORRERY_CLICKHOUSE_USER", "orrery"),
         password: env_or("ORRERY_CLICKHOUSE_PASSWORD", "orrery-dev").into(),
         database: database.to_owned(),
+        reads: crate::ch::ReadLimits::default(),
         query_timeout: Duration::from_secs(60),
         writer: WriterConfig {
             flush_interval: Duration::from_millis(20),

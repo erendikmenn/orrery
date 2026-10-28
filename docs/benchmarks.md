@@ -160,6 +160,17 @@ On the 1,000,000-event data, 50 iterations each after one warm-up, no
   page from 345 to 49 ms; merging every preview of a day of runs read
   about 300 MB per page. Threads take their turns' ids from the thread
   aggregate for the same reason (207 to 165 ms).
+- **Merge-on-read aggregates are bounded in memory.** Statistics merge
+  every run of their range; over the 500,000 runs above, the 7-day stats
+  used 1.84 GiB of ClickHouse memory per request (210 ms), so a dozen at
+  once could exhaust the server for every tenant. They now aggregate in
+  sort-key order (`optimize_aggregation_in_order`): 398 MiB, at 344 ms.
+  Every query of orrery is also capped at
+  `ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES` (grouping spills to disk past
+  half of it), and a process runs at most `ORRERY_CLICKHOUSE_HEAVY_READS`
+  statistics and thread reads at once. Rollups
+  ([architecture open question 7](architecture.md#17-open-questions))
+  remain the long-term fix.
 - **Stats and status merge `error_preview`.** The derived status needs the
   merged error preview, so 7-day stats merge every preview of 500,000 runs
   (384 ms). Migration 0007 derives status and `is_root` from exact

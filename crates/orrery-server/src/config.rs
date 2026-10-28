@@ -19,7 +19,7 @@ use orrery_core::secret::{SecretBytes, SecretString};
 use orrery_ingest::IngestConfig;
 use orrery_ingest::body::BodyLimits;
 use orrery_meta::PostgresConfig;
-use orrery_storage::{ClickHouseConfig, WriterConfig};
+use orrery_storage::{ClickHouseConfig, ReadLimits, WriterConfig};
 use url::Url;
 
 use crate::Role;
@@ -113,6 +113,26 @@ pub struct Settings {
         global = true
     )]
     pub clickhouse_query_timeout_ms: u64,
+
+    /// The most memory one ClickHouse query of orrery may use, in bytes
+    /// (`max_memory_usage`; grouping spills to disk past half of it).
+    #[arg(
+        long,
+        default_value_t = 4 * 1024 * 1024 * 1024,
+        env = "ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES",
+        global = true
+    )]
+    pub clickhouse_max_query_memory_bytes: u64,
+
+    /// Heavy ClickHouse reads (project statistics and totals, threads)
+    /// one process runs at once.
+    #[arg(
+        long,
+        default_value_t = 4,
+        env = "ORRERY_CLICKHOUSE_HEAVY_READS",
+        global = true
+    )]
+    pub clickhouse_heavy_reads: usize,
 
     /// Postgres connection URL (prefer the environment variable; it may
     /// hold the password).
@@ -429,6 +449,7 @@ impl Settings {
                 "ORRERY_CLICKHOUSE_DATABASE must be ASCII letters, digits and underscores, not starting with a digit",
             );
         }
+        let reads = self.read_limits(&mut problems);
         if self.clickhouse_query_timeout_ms < 1_000 {
             problems.add("ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS must be at least 1000");
         }
@@ -498,6 +519,7 @@ impl Settings {
                 password: self.clickhouse_password,
                 database: self.clickhouse_database,
                 query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms),
+                reads,
                 writer,
             },
             postgres: PostgresConfig {
@@ -521,6 +543,20 @@ impl Settings {
 }
 
 impl Settings {
+    /// The limits of ClickHouse reads.
+    fn read_limits(&self, problems: &mut Problems) -> ReadLimits {
+        if self.clickhouse_max_query_memory_bytes < 64 * 1024 * 1024 {
+            problems.add("ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES must be at least 67108864");
+        }
+        if !(1..=256).contains(&self.clickhouse_heavy_reads) {
+            problems.add("ORRERY_CLICKHOUSE_HEAVY_READS must be between 1 and 256");
+        }
+        ReadLimits {
+            max_query_memory: self.clickhouse_max_query_memory_bytes,
+            heavy_concurrency: self.clickhouse_heavy_reads,
+        }
+    }
+
     /// The storage writer's tuning.
     fn writer_config(&self, problems: &mut Problems) -> WriterConfig {
         if self.writer_max_batch_rows == 0 {
