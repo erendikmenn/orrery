@@ -521,6 +521,32 @@ fn payload(value: &Json) -> Payload {
     Payload::inline(canonical(value))
 }
 
+/// Adds what LangSmith readers look for in `extra.metadata`: the model
+/// and provider of a model call (only then, so a chain does not get the
+/// provider placeholder some exporters set on every span), and `ls_agent`
+/// for agents. Values the span sent itself win.
+fn add_langsmith_metadata(
+    metadata: &mut Map<String, Json>,
+    model: Option<&String>,
+    provider: Option<&String>,
+    is_agent: bool,
+) {
+    if model.is_some() {
+        for (key, value) in [("ls_model_name", model), ("ls_provider", provider)] {
+            if let Some(value) = value {
+                metadata
+                    .entry(key.to_owned())
+                    .or_insert_with(|| Json::String(value.clone()));
+            }
+        }
+    }
+    if is_agent {
+        metadata
+            .entry("ls_agent".to_owned())
+            .or_insert_with(|| Json::String("true".to_owned()));
+    }
+}
+
 fn normalize_span(
     span: &Span,
     resource: &ResourceContext,
@@ -562,25 +588,19 @@ fn normalize_span(
     let provider = attributes.first_str(PROVIDER_ATTRIBUTES).map(str::to_owned);
 
     let mut metadata = metadata::metadata(&attributes);
-    for (key, value) in [("ls_model_name", &model), ("ls_provider", &provider)] {
-        if let Some(value) = value {
-            metadata
-                .entry(key.to_owned())
-                .or_insert_with(|| Json::String(value.clone()));
-        }
-    }
-    if inferred.is_agent {
-        metadata
-            .entry("ls_agent".to_owned())
-            .or_insert_with(|| Json::String("true".to_owned()));
-    }
+    add_langsmith_metadata(
+        &mut metadata,
+        model.as_ref(),
+        provider.as_ref(),
+        inferred.is_agent,
+    );
     let thread_id = thread_id_from_otel(|name| attributes.get(name))
         .or_else(|| thread_id_from_metadata(&metadata));
+    let metadata_fields = metadata_index(&metadata);
     let mut extra = Map::new();
     if let Some(params) = invocation_params(&attributes) {
         extra.insert("invocation_params".to_owned(), params);
     }
-    let metadata_fields = metadata_index(&metadata);
     extra.insert("metadata".to_owned(), Json::Object(metadata));
 
     let usage = usage_from_otel(|name| attributes.get(name));
@@ -832,6 +852,14 @@ mod tests {
         assert_eq!(
             json_of(fields.extra.as_ref())["metadata"]["ls_provider"],
             "openai"
+        );
+
+        // A span without a model keeps its provider out of the metadata.
+        let chain = one(span(&[("gen_ai.system", json!("langchain"))])).unwrap();
+        assert_eq!(chain.fields.provider.as_deref(), Some("langchain"));
+        assert_eq!(
+            chain.fields.metadata.as_ref().unwrap().get("ls_provider"),
+            None
         );
 
         // langfuse.trace.name names roots only; langsmith.trace.name wins.
