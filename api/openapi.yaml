@@ -407,6 +407,11 @@ paths:
       tags: [Runs]
       operationId: getRunAttachment
       summary: Download a run attachment
+      description: |
+        Streams the attachment as a download (`Content-Disposition:
+        attachment`, `X-Content-Type-Options: nosniff`, a sandboxing
+        `Content-Security-Policy`, never cached), so an uploaded HTML file
+        cannot run on orrery's origin.
       responses:
         '200':
           description: The attachment bytes, with the stored content type.
@@ -2299,7 +2304,9 @@ components:
         kind:
           $ref: '#/components/schemas/ProjectKind'
         metadata:
-          $ref: '#/components/schemas/JsonObject'
+          description: User metadata (the `metadata` object of the LangSmith session `extra`).
+          allOf:
+            - $ref: '#/components/schemas/JsonObject'
         reference_dataset_id:
           $ref: '#/components/schemas/NullableUuid'
         reference_dataset_version:
@@ -2312,7 +2319,9 @@ components:
           type: [integer, 'null']
           description: Reserved for long-running runs (zombie detection).
         last_run_start_time:
-          $ref: '#/components/schemas/NullableTimestamp'
+          description: Start time of the project's latest run; null without runs.
+          allOf:
+            - $ref: '#/components/schemas/NullableTimestamp'
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -2340,7 +2349,9 @@ components:
         description:
           type: [string, 'null']
         metadata:
-          $ref: '#/components/schemas/JsonObject'
+          description: Replaces the user metadata; the rest of the session `extra` is kept.
+          allOf:
+            - $ref: '#/components/schemas/JsonObject'
         end_time:
           $ref: '#/components/schemas/NullableTimestamp'
         heartbeat_ttl_seconds:
