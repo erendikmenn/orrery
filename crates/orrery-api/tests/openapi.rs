@@ -1,0 +1,842 @@
+//! `OpenAPI` conformance of the orrery API (ADR 0010): every response the
+//! router serves for an operation of `api/openapi.yaml` must be one the
+//! document declares for it, and its JSON body must validate against the
+//! declared schema (JSON Schema 2020-12, formats checked, and no property
+//! the schema does not name). Statuses the document does not list per
+//! operation are allowed only from its conventions (a malformed request,
+//! oversized or non-JSON bodies, overload, unimplemented endpoints,
+//! server and dependency failures), with an `Error` body.
+//!
+//! The scenario drives every implemented operation to a success and to
+//! its common failures, and every other operation to its 501, against
+//! real ClickHouse and Postgres, so code and contract cannot drift.
+
+// The scenario reads best as one block.
+#![allow(clippy::too_many_lines)]
+
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
+
+use axum::Router;
+use axum::http::{Method, StatusCode};
+use orrery_core::ids::RunId;
+use orrery_ingest::testing::{Multipart, otlp};
+use serde_json::{Value, json};
+use support::{Answer, Child, Fixture, ago, child_run, ended, request, root_run, send, usage};
+
+/// Statuses any operation may answer with an `Error` body, besides the
+/// ones it declares (the conventions of `info.description`).
+const CONVENTIONAL: [u16; 7] = [400, 413, 415, 429, 500, 501, 503];
+
+/// The document, with object schemas made strict for validation.
+struct Contract {
+    document: Value,
+    components: Value,
+    validators: Mutex<HashMap<String, std::sync::Arc<jsonschema::Validator>>>,
+}
+
+/// The schema names that are members of an `allOf`; they get an open copy
+/// (`<name>__open`) for that use, since a strict member would refuse the
+/// other members' properties.
+fn all_of_members(node: &Value, members: &mut BTreeSet<String>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(Value::Array(branches)) = map.get("allOf") {
+                for branch in branches {
+                    if let Some(name) = branch["$ref"]
+                        .as_str()
+                        .and_then(|r| r.strip_prefix("#/components/schemas/"))
+                    {
+                        members.insert(name.to_owned());
+                    }
+                }
+            }
+            map.values().for_each(|v| all_of_members(v, members));
+        }
+        Value::Array(items) => items.iter().for_each(|v| all_of_members(v, members)),
+        _ => {}
+    }
+}
+
+/// Adds `unevaluatedProperties: false` to every object schema that names
+/// its properties (and to every `allOf`), except the top of an `allOf`
+/// branch; points `allOf` references at the open copies.
+fn make_strict(node: &mut Value, branch: bool) {
+    let Value::Object(map) = node else {
+        if let Value::Array(items) = node {
+            for item in items {
+                make_strict(item, false);
+            }
+        }
+        return;
+    };
+    let declares =
+        map.contains_key("additionalProperties") || map.contains_key("unevaluatedProperties");
+    if !branch && !declares && (map.contains_key("properties") || map.contains_key("allOf")) {
+        map.insert("unevaluatedProperties".to_owned(), Value::Bool(false));
+    }
+    if let Some(Value::Array(branches)) = map.get_mut("allOf") {
+        for member in branches.iter_mut() {
+            if let Some(reference) = member.get_mut("$ref")
+                && let Some(text) = reference.as_str()
+                && text.starts_with("#/components/schemas/")
+            {
+                *reference = Value::from(format!("{text}__open"));
+            }
+            make_strict(member, true);
+        }
+    }
+    for (key, child) in map.iter_mut() {
+        match key.as_str() {
+            "properties" => {
+                if let Value::Object(properties) = child {
+                    for property in properties.values_mut() {
+                        make_strict(property, false);
+                    }
+                }
+            }
+            "items" | "additionalProperties" | "oneOf" | "anyOf" => make_strict(child, false),
+            // allOf members were handled above; other keywords hold no
+            // object schemas.
+            _ => {}
+        }
+    }
+}
+
+impl Contract {
+    fn load() -> Self {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/openapi.yaml");
+        let text = std::fs::read_to_string(path).unwrap();
+        let document: Value = serde_norway::from_str(&text).unwrap();
+        let mut components = document["components"].clone();
+        let mut members = BTreeSet::new();
+        all_of_members(&components, &mut members);
+        let schemas = components["schemas"].as_object_mut().unwrap();
+        let open: Vec<(String, Value)> = members
+            .iter()
+            .map(|name| (format!("{name}__open"), schemas[name].clone()))
+            .collect();
+        for schema in schemas.values_mut() {
+            make_strict(schema, false);
+        }
+        for (name, mut schema) in open {
+            make_strict(&mut schema, true);
+            schemas.insert(name, schema);
+        }
+        Self {
+            document,
+            components,
+            validators: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn resolve<'a>(&'a self, node: &'a Value) -> &'a Value {
+        match node["$ref"].as_str() {
+            Some(reference) => self
+                .document
+                .pointer(reference.trim_start_matches('#'))
+                .unwrap_or_else(|| panic!("unresolved {reference}")),
+            None => node,
+        }
+    }
+
+    fn operation(&self, method: &Method, path: &str) -> &Value {
+        let operation = &self.document["paths"][path][method.as_str().to_lowercase()];
+        assert!(
+            operation.is_object(),
+            "{method} {path} is not in api/openapi.yaml"
+        );
+        operation
+    }
+
+    fn validator(&self, key: &str, schema: &Value) -> std::sync::Arc<jsonschema::Validator> {
+        let mut cache = self.validators.lock().unwrap();
+        cache
+            .entry(key.to_owned())
+            .or_insert_with(|| {
+                let mut schema = schema.clone();
+                make_strict(&mut schema, false);
+                let root = json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "components": self.components,
+                    "allOf": [schema],
+                });
+                std::sync::Arc::new(
+                    jsonschema::options()
+                        .should_validate_formats(true)
+                        .build(&root)
+                        .unwrap_or_else(|e| panic!("{key}: {e}")),
+                )
+            })
+            .clone()
+    }
+
+    fn validate(&self, key: &str, schema: &Value, body: &Value) -> Result<(), String> {
+        let validator = self.validator(key, schema);
+        let errors: Vec<String> = validator
+            .iter_errors(body)
+            .map(|e| format!("{} at {}", e, e.instance_path()))
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
+    /// Checks one answer of `method path` against the document.
+    fn check(&self, method: &Method, path: &str, answer: &Answer) -> Result<(), String> {
+        let operation = self.operation(method, path);
+        let status = answer.status.as_u16();
+        let key = format!("{method} {path} {status}");
+        let declared = operation["responses"].get(status.to_string());
+        let Some(declared) = declared else {
+            if !CONVENTIONAL.contains(&status) {
+                return Err(format!("{status} is not declared"));
+            }
+            let error = json!({"$ref": "#/components/schemas/Error"});
+            return self.validate("Error", &error, &answer.body);
+        };
+        let response = self.resolve(declared);
+        let Some(content) = response.get("content") else {
+            return if answer.bytes.is_empty() {
+                Ok(())
+            } else {
+                Err("the declared response has no body".to_owned())
+            };
+        };
+        let Some(json_content) = content.get("application/json") else {
+            // A binary download (attachments): no schema to check.
+            return Ok(());
+        };
+        let content_type = answer
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if !content_type.starts_with("application/json") {
+            return Err(format!("content type {content_type:?} is not JSON"));
+        }
+        let body: Value = serde_json::from_slice(&answer.bytes)
+            .map_err(|e| format!("the body is not JSON: {e}"))?;
+        self.validate(&key, &json_content["schema"], &body)
+    }
+}
+
+/// Sends requests through the router and checks every answer.
+struct Recorder {
+    contract: Contract,
+    router: Router,
+    seen: Mutex<BTreeMap<String, BTreeSet<u16>>>,
+}
+
+impl Recorder {
+    /// `method` on `uri`, an instance of the operation path `path`.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        uri: &str,
+        body: Option<&Value>,
+        key: Option<&str>,
+    ) -> Answer {
+        let full = format!("{}{uri}", orrery_api::v1::PREFIX);
+        let answer = send(&self.router, request(method.clone(), &full, key, body)).await;
+        if let Err(problem) = self.contract.check(&method, path, &answer) {
+            panic!(
+                "{method} {uri} answered {}: {problem}\n{}",
+                answer.status, answer.body
+            );
+        }
+        self.seen
+            .lock()
+            .unwrap()
+            .entry(format!("{method} {path}"))
+            .or_default()
+            .insert(answer.status.as_u16());
+        answer
+    }
+
+    async fn ok(&self, method: Method, path: &str, uri: &str, body: Option<&Value>) -> Value {
+        let answer = self.call(method.clone(), path, uri, body, None).await;
+        assert!(
+            answer.status.is_success(),
+            "{method} {uri}: {} {}",
+            answer.status,
+            answer.body
+        );
+        answer.body
+    }
+
+    async fn status(
+        &self,
+        method: Method,
+        path: &str,
+        uri: &str,
+        body: Option<&Value>,
+    ) -> StatusCode {
+        self.call(method, path, uri, body, None).await.status
+    }
+}
+
+/// Ingests the runs the scenario reads: two LangSmith traces with threads,
+/// usage, an error and an offloaded output, a run with an attachment, and
+/// an OTLP span with a link. Returns (root, child, attached run, OTLP run).
+async fn ingest(f: &Fixture, router: &Router) -> (RunId, RunId, RunId, RunId) {
+    let mut posts = Vec::new();
+    let (root, child) = (RunId::new_v7(), RunId::new_v7());
+    let start = ago(120);
+    let mut root_create = root_run(root, start, "contract", "agent", "chain");
+    root_create["extra"] = json!({"metadata": {"thread_id": "t-1", "user": "u"}});
+    root_create["tags"] = json!(["a"]);
+    let order = root_create["dotted_order"].as_str().unwrap().to_owned();
+    let child_create = child_run(
+        &Child {
+            id: child,
+            trace: root,
+            parent: root,
+            parent_order: &order,
+            start: start.saturating_add_micros(10),
+        },
+        "contract",
+        "llm",
+        "llm",
+    );
+    let mut outputs = usage(3, 4);
+    outputs["text"] = json!("y".repeat(70_000));
+    posts.push(ended(child_create, 50, &outputs, None));
+    posts.push(ended(root_create, 100, &json!({"ok": 1}), Some("broke")));
+    let second = RunId::new_v7();
+    let mut second_create = root_run(second, ago(60), "contract", "agent", "chain");
+    second_create["extra"] = json!({"metadata": {"thread_id": "t-1"}});
+    posts.push(second_create);
+    f.ingest_batch(router, &json!({ "post": posts })).await;
+
+    let attached = RunId::new_v7();
+    let multipart = Multipart::new()
+        .json(
+            &format!("post.{attached}"),
+            &root_run(attached, ago(50), "contract", "files", "tool"),
+        )
+        .part(&format!("attachment.{attached}.notes"), "text/plain", b"hi");
+    let request = axum::http::Request::post("/langsmith/runs/multipart")
+        .header("x-api-key", &f.key)
+        .header("content-type", multipart.content_type())
+        .body(axum::body::Body::from(multipart.finish()))
+        .unwrap();
+    assert_eq!(send(router, request).await.status, StatusCode::ACCEPTED);
+
+    let (trace, span) = (otlp::trace_id(), otlp::span_id());
+    let mut exported = otlp::span(
+        trace,
+        span,
+        None,
+        "chat m",
+        ago(40),
+        Some(ago(39)),
+        otlp::attributes(&[
+            ("gen_ai.operation.name", json!("chat")),
+            ("gen_ai.request.model", json!("m")),
+        ]),
+    );
+    exported.links = vec![otlp::Link {
+        trace_id: bytes::Bytes::copy_from_slice(&otlp::trace_id()),
+        span_id: bytes::Bytes::copy_from_slice(&otlp::span_id()),
+        ..otlp::Link::default()
+    }];
+    support::export_otlp(
+        router,
+        &f.key,
+        "contract",
+        &otlp::request(Vec::new(), vec![exported]),
+    )
+    .await;
+    (root, child, attached, otlp::run_id(trace, span))
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn every_response_matches_the_contract() {
+    let f = Fixture::local().await;
+    let router = f.router();
+    let (root, child, attached, otlp_run) = ingest(&f, &router).await;
+    let r = Recorder {
+        contract: Contract::load(),
+        router: router.clone(),
+        seen: Mutex::new(BTreeMap::new()),
+    };
+    let (get, post, patch, delete) = (Method::GET, Method::POST, Method::PATCH, Method::DELETE);
+    let missing = uuid::Uuid::now_v7().to_string();
+
+    // Workspaces.
+    r.ok(get.clone(), "/workspaces", "/workspaces", None).await;
+    let created = r
+        .ok(
+            post.clone(),
+            "/workspaces",
+            "/workspaces",
+            Some(&json!({"name": "contract"})),
+        )
+        .await;
+    let workspace = created["id"].as_str().unwrap().to_owned();
+    let route = "/workspaces/{workspace_id}";
+    assert_eq!(
+        r.status(
+            post.clone(),
+            "/workspaces",
+            "/workspaces",
+            Some(&json!({"name": "contract"}))
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/workspaces/{workspace}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        r.status(get.clone(), route, &format!("/workspaces/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    r.ok(
+        patch.clone(),
+        route,
+        &format!("/workspaces/{workspace}"),
+        Some(&json!({"name": "contract 2"})),
+    )
+    .await;
+    for (body, status) in [
+        (json!({"name": "default"}), StatusCode::CONFLICT),
+        (json!({"name": ""}), StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            r.status(
+                patch.clone(),
+                route,
+                &format!("/workspaces/{workspace}"),
+                Some(&body)
+            )
+            .await,
+            status
+        );
+    }
+
+    // Projects.
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "contract")
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+            .to_string();
+    r.ok(get.clone(), "/projects", "/projects?limit=2", None)
+        .await;
+    assert_eq!(
+        r.status(get.clone(), "/projects", "/projects?kind=x", None)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let other = r
+        .ok(
+            post.clone(),
+            "/projects",
+            "/projects",
+            Some(&json!({"name": "scratch", "metadata": {"k": 1}, "heartbeat_ttl_seconds": 30})),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (body, status) in [
+        (json!({"name": "scratch"}), StatusCode::CONFLICT),
+        (json!({"name": 1}), StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), "/projects", "/projects", Some(&body))
+                .await,
+            status
+        );
+    }
+    let route = "/projects/{project_id}";
+    r.ok(get.clone(), route, &format!("/projects/{project}"), None)
+        .await;
+    assert_eq!(
+        r.status(get.clone(), route, &format!("/projects/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    r.ok(
+        patch.clone(),
+        route,
+        &format!("/projects/{other}"),
+        Some(&json!({"description": null, "end_time": "2026-10-27T00:00:00Z"})),
+    )
+    .await;
+    assert_eq!(
+        r.status(
+            patch.clone(),
+            route,
+            &format!("/projects/{other}"),
+            Some(&json!({"name": "contract"}))
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        r.status(delete.clone(), route, &format!("/projects/{other}"), None)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(delete.clone(), route, &format!("/projects/{other}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Stats.
+    let route = "/projects/{project_id}/stats";
+    let range = format!(
+        "from={}&to={}",
+        ago(3_600).to_rfc3339(),
+        ago(-3_600).to_rfc3339()
+    );
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/projects/{project}/stats?{range}&interval=15m"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/projects/{project}/stats"),
+            None
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/projects/{missing}/stats?{range}"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Runs.
+    let time_range = json!({"from": ago(3_600).to_rfc3339(), "to": ago(-60).to_rfc3339()});
+    let page = r
+        .ok(
+            post.clone(),
+            "/runs/query",
+            "/runs/query",
+            Some(&json!({"project_ids": [project], "time_range": time_range, "limit": 3})),
+        )
+        .await;
+    assert!(page["next_cursor"].is_string());
+    r.ok(
+        post.clone(),
+        "/runs/query",
+        "/runs/query",
+        Some(&json!({
+            "project_ids": [project], "time_range": time_range, "search": "agent",
+            "filter": {"op": "or", "filters": [
+                {"op": "exists", "field": "error"}, {"op": "has_tag", "tag": "a"}]},
+            "sort": {"field": "latency_ms", "direction": "asc"}, "include_feedback_stats": false,
+        })),
+    )
+    .await;
+    assert_eq!(
+        r.status(
+            post.clone(),
+            "/runs/query",
+            "/runs/query",
+            Some(&json!({"project_ids": [], "time_range": time_range}))
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let route = "/runs/{run_id}";
+    for run in [root, child, attached, otlp_run] {
+        r.ok(get.clone(), route, &format!("/runs/{run}"), None)
+            .await;
+    }
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/runs/{child}?trace_id={root}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        r.status(get.clone(), route, &format!("/runs/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/runs/{run_id}/payloads/{field}";
+    for (run, field) in [(child, "outputs"), (root, "error"), (root, "inputs")] {
+        r.ok(
+            get.clone(),
+            route,
+            &format!("/runs/{run}/payloads/{field}"),
+            None,
+        )
+        .await;
+    }
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/runs/{root}/payloads/serialized"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/runs/{run_id}/attachments/{name}";
+    let answer = r
+        .call(
+            get.clone(),
+            route,
+            &format!("/runs/{attached}/attachments/notes"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (answer.status, answer.bytes.as_slice()),
+        (StatusCode::OK, &b"hi"[..])
+    );
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/runs/{attached}/attachments/x"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Traces and threads.
+    let route = "/traces/{trace_id}";
+    r.ok(get.clone(), route, &format!("/traces/{root}"), None)
+        .await;
+    assert_eq!(
+        r.status(get.clone(), route, &format!("/traces/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/projects/{project_id}/threads/query";
+    let threads = r
+        .ok(
+            post.clone(),
+            route,
+            &format!("/projects/{project}/threads/query"),
+            Some(&json!({"time_range": time_range})),
+        )
+        .await;
+    assert_eq!(threads["items"][0]["turn_count"], 2);
+    for (uri, body, status) in [
+        (
+            format!("/projects/{project}/threads/query"),
+            json!({"time_range": {}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/projects/{missing}/threads/query"),
+            json!({"time_range": time_range}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), route, &uri, Some(&body)).await,
+            status
+        );
+    }
+    let route = "/projects/{project_id}/threads/{thread_id}";
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/projects/{project}/threads/t-1"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/projects/{project}/threads/none"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // API keys.
+    r.ok(get.clone(), "/api-keys", "/api-keys", None).await;
+    let key = r
+        .ok(
+            post.clone(),
+            "/api-keys",
+            "/api-keys",
+            Some(&json!({"name": "contract", "expires_at": ago(-3_600).to_rfc3339()})),
+        )
+        .await;
+    assert_eq!(
+        r.status(
+            post.clone(),
+            "/api-keys",
+            "/api-keys",
+            Some(&json!({"name": ""}))
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let route = "/api-keys/{api_key_id}";
+    let uri = format!("/api-keys/{}", key["id"].as_str().unwrap());
+    assert_eq!(
+        r.status(delete.clone(), route, &uri, None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(delete.clone(), route, &format!("/api-keys/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    // A revoked key is 401 wherever it is presented.
+    let revoked = key["key"].as_str().unwrap();
+    let answer = r
+        .call(
+            get.clone(),
+            "/workspaces",
+            "/workspaces",
+            None,
+            Some(revoked),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+
+    // Every operation of a later milestone answers 501.
+    for operation in orrery_api::v1::operations() {
+        if operation.implemented {
+            continue;
+        }
+        let uri = operation.path.replace(['{', '}'], "");
+        let body = (operation.method != Method::GET && operation.method != Method::DELETE)
+            .then(|| json!({}));
+        let status = r
+            .status(
+                operation.method.clone(),
+                operation.path,
+                &uri,
+                body.as_ref(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}");
+    }
+
+    // Every implemented operation answered at least one success.
+    let seen = r.seen.lock().unwrap().clone();
+    for operation in orrery_api::v1::operations() {
+        let name = format!("{} {}", operation.method, operation.path);
+        let statuses = seen
+            .get(&name)
+            .unwrap_or_else(|| panic!("{name} was not exercised"));
+        if operation.implemented {
+            assert!(
+                statuses.iter().any(|s| (200..300).contains(s)),
+                "{name} never succeeded: {statuses:?}"
+            );
+        }
+    }
+    f.drop().await;
+}
+
+#[test]
+fn strict_schemas_refuse_undeclared_properties() {
+    let contract = Contract::load();
+    let workspace = json!({"$ref": "#/components/schemas/Workspace"});
+    let valid = json!({
+        "id": "01a17e76-9c64-738e-9cc4-e33934b7a2de",
+        "organization_id": "01a17e76-9c64-738e-9cc4-e33934b7a2de",
+        "name": "w", "created_at": "2026-10-27T17:44:24.932410Z",
+    });
+    assert!(contract.validate("w", &workspace, &valid).is_ok());
+    let mut extra = valid.clone();
+    extra["surprise"] = json!(1);
+    assert!(contract.validate("w", &workspace, &extra).is_err());
+    let mut bad_format = valid;
+    bad_format["created_at"] = json!("yesterday");
+    assert!(contract.validate("w", &workspace, &bad_format).is_err());
+    // allOf composites stay strict while their members accept each other.
+    let created = json!({"$ref": "#/components/schemas/ApiKeyCreated"});
+    let key = json!({
+        "id": "01a17e76-9c64-738e-9cc4-e33934b7a2de", "name": "k",
+        "prefix": "orr_abcdefghijkl", "created_at": "2026-10-27T17:44:24.932410Z",
+        "key": "orr_abcdefghijkl_secret",
+    });
+    assert!(contract.validate("k", &created, &key).is_ok());
+    let mut unknown = key;
+    unknown["other"] = json!(true);
+    assert!(contract.validate("k", &created, &unknown).is_err());
+}
+
+#[test]
+fn nested_and_composed_schemas_are_strict_too() {
+    let contract = Contract::load();
+    let page = json!({"$ref": "#/components/schemas/RunPage"});
+    let run = json!({
+        "id": "01a17e76-9c64-738e-9cc4-e33934b7a2de",
+        "trace_id": "01a17e76-9c64-738e-9cc4-e33934b7a2de",
+        "project_id": "01a17e76-9c64-738e-9cc4-e33934b7a2de",
+        "is_root": true, "status": "success", "start_time": "2026-10-27T17:44:24.932410Z",
+        "tags": [], "metadata": {"k": "v"}, "event_count": 2,
+    });
+    assert!(
+        contract
+            .validate("p", &page, &json!({"items": [run], "next_cursor": null}))
+            .is_ok()
+    );
+    let mut drifted = run.clone();
+    drifted["latency"] = json!(1);
+    assert!(
+        contract
+            .validate(
+                "p",
+                &page,
+                &json!({"items": [drifted], "next_cursor": null})
+            )
+            .is_err()
+    );
+    let mut wrong = run.clone();
+    wrong["metadata"] = json!({"k": 1});
+    assert!(
+        contract
+            .validate("p", &page, &json!({"items": [wrong], "next_cursor": null}))
+            .is_err()
+    );
+    let detail = json!({"$ref": "#/components/schemas/RunDetail"});
+    let mut full = run;
+    full["inputs"] = json!({"value": {"q": 1}, "offloaded": false});
+    full["links"] = json!([]);
+    assert!(contract.validate("d", &detail, &full).is_ok());
+    full["inputs"]["extra"] = json!(1);
+    assert!(contract.validate("d", &detail, &full).is_err());
+    full["inputs"] = json!({"value": {"q": 1}, "offloaded": false});
+    full["unknown"] = json!(1);
+    assert!(contract.validate("d", &detail, &full).is_err());
+}
