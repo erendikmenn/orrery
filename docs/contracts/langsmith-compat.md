@@ -1141,3 +1141,11 @@ JS SDK at the versions above and cover, against a real orrery:
    inputs and metadata; the other operations of the same batch are stored,
    JS keeps streaming (no 422), and the values read back with U+FFFD for the
    lone surrogate and the NUL intact in payloads.
+12. Feedback from both SDKs: batched (`feedback.*` parts) and direct
+   (`POST /feedback`) creates, `read_feedback`, `list_feedback` by run,
+   key and source, `update_feedback`, `delete_feedback`; feedback sent
+   before its run and then found with a `list_runs` feedback filter;
+   project-level feedback and the session's feedback stats; a key's
+   config set by its first feedback and enforced (422); and a tiny LLM
+   judge through OpenRouter whose verdict is model feedback pointing at
+   the judge's run (skips without `OPENROUTER_API_KEY`).

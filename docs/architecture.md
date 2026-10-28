@@ -192,7 +192,7 @@ flowchart LR
 
 | Store | Holds | Why |
 | --- | --- | --- |
-| ClickHouse (26.x; 26.8 LTS locally) | `run_events` (append-only events), `runs` (merged state), `feedback` | Columnar analytics over high-volume, append-heavy trace data; text index (GA since 26.2) for search ([ADR 0003](adr/0003-clickhouse-with-an-event-model.md)) |
+| ClickHouse (26.x; 26.8 LTS locally) | `run_events` (append-only events), `runs` (merged state), `feedback_v2` | Columnar analytics over high-volume, append-heavy trace data; text index (GA since 26.2) for search ([ADR 0003](adr/0003-clickhouse-with-an-event-model.md)) |
 | Postgres 18 | Organizations, workspaces, projects, API keys, datasets, examples and versions, evaluators, rules, annotation queues, provider credentials, the job queue | Transactional metadata with constraints; `FOR UPDATE SKIP LOCKED` queue on the same database ([ADR 0004](adr/0004-postgres-for-metadata-and-the-job-queue.md)) |
 | Blob store (`object_store`: local filesystem now, S3 later) | Offloaded payload fields (> 64 KiB), attachments, the raw event archive, large example payloads | Keeps large bytes out of ClickHouse; the archive is the replay source ([ADR 0006](adr/0006-payload-offload-and-raw-event-archive.md)) |
 
@@ -458,8 +458,13 @@ sequenceDiagram
   project of that name; one deleted through another process (a split
   deployment) can keep receiving runs in an `ingest` process for up to
   60 s.
-- **Feedback parts** (`feedback.{id}`) in multipart requests are written to the
-  `feedback` table through the same group commit.
+- **Feedback parts** (`feedback.{id}`) in multipart requests are checked
+  against their keys' feedback configs, filed under their runs (the
+  request's own runs first) and written to `feedback_v2` with the
+  request; a part that does not fit its key's config is dropped and
+  counted like an invalid operation, and its position is recorded in the
+  archive envelope so a replay drops it too
+  ([data model 8.4](contracts/data-model.md#84-raw-event-archive)).
 
 ### 5.2 OTLP ingest
 
@@ -930,9 +935,16 @@ user and, for annotation queues, the queue id in metadata), `source_run_id` (the
 evaluator run that produced it; the SDK sends it as
 `feedback_source.metadata.__run.run_id`), `created_at`, `modified_at`. orrery adds
 thread-targeted feedback for annotation queues. Feedback configurations (key
-type, score range, categories) live in Postgres. Feedback stats (count, mean
-score, value distribution per key) are aggregated in ClickHouse and joined into
-runs tables, thread tables and experiment comparisons.
+type, score range, categories) live in Postgres; feedback on a key with a
+config must fit it (LangSmith's rule; refused otherwise, never stored with a
+flag), and the first feedback of a key that carries a config sets it. Feedback
+stats (count, mean score, value distribution, errors and comments per key)
+are aggregated in ClickHouse and joined into runs tables (lists, details,
+LangSmith run reads), thread tables, project stats and LangSmith sessions,
+and experiment comparisons (planned). Runs filter by feedback (a key, a score
+condition, a value) in both APIs. Single feedback changes (LangSmith's
+`/feedback`, orrery's `/api/v1/feedback`) go through one writer that checks,
+archives and stores them; the processes that serve the API serve both.
 
 ### 6.9 Datasets, examples and experiments
 

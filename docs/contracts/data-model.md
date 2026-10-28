@@ -22,7 +22,7 @@ is the deterministic merge of its events ([section 5](#5-merge-semantics)).
 | Data | Store | Tables |
 | --- | --- | --- |
 | Run events and merged run state | ClickHouse | `run_events`, `runs` (+ `runs_mv`), views `runs_merged`, `trace_runs` |
-| Feedback | ClickHouse | `feedback` |
+| Feedback | ClickHouse | `feedback_v2` |
 | Run attachments (metadata) | ClickHouse | `run_attachments` |
 | Payloads over 64 KiB, attachment bytes, the raw request archive | Blob store | [section 8](#8-payloads-offload-and-archive) |
 | Tenancy, projects, datasets, examples, evaluators, rules, queues, credentials, jobs | Postgres | [section 12](#12-postgres-schema) |
@@ -803,9 +803,32 @@ time range (as in LangSmith, which locates runs by the same fields).
   `FINAL` reads drop superseded and deleted rows (tested).
 - Annotation-queue submissions put `queue_id` and `item_id` in
   `source_metadata`.
+- **Feedback configs** (Postgres `feedback_configs`, one per workspace and
+  key): `continuous` (optional `min` < `max`, optional labeled points
+  within them), `categorical` (at least two categories with distinct
+  values and labels, no bounds) or `freeform` (neither); categories
+  compare in any order. They are set through `/api/v1/feedback-configs`,
+  or by the first feedback of a key without one that carries a
+  `feedback_config` (LangSmith's rule). Feedback on a key with a config
+  must carry exactly that config if it carries one, and fit it: a
+  continuous score within the bounds (booleans as 1 and 0); a categorical
+  score equal to a category's value and a value equal to a category's
+  label (a string) or value (a number); freeform anything; feedback
+  without score and value always fits. Feedback that does not fit is
+  **refused**, as LangSmith refuses it, never stored with a flag: 422
+  from LangSmith's `POST /feedback` and `PATCH`, 400 from orrery's API,
+  dropped and counted (`invalid_feedback`) from a multipart request.
+  Changing a config leaves stored feedback as it is.
 - **Feedback stats** (per run, thread, project or experiment), per key:
   `{"n": count, "avg": mean score or null, "values": {"<value>": count},
-  "errors": count, "comments": count}`; booleans count as 1/0 in `avg`.
+  "errors": count, "comments": count}`; booleans count as 1/0 in `avg`;
+  a value is counted under its label (a string as is, another value as
+  its compact JSON text). A project's stats are over the feedback on its
+  runs (and, separately, on the project itself).
+- **Run filters** select runs with feedback on a key, optionally with a
+  score condition and a value condition met by the same entry
+  (`FilterFeedback` in `api/openapi.yaml`; LangSmith's `feedback_key`,
+  `feedback_score`, `feedback_value`).
 
 ## 11. Datasets, examples and experiments
 
