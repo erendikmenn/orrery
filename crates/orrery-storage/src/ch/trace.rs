@@ -79,7 +79,7 @@ impl ClickHouseStorage {
             .query_raw(&format!(
                 "SELECT {SKELETON_COLUMNS} \
                  FROM trace_runs(workspace_id = {{ws:UUID}}, trace_id = {{trace:UUID}}) \
-                 ORDER BY start_time, run_id \
+                 ORDER BY start_time, run_id, has_start DESC, last_received_at DESC \
                  LIMIT {{limit:UInt64}}"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())
@@ -122,7 +122,7 @@ impl ClickHouseStorage {
             .query_raw(&format!(
                 "SELECT {SKELETON_COLUMNS} \
                  FROM traces_runs(workspace_id = {{ws:UUID}}, trace_ids = {{traces:Array(UUID)}}) \
-                 ORDER BY trace_id, start_time, run_id \
+                 ORDER BY trace_id, start_time, run_id, has_start DESC, last_received_at DESC \
                  LIMIT {{limit:UInt64}}"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())

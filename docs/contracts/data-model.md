@@ -100,7 +100,13 @@ Every event carries the run identity, and it is **immutable** for a run:
     stored is dropped.
 - If a producer sends conflicting identity for one run id (for example a
   patch naming another project), the events form separate rows. This is a
-  producer error; orrery never merges across identities and logs it.
+  producer error; orrery never merges across identities and logs it. The
+  same happens when a deferred update without project is written to
+  `default` while its create went to its project. Reads by run id (run
+  detail, LangSmith `GET /runs/{id}`) and trace reads then all show the
+  same row: the one that holds the run's start, else the most recently
+  changed one. Project-scoped lists (runs queries, statistics) show each
+  project's row in that project.
 
 ### 3.2 Other identifiers
 

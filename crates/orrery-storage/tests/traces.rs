@@ -282,3 +282,69 @@ async fn huge_traces_are_capped_but_counted() {
     }
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_run_split_across_projects_reads_as_its_start_everywhere() {
+    // The create went to the run's project; its end, received later, to
+    // another (a patch naming another session, or a deferred update
+    // written to `default`).
+    let db = TestDb::new().await;
+    let scope = scope();
+    let uuid = Uuid::now_v7();
+    let (trace, run) = (TraceId::from_uuid(uuid), RunId::from_uuid(uuid));
+    let start = identity(scope, trace, run, at(0));
+    let mut end = start;
+    end.project_id = orrery_core::ids::ProjectId::new_v7();
+    db.storage
+        .write(WriteBatch::of_events(
+            scope,
+            vec![event(
+                start,
+                EventKind::Start,
+                1,
+                at(1),
+                RunFields {
+                    name: Some("created".to_owned()),
+                    inputs: Some(orrery_core::run::Payload::inline(r#"{"q":1}"#)),
+                    ..RunFields::default()
+                },
+            )],
+        ))
+        .await
+        .unwrap();
+    db.storage
+        .write(WriteBatch::of_events(
+            scope,
+            vec![event(
+                end,
+                EventKind::End,
+                2,
+                at(5),
+                RunFields {
+                    end_time: Some(at(4)),
+                    ..RunFields::default()
+                },
+            )],
+        ))
+        .await
+        .unwrap();
+    for hint in [Some(trace), None] {
+        let detail = db
+            .storage
+            .get_run(&scope, run, hint)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.summary.project_id, start.project_id, "{hint:?}");
+        assert_eq!(detail.summary.name.as_deref(), Some("created"));
+        assert!(detail.inputs.is_some());
+    }
+    let tree = db.storage.get_trace(&scope, trace).await.unwrap().unwrap();
+    assert_eq!(tree.runs.len(), 1);
+    assert_eq!(tree.runs[0].project_id, start.project_id);
+    assert_eq!(tree.runs[0].name.as_deref(), Some("created"));
+    let trees = db.storage.get_traces(&scope, &[trace]).await.unwrap();
+    assert_eq!(trees[0].runs[0].project_id, start.project_id);
+    db.drop().await;
+}

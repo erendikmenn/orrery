@@ -78,8 +78,11 @@ impl ClickHouseStorage {
                 .collect(),
         };
 
-        // A run id with conflicting identities (a producer error) has
-        // several rows; the most recently changed one wins.
+        // A run id with conflicting identities (a producer error, or an
+        // update without project written to `default` while its create
+        // went to its project) has several rows: the one that holds the
+        // run's start wins, then the most recently changed one, the same
+        // choice the trace reads make.
         let mut best: Option<DetailRow> = None;
         for trace in traces {
             let row = self
@@ -88,7 +91,7 @@ impl ClickHouseStorage {
                     "SELECT {DETAIL_COLUMNS} \
                      FROM trace_runs(workspace_id = {{ws:UUID}}, trace_id = {{trace:UUID}}) \
                      WHERE run_id = {{run:UUID}} \
-                     ORDER BY last_received_at DESC, start_time DESC, project_id \
+                     ORDER BY has_start DESC, last_received_at DESC, start_time DESC, project_id \
                      LIMIT 1"
                 ))
                 .param("ws", &workspace)
@@ -98,9 +101,9 @@ impl ClickHouseStorage {
                 .await
                 .map_err(|e| classify(&e))?;
             if let Some(row) = row
-                && best
-                    .as_ref()
-                    .is_none_or(|b| row.last_received_at > b.last_received_at)
+                && best.as_ref().is_none_or(|b| {
+                    (row.has_start, row.last_received_at) > (b.has_start, b.last_received_at)
+                })
             {
                 best = Some(row);
             }
