@@ -320,19 +320,24 @@ impl Inner {
     }
 
     /// Fails with [`IngestError::Conflict`] when a create of `run_id` is
-    /// stored.
+    /// stored, once `request` is archived ([`Inner::archive_conflict`]).
     async fn check_not_created(
         &self,
-        scope: &WorkspaceScope,
+        request: &InFlight,
         run_id: RunId,
     ) -> Result<(), IngestError> {
+        let scope = &request.scope;
         let cached = self.identities.get(scope.workspace_id(), run_id);
-        if cached.is_some_and(|c| c.has_start) {
-            return Err(IngestError::Conflict);
-        }
-        let stored = self.stores.storage.run_identities(scope, &[run_id]).await?;
-        if stored.iter().any(|s| s.has_start) {
-            return Err(IngestError::Conflict);
+        let created = cached.is_some_and(|c| c.has_start)
+            || self
+                .stores
+                .storage
+                .run_identities(scope, &[run_id])
+                .await?
+                .iter()
+                .any(|s| s.has_start);
+        if created {
+            return Err(self.archive_conflict(request, self.reserve(1)).await);
         }
         Ok(())
     }
@@ -402,7 +407,7 @@ impl Inner {
                     (_, None) => IngestError::Internal("an operation was dropped"),
                 });
             }
-            Some(Placed::Duplicate(_)) => return Err(IngestError::Conflict),
+            Some(Placed::Duplicate(_)) => return Err(self.archive_conflict(&request, seq).await),
             _ => {}
         }
         self.commit(request, seq, placed, Vec::new())

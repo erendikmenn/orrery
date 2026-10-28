@@ -25,7 +25,7 @@ pub struct Harness {
     pub archive: Arc<ArchiveWriter>,
     pub ingest: Ingest,
     pub scope: WorkspaceScope,
-    _dir: tempfile::TempDir,
+    pub dir: tempfile::TempDir,
 }
 
 impl Harness {
@@ -69,7 +69,7 @@ impl Harness {
             archive,
             ingest,
             scope,
-            _dir: dir,
+            dir,
         }
     }
 

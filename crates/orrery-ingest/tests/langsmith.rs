@@ -513,6 +513,106 @@ async fn batched_operations_without_identity_take_it_from_the_same_request() {
     h.drop().await;
 }
 
+/// Whether the process can still create entries in `dir` (it always can
+/// as root, whatever the permissions say).
+#[cfg(unix)]
+fn writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join("probe");
+    let created = std::fs::create_dir(&probe).is_ok();
+    let _ = std::fs::remove_dir(&probe);
+    created
+}
+
+/// Sets the mode of `dir` and of every directory below it.
+#[cfg(unix)]
+fn set_tree_mode(dir: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            set_tree_mode(&path, mode);
+        }
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_create_answered_409_after_a_failed_archive_write_is_archived() {
+    let h = Harness::new().await;
+    let archive_dir = h.dir.path().join("archive");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    let set_mode = |mode| set_tree_mode(&archive_dir, mode);
+    set_mode(0o555);
+    if writable(&archive_dir) {
+        eprintln!("skipped: permissions do not stop this process from writing");
+        set_mode(0o755);
+        h.drop().await;
+        return;
+    }
+    let id = RunId::new_v7();
+    let create = json!({
+        "id": id.to_string(), "name": "arch", "run_type": "chain",
+        "start_time": rfc(now_minus(5)), "session_name": "archive-retry",
+    });
+    // The archive write fails, the trace store takes the create.
+    let first = h
+        .ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            chunked(&bytes(&create)),
+        )
+        .await;
+    assert!(
+        matches!(first, Err(IngestError::Unavailable(_))),
+        "{first:?}"
+    );
+    assert!(h.run(id).await.is_some());
+    // The SDK's retry gets 409, which it takes as success: by then the
+    // create is in the archive.
+    set_mode(0o755);
+    let retry = h
+        .ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            chunked(&bytes(&create)),
+        )
+        .await;
+    assert!(matches!(retry, Err(IngestError::Conflict)), "{retry:?}");
+    let segments = h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap();
+    let mut archived = Vec::new();
+    for segment in &segments {
+        archived.extend(h.blob.read_archive_segment(segment).await.unwrap());
+    }
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].envelope.protocol, ArchiveProtocol::LangsmithRun);
+    assert_eq!(
+        json(std::str::from_utf8(&archived[0].body).unwrap()),
+        create
+    );
+    // A 409 whose archive write fails is a retryable failure instead.
+    set_mode(0o555);
+    let again = h
+        .ingest
+        .create_run(
+            h.info("/langsmith/runs", None, None),
+            chunked(&bytes(&create)),
+        )
+        .await;
+    assert!(
+        matches!(again, Err(IngestError::Unavailable(_))),
+        "{again:?}"
+    );
+    set_mode(0o755);
+    h.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn single_operations_complete_their_identity() {

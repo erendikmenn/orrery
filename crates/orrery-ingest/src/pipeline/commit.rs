@@ -39,6 +39,26 @@ fn offload_fields(fields: &RunFields) -> Vec<PayloadField> {
         .collect()
 }
 
+/// The archive record of a request: its envelope and its raw body.
+fn archive_record(request: &InFlight, seq: SeqBlock) -> ArchiveRecord {
+    ArchiveRecord {
+        envelope: ArchiveEnvelope {
+            request_id: request.request_id,
+            received_at: request.received_at,
+            workspace_id: request.scope.workspace_id(),
+            protocol: request.protocol,
+            path: request.path.clone(),
+            content_type: request.content_type.clone(),
+            content_encoding: request.content_encoding.clone(),
+            project_hint: request.project_hint.clone(),
+            seq_base: seq.base,
+            seq_count: seq.count,
+            mapping_rules: request.mapping_rules,
+        },
+        body: request.raw.clone(),
+    }
+}
+
 /// The identity cache entry of a written event.
 pub(super) fn cache_entry(event: &RunEvent) -> (RunId, CachedIdentity) {
     (
@@ -122,6 +142,24 @@ impl Inner {
         archived.and(written).and(feedback_written)
     }
 
+    /// Archives a create that is answered 409 and returns the error to
+    /// answer: the conflict once the request is archived, else the
+    /// archive's failure (retryable). The stored create may be an earlier
+    /// attempt of this very request whose archive write failed after the
+    /// trace store took it; archiving the retry keeps the archive complete
+    /// (replay drops a second create of a run, as ingest does).
+    pub(super) async fn archive_conflict(&self, request: &InFlight, seq: SeqBlock) -> IngestError {
+        match self
+            .stores
+            .archive
+            .append_urgent(archive_record(request, seq))
+            .await
+        {
+            Ok(_) => IngestError::Conflict,
+            Err(err) => IngestError::from(err),
+        }
+    }
+
     /// Offloads, archives and writes a request, then records what it
     /// stored and queues its deferred updates.
     pub(super) async fn commit(
@@ -167,24 +205,9 @@ impl Inner {
         outcome.deferred = deferred.len();
         outcome.feedback = feedback.len();
 
-        let record = ArchiveRecord {
-            envelope: ArchiveEnvelope {
-                request_id: request.request_id,
-                received_at: request.received_at,
-                workspace_id: scope.workspace_id(),
-                protocol: request.protocol,
-                path: request.path,
-                content_type: request.content_type,
-                content_encoding: request.content_encoding,
-                project_hint: request.project_hint,
-                seq_base: seq.base,
-                seq_count: seq.count,
-                mapping_rules: request.mapping_rules,
-            },
-            body: request.raw,
-        };
+        let record = archive_record(&request, seq);
         self.write(record, batch, feedback).await?;
-        drop(request.reservation);
+        drop(request);
 
         for (run_id, entry) in cached {
             self.identities.insert(scope.workspace_id(), run_id, entry);

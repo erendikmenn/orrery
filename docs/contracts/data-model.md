@@ -581,6 +581,12 @@ family (LangSmith and OTLP each count their own versions from 1). An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected
 while decoding (OTLP/JSON spans with a field of the wrong type) take no
 `seq`, rejected decoded spans do. An export without spans is not archived.
+A `POST /runs` answered 409 is archived too, before the answer (an archive
+failure turns the 409 into a 503): the stored create may be an earlier
+attempt of the same request whose archive write failed after ClickHouse
+took it, and the SDK takes the 409 as success. Replay therefore drops a
+second create of a run, as ingest does (batches archive their duplicate
+creates as well).
 
 **Deletes on replay.** Replay reads the tombstones of a workspace first
 (they are few) and skips every record they cover that was received before

@@ -80,7 +80,7 @@ impl Ingest {
         let body = self.inner.decoded_body(&mut request).await?;
         let candidate = blocking(move || decode_single(&body, OpKind::Post, None)).await?;
         self.inner
-            .check_not_created(&request.scope, candidate.head.id)
+            .check_not_created(&request, candidate.head.id)
             .await?;
         self.inner.ingest_single(request, candidate).await
     }
