@@ -135,7 +135,8 @@ the SDKs reach it, end-to-end tests.
 | `orrery replay`, `/metrics`, request ids, JSON logs, `/healthz`, `/readyz`, roles, admin commands | Built |
 | Feedback: LangSmith `/feedback` and orrery's `/api/v1/feedback` (create, read, list, update, delete), feedback configs (`/api/v1/feedback-configs`) and the checks of feedback against them, feedback filters and stats on runs and projects | Built |
 | Datasets, versions, tags and examples: LangSmith's `/datasets` and `/examples` endpoints (the multipart platform endpoints with attachments and the legacy JSON ones), orrery's `/api/v1/datasets` (examples, versions, tags, examples from runs, example attachments) | Built |
-| Experiments (orrery's `/api/v1/experiments`, comparison), `evaluate()` end to end | Planned (501); sessions with `reference_dataset_id` and runs with `reference_example_id` are stored |
+| Experiments: the SDK's `evaluate()` and `aevaluate()` end to end (sessions on a dataset version, the final PATCH, `evaluate()` on an existing experiment), orrery's `GET /api/v1/experiments`, `GET /api/v1/experiments/{id}` and `POST /api/v1/experiments/compare` with aggregates and a derived status | Built |
+| orrery's experiment runner (`POST /api/v1/experiments`) and the orrery-side LLM judge of contract test 6 | Planned (501): needs the job queue and the eval worker |
 | Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`), worker API, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the crate is a stub, the worker API answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
 | Python eval worker (`python/worker`) | Planned (a stub package) |
@@ -947,7 +948,7 @@ flag), and the first feedback of a key that carries a config sets it. Feedback
 stats (count, mean score, value distribution, errors and comments per key)
 are aggregated in ClickHouse and joined into runs tables (lists, details,
 LangSmith run reads), thread tables, project stats and LangSmith sessions,
-and experiment comparisons (planned). Runs filter by feedback (a key, a score
+and experiment aggregates and comparisons. Runs filter by feedback (a key, a score
 condition, a value) in both APIs. Single feedback changes (LangSmith's
 `/feedback`, orrery's `/api/v1/feedback`) go through one writer that checks,
 archives and stores them; the processes that serve the API serve both.
@@ -967,6 +968,25 @@ archives and stores them; the processes that serve the API serve both.
 - **Experiments:** a project with `reference_dataset_id` and the dataset
   version used; its root runs carry `reference_example_id`. Comparison joins
   runs and feedback per example across experiments.
+- **Experiments as built.** The LangSmith SDK creates them (`POST
+  /sessions` with a live dataset: the dataset's latest version is
+  recorded) and ends them with a PATCH that sets
+  `extra.metadata.dataset_version`, which re-resolves the version and
+  records `extra.__progress.ended_at`; their status (running or
+  finished) is derived from that mark, open root runs and the server
+  receive time of their last run event ([data model
+  11](contracts/data-model.md#11-datasets-examples-and-experiments)).
+  The trace store computes their aggregates (one merge of their runs,
+  grouped by experiment, plus the feedback joined to their root runs) and
+  comparison pages (example ids in byte order with each experiment's
+  earliest root runs, from one merge; those runs' state, rollups and
+  feedback are then read by trace, so a page costs the same wherever its
+  runs lie in time). The merges read `runs FINAL` up to
+  `ReadLimits::final_merge_rows` stored rows and group in key order
+  above it ([benchmarks](benchmarks.md#experiments): a comparison page
+  of 5 experiments of 10,000 examples with two repetitions takes 120 ms
+  p50). Example previews come from Postgres at the newest of the
+  compared experiments' versions (`orrery-api`'s `v1::experiments`).
 - **As built.** A write (a LangSmith multipart or legacy JSON request, an
   orrery API create, update or delete) is one Postgres transaction: the
   dataset's row is locked, so its writes are serialized; the request's
@@ -1327,7 +1347,7 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical runs and feedback from requests of both protocols and feedback changes of both APIs (built; project tombstones join the test with that feature) | `just test-integration` (`scripts/test-integration.sh`; tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
 | Python unit | Worker adapter, schema validation, code-evaluator subprocess (planned with the worker; today the e2e helpers' own tests) | `just test` |
 | UI | vitest component and hook tests (planned with the UI; today the scaffold's) | `just test` |
-| End-to-end | A freshly built `orrery --role all`; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` with an orrery-side LLM judge) and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); real LLM calls through OpenRouter | `just e2e`, CI `e2e` |
+| End-to-end | A freshly built `orrery --role all`; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` and `aevaluate()` with a client-side LLM judge; with an orrery-side judge once the worker exists) and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); real LLM calls through OpenRouter | `just e2e`, CI `e2e` |
 
 - LLM calls use `https://openrouter.ai/api/v1`, the key from
   `OPENROUTER_API_KEY` and model `anthropic/claude-haiku-5.5` (override with
