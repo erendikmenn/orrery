@@ -2734,13 +2734,20 @@ components:
           type: [string, 'null']
         prompt_tokens:
           type: [integer, 'null']
+          description: |
+            Rolled up (docs/contracts/langsmith-compat.md section 9.1): the
+            sum over the model runs (`llm`, `embedding`) of the run's
+            subtree, the run included; for a root run, over every model run
+            of its trace. Null when no such run reports it. The six token
+            and cost fields are rolled up alike, also in filters and sorts;
+            the run's own reported usage is its `usage_details`.
         completion_tokens:
           type: [integer, 'null']
         total_tokens:
           type: [integer, 'null']
         prompt_cost:
           type: [number, 'null']
-          description: USD.
+          description: USD, rolled up like `prompt_tokens`.
         completion_cost:
           type: [number, 'null']
         total_cost:
@@ -2828,6 +2835,7 @@ components:
             serialized:
               $ref: '#/components/schemas/PayloadValue'
             usage_details:
+              description: The run's own reported usage (LangSmith's `usage_metadata` shape), never rolled up.
               oneOf:
                 - $ref: '#/components/schemas/JsonObject'
                 - type: 'null'
@@ -2884,6 +2892,7 @@ components:
           minimum: 0
         total_tokens:
           type: [integer, 'null']
+          description: Rolled up over the run's subtree like `RunSummary.total_tokens` (a root's are its trace's totals).
         total_cost:
           type: [number, 'null']
         model:

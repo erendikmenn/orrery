@@ -722,8 +722,14 @@ appends changed events next to the originals.
   experiments and stats sum **only runs with `run_type` `llm` or
   `embedding`**. Parent runs often repeat their child's usage (observed: a
   chain returning its LLM's output carries the same `usage_metadata`), so
-  summing every run would double count. Per-run values are always shown as
-  reported.
+  summing every run would double count.
+- **Rollups:** run reads return in `prompt_tokens`, `completion_tokens`,
+  `total_tokens`, `prompt_cost`, `completion_cost` and `total_cost` the sums
+  over the model runs of the run's subtree (a root run: of its whole
+  trace), as LangSmith does, also in filters and sorts
+  ([langsmith-compat.md 9.1](langsmith-compat.md#91-token-and-cost-rollups)).
+  The stored event fields stay each run's own values, and a run's own
+  reported usage reads back in `usage_details`.
 
 ## 10. Feedback
 

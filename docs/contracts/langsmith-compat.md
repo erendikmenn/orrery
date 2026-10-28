@@ -961,6 +961,53 @@ reads included, is served by the processes that run ingest (`all`,
 `ingest`); in other processes those routes, like every unimplemented
 path under `/langsmith`, answer 501.
 
+### 9.1 Token and cost rollups
+
+**LangSmith's semantics, as established.** The SDK schemas give a run
+`prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_cost`,
+`completion_cost`, `total_cost` (and `prompt_token_details`,
+`completion_token_details`, `prompt_cost_details`,
+`completion_cost_details`), all optional, without saying whether they are
+the run's own or aggregated (`schemas.py › Run`; a project's
+`TracerSessionResult` carries the same totals). LangSmith's documentation
+says which: the trace tree "displays the total usage for the entire
+trace, aggregated values for each parent run and token and cost
+breakdowns for each child run" (docs.langchain.com/langsmith/cost-tracking,
+read 2026-10-28); tokens and automatic costs come from runs with
+`run_type="llm"` (a run needs it for "token/cost display",
+docs.langchain.com/langsmith/log-llm-trace); and its trace query API
+returns a root run with "trace-wide aggregates (`total_tokens`,
+`total_cost`, `first_token_time`)" (…/smith-api/runs/query-traces).
+Costs sent on other runs (a tool's `usage_metadata.total_cost`) are shown
+by LangSmith as "Other" costs.
+
+**orrery.** Every run read (`GET /runs/{id}`, `POST /runs/query`,
+`/api/v1` run summaries and details, thread turns, trace-tree skeletons)
+returns in those six fields the sums over the **model runs** (`llm`,
+`embedding`) of the run's subtree, the run itself included; a **root run**
+returns its whole trace's totals (every model run of the trace, orphans
+whose parents never arrived included), which equals `TraceTree.total_*`.
+A field is `null` when no contributing model run has it (unknown, never 0).
+A run's subtree is found through the ancestors its stored `dotted_order`
+names (LangSmith runs, even when some are not stored), else through the
+chain of stored `parent_run_id`s, followed up to 512 levels (OTLP runs).
+The runs filter and sort (`gt(total_tokens, N)`, `sort` by `total_tokens`
+or `total_cost`) compare the same rolled-up values, so
+`and(eq(is_root, true), gt(total_tokens, N))` selects traces by their
+totals.
+
+- Only model runs contribute (data-model 9's no-double-counting rule): a
+  chain that repeats its child's `usage_metadata` adds nothing, and costs
+  reported on non-model runs (LangSmith's "Other" costs) are shown in that
+  run's `usage_details` but not summed into its ancestors or the trace.
+  This differs from LangSmith, which adds them.
+- The run's own reported usage stays available: `usage_details` (and the
+  `prompt_token_details` / `completion_token_details` / `*_cost_details`
+  derived from it) are the run's own, never rolled up. `first_token_time`
+  is the run's own too.
+- Project and stats totals (`StatsBucket`, LangSmith session stats) are
+  sums over model runs, unchanged by rollups.
+
 ## 10. Everything else is P2
 
 Prompt hub (`/repos`, `/commits`, `/likes`, `/settings`, hub directories),
