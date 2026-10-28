@@ -37,9 +37,18 @@ info:
       precision. Durations are milliseconds.
     - **Updates.** `PATCH` bodies follow JSON Merge Patch (RFC 7396): an
       omitted field is unchanged, an explicit `null` clears a nullable field.
-    - **Errors.** Non-2xx responses have an `Error` body. Secrets never appear
-      in responses (provider secrets are write-only; an API key is returned
-      once, at creation).
+    - **Errors.** Non-2xx responses have an `Error` body. Besides the
+      statuses an operation lists, any operation may answer 400 (a query
+      string or body that does not parse; `details.field` names the
+      field), 413 (a JSON body over 1 MiB), 415 (a body not declared as
+      JSON, `application/json` or another `+json` type), 429 and 503 (the
+      server is overloaded or a store is unavailable; retry after
+      `Retry-After` seconds), 500, and 501 with code `not_implemented` (an
+      operation this server version does not implement yet). An id in the
+      path that is not a UUID names no resource: 404. Messages name what is
+      wrong, never a submitted value. Secrets never appear in responses
+      (provider secrets are write-only; an API key is returned once, at
+      creation).
     - **Bounded queries.** Run, thread and stats queries take a time range; the
       server rejects unbounded scans.
   license:
