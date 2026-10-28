@@ -164,6 +164,21 @@ where
     }
 }
 
+/// The longest name of a workspace, project or API key.
+pub const MAX_NAME_BYTES: usize = 1_024;
+
+/// Checks a name: 1 to [`MAX_NAME_BYTES`] bytes without NUL (which
+/// Postgres text cannot store).
+pub fn check_name(field: &str, name: &str) -> Result<(), ApiError> {
+    if name.is_empty() || name.len() > MAX_NAME_BYTES || name.contains('\0') {
+        return Err(ApiError::invalid(&ValidationError::new(
+            field,
+            format!("must be 1 to {MAX_NAME_BYTES} bytes without NUL characters"),
+        )));
+    }
+    Ok(())
+}
+
 /// An id from the path; one that does not parse names no resource (404).
 pub fn path_id<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, ApiError> {
     text.parse().map_err(|_| ApiError::not_found(what))
@@ -310,5 +325,16 @@ mod tests {
             "missing field `name`"
         );
         assert!(path_id::<orrery_core::ids::RunId>("nope", "run").is_err());
+        assert!(check_name("name", "ok").is_ok());
+        for bad in [
+            String::new(),
+            "a\0b".to_owned(),
+            "x".repeat(MAX_NAME_BYTES + 1),
+        ] {
+            assert_eq!(
+                check_name("name", &bad).unwrap_err().code,
+                ErrorCode::InvalidRequest
+            );
+        }
     }
 }

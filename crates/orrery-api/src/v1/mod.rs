@@ -9,6 +9,7 @@
 //! another method 405, both with an `Error` body.
 
 pub mod extract;
+pub mod workspaces;
 
 use axum::Router;
 use axum::handler::Handler;
@@ -70,6 +71,15 @@ impl Routes {
         self
     }
 
+    /// An implemented operation.
+    fn serve<H, T>(self, method: &Method, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        self.add(method, path, handler, true)
+    }
+
     /// An operation of a later milestone.
     fn later(self, method: &Method, path: &'static str) -> Self {
         self.add(method, path, not_implemented, false)
@@ -86,10 +96,10 @@ fn table() -> Routes {
         &Method::DELETE,
     );
     Routes::new()
-        .later(get, "/workspaces")
-        .later(post, "/workspaces")
-        .later(get, "/workspaces/{workspace_id}")
-        .later(patch, "/workspaces/{workspace_id}")
+        .serve(get, "/workspaces", workspaces::list)
+        .serve(post, "/workspaces", workspaces::create)
+        .serve(get, "/workspaces/{workspace_id}", workspaces::get)
+        .serve(patch, "/workspaces/{workspace_id}", workspaces::update)
         .later(get, "/projects")
         .later(post, "/projects")
         .later(get, "/projects/{project_id}")

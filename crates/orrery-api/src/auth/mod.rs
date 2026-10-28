@@ -346,6 +346,33 @@ impl Authenticator {
         }
     }
 
+    /// The tenant's principal acting in `workspace_id` instead, or `None`
+    /// when it may not act there: an API key acts only in its own
+    /// workspace, the local user in every workspace of the default
+    /// organization. For endpoints that name a workspace in their path.
+    pub async fn switch_workspace<S: AuthSurface>(
+        &self,
+        tenant: &Tenant<S>,
+        workspace_id: WorkspaceId,
+    ) -> Result<Option<Tenant<S>>, AuthError> {
+        if tenant.workspace_id() == workspace_id {
+            return Ok(Some(*tenant));
+        }
+        let Principal::Local { organization_id } = tenant.principal else {
+            return Ok(None);
+        };
+        let workspace = self
+            .meta
+            .workspaces()
+            .get_in_organization(organization_id, workspace_id)
+            .await?;
+        Ok(workspace.map(|workspace| Tenant {
+            scope: scope_of(workspace.id),
+            principal: tenant.principal,
+            surface: PhantomData,
+        }))
+    }
+
     /// Writes the key's last use in the background, so a slow write never
     /// delays the request.
     fn touch(&self, key_id: ApiKeyId) {
