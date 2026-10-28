@@ -1,0 +1,660 @@
+//! Dataset examples (`docs/contracts/data-model.md` section 11): a stable
+//! `examples` row per example and immutable revisions valid for the
+//! dataset versions `[version_from, version_to)`.
+//!
+//! - **Writes** ([`Examples::write`], [`write`]) apply a request's creates,
+//!   updates and deletes of one or more datasets all or nothing, each
+//!   dataset's as its next version.
+//! - **Reads** select the revisions valid at a version: one example
+//!   ([`Examples::get`]), a dataset's examples newest first with filters
+//!   ([`Examples::list`]), or examples named by id across datasets
+//!   ([`Examples::list_by_ids`]).
+//!
+//! Inputs and outputs are canonical JSON text, or a pointer to the blob
+//! that holds them when they were offloaded; the callers write and read
+//! the blobs. Example ids are unique per workspace.
+
+mod write;
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use orrery_core::ids::{DatasetId, ExampleId, RunId, WorkspaceScope};
+use orrery_core::page::Page;
+use orrery_core::patch::Patch;
+use orrery_core::run::{Attachment, BlobPointer};
+use orrery_core::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sqlx::PgPool;
+use sqlx::types::Json;
+use uuid::Uuid;
+
+use crate::cursor::{Cursor, paginate};
+use crate::error::MetaError;
+use crate::json::object_without_nul;
+use crate::rows::timestamp;
+
+pub use write::{DatasetWrite, WriteError, WriteRejection, WrittenVersion};
+
+/// The most examples one write may change, over all its datasets.
+pub const MAX_EXAMPLES_PER_WRITE: usize = 20_000;
+/// The most examples [`Examples::list_by_ids`] may name.
+pub const MAX_EXAMPLE_LOOKUP: usize = 1_000;
+
+/// An example's inputs or outputs as stored: canonical JSON text of an
+/// object, or the pointer to the blob that holds it (over 64 KiB).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExampleValue {
+    /// The canonical JSON text.
+    Inline(String),
+    /// The blob holding the canonical JSON text.
+    Offloaded(BlobPointer),
+}
+
+impl ExampleValue {
+    /// The text and pointer columns.
+    fn columns(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::Inline(text) => (Some(text.clone()), None),
+            Self::Offloaded(pointer) => (None, Some(pointer.to_string())),
+        }
+    }
+
+    fn from_columns(
+        text: Option<String>,
+        pointer: Option<String>,
+    ) -> Result<Option<Self>, MetaError> {
+        match (text, pointer) {
+            (Some(text), None) => Ok(Some(Self::Inline(text))),
+            (None, Some(pointer)) => pointer
+                .parse()
+                .map(|pointer| Some(Self::Offloaded(pointer)))
+                .map_err(|_| MetaError::Corrupt("an example payload pointer does not parse")),
+            (None, None) => Ok(None),
+            (Some(_), Some(_)) => Err(MetaError::Corrupt(
+                "an example payload is both inline and offloaded",
+            )),
+        }
+    }
+}
+
+/// An example as of a version: one revision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Example {
+    /// Its id.
+    pub id: ExampleId,
+    /// Its dataset.
+    pub dataset_id: DatasetId,
+    /// The version the revision was created at.
+    pub version: i64,
+    /// Inputs.
+    pub inputs: ExampleValue,
+    /// Reference outputs.
+    pub outputs: Option<ExampleValue>,
+    /// User metadata.
+    pub metadata: Map<String, Value>,
+    /// The splits it belongs to (at least one).
+    pub splits: Vec<String>,
+    /// The run it was made from.
+    pub source_run_id: Option<RunId>,
+    /// Attachments, by name.
+    pub attachments: Vec<Attachment>,
+    /// When the example was created.
+    pub created_at: Timestamp,
+    /// When the revision was created: its version's `as_of`.
+    pub modified_at: Timestamp,
+}
+
+/// An attachment as the `attachments` column stores it, under its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredAttachment {
+    blob_key: String,
+    content_type: String,
+    size_bytes: u64,
+    blake3: String,
+}
+
+impl StoredAttachment {
+    fn of(attachment: &Attachment) -> Self {
+        Self {
+            blob_key: attachment.blob_key.clone(),
+            content_type: attachment.content_type.clone(),
+            size_bytes: attachment.size_bytes,
+            blake3: attachment.blake3.clone(),
+        }
+    }
+
+    fn named(self, name: String) -> Attachment {
+        Attachment {
+            name,
+            content_type: self.content_type,
+            size_bytes: self.size_bytes,
+            blake3: self.blake3,
+            blob_key: self.blob_key,
+        }
+    }
+}
+
+/// The `attachments` column of a set of attachments.
+fn attachments_column(
+    attachments: &BTreeMap<String, Attachment>,
+) -> Json<BTreeMap<String, StoredAttachment>> {
+    Json(
+        attachments
+            .iter()
+            .map(|(name, attachment)| (name.clone(), StoredAttachment::of(attachment)))
+            .collect(),
+    )
+}
+
+/// An example to create.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewExample {
+    /// Its id (client-supplied or generated by the caller).
+    pub id: ExampleId,
+    /// Its creation time; the write's version time when `None`.
+    pub created_at: Option<Timestamp>,
+    /// Inputs.
+    pub inputs: ExampleValue,
+    /// Reference outputs.
+    pub outputs: Option<ExampleValue>,
+    /// User metadata.
+    pub metadata: Map<String, Value>,
+    /// Its splits ([`orrery_core::dataset::normalize_splits`]).
+    pub splits: Vec<String>,
+    /// The run it was made from.
+    pub source_run_id: Option<RunId>,
+    /// Attachments, by name.
+    pub attachments: BTreeMap<String, Attachment>,
+}
+
+/// Which of an example's attachments an update keeps, besides the ones it
+/// adds (LangSmith's `attachments_operations`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptAttachments {
+    /// Kept under their names.
+    pub retain: Vec<String>,
+    /// Kept under a new name: `(old, new)`.
+    pub rename: Vec<(String, String)>,
+}
+
+/// Changes to an example: a new revision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExampleUpdate {
+    /// The example.
+    pub id: ExampleId,
+    /// New inputs.
+    pub inputs: Option<ExampleValue>,
+    /// New outputs, or clear them.
+    pub outputs: Patch<ExampleValue>,
+    /// New metadata (replaces the old).
+    pub metadata: Option<Map<String, Value>>,
+    /// New splits.
+    pub splits: Option<Vec<String>>,
+    /// Attachments added; they replace kept ones of the same name.
+    pub added_attachments: BTreeMap<String, Attachment>,
+    /// The existing attachments kept: every one when `None`, else only
+    /// these (an unknown name refuses the write).
+    pub kept_attachments: Option<KeptAttachments>,
+}
+
+impl ExampleUpdate {
+    /// An update of example `id` that changes nothing yet.
+    pub fn of(id: ExampleId) -> Self {
+        Self {
+            id,
+            inputs: None,
+            outputs: Patch::Unchanged,
+            metadata: None,
+            splits: None,
+            added_attachments: BTreeMap::new(),
+            kept_attachments: None,
+        }
+    }
+}
+
+/// One change of a write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExampleChange {
+    /// Create an example, or reopen a deleted one of the same dataset.
+    Create(NewExample),
+    /// Replace fields of a live example.
+    Update(ExampleUpdate),
+    /// Delete a live example (its revision is closed; earlier versions
+    /// still hold it).
+    Delete(ExampleId),
+}
+
+impl ExampleChange {
+    /// The example it changes.
+    pub const fn example_id(&self) -> ExampleId {
+        match self {
+            Self::Create(example) => example.id,
+            Self::Update(update) => update.id,
+            Self::Delete(id) => *id,
+        }
+    }
+}
+
+/// Which examples of a version a list returns.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExampleFilter {
+    /// Only these examples.
+    pub ids: Option<Vec<ExampleId>>,
+    /// Only examples in at least one of these splits.
+    pub splits: Option<Vec<String>>,
+    /// Only examples whose metadata holds every key of this object with
+    /// an equal value.
+    pub metadata: Option<Map<String, Value>>,
+}
+
+/// How a list is paged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExamplePaging<'a> {
+    /// Skip `offset` examples (LangSmith).
+    Offset {
+        /// Examples skipped.
+        offset: u64,
+        /// The most examples returned.
+        limit: u32,
+    },
+    /// Continue after a cursor of a previous page (the orrery API).
+    Cursor {
+        /// The previous page's `next_cursor`.
+        cursor: Option<&'a str>,
+        /// The most examples returned.
+        limit: u32,
+    },
+}
+
+#[derive(sqlx::FromRow)]
+struct RevisionRow {
+    example_id: Uuid,
+    dataset_id: Uuid,
+    version_from: i64,
+    inputs: Option<String>,
+    inputs_ref: Option<String>,
+    outputs: Option<String>,
+    outputs_ref: Option<String>,
+    metadata: Json<Map<String, Value>>,
+    splits: Vec<String>,
+    source_run_id: Option<Uuid>,
+    attachments: Json<BTreeMap<String, StoredAttachment>>,
+    modified_at: DateTime<Utc>,
+    example_created_at: DateTime<Utc>,
+}
+
+impl TryFrom<RevisionRow> for Example {
+    type Error = MetaError;
+
+    fn try_from(row: RevisionRow) -> Result<Self, MetaError> {
+        Ok(Self {
+            id: ExampleId::from_uuid(row.example_id),
+            dataset_id: DatasetId::from_uuid(row.dataset_id),
+            version: row.version_from,
+            inputs: ExampleValue::from_columns(row.inputs, row.inputs_ref)?
+                .ok_or(MetaError::Corrupt("an example revision has no inputs"))?,
+            outputs: ExampleValue::from_columns(row.outputs, row.outputs_ref)?,
+            metadata: row.metadata.0,
+            splits: row.splits,
+            source_run_id: row.source_run_id.map(RunId::from_uuid),
+            attachments: row
+                .attachments
+                .0
+                .into_iter()
+                .map(|(name, stored)| stored.named(name))
+                .collect(),
+            created_at: timestamp(row.example_created_at),
+            modified_at: timestamp(row.modified_at),
+        })
+    }
+}
+
+/// The columns of [`RevisionRow`] over `example_revisions r`.
+macro_rules! revision_columns {
+    () => {
+        "r.example_id, r.dataset_id, r.version_from, r.inputs, r.inputs_ref, r.outputs, \
+         r.outputs_ref, r.metadata, r.splits, r.source_run_id, r.attachments, r.modified_at, \
+         r.example_created_at"
+    };
+}
+
+/// The filters of a list over `$3` (ids), `$4` (splits) and `$5`
+/// (metadata).
+macro_rules! revision_filter {
+    () => {
+        " AND ($3::uuid[] IS NULL OR r.example_id = ANY($3)) \
+          AND ($4::text[] IS NULL OR r.splits && $4) \
+          AND ($5::jsonb IS NULL OR r.metadata @> $5)"
+    };
+}
+
+/// The revisions of dataset `$2` (of workspace `$1`) current at the
+/// newest version.
+macro_rules! current_revisions {
+    () => {
+        " FROM example_revisions r \
+          WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.version_to IS NULL"
+    };
+}
+
+/// The revisions of dataset `$2` (of workspace `$1`) valid at version
+/// `$6`.
+macro_rules! revisions_at {
+    () => {
+        " FROM example_revisions r \
+          WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.version_from <= $6 \
+            AND (r.version_to IS NULL OR r.version_to > $6)"
+    };
+}
+
+/// Newest first, a page by offset (`$7`, `$8`).
+macro_rules! offset_page {
+    () => {
+        " ORDER BY r.example_created_at DESC, r.example_id DESC OFFSET $7 LIMIT $8"
+    };
+}
+
+/// Newest first, a page after the key (`$7`, `$8`), at most `$9` rows.
+macro_rules! cursor_page {
+    () => {
+        " AND ($7::timestamptz IS NULL OR (r.example_created_at, r.example_id) < ($7, $8)) \
+          ORDER BY r.example_created_at DESC, r.example_id DESC LIMIT $9"
+    };
+}
+
+/// The bind values of an [`ExampleFilter`].
+type FilterBinds = (
+    Option<Vec<Uuid>>,
+    Option<Vec<String>>,
+    Option<Json<Map<String, Value>>>,
+);
+
+fn filter_binds(filter: &ExampleFilter) -> FilterBinds {
+    (
+        filter
+            .ids
+            .as_ref()
+            .map(|ids| ids.iter().map(ExampleId::as_uuid).collect()),
+        filter.splits.clone(),
+        filter
+            .metadata
+            .clone()
+            .map(|metadata| Json(object_without_nul(metadata))),
+    )
+}
+
+/// The examples repository.
+#[derive(Clone, Copy, Debug)]
+pub struct Examples<'a> {
+    pool: &'a PgPool,
+}
+
+impl<'a> Examples<'a> {
+    pub(crate) const fn new(pool: &'a PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Applies `writes` (one per dataset) all or nothing: each dataset's
+    /// changes become its next version. See [`write`].
+    pub async fn write(
+        &self,
+        scope: &WorkspaceScope,
+        writes: Vec<DatasetWrite>,
+    ) -> Result<Vec<WrittenVersion>, WriteError> {
+        write::apply(self.pool, scope, writes).await
+    }
+
+    /// The live dataset of example `id`, if the example exists (live or
+    /// deleted) in a live dataset of the workspace.
+    pub async fn dataset_of(
+        &self,
+        scope: &WorkspaceScope,
+        id: ExampleId,
+    ) -> Result<Option<DatasetId>, MetaError> {
+        let row: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT e.dataset_id FROM examples e \
+             JOIN datasets d ON d.id = e.dataset_id AND d.deleted_at IS NULL \
+             WHERE e.workspace_id = $1 AND e.id = $2",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(id.as_uuid())
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(row.map(|(id,)| DatasetId::from_uuid(id)))
+    }
+
+    /// Example `id` of dataset `dataset_id` as of `version` (resolved by
+    /// [`crate::Datasets::resolve`]; `latest` when it is the newest).
+    pub async fn get(
+        &self,
+        scope: &WorkspaceScope,
+        dataset_id: DatasetId,
+        id: ExampleId,
+        version: i64,
+        latest: bool,
+    ) -> Result<Option<Example>, MetaError> {
+        let row: Option<RevisionRow> = if latest {
+            sqlx::query_as(concat!(
+                "SELECT ",
+                revision_columns!(),
+                current_revisions!(),
+                " AND r.example_id = $3"
+            ))
+            .bind(scope.workspace_id().as_uuid())
+            .bind(dataset_id.as_uuid())
+            .bind(id.as_uuid())
+            .fetch_optional(self.pool)
+            .await?
+        } else {
+            sqlx::query_as(concat!(
+                "SELECT ",
+                revision_columns!(),
+                " FROM example_revisions r \
+                 WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.example_id = $3 \
+                   AND r.version_from <= $4 AND (r.version_to IS NULL OR r.version_to > $4)"
+            ))
+            .bind(scope.workspace_id().as_uuid())
+            .bind(dataset_id.as_uuid())
+            .bind(id.as_uuid())
+            .bind(version)
+            .fetch_optional(self.pool)
+            .await?
+        };
+        row.map(Example::try_from).transpose()
+    }
+
+    /// The examples of dataset `dataset_id` valid at `version` (resolved
+    /// by [`crate::Datasets::resolve`]; `latest` when it is the newest)
+    /// that `filter` selects, newest first by creation time and id.
+    pub async fn list(
+        &self,
+        scope: &WorkspaceScope,
+        dataset_id: DatasetId,
+        (version, latest): (i64, bool),
+        filter: &ExampleFilter,
+        paging: ExamplePaging<'_>,
+    ) -> Result<Page<Example>, MetaError> {
+        let (ids, splits, metadata) = filter_binds(filter);
+        let workspace = scope.workspace_id().as_uuid();
+        let dataset = dataset_id.as_uuid();
+        let rows: Vec<RevisionRow> = match (paging.clone(), latest) {
+            (ExamplePaging::Offset { offset, limit }, true) => {
+                sqlx::query_as(concat!(
+                    "SELECT ",
+                    revision_columns!(),
+                    current_revisions!(),
+                    revision_filter!(),
+                    " AND r.version_from <= $6",
+                    offset_page!()
+                ))
+                .bind(workspace)
+                .bind(dataset)
+                .bind(ids)
+                .bind(splits)
+                .bind(metadata)
+                .bind(version)
+                .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+                .bind(i64::from(limit))
+                .fetch_all(self.pool)
+                .await?
+            }
+            (ExamplePaging::Offset { offset, limit }, false) => {
+                sqlx::query_as(concat!(
+                    "SELECT ",
+                    revision_columns!(),
+                    revisions_at!(),
+                    revision_filter!(),
+                    offset_page!()
+                ))
+                .bind(workspace)
+                .bind(dataset)
+                .bind(ids)
+                .bind(splits)
+                .bind(metadata)
+                .bind(version)
+                .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+                .bind(i64::from(limit))
+                .fetch_all(self.pool)
+                .await?
+            }
+            (ExamplePaging::Cursor { cursor, limit }, latest) => {
+                let after = cursor.map(Cursor::decode).transpose()?;
+                let query = if latest {
+                    sqlx::query_as(concat!(
+                        "SELECT ",
+                        revision_columns!(),
+                        current_revisions!(),
+                        revision_filter!(),
+                        " AND r.version_from <= $6",
+                        cursor_page!()
+                    ))
+                } else {
+                    sqlx::query_as(concat!(
+                        "SELECT ",
+                        revision_columns!(),
+                        revisions_at!(),
+                        revision_filter!(),
+                        cursor_page!()
+                    ))
+                };
+                query
+                    .bind(workspace)
+                    .bind(dataset)
+                    .bind(ids)
+                    .bind(splits)
+                    .bind(metadata)
+                    .bind(version)
+                    .bind(after.map(|c| c.created_at.to_datetime()))
+                    .bind(after.map(|c| c.id))
+                    .bind(i64::from(limit) + 1)
+                    .fetch_all(self.pool)
+                    .await?
+            }
+        };
+        let examples = rows
+            .into_iter()
+            .map(Example::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(match paging {
+            ExamplePaging::Offset { .. } => Page::last(examples),
+            ExamplePaging::Cursor { limit, .. } => {
+                let (items, next_cursor) = paginate(examples, limit, |example| Cursor {
+                    created_at: example.created_at,
+                    id: example.id.as_uuid(),
+                });
+                Page { items, next_cursor }
+            }
+        })
+    }
+
+    /// The examples named in `filter.ids` (at most
+    /// [`MAX_EXAMPLE_LOOKUP`]), whatever their dataset (a live one of the
+    /// workspace), each as of the newest version of its dataset created
+    /// at or before `as_of`, or its newest version; newest first, skipping
+    /// `offset`.
+    pub async fn list_by_ids(
+        &self,
+        scope: &WorkspaceScope,
+        as_of: Option<Timestamp>,
+        filter: &ExampleFilter,
+        offset: u64,
+        limit: u32,
+    ) -> Result<Vec<Example>, MetaError> {
+        let (ids, splits, metadata) = filter_binds(filter);
+        let ids = ids.unwrap_or_default();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<RevisionRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            revision_columns!(),
+            " FROM example_revisions r \
+             JOIN datasets d ON d.id = r.dataset_id AND d.deleted_at IS NULL \
+             CROSS JOIN LATERAL (SELECT CASE WHEN $2::timestamptz IS NULL THEN d.latest_version \
+               ELSE coalesce((SELECT max(v.version) FROM dataset_versions v \
+                 WHERE v.dataset_id = r.dataset_id AND v.created_at <= $2), 0) END AS version) at \
+             WHERE r.workspace_id = $1 \
+               AND r.version_from <= at.version \
+               AND (r.version_to IS NULL OR r.version_to > at.version)",
+            revision_filter!(),
+            " ORDER BY r.example_created_at DESC, r.example_id DESC OFFSET $6 LIMIT $7"
+        ))
+        .bind(scope.workspace_id().as_uuid())
+        .bind(as_of.map(Timestamp::to_datetime))
+        .bind(Some(ids))
+        .bind(splits)
+        .bind(metadata)
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool)
+        .await?;
+        rows.into_iter().map(Example::try_from).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_map_to_their_columns_and_back() {
+        let pointer: BlobPointer = format!("orrery-blob:v1:9:{}:examples/x/y", "a".repeat(64))
+            .parse()
+            .unwrap();
+        for value in [
+            ExampleValue::Inline("{}".to_owned()),
+            ExampleValue::Offloaded(pointer),
+        ] {
+            let (text, reference) = value.columns();
+            assert_eq!(
+                ExampleValue::from_columns(text, reference).unwrap(),
+                Some(value)
+            );
+        }
+        assert_eq!(ExampleValue::from_columns(None, None).unwrap(), None);
+        assert!(ExampleValue::from_columns(Some("{}".into()), Some("x".into())).is_err());
+        assert!(ExampleValue::from_columns(None, Some("not a pointer".into())).is_err());
+    }
+
+    #[test]
+    fn attachments_are_stored_by_name_without_it() {
+        let attachment = Attachment {
+            name: "doc".to_owned(),
+            content_type: "text/plain".to_owned(),
+            size_bytes: 3,
+            blake3: "b".repeat(64),
+            blob_key: "examples/w/d/e/u/attachments/0".to_owned(),
+        };
+        let column = attachments_column(&BTreeMap::from([("doc".to_owned(), attachment.clone())]));
+        let text = serde_json::to_value(&column.0).unwrap();
+        assert_eq!(
+            text,
+            serde_json::json!({"doc": {"blob_key": "examples/w/d/e/u/attachments/0",
+                "content_type": "text/plain", "size_bytes": 3, "blake3": "b".repeat(64)}})
+        );
+        let stored = column.0.into_iter().next().unwrap();
+        assert_eq!(stored.1.named(stored.0), attachment);
+    }
+}

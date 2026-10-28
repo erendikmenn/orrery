@@ -150,6 +150,7 @@ async fn migrations_apply_to_a_fresh_database() {
             "annotation_queue_rubric_items",
             "annotation_queues",
             "api_keys",
+            "dataset_splits",
             "dataset_version_tags",
             "dataset_versions",
             "datasets",
@@ -822,6 +823,7 @@ async fn client_supplied_ids_are_unique_per_workspace() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+#[allow(clippy::too_many_lines)]
 async fn example_revisions_answer_as_of_reads() {
     let db = TestDb::new().await;
     let ws = db.workspace().await;
@@ -882,6 +884,32 @@ async fn example_revisions_answer_as_of_reads() {
     assert_eq!(as_of(1).await.as_deref(), Some("old"));
     assert_eq!(as_of(2).await.as_deref(), Some("new"));
     assert_eq!(as_of(3).await, None);
+
+    // Revisions written without it carry their example's creation time.
+    let carried: Vec<bool> = sqlx::query_scalar(
+        "SELECT r.example_created_at = e.created_at FROM example_revisions r \
+         JOIN examples e ON e.id = r.example_id WHERE r.dataset_id = $1",
+    )
+    .bind(dataset)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(carried, [true, true]);
+    // Split counts are never negative.
+    let err = sqlx::query(
+        "INSERT INTO dataset_splits (dataset_id, split, workspace_id, example_count) \
+         VALUES ($1, 'base', $2, -1)",
+    )
+    .bind(dataset)
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("dataset_splits_example_count_check"),
+        "{err}"
+    );
 
     // At most one current revision per example.
     sqlx::query(

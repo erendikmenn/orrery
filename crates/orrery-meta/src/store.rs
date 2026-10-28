@@ -3,7 +3,9 @@
 use sqlx::PgPool;
 
 use crate::api_keys::ApiKeys;
+use crate::datasets::Datasets;
 use crate::error::MetaError;
+use crate::examples::Examples;
 use crate::feedback_configs::FeedbackConfigs;
 use crate::model_prices::ModelPrices;
 use crate::projects::Projects;
@@ -86,5 +88,15 @@ impl MetaStore {
     /// Model prices.
     pub const fn model_prices(&self) -> ModelPrices<'_> {
         ModelPrices::new(&self.pool)
+    }
+
+    /// Datasets, their versions and tags.
+    pub const fn datasets(&self) -> Datasets<'_> {
+        Datasets::new(&self.pool)
+    }
+
+    /// Dataset examples.
+    pub const fn examples(&self) -> Examples<'_> {
+        Examples::new(&self.pool)
     }
 }

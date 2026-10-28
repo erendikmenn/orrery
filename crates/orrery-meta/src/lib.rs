@@ -1,8 +1,9 @@
 //! Metadata store.
 //!
 //! Organizations, workspaces, projects, API keys, feedback configs,
-//! datasets, examples, evaluators, rules, annotation queues and provider
-//! credentials, stored in Postgres with versioned migrations. The job queue's tables live in the
+//! datasets and their versioned examples, evaluators, rules, annotation
+//! queues and provider credentials, stored in Postgres with versioned
+//! migrations. The job queue's tables live in the
 //! same migration sequence (`orrery-queue` owns the queue logic, not its
 //! DDL), so one ordered history describes the whole Postgres schema.
 //!
@@ -25,7 +26,9 @@
 mod api_keys;
 mod bootstrap;
 mod cursor;
+mod datasets;
 mod error;
+mod examples;
 mod feedback_configs;
 mod json;
 mod model_prices;
@@ -42,7 +45,16 @@ pub use api_keys::{
 pub use bootstrap::{
     BOOTSTRAP_KEY_NAME, BOOTSTRAP_TENANT_NAME, BootstrappedTenant, KeyBootstrap, LocalTenant,
 };
+pub use datasets::{
+    DATASET_NAME_CONSTRAINT, Dataset, DatasetFilter, DatasetSummary, DatasetUpdate, DatasetVersion,
+    Datasets, NewDataset, ResolvedVersion,
+};
 pub use error::MetaError;
+pub use examples::{
+    DatasetWrite, Example, ExampleChange, ExampleFilter, ExamplePaging, ExampleUpdate,
+    ExampleValue, Examples, KeptAttachments, MAX_EXAMPLE_LOOKUP, MAX_EXAMPLES_PER_WRITE,
+    NewExample, WriteError, WriteRejection, WrittenVersion,
+};
 pub use feedback_configs::{
     FEEDBACK_CONFIG_IN_USE_CONSTRAINT, FeedbackConfigFilter, FeedbackConfigs,
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
@@ -111,7 +123,7 @@ mod tests {
     #[test]
     fn migrations_are_embedded_in_order() {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8]);
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());
         }
