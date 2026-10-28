@@ -350,8 +350,8 @@ async fn bad_requests_get_otlp_statuses() {
             .is_none()
     );
 
-    // Without ingest (the api role), /v1/traces is not served here and
-    // the LangSmith OTel path answers 501 like other unserved paths.
+    // Without ingest (the api role), /v1/traces and the LangSmith OTel
+    // path answer 501 like other paths of another role.
     let api = f.router(f.local(), false);
     let (body, _) = one_span();
     let reply = send(
@@ -361,7 +361,11 @@ async fn bad_requests_get_otlp_statuses() {
             .unwrap(),
     )
     .await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(reply.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(
+        reply.headers[axum::http::header::CONTENT_TYPE],
+        "application/x-protobuf"
+    );
     let reply = send(
         &api,
         post("/langsmith/otel/v1/traces", "application/x-protobuf")
