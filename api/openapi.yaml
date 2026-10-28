@@ -2938,10 +2938,21 @@ components:
           type: [number, 'null']
         latency_p50_ms:
           type: [number, 'null']
+          description: >-
+            Median latency of the counted runs, linearly interpolated.
+            Exact up to 8,192 runs; above that, an estimate over a sample
+            of 8,192 of them chosen by a hash of the run id, so the same
+            runs always give the same value.
         latency_p99_ms:
           type: [number, 'null']
+          description: >-
+            99th percentile of the latency of the counted runs, estimated
+            like `latency_p50_ms`.
         first_token_p50_ms:
           type: [number, 'null']
+          description: >-
+            Median time to the first token of the counted runs that
+            streamed, estimated like `latency_p50_ms`.
         prompt_tokens:
           type: integer
         completion_tokens:

@@ -24,11 +24,17 @@ struct LastStartRow {
 
 /// The aggregates of one bucket. `counted` selects the runs that are
 /// counted (roots only, or all), `is_model` the runs whose usage counts.
+///
+/// Percentiles are linearly interpolated over a reservoir sample of 8,192
+/// values (exact below that). The sample is chosen by a hash of the run id
+/// (`quantileDeterministic`), not at random as `quantile` does, so the
+/// same runs always give the same percentiles.
 const AGGREGATES: &str = "countIf(counted) AS run_count, \
     countIf(counted AND status = 'error') AS error_count, \
-    quantilesIf(0.5, 0.99)(ifNull(latency_ms, 0), counted AND isNotNull(latency_ms)) AS latency, \
-    quantileIf(0.5)(ifNull(first_token_ms, 0), counted AND isNotNull(first_token_ms)) \
-      AS first_token_p50, \
+    quantilesDeterministicIf(0.5, 0.99)(ifNull(latency_ms, 0), run_hash, \
+      counted AND isNotNull(latency_ms)) AS latency, \
+    quantileDeterministicIf(0.5)(ifNull(first_token_ms, 0), run_hash, \
+      counted AND isNotNull(first_token_ms)) AS first_token_p50, \
     sumIf(ifNull(prompt_tokens, 0), is_model) AS prompt_tokens, \
     sumIf(ifNull(completion_tokens, 0), is_model) AS completion_tokens, \
     sumIf(ifNull(total_tokens, 0), is_model) AS total_tokens, \
@@ -234,7 +240,7 @@ impl ClickHouseStorage {
             "SELECT {total} AS total, {bucket} AS bucket, {AGGREGATES} \
              FROM ( \
                SELECT start_time, status, latency_ms, prompt_tokens, completion_tokens, \
-                      total_tokens, total_cost, \
+                      total_tokens, total_cost, cityHash64(run_id) AS run_hash, \
                       ({root_only} = 0 OR is_root = 1) AS counted, \
                       run_type IN ('llm', 'embedding') AS is_model, \
                       (toUnixTimestamp64Micro(first_token_time) \

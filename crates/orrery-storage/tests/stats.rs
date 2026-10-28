@@ -298,3 +298,67 @@ async fn totals_span_long_ranges_and_last_starts_are_per_project() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn percentiles_of_many_runs_are_the_same_on_every_read() {
+    const RUNS: i64 = 160_000;
+    let db = TestDb::new().await;
+    let scope = scope();
+    // Many more runs than the 8,192 values of the percentile sample, in
+    // several parts, so the read aggregates them on several threads and
+    // merges their samples in whatever order the threads finish.
+    let mut events = Vec::new();
+    for i in 0..RUNS {
+        let uuid = Uuid::now_v7();
+        let root = identity(
+            scope,
+            TraceId::from_uuid(uuid),
+            RunId::from_uuid(uuid),
+            at(i % 3_000),
+        );
+        let latency = 100 + (i * 7_919) % 5_000;
+        let end = at(i % 3_000).saturating_add_micros(latency * 1_000);
+        events.push(event(
+            root,
+            EventKind::End,
+            1,
+            end,
+            RunFields {
+                end_time: Some(end),
+                first_token_time: Some(at(i % 3_000).saturating_add_micros(latency * 500)),
+                ..RunFields::default()
+            },
+        ));
+    }
+    for part in events.chunks(20_000) {
+        db.storage
+            .write(WriteBatch::of_events(scope, part.to_vec()))
+            .await
+            .unwrap();
+    }
+    let query = StatsQuery {
+        from: at(0),
+        to: at(3_600),
+        interval: StatsInterval::OneHour,
+        root_only: true,
+    };
+    let first = db
+        .storage
+        .project_stats(&scope, project(), &query)
+        .await
+        .unwrap();
+    assert_eq!(first.totals.run_count, u64::try_from(RUNS).unwrap());
+    let p50 = first.totals.latency_p50_ms.unwrap();
+    assert!((2_000.0..3_100.0).contains(&p50), "{p50}");
+    for _ in 0..8 {
+        let again = db
+            .storage
+            .project_stats(&scope, project(), &query)
+            .await
+            .unwrap();
+        assert_eq!(again.totals, first.totals);
+        assert_eq!(again.buckets, first.buckets);
+    }
+    db.drop().await;
+}
