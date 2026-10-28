@@ -3,7 +3,8 @@
 //!
 //! - [`proto`]: the OTLP trace messages, read with lenient text decoding,
 //!   and the messages ingest answers with; [`json`]: the OTLP/JSON
-//!   encoding of the same request.
+//!   encoding of the same request; [`response`]: the responses and error
+//!   statuses endpoints send.
 //! - [`normalize`]: from a span to the fields of a run event, under the
 //!   mapping rules of [`MAPPING_RULES`] (ids, times, status, events,
 //!   links, raw attributes, and the attributes of the LangSmith,
@@ -17,6 +18,7 @@ pub mod messages;
 pub mod metadata;
 pub mod normalize;
 pub mod proto;
+pub mod response;
 pub mod value;
 
 /// The version of the OTLP mapping rules, recorded in the archive
