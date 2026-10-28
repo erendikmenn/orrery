@@ -2,8 +2,8 @@
 //! (`docs/contracts/langsmith-compat.md`).
 //!
 //! - [`info`]: `GET /info`, served by every role, without authentication.
-//! - [`sessions`]: projects as sessions, and [`feedback`], in the
-//!   processes that serve the API.
+//! - [`sessions`]: projects as sessions, [`feedback`], [`datasets`] and
+//!   [`examples`], in the processes that serve the API.
 //! - [`ingest`]: `POST /runs`, `PATCH /runs/{id}`, `POST /runs/batch` and
 //!   `POST /runs/multipart`, in the processes that run ingest, which also
 //!   serve [`runs`]: `GET /runs/{id}`, and [`query`]: `POST /runs/query`
@@ -18,6 +18,8 @@
 //! "multipart is not supported" and give it up for good, and put the
 //! `detail` in their exception messages.
 
+pub mod datasets;
+pub mod examples;
 pub mod feedback;
 pub mod info;
 pub mod ingest;
@@ -28,7 +30,7 @@ pub mod sessions;
 
 use axum::Router;
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, post, put};
 use orrery_core::error::ErrorCode;
 
 use crate::error::LangSmithError;
@@ -67,6 +69,40 @@ pub fn routes(state: &AppState) -> Router<AppState> {
                 get(feedback::read)
                     .patch(feedback::update)
                     .delete(feedback::delete),
+            )
+            .route(
+                "/langsmith/datasets",
+                get(datasets::list).post(datasets::create),
+            )
+            .route(
+                "/langsmith/datasets/{dataset_id}",
+                get(datasets::read)
+                    .patch(datasets::update)
+                    .delete(datasets::delete),
+            )
+            .route(
+                "/langsmith/datasets/{dataset_id}/tags",
+                put(datasets::put_tag),
+            )
+            .route(
+                "/langsmith/datasets/{dataset_id}/versions",
+                get(datasets::versions),
+            )
+            .route(
+                "/langsmith/datasets/{dataset_id}/version",
+                get(datasets::version),
+            )
+            .route(
+                "/langsmith/v1/platform/datasets/{dataset_id}/examples",
+                post(examples::create_multipart).patch(examples::update_multipart),
+            )
+            .route(
+                "/langsmith/examples",
+                get(examples::list).delete(examples::delete_many),
+            )
+            .route(
+                "/langsmith/examples/{example_id}",
+                get(examples::read).delete(examples::delete),
             );
     }
     if state.ingest().is_some() {

@@ -13,6 +13,8 @@ form_urlencoded.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
+# Multipart example uploads (LangSmith's platform endpoints).
+multer.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
 orrery-ingest.workspace = true
@@ -33,6 +35,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util.workspace = true

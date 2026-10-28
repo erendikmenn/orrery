@@ -16,7 +16,7 @@
 
 mod write;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use orrery_core::ids::{DatasetId, ExampleId, RunId, WorkspaceScope};
@@ -423,6 +423,29 @@ impl<'a> Examples<'a> {
         .fetch_optional(self.pool)
         .await?;
         Ok(row.map(|(id,)| DatasetId::from_uuid(id)))
+    }
+
+    /// The live dataset of each of `ids` (at most [`MAX_EXAMPLE_LOOKUP`])
+    /// that exists in a live dataset of the workspace; others are absent.
+    pub async fn datasets_of(
+        &self,
+        scope: &WorkspaceScope,
+        ids: &[ExampleId],
+    ) -> Result<HashMap<ExampleId, DatasetId>, MetaError> {
+        let uuids: Vec<Uuid> = ids.iter().map(ExampleId::as_uuid).collect();
+        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT e.id, e.dataset_id FROM examples e \
+             JOIN datasets d ON d.id = e.dataset_id AND d.deleted_at IS NULL \
+             WHERE e.workspace_id = $1 AND e.id = ANY($2)",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&uuids)
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, dataset)| (ExampleId::from_uuid(id), DatasetId::from_uuid(dataset)))
+            .collect())
     }
 
     /// Example `id` of dataset `dataset_id` as of `version` (resolved by

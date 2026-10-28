@@ -694,11 +694,25 @@ async fn lists_filter_page_and_find_examples_by_id() {
             .unwrap()
             .is_empty()
     );
+    let owners = meta
+        .examples()
+        .datasets_of(&scope, &[ids[9], elsewhere, ExampleId::new_v7()])
+        .await
+        .unwrap();
+    assert_eq!(owners.len(), 2);
+    assert_eq!((owners[&ids[9]], owners[&elsewhere]), (qa, other));
     // A deleted dataset's examples are gone.
     meta.datasets().delete(&scope, other).await.unwrap();
     assert_eq!(
         meta.examples().dataset_of(&scope, elsewhere).await.unwrap(),
         None
+    );
+    assert!(
+        meta.examples()
+            .datasets_of(&scope, &[elsewhere])
+            .await
+            .unwrap()
+            .is_empty()
     );
     db.drop().await;
 }

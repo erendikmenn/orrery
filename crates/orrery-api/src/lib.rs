@@ -6,6 +6,7 @@
 
 pub mod attachments;
 pub mod auth;
+pub mod datasets;
 pub mod error;
 pub mod health;
 pub mod langsmith;
