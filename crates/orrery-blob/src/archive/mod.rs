@@ -53,6 +53,23 @@ impl BlobStore {
         Ok(segments)
     }
 
+    /// The workspaces that have archive segments, in id order.
+    pub async fn list_archive_workspaces(&self) -> Result<Vec<WorkspaceId>, BlobError> {
+        let prefix = Path::from(format!("{}/{}", keys::ARCHIVE, keys::ARCHIVE_VERSION));
+        let listing = self
+            .backend()
+            .list_with_delimiter(Some(&prefix))
+            .await
+            .map_err(|err| BlobError::store("archive list", err))?;
+        let mut workspaces: Vec<WorkspaceId> = listing
+            .common_prefixes
+            .iter()
+            .filter_map(|path| path.filename()?.parse().ok())
+            .collect();
+        workspaces.sort_unstable();
+        Ok(workspaces)
+    }
+
     /// The records of the archive segment `key`, in the order they were
     /// written. Every record must belong to the workspace the key names.
     pub async fn read_archive_segment(&self, key: &str) -> Result<Vec<ArchiveRecord>, BlobError> {
@@ -90,5 +107,6 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(store.list_archive_workspaces().await.unwrap().is_empty());
     }
 }
