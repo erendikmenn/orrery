@@ -12,7 +12,7 @@ use futures_util::stream;
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore};
 use orrery_core::ids::{ProjectId, RunId, WorkspaceScope};
 use orrery_core::run::RunDetail;
-use orrery_ingest::{IngestConfig, IngestStores, LangSmithIngest, RequestInfo};
+use orrery_ingest::{Ingest, IngestConfig, IngestStores, RequestInfo};
 use orrery_meta::testing::TestDatabase;
 use orrery_storage::Storage as _;
 use orrery_storage::testing::TestClickHouse;
@@ -23,7 +23,7 @@ pub struct Harness {
     pub pg: TestDatabase,
     pub blob: BlobStore,
     pub archive: Arc<ArchiveWriter>,
-    pub ingest: LangSmithIngest,
+    pub ingest: Ingest,
     pub scope: WorkspaceScope,
     _dir: tempfile::TempDir,
 }
@@ -50,7 +50,7 @@ impl Harness {
                 ..ArchiveConfig::default()
             },
         ));
-        let ingest = LangSmithIngest::start(
+        let ingest = Ingest::start(
             IngestStores {
                 storage: Arc::new(ch.storage.clone()),
                 meta: pg.meta.clone(),

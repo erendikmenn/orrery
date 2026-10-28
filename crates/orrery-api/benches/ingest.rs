@@ -48,7 +48,7 @@ use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore};
 use orrery_core::ids::RunId;
 use orrery_core::time::Timestamp;
 use orrery_ingest::testing::{Multipart, dotted_order, zstd};
-use orrery_ingest::{IngestConfig, IngestStores, LangSmithIngest};
+use orrery_ingest::{Ingest, IngestConfig, IngestStores};
 use orrery_meta::testing::TestDatabase;
 use orrery_storage::WriterConfig;
 use orrery_storage::testing::TestClickHouse;
@@ -311,7 +311,7 @@ fn main() {
                 .unwrap()
         };
         let archive = Arc::new(ArchiveWriter::start(blob.clone(), ArchiveConfig::default()));
-        let ingest = LangSmithIngest::start(
+        let ingest = Ingest::start(
             IngestStores {
                 storage: Arc::new(ch.storage.clone()),
                 meta: pg.meta.clone(),

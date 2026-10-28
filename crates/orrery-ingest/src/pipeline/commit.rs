@@ -18,7 +18,7 @@ use orrery_storage::WriteBatch;
 
 use super::decode::Dropped;
 use super::place::Placed;
-use super::{InFlight, IngestOutcome, Inner, MAPPING_RULES};
+use super::{InFlight, IngestOutcome, Inner};
 use crate::error::IngestError;
 use crate::resolve::identities::CachedIdentity;
 
@@ -57,7 +57,7 @@ fn log_dropped(dropped: &Dropped) {
         run_id = dropped.run_id.map(|r| r.to_string()),
         reason = dropped.reason.as_str(),
         detail = dropped.detail.map(|d| d.to_string()),
-        "dropped a LangSmith operation"
+        "dropped an operation"
     );
 }
 
@@ -183,10 +183,10 @@ impl Inner {
                 path: request.path,
                 content_type: request.content_type,
                 content_encoding: request.content_encoding,
-                project_hint: None,
+                project_hint: request.project_hint,
                 seq_base: seq.base,
                 seq_count: seq.count,
-                mapping_rules: MAPPING_RULES,
+                mapping_rules: request.mapping_rules,
             },
             body: request.raw,
         };

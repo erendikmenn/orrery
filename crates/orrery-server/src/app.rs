@@ -17,7 +17,7 @@ use orrery_api::{AppParts, AppState, AuthConfig, Authenticator};
 use orrery_blob::archive::node_id;
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobError, BlobStore, UrlSigner};
 use orrery_core::api_key::ApiKey;
-use orrery_ingest::{IngestStores, LangSmithIngest};
+use orrery_ingest::{Ingest, IngestStores};
 use orrery_meta::{KeyBootstrap, MetaStore};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 
@@ -29,7 +29,7 @@ pub(crate) struct App {
     state: AppState,
     storage: Arc<ClickHouseStorage>,
     archive: Arc<ArchiveWriter>,
-    ingest: Option<LangSmithIngest>,
+    ingest: Option<Ingest>,
     meta: MetaStore,
 }
 
@@ -79,7 +79,7 @@ impl App {
 
         let storage_handle = Arc::clone(&storage) as Arc<dyn orrery_storage::Storage>;
         let ingest = matches!(config.role, Role::All | Role::Ingest).then(|| {
-            LangSmithIngest::start(
+            Ingest::start(
                 IngestStores {
                     storage: Arc::clone(&storage_handle),
                     meta: meta.clone(),

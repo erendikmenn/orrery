@@ -1,6 +1,6 @@
 //! The LangSmith ingest endpoints (`docs/contracts/langsmith-compat.md`
 //! sections 4.4 to 4.6): thin adapters onto
-//! [`orrery_ingest::LangSmithIngest`].
+//! [`orrery_ingest::Ingest`].
 //!
 //! Each handler authenticates the request (`x-api-key`, `X-Tenant-Id`)
 //! before reading its body, hands the body to ingest as a stream, and
@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use orrery_core::error::{ErrorCode, HasErrorCode as _};
 use orrery_core::ids::RunId;
-use orrery_ingest::{IngestError, LangSmithIngest, RequestInfo};
+use orrery_ingest::{Ingest, IngestError, RequestInfo};
 use serde_json::json;
 
 use crate::auth::{LangSmithApi, Tenant};
@@ -65,7 +65,7 @@ fn request_info<'a>(
     }
 }
 
-fn ingest(state: &AppState) -> Option<&LangSmithIngest> {
+fn ingest(state: &AppState) -> Option<&Ingest> {
     state.ingest()
 }
 

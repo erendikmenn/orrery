@@ -14,7 +14,7 @@ use orrery_core::ids::{FeedbackId, RunId, WorkspaceScope};
 use orrery_core::secret::SecretBytes;
 use orrery_core::time::Timestamp;
 use orrery_ingest::testing::{Multipart, dotted_order, gzip, zstd};
-use orrery_ingest::{IngestConfig, IngestStores, LangSmithIngest};
+use orrery_ingest::{Ingest, IngestConfig, IngestStores};
 use orrery_meta::testing::TestDatabase;
 use orrery_storage::Storage as _;
 use orrery_storage::testing::TestClickHouse;
@@ -27,7 +27,7 @@ struct Fixture {
     pg: TestDatabase,
     blob: BlobStore,
     archive: Arc<ArchiveWriter>,
-    ingest: LangSmithIngest,
+    ingest: Ingest,
     scope: WorkspaceScope,
     key: String,
     _dir: tempfile::TempDir,
@@ -60,7 +60,7 @@ impl Fixture {
                 ..ArchiveConfig::default()
             },
         ));
-        let ingest = LangSmithIngest::start(
+        let ingest = Ingest::start(
             IngestStores {
                 storage: Arc::new(ch.storage.clone()),
                 meta: pg.meta.clone(),

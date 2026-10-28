@@ -15,7 +15,7 @@
 //!   a run event.
 //! - [`otlp`]: OTLP trace requests (protobuf and JSON) and the mapping of
 //!   spans to run events.
-//! - [`pipeline`]: [`LangSmithIngest`], which takes a request from its
+//! - [`pipeline`]: [`Ingest`], which takes a request of either protocol from its
 //!   body to acknowledged events: decode, place, offload, archive and
 //!   write; [`resolve`] and [`deferred`] complete operations that do not
 //!   carry their whole identity.
@@ -35,4 +35,4 @@ pub mod testing;
 
 pub use counters::CountersSnapshot;
 pub use error::{IngestError, RejectReason};
-pub use pipeline::{IngestConfig, IngestOutcome, IngestStores, LangSmithIngest, RequestInfo};
+pub use pipeline::{Ingest, IngestConfig, IngestOutcome, IngestStores, RequestInfo};

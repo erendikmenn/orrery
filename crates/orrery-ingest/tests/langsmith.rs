@@ -640,7 +640,7 @@ async fn single_operations_do_not_wait_for_the_group_commits() {
             ..ArchiveConfig::default()
         },
     ));
-    let ingest = orrery_ingest::LangSmithIngest::start(
+    let ingest = orrery_ingest::Ingest::start(
         orrery_ingest::IngestStores {
             storage: std::sync::Arc::new(ch.storage.clone()),
             meta: pg.meta.clone(),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::FromRef;
 use orrery_blob::{ArchiveWriter, BlobStore, UrlSigner};
-use orrery_ingest::LangSmithIngest;
+use orrery_ingest::Ingest;
 use orrery_meta::MetaStore;
 use orrery_storage::Storage;
 use url::Url;
@@ -26,7 +26,7 @@ struct Inner {
     blob: BlobStore,
     archive: Arc<ArchiveWriter>,
     auth: Arc<Authenticator>,
-    ingest: Option<LangSmithIngest>,
+    ingest: Option<Ingest>,
     url_signer: Option<UrlSigner>,
     public_url: Option<Url>,
 }
@@ -45,7 +45,7 @@ pub struct AppParts {
     pub auth: Arc<Authenticator>,
     /// LangSmith ingest (`all` and `ingest` roles); its routes are served
     /// only when it is set.
-    pub ingest: Option<LangSmithIngest>,
+    pub ingest: Option<Ingest>,
     /// Signs attachment URLs (`api` and `all` roles).
     pub url_signer: Option<UrlSigner>,
     /// The external base URL for links (`ORRERY_PUBLIC_URL`).
@@ -95,7 +95,7 @@ impl AppState {
     }
 
     /// LangSmith ingest, in the roles that run it.
-    pub fn ingest(&self) -> Option<&LangSmithIngest> {
+    pub fn ingest(&self) -> Option<&Ingest> {
         self.inner.ingest.as_ref()
     }
 

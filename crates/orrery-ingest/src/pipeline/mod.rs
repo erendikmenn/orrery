@@ -1,7 +1,9 @@
-//! The LangSmith ingest pipeline (`docs/architecture.md` section 5.1,
+//! The ingest pipeline (`docs/architecture.md` sections 5.1 and 5.2,
 //! `docs/contracts/langsmith-compat.md` sections 2.4, 2.5 and 4).
 //!
-//! Every request goes through the same steps:
+//! [`Ingest`] takes requests of every protocol from their body to
+//! acknowledged events; the LangSmith endpoints are in [`langsmith`]. Every
+//! request goes through the same steps:
 //!
 //! 1. **Receive**: the raw body is read within the size limit and the
 //!    memory budget.
@@ -27,6 +29,7 @@
 mod commit;
 mod decode;
 mod deferral;
+mod langsmith;
 mod place;
 
 use std::sync::{Arc, Mutex};
@@ -44,21 +47,20 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
-use self::decode::{Candidate, Decoded, decode_batch, decode_multipart, decode_single};
+use self::decode::{Candidate, Decoded};
 use self::place::Placed;
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};
 use crate::counters::{CountersSnapshot, IngestCounters};
 use crate::deferred::DeferredQueue;
 use crate::error::{IngestError, RejectReason};
-use crate::langsmith::multipart::{AttachmentSink, read_multipart};
-use crate::langsmith::op::OpKind;
 use crate::resolve::identities::IdentityCache;
 use crate::resolve::projects::ProjectResolver;
 
-/// The version of the mapping from wire operations to run events,
-/// recorded in every archive envelope so a replay can tell which rules
-/// produced the stored events.
+/// The version of the mapping from LangSmith operations to run events,
+/// recorded in the archive envelope of every LangSmith request so a replay
+/// can tell which rules produced the stored events (OTLP has its own,
+/// [`crate::otlp::MAPPING_RULES`]).
 pub const MAPPING_RULES: u32 = 1;
 
 /// The stores ingest writes to.
@@ -158,15 +160,20 @@ struct InFlight {
     /// A single operation, sent from the caller's own code path: its group
     /// commits do not wait for others to group with.
     urgent: bool,
+    /// The version of the mapping rules that turn the request into events.
+    mapping_rules: u32,
+    /// The project the request names as a whole (OTLP's
+    /// `Langsmith-Project` header), recorded in the archive.
+    project_hint: Option<String>,
     /// The request's span: its id, workspace and protocol on every log
     /// line of its placement and commit.
     span: tracing::Span,
 }
 
-/// LangSmith ingest. Cheap to clone; clones share caches, counters and
-/// the deferred queue.
+/// Trace ingest of every protocol. Cheap to clone; clones share the
+/// memory budget, caches, counters and the deferred queue.
 #[derive(Clone)]
-pub struct LangSmithIngest {
+pub struct Ingest {
     inner: Arc<Inner>,
     task: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
@@ -182,9 +189,9 @@ struct Inner {
     stop: Notify,
 }
 
-impl std::fmt::Debug for LangSmithIngest {
+impl std::fmt::Debug for Ingest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LangSmithIngest")
+        f.debug_struct("Ingest")
             .field("config", &self.inner.config)
             .finish_non_exhaustive()
     }
@@ -198,7 +205,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| IngestError::Internal("a decoding task failed"))?
 }
 
-impl LangSmithIngest {
+impl Ingest {
     /// Starts ingest over `stores`, with its deferred-update resolver
     /// running on the current Tokio runtime.
     pub fn start(stores: IngestStores, config: IngestConfig) -> Self {
@@ -232,97 +239,6 @@ impl LangSmithIngest {
     /// Number of updates waiting for their run's project.
     pub fn deferred_len(&self) -> usize {
         self.inner.deferred.len()
-    }
-
-    /// `POST /runs/multipart`.
-    pub async fn multipart<S, E>(
-        &self,
-        info: RequestInfo<'_>,
-        body: S,
-    ) -> Result<IngestOutcome, IngestError>
-    where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
-    {
-        let boundary = info
-            .content_type
-            .and_then(|content_type| multer::parse_boundary(content_type).ok())
-            .ok_or(IngestError::Invalid(
-                "the body must be multipart/form-data with a boundary",
-            ))?;
-        let mut request = self
-            .inner
-            .receive(info, body, ArchiveProtocol::LangsmithMultipart)
-            .await?;
-        let limits = self.inner.config.body;
-        let held = request.raw.len();
-        let stream = body::decode_stream(request.raw.clone(), request.encoding, limits);
-        let sink = AttachmentSink {
-            blob: &self.inner.stores.blob,
-            scope: request.scope,
-            request_id: request.request_id,
-            limit: u64::try_from(limits.max_decoded_bytes).unwrap_or(u64::MAX),
-        };
-        let parts =
-            read_multipart(stream, &boundary, &sink, &mut request.reservation, held).await?;
-        let decoded = blocking(move || Ok(decode_multipart(parts))).await?;
-        self.inner.ingest(request, decoded).await
-    }
-
-    /// `POST /runs/batch`.
-    pub async fn batch<S, E>(
-        &self,
-        info: RequestInfo<'_>,
-        body: S,
-    ) -> Result<IngestOutcome, IngestError>
-    where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
-    {
-        let mut request = self
-            .inner
-            .receive(info, body, ArchiveProtocol::LangsmithBatch)
-            .await?;
-        let body = self.inner.decoded_body(&mut request).await?;
-        let decoded = blocking(move || decode_batch(&body)).await?;
-        self.inner.ingest(request, decoded).await
-    }
-
-    /// `POST /runs`: one create. Fails with [`IngestError::Conflict`] when
-    /// the run was created before.
-    pub async fn create_run<S, E>(&self, info: RequestInfo<'_>, body: S) -> Result<(), IngestError>
-    where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
-    {
-        let mut request = self
-            .inner
-            .receive(info, body, ArchiveProtocol::LangsmithRun)
-            .await?;
-        let body = self.inner.decoded_body(&mut request).await?;
-        let candidate = blocking(move || decode_single(&body, OpKind::Post, None)).await?;
-        self.inner
-            .check_not_created(&request.scope, candidate.head.id)
-            .await?;
-        self.inner.ingest_single(request, candidate).await
-    }
-
-    /// `PATCH /runs/{run_id}`: one update. Fails with
-    /// [`IngestError::RunNotFound`] when it has no `dotted_order` and the
-    /// run is not stored.
-    pub async fn update_run<S, E>(
-        &self,
-        info: RequestInfo<'_>,
-        run_id: RunId,
-        body: S,
-    ) -> Result<(), IngestError>
-    where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
-    {
-        let mut request = self
-            .inner
-            .receive(info, body, ArchiveProtocol::LangsmithPatch)
-            .await?;
-        let body = self.inner.decoded_body(&mut request).await?;
-        let candidate = blocking(move || decode_single(&body, OpKind::Patch, Some(run_id))).await?;
-        self.inner.ingest_single(request, candidate).await
     }
 
     /// Stops the deferred-update resolver and writes what it holds:
@@ -361,7 +277,7 @@ impl Inner {
         .await?;
         let request_id = RequestId::new_v7();
         let span = tracing::info_span!(
-            "langsmith_request",
+            "ingest_request",
             %request_id,
             workspace = %info.scope.workspace_id(),
             protocol = ?protocol,
@@ -382,6 +298,8 @@ impl Inner {
                 protocol,
                 ArchiveProtocol::LangsmithRun | ArchiveProtocol::LangsmithPatch
             ),
+            mapping_rules: MAPPING_RULES,
+            project_hint: None,
         })
     }
 
