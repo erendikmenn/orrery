@@ -5,8 +5,9 @@ real ClickHouse, of LangSmith ingest over HTTP
 ([below](#langsmith-ingest-over-http)), of OTLP ingest
 ([below](#otlp-ingest-over-http-and-grpc)), of the query API over HTTP
 ([below](#query-api-over-http)), of cost computation at ingest
-([below](#cost-computation-at-ingest)) and of token and cost rollups
-([below](#token-and-cost-rollups)). They are a baseline for the physical
+([below](#cost-computation-at-ingest)), of token and cost rollups
+([below](#token-and-cost-rollups)) and of feedback reads
+([below](#feedback)). They are a baseline for the physical
 layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
@@ -580,6 +581,94 @@ built, every list page included.
   merges, its columns only) would cut the page cost further, at the price
   of a second insert target for every event; it waits until a workload
   needs it.
+
+## Feedback
+
+### How to run
+
+```sh
+just dev-up
+ORRERY_BENCH_SETTLE_SECS=90 cargo bench -p orrery-api --bench query
+```
+
+The query benchmark ([above](#query-api-over-http)) loads, after the
+runs, four feedback entries on every run: 2,000,000 entries
+(`ORRERY_BENCH_FEEDBACK`, 0 to 4 per run) with the keys `correctness`
+(a boolean score), `helpfulness` (a score in [0, 1)), `verdict` (a
+categorical value: good, bad or ugly) and `user_score` (1 to 5), filed
+under their runs as the SDKs send them (with the run's project and start
+time), from the 256 producers in requests of 500 entries.
+`ORRERY_BENCH_SETTLE_SECS` waits before measuring until the load's
+background merges are done.
+
+Writing the feedback in the same requests as the runs made fewer, larger
+inserts of the runs, which then merged into one part; reading one part,
+the project stats ran on about 2 cores instead of 5 (686 against 317 ms,
+the same CPU time and marks; `system.query_log`). The benchmark writes
+feedback in requests of its own, as it arrives in practice.
+
+### Results (2026-10-28)
+
+Same machine and containers as above. Without feedback: the same
+benchmark with `ORRERY_BENCH_FEEDBACK=0` (the feedback probes find
+nothing). With: 2,000,000 entries in `feedback_v2`. Both after a 90 s
+settle.
+
+| Query (`/api/v1` unless noted) | Without p50 ms | Without p99 ms | With p50 ms | With p99 ms |
+| --- | --- | --- | --- | --- |
+| Runs list: root runs, last 24 h, newest 50, with feedback stats | 44.2 | 47.6 | 47.5 | 51.9 |
+| Runs list, second page (cursor) | 45.9 | 55.1 | 48.3 | 55.6 |
+| Run detail with the trace id | 28.6 | 31.4 | 27.8 | 30.6 |
+| Project stats: 7 days in 1 h buckets (with feedback stats) | 324.6 | 343.7 | 335.5 | 350.1 |
+| Threads: last 24 h, most recent 50 | 68.8 | 74.7 | 87.5 | 91.7 |
+| Feedback filter: `helpfulness` below 0.1, last 24 h | 15.5 | 19.1 | 62.1 | 119.7 |
+| Feedback filter: root runs with `verdict` "bad", last 7 days | 15.9 | 17.8 | 95.9 | 106.8 |
+| Feedback filter: `correctness` true and `helpfulness` over 0.9, last 7 days | 16.9 | 18.6 | 123.5 | 133.3 |
+| LangSmith `POST /runs/query`: `and(eq(feedback_key, "user_score"), gte(feedback_score, 5))`, root runs, newest 100, full runs | 16.4 | 19.5 | 188.7 | 232.8 |
+| Feedback of a run (`GET /feedback?run_id=`) | 1.9 | 2.4 | 4.0 | 4.9 |
+| Feedback of the project, newest 50 | 3.2 | 3.8 | 35.6 | 40.1 |
+| LangSmith `GET /sessions/{id}?include_stats=true` (feedback stats over its history) | 313.9 | 332.6 | 329.4 | 400.5 |
+| LangSmith `POST /runs/query`: root runs, newest 100, full runs | 146.4 | 156.4 | 147.1 | 212.6 |
+
+The feedback filters return pages of 50 (100 for LangSmith); without
+feedback they return nothing and only cost the query planning. The
+LangSmith query reads the page's full runs (inputs and outputs), like the
+unfiltered one below it.
+
+### The sort key of `feedback_v2`
+
+Migration 0008 replaced 0004's `feedback`, sorted by `(workspace_id,
+run_id, id)`, with `feedback_v2`, sorted by `(workspace_id, project_id,
+run_start_time, run_id, id)` ([data model 10](contracts/data-model.md#10-feedback)).
+The layouts were compared with plain ClickHouse queries (`--time`, three
+runs each) on 8.9 million synthetic feedback rows of one workspace (four
+projects of 500,000 runs over 7 days, four keys per run, a tenth of the
+rows rewritten, 3 to 13 parts):
+
+| Query | Sorted by run (0004) | Sorted by project, start time (0008) | Sorted by project, key, start time |
+| --- | --- | --- | --- |
+| The run ids of a feedback filter (a key and a score), one project, last 24 h | 103-124 ms (183-205 ms over 41 unmerged parts) | 16-19 ms | 19-41 ms |
+| The same over the last 7 days (the whole project) | 103-124 ms | 53-73 ms | 31-33 ms |
+| Stats of a page of 50 runs (by run id, with their start times) | 27-29 ms | 7-14 ms | 22-35 ms |
+| Stats of a project (2.3 million rows, by key and value) | 85-96 ms | 50-63 ms | |
+
+- A feedback filter used to read the whole workspace's feedback: the
+  sort key started with the run, so neither the project nor the time
+  range of the run query pruned anything, and the cost grew with every
+  project and every day of history. Filed like runs, a filter reads the
+  feedback of the query's projects in its time range (plus a day each
+  side, since a client's start time may differ slightly from the run's
+  identity, and the few unfiled entries).
+- Putting the key before the start time helped week-long filters on one
+  key but slowed the stats of a page of runs, which read every key of the
+  page's runs; pages are read far more often than week-long filters.
+- **What is left.** A filter over a week still reads every entry of the
+  week (about 2 million here) through `FINAL`; the 7-day filters cost 95
+  to 125 ms over HTTP, most of it the merge of the runs they select, not
+  the feedback. The threads page pays about 19 ms for the feedback of
+  its turns. Moving unfiled feedback under its run once the run arrives
+  (a background rewrite) is not built; such entries are found through
+  their runs on every read until then.
 
 ## Replay
 
