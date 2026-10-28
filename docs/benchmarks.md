@@ -1,11 +1,13 @@
 # Benchmarks
 
 Measurements of the trace storage layer (`crates/orrery-storage`) against a
-real ClickHouse. They are a baseline for the physical layout of
-[data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
+real ClickHouse, and of LangSmith ingest over HTTP
+([below](#langsmith-ingest-over-http)). They are a baseline for the physical
+layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
-writer or the queries, and update this page with the date and the machine.
+writer, ingest or the queries, and update this page with the date and the
+machine.
 
 ## How to run
 
@@ -133,3 +135,86 @@ On the 1,000,000-event data, 50 iterations each after one warm-up, no
   rollups of [architecture open question 7](architecture.md#17-open-questions)
   would remove that cost; both need a migration and a replay plan, so they
   are left for the schema review the open question calls for.
+
+## LangSmith ingest over HTTP
+
+### How to run
+
+```sh
+just dev-up
+cargo bench -p orrery-api --bench ingest
+```
+
+The benchmark ([`benches/ingest.rs`](../crates/orrery-api/benches/ingest.rs))
+serves orrery's router on a local TCP port and sends
+`POST /langsmith/runs/multipart` requests through the whole production
+path: API key authentication, zstd decoding, streaming multipart parsing,
+project resolution, payload offload, and the archive's and the trace
+store's group commits with their default tuning (250 ms, 8 MiB, 8 at
+once). It creates fresh `orrery_it_<uuid>` databases and drops them at the
+end. Settings: `ORRERY_BENCH_CONCURRENCY` (`1,16,64`; the runs below used
+`1,16,64,256`), `ORRERY_BENCH_REQUESTS` (30 per client),
+`ORRERY_BENCH_SERVER_THREADS` (8), `ORRERY_BENCH_CLIENT_THREADS` (4),
+`ORRERY_BENCH_BLOB` (`file`, or `memory`).
+
+### Workload
+
+Requests built like the Python SDK's zstd multipart batches: each trace is
+a `chain` root and an `llm` child, every run sent as a `post` part (with
+`inputs` and `extra` parts) and a `patch` part (with `outputs` and
+`usage_metadata`), all in one project. **Small** requests carry 25 traces
+(100 operations, the SDK's `size_limit`) with about 0.5 KB of text in each
+inputs and outputs (about 15 KB per request decoded, 1.5 KB after zstd).
+**Large** requests carry 5 traces (20 operations) with 60 KiB (inline) or
+70 KiB (offloaded, [data model 8.1](contracts/data-model.md#81-offload-rule))
+of text in each inputs and outputs. Clients are concurrent tasks that each
+send one request and wait for its 202, as the SDK's background senders do
+(Python uses up to 16 per client), on a runtime separate from the
+server's; client and server share the machine.
+
+### Environment (2026-10-28)
+
+Same machine, containers and ClickHouse as above (Apple M4 Max, OrbStack VM
+with 16 CPUs, ClickHouse 26.8.36.3), Postgres 18 from the compose file, the
+blob store on the Mac's APFS SSD (`file://` in a temporary directory) unless
+noted, 8 server and 4 client worker threads, `bench` profile.
+
+### Results
+
+Two runs; their throughput differed by under 3 %. The second:
+
+| Workload | Clients | Ops/request | Requests | Requests/s | Ops/s | Decoded MB/s | Sent MB/s | p50 ms | p99 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| small | 1 | 100 | 30 | 3 | 348 | 0.5 | 0.1 | 289 | 346 |
+| small | 16 | 100 | 480 | 52 | 5,246 | 7.7 | 0.8 | 307 | 321 |
+| small | 64 | 100 | 1,920 | 169 | 16,945 | 24.7 | 2.6 | 380 | 407 |
+| small | 256 | 100 | 7,680 | 729 | 72,946 | 106.4 | 11.3 | 335 | 547 |
+| large, 60 KiB (inline) | 16 | 20 | 480 | 58 | 1,169 | 72.9 | 14.0 | 269 | 381 |
+| large, 70 KiB (offloaded) | 16 | 20 | 480 | 7 | 147 | 10.7 | 2.1 | 2,216 | 3,356 |
+| large, 70 KiB, blob store in memory | 16 | 20 | 480 | 52 | 1,042 | 75.7 | 14.6 | 309 | 325 |
+
+The first run measured 74,771 operations/s at 256 clients (p50 335 ms, p99
+549 ms) and 145 operations/s for offloaded payloads on the file store.
+
+### Findings
+
+- **A request waits for the group commits.** At low load a request is
+  acknowledged after the 250 ms flush interval of the archive and the
+  trace store (which run concurrently), so one client gets about 3
+  requests/s; throughput grows with concurrency at a steady latency
+  (73,000 operations/s from 256 clients at p50 335 ms). The SDKs send from
+  background threads, so the latency is not user-visible; a lower
+  `ORRERY_WRITER_FLUSH_INTERVAL_MS` trades parts and segments for it.
+- **Offloading to the local filesystem is bound by `fsync`.** Every
+  offloaded payload is its own blob, and the `file://` store makes each
+  write durable before it returns; on macOS that is `F_FULLFSYNC`, which
+  flushes the drive's cache and serializes at the device, so 9,600
+  offloaded payloads took 65 s (about 150 blobs/s) while the same requests
+  with an in-memory store ran at the inline rate. The cost is the
+  durability guarantee of local mode, not ingest's: Linux's `fsync` and S3
+  are far cheaper per object, and payloads over 64 KiB are a small share
+  of runs. Batching the offloads of a group commit into fewer objects
+  would remove it, at the cost of the per-field key layout of
+  [data model 8.3](contracts/data-model.md#83-blob-key-layout).
+- **Inline payloads up to the threshold are cheap.** At 60 KiB per field,
+  16 clients ingest 73 MB/s of decoded JSON at the small requests' latency.
