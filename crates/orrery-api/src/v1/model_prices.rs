@@ -12,14 +12,14 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use orrery_core::error::ValidationError;
+use orrery_core::error::{ErrorCode, ValidationError};
 use orrery_core::page::{default_page_size, validate_limit};
 use orrery_core::pricing::{
     MAX_DETAIL_NAME_LEN, MAX_DETAIL_PRICES, MAX_PROVIDER_LEN, ModelPrice, PatternError,
     UsdPerMillion, compile_pattern,
 };
 use orrery_core::time::Timestamp;
-use orrery_meta::NewModelPrice;
+use orrery_meta::{MAX_WORKSPACE_PRICES, NewModelPrice, WORKSPACE_PRICE_LIMIT};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -189,11 +189,20 @@ pub async fn create(
     ApiJson(body): ApiJson<ModelPriceCreate>,
 ) -> Result<Response, ApiError> {
     let new = body.validate().map_err(|err| ApiError::invalid(&err))?;
-    let created = state
+    let created = match state
         .meta()
         .model_prices()
         .create(tenant.scope(), &new)
-        .await?;
+        .await
+    {
+        Err(err) if err.violates(WORKSPACE_PRICE_LIMIT) => {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                format!("a workspace may add at most {MAX_WORKSPACE_PRICES} model prices"),
+            ));
+        }
+        created => created?,
+    };
     if let Some(ingest) = state.ingest() {
         // A failure is logged; the refresh loop loads the row later.
         let _ = ingest.reload_prices().await;

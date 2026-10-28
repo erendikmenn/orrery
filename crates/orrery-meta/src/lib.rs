@@ -59,7 +59,9 @@ pub use feedback_configs::{
     FEEDBACK_CONFIG_IN_USE_CONSTRAINT, FeedbackConfigFilter, FeedbackConfigs,
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
 };
-pub use model_prices::{ModelPrices, NewModelPrice, PriceTableVersion};
+pub use model_prices::{
+    MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,
+};
 pub use projects::{
     DATASET_VERSION_KEY, DEFAULT_PROJECT_NAME, ENDED_AT_KEY, ExperimentDataset, NewProject,
     PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,

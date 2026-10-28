@@ -20,6 +20,14 @@ use crate::cursor::{Cursor, paginate};
 use crate::error::MetaError;
 use crate::rows::{optional_timestamp, timestamp};
 
+/// The most rows a workspace may add ([`ModelPrices::create`]): every
+/// ingest process holds every row of every workspace, compiled.
+pub const MAX_WORKSPACE_PRICES: i64 = 500;
+
+/// The constraint a create past [`MAX_WORKSPACE_PRICES`] violates
+/// ([`MetaError::Conflict`]).
+pub const WORKSPACE_PRICE_LIMIT: &str = "model_prices_per_workspace";
+
 /// A price row to add. Validated by the caller
 /// ([`orrery_core::pricing::compile_pattern`] and the limits of
 /// [`orrery_core::pricing`]); the table's constraints check the rest.
@@ -134,6 +142,37 @@ impl TryFrom<PriceRow> for ModelPrice {
     }
 }
 
+/// Inserts a row of `workspace` (`None`: global) from `source`.
+async fn insert(
+    executor: impl sqlx::PgExecutor<'_>,
+    workspace: Option<WorkspaceId>,
+    price: &NewModelPrice,
+    source: PriceSource,
+) -> Result<ModelPrice, MetaError> {
+    let row: PriceRow = sqlx::query_as(concat!(
+        "INSERT INTO model_prices (workspace_id, provider, model_pattern, \
+               input_usd_per_million, output_usd_per_million, input_price_details, \
+               output_price_details, valid_from, priority, source) \
+             VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6::jsonb, $7::jsonb, \
+               coalesce($8, '-infinity'::timestamptz), $9, $10) \
+             RETURNING ",
+        price_columns!()
+    ))
+    .bind(workspace.map(|w| w.as_uuid()))
+    .bind(price.provider.as_deref())
+    .bind(&price.model_pattern)
+    .bind(price.input.to_string())
+    .bind(price.output.to_string())
+    .bind(details_json(&price.input_details))
+    .bind(details_json(&price.output_details))
+    .bind(price.valid_from.map(Timestamp::to_datetime))
+    .bind(price.priority)
+    .bind(source.as_str())
+    .fetch_one(executor)
+    .await?;
+    ModelPrice::try_from(row)
+}
+
 /// The `model_prices` repository.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelPrices<'a> {
@@ -221,14 +260,38 @@ impl<'a> ModelPrices<'a> {
         Ok(Page { items, next_cursor })
     }
 
-    /// Adds a row of the workspace (source `api`).
+    /// Adds a row of the workspace (source `api`); a conflict on
+    /// [`WORKSPACE_PRICE_LIMIT`] when the workspace has
+    /// [`MAX_WORKSPACE_PRICES`] rows.
     pub async fn create(
         &self,
         scope: &WorkspaceScope,
         price: &NewModelPrice,
     ) -> Result<ModelPrice, MetaError> {
-        self.insert(Some(scope.workspace_id()), price, PriceSource::Api)
-            .await
+        let workspace = scope.workspace_id();
+        let mut tx = self.pool.begin().await?;
+        // A workspace's creates are serialized, so concurrent ones cannot
+        // pass the limit together.
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtext('orrery.model_prices'), \
+               hashtext($1::uuid::text))",
+        )
+        .bind(workspace.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+        let (rows,): (i64,) =
+            sqlx::query_as("SELECT count(*) FROM model_prices WHERE workspace_id = $1")
+                .bind(workspace.as_uuid())
+                .fetch_one(&mut *tx)
+                .await?;
+        if rows >= MAX_WORKSPACE_PRICES {
+            return Err(MetaError::Conflict {
+                constraint: Some(WORKSPACE_PRICE_LIMIT.to_owned()),
+            });
+        }
+        let created = insert(&mut *tx, Some(workspace), price, PriceSource::Api).await?;
+        tx.commit().await?;
+        Ok(created)
     }
 
     /// Adds a global row from `source` (a seed or an import).
@@ -237,37 +300,7 @@ impl<'a> ModelPrices<'a> {
         price: &NewModelPrice,
         source: PriceSource,
     ) -> Result<ModelPrice, MetaError> {
-        self.insert(None, price, source).await
-    }
-
-    async fn insert(
-        &self,
-        workspace: Option<WorkspaceId>,
-        price: &NewModelPrice,
-        source: PriceSource,
-    ) -> Result<ModelPrice, MetaError> {
-        let row: PriceRow = sqlx::query_as(concat!(
-            "INSERT INTO model_prices (workspace_id, provider, model_pattern, \
-               input_usd_per_million, output_usd_per_million, input_price_details, \
-               output_price_details, valid_from, priority, source) \
-             VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6::jsonb, $7::jsonb, \
-               coalesce($8, '-infinity'::timestamptz), $9, $10) \
-             RETURNING ",
-            price_columns!()
-        ))
-        .bind(workspace.map(|w| w.as_uuid()))
-        .bind(price.provider.as_deref())
-        .bind(&price.model_pattern)
-        .bind(price.input.to_string())
-        .bind(price.output.to_string())
-        .bind(details_json(&price.input_details))
-        .bind(details_json(&price.output_details))
-        .bind(price.valid_from.map(Timestamp::to_datetime))
-        .bind(price.priority)
-        .bind(source.as_str())
-        .fetch_one(self.pool)
-        .await?;
-        ModelPrice::try_from(row)
+        insert(self.pool, None, price, source).await
     }
 
     /// Imports global rows from `source`, in one transaction: a row is

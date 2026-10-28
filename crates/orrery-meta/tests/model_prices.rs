@@ -226,3 +226,38 @@ async fn imports_add_only_new_or_changed_prices() {
     assert_eq!(added.len(), 1);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_workspace_adds_at_most_its_limit_of_rows_even_concurrently() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let other = db.workspace().await;
+    #[allow(clippy::disallowed_methods)]
+    let other = other.scope();
+    let prices = db.meta.model_prices();
+    let limit = usize::try_from(orrery_meta::MAX_WORKSPACE_PRICES).unwrap();
+    // Concurrent creates cannot pass the limit together.
+    let mut creates = tokio::task::JoinSet::new();
+    for i in 0..limit + 20 {
+        let meta = db.meta.clone();
+        let price = new_price(&format!("^model-{i}$"));
+        creates.spawn(async move { meta.model_prices().create(&scope, &price).await });
+    }
+    let results = creates.join_all().await;
+    let added = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(added, limit);
+    for refused in results.iter().filter_map(|r| r.as_ref().err()) {
+        assert!(
+            refused.violates(orrery_meta::WORKSPACE_PRICE_LIMIT),
+            "{refused:?}"
+        );
+    }
+    // Other workspaces and global rows are not limited by it.
+    prices.create(&other, &new_price("^x$")).await.unwrap();
+    prices
+        .create_global(&new_price("^y$"), PriceSource::Seed)
+        .await
+        .unwrap();
+    db.drop().await;
+}

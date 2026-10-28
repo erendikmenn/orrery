@@ -2020,7 +2020,10 @@ paths:
         runs. It applies to run events received from now on (stored costs
         are never recomputed) whose run started at or after `valid_from`.
         Among matching rows of the workspace, the highest `priority` wins,
-        then the newest `valid_from`, then the newest row.
+        then the newest `valid_from`, then the newest row. A workspace may
+        add at most 500 rows (every ingest process holds every row, and
+        rows are never removed); a pattern may take at most 128 KiB
+        compiled.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -2040,6 +2043,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The workspace has 500 rows already.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /worker/jobs/lease:
     post:
