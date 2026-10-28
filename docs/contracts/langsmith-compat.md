@@ -815,7 +815,7 @@ platform endpoints:
   | unknown in the workspace | created |
   | a live example of this dataset | **409** for the request, nothing written (the pytest plugin's `sync_example` uses deterministic uuid5 ids and relies on this 409 when pytest-xdist workers race) |
   | a deleted example of this dataset | reopened: a new revision at the new version, same `examples` row |
-  | an example (live or deleted) of another dataset of the workspace | **409** (moving an example between datasets is not supported in v1) |
+  | an example (live or deleted) of another dataset of the workspace, a deleted dataset included | **409** (moving an example between datasets is not supported in v1; the ids of a deleted dataset's examples stay taken) |
   | used in another workspace | irrelevant: created, and nothing about the other workspace is revealed |
 
 - `GET /examples/{id}?as_of=` → **200** `Example` (`id`, `dataset_id`,
@@ -867,8 +867,9 @@ API):
   uploaded attachment wins a name clash); `use_source_run_attachments`
   copies the named attachments (**422** for a name the run lacks). An
   update or a delete of an example that is not a live example of the
-  dataset is **404**; an unknown dataset is **404**; the id rules above
-  give **409**. Errors name the example id, never a value.
+  dataset is **404**, of an example of another dataset **409** (examples
+  do not move); an unknown dataset is **404**; the id rules above give
+  **409**. Errors name the example id, never a value.
 - **Reads.** `GET /examples` needs `dataset` or `id` (**422** otherwise).
   With `dataset` (**404** when it does not exist), `as_of` is a time or a
   tag of it (**404** for an unknown tag; a time before the first version
