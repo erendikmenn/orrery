@@ -553,6 +553,7 @@ mod tests {
                 seq_base: 1,
                 seq_count: 1,
                 mapping_rules: 1,
+                rejected_feedback: Vec::new(),
             },
             body: Bytes::copy_from_slice(body),
         }

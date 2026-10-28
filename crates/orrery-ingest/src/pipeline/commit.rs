@@ -55,6 +55,7 @@ fn archive_record(request: &InFlight, seq: SeqBlock) -> ArchiveRecord {
             seq_base: seq.base,
             seq_count: seq.count,
             mapping_rules: request.mapping_rules,
+            rejected_feedback: Vec::new(),
         },
         body: request.raw.clone(),
     }

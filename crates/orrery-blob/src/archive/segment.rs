@@ -7,6 +7,8 @@
 
 use std::io::{Read, Write as _};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use orrery_core::ids::{RequestId, WorkspaceId};
 use orrery_core::time::Timestamp;
@@ -110,6 +112,41 @@ pub struct ArchiveEnvelope {
     pub seq_count: u32,
     /// The version of the attribute mapping rules applied at ingest.
     pub mapping_rules: u32,
+    /// The positions, among the feedback entries the body decodes to, of
+    /// the entries ingest refused for a reason the body alone does not
+    /// tell (a key's feedback config at the time), sorted: replay refuses
+    /// the same ones.
+    pub rejected_feedback: Vec<u32>,
+}
+
+/// `positions` as a bitmap (bit `i % 8` of byte `i / 8` set for position
+/// `i`), base64url without padding.
+fn encode_positions(positions: &[u32]) -> Option<String> {
+    let last = *positions.iter().max()?;
+    let mut bitmap = vec![0_u8; usize::try_from(last / 8).unwrap_or(0) + 1];
+    for &position in positions {
+        let byte = usize::try_from(position / 8).unwrap_or(usize::MAX);
+        if let Some(slot) = bitmap.get_mut(byte) {
+            *slot |= 1 << (position % 8);
+        }
+    }
+    Some(URL_SAFE_NO_PAD.encode(bitmap))
+}
+
+/// The positions of an [`encode_positions`] bitmap.
+fn decode_positions(text: &str) -> Result<Vec<u32>, BlobError> {
+    let bitmap = URL_SAFE_NO_PAD
+        .decode(text)
+        .map_err(|_| BlobError::Corrupt("invalid rejected_feedback"))?;
+    let mut positions = Vec::new();
+    for (index, byte) in (0_u32..).zip(&bitmap) {
+        for bit in 0..8 {
+            if byte & (1 << bit) != 0 {
+                positions.push(index.saturating_mul(8).saturating_add(bit));
+            }
+        }
+    }
+    Ok(positions)
 }
 
 /// The JSON form of an envelope.
@@ -130,6 +167,8 @@ struct WireEnvelope {
     seq_base: u64,
     seq_count: u32,
     mapping_rules: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rejected_feedback: Option<String>,
 }
 
 impl ArchiveEnvelope {
@@ -149,6 +188,7 @@ impl ArchiveEnvelope {
             seq_base: self.seq_base,
             seq_count: self.seq_count,
             mapping_rules: self.mapping_rules,
+            rejected_feedback: encode_positions(&self.rejected_feedback),
         };
         let json =
             serde_json::to_vec(&wire).map_err(|_| BlobError::Internal("envelope encoding"))?;
@@ -166,6 +206,12 @@ impl ArchiveEnvelope {
         if wire.v != ENVELOPE_VERSION {
             return Err(BlobError::Corrupt("unknown envelope version"));
         }
+        let rejected_feedback = wire
+            .rejected_feedback
+            .as_deref()
+            .map(decode_positions)
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             request_id: wire.request_id,
             received_at: wire.received_at,
@@ -178,6 +224,7 @@ impl ArchiveEnvelope {
             seq_base: wire.seq_base,
             seq_count: wire.seq_count,
             mapping_rules: wire.mapping_rules,
+            rejected_feedback,
         })
     }
 }
@@ -307,6 +354,7 @@ mod tests {
             seq_base: 1_798_000_000_000_000,
             seq_count: 42,
             mapping_rules: 1,
+            rejected_feedback: Vec::new(),
         }
     }
 
@@ -324,6 +372,7 @@ mod tests {
         assert_eq!(json["mapping_rules"], 1);
         assert_eq!(json["content_encoding"], "zstd");
         assert!(json.get("project_hint").is_none());
+        assert!(json.get("rejected_feedback").is_none());
         for (protocol, name) in [
             (ArchiveProtocol::OtlpGrpc, "otlp-grpc"),
             (
@@ -334,6 +383,27 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_value(protocol).unwrap(), name);
         }
+    }
+
+    #[test]
+    fn rejected_feedback_is_a_compact_bitmap() {
+        assert_eq!(encode_positions(&[]), None);
+        let positions = vec![0, 3, 9, 15, 16];
+        let text = encode_positions(&positions).unwrap();
+        assert_eq!(decode_positions(&text).unwrap(), positions);
+        // Every entry of the largest request fits the envelope.
+        let all: Vec<u32> = (0..100_000).collect();
+        let envelope = ArchiveEnvelope {
+            rejected_feedback: all.clone(),
+            ..envelope(WorkspaceId::new_v7(), ArchiveProtocol::LangsmithMultipart)
+        };
+        let json = envelope.to_json().unwrap();
+        assert!(json.len() < MAX_ENVELOPE_BYTES);
+        assert_eq!(
+            ArchiveEnvelope::from_json(&json).unwrap().rejected_feedback,
+            all
+        );
+        assert!(decode_positions("!").is_err());
     }
 
     #[test]
@@ -348,6 +418,13 @@ mod tests {
                 envelope: ArchiveEnvelope {
                     project_hint: Some("p".to_owned()),
                     ..envelope(workspace, ArchiveProtocol::LangsmithFeedbackDelete)
+                },
+                body: Bytes::new(),
+            },
+            ArchiveRecord {
+                envelope: ArchiveEnvelope {
+                    rejected_feedback: vec![0, 7, 8, 99_999],
+                    ..envelope(workspace, ArchiveProtocol::LangsmithMultipart)
                 },
                 body: Bytes::new(),
             },

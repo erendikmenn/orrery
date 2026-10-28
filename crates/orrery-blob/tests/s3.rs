@@ -118,6 +118,7 @@ async fn s3_stores_payloads_attachments_and_archive_segments() {
             seq_base: 1,
             seq_count: 3,
             mapping_rules: 1,
+            rejected_feedback: Vec::new(),
         },
         body: Bytes::from_static(b"\x0a\x00"),
     };
