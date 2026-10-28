@@ -383,3 +383,55 @@ def test_evaluate_retries_a_taken_experiment_name(
     project = client.read_project(project_name=name)
     assert project.reference_dataset_id == dataset.id
     assert len(list(client.list_runs(project_id=project.id, is_root=True))) == len(QUESTIONS)
+
+
+def test_evaluate_on_an_existing_experiment_reads_every_page(orrery_endpoint: str) -> None:
+    """``evaluate()`` on an existing experiment of more root runs than a
+    ``/runs/query`` page holds (100) follows the cursors to the end.
+    A code target, so no LLM is called."""
+    client = ls.client(orrery_endpoint)
+    dataset = client.create_dataset(ls.unique_project("evaluate-pages"))
+    count = 60
+    client.create_examples(
+        dataset_id=dataset.id,
+        examples=[
+            {"inputs": {"question": f"What is {i}+{i}?"}, "outputs": {"answer": str(2 * i)}}
+            for i in range(count)
+        ],
+    )
+
+    def target(inputs: dict) -> dict:
+        left = inputs["question"].removeprefix("What is ").split("+")[0]
+        return {"answer": str(2 * int(left))}
+
+    first = evaluate(
+        target,
+        data=dataset.name,
+        evaluators=[exact],
+        experiment_prefix="e2e-evaluate-pages",
+        num_repetitions=REPETITIONS,
+        max_concurrency=8,
+        client=client,
+    )
+    client.flush()
+    roots = list(client.list_runs(project_name=first.experiment_name, is_root=True))
+    assert len(roots) == count * REPETITIONS
+
+    again = evaluate(first.experiment_name, evaluators=[short], client=client)
+    client.flush()
+    assert len(list(again)) == count * REPETITIONS
+    added = list(client.list_feedback(run_ids=[r.id for r in roots], feedback_key=["short"]))
+    assert {f.run_id for f in added} == {r.id for r in roots}
+
+    # The comparison pages over all 60 examples, 50 at a time.
+    project = client.read_project(project_name=first.experiment_name)
+    body: dict[str, Any] = {"experiment_ids": [str(project.id)]}
+    page = api.post(orrery_endpoint, "/experiments/compare", body)
+    assert len(page["rows"]) == 50
+    body["cursor"] = page["next_cursor"]
+    rest = api.post(orrery_endpoint, "/experiments/compare", body)
+    assert len(rest["rows"]) == count - 50
+    assert rest["next_cursor"] is None
+    [experiment] = rest["experiments"]
+    assert experiment["aggregates"]["run_count"] == count * REPETITIONS
+    assert experiment["aggregates"]["feedback_stats"]["short"]["n"] == count * REPETITIONS
