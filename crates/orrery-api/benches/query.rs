@@ -383,6 +383,28 @@ fn main() {
                 runs_uri.clone(),
                 json!({"project_ids": [project], "time_range": week, "search": "refund", "limit": 50}),
             ),
+            Probe::post(
+                "Filtered list: root runs over 1,500 total tokens, last 24 h",
+                runs_uri.clone(),
+                json!({"project_ids": [project], "time_range": day, "limit": 50, "filter":
+                    {"op": "and", "filters": [
+                        {"op": "eq", "field": "is_root", "value": true},
+                        {"op": "gt", "field": "total_tokens", "value": 1500}]}}),
+            ),
+            Probe::post(
+                "Filtered list: root runs over 1,500 total tokens, last 7 days",
+                runs_uri.clone(),
+                json!({"project_ids": [project], "time_range": week, "limit": 50, "filter":
+                    {"op": "and", "filters": [
+                        {"op": "eq", "field": "is_root", "value": true},
+                        {"op": "gt", "field": "total_tokens", "value": 1500}]}}),
+            ),
+            Probe::post(
+                "Sorted list: every run by total tokens, last 24 h",
+                runs_uri.clone(),
+                json!({"project_ids": [project], "time_range": day, "limit": 50,
+                    "sort": {"field": "total_tokens", "direction": "desc"}}),
+            ),
             Probe::get(
                 "Trace tree (4 runs)",
                 format!("{base}/api/v1/traces/{trace}"),
