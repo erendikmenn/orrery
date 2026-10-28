@@ -194,7 +194,10 @@ Two runs; their throughput differed by under 3 %. The second:
 | large, 70 KiB, blob store in memory | 16 | 20 | 480 | 52 | 1,042 | 75.7 | 14.6 | 309 | 325 |
 
 The first run measured 74,771 operations/s at 256 clients (p50 335 ms, p99
-549 ms) and 145 operations/s for offloaded payloads on the file store.
+549 ms) and 145 operations/s for offloaded payloads on the file store. A
+third run with 1,024 clients (8 requests each, 819,200 operations) reached
+**179,060 operations/s** (261 MB/s decoded, p50 531 ms, p99 918 ms), close
+to the trace store writer's own ceiling measured above.
 
 ### Findings
 
@@ -202,7 +205,8 @@ The first run measured 74,771 operations/s at 256 clients (p50 335 ms, p99
   acknowledged after the 250 ms flush interval of the archive and the
   trace store (which run concurrently), so one client gets about 3
   requests/s; throughput grows with concurrency at a steady latency
-  (73,000 operations/s from 256 clients at p50 335 ms). The SDKs send from
+  (73,000 operations/s from 256 clients at p50 335 ms, 179,000 from 1,024
+  at p50 531 ms). The SDKs send from
   background threads, so the latency is not user-visible; a lower
   `ORRERY_WRITER_FLUSH_INTERVAL_MS` trades parts and segments for it.
 - **Offloading to the local filesystem is bound by `fsync`.** Every
@@ -218,3 +222,7 @@ The first run measured 74,771 operations/s at 256 clients (p50 335 ms, p99
   [data model 8.3](contracts/data-model.md#83-blob-key-layout).
 - **Inline payloads up to the threshold are cheap.** At 60 KiB per field,
   16 clients ingest 73 MB/s of decoded JSON at the small requests' latency.
+- **Single operations do not wait.** `POST /runs` and `PATCH /runs/{id}`
+  (what the SDKs send without auto-batching, from the traced code itself)
+  close both group commits at once, so they are not held for the 250 ms
+  interval; the benchmark measures batches only.
