@@ -1082,10 +1082,20 @@ v1 keeps strict classes; the policy is to be chosen with measured workloads.
   credential for a leased job).
 - The OpenAPI document [`api/openapi.yaml`](../api/openapi.yaml) is written
   first and checked in ([ADR 0010](adr/0010-checked-in-contracts.md));
-  `just lint` validates it. The Rust handlers implement it, a test will check
-  that the served API matches it once handlers exist, and the UI's TypeScript
-  types are generated from it with `openapi-typescript`; CI fails if either is
-  stale.
+  `just lint` validates it. The Rust handlers implement it (`orrery-api`'s
+  `v1` module, served by the `all` and `api` roles), and two tests keep them
+  together: every operation of the document is routed exactly once from
+  one table (operations of later milestones answer 501 with an `Error`
+  body), and an integration test drives every implemented operation
+  against real stores and validates each response's status and body
+  against the document, with every object schema made strict so an
+  undeclared field fails. The UI's TypeScript types will be generated from
+  it with `openapi-typescript`, and CI will fail when they are stale.
+- Requests are read in the API's error shape: JSON bodies must be declared
+  JSON (415 otherwise, which also makes a cross-site browser request
+  preflighted, so a web page cannot drive a local-mode orrery with a
+  form) and are at most 1 MiB (413); errors name the invalid field,
+  never the submitted value.
 
 ### 11.2 LangSmith-compatible API
 
@@ -1273,10 +1283,12 @@ plus blob lifecycle rules).
 
 - `orrery-storage` exposes a `Storage` trait (implemented): grouped durable
   writes of events, feedback rows and attachments with backpressure, run
-  detail and stored identities, runs queries with the filter AST, full-text
-  search, sort and cursors, changed runs since a receive watermark, trace
-  trees, threads, project stats, and feedback writes, reads, lists and
-  stats. Every call takes a `WorkspaceScope` and every query is bounded (by
+  detail (one run, or up to 1,000 by trace and id) and stored identities,
+  runs queries with the filter AST, full-text search, sort and cursors,
+  changed runs since a receive watermark, trace trees (one, or up to
+  1,000 sharing the 50,000-run cap), threads, project stats and
+  bucket-free totals, the latest run start of projects, and feedback
+  writes, reads, lists and stats. Every call takes a `WorkspaceScope` and every query is bounded (by
   time, ids or a watermark). ClickHouse is the first implementation; no
   ClickHouse SQL exists outside this crate, and no ClickHouse type appears
   in the trait.
