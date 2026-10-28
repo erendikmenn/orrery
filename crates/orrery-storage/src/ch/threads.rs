@@ -460,6 +460,8 @@ impl ClickHouseStorage {
         } else {
             None
         };
+        self.apply_rollups(scope, &mut turns.iter_mut().collect::<Vec<_>>())
+            .await?;
         self.attach_feedback_stats(scope, &mut turns).await?;
         Ok(Some(ThreadDetail {
             thread,

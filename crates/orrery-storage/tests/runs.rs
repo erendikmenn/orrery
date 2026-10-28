@@ -16,10 +16,11 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use common::{TestDb, at, event, identity, project, root, scope};
-use orrery_core::ids::{ExampleId, RunId, TraceId, WorkspaceId, WorkspaceScope};
+use orrery_core::ids::{ExampleId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope};
+use orrery_core::rollup::{Rollup, UsageNode, rollups};
 use orrery_core::run::{
     Attachment, BlobPointer, EventKind, MergedRun, Payload, RunAttachment, RunEvent, RunFields,
     RunIdentity, RunStatus, RunType,
@@ -39,10 +40,50 @@ async fn write_each(db: &TestDb, scope: WorkspaceScope, events: &[RunEvent]) {
     }
 }
 
+/// The reference rollups (`orrery_core::rollup`) of the runs of `events`:
+/// each run's own usage merged over its events whatever their project or
+/// start time (as the store does), summed per trace.
+fn reference_rollups(events: &[RunEvent]) -> HashMap<(TraceId, RunId), Rollup> {
+    let unified: Vec<RunEvent> = events
+        .iter()
+        .map(|event| {
+            let mut event = event.clone();
+            event.identity.project_id = ProjectId::from_uuid(Uuid::nil());
+            event.identity.start_time = at(0);
+            event
+        })
+        .collect();
+    let mut by_trace: HashMap<TraceId, Vec<UsageNode>> = HashMap::new();
+    for run in MergedRun::merge(&unified) {
+        let detail = run.detail();
+        by_trace
+            .entry(run.identity.trace_id)
+            .or_default()
+            .push(UsageNode {
+                run_id: run.identity.run_id,
+                parent_run_id: detail.summary.parent_run_id,
+                dotted_order: detail.summary.dotted_order.clone(),
+                run_type: detail.summary.run_type.map(|t| t.as_str().to_owned()),
+                tokens: detail.summary.tokens,
+                cost: detail.summary.cost,
+            });
+    }
+    by_trace
+        .into_iter()
+        .flat_map(|(trace, nodes)| {
+            rollups(&nodes)
+                .into_iter()
+                .map(move |(run, rollup)| ((trace, run), rollup))
+        })
+        .collect()
+}
+
 /// Asserts that every run of `events` reads back as the reference merge,
-/// one at a time and all at once.
+/// with its usage rolled up as the reference rollup sums it, one at a time
+/// and all at once.
 async fn assert_reference(db: &TestDb, scope: WorkspaceScope, events: &[RunEvent], label: &str) {
     let merged = MergedRun::merge(events);
+    let rolled = reference_rollups(events);
     let keys: Vec<RunKey> = merged
         .iter()
         .map(|run| RunKey {
@@ -70,6 +111,12 @@ async fn assert_reference(db: &TestDb, scope: WorkspaceScope, events: &[RunEvent
         let mut expected = expected.detail();
         // No feedback in these tests: empty stats.
         expected.summary.feedback_stats = Some(BTreeMap::new());
+        let rollup = rolled
+            .get(&(id.trace_id, id.run_id))
+            .copied()
+            .unwrap_or_default();
+        expected.summary.tokens = rollup.tokens;
+        expected.summary.cost = rollup.cost;
         assert_eq!(stored, expected, "{label}: run {}", id.run_id);
         assert_eq!(
             together.remove(&id.run_id),
@@ -168,6 +215,8 @@ async fn adversarial_orders_read_like_the_reference() {
         at(20),
         RunFields {
             name: Some("c".into()),
+            // A model run, so its usage reads back as its own.
+            run_type: Some(RunType::new("llm")),
             tags: Some(vec!["x".into(), "y".into()]),
             metadata: Some(BTreeMap::from([("k".into(), "v".into())])),
             ..fields()

@@ -1,0 +1,225 @@
+//! Token and cost rollups (`docs/contracts/langsmith-compat.md` section
+//! 9.1): the sums of `orrery_core::rollup`, over the events of a set of
+//! traces.
+//!
+//! A run's own usage is merged from `run_events` (the trace is the sort
+//! key's prefix, so each trace is one key range). The rollups of a page of
+//! runs are computed in Rust from one read of their traces' runs
+//! ([`ClickHouseStorage::apply_rollups`]); filters and sorts over a range
+//! compute them in ClickHouse: a root run's are its trace's totals over
+//! model runs ([`roots_cte`], one aggregation), any other run's the sum
+//! over the model runs whose ancestors include it ([`rolled_cte`]): the
+//! runs a stored `dotted_order` names, else the chain of stored parents,
+//! followed by a recursive query up to [`MAX_PARENT_CHAIN`] levels
+//! (cycles end it).
+
+use std::collections::HashMap;
+
+use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
+use orrery_core::rollup::{MAX_PARENT_CHAIN, Rollup, UsageNode, rollups};
+use orrery_core::run::RunSummary;
+use orrery_core::usage::{CostUsage, TokenUsage, Usd};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::runs::unique;
+use super::{ClickHouseStorage, classify};
+use crate::error::StorageError;
+
+/// The own usage of every run of the traces `traces` names (a SQL set:
+/// a subquery, or a parameter), merged by the data model's rule.
+fn own_usage(traces: &str) -> String {
+    format!(
+        "SELECT trace_id, run_id, \
+           argMaxIf(parent_run_id, k, isNotNull(parent_run_id)) AS parent_run_id, \
+           argMaxIf(dotted_order, k, isNotNull(dotted_order)) AS dotted_order, \
+           argMaxIf(run_type, k, isNotNull(run_type)) AS run_type, \
+           ifNull(run_type IN ('llm', 'embedding'), 0) AS model, \
+           argMaxIf(prompt_tokens, k, isNotNull(prompt_tokens)) AS prompt_tokens, \
+           argMaxIf(completion_tokens, k, isNotNull(completion_tokens)) AS completion_tokens, \
+           argMaxIf(total_tokens, k, isNotNull(total_tokens)) AS total_tokens, \
+           argMaxIf(prompt_cost, k, isNotNull(prompt_cost)) AS prompt_cost, \
+           argMaxIf(completion_cost, k, isNotNull(completion_cost)) AS completion_cost, \
+           argMaxIf(total_cost, k, isNotNull(total_cost)) AS total_cost \
+         FROM ( \
+           SELECT *, (toUInt8(kind != 'heartbeat'), event_time, toUInt8(kind), seq, \
+                      UUIDToNum(event_id)) AS k \
+           FROM run_events \
+           WHERE workspace_id = {{ws:UUID}} AND trace_id IN {traces}) \
+         GROUP BY trace_id, run_id"
+    )
+}
+
+/// The sums of a usage column over `alias`'s rows.
+const SUMS: &str = "sum(u.prompt_tokens) AS prompt_tokens, \
+    sum(u.completion_tokens) AS completion_tokens, sum(u.total_tokens) AS total_tokens, \
+    sum(u.prompt_cost) AS prompt_cost, sum(u.completion_cost) AS completion_cost, \
+    sum(u.total_cost) AS total_cost";
+
+/// A `WITH` clause defining `roots(trace_id, <usage>)`: the totals over
+/// model runs of the traces `traces` names, which are the rollups of
+/// their root runs.
+pub(crate) fn roots_cte(traces: &str) -> String {
+    let own = own_usage(traces);
+    format!(
+        "WITH own AS ({own}), \
+         roots AS ( \
+           SELECT u.trace_id AS trace_id, {SUMS} FROM own AS u WHERE u.model GROUP BY u.trace_id) "
+    )
+}
+
+/// A `WITH RECURSIVE` clause defining `rolled(trace_id, run_id, <usage>)`:
+/// the rollup of every run of the traces `traces` names.
+pub(crate) fn rolled_cte(traces: &str) -> String {
+    let own = own_usage(traces);
+    format!(
+        "WITH RECURSIVE \
+         own AS ({own}), \
+         chain AS ( \
+           SELECT run_id AS m, trace_id, assumeNotNull(parent_run_id) AS anc, [run_id] AS path \
+           FROM own WHERE model AND isNull(dotted_order) AND isNotNull(parent_run_id) \
+           UNION ALL \
+           SELECT c.m AS m, c.trace_id AS trace_id, assumeNotNull(s.parent_run_id) AS anc, \
+                  arrayPushBack(c.path, c.anc) AS path \
+           FROM chain AS c INNER JOIN own AS s ON s.trace_id = c.trace_id AND s.run_id = c.anc \
+           WHERE isNotNull(s.parent_run_id) AND NOT has(c.path, assumeNotNull(s.parent_run_id)) \
+             AND length(c.path) < {MAX_PARENT_CHAIN}), \
+         pairs AS ( \
+           SELECT m, trace_id, anc FROM chain \
+           UNION ALL \
+           SELECT run_id AS m, trace_id, \
+                  arrayJoin(arrayPopBack(arrayMap(s -> toUUIDOrZero(substring(s, 23)), \
+                    splitByChar('.', assumeNotNull(dotted_order))))) AS anc \
+           FROM own WHERE model AND isNotNull(dotted_order) \
+           UNION ALL \
+           SELECT run_id AS m, trace_id, run_id AS anc FROM own WHERE model), \
+         subtree AS ( \
+           SELECT p.trace_id AS trace_id, p.anc AS run_id, {SUMS} \
+           FROM pairs AS p INNER JOIN own AS u ON u.trace_id = p.trace_id AND u.run_id = p.m \
+           GROUP BY p.trace_id, p.anc), \
+         trace_total AS ( \
+           SELECT u.trace_id AS trace_id, {SUMS} FROM own AS u WHERE u.model GROUP BY u.trace_id), \
+         rolled AS ( \
+           SELECT o.trace_id AS trace_id, o.run_id AS run_id, \
+             if(isNull(o.parent_run_id), t.prompt_tokens, s.prompt_tokens) AS prompt_tokens, \
+             if(isNull(o.parent_run_id), t.completion_tokens, s.completion_tokens) AS completion_tokens, \
+             if(isNull(o.parent_run_id), t.total_tokens, s.total_tokens) AS total_tokens, \
+             if(isNull(o.parent_run_id), t.prompt_cost, s.prompt_cost) AS prompt_cost, \
+             if(isNull(o.parent_run_id), t.completion_cost, s.completion_cost) AS completion_cost, \
+             if(isNull(o.parent_run_id), t.total_cost, s.total_cost) AS total_cost \
+           FROM own AS o \
+           LEFT JOIN subtree AS s ON s.trace_id = o.trace_id AND s.run_id = o.run_id \
+           LEFT JOIN trace_total AS t ON t.trace_id = o.trace_id) "
+    )
+}
+
+/// The most runs of one trace that a page's rollups read: the cap of
+/// trace trees. Runs past it (by start time) do not contribute.
+pub(crate) const MAX_ROLLUP_RUNS_PER_TRACE: u64 = 50_000;
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct OwnRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    trace_id: Uuid,
+    #[serde(with = "clickhouse::serde::uuid")]
+    run_id: Uuid,
+    #[serde(with = "clickhouse::serde::uuid::option")]
+    parent_run_id: Option<Uuid>,
+    dotted_order: Option<String>,
+    run_type: Option<String>,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    prompt_cost: Option<i64>,
+    completion_cost: Option<i64>,
+    total_cost: Option<i64>,
+}
+
+impl OwnRow {
+    fn into_node(self) -> (TraceId, UsageNode) {
+        (
+            TraceId::from_uuid(self.trace_id),
+            UsageNode {
+                run_id: RunId::from_uuid(self.run_id),
+                parent_run_id: self.parent_run_id.map(RunId::from_uuid),
+                dotted_order: self.dotted_order,
+                run_type: self.run_type,
+                tokens: TokenUsage {
+                    prompt_tokens: self.prompt_tokens,
+                    completion_tokens: self.completion_tokens,
+                    total_tokens: self.total_tokens,
+                },
+                cost: CostUsage {
+                    prompt_cost: self.prompt_cost.map(Usd::from_nanos),
+                    completion_cost: self.completion_cost.map(Usd::from_nanos),
+                    total_cost: self.total_cost.map(Usd::from_nanos),
+                },
+            },
+        )
+    }
+}
+
+impl ClickHouseStorage {
+    /// Replaces the token counts and costs of `runs` (their own) by their
+    /// rollups.
+    pub(crate) async fn apply_rollups(
+        &self,
+        scope: &WorkspaceScope,
+        runs: &mut [&mut RunSummary],
+    ) -> Result<(), StorageError> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let traces = unique(runs.iter().map(|r| r.trace_id.to_string()));
+        let rolled = self.read_rollups(scope, &traces).await?;
+        for run in runs.iter_mut() {
+            let rollup = rolled
+                .get(&(run.trace_id, run.id))
+                .copied()
+                .unwrap_or_default();
+            run.tokens = rollup.tokens;
+            run.cost = rollup.cost;
+        }
+        Ok(())
+    }
+
+    /// The rollups of every run of the traces `traces`, computed from one
+    /// read of their runs' own usage.
+    pub(crate) async fn read_rollups(
+        &self,
+        scope: &WorkspaceScope,
+        traces: &[String],
+    ) -> Result<HashMap<(TraceId, RunId), Rollup>, StorageError> {
+        if traces.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let sql = format!(
+            "SELECT trace_id, run_id, parent_run_id, dotted_order, run_type, prompt_tokens, \
+               completion_tokens, total_tokens, prompt_cost, completion_cost, total_cost \
+             FROM ({own}) \
+             ORDER BY trace_id, run_id \
+             LIMIT {MAX_ROLLUP_RUNS_PER_TRACE} BY trace_id",
+            own = own_usage("{traces:Array(UUID)}"),
+        );
+        let rows = self
+            .client
+            .query_raw(&sql)
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("traces", traces)
+            .fetch_all::<OwnRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        let mut by_trace: HashMap<TraceId, Vec<UsageNode>> = HashMap::new();
+        for row in rows {
+            let (trace, node) = row.into_node();
+            by_trace.entry(trace).or_default().push(node);
+        }
+        let mut rolled = HashMap::new();
+        for (trace, nodes) in by_trace {
+            for (run, rollup) in rollups(&nodes) {
+                rolled.insert((trace, run), rollup);
+            }
+        }
+        Ok(rolled)
+    }
+}

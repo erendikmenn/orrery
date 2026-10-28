@@ -145,11 +145,17 @@ async fn model_runs_without_reported_costs_are_priced_once_prices_load() {
     assert_eq!(summary.cost.total_cost, Some(Usd::from_nanos(500_000_000)));
     assert_eq!(summary.cost.prompt_cost, None);
     // Unknown costs stay unknown, never 0.
-    for id in [chain, unknown, foreign] {
+    for id in [unknown, foreign] {
         let summary = h.run(id).await.unwrap().summary;
         assert!(summary.cost.is_empty(), "{id}: {:?}", summary.cost);
         assert_eq!(summary.tokens.total_tokens, Some(3_000));
     }
+    // A chain is never priced, and reads with its subtree's usage: none
+    // (its own repeated usage stays in its usage details).
+    let detail = h.run(chain).await.unwrap();
+    assert!(detail.summary.cost.is_empty());
+    assert!(detail.summary.tokens.is_empty());
+    assert!(detail.usage_details.is_some());
     let summary = h.run(embedding).await.unwrap().summary;
     assert_eq!(summary.cost.total_cost, Some(Usd::from_nanos(1_000_000)));
     assert_eq!(summary.cost.completion_cost, None);

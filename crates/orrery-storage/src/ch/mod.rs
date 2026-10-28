@@ -9,6 +9,7 @@ mod cursor;
 mod feedback;
 mod query;
 mod read_rows;
+mod rollup;
 mod rows;
 mod runs;
 mod sql;

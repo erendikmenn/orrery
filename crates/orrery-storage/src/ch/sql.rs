@@ -34,7 +34,7 @@ pub(crate) enum Value {
 }
 
 /// The parameters of one statement.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Params {
     values: Vec<(String, Value)>,
 }

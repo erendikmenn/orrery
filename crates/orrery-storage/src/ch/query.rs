@@ -2,6 +2,7 @@
 //! the changed-runs query, over the merged state (`runs_merged`,
 //! `runs_changed`).
 
+use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
 use orrery_core::ids::WorkspaceScope;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, RunSort, SortDirection, SortField};
 use orrery_core::run::RunSummary;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
+use super::rollup::{rolled_cte, roots_cte};
 use super::sql::{Params, SearchScope, Value, compile_filter, search_runs};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
@@ -150,7 +152,136 @@ fn view_time(time: Timestamp) -> String {
         .to_string()
 }
 
+/// Whether a query compares or sorts token counts or costs, which are
+/// rolled up (`docs/contracts/langsmith-compat.md` section 9.1).
+fn needs_rollups(query: &RunQuery) -> bool {
+    matches!(
+        query.sort.field,
+        SortField::TotalTokens | SortField::TotalCost
+    ) || query
+        .filter
+        .as_ref()
+        .is_some_and(|filter| filter.any(&|node| node.field().is_some_and(RunField::is_usage)))
+}
+
+/// Whether a query selects root runs only: `root_only`, or a filter that
+/// requires `is_root` to be true (alone or in a top-level `and`).
+fn roots_only(query: &RunQuery) -> bool {
+    let is_root = |node: &RunFilter| {
+        matches!(
+            node,
+            RunFilter::Compare {
+                op: CompareOp::Eq,
+                field: RunField::IsRoot,
+                value: FilterValue::Bool(true),
+            }
+        )
+    };
+    query.root_only
+        || query.filter.as_ref().is_some_and(|filter| match filter {
+            RunFilter::And(children) => children.iter().any(is_root),
+            other => is_root(other),
+        })
+}
+
+/// The usage columns, replaced by their rollups.
+const USAGE_COLUMNS: &str =
+    "prompt_tokens, completion_tokens, total_tokens, prompt_cost, completion_cost, total_cost";
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct KeyRow {
+    start_micros: i64,
+    #[serde(with = "clickhouse::serde::uuid")]
+    run_id: Uuid,
+}
+
 impl ClickHouseStorage {
+    /// A page of runs whose conditions or order compare rolled-up usage:
+    /// the page's keys are chosen over the runs of the range joined with
+    /// the rollups of their traces, then the list columns are merged for
+    /// those keys, and the rows are put back in the keys' order.
+    #[allow(clippy::too_many_arguments)]
+    async fn rolled_page(
+        &self,
+        scope: &WorkspaceScope,
+        params: Params,
+        range: &[String],
+        conditions: &[String],
+        order: &str,
+        limit: &str,
+        roots_only: bool,
+    ) -> Result<Vec<RunSummary>, StorageError> {
+        let workspace = scope.workspace_id().as_uuid().to_string();
+        let range = range.join(" AND ");
+        let traces =
+            format!("(SELECT trace_id FROM runs WHERE workspace_id = {{ws:UUID}} AND {range})");
+        // Root runs only: their trace's totals, one aggregation; else the
+        // subtree of every run.
+        let (cte, join) = if roots_only {
+            (
+                roots_cte(&traces),
+                "LEFT JOIN roots AS r ON r.trace_id = m.trace_id",
+            )
+        } else {
+            (
+                rolled_cte(&traces),
+                "LEFT JOIN rolled AS r ON r.trace_id = m.trace_id AND r.run_id = m.run_id",
+            )
+        };
+        let roots = if roots_only { " AND m.is_root = 1" } else { "" };
+        let sql = format!(
+            "{cte} SELECT toUnixTimestamp64Micro(start_time) AS start_micros, run_id FROM ( \
+               SELECT m.* EXCEPT ({USAGE_COLUMNS}), r.prompt_tokens AS prompt_tokens, \
+                 r.completion_tokens AS completion_tokens, r.total_tokens AS total_tokens, \
+                 r.prompt_cost AS prompt_cost, r.completion_cost AS completion_cost, \
+                 r.total_cost AS total_cost \
+               FROM runs_merged(workspace_id = {{ws:UUID}}) AS m {join} \
+               WHERE {range}{roots}) \
+             WHERE {conditions} ORDER BY {order} LIMIT {limit}",
+            conditions = conditions.join(" AND "),
+        );
+        let page_params = params.clone();
+        let keys = params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", &workspace)
+            .with_setting("max_recursive_cte_evaluation_depth", "1000")
+            .with_setting("join_use_nulls", "1")
+            .fetch_all::<KeyRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = keys.iter().map(|k| k.run_id.to_string()).collect();
+        let rows = page_params
+            .apply(self.client.query_raw(&format!(
+                "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
+                 WHERE {range} AND run_id IN {{ids:Array(UUID)}}"
+            )))
+            .param("ws", &workspace)
+            .param("ids", ids)
+            .fetch_all::<SummaryRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        let mut by_key: std::collections::HashMap<(i64, Uuid), RunSummary> = rows
+            .into_iter()
+            .map(|row| {
+                let summary = row.into_summary()?;
+                Ok((
+                    (summary.start_time.as_micros(), summary.id.as_uuid()),
+                    summary,
+                ))
+            })
+            .collect::<Result<_, StorageError>>()?;
+        let mut items: Vec<RunSummary> = keys
+            .iter()
+            .filter_map(|key| by_key.remove(&(key.start_micros, key.run_id)))
+            .collect();
+        self.apply_rollups(scope, &mut items.iter_mut().collect::<Vec<_>>())
+            .await?;
+        Ok(items)
+    }
+
     /// A page of runs.
     pub(crate) async fn query_runs_page(
         &self,
@@ -183,30 +314,46 @@ impl ClickHouseStorage {
             conditions.push(after(&mut params, query.sort, &position)?);
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit) + 1));
-        // Late materialization: the page's keys are chosen merging only the
-        // columns the conditions and the order need; the full list columns
-        // are then merged for those keys alone, through the primary key.
         let order = order_by(query.sort);
-        let sql = format!(
-            "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE {range} AND (start_time, run_id) IN ( \
-               SELECT start_time, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
-               WHERE {conditions} ORDER BY {order} LIMIT {limit}) \
-             ORDER BY {order}",
-            range = range.join(" AND "),
-            conditions = conditions.join(" AND "),
-        );
-        let select = params
-            .apply(self.client.query_raw(&sql))
-            .param("ws", scope.workspace_id().as_uuid().to_string());
-        let rows = select
-            .fetch_all::<SummaryRow>()
-            .await
-            .map_err(|e| classify(&e))?;
-        let mut items = rows
-            .into_iter()
-            .map(SummaryRow::into_summary)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut items = if needs_rollups(query) {
+            self.rolled_page(
+                scope,
+                params,
+                &range,
+                &conditions,
+                &order,
+                &limit,
+                roots_only(query),
+            )
+            .await?
+        } else {
+            // Late materialization: the page's keys are chosen merging only
+            // the columns the conditions and the order need; the full list
+            // columns are then merged for those keys alone, through the
+            // primary key.
+            let sql = format!(
+                "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
+                 WHERE {range} AND (start_time, run_id) IN ( \
+                   SELECT start_time, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
+                   WHERE {conditions} ORDER BY {order} LIMIT {limit}) \
+                 ORDER BY {order}",
+                range = range.join(" AND "),
+                conditions = conditions.join(" AND "),
+            );
+            let rows = params
+                .apply(self.client.query_raw(&sql))
+                .param("ws", scope.workspace_id().as_uuid().to_string())
+                .fetch_all::<SummaryRow>()
+                .await
+                .map_err(|e| classify(&e))?;
+            let mut items = rows
+                .into_iter()
+                .map(SummaryRow::into_summary)
+                .collect::<Result<Vec<_>, _>>()?;
+            self.apply_rollups(scope, &mut items.iter_mut().collect::<Vec<_>>())
+                .await?;
+            items
+        };
 
         let limit = query.limit as usize;
         let next_cursor = if items.len() > limit {

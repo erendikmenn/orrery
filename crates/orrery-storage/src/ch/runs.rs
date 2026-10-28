@@ -112,6 +112,8 @@ impl ClickHouseStorage {
             return Ok(None);
         };
         let mut detail = row.into_detail()?;
+        self.apply_rollups(scope, &mut [&mut detail.summary])
+            .await?;
         detail.attachments = self
             .attachments(scope, detail.summary.trace_id, run_id)
             .await?;
@@ -187,6 +189,14 @@ impl ClickHouseStorage {
             return Ok(details);
         }
 
+        self.apply_rollups(
+            scope,
+            &mut details
+                .iter_mut()
+                .map(|d| &mut d.summary)
+                .collect::<Vec<_>>(),
+        )
+        .await?;
         let mut attachments = self.attachments_of(&workspace, &traces, &runs).await?;
         let ids: Vec<RunId> = details.iter().map(|d| d.summary.id).collect();
         let mut stats = self.run_feedback_stats(scope, &ids).await?;
