@@ -95,7 +95,43 @@ impl ClickHouseStorage {
             .into_iter()
             .map(SkeletonReadRow::into_skeleton)
             .collect::<Result<Vec<_>, StorageError>>()?;
-        Ok(Some(build_trace_tree(trace_id, skeletons, run_count)))
+        let mut tree = build_trace_tree(trace_id, skeletons, run_count);
+        self.whole_totals(scope, std::slice::from_mut(&mut tree))
+            .await?;
+        Ok(Some(tree))
+    }
+
+    /// Sets the totals of the trees that hold fewer runs than their traces
+    /// (over [`MAX_TRACE_RUNS`]) to their traces' totals over every model
+    /// run, as their root runs' rollups and filters have them.
+    async fn whole_totals(
+        &self,
+        scope: &WorkspaceScope,
+        trees: &mut [TraceTree],
+    ) -> Result<(), StorageError> {
+        let truncated = |tree: &TraceTree| {
+            u64::try_from(tree.runs.iter().filter(|r| !r.placeholder).count()).unwrap_or(u64::MAX)
+                < tree.run_count
+        };
+        let traces: Vec<String> = trees
+            .iter()
+            .filter(|tree| truncated(tree))
+            .map(|tree| tree.trace_id.to_string())
+            .collect();
+        if traces.is_empty() {
+            return Ok(());
+        }
+        let totals = self.trace_totals(scope, &traces).await?;
+        for tree in trees.iter_mut().filter(|tree| truncated(tree)) {
+            let total = totals.get(&tree.trace_id).copied().unwrap_or_default();
+            tree.total_tokens = total.tokens.total_tokens;
+            tree.total_cost = total.cost.total_cost;
+            for root in tree.runs.iter_mut().filter(|r| r.parent_run_id.is_none()) {
+                root.total_tokens = total.tokens.total_tokens;
+                root.total_cost = total.cost.total_cost;
+            }
+        }
+        Ok(())
     }
 
     /// The trees of several traces, at most [`MAX_TRACE_RUNS`] runs over
@@ -148,6 +184,7 @@ impl ClickHouseStorage {
         if let Some((id, count, skeletons)) = current {
             trees.push(build_trace_tree(TraceId::from_uuid(id), skeletons, count));
         }
+        self.whole_totals(scope, &mut trees).await?;
         Ok(trees)
     }
 }

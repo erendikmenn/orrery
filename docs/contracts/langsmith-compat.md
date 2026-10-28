@@ -1213,6 +1213,11 @@ totals.
   is the run's own too.
 - Project and stats totals (`StatsBucket`, LangSmith session stats) are
   sums over model runs, unchanged by rollups.
+- **Very large traces.** A root run's totals, and `TraceTree.total_*`
+  of a tree capped at 50,000 runs, are summed over every run of the
+  trace (tested past the cap). The subtree sums of other runs read at
+  most 50,000 runs of a trace (by run id): in a larger trace a run's
+  subtree may miss model runs past them.
 
 ## 10. Everything else is P2
 

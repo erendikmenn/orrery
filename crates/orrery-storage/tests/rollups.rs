@@ -358,3 +358,75 @@ async fn reads_filters_and_sorts_use_subtree_rollups() {
     assert_eq!(ids, vec![otel_specs[1].run]);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_root_run_rolls_up_its_whole_trace_past_the_read_cap() {
+    // More runs than a page's rollups read of one trace (50,000, by run
+    // id), with the root's id the greatest, so the root itself is past the
+    // cap: its rollup is still its whole trace's totals, as filters and
+    // the trace tree have them.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let root = RunId::from_uuid(uuid::Uuid::max());
+    let trace = TraceId::from_uuid(uuid::Uuid::now_v7());
+    let children = 50_001_u64;
+    let mut events = vec![event(
+        identity(scope, trace, root, at(0)),
+        EventKind::Start,
+        1,
+        at(0),
+        RunFields {
+            run_type: Some(RunType::new("chain")),
+            ..RunFields::default()
+        },
+    )];
+    let mut first_child = None;
+    for i in 0..children {
+        let child = RunId::new_v7();
+        first_child.get_or_insert(child);
+        events.push(event(
+            identity(scope, trace, child, at(1)),
+            EventKind::Start,
+            i + 2,
+            at(1),
+            RunFields {
+                run_type: Some(RunType::new("llm")),
+                parent_run_id: Some(root),
+                tokens: TokenUsage {
+                    prompt_tokens: Some(1),
+                    completion_tokens: Some(0),
+                    total_tokens: Some(1),
+                },
+                ..RunFields::default()
+            },
+        ));
+    }
+    while !events.is_empty() {
+        let rest = events.split_off(events.len().min(5_000));
+        db.storage
+            .write(WriteBatch::of_events(scope, events))
+            .await
+            .unwrap();
+        events = rest;
+    }
+    let detail = db
+        .storage
+        .get_run(&scope, root, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.summary.tokens.total_tokens, Some(children));
+    let tree = db.storage.get_trace(&scope, trace).await.unwrap().unwrap();
+    assert_eq!(tree.total_tokens, Some(children));
+    let root_skeleton = tree.runs.iter().find(|r| r.id == root).unwrap();
+    assert_eq!(root_skeleton.total_tokens, Some(children));
+    let child = db
+        .storage
+        .get_run(&scope, first_child.unwrap(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.summary.tokens.total_tokens, Some(1));
+    db.drop().await;
+}

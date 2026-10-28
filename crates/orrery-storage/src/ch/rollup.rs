@@ -4,8 +4,11 @@
 //!
 //! A run's own usage is merged from `run_events` (the trace is the sort
 //! key's prefix, so each trace is one key range). The rollups of a page of
-//! runs are computed in Rust from one read of their traces' runs
-//! ([`ClickHouseStorage::apply_rollups`]); filters and sorts over a range
+//! runs ([`ClickHouseStorage::apply_rollups`]) are a root run's trace
+//! totals, summed by ClickHouse over every run of the trace as filters
+//! sum them, and any other run's subtree sums, computed in Rust from one
+//! read of at most [`MAX_ROLLUP_RUNS_PER_TRACE`] runs of each trace;
+//! filters and sorts over a range
 //! compute them in ClickHouse: a root run's are its trace's totals over
 //! model runs ([`roots_cte`], one aggregation), any other run's the sum
 //! over the model runs whose ancestors include it ([`rolled_cte`]): the
@@ -113,9 +116,82 @@ pub(crate) fn rolled_cte(traces: &str) -> String {
     )
 }
 
-/// The most runs of one trace that a page's rollups read: the cap of
-/// trace trees. Runs past it (by start time) do not contribute.
+/// The most runs of one trace whose own usage a page's rollups read (by
+/// run id): the cap of trace trees. Runs past it do not contribute to the
+/// rollups of the trace's other runs; a root run's rollup, its trace's
+/// totals, is summed over every run.
 pub(crate) const MAX_ROLLUP_RUNS_PER_TRACE: u64 = 50_000;
+
+/// The rollups of the runs of some traces.
+#[derive(Debug, Default)]
+pub(crate) struct Rollups {
+    /// Per run, over at most [`MAX_ROLLUP_RUNS_PER_TRACE`] runs of its
+    /// trace.
+    runs: HashMap<(TraceId, RunId), Rollup>,
+    /// Per trace, over every model run: the rollup of its root runs.
+    traces: HashMap<TraceId, Rollup>,
+}
+
+impl Rollups {
+    /// The rollup of run `run` of `trace`: its trace's totals for a root
+    /// run, else its subtree's.
+    pub(crate) fn of(&self, trace: TraceId, run: RunId, is_root: bool) -> Rollup {
+        if is_root {
+            self.trace(trace)
+        } else {
+            self.runs.get(&(trace, run)).copied().unwrap_or_default()
+        }
+    }
+
+    /// The totals of `trace` over every model run.
+    pub(crate) fn trace(&self, trace: TraceId) -> Rollup {
+        self.traces.get(&trace).copied().unwrap_or_default()
+    }
+
+    /// Adds the rollups of other traces.
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.runs.extend(other.runs);
+        self.traces.extend(other.traces);
+    }
+}
+
+/// A trace's totals over its model runs, as [`roots_cte`] sums them.
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct TotalsRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    trace_id: Uuid,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    prompt_cost: Option<i128>,
+    completion_cost: Option<i128>,
+    total_cost: Option<i128>,
+}
+
+/// A summed amount of nano-dollars, saturating at the bounds of `Usd`.
+fn usd(nanos: i128) -> Usd {
+    Usd::from_nanos(i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX }))
+}
+
+impl TotalsRow {
+    fn into_rollup(self) -> (TraceId, Rollup) {
+        (
+            TraceId::from_uuid(self.trace_id),
+            Rollup {
+                tokens: TokenUsage {
+                    prompt_tokens: self.prompt_tokens,
+                    completion_tokens: self.completion_tokens,
+                    total_tokens: self.total_tokens,
+                },
+                cost: CostUsage {
+                    prompt_cost: self.prompt_cost.map(usd),
+                    completion_cost: self.completion_cost.map(usd),
+                    total_cost: self.total_cost.map(usd),
+                },
+            },
+        )
+    }
+}
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct OwnRow {
@@ -173,26 +249,62 @@ impl ClickHouseStorage {
         let traces = unique(runs.iter().map(|r| r.trace_id.to_string()));
         let rolled = self.read_rollups(scope, &traces).await?;
         for run in runs.iter_mut() {
-            let rollup = rolled
-                .get(&(run.trace_id, run.id))
-                .copied()
-                .unwrap_or_default();
+            let rollup = rolled.of(run.trace_id, run.id, run.is_root);
             run.tokens = rollup.tokens;
             run.cost = rollup.cost;
         }
         Ok(())
     }
 
-    /// The rollups of every run of the traces `traces`, computed from one
-    /// read of their runs' own usage.
+    /// The rollups of the runs of the traces `traces`: their totals, and
+    /// the subtree sums from one read of their runs' own usage.
     pub(crate) async fn read_rollups(
         &self,
         scope: &WorkspaceScope,
         traces: &[String],
-    ) -> Result<HashMap<(TraceId, RunId), Rollup>, StorageError> {
+    ) -> Result<Rollups, StorageError> {
         if traces.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Rollups::default());
         }
+        let (runs, totals) = tokio::try_join!(
+            self.subtree_rollups(scope, traces),
+            self.trace_totals(scope, traces),
+        )?;
+        Ok(Rollups {
+            runs,
+            traces: totals,
+        })
+    }
+
+    /// The totals of the traces `traces` over every model run.
+    pub(crate) async fn trace_totals(
+        &self,
+        scope: &WorkspaceScope,
+        traces: &[String],
+    ) -> Result<HashMap<TraceId, Rollup>, StorageError> {
+        let sql = format!(
+            "{roots} SELECT trace_id, prompt_tokens, completion_tokens, total_tokens, \
+               prompt_cost, completion_cost, total_cost FROM roots",
+            roots = roots_cte("{traces:Array(UUID)}"),
+        );
+        let rows = self
+            .client
+            .query_raw(&sql)
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("traces", traces)
+            .fetch_all::<TotalsRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        Ok(rows.into_iter().map(TotalsRow::into_rollup).collect())
+    }
+
+    /// The rollup of each run of the traces `traces` over its subtree, from
+    /// at most [`MAX_ROLLUP_RUNS_PER_TRACE`] runs of each trace.
+    async fn subtree_rollups(
+        &self,
+        scope: &WorkspaceScope,
+        traces: &[String],
+    ) -> Result<HashMap<(TraceId, RunId), Rollup>, StorageError> {
         let sql = format!(
             "SELECT trace_id, run_id, parent_run_id, dotted_order, run_type, prompt_tokens, \
                completion_tokens, total_tokens, prompt_cost, completion_cost, total_cost \

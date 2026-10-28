@@ -507,7 +507,7 @@ impl ClickHouseStorage {
             .copied()
             .collect();
         let mut states: HashMap<RunId, (TraceId, RunRow)> = HashMap::new();
-        let mut rollups = HashMap::new();
+        let mut rollups = super::rollup::Rollups::default();
         for chunk in all.chunks(MAX_TRACE_LOOKUP) {
             let traces = super::runs::unique(chunk.iter().map(|k| k.trace.to_string()));
             let runs: Vec<String> = chunk.iter().map(|k| k.run.to_string()).collect();
@@ -536,10 +536,8 @@ impl ClickHouseStorage {
                     else {
                         continue;
                     };
-                    let rollup = rollups
-                        .get(&(key.trace, key.run))
-                        .copied()
-                        .unwrap_or_default();
+                    // Compared runs are root runs: their trace's totals.
+                    let rollup = rollups.of(key.trace, key.run, true);
                     runs.push(ComparedRun {
                         project_id,
                         run_id: key.run,
