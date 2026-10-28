@@ -276,7 +276,15 @@ come before or after them:
   no imported row yet or whose price changed, in one transaction
   ([data model 9](contracts/data-model.md#9-tokens-and-cost)). It prints
   how many models it read, skipped and added.
-- Planned: archive replay (`replay`) and OpenAPI export (`openapi`).
+- `orrery replay [--workspace <id>]... [--allow-existing]` rebuilds the
+  trace store from the raw event archive into the ClickHouse database
+  `--clickhouse-database` names (created and migrated), with the
+  metadata store of `ORRERY_DATABASE_URL` and the archive of
+  `ORRERY_BLOB_URL`; it refuses a database that already holds events of
+  a replayed workspace unless `--allow-existing` ([section 6.6](#66-raw-event-archive-and-replay)).
+  It prints, per workspace, the segments and records read and the
+  records written, skipped and failed.
+- Planned: OpenAPI export (`openapi`).
 
 Startup connects to every store and fails fast when Postgres does not
 answer or the blob store refuses a write (ClickHouse connections open
@@ -836,10 +844,24 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   time, workspace, protocol, content type and encoding, the `seq` block
   assigned to the request) followed by the raw body bytes as received.
   Credentials (`x-api-key`, `Authorization`) are never archived.
-- `orrery replay` (planned) reads segments in order and runs them through the
-  same normalization and storage writes. Because `request_id` and `seq` come
-  from the archive, replay reproduces identical events: rebuilding ClickHouse,
-  backfilling a new schema, or loading a different engine all use this path.
+- `orrery replay` reads a workspace's segments in key order (receive hour,
+  node, time) and runs each record, one at a time, through the same
+  decoding, placement, pricing, offload and writes, with the request id,
+  receive time and `seq` block of its envelope, and without archiving it
+  again; a create answered 409 when received is dropped again, and
+  updates still waiting for their run's project are resolved at the end.
+  So replay reproduces identical events, feedback rows (stamped with the
+  request's receive time and `seq`) and costs (prices as of the receive
+  time): rebuilding ClickHouse, backfilling a new schema, or loading a
+  different engine all use this path. Tested end to end: requests of both
+  protocols ingested over HTTP, replayed into a fresh database, read back
+  equal field for field. Records of protocols not built yet (feedback
+  endpoints, deletion tombstones) are skipped and counted. Projects are
+  resolved through the metadata store as it is at replay time, so a
+  project renamed or deleted since gets the name's current project (a
+  new one, for a deleted name). Replay runs sequentially (about 70
+  records a second on the dev archive, each record its own insert);
+  parallel replay per workspace is a later optimization.
 - Retried requests are archived again under a new `request_id`; their events
   duplicate field values that merge idempotently.
 

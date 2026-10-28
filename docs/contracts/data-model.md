@@ -581,7 +581,11 @@ none):
 
 Credentials (`x-api-key`, `Authorization`, cookies) are never archived.
 Replay feeds records through the same decoding with `request_id` and `seq`
-from the envelope, so it reproduces each event's `event_id` and `seq`.
+from the envelope, so it reproduces each event's `event_id` and `seq`. A
+LangSmith request's `seq` block counts its operations and then its
+feedback entries: a feedback entry's `version` is its block value and its
+write time (`created_at` of a new entry) the request's `received_at`, so
+replay rewrites the same feedback rows.
 `mapping_rules` is the version of the rules of the record's protocol
 family (LangSmith and OTLP each count their own versions from 1). An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected
