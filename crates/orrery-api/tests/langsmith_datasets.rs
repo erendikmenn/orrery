@@ -1167,3 +1167,91 @@ async fn legacy_json_writes_follow_the_multipart_rules() {
     );
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn nul_in_text_fields_and_query_values_is_never_a_server_error() {
+    // Postgres text rejects NUL: descriptions keep U+FFFD instead,
+    // query values read it as U+FFFD, a pattern refuses it.
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let call = |method: Method, uri: String, body: Option<Value>| {
+        let router = router.clone();
+        async move { send(&router, request(method, &uri, key, body.as_ref())).await }
+    };
+    let created = call(
+        Method::POST,
+        "/langsmith/datasets".to_owned(),
+        Some(json!({"name": "nul", "description": "a\u{0}b"})),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(created.body["description"], "a\u{FFFD}b");
+    let dataset = created.body["id"].as_str().unwrap().to_owned();
+    let v1 = call(
+        Method::POST,
+        "/api/v1/datasets".to_owned(),
+        Some(json!({"name": "nul-v1", "description": "\u{0}"})),
+    )
+    .await;
+    assert_eq!(v1.status, StatusCode::CREATED, "{}", v1.body);
+    let session = call(
+        Method::POST,
+        "/langsmith/sessions".to_owned(),
+        Some(json!({"name": "nul-session", "description": "\u{0}"})),
+    )
+    .await;
+    assert_eq!(session.status, StatusCode::OK, "{}", session.body);
+    let session = session.body["id"].as_str().unwrap().to_owned();
+    for (method, uri, body) in [
+        (
+            Method::PATCH,
+            format!("/langsmith/datasets/{dataset}"),
+            Some(json!({"description": "\u{0}"})),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/v1/datasets/{dataset}"),
+            Some(json!({"description": "\u{0}"})),
+        ),
+        (
+            Method::PATCH,
+            format!("/langsmith/sessions/{session}"),
+            Some(json!({"description": "\u{0}"})),
+        ),
+    ] {
+        let answer = call(method, uri.clone(), body).await;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.body);
+    }
+    let price = call(
+        Method::POST,
+        "/api/v1/model-prices".to_owned(),
+        Some(json!({"model_pattern": "\u{0}", "input_usd_per_million": 1,
+                    "output_usd_per_million": 1})),
+    )
+    .await;
+    assert_eq!(price.status, StatusCode::BAD_REQUEST, "{}", price.body);
+    for uri in [
+        format!("/langsmith/examples?dataset={dataset}&as_of=%00"),
+        format!("/langsmith/examples?dataset={dataset}&splits=%00"),
+        "/langsmith/datasets?name=%00".to_owned(),
+        "/langsmith/datasets?name_contains=%00".to_owned(),
+        format!("/langsmith/datasets/{dataset}/versions?search=%00"),
+        format!("/langsmith/datasets/{dataset}/version?tag=%00"),
+        format!("/api/v1/datasets/{dataset}/examples?tag=%00"),
+        format!("/api/v1/datasets/{dataset}/examples?split=%00"),
+        "/api/v1/datasets?name_contains=%00".to_owned(),
+    ] {
+        let answer = call(Method::GET, uri.clone(), None).await;
+        assert!(answer.status.as_u16() < 500, "{uri}: {}", answer.status);
+    }
+    let tag = call(
+        Method::DELETE,
+        format!("/api/v1/datasets/{dataset}/tags/%00"),
+        None,
+    )
+    .await;
+    assert_eq!(tag.status, StatusCode::NOT_FOUND);
+    f.drop().await;
+}

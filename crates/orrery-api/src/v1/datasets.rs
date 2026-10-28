@@ -327,6 +327,11 @@ pub async fn delete_tag(
     Path((dataset_id, tag)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let id: DatasetId = path_id(&dataset_id, "dataset")?;
+    // A name no tag can have (a control character, NUL among them) names
+    // no tag.
+    if check_tag("tag", &tag).is_err() {
+        return Err(ApiError::not_found("tag"));
+    }
     if state
         .meta()
         .datasets()

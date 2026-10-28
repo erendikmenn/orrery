@@ -27,7 +27,9 @@ pub(crate) fn object_without_nul(map: Map<String, Value>) -> Map<String, Value> 
         .collect()
 }
 
-fn replace_nul(text: String) -> String {
+/// `text` with every NUL character replaced by U+FFFD: Postgres `text`
+/// rejects NUL too (descriptions).
+pub(crate) fn replace_nul(text: String) -> String {
     if text.contains('\0') {
         text.replace('\0', REPLACEMENT)
     } else {

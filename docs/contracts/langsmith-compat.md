@@ -164,8 +164,11 @@ single-operation endpoints (`POST /runs`, `PATCH /runs/{id}`, `POST
   strings hold any byte; canonical JSON writes it as `\u0000`). Example
   inputs and outputs are stored as JSON text, not `jsonb`, so they keep it
   too; in the Postgres `jsonb` columns (example metadata, project `extra`,
-  dataset metadata), which reject `\u0000`, NUL is replaced by U+FFFD
-  ([data-model.md 12](data-model.md#12-postgres-schema)).
+  dataset metadata) and in descriptions (of datasets and projects), which
+  reject `\u0000`, NUL is replaced by U+FFFD
+  ([data-model.md 12](data-model.md#12-postgres-schema)), and a query
+  value holding one (`%00`) is read with U+FFFD in its place, so it
+  filters as the stored values were written. Names refuse it.
 - Invalid UTF-8 bytes in a JSON part are decoded as U+FFFD as well; a part
   that is not JSON at all invalidates its operation (dropped as above).
 - **Nesting.** Values nest up to 1,000 levels of arrays and objects

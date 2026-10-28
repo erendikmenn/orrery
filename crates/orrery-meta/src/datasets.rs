@@ -355,7 +355,7 @@ impl<'a> Datasets<'a> {
         ))
         .bind(scope.workspace_id().as_uuid())
         .bind(&dataset.name)
-        .bind(&dataset.description)
+        .bind(dataset.description.map(crate::json::replace_nul))
         .bind(dataset.data_type.as_str())
         .bind(jsonb(dataset.inputs_schema))
         .bind(jsonb(dataset.outputs_schema))
@@ -497,6 +497,7 @@ impl<'a> Datasets<'a> {
         update: DatasetUpdate,
     ) -> Result<Option<Dataset>, MetaError> {
         let (set_description, description) = patch_columns(update.description);
+        let description = description.map(crate::json::replace_nul);
         let (set_inputs, inputs_schema) = patch_columns(update.inputs_schema);
         let (set_outputs, outputs_schema) = patch_columns(update.outputs_schema);
         let row: Option<DatasetRow> = sqlx::query_as(concat!(

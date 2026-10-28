@@ -148,6 +148,12 @@ impl ModelPriceCreate {
                 "must have 1 to 128 characters",
             ));
         }
+        if self.model_pattern.contains('\0') {
+            return Err(ValidationError::new(
+                "model_pattern",
+                "must not contain NUL",
+            ));
+        }
         compile_pattern(&self.model_pattern).map_err(|err| {
             ValidationError::new(
                 "model_pattern",

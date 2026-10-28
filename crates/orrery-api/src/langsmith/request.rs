@@ -48,10 +48,23 @@ pub struct QueryParams {
     values: HashMap<String, Vec<String>>,
 }
 
+/// `query` (a URI's query string) with every percent-encoded NUL
+/// (`%00`, the only way a query holds one) as U+FFFD: Postgres text
+/// rejects NUL, and values stored in Postgres had theirs replaced so, so
+/// a filter holding one matches what it would.
+pub(crate) fn query_without_nul(query: &str) -> std::borrow::Cow<'_, str> {
+    if query.contains("%00") {
+        std::borrow::Cow::Owned(query.replace("%00", "%EF%BF%BD"))
+    } else {
+        std::borrow::Cow::Borrowed(query)
+    }
+}
+
 impl QueryParams {
-    /// Parses a query string.
+    /// Parses a query string (NUL read as U+FFFD, [`query_without_nul`]).
     pub fn parse(query: &str) -> Self {
         let mut values: HashMap<String, Vec<String>> = HashMap::new();
+        let query = query_without_nul(query);
         for (key, value) in form_urlencoded::parse(query.as_bytes()) {
             values
                 .entry(key.into_owned())
@@ -125,5 +138,8 @@ mod tests {
         assert!(params.parsed::<u32>("x", "a number").is_err());
         assert!(QueryParams::parse("f=maybe").flag("f").is_err());
         assert!(params.all("none").is_empty());
+        let nul = QueryParams::parse("name=a%00b&tag=%00");
+        assert_eq!(nul.get("name"), Some("a\u{FFFD}b"));
+        assert_eq!(nul.get("tag"), Some("\u{FFFD}"));
     }
 }

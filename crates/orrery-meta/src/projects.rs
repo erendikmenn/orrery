@@ -401,7 +401,7 @@ impl<'a> Projects<'a> {
         .bind(id.as_uuid())
         .bind(scope.workspace_id().as_uuid())
         .bind(&project.name)
-        .bind(&project.description)
+        .bind(project.description.clone().map(crate::json::replace_nul))
         .bind(kind.as_str())
         .bind(Json(object_without_nul(project.extra)))
         .bind(dataset)
@@ -558,6 +558,7 @@ impl<'a> Projects<'a> {
     ) -> Result<Option<Project>, MetaError> {
         let version_time = update.dataset_version_time();
         let (set_description, description) = patch_columns(update.description);
+        let description = description.map(crate::json::replace_nul);
         let (set_end_time, end_time) = patch_columns(update.end_time);
         let (set_ttl, ttl) = patch_columns(update.heartbeat_ttl_seconds);
         let ttl = ttl.map(ttl_column).transpose()?;
