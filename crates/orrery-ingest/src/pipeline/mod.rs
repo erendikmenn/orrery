@@ -196,6 +196,12 @@ struct InFlight {
     pinned_seq: Option<SeqBlock>,
     /// A request replayed from the archive: it is not archived again.
     replay: bool,
+    /// The positions of the feedback entries refused when the request was
+    /// received, for a replayed request ([`ArchiveEnvelope`]'s
+    /// `rejected_feedback`).
+    ///
+    /// [`ArchiveEnvelope`]: orrery_blob::ArchiveEnvelope
+    rejected_feedback: Vec<u32>,
 }
 
 /// Trace ingest of every protocol. Cheap to clone; clones share the
@@ -399,6 +405,7 @@ impl Inner {
             project_hint: None,
             pinned_seq: None,
             replay: false,
+            rejected_feedback: Vec::new(),
         })
     }
 

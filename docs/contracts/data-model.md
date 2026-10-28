@@ -567,7 +567,8 @@ none):
   "project_hint": "<Langsmith-Project header, if any>",
   "seq_base": 1798000000000000,
   "seq_count": 42,
-  "mapping_rules": 1
+  "mapping_rules": 1,
+  "rejected_feedback": "<base64url bitmap>"
 }
 ```
 
@@ -586,6 +587,14 @@ LangSmith request's `seq` block counts its operations and then its
 feedback entries: a feedback entry's `version` is its block value and its
 write time (`created_at` of a new entry) the request's `received_at`, so
 replay rewrites the same feedback rows.
+`rejected_feedback` (left out when empty) is a bitmap, base64url without
+padding, of the positions among the request's decoded feedback entries
+(bit `i % 8` of byte `i / 8` for position `i`) that ingest refused for a
+reason the body alone does not tell: the key's feedback config at
+receive time, or a project that did not exist
+([section 10](#10-feedback)). Replay refuses the same entries, whatever
+the configs are by then; the refused entries keep their `seq` values, so
+the others get the same versions.
 `mapping_rules` is the version of the rules of the record's protocol
 family (LangSmith and OTLP each count their own versions from 1). An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected

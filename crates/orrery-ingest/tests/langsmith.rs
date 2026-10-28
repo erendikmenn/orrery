@@ -1073,3 +1073,140 @@ async fn concurrent_requests_larger_than_the_budget_still_make_progress() {
     assert!(started.elapsed() < buffer_wait, "{:?}", started.elapsed());
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() {
+    let h = Harness::new().await;
+    let pass_fail = orrery_core::feedback_config::FeedbackConfig::from_json(&json!({
+        "type": "categorical",
+        "categories": [{"value": 1, "label": "Pass"}, {"value": 0, "label": "Fail"}],
+    }))
+    .unwrap();
+    h.pg.meta
+        .feedback_configs()
+        .put(&h.scope, "verdict", &pass_fail, false)
+        .await
+        .unwrap();
+    let run = RunId::new_v7();
+    let start = now_minus(5);
+    let order = dotted_order(None, start, run);
+    let ids: Vec<FeedbackId> = (0..5).map(|_| FeedbackId::new_v7()).collect();
+    let unknown_run = RunId::new_v7();
+    let entries = [
+        // On the request's own run: filed under its identity.
+        json!({"run_id": run.to_string(), "trace_id": run.to_string(), "key": "verdict",
+               "score": 1, "value": "Pass"}),
+        // Not a category of the key's config: refused.
+        json!({"run_id": run.to_string(), "trace_id": run.to_string(), "key": "verdict",
+               "score": 0.5}),
+        // The first config of a key becomes the key's.
+        json!({"run_id": run.to_string(), "trace_id": run.to_string(), "key": "accuracy",
+               "score": 0.5, "feedback_config": {"type": "continuous", "min": 0, "max": 1}}),
+        // Checked against the config the entry before stored: refused.
+        json!({"run_id": run.to_string(), "trace_id": run.to_string(), "key": "accuracy",
+               "score": 2}),
+        // A run not stored, naming a project that does not exist: kept,
+        // unfiled.
+        json!({"run_id": unknown_run.to_string(), "trace_id": unknown_run.to_string(),
+               "key": "verdict", "score": 0, "session_id": ProjectId::new_v7().to_string()}),
+    ];
+    let mut body = Multipart::new().json(
+        &format!("post.{run}"),
+        &json!({"id": run.to_string(), "trace_id": run.to_string(), "dotted_order": order,
+                "name": "judged", "run_type": "chain", "start_time": rfc(start),
+                "session_name": "feedback-checks"}),
+    );
+    for (id, entry) in ids.iter().zip(&entries) {
+        body = body.json(&format!("feedback.{id}"), entry);
+    }
+    let content_type = body.content_type();
+    let raw = body.finish();
+    let outcome = h
+        .ingest
+        .multipart(
+            h.info("/langsmith/runs/multipart", Some(&content_type), None),
+            chunked(&raw),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (outcome.accepted, outcome.rejected, outcome.feedback),
+        (1, 2, 3)
+    );
+    let snapshot = h.ingest.counters();
+    assert_eq!(snapshot.rejected(RejectReason::InvalidFeedback), 2);
+
+    let project = h.project("feedback-checks").await.unwrap();
+    let stored = |id: FeedbackId| {
+        let storage = h.ch.storage.clone();
+        let scope = h.scope;
+        async move { storage.get_feedback(&scope, id).await.unwrap() }
+    };
+    let filed = stored(ids[0]).await.unwrap();
+    assert_eq!(filed.project_id, Some(project));
+    assert_eq!(
+        filed.run_start_time.map(|t| t.as_micros() / 1_000),
+        Some(start.as_micros() / 1_000)
+    );
+    assert!(stored(ids[1]).await.is_none());
+    assert!(stored(ids[2]).await.is_some());
+    assert!(stored(ids[3]).await.is_none());
+    let unfiled = stored(ids[4]).await.unwrap();
+    assert_eq!((unfiled.project_id, unfiled.run_start_time), (None, None));
+    let accuracy =
+        h.pg.meta
+            .feedback_configs()
+            .get_many(&h.scope, &["accuracy".to_owned()])
+            .await
+            .unwrap();
+    assert_eq!(accuracy.len(), 1, "the first config of a key is stored");
+
+    let segments = h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap();
+    let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
+    assert_eq!(records[0].envelope.rejected_feedback, [1, 3]);
+    assert_eq!(records[0].envelope.seq_count, 6);
+
+    // A replay refuses the same entries, even with the configs changed
+    // since, and writes the same rows.
+    h.pg.meta
+        .feedback_configs()
+        .delete(&h.scope, "verdict")
+        .await
+        .unwrap();
+    let fresh = orrery_storage::testing::TestClickHouse::create().await;
+    let second = orrery_ingest::Ingest::start(
+        orrery_ingest::IngestStores {
+            storage: std::sync::Arc::new(fresh.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: std::sync::Arc::clone(&h.archive),
+        },
+        IngestConfig::default(),
+    );
+    let report = second
+        .replay_workspace(h.scope.workspace_id())
+        .await
+        .unwrap();
+    assert_eq!(report.written, 1, "{report:?}");
+    for id in &ids {
+        let original = stored(*id).await;
+        let replayed = fresh.storage.get_feedback(&h.scope, *id).await.unwrap();
+        assert_eq!(
+            replayed
+                .as_ref()
+                .map(|f| (f.version, f.created_at, f.project_id, f.score)),
+            original
+                .as_ref()
+                .map(|f| (f.version, f.created_at, f.project_id, f.score)),
+            "{id}"
+        );
+    }
+    second.shutdown().await;
+    fresh.drop().await;
+    h.drop().await;
+}

@@ -99,6 +99,7 @@ impl Ingest {
                 count: envelope.seq_count,
             }),
             replay: true,
+            rejected_feedback: envelope.rejected_feedback,
         };
         match protocol {
             ArchiveProtocol::LangsmithMultipart => {

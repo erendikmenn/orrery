@@ -12,7 +12,8 @@
 //!   canonical JSON text.
 //! - [`langsmith`]: the LangSmith wire format: run operations, feedback
 //!   objects, and how an operation becomes the fields and the placement of
-//!   a run event.
+//!   a run event; [`feedback`]: the checks of feedback against feedback
+//!   configs and of where it is filed.
 //! - [`otlp`]: OTLP trace requests (protobuf and JSON) and the mapping of
 //!   spans to run events.
 //! - [`shape`]: what a body decodes into, counted before decoding it, so
@@ -28,6 +29,7 @@ pub mod budget;
 pub mod counters;
 pub mod deferred;
 pub mod error;
+pub mod feedback;
 pub mod json;
 pub mod langsmith;
 pub mod otlp;

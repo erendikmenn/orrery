@@ -8,19 +8,24 @@
 //! either fails the request fails with a retryable status, and the
 //! client's retry is merged idempotently.
 
+use std::collections::{BTreeSet, HashMap};
+
 use futures_util::StreamExt as _;
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
 use orrery_core::feedback::{FeedbackStamp, NewFeedback};
-use orrery_core::ids::RunId;
+use orrery_core::ids::{ProjectId, RunId};
 use orrery_core::metrics::{IngestOperationLabels, metrics};
 use orrery_core::run::{EventKind, Payload, PayloadField, RunEvent, RunFields};
 use orrery_core::seq::SeqBlock;
+use orrery_core::time::Timestamp;
 use orrery_storage::WriteBatch;
 
+use super::decode::Dropped;
 use super::drops::DropSummary;
 use super::place::Placed;
 use super::{InFlight, IngestOutcome, Inner};
-use crate::error::IngestError;
+use crate::error::{IngestError, RejectReason};
+use crate::feedback::{self, StartWindow};
 use crate::resolve::identities::CachedIdentity;
 
 /// Payload offloads running at once per request.
@@ -40,8 +45,9 @@ fn offload_fields(fields: &RunFields) -> Vec<PayloadField> {
         .collect()
 }
 
-/// The archive record of a request: its envelope and its raw body.
-fn archive_record(request: &InFlight, seq: SeqBlock) -> ArchiveRecord {
+/// The archive record of a request: its envelope (with the positions of
+/// the feedback entries refused) and its raw body.
+fn archive_record(request: &InFlight, seq: SeqBlock, rejected_feedback: Vec<u32>) -> ArchiveRecord {
     ArchiveRecord {
         envelope: ArchiveEnvelope {
             request_id: request.request_id,
@@ -55,7 +61,7 @@ fn archive_record(request: &InFlight, seq: SeqBlock) -> ArchiveRecord {
             seq_base: seq.base,
             seq_count: seq.count,
             mapping_rules: request.mapping_rules,
-            rejected_feedback: Vec::new(),
+            rejected_feedback,
         },
         body: request.raw.clone(),
     }
@@ -120,6 +126,104 @@ pub(super) fn cache_entry(event: &RunEvent) -> (RunId, CachedIdentity) {
 }
 
 impl Inner {
+    /// Files a request's feedback entries and refuses the ones that cannot
+    /// be stored (`docs/contracts/data-model.md` section 10): an entry on
+    /// a run the request itself (or this process) stored is filed under
+    /// the run's identity; filing hints that point nowhere are dropped
+    /// ([`feedback::check_hints`]); an entry about a project or thread
+    /// that does not exist, or that does not fit its key's feedback config
+    /// ([`feedback::check_configs`]), is refused, counted and logged.
+    /// A replayed request refuses the entries refused when it was received.
+    /// Returns the positions of the refused entries.
+    async fn check_feedback(
+        &self,
+        request: &InFlight,
+        events: &[RunEvent],
+        feedback: &mut Vec<NewFeedback>,
+        drops: &mut DropSummary,
+    ) -> Result<Vec<u32>, IngestError> {
+        if feedback.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scope = request.scope;
+        let stored: HashMap<RunId, (ProjectId, Timestamp)> = events
+            .iter()
+            .map(|e| {
+                (
+                    e.identity.run_id,
+                    (e.identity.project_id, e.identity.start_time),
+                )
+            })
+            .collect();
+        for entry in feedback.iter_mut() {
+            let Some(run) = entry.run_id else { continue };
+            let known = stored.get(&run).copied().or_else(|| {
+                self.identities
+                    .get(scope.workspace_id(), run)
+                    .map(|cached| (cached.project_id, cached.start_time))
+            });
+            if let Some((project, start)) = known {
+                entry.project_id = Some(project);
+                entry.run_start_time = Some(start);
+            }
+        }
+        let window = StartWindow {
+            max_age: self.config.max_start_age,
+            max_ahead: self.config.max_start_ahead,
+        };
+        let projects = &self.projects;
+        let unknown = feedback::check_hints(
+            feedback,
+            request.received_at,
+            window,
+            |project| async move {
+                projects
+                    .exists(&scope, project)
+                    .await
+                    .map_err(IngestError::from)
+            },
+        )
+        .await?;
+        let mut refused: BTreeSet<usize> = unknown.into_iter().collect();
+        if request.replay {
+            refused.extend(
+                request
+                    .rejected_feedback
+                    .iter()
+                    .filter_map(|&p| usize::try_from(p).ok()),
+            );
+        } else {
+            let entries: Vec<&NewFeedback> = feedback.iter().collect();
+            let verdicts = feedback::check_configs(&self.stores.meta, &scope, &entries).await?;
+            for (index, verdict) in verdicts.into_iter().enumerate() {
+                if let Some(err) = verdict {
+                    tracing::debug!(
+                        field = %err.field,
+                        problem = %err.message,
+                        "refused a feedback entry that does not fit its key's feedback config"
+                    );
+                    refused.insert(index);
+                }
+            }
+        }
+        if refused.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut index = 0_usize;
+        feedback.retain(|entry| {
+            let keep = !refused.contains(&index);
+            if !keep {
+                drops.add(&Dropped::new(RejectReason::InvalidFeedback, entry.run_id));
+            }
+            index += 1;
+            keep
+        });
+        Ok(refused
+            .into_iter()
+            .filter_map(|p| u32::try_from(p).ok())
+            .collect())
+    }
+
     /// Computes the costs of the events whose producer reported none
     /// (`docs/contracts/data-model.md` section 9), from the cached prices
     /// as of each event's receive time.
@@ -231,7 +335,7 @@ impl Inner {
         match self
             .stores
             .archive
-            .append_urgent(archive_record(request, seq))
+            .append_urgent(archive_record(request, seq, Vec::new()))
             .await
         {
             Ok(_) => IngestError::Conflict,
@@ -252,7 +356,9 @@ impl Inner {
         let scope = request.scope;
         let protocol = request.protocol;
         let mut outcome = IngestOutcome::default();
-        let feedback = stamp_feedback(feedback, &request, seq);
+        // Stamped by position first, so refusing entries changes no
+        // other entry's version.
+        let mut feedback = stamp_feedback(feedback, &request, seq);
         let mut batch = WriteBatch::new(scope);
         batch.urgent = request.urgent;
         let mut deferred = Vec::new();
@@ -270,6 +376,9 @@ impl Inner {
                 Placed::Dropped(dropped) => drops.add(&dropped),
             }
         }
+        let rejected_feedback = self
+            .check_feedback(&request, &batch.events, &mut feedback, &mut drops)
+            .await?;
         outcome.rejected = drops.total();
         drops.log();
         let mut events: Vec<&mut RunEvent> = batch
@@ -284,7 +393,7 @@ impl Inner {
         outcome.deferred = deferred.len();
         outcome.feedback = feedback.len();
 
-        let record = (!request.replay).then(|| archive_record(&request, seq));
+        let record = (!request.replay).then(|| archive_record(&request, seq, rejected_feedback));
         self.write(record, batch, feedback).await?;
         drop(request);
 
