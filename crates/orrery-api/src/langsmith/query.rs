@@ -364,10 +364,12 @@ async fn runs_query(
     if let Some(text) = &body.query {
         validate_search("query", text).map_err(|e| invalid(&e))?;
     }
-    let limit = body.limit.unwrap_or(MAX_PAGE);
-    if !(1..=MAX_PAGE).contains(&limit) {
-        return Err(bad_request(format!("limit: must be 1 to {MAX_PAGE}")));
-    }
+    // The SDKs send the caller's own limit (`list_runs(limit=500)`) and
+    // stop iterating at it themselves, so a larger one only caps the page.
+    let limit = match body.limit {
+        None | Some(0) => MAX_PAGE,
+        Some(limit) => limit.min(MAX_PAGE),
+    };
     let direction = match body.order.as_deref() {
         None | Some("desc") => SortDirection::Desc,
         Some("asc") => SortDirection::Asc,

@@ -154,3 +154,31 @@ test("a lone surrogate reads back as U+FFFD and streaming continues", { skip }, 
   assert.equal(detail.name, "cut\uFFFD");
   assert.deepEqual(detail.inputs.value, { text: "\uFFFDtail" });
 });
+
+test("listRuns pages up to a limit over the page size", { skip }, async () => {
+  const client = makeClient();
+  const project = uniqueProject("js-big-limit");
+  const traced = traceable(async ({ i }) => ({ i }), {
+    name: "small",
+    client,
+    project_name: project,
+    tracingEnabled: true,
+  });
+  for (let i = 0; i < 110; i += 1) {
+    await traced({ i });
+  }
+  await client.awaitPendingTraceBatches();
+
+  // listRuns sends its own limit as the page size and slices the pages
+  // itself: a limit over orrery's page size of 100 is a full page.
+  const listed = [];
+  for await (const run of client.listRuns({ projectName: project, limit: 105 })) {
+    listed.push(run.id);
+  }
+  assert.equal(new Set(listed).size, 105);
+  const all = [];
+  for await (const run of client.listRuns({ projectName: project, limit: 150 })) {
+    all.push(run.id);
+  }
+  assert.equal(new Set(all).size, 110);
+});

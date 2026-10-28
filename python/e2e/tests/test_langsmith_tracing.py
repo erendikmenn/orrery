@@ -404,3 +404,37 @@ def test_a_run_whose_end_arrived_first_lists_and_reads_back(orrery_endpoint: str
     assert [run.id for run in client.list_runs(project_name=project, is_root=True)] == [root_id]
     stored = api.run(orrery_endpoint, child_id)
     assert (stored["name"], stored["event_count"]) == ("child", 2)
+
+
+def test_list_runs_pages_up_to_a_limit_over_the_page_size(orrery_endpoint: str) -> None:
+    """``list_runs(limit=n)`` sends ``n`` as the page size of
+    ``POST /runs/query`` and stops at ``n`` itself: a limit over orrery's
+    page size of 100 is a full page, and the SDK pages on with the cursor."""
+    client = ls.client(orrery_endpoint)
+    project = ls.unique_project("big-limit")
+    start = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
+    runs = []
+    for i in range(130):
+        run_id = uuid.uuid4()
+        at = start + datetime.timedelta(milliseconds=i)
+        runs.append(
+            {
+                "id": run_id,
+                "trace_id": run_id,
+                "dotted_order": ls.dotted_order_segment(at, run_id),
+                "name": f"run-{i}",
+                "run_type": "chain",
+                "start_time": at,
+                "end_time": at + datetime.timedelta(milliseconds=1),
+                "inputs": {"i": i},
+                "outputs": {},
+                "session_name": project,
+            }
+        )
+    client.batch_ingest_runs(create=runs)
+    client.flush()
+    listed = list(client.list_runs(project_name=project, limit=120))
+    assert len({run.id for run in listed}) == 120
+    assert {run.id for run in client.list_runs(project_name=project, limit=500)} == {
+        run["id"] for run in runs
+    }

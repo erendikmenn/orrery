@@ -616,6 +616,23 @@ async fn runs_are_queried_like_list_runs() {
         );
     }
 
+    // A limit over the page size, or 0, is a full page: the SDKs send
+    // the caller's own limit and stop at it themselves.
+    for limit in [0, 101, 500] {
+        let answer = send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/runs/query",
+                Some(key),
+                Some(&json!({"session": session, "limit": limit})),
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{limit}: {}", answer.body);
+        assert_eq!(answer.body["runs"].as_array().unwrap().len(), 7, "{limit}");
+    }
+
     // Refusals name the part.
     for (body, part) in [
         (
@@ -626,7 +643,6 @@ async fn runs_are_queried_like_list_runs() {
             json!({"session": session, "trace_filter": "eq(name, \"x\")"}),
             "trace_filter",
         ),
-        (json!({"session": session, "limit": 101}), "limit"),
         (json!({"session": session, "order": "up"}), "order"),
         (json!({"session": session, "cursor": "bogus"}), "cursor"),
         (json!({"run_type": "llm"}), "session"),
