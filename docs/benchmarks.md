@@ -7,8 +7,9 @@ real ClickHouse, of LangSmith ingest over HTTP
 ([below](#query-api-over-http)), of cost computation at ingest
 ([below](#cost-computation-at-ingest)), of token and cost rollups
 ([below](#token-and-cost-rollups)), of feedback reads
-([below](#feedback)) and of dataset and example reads
-([below](#datasets-and-examples)). They are a baseline for the physical
+([below](#feedback)), of dataset and example reads
+([below](#datasets-and-examples)) and of experiment lists and
+comparisons ([below](#experiments)). They are a baseline for the physical
 layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
@@ -760,6 +761,101 @@ run before took 37 s on a busy machine).
 - **Writes.** Every write locks its dataset's row, so writes of one
   dataset are serialized; a version of 100 creates commits in about
   6 ms.
+
+## Experiments
+
+### How to run
+
+```sh
+just dev-up
+cargo bench -p orrery-api --bench experiments
+ORRERY_BENCH_FINAL_MERGE_ROWS=0 cargo bench -p orrery-api --bench experiments
+```
+
+The benchmark ([`benches/experiments.rs`](../crates/orrery-api/benches/experiments.rs))
+loads one dataset of 10,000 examples (10 versions of 1,000 creates) and
+5 experiments on it, as the SDK's `evaluate()` writes them: per
+experiment, example and repetition (2), a `chain` root whose start and
+end events both carry the reference example (as Python's post and patch
+do), 300 to 3,300 ms long, 2 % failed, with an `llm` child (one event
+with tokens and cost); two feedback entries per root (a code evaluator's
+boolean, and a judge's score with its evaluator run) and one summary
+score per experiment. That is 100,000 root runs, 200,000 runs, 300,000
+events and 200,005 feedback rows, written through the storage writer in
+6 s. Each experiment's runs start a day apart, an hour each. The router
+serves on a local TCP port and each read is sent 50 times after one
+warm-up, one at a time over a kept-alive connection with an API key.
+Settings: `ORRERY_BENCH_EXAMPLES` (10,000), `ORRERY_BENCH_EXPERIMENTS`
+(5), `ORRERY_BENCH_REPETITIONS` (2), `ORRERY_BENCH_ITERATIONS` (50),
+`ORRERY_BENCH_SERVER_THREADS` (8), `ORRERY_BENCH_FINAL_MERGE_ROWS` (the
+read limit below; 0 makes every read group in key order),
+`ORRERY_BENCH_KEEP=1`.
+
+### Results (2026-10-28)
+
+Same machine and containers as above. "Grouped": every experiment read
+merges `runs_merged` in key order (`optimize_aggregation_in_order`, as
+project stats do), the first implementation, and what reads above the
+row bound still do. "FINAL": the default, the reads merge `runs FINAL`
+(below). One run of each; the first, grouped run of the benchmark gave
+the same numbers within 2 % (321.6 ms p50 for the first page of 5).
+
+| Query | Grouped p50 ms | Grouped p99 ms | FINAL p50 ms | FINAL p99 ms | Result |
+| --- | --- | --- | --- | --- | --- |
+| `GET /experiments?dataset_id=` (5 with aggregates) | 305.5 | 329.7 | 107.8 | 133.6 | 5 experiments |
+| `GET /experiments/{id}` | 122.5 | 146.9 | 59.8 | 72.9 | 1 experiment |
+| Compare 5: first page of 50 rows | 314.7 | 345.9 | 120.2 | 130.5 | 50 rows, 500 runs |
+| Compare 5: middle page of 50 rows (cursor) | 314.9 | 338.5 | 117.2 | 135.1 | 50 rows, 500 runs |
+| Compare 5: first page of 200 rows | 326.1 | 358.0 | 129.6 | 151.1 | 200 rows, 2,000 runs |
+| Compare 5: 50 rows, one feedback key | 313.9 | 342.6 | 118.9 | 158.9 | 50 rows, 500 runs |
+| Compare 2: first page of 50 rows | 151.1 | 181.4 | 85.5 | 107.5 | 50 rows, 200 runs |
+
+The ClickHouse queries of a comparison (`system.query_log`, p50 over the
+run; aggregates and page keys run concurrently, the page's reads by
+trace after the keys):
+
+| Query | Grouped p50 ms | Peak memory | FINAL p50 ms | Peak memory |
+| --- | --- | --- | --- | --- |
+| Run aggregates of the 5 experiments (200,000 runs) | 302 | 210 MiB | 109 | 669 MiB |
+| Feedback of their counted roots (join of 200,000 entries) | 108 | 195 MiB | 51 | 131 MiB |
+| Page keys (examples and their roots' keys) | 103 | 161 MiB | 46 | 129 MiB |
+| The page's runs from `traces_runs` | 15 | 18 MiB | 22 | 18 MiB |
+| The page's rollups from `run_events` | 11 | 17 MiB | 18 | 17 MiB |
+| The page's feedback entries | 10 | 34 MiB | 17 | 44 MiB |
+| Stored-row count choosing the merge | | | 4 | 8 MiB |
+
+### Findings and decisions
+
+- **Where the time goes.** Every experiment read merges the
+  `argMaxIf` states of the experiments' runs, and the aggregates need
+  eight per run (end time, reference example, run type, three token
+  counts, cost; status and roots come from migration 0007's flags). A
+  state's merge key is a five-element tuple, which ClickHouse keeps as a
+  generic value: about 300 bytes and an allocation per state, so the
+  merges are CPU-bound (500 ms of CPU over 15 threads for the grouped
+  aggregates). The aggregates are the critical path of a comparison;
+  the page itself (keys, then 500 runs, their rollups and feedback read
+  by trace) costs 70 to 100 ms.
+- **`FINAL` up to a bound.** `runs FINAL` merges the same states as
+  `GROUP BY` (the engine's own merge of rows with one sort key; both
+  paths are tested to give equal answers) but passes the many runs stored
+  in one row through and needs no hash table: 2.5 to 3 times faster. It
+  finalizes the states of the whole range at once, about 2.5 KiB per
+  stored row for the aggregates (669 MiB here), while grouping in key
+  order streams the runs (210 MiB here; project stats take 398 MiB over
+  500,000 runs). A read therefore uses
+  `FINAL` only up to `ReadLimits::final_merge_rows` stored rows (300,000,
+  about 750 MiB), which a primary-key count (4 ms) decides; larger
+  comparisons group in key order, at the grouped speed. No migration:
+  neither a projection nor a skip index can select by the reference
+  example, which is a merged state (a run's rows without it would be
+  skipped), and a page's runs are read by trace anyway.
+- **What is left.** The aggregates are recomputed for every page of a
+  comparison. A cheaper merge key (the five fields packed into one
+  `FixedString`, which `argMax` stores inline) would cut the cost of
+  every merged read, project stats included; it changes the `runs` table
+  of milestone 1 and is not done here. Comparisons beyond 300,000 stored
+  rows cost about 1.5 ms per 1,000 runs.
 
 ## Replay
 
