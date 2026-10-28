@@ -459,7 +459,7 @@ fn object_part(
 }
 
 /// `attachments_operations`: `{rename: {old: new}, retain: [names]}`.
-fn kept_attachments(value: Value) -> Result<KeptAttachments, Failure> {
+pub fn kept_attachments(value: Value) -> Result<KeptAttachments, Failure> {
     let field = "attachments_operations";
     let Value::Object(operations) = value else {
         return Err(Failure::invalid(field, "must be a JSON object"));

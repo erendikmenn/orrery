@@ -986,3 +986,156 @@ async fn malformed_bodies_and_runs_as_sources() {
     }
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn legacy_json_writes_follow_the_multipart_rules() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let c = Client {
+        router: &router,
+        key: &f.key,
+    };
+    let dataset = c
+        .ok(Method::POST, "/datasets", Some(&json!({"name": "legacy"})))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = c
+        .ok(
+            Method::POST,
+            "/datasets",
+            Some(&json!({"name": "legacy-2"})),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (a, b, d) = (
+        ExampleId::new_v7(),
+        ExampleId::new_v7(),
+        ExampleId::new_v7(),
+    );
+
+    // Python's create_example body without multipart.
+    let created = c
+        .ok(
+            Method::POST,
+            "/examples",
+            Some(&json!({
+                "id": a.to_string(), "created_at": "2026-10-02T00:00:00+00:00",
+                "inputs": {"q": "x\u{0}y"}, "outputs": {"a": 1}, "metadata": {"m": 1},
+                "split": "train", "use_source_run_io": false, "dataset_id": dataset,
+            })),
+        )
+        .await;
+    assert_eq!(created["id"], a.to_string());
+    assert_eq!(created["inputs"], json!({"q": "x\u{0}y"}));
+    assert_eq!(
+        created["metadata"],
+        json!({"m": 1, "dataset_split": ["train"]})
+    );
+    assert_eq!(created["created_at"], "2026-10-02T00:00:00.000000Z");
+    // The same id again: 409, the pytest plugin's race.
+    let again = c
+        .call(
+            Method::POST,
+            "/examples",
+            Some(&json!({"id": a.to_string(), "inputs": {}, "dataset_id": dataset})),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+
+    // create_examples' bulk body: one dataset per request.
+    let bulk = c
+        .ok(
+            Method::POST,
+            "/examples/bulk",
+            Some(&json!([
+                {"id": b.to_string(), "inputs": {"q": 2}, "dataset_id": dataset},
+                {"id": d.to_string(), "inputs": {"q": 3}, "outputs": {"a": 3},
+                 "dataset_id": dataset},
+            ])),
+        )
+        .await;
+    let ids: Vec<&str> = bulk
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [b.to_string(), d.to_string()]);
+    for body in [
+        json!([{"inputs": {}, "dataset_id": dataset}, {"inputs": {}, "dataset_id": other}]),
+        json!({"inputs": {}}),
+        json!([{"inputs": {}}]),
+    ] {
+        let answer = c.call(Method::POST, "/examples/bulk", Some(&body)).await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    // update_example's body: nulls are ignored; examples do not move.
+    let updated = c
+        .ok(
+            Method::PATCH,
+            &format!("/examples/{a}"),
+            Some(
+                &json!({"id": a.to_string(), "inputs": {"q": "new"}, "outputs": null,
+                         "metadata": null, "split": ["test"], "dataset_id": dataset}),
+            ),
+        )
+        .await;
+    assert_eq!(updated["inputs"], json!({"q": "new"}));
+    assert_eq!(updated["outputs"], json!({"a": 1}));
+    assert_eq!(
+        updated["metadata"],
+        json!({"m": 1, "dataset_split": ["test"]})
+    );
+    let moved = c
+        .call(
+            Method::PATCH,
+            &format!("/examples/{a}"),
+            Some(&json!({"inputs": {}, "dataset_id": other})),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::CONFLICT);
+    let unknown = ExampleId::new_v7();
+    assert_eq!(
+        c.call(
+            Method::PATCH,
+            &format!("/examples/{unknown}"),
+            Some(&json!({"inputs": {}}))
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // update_examples' bulk body.
+    let bulk = c
+        .ok(
+            Method::PATCH,
+            "/examples/bulk",
+            Some(&json!([
+                {"id": b.to_string(), "metadata": {"bulk": true}},
+                {"id": d.to_string(), "outputs": {"a": 33}},
+            ])),
+        )
+        .await;
+    assert_eq!(bulk["count"], 2);
+    assert_eq!(bulk["message"], "2 examples updated");
+    assert!(bulk["as_of"].is_string());
+    let read = c.ok(Method::GET, &format!("/examples/{d}"), None).await;
+    assert_eq!(read["outputs"], json!({"a": 33}));
+    assert_eq!(read["modified_at"], bulk["as_of"]);
+    assert_eq!(
+        c.ok(Method::GET, &format!("/datasets/{dataset}/versions"), None)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    f.drop().await;
+}

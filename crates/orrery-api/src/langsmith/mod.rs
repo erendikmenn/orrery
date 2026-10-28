@@ -3,7 +3,8 @@
 //!
 //! - [`info`]: `GET /info`, served by every role, without authentication.
 //! - [`sessions`]: projects as sessions, [`feedback`], [`datasets`] and
-//!   [`examples`], in the processes that serve the API.
+//!   [`examples`] (with the [`legacy_examples`] JSON writes), in the
+//!   processes that serve the API.
 //! - [`ingest`]: `POST /runs`, `PATCH /runs/{id}`, `POST /runs/batch` and
 //!   `POST /runs/multipart`, in the processes that run ingest, which also
 //!   serve [`runs`]: `GET /runs/{id}`, and [`query`]: `POST /runs/query`
@@ -23,6 +24,7 @@ pub mod examples;
 pub mod feedback;
 pub mod info;
 pub mod ingest;
+pub mod legacy_examples;
 pub mod query;
 pub mod request;
 pub mod runs;
@@ -98,11 +100,19 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             )
             .route(
                 "/langsmith/examples",
-                get(examples::list).delete(examples::delete_many),
+                get(examples::list)
+                    .post(legacy_examples::create)
+                    .delete(examples::delete_many),
+            )
+            .route(
+                "/langsmith/examples/bulk",
+                post(legacy_examples::create_bulk).patch(legacy_examples::update_bulk),
             )
             .route(
                 "/langsmith/examples/{example_id}",
-                get(examples::read).delete(examples::delete),
+                get(examples::read)
+                    .patch(legacy_examples::update)
+                    .delete(examples::delete),
             );
     }
     if state.ingest().is_some() {
