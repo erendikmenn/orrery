@@ -12,7 +12,7 @@ default:
 install:
     scripts/check.sh install
 
-# Start local ClickHouse and Postgres and wait until they are healthy
+# Start local ClickHouse, Postgres and S3 (SeaweedFS) and wait until they are healthy
 dev-up:
     {{ compose }} up -d --wait
 
@@ -39,9 +39,9 @@ lint:
 test:
     scripts/check.sh test
 
-# Run integration tests against real ClickHouse and Postgres containers
-test-integration: dev-up
-    cargo test --workspace --locked -- --ignored
+# Run integration tests against real ClickHouse, Postgres and S3 containers
+test-integration *args:
+    scripts/test-integration.sh {{ args }}
 
 # Run end-to-end tests against a freshly started orrery (args go to pytest)
 e2e *args:

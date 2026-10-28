@@ -53,7 +53,7 @@ jobs:
         run: scripts/check.sh
 
   integration:
-    name: integration tests (ClickHouse + Postgres)
+    name: integration tests (ClickHouse + Postgres + S3)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -63,10 +63,8 @@ jobs:
           toolchain: "1.94.0"
       - uses: Swatinem/rust-cache@v2
 
-      - name: Start databases
-        run: docker compose -f deploy/docker-compose.yml up -d --wait
-      - name: cargo test -- --ignored (same as `just test-integration`)
-        run: cargo test --workspace --locked -- --ignored
+      - name: scripts/test-integration.sh (same as `just test-integration`)
+        run: scripts/test-integration.sh
       - name: Stop databases
         if: always()
         run: docker compose -f deploy/docker-compose.yml down -v

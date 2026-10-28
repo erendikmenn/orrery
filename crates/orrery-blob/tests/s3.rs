@@ -1,11 +1,12 @@
 //! The blob store against an S3-compatible server.
 //!
-//! Runs when `ORRERY_TEST_S3_URL` names a bucket (`s3://bucket`) of a
-//! server configured through the standard variables (`AWS_ENDPOINT_URL`,
+//! `ORRERY_TEST_S3_URL` names a bucket (`s3://bucket`) of a server
+//! configured through the standard variables (`AWS_ENDPOINT_URL`,
 //! `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`,
-//! `AWS_ALLOW_HTTP`); every run writes under a fresh prefix. Without the
-//! variable the test passes without doing anything, since no S3 server is
-//! part of `deploy/docker-compose.yml`.
+//! `AWS_ALLOW_HTTP`); every run writes under a fresh prefix.
+//! `scripts/test-integration.sh` (`just test-integration`, CI) starts the
+//! SeaweedFS of `deploy/docker-compose.yml` and sets them. Without them the
+//! test fails, saying so: a test that cannot run must not pass.
 
 // Test code: failures panic.
 #![allow(
@@ -28,11 +29,14 @@ use orrery_core::time::Timestamp;
 use url::Url;
 
 #[tokio::test]
-#[ignore = "needs containers: just test-integration (and ORRERY_TEST_S3_URL)"]
+#[ignore = "needs containers: just test-integration"]
 async fn s3_stores_payloads_attachments_and_archive_segments() {
     let Ok(bucket) = std::env::var("ORRERY_TEST_S3_URL") else {
-        eprintln!("ORRERY_TEST_S3_URL is not set; skipping the S3 test");
-        return;
+        panic!(
+            "ORRERY_TEST_S3_URL is not set, so the S3 test cannot run: run the \
+             integration tests with `just test-integration` (scripts/test-integration.sh), \
+             which starts the S3-compatible store and sets it and the AWS_* variables"
+        );
     };
     let url = Url::parse(&format!(
         "{}/orrery-it-{}",

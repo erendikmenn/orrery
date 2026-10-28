@@ -1246,7 +1246,7 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Layer | What | Runs in |
 | --- | --- | --- |
 | Rust unit | Parsers (LangSmith JSON and multipart, OTLP protobuf and JSON), normalization rules, merge semantics (including property tests that permute event order), filter AST, crypto envelope, queue state machine | `just test`, CI `check` |
-| Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical query results (with feedback updates and deletes and a project delete in the archive) | `just test-integration` (tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
+| Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical query results (with feedback updates and deletes and a project delete in the archive) | `just test-integration` (`scripts/test-integration.sh`; tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
 | Python unit | Worker adapter, schema validation, code-evaluator subprocess | `just test` |
 | UI | vitest component and hook tests | `just test` |
 | End-to-end | A freshly built `orrery --role all`; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` with an orrery-side LLM judge) and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); real LLM calls through OpenRouter | `just e2e`, CI `e2e` |
@@ -1262,10 +1262,13 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
   parallel against one container set. Crates above the metadata store get a
   fresh, migrated Postgres database from `orrery_meta::testing` (feature
   `testing`), so they never issue Postgres SQL themselves.
-- The blob store is tested on temporary directories and in memory; its S3
-  backend runs against an S3-compatible server when `ORRERY_TEST_S3_URL`
-  and the `AWS_*` variables are set (none is part of the compose file, so
-  the test does nothing otherwise).
+- The blob store is tested on temporary directories and in memory, and its
+  S3 backend against SeaweedFS (Apache-2.0; MinIO is AGPL) from
+  `deploy/docker-compose.yml`: `scripts/test-integration.sh` (`just
+  test-integration`, CI) starts it with the databases and sets
+  `ORRERY_TEST_S3_URL` and the `AWS_*` variables (never inherited from
+  the shell). Without them the S3 test fails saying why, instead of
+  passing without running.
 - `just lint` also checks the license of every Rust, Python and UI dependency
   against the policy of [ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)
   and the exceptions of [ADR 0011](adr/0011-license-exceptions-and-automated-license-checks.md).

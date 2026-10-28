@@ -177,7 +177,7 @@ Code, comments, commit messages and repository docs are written in English.
 | `just fmt` | Format Rust, Python and UI code in place. |
 | `just lint` | rustfmt check, clippy (`-D warnings`), ruff, mypy, oxlint + prettier, tsc, OpenAPI lint of `api/openapi.yaml`, dependency license check. |
 | `just test` | Unit tests: `cargo test`, pytest (without `e2e`), vitest. |
-| `just test-integration` | Starts the databases, then runs Rust tests marked `#[ignore]` (`cargo test -- --ignored`). |
+| `just test-integration` | Starts the databases and the S3-compatible store, then runs Rust tests marked `#[ignore]` (`scripts/test-integration.sh`: `cargo test -- --ignored` with the S3 test's settings). |
 | `just e2e` | Starts the databases and `orrery --role all`, then runs `pytest -m e2e`. |
 | `just dev-up` / `just dev-down` / `just dev-reset` | Start / stop / stop and wipe the local ClickHouse + Postgres. |
 | `just run` | Run `orrery --role all` locally (extra args go to orrery). |
@@ -214,6 +214,7 @@ pnpm --dir ui build
 uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
 uv run --directory python --locked python tools/check_licenses.py ..
 docker compose -f deploy/docker-compose.yml up -d --wait
+scripts/test-integration.sh
 docker compose -f deploy/docker-compose.yml down
 scripts/e2e.sh
 ```

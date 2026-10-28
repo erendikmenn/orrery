@@ -1,4 +1,5 @@
-# Local development databases for orrery.
+# Local development databases for orrery, and an S3-compatible object
+# store for the blob store's S3 tests.
 #
 #   docker compose -f deploy/docker-compose.yml up -d --wait
 #   docker compose -f deploy/docker-compose.yml down        # keep data
@@ -55,6 +56,34 @@ services:
       retries: 30
       start_period: 5s
 
+  s3:
+    # An S3-compatible object store, so the blob store's S3 backend is
+    # tested for real (crates/orrery-blob/tests/s3.rs, `just
+    # test-integration`). SeaweedFS is Apache-2.0; MinIO is AGPL, outside
+    # the license policy (ADR 0009). `mini` runs every SeaweedFS component
+    # in one process and creates the bucket; the AWS_* variables register
+    # the access key as its admin identity (anonymous requests get 403).
+    image: chrislusf/seaweedfs:4.48
+    command:
+      - mini
+      - -dir=/data
+      - -bucket=${ORRERY_S3_BUCKET:-orrery-test}
+      - -master.telemetry=false
+    environment:
+      AWS_ACCESS_KEY_ID: ${ORRERY_S3_ACCESS_KEY_ID:-orrery}
+      AWS_SECRET_ACCESS_KEY: ${ORRERY_S3_SECRET_ACCESS_KEY:-orrery-dev-secret}
+    ports:
+      - "127.0.0.1:${ORRERY_S3_PORT:-18333}:8333"
+    volumes:
+      - s3-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1:8333/healthz || exit 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 5s
+
 volumes:
   clickhouse-data:
   postgres-data:
+  s3-data:
