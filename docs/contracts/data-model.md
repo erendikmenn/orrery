@@ -835,24 +835,61 @@ time range (as in LangSmith, which locates runs by the same fields).
 
 ## 11. Datasets, examples and experiments
 
-- **Dataset** (Postgres `datasets`): name, `data_type` (`kv`, `llm`, `chat`),
-  optional input/output JSON schemas, metadata, `latest_version`.
-- **Versions:** each write (one multipart request, one bulk create, one
-  update, one delete) creates the next `dataset_versions.version`; its
-  `created_at` is the LangSmith `as_of`. Tags point at versions; `latest` is
-  implicit. "As of" a timestamp means the newest version created at or
-  before it, for reads and for setting a tag alike. An example's
-  `modified_at` is the `created_at` of its revision's version (written in the
-  same transaction); a dataset's `modified_at` is the later of its row's last
-  update and its latest version's `created_at`.
+- **Dataset** (Postgres `datasets`): name (unique among the workspace's
+  live datasets), description, `data_type` (`kv`, `llm`, `chat`), optional
+  input/output JSON schemas, LangSmith's `transformations` (kept as sent),
+  metadata, `latest_version` (0 until the first example write). A delete
+  is soft: the name is free again, experiments keep their link, and
+  neither the dataset nor its examples are readable any more.
+- **Versions:** each write (one multipart request, one legacy JSON
+  request, one orrery API create, update or delete) is applied **all or
+  nothing** as the next `dataset_versions.version` of the dataset it
+  changes (a bulk delete that names examples of several datasets makes
+  one version of each, in one transaction). Writes of a dataset are
+  serialized, so versions follow commit order. A version's `created_at`
+  is its `as_of`: the commit time **cut to milliseconds**, and at least
+  one millisecond after the previous version's, so versions are strictly
+  ordered in time and an `as_of` round-trips through the JS SDK's
+  millisecond `Date` as well as Python's microsecond `datetime`. Tags
+  point at versions; `latest` is implicit. "As of" a timestamp means the
+  newest version created at or before it, for reads and for setting a tag
+  alike; a time before the first version reads an empty dataset. An
+  example's `modified_at` is the `created_at` of its revision's version
+  (written in the same transaction); a dataset's `modified_at` is the
+  later of its row's last update and its latest version's `created_at`.
 - **Examples:** a stable `examples` row plus immutable `example_revisions`
   valid for `[version_from, version_to)`; an update closes the current
   revision and opens one; a delete only closes it (tested). Fields:
-  `inputs`, reference `outputs`, `metadata`, `splits` (default `{base}`;
-  returned to the SDK as `metadata.dataset_split`), `source_run_id`,
-  attachments.
+  `inputs`, reference `outputs`, `metadata`, `splits`, `source_run_id`,
+  attachments. Example ids are unique per workspace; an example never
+  moves to another dataset, and creating an id that exists follows
+  [langsmith-compat 7.2](langsmith-compat.md#72-examples) (409, or a
+  reopen of a deleted example of the same dataset on the same row).
+  `created_at` is the client's (LangSmith sends one) or the version's
+  time, and never changes, also not on a reopen.
+- **Splits:** 1 to 64 names of 1 to 256 bytes without control characters,
+  in the order given, duplicates dropped; none is `base`. They are
+  returned to the SDKs as `metadata.dataset_split` (always a list); a
+  client's `metadata.dataset_split` (a string or a list) is the example's
+  splits when the write names no `split`, and is never stored as
+  metadata.
+- **Attachments:** name (1 to 1,024 bytes without control characters,
+  periods allowed) → content type, size, BLAKE3 and blob key. An update
+  without `attachments_operations` keeps every attachment and adds its
+  new ones (a new one replaces one of the same name); with it, only the
+  attachments it `retain`s or `rename`s survive, plus the new ones, which
+  win a name clash. Naming an attachment the example does not have, or
+  keeping two attachments under one name, refuses the write.
+- **Order:** example lists are newest first by the example's
+  (`created_at`, `id`), at every version.
+- **Counts:** each write keeps the dataset's example count and per-split
+  counts at the latest version, so reading a dataset (its
+  `example_count`, its splits) never scans its examples.
 - **Example from a run:** `source_run_id` set; with `use_source_run_io` the
-  server copies the run's merged `inputs` and `outputs`.
+  server copies the run's merged `inputs` and `outputs` (full values,
+  offloaded ones read from the blob store) and every attachment of the run
+  (copied inside the blob store); `use_source_run_attachments` copies the
+  named ones only.
 - **Experiment:** a `projects` row with `kind = 'experiment'`,
   `reference_dataset_id` and `reference_dataset_version` (the dataset's
   latest version at creation, re-resolved when the SDK later sets

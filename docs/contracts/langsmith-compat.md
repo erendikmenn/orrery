@@ -749,6 +749,39 @@ last update and its latest version's `created_at`), `example_count`, `session_co
 `outputs_schema_definition`, `transformations`, `metadata`. `tenant_id` comes
 from `GET /sessions?limit=1` (5).
 
+Rules (the processes that serve the API serve these routes, `all` and
+`api`):
+
+- A `Dataset` carries the fields above and `tenant_id` (the workspace).
+  `metadata` is the create's `extra.metadata` (a JSON object; NUL
+  characters become U+FFFD, [2.5](#25-validation-and-json-decoding));
+  `extra.source` and `tag_value_ids` (P2) are not kept. `example_count`
+  counts the examples at the latest version, `session_count` the live
+  experiments on the dataset and `last_session_start_time` is the newest
+  of their start times.
+- A name is 1 to 1,024 bytes without NUL. A body or query value that does
+  not parse, an unknown `data_type`, or schemas that are not JSON objects
+  are **422**; an unknown dataset id is **404**, a malformed one **422**
+  (as for sessions).
+- `GET /datasets`: `id` (repeated), `data_type`, `name` (exact),
+  `name_contains` (case insensitive), `metadata` (a JSON object every key
+  of which must equal the dataset's), `limit` (1 to 100, else 422),
+  `offset` (at most 1,000,000). Newest first.
+- `PATCH /datasets/{id}` (JS `updateDataset`): `name`, `description`,
+  `inputs_schema_definition`, `outputs_schema_definition`, `metadata`;
+  `null` fields are ignored. **409** for a taken name.
+- `DELETE /datasets/{id}`: **204**.
+- `PUT /datasets/{id}/tags`: **200** `{tags, as_of}` of the version the
+  tag now points at; **422** for a tag that is empty, longer than 256
+  bytes, holds control characters or is `latest`.
+- `GET /datasets/{id}/versions`: `search` keeps the versions with a tag
+  containing it (case insensitive); `limit` 1 to 100, `offset`.
+- `GET /datasets/{id}/version`: **404** when nothing resolves (an unknown
+  tag, a time before the first version); both or neither of `as_of` and
+  `tag` is **422**. `as_of` is accepted as RFC 3339 and as Python's
+  `str(datetime)` (`2026-10-28 12:34:56.123456+00:00`), which
+  `read_dataset_version` sends.
+
 ### 7.2 Examples
 
 With `dataset_examples_multipart_enabled` (3), creates and updates use the
@@ -806,6 +839,70 @@ platform endpoints:
   onto the multipart write path: same validation, one dataset version per
   request, the same id rules (above), and the same responses (`Example`, or
   the list of created examples).
+
+Rules of the example endpoints (served by the processes that serve the
+API):
+
+- **Multipart writes.** The body may be `gzip` or `zstd` encoded (neither
+  SDK compresses it today) and is read as a stream: attachments go
+  straight to the blob store, JSON parts are held within the API's read
+  memory budget (**429** with `Retry-After` when there is no room), at
+  most 256 MiB decoded (**413**), at most 20,000 examples. Part names are
+  exactly the forms above (the attachment name runs to the end of the
+  part name, so it may hold periods); any other part, a field or
+  attachment part before its example's main part, a JSON part that is not
+  an object (`null` outputs mean none), or `attachments_operations` on a
+  create is **422** for the request. Main-part fields other than those
+  above are ignored, and an update reads only `metadata` and `split`.
+  JSON is decoded leniently ([2.5](#25-validation-and-json-decoding)):
+  lone surrogates become U+FFFD; NUL is kept in inputs and outputs and
+  replaced in metadata. Inputs and outputs over 64 KiB are offloaded to
+  the blob store like run payloads.
+- A create needs `{id}.inputs` unless it sets `use_source_run_io` (**422**).
+  `use_source_run_io` reads the source run (**404** when it is not
+  stored) and copies its merged inputs and outputs (the outputs only when
+  the create sends none) and its attachments; `use_source_run_attachments`
+  copies the named attachments (**422** for a name the run lacks). An
+  update or a delete of an example that is not a live example of the
+  dataset is **404**; an unknown dataset is **404**; the id rules above
+  give **409**. Errors name the example id, never a value.
+- **Reads.** `GET /examples` needs `dataset` or `id` (**422** otherwise).
+  With `dataset` (**404** when it does not exist), `as_of` is a time or a
+  tag of it (**404** for an unknown tag; a time before the first version
+  reads nothing). With `id` alone (repeated, at most 1,000), each example
+  is read at its own dataset's newest version created at or before
+  `as_of`, which must then be a time. `splits` (repeated) keeps examples
+  in any of them, `metadata` (a JSON object) those whose metadata holds
+  every key with an equal value; `limit` 1 to 100 (else 422), `offset` at
+  most 1,000,000. Newest first by the example's (`created_at`, `id`);
+  `order` is ignored. `filter` (P2) is **422**. `inline_s3_urls` is
+  ignored: attachment URLs are always the absolute signed URLs of 7.3.
+- `select` names the fields returned besides `id`; without it the
+  defaults are `created_at`, `modified_at`, `dataset_id`,
+  `source_run_id`, `metadata`, `inputs` and `outputs`, as LangSmith's;
+  `attachment_urls` comes only when selected (which `include_attachments`
+  does). `exclude_default_fields=true` returns `id` and the selected
+  fields only. `GET /examples/{id}` returns every field, `attachment_urls`
+  included (**404** when the example does not exist at the version read).
+- An `Example` carries `id`, `dataset_id`, `inputs`, `outputs` (`null`
+  when it has none), `metadata` (always with `dataset_split`, a list:
+  the pytest plugin pops it without a default), `created_at`,
+  `modified_at`, `source_run_id`, and `attachment_urls` (`{}` without
+  attachments).
+- **Deletes** answer **200** `{}`. `DELETE /examples?example_ids=…` (at
+  most 1,000) is all or nothing: **404** when an id is not a live example;
+  the examples of several datasets get one version per dataset.
+- **Legacy JSON** (bodies of at most 64 MiB, held within the read budget):
+  `POST /examples` takes `{dataset_id, id?, created_at?, inputs, outputs?,
+  metadata?, split?, source_run_id?, use_source_run_io?}` and answers the
+  `Example`; `POST /examples/bulk` takes an array of those, all of one
+  dataset (**422** otherwise), and answers the array of created
+  `Example`s; `PATCH /examples/{id}` takes `{inputs?, outputs?, metadata?,
+  split?, dataset_id?, attachments_operations?}` (`null` fields are
+  ignored; a `dataset_id` other than the example's is **409**, examples
+  do not move) and answers the `Example`; `PATCH /examples/bulk` takes an
+  array of those with `id`, all of one dataset, and answers
+  `{example_ids, count, as_of, message}`.
 
 P2: `POST /v1/platform/examples/multipart` (upsert),
 `POST /v1/platform/datasets/examples/delete` (hard delete),
