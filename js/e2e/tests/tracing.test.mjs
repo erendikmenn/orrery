@@ -122,7 +122,13 @@ test("a lone surrogate reads back as U+FFFD and streaming continues", { skip }, 
       ids.cut = getCurrentRunTree().id;
       return { length: text.length };
     },
-    { name: `cut${cut}`, client, project_name: project, tracingEnabled: true },
+    {
+      name: `cut${cut}`,
+      client,
+      project_name: project,
+      tracingEnabled: true,
+      metadata: { note: `${cut}meta` },
+    },
   );
   const plain = traceable(
     async () => {
@@ -146,6 +152,8 @@ test("a lone surrogate reads back as U+FFFD and streaming continues", { skip }, 
   const run = await client.readRun(ids.cut);
   assert.equal(run.name, "cut\uFFFD");
   assert.deepEqual(run.inputs, { text: "\uFFFDtail" });
+  // In run metadata too.
+  assert.equal(run.extra.metadata.note, "\uFFFDmeta");
   assert.equal(run.status, "success");
   const other = await client.readRun(ids.plain);
   assert.equal(other.name, "plain");
@@ -153,6 +161,8 @@ test("a lone surrogate reads back as U+FFFD and streaming continues", { skip }, 
   const detail = await api(`/runs/${ids.cut}`);
   assert.equal(detail.name, "cut\uFFFD");
   assert.deepEqual(detail.inputs.value, { text: "\uFFFDtail" });
+  assert.equal(detail.metadata.note, "\uFFFDmeta");
+  assert.equal(detail.extra.value.metadata.note, "\uFFFDmeta");
 });
 
 test("listRuns pages up to a limit over the page size", { skip }, async () => {
