@@ -1,0 +1,123 @@
+//! `orrery replay`: rebuilds the trace store from the raw event archive
+//! (`docs/architecture.md` section 6.6, `docs/contracts/data-model.md`
+//! section 8.4).
+//!
+//! The archive (`ORRERY_BLOB_URL`) is replayed into the ClickHouse database
+//! the settings name (`--clickhouse-database`), created and migrated if
+//! needed, through the same ingest pipeline with each record's recorded
+//! request id, receive time and `seq`, using the metadata store
+//! (`ORRERY_DATABASE_URL`) for projects and model prices. By default a
+//! workspace is replayed only into a database that holds none of its
+//! events, since replaying into the original tables would count every
+//! event twice; the database to rebuild into is a fresh one.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use anyhow::{Context as _, bail};
+use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore};
+use orrery_core::ids::{WorkspaceId, WorkspaceScope};
+use orrery_ingest::{Ingest, IngestStores};
+use orrery_meta::MetaStore;
+use orrery_storage::{ClickHouseStorage, Storage as _};
+use serde_json::json;
+
+use crate::config::Config;
+
+/// What to replay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplayOptions {
+    /// The workspaces to replay; every workspace of the archive when empty.
+    pub workspaces: Vec<WorkspaceId>,
+    /// Replay into a database that already holds events of a workspace.
+    pub allow_existing: bool,
+}
+
+/// Replays the archive and returns the summary that `orrery replay`
+/// prints.
+pub async fn replay(config: &Config, options: &ReplayOptions) -> anyhow::Result<serde_json::Value> {
+    let storage =
+        ClickHouseStorage::new(config.clickhouse.clone()).context("invalid ClickHouse settings")?;
+    storage
+        .migrate()
+        .await
+        .context("cannot migrate the target ClickHouse database")?;
+    let pool = orrery_meta::connect(&config.postgres)
+        .await
+        .context("cannot connect to Postgres")?;
+    let meta = MetaStore::new(pool);
+    let blob = BlobStore::open(&config.blob_url)
+        .await
+        .context("cannot open the blob store")?;
+    let workspaces = if options.workspaces.is_empty() {
+        blob.list_archive_workspaces()
+            .await
+            .context("cannot list the archive")?
+    } else {
+        options.workspaces.clone()
+    };
+    for workspace in &workspaces {
+        let holds = storage
+            .holds_events(&WorkspaceScope::new(*workspace))
+            .await
+            .context("cannot read the target database")?;
+        if holds && !options.allow_existing {
+            bail!(
+                "the target database {} already holds events of workspace {workspace}; replay into a fresh database (--clickhouse-database) or pass --allow-existing",
+                config.clickhouse.database
+            );
+        }
+    }
+    // Replayed requests are not archived again; ingest needs a writer all
+    // the same.
+    let archive = Arc::new(ArchiveWriter::start(blob.clone(), ArchiveConfig::default()));
+    let storage = Arc::new(storage);
+    let ingest = Ingest::start(
+        IngestStores {
+            storage: Arc::clone(&storage) as Arc<dyn orrery_storage::Storage>,
+            meta: meta.clone(),
+            blob,
+            archive: Arc::clone(&archive),
+        },
+        config.ingest.clone(),
+    );
+    let result = async {
+        ingest
+            .reload_prices()
+            .await
+            .context("cannot load the model prices")?;
+        let mut reports = BTreeMap::new();
+        for workspace in &workspaces {
+            let report = ingest
+                .replay_workspace(*workspace)
+                .await
+                .with_context(|| format!("cannot replay workspace {workspace}"))?;
+            reports.insert(
+                workspace.to_string(),
+                json!({
+                    "segments": report.segments,
+                    "records": report.records,
+                    "written": report.written,
+                    "duplicates": report.duplicates,
+                    "skipped": report.skipped,
+                    "failed": report.failed,
+                }),
+            );
+        }
+        anyhow::Ok(reports)
+    }
+    .await;
+    // Updates still waiting for their run's project are written now.
+    ingest.shutdown().await;
+    archive.shutdown().await;
+    let lost = storage.shutdown().await;
+    meta.close().await;
+    let reports = result?;
+    if lost > 0 {
+        bail!("{lost} replayed writes could not be stored");
+    }
+    Ok(json!({
+        "database": config.clickhouse.database,
+        "workspaces": reports,
+    }))
+}

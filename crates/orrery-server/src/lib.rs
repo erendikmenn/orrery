@@ -10,6 +10,7 @@ pub mod admin;
 mod app;
 pub mod config;
 pub mod openrouter;
+pub mod replay;
 pub mod serve;
 
 use std::fmt;
@@ -84,6 +85,18 @@ pub enum Command {
         #[command(subcommand)]
         command: admin::AdminCommand,
     },
+    /// Rebuild the trace store from the raw event archive: replay it into
+    /// the ClickHouse database `--clickhouse-database` names (a fresh one).
+    Replay {
+        /// Replay only this workspace (repeatable); every workspace of the
+        /// archive by default.
+        #[arg(long = "workspace")]
+        workspaces: Vec<orrery_core::ids::WorkspaceId>,
+        /// Replay into a database that already holds events of a
+        /// workspace (each replayed event is then stored twice).
+        #[arg(long)]
+        allow_existing: bool,
+    },
 }
 
 /// Runs the command selected in `cli`, or the server until a shutdown
@@ -94,6 +107,23 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Migrate) => migrate(&config).await,
         Some(Command::Admin { command }) => {
             admin::run(&config, command, &mut std::io::stdout().lock()).await
+        }
+        Some(Command::Replay {
+            workspaces,
+            allow_existing,
+        }) => {
+            let summary = replay::replay(
+                &config,
+                &replay::ReplayOptions {
+                    workspaces,
+                    allow_existing,
+                },
+            )
+            .await?;
+            let mut out = std::io::stdout().lock();
+            serde_json::to_writer_pretty(&mut out, &summary)?;
+            std::io::Write::write_all(&mut out, b"\n")?;
+            Ok(())
         }
         None => run_server(config).await,
     }
@@ -373,7 +403,15 @@ mod tests {
             Cli::try_parse_from(["orrery", "migrate", "--clickhouse-database", "other"]).unwrap();
         assert_eq!(cli.command, Some(Command::Migrate));
         assert_eq!(cli.settings.clickhouse_database, "other");
-        assert!(Cli::try_parse_from(["orrery", "replay"]).is_err());
+        let cli = Cli::try_parse_from(["orrery", "replay", "--allow-existing"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Replay {
+                workspaces: Vec::new(),
+                allow_existing: true,
+            })
+        );
+        assert!(Cli::try_parse_from(["orrery", "replay", "--workspace", "x"]).is_err());
     }
 
     #[test]
