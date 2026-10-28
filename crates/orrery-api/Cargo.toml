@@ -43,5 +43,9 @@ uuid.workspace = true
 name = "ingest"
 harness = false
 
+[[bench]]
+name = "otlp"
+harness = false
+
 [lints]
 workspace = true
