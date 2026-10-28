@@ -17,8 +17,9 @@ mod support;
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
+use orrery_core::ids::RunId;
 use serde_json::{Value, json};
-use support::{Fixture, request, send};
+use support::{Fixture, ago, request, send};
 
 /// Sends a request with the fixture's key and expects `status`.
 async fn call(
@@ -188,5 +189,413 @@ async fn sdk_experiments_record_their_dataset_version_and_end() {
         .await;
         assert!(answer["detail"].is_string());
     }
+    f.drop().await;
+}
+
+/// Creates an experiment of `dataset` through LangSmith's `POST /sessions`.
+async fn experiment(
+    f: &Fixture,
+    router: &Router,
+    name: &str,
+    dataset: &str,
+    extra: Value,
+) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut create = json!({"name": name, "id": id, "reference_dataset_id": dataset});
+    if let (Value::Object(create), Value::Object(extra)) = (&mut create, extra) {
+        create.extend(extra);
+    }
+    call(
+        f,
+        router,
+        Method::POST,
+        "/langsmith/sessions",
+        Some(&create),
+        StatusCode::OK,
+    )
+    .await;
+    id
+}
+
+/// A root run of `project` for `example` (ended with `answer`, or failed),
+/// with an LLM child of `tokens` tokens; returns the root's id.
+fn target_run(
+    project: &str,
+    example: &str,
+    seconds_ago: i64,
+    answer: Option<&str>,
+    tokens: u64,
+    posts: &mut Vec<Value>,
+) -> RunId {
+    let root = RunId::new_v7();
+    let start = ago(seconds_ago);
+    let mut create = support::root_run(root, start, project, "target", "chain");
+    create["reference_example_id"] = json!(example);
+    let order = create["dotted_order"].as_str().unwrap().to_owned();
+    let child = support::child_run(
+        &support::Child {
+            id: RunId::new_v7(),
+            trace: root,
+            parent: root,
+            parent_order: &order,
+            start: start.saturating_add_micros(10),
+        },
+        project,
+        "llm",
+        "llm",
+    );
+    posts.push(support::ended(child, 5, &support::usage(tokens, 0), None));
+    posts.push(match answer {
+        Some(answer) => support::ended(create, 200, &json!({"answer": answer}), None),
+        None => support::ended(create, 100, &json!({}), Some("boom")),
+    });
+    root
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn experiments_are_listed_read_and_compared() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (dataset_id, versions) = dataset(&f, &router, &[3]).await;
+    let mut examples = versions[0].clone();
+    examples.sort_by_key(|e| e.parse::<uuid::Uuid>().unwrap());
+    let a = experiment(
+        &f,
+        &router,
+        "exp-a",
+        &dataset_id,
+        json!({"num_repetitions": 2, "num_examples": 3, "evaluator_keys": ["correct"],
+               "extra": {"metadata": {"model": "m1"}}}),
+    )
+    .await;
+    let b = experiment(&f, &router, "exp-b", &dataset_id, json!({})).await;
+
+    // exp-a: two repetitions of the first two examples; exp-b: the first
+    // example once, failed. Each target has an LLM child.
+    let mut posts = Vec::new();
+    let a_runs = [
+        target_run("exp-a", &examples[0], 50, Some("yes"), 10, &mut posts),
+        target_run("exp-a", &examples[0], 40, Some("no"), 10, &mut posts),
+        target_run("exp-a", &examples[1], 30, Some("yes"), 10, &mut posts),
+        target_run("exp-a", &examples[1], 20, Some("yes"), 10, &mut posts),
+    ];
+    let b_run = target_run("exp-b", &examples[0], 10, None, 7, &mut posts);
+    f.ingest_batch(&router, &json!({"post": posts})).await;
+    // Evaluator feedback pointing at the evaluator's run, and a summary
+    // score on exp-a.
+    let judge = RunId::new_v7();
+    for (run, score) in [(a_runs[0], 1), (a_runs[1], 0), (b_run, 0)] {
+        call(
+            &f,
+            &router,
+            Method::POST,
+            "/langsmith/feedback",
+            Some(&json!({"id": uuid::Uuid::new_v4().to_string(),
+                "run_id": run.to_string(), "trace_id": run.to_string(),
+                "key": "correct", "score": score, "comment": "judged",
+                "feedback_source": {"type": "model",
+                                    "metadata": {"__run": {"run_id": judge.to_string()}}}})),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback",
+        Some(
+            &json!({"id": uuid::Uuid::new_v4().to_string(), "run_id": null,
+            "session_id": a, "key": "accuracy", "score": 0.5}),
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    // The SDK's final PATCH ends exp-a.
+    let patch = json!({"extra": {"metadata": {"model": "m1",
+        "dataset_version": ago(0).to_rfc3339()}}});
+    call(
+        &f,
+        &router,
+        Method::PATCH,
+        &format!("/langsmith/sessions/{a}"),
+        Some(&patch),
+        StatusCode::OK,
+    )
+    .await;
+
+    // The list, newest first, with aggregates and derived statuses.
+    let listed = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/experiments?dataset_id={dataset_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        (items[0]["id"].as_str(), items[1]["id"].as_str()),
+        (Some(b.as_str()), Some(a.as_str()))
+    );
+    let exp_a = &items[1];
+    assert_eq!(exp_a["dataset_id"], dataset_id);
+    assert_eq!(exp_a["dataset_version"], 1);
+    assert_eq!(exp_a["runner"], "sdk");
+    assert_eq!(exp_a["status"], "finished", "{exp_a}");
+    assert!(exp_a["end_time"].is_string());
+    assert_eq!(exp_a["metadata"]["model"], "m1");
+    assert_eq!(exp_a["repetitions"], 2);
+    assert_eq!(exp_a["evaluator_keys"], json!(["correct"]));
+    assert_eq!(exp_a["planned_example_count"], 3);
+    assert_eq!(exp_a["example_count"], 2);
+    let aggregates = &exp_a["aggregates"];
+    assert_eq!(aggregates["run_count"], 4);
+    assert_eq!(aggregates["error_count"], 0);
+    assert_eq!(aggregates["error_rate"], 0.0);
+    assert_eq!(aggregates["latency_p50_ms"], 200.0);
+    assert_eq!(aggregates["total_tokens"], 40);
+    assert_eq!(aggregates["feedback_stats"]["correct"]["n"], 2);
+    assert_eq!(aggregates["feedback_stats"]["correct"]["avg"], 0.5);
+    assert_eq!(aggregates["summary_feedback_stats"]["accuracy"]["avg"], 0.5);
+    // exp-b ran a moment ago and was not ended: running.
+    let exp_b = &items[0];
+    assert_eq!(exp_b["status"], "running");
+    assert!(exp_b["end_time"].is_null());
+    assert_eq!(exp_b["repetitions"], 1);
+    assert_eq!(exp_b["evaluator_keys"], json!([]));
+    assert!(exp_b["planned_example_count"].is_null());
+    assert_eq!(exp_b["aggregates"]["error_rate"], 1.0);
+    assert_eq!(exp_b["aggregates"]["summary_feedback_stats"], json!({}));
+    // Pages of one.
+    let first = call(
+        &f,
+        &router,
+        Method::GET,
+        "/api/v1/experiments?limit=1",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let second = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/experiments?limit=1&cursor={cursor}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(second["items"][0]["id"], a);
+    assert!(second["next_cursor"].is_null());
+
+    // One experiment; a tracing project is no experiment.
+    let one = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/experiments/{a}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(one, *exp_a);
+    let projects = call(
+        &f,
+        &router,
+        Method::GET,
+        "/api/v1/projects?kind=tracing",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let tracing = projects["items"][0]["id"].as_str().unwrap().to_owned();
+    for missing in [
+        tracing.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "nope".to_owned(),
+    ] {
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &format!("/api/v1/experiments/{missing}"),
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+
+    // The comparison: rows by example id, every experiment keyed.
+    let compare = |body: Value| {
+        let f = &f;
+        let router = &router;
+        async move {
+            send(
+                router,
+                request(
+                    Method::POST,
+                    "/api/v1/experiments/compare",
+                    Some(f.key.as_str()),
+                    Some(&body),
+                ),
+            )
+            .await
+        }
+    };
+    let page = compare(json!({"experiment_ids": [a, b, a], "limit": 1})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let body = page.body;
+    assert_eq!(body["dataset_id"], dataset_id);
+    assert_eq!(body["dataset_version"], 1);
+    let ids: Vec<&str> = body["experiments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [a.as_str(), b.as_str()]);
+    let row = &body["rows"][0];
+    assert_eq!(row["example_id"], examples[0]);
+    let inputs = row["inputs_preview"].as_str().unwrap();
+    assert!(inputs.starts_with(r#"{"q":"0-"#), "{inputs}");
+    assert!(
+        row["reference_outputs_preview"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"{"a":"#)
+    );
+    let a_results = row["results"][&a].as_array().unwrap();
+    assert_eq!(a_results.len(), 2);
+    assert_eq!(a_results[0]["run_id"], a_runs[0].to_string());
+    assert_eq!(a_results[0]["status"], "success");
+    assert_eq!(a_results[0]["outputs_preview"], r#"{"answer":"yes"}"#);
+    assert_eq!(a_results[0]["latency_ms"], 200.0);
+    assert_eq!(a_results[0]["total_tokens"], 10);
+    let feedback = &a_results[0]["feedback"]["correct"][0];
+    assert_eq!(feedback["score"].as_f64(), Some(1.0));
+    assert_eq!(feedback["comment"], "judged");
+    assert_eq!(feedback["source_run_id"], judge.to_string());
+    let b_results = row["results"][&b].as_array().unwrap();
+    assert_eq!(b_results[0]["status"], "error");
+    assert_eq!(b_results[0]["error_preview"], "\"boom\"");
+    let cursor = body["next_cursor"].as_str().unwrap().to_owned();
+    let page = compare(
+        json!({"experiment_ids": [a, b], "limit": 5, "cursor": cursor,
+                              "feedback_keys": ["other"]}),
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let rows = page.body["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["example_id"], examples[1]);
+    assert_eq!(rows[0]["results"][&b], json!([]));
+    assert!(page.body["next_cursor"].is_null());
+    assert_eq!(
+        page.body["experiments"][0]["aggregates"]["feedback_stats"],
+        json!({})
+    );
+
+    // Unknown ids and tracing projects are 404; another dataset, bad
+    // bodies and cursors are 400.
+    let (other_dataset, _) = dataset(&f, &router, &[1]).await;
+    let c = experiment(&f, &router, "exp-c", &other_dataset, json!({})).await;
+    for (body, status) in [
+        (
+            json!({"experiment_ids": [a, uuid::Uuid::new_v4().to_string()]}),
+            StatusCode::NOT_FOUND,
+        ),
+        (json!({"experiment_ids": [tracing]}), StatusCode::NOT_FOUND),
+        (json!({"experiment_ids": [a, c]}), StatusCode::BAD_REQUEST),
+        (json!({"experiment_ids": []}), StatusCode::BAD_REQUEST),
+        (
+            json!({"experiment_ids": vec![a.clone(); 11]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"experiment_ids": [a], "limit": 0}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"experiment_ids": [a], "cursor": "nope"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"experiment_ids": [a], "feedback_keys": [""]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({"experiment_ids": "a"}), StatusCode::BAD_REQUEST),
+    ] {
+        let answer = compare(body.clone()).await;
+        assert_eq!(answer.status, status, "{body}: {}", answer.body);
+        assert!(answer.body["error"]["code"].is_string());
+    }
+
+    // Another workspace's key sees none of it.
+    let workspace =
+        f.pg.meta
+            .workspaces()
+            .create(f.organization, "other")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let other_scope = workspace.scope();
+    let other_key =
+        f.pg.meta
+            .api_keys()
+            .create(&other_scope, "other", None)
+            .await
+            .unwrap()
+            .key
+            .expose()
+            .clone();
+    let other = Some(other_key.as_str());
+    let answer = send(
+        &router,
+        request(Method::GET, "/api/v1/experiments", other, None),
+    )
+    .await;
+    assert_eq!(answer.body["items"], json!([]));
+    let answer = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/experiments/{a}"),
+            other,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/experiments/compare",
+            other,
+            Some(&json!({"experiment_ids": [a]})),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+
+    // orrery's runner is not built yet.
+    let answer = compare(json!({})).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    let runner = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/experiments",
+            Some(f.key.as_str()),
+            Some(&json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(runner.status, StatusCode::NOT_IMPLEMENTED);
     f.drop().await;
 }

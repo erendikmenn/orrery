@@ -978,6 +978,7 @@ async fn every_response_matches_the_contract() {
     );
 
     datasets(&r, root, attached).await;
+    experiments(&f, &r).await;
 
     // Every operation of a later milestone answers 501.
     for operation in orrery_api::v1::operations() {
@@ -1013,6 +1014,164 @@ async fn every_response_matches_the_contract() {
         }
     }
     f.drop().await;
+}
+
+/// Sends a LangSmith request (setup the contract does not cover).
+async fn langsmith(f: &Fixture, router: &Router, method: Method, uri: &str, body: &Value) -> Value {
+    let answer = send(router, request(method, uri, Some(&f.key), Some(body))).await;
+    assert!(answer.status.is_success(), "{uri}: {}", answer.body);
+    answer.body
+}
+
+/// The experiment operations: an SDK-made experiment with runs, feedback
+/// and a summary score, listed, read and compared, and common failures.
+async fn experiments(f: &Fixture, r: &Recorder) {
+    let (get, post) = (Method::GET, Method::POST);
+    let router = &r.router;
+    let dataset = langsmith(
+        f,
+        router,
+        post.clone(),
+        "/langsmith/datasets",
+        &json!({"name": "contract-experiments"}),
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let examples = langsmith(
+        f,
+        router,
+        post.clone(),
+        "/langsmith/examples/bulk",
+        &json!([{"dataset_id": dataset, "inputs": {"q": 1}, "outputs": {"a": 1}},
+                {"dataset_id": dataset, "inputs": {"q": 2}}]),
+    )
+    .await;
+    let mut experiment_ids = Vec::new();
+    for name in ["contract-exp-1", "contract-exp-2"] {
+        let id = uuid::Uuid::new_v4().to_string();
+        langsmith(
+            f,
+            router,
+            post.clone(),
+            "/langsmith/sessions",
+            &json!({"name": name, "id": id, "reference_dataset_id": dataset,
+                    "num_repetitions": 1, "evaluator_keys": ["correct"]}),
+        )
+        .await;
+        experiment_ids.push(id);
+    }
+    let mut posts = Vec::new();
+    let mut roots = Vec::new();
+    for (i, example) in examples.as_array().unwrap().iter().enumerate() {
+        let run = RunId::new_v7();
+        let project = if i == 0 {
+            "contract-exp-1"
+        } else {
+            "contract-exp-2"
+        };
+        let mut create = root_run(run, ago(30), project, "target", "chain");
+        create["reference_example_id"] = example["id"].clone();
+        posts.push(ended(create, 20, &json!({"answer": i}), None));
+        roots.push(run);
+    }
+    f.ingest_batch(router, &json!({"post": posts})).await;
+    langsmith(
+        f,
+        router,
+        post.clone(),
+        "/langsmith/feedback",
+        &json!({"id": uuid::Uuid::new_v4().to_string(), "run_id": roots[0].to_string(),
+                "trace_id": roots[0].to_string(), "key": "correct", "score": true,
+                "comment": "c", "value": "yes",
+                "feedback_source": {"type": "model",
+                    "metadata": {"__run": {"run_id": RunId::new_v7().to_string()}}}}),
+    )
+    .await;
+    langsmith(
+        f,
+        router,
+        post.clone(),
+        "/langsmith/feedback",
+        &json!({"id": uuid::Uuid::new_v4().to_string(), "run_id": null,
+                "session_id": experiment_ids[0], "key": "accuracy", "score": 1}),
+    )
+    .await;
+
+    let missing = uuid::Uuid::now_v7().to_string();
+    r.ok(get.clone(), "/experiments", "/experiments", None)
+        .await;
+    let page = r
+        .ok(
+            get.clone(),
+            "/experiments",
+            &format!("/experiments?dataset_id={dataset}&limit=1"),
+            None,
+        )
+        .await;
+    let next = page["next_cursor"].as_str().unwrap().to_owned();
+    r.ok(
+        get.clone(),
+        "/experiments",
+        &format!("/experiments?dataset_id={dataset}&limit=1&cursor={next}"),
+        None,
+    )
+    .await;
+    for bad in ["/experiments?limit=0", "/experiments?dataset_id=x"] {
+        assert_eq!(
+            r.status(get.clone(), "/experiments", bad, None).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let route = "/experiments/{experiment_id}";
+    let one = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/experiments/{}", experiment_ids[0]),
+            None,
+        )
+        .await;
+    assert_eq!(one["aggregates"]["run_count"], 1);
+    assert_eq!(
+        r.status(get.clone(), route, &format!("/experiments/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    let route = "/experiments/compare";
+    let compared = r
+        .ok(
+            post.clone(),
+            route,
+            route,
+            Some(&json!({"experiment_ids": experiment_ids, "limit": 1})),
+        )
+        .await;
+    assert_eq!(compared["rows"].as_array().unwrap().len(), 1);
+    let next = compared["next_cursor"].as_str().unwrap().to_owned();
+    r.ok(
+        post.clone(),
+        route,
+        route,
+        Some(&json!({"experiment_ids": experiment_ids, "cursor": next,
+                     "feedback_keys": ["correct"]})),
+    )
+    .await;
+    for (body, status) in [
+        (json!({"experiment_ids": [missing]}), StatusCode::NOT_FOUND),
+        (json!({"experiment_ids": []}), StatusCode::BAD_REQUEST),
+        (
+            json!({"experiment_ids": experiment_ids, "limit": 500}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), route, route, Some(&body)).await,
+            status
+        );
+    }
 }
 
 /// The dataset and example operations: successes and common failures.
