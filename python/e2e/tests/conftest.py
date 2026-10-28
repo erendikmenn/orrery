@@ -20,6 +20,15 @@ def orrery_endpoint() -> str:
 
 
 @pytest.fixture
+def otlp_grpc_endpoint() -> str:
+    """``host:port`` of the orrery under test's OTLP/gRPC listener."""
+    endpoint = os.environ.get("ORRERY_E2E_OTLP_GRPC_ENDPOINT")
+    if not endpoint:
+        pytest.skip("ORRERY_E2E_OTLP_GRPC_ENDPOINT is not set; run the suite with `just e2e`")
+    return endpoint
+
+
+@pytest.fixture
 def openrouter_api_key() -> str:
     """The OpenRouter API key; skips the test cleanly when it is not set.
 
