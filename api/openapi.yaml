@@ -98,6 +98,8 @@ tags:
     description: BYOK provider credentials (secrets are write-only).
   - name: API keys
     description: Workspace-scoped API keys.
+  - name: Model prices
+    description: Prices that ingest computes run costs from when the producer reported none.
   - name: Worker
     description: Job leasing for the Python eval worker (worker token only).
 
@@ -1901,6 +1903,61 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /model-prices:
+    get:
+      tags: [Model prices]
+      operationId: listModelPrices
+      summary: List model prices
+      description: |
+        The rows that price the workspace's runs: its own and the global
+        ones (built-in defaults and `orrery admin sync-prices` imports),
+        newest first. Rows are never changed or removed; a new price is a
+        new row (docs/contracts/data-model.md section 9).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of prices.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelPricePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Model prices]
+      operationId: createModelPrice
+      summary: Add a model price of the workspace
+      description: |
+        Adds a price that wins over every global row for the workspace's
+        runs. It applies to run events received from now on (stored costs
+        are never recomputed) whose run started at or after `valid_from`.
+        Among matching rows of the workspace, the highest `priority` wins,
+        then the newest `valid_from`, then the newest row.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelPriceCreate'
+      responses:
+        '201':
+          description: The stored price.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelPrice'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /worker/jobs/lease:
     post:
@@ -4030,6 +4087,97 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         revoked_at:
           $ref: '#/components/schemas/NullableTimestamp'
+    PricePerMillion:
+      type: number
+      minimum: 0
+      maximum: 1000000
+      description: USD per million tokens, exact to nine decimal places.
+    PriceDetails:
+      type: object
+      description: |
+        Prices of token types (`cache_read`, `cache_creation`, `audio` for
+        input; `reasoning`, `audio` for output), applied to the counts of
+        the run's `usage_details.input_token_details` /
+        `output_token_details`; the remaining tokens take the base price.
+        At most 32 types, names of 1 to 64 characters.
+      maxProperties: 32
+      propertyNames:
+        minLength: 1
+        maxLength: 64
+      additionalProperties:
+        $ref: '#/components/schemas/PricePerMillion'
+    ModelPrice:
+      type: object
+      required: [id, workspace_id, provider, model_pattern, input_usd_per_million, output_usd_per_million, input_price_details, output_price_details, valid_from, priority, source, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        workspace_id:
+          description: The workspace whose runs it prices; null for a global row.
+          oneOf:
+            - $ref: '#/components/schemas/Uuid'
+            - type: 'null'
+        provider:
+          type: [string, 'null']
+          description: The provider it applies to (compared ignoring ASCII case with the run's provider); null for every provider.
+        model_pattern:
+          type: string
+          description: A regular expression (Rust `regex` syntax, RE2-like) searched in the run's model name; anchored patterns (`^...$`) match whole names.
+        input_usd_per_million:
+          $ref: '#/components/schemas/PricePerMillion'
+        output_usd_per_million:
+          $ref: '#/components/schemas/PricePerMillion'
+        input_price_details:
+          $ref: '#/components/schemas/PriceDetails'
+        output_price_details:
+          $ref: '#/components/schemas/PriceDetails'
+        valid_from:
+          $ref: '#/components/schemas/NullableTimestamp'
+        priority:
+          type: integer
+        source:
+          type: string
+          enum: [api, seed, openrouter]
+          description: '`api` for workspace rows, `seed` for built-in defaults, `openrouter` for `orrery admin sync-prices` imports.'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    ModelPriceCreate:
+      type: object
+      required: [model_pattern, input_usd_per_million, output_usd_per_million]
+      properties:
+        provider:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 128
+        model_pattern:
+          type: string
+          minLength: 1
+          maxLength: 512
+        input_usd_per_million:
+          $ref: '#/components/schemas/PricePerMillion'
+        output_usd_per_million:
+          $ref: '#/components/schemas/PricePerMillion'
+        input_price_details:
+          $ref: '#/components/schemas/PriceDetails'
+        output_price_details:
+          $ref: '#/components/schemas/PriceDetails'
+        valid_from:
+          $ref: '#/components/schemas/NullableTimestamp'
+        priority:
+          type: integer
+          minimum: -1000000
+          maximum: 1000000
+          default: 0
+    ModelPricePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelPrice'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
     ApiKeyCreate:
       type: object
       required: [name]

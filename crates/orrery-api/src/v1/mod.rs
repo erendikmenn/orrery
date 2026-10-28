@@ -10,6 +10,7 @@
 
 pub mod api_keys;
 pub mod extract;
+pub mod model_prices;
 pub mod projects;
 pub mod runs;
 pub mod threads;
@@ -177,6 +178,8 @@ fn table() -> Routes {
         .serve(get, "/api-keys", api_keys::list)
         .serve(post, "/api-keys", api_keys::create)
         .serve(delete, "/api-keys/{api_key_id}", api_keys::revoke)
+        .serve(get, "/model-prices", model_prices::list)
+        .serve(post, "/model-prices", model_prices::create)
         .later(post, "/worker/jobs/lease")
         .later(post, "/worker/jobs/{job_id}/heartbeat")
         .later(post, "/worker/jobs/{job_id}/complete")

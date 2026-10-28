@@ -737,6 +737,54 @@ async fn every_response_matches_the_contract() {
         .await;
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
 
+    // Model prices: a workspace row among the seeded global ones.
+    let created = r
+        .ok(
+            post.clone(),
+            "/model-prices",
+            "/model-prices",
+            Some(&json!({
+                "model_pattern": "^contract-model$", "provider": "acme",
+                "input_usd_per_million": 0.15, "output_usd_per_million": 0.6,
+                "input_price_details": {"cache_read": 0.075},
+                "output_price_details": {"reasoning": 0.6},
+                "valid_from": ago(60).to_rfc3339(), "priority": 3,
+            })),
+        )
+        .await;
+    assert_eq!(created["source"], "api");
+    assert_eq!(created["input_price_details"]["cache_read"], 0.075);
+    let page = r
+        .ok(get.clone(), "/model-prices", "/model-prices?limit=2", None)
+        .await;
+    assert_eq!(page["items"][0]["id"], created["id"]);
+    assert_eq!(page["items"][1]["workspace_id"], Value::Null);
+    let next = page["next_cursor"].as_str().unwrap();
+    r.ok(
+        get.clone(),
+        "/model-prices",
+        &format!("/model-prices?cursor={next}"),
+        None,
+    )
+    .await;
+    for invalid in [
+        json!({"model_pattern": "(", "input_usd_per_million": 1, "output_usd_per_million": 1}),
+        json!({"model_pattern": "m", "input_usd_per_million": -1, "output_usd_per_million": 1}),
+        json!({"model_pattern": "m"}),
+    ] {
+        assert_eq!(
+            r.status(
+                post.clone(),
+                "/model-prices",
+                "/model-prices",
+                Some(&invalid)
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+            "{invalid}"
+        );
+    }
+
     // Every operation of a later milestone answers 501.
     for operation in orrery_api::v1::operations() {
         if operation.implemented {
