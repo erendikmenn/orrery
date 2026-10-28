@@ -28,6 +28,7 @@ use orrery_core::usage::Usd;
 use orrery_meta::{ExamplePreview, Project, ProjectFilter, ProjectKind};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tracing::Instrument as _;
 
 use crate::auth::Tenant;
 use crate::error::ApiError;
@@ -379,11 +380,27 @@ pub async fn compare(
             format!("must name 1 to {MAX_COMPARED_EXPERIMENTS} experiments"),
         )));
     }
-    let experiments = compared(&state, scope, &body.experiment_ids).await?;
+    let span = tracing::info_span!(
+        "experiments.compare",
+        experiments = body.experiment_ids.len(),
+        limit = body.limit,
+        rows = tracing::field::Empty,
+        runs = tracing::field::Empty,
+    );
+    compare_in(&state, scope, body).instrument(span).await
+}
+
+/// The comparison of `body`'s experiments, in the request's span.
+async fn compare_in(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    body: CompareBody,
+) -> Result<Response, ApiError> {
+    let experiments = compared(state, scope, &body.experiment_ids).await?;
     let query = ComparisonQuery {
         experiments: ExperimentsQuery {
             project_ids: experiments.iter().map(|e| e.id).collect(),
-            range: runs_range(&state, &experiments),
+            range: runs_range(state, &experiments),
             feedback_keys: body.feedback_keys,
         },
         cursor: body.cursor,
@@ -400,8 +417,14 @@ pub async fn compare(
             )
         },
         async { Ok::<_, ApiError>(storage.compare_experiments(scope, &query).await?) },
-        preview_version(&state, scope, &experiments),
+        preview_version(state, scope, &experiments),
     )?;
+    let span = tracing::Span::current();
+    span.record("rows", page.rows.len());
+    span.record(
+        "runs",
+        page.rows.iter().map(|r| r.runs.len()).sum::<usize>(),
+    );
     let dataset_id = experiments.first().and_then(|e| e.reference_dataset_id);
     let previews = match (dataset_id, version) {
         (Some(dataset_id), Some(version)) => {

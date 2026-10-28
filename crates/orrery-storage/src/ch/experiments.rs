@@ -265,9 +265,13 @@ impl ClickHouseStorage {
         query: &ExperimentsQuery,
     ) -> Result<HashMap<ProjectId, ExperimentAggregates>, StorageError> {
         query.validate(MAX_AGGREGATED_EXPERIMENTS)?;
-        let merge = Merge::for_rows(
-            self.stored_rows(scope, query).await?,
-            self.config.reads.final_merge_rows,
+        let rows = self.stored_rows(scope, query).await?;
+        let merge = Merge::for_rows(rows, self.config.reads.final_merge_rows);
+        tracing::debug!(
+            experiments = query.project_ids.len(),
+            stored_rows = rows,
+            merge = ?merge,
+            "aggregating experiments"
         );
         let (runs, feedback) = tokio::try_join!(
             self.experiment_run_stats(scope, query, merge),
@@ -427,9 +431,13 @@ impl ClickHouseStorage {
             .map(|c| cursor::decode(CURSOR_KIND, c))
             .transpose()?;
         let experiments = &query.experiments;
-        let merge = Merge::for_rows(
-            self.stored_rows(scope, experiments).await?,
-            self.config.reads.final_merge_rows,
+        let rows = self.stored_rows(scope, experiments).await?;
+        let merge = Merge::for_rows(rows, self.config.reads.final_merge_rows);
+        tracing::debug!(
+            experiments = experiments.project_ids.len(),
+            stored_rows = rows,
+            merge = ?merge,
+            "reading a comparison page"
         );
         let mut params = Params::default();
         let projects = params.projects(&experiments.project_ids);
