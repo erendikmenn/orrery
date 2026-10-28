@@ -13,7 +13,8 @@
 //! - [`langsmith`]: the LangSmith wire format: run operations, feedback
 //!   objects, and how an operation becomes the fields and the placement of
 //!   a run event.
-//! - [`otlp`]: OTLP trace requests (protobuf and JSON).
+//! - [`otlp`]: OTLP trace requests (protobuf and JSON) and the mapping of
+//!   spans to run events.
 //! - [`pipeline`]: [`LangSmithIngest`], which takes a request from its
 //!   body to acknowledged events: decode, place, offload, archive and
 //!   write; [`resolve`] and [`deferred`] complete operations that do not

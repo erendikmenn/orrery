@@ -136,7 +136,7 @@ impl From<MetaError> for IngestError {
     }
 }
 
-/// Why one operation (or part) of a batch was dropped
+/// Why one operation (or part) of a batch, or one OTLP span, was dropped
 /// (`orrery_ingest_rejected_operations_total{reason}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RejectReason {
@@ -158,11 +158,13 @@ pub enum RejectReason {
     InvalidPart,
     /// A feedback part that is not valid feedback.
     InvalidFeedback,
+    /// An OTLP span whose trace, span or parent span id is invalid.
+    InvalidId,
 }
 
 impl RejectReason {
     /// Every reason.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::InvalidJson,
         Self::InvalidField,
         Self::InvalidDottedOrder,
@@ -172,6 +174,7 @@ impl RejectReason {
         Self::UnknownRun,
         Self::InvalidPart,
         Self::InvalidFeedback,
+        Self::InvalidId,
     ];
 
     /// The metric label.
@@ -186,6 +189,7 @@ impl RejectReason {
             Self::UnknownRun => "unknown_run",
             Self::InvalidPart => "invalid_part",
             Self::InvalidFeedback => "invalid_feedback",
+            Self::InvalidId => "invalid_id",
         }
     }
 

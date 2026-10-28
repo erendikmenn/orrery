@@ -1,11 +1,26 @@
-//! OTLP trace ingest (`docs/architecture.md` sections 5.2 and 11.3).
+//! OTLP trace ingest (`docs/architecture.md` sections 5.2 and 11.3,
+//! `docs/contracts/data-model.md` sections 3.3, 4 and 9).
 //!
 //! - [`proto`]: the OTLP trace messages, read with lenient text decoding,
 //!   and the messages ingest answers with; [`json`]: the OTLP/JSON
 //!   encoding of the same request.
+//! - [`normalize`]: from a span to the fields of a run event, under the
+//!   mapping rules of [`MAPPING_RULES`] (ids, times, status, events,
+//!   links, raw attributes, and the attributes of the LangSmith,
+//!   OpenInference, `gen_ai`, Langfuse and Traceloop conventions:
+//!   [`messages`], [`metadata`]).
 
 pub mod json;
+pub mod messages;
+pub mod metadata;
+pub mod normalize;
 pub mod proto;
+pub mod value;
+
+/// The version of the OTLP mapping rules, recorded in the archive
+/// envelope of every OTLP request: a change to what an attribute maps to
+/// is a new version (`docs/contracts/data-model.md` sections 4.1 and 8.4).
+pub const MAPPING_RULES: u32 = 1;
 
 /// How an OTLP/HTTP body is encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
