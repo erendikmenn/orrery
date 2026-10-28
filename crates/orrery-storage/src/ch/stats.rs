@@ -36,6 +36,8 @@ const AGGREGATES: &str = "countIf(counted) AS run_count, \
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct BucketRow {
+    /// 1 for the row over the whole range, 0 for a bucket.
+    total: u8,
     bucket: i64,
     run_count: u64,
     error_count: u64,
@@ -99,10 +101,11 @@ impl ClickHouseStorage {
         query: &StatsQuery,
     ) -> Result<ProjectStats, StorageError> {
         query.validate()?;
-        let (buckets, totals) = tokio::try_join!(
-            self.stats_rows(scope, project_id, query, true),
-            self.stats_rows(scope, project_id, query, false),
-        )?;
+        // One pass: the buckets and the totals are grouping sets of the
+        // same merge of the range's runs.
+        let rows = self.stats_rows(scope, project_id, query, true).await?;
+        let (totals, buckets): (Vec<BucketRow>, Vec<BucketRow>) =
+            rows.into_iter().partition(|row| row.total == 1);
         let mut by_start: HashMap<i64, BucketRow> =
             buckets.into_iter().map(|row| (row.bucket, row)).collect();
         let buckets = query
@@ -191,7 +194,8 @@ impl ClickHouseStorage {
             .collect())
     }
 
-    /// The aggregates per bucket (`by_bucket`) or over the whole range.
+    /// The aggregates over the whole range (`total` 1), and per bucket
+    /// too when `by_bucket` (`total` 0).
     async fn stats_rows(
         &self,
         scope: &WorkspaceScope,
@@ -208,18 +212,26 @@ impl ClickHouseStorage {
             "UInt32",
             Value::UInt(u64::try_from(query.interval.seconds()).unwrap_or(3_600)),
         );
-        let bucket = if by_bucket {
+        let (bucket, groups) = if by_bucket {
             // Intervals are whole seconds, and toStartOfInterval returns a
             // DateTime (seconds) for them.
-            format!(
-                "toInt64(toUnixTimestamp(toStartOfInterval(start_time, \
-                 toIntervalSecond({width})))) * 1000000"
+            (
+                format!(
+                    "toInt64(toUnixTimestamp(toStartOfInterval(start_time, \
+                     toIntervalSecond({width})))) * 1000000"
+                ),
+                "GROUPING SETS ((bucket), ())",
             )
         } else {
-            "toInt64(0)".to_owned()
+            ("toInt64(0)".to_owned(), "bucket")
+        };
+        let total = if by_bucket {
+            "toUInt8(grouping(bucket))"
+        } else {
+            "toUInt8(1)"
         };
         let sql = format!(
-            "SELECT {bucket} AS bucket, {AGGREGATES} \
+            "SELECT {total} AS total, {bucket} AS bucket, {AGGREGATES} \
              FROM ( \
                SELECT start_time, status, latency_ms, prompt_tokens, completion_tokens, \
                       total_tokens, total_cost, \
@@ -229,7 +241,7 @@ impl ClickHouseStorage {
                         - toUnixTimestamp64Micro(start_time)) / 1000. AS first_token_ms \
                FROM runs_merged(workspace_id = {{ws:UUID}}) \
                WHERE project_id = {project} AND start_time >= {from} AND start_time < {to}) \
-             GROUP BY bucket ORDER BY bucket"
+             GROUP BY {groups} ORDER BY total, bucket"
         );
         params
             .apply(self.client.query_raw(&sql))
@@ -247,6 +259,7 @@ mod tests {
     #[test]
     fn empty_quantiles_and_rates_are_null() {
         let row = BucketRow {
+            total: 0,
             bucket: 0,
             run_count: 0,
             error_count: 0,
