@@ -246,7 +246,11 @@ milestones add.
 | `ORRERY_WORKER_TOKEN` | Shared secret for the worker API, at least 32 characters; required in the `api` role; *validated* | generated per process in `all` mode |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
-| `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads | generated per process in `all` mode |
+| `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads, and an `ingest` process needs it to list attachments in `GET /langsmith/runs/{id}` | generated per process in `all` mode |
+| `ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES` | The largest request body as sent, and what it may decompress to (413 beyond either) | 64 MiB, 256 MiB |
+| `ORRERY_INGEST_BUFFER_BYTES`, `ORRERY_INGEST_BUFFER_WAIT_MS` | Memory the ingest requests in flight may hold together (raw bodies and decoded JSON; at least the body limit plus twice the decoded limit), and how long a request waits for room before it is answered 429 | 1 GiB, `5000` |
+| `ORRERY_INGEST_MAX_START_AGE_DAYS`, `ORRERY_INGEST_MAX_START_AHEAD_HOURS` | The accepted window of run start times around the receive time ([data model 3.1](contracts/data-model.md#31-run-identity)) | `400`, `24` |
+| `ORRERY_INGEST_IDENTITY_CACHE_RUNS` | Run identities cached per process (duplicate creates, updates without project) | `262144` |
 
 Commands are subcommands next to the server flags, which are global and may
 come before or after them:
@@ -298,7 +302,7 @@ sequenceDiagram
     I->>M: authenticate x-api-key, resolve workspace and project (cached)
     I->>I: decompress, parse post/patch/field/attachment/feedback parts
     I->>I: assign request_id and a seq block, normalize ops into run events
-    I->>C: batched lookup of existing run starts (duplicate creates)
+    I->>C: batched identity lookup, only for ops that lack identity or project
     I->>B: put payload fields over 64 KiB and attachments
     I->>I: add raw request and events to the group commit
     par every 250 ms or 8 MiB, whichever comes first
@@ -324,14 +328,37 @@ sequenceDiagram
   events per second with a steadier p99 under load, and it is the batching
   the raw archive needs anyway ([benchmarks](benchmarks.md)).
 - **Duplicates:** `POST /runs` for a run whose start event already exists
-  returns **409**, which the SDK treats as success. In `/runs/batch` and
-  `/runs/multipart`, duplicate creates are dropped and the request succeeds.
-  Duplicate detection is best-effort (batched lookup plus an in-process cache);
-  correctness never depends on it, because merges are idempotent with respect
-  to field values.
+  returns **409**, which the SDK treats as success; it is checked against
+  the in-process identity cache, then ClickHouse. In `/runs/batch` and
+  `/runs/multipart`, a create of a run created earlier in the same request
+  or stored by this process (the identity cache) is dropped and the request
+  succeeds; batches never read ClickHouse for it, since an id lookup would
+  scan the workspace's run-id bloom filters on every request. Duplicate
+  detection is best-effort; correctness never depends on it, because
+  merges are idempotent with respect to field values (a duplicate only
+  raises `event_count`).
+- **Bounded memory:** a request's raw body is read whole (the archive
+  stores it as received; a chunked body has no length to check up front)
+  and decoded as a stream from it, so attachments flow to the blob store
+  and are never held. The raw body and the decoded JSON are reserved from
+  a process-wide budget (`ORRERY_INGEST_BUFFER_BYTES`) as they are read; a
+  request that finds no room within `ORRERY_INGEST_BUFFER_WAIT_MS` is
+  answered 429 with `Retry-After`. Decompression stops at
+  `ORRERY_INGEST_MAX_DECODED_BYTES` (413), and a zstd frame may not ask
+  for a window over 8 MiB (what levels 1 to 19 use; 422 otherwise).
+- **Updates without project** (Python's `update_run(..., trace_id=...,
+  dotted_order=...)`) take their run's project from the same request's
+  create, the identity cache or ClickHouse; one whose run is not stored yet
+  is acknowledged (its request is archived) and kept in a bounded
+  in-memory queue that is resolved again every 250 ms for up to 60 s,
+  then written to `default` ([LangSmith compatibility 4.7](contracts/langsmith-compat.md#47-project-resolution)).
+  Shutdown writes what the queue holds; after a crash, the queued updates
+  are only in the archive until a replay.
 - **Project resolution:** from `session_id` or `session_name` on the run, else
   the `default` project. Unknown project names are created on first use, as
-  LangSmith does.
+  LangSmith does. Both lookups are cached per process for 60 s, so a
+  deleted project can keep receiving runs in another process for that
+  long.
 - **Feedback parts** (`feedback.{id}`) in multipart requests are written to the
   `feedback` table through the same group commit.
 

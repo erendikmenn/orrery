@@ -95,7 +95,9 @@ Every event carries the run identity, and it is **immutable** for a run:
     to 60 s of receive time, then written to `default` with a warning
     ([langsmith-compat.md 4.7](langsmith-compat.md#47-project-resolution)).
     Replay applies the same rule by receive time, so it resolves the same
-    way.
+    way. Only an update with `dotted_order` is deferred (its trace and
+    start time are known); a batched update without it whose run is not
+    stored is dropped.
 - If a producer sends conflicting identity for one run id (for example a
   patch naming another project), the events form separate rows. This is a
   producer error; orrery never merges across identities and logs it.

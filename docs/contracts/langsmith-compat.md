@@ -126,10 +126,10 @@ request bodies in `detail`.
 | 2xx | success; bodies of run/feedback writes are not read | same | Writes of runs: **202** `{}`. Creates of sessions/datasets/examples return the created object (**200**). |
 | 404 | `LangSmithNotFoundError`; on `/runs/multipart` the client **permanently disables multipart** and falls back to `/runs/batch` (`_multipart_ingest_ops`; JS `drainAutoBatchQueue`) | same fallback | **Never return 404 from `/runs/multipart`** (not for unknown projects, not for unknown runs). Unimplemented endpoints return **501**, not 404. 404 only for a missing resource addressed by id. |
 | 409 | `LangSmithConflictError`; ignored on `POST /runs`, `/runs/batch` and `/runs/multipart` (treated as success!) | raised on non-batch `POST /runs` | `POST /runs` for an existing run: **409**. `POST /sessions` with a taken name (no `upsert`): **409** (`evaluate()` relies on it, see [section 8](#8-evaluate-and-aevaluate)). **Never 409 for `/runs/batch` or `/runs/multipart`**: the SDK would drop the whole batch silently; drop duplicate creates and return 202. |
-| 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). Never on `GET /info` ([section 3](#3-server-info-get-info)). |
+| 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). Never on `GET /info` ([section 3](#3-server-info-get-info)). 429 when the ingest memory budget has no room for a request within `ORRERY_INGEST_BUFFER_WAIT_MS` ([architecture 5.1](../architecture.md#51-langsmith-sdk-ingest)); 503 when a store is unavailable or shutting down. |
 | 413 | not retried; logged | not retried | Request (or decompressed body) too large. |
-| 422 | not retried; logged | on `/runs/multipart`, JS assumes the host rejected chunked uploads: it sets `multipartStreamingDisabled` for the life of the client (which also ends gzip, applied only to streamed bodies) and retries **once with a buffered body** (`client.js › _sendMultipartRequest`) | Only for a body that cannot be read at all (a broken multipart envelope, a corrupt compression stream, a body that is not JSON). Never for chunked transfer encoding, never for one bad operation in a batch ([2.5](#25-validation-and-json-decoding)). |
-| 400 | `LangSmithError`, not retried | not retried | A request that parses but is invalid as a whole (for example an empty batch). Used instead of 422 on batch endpoints so JS keeps streaming. |
+| 422 | not retried; logged | on `/runs/multipart`, JS assumes the host rejected chunked uploads: it sets `multipartStreamingDisabled` for the life of the client (which also ends gzip, applied only to streamed bodies) and retries **once with a buffered body** (`client.js › _sendMultipartRequest`) | Only for a body that cannot be read at all (a broken multipart envelope, a corrupt compression stream, a zstd frame that asks for a window over 8 MiB, a `Content-Encoding` other than `gzip`, `zstd` or `identity`, a body that is not JSON). Never for chunked transfer encoding, never for one bad operation in a batch ([2.5](#25-validation-and-json-decoding)). |
+| 400 | `LangSmithError`, not retried | not retried | A request that parses but is invalid as a whole (an empty batch, a batch body that is not `{"post": [...], "patch": [...]}`, a multipart request without a boundary). Used instead of 422 on batch endpoints so JS keeps streaming. |
 | 401 / 403 | `LangSmithAuthError` / `LangSmithError`; 403 with `{"error": "org_scoped_key_requires_workspace"}` gets a special message | same | See 2.2. |
 
 ### 2.5 Validation and JSON decoding
@@ -378,14 +378,27 @@ Body: `multipart/form-data`. Part names (the `name` of each
   operations is arbitrary and the same run may appear as both `post` and
   `patch` in one request (4.1). Process all `post` operations of a request
   before its `patch` operations; the merge rule makes the result independent
-  of order anyway.
+  of order anyway. A field part belongs to the latest main part of its
+  kind and run before it, an attachment to the latest `post` or `patch` of
+  its run before it; one without such a main part, or whose main part
+  names no start time (neither `dotted_order` nor `start_time`), is dropped
+  and counted, and so is a part whose name has no form above. The
+  operations of a request are numbered in the order of their main parts:
+  the `i`-th gets `event_id` and `seq` `i` ([data model 3.2](data-model.md#32-other-identifiers)).
+- An attachment's content type is the part's media type and parameters
+  without `length`; `application/octet-stream` when it names none. It is
+  streamed to the blob store as it arrives, before the request is
+  committed; a request that then fails leaves its attachments unreferenced
+  in the blob store (nothing reads them).
 - Python (zstd mode) sends `Content-Encoding: zstd` with the zstd frame of the
   whole multipart body (final boundary included); JS may send
   `Content-Encoding: gzip` with `Transfer-Encoding: chunked`. Without
   compression, Python sends `Content-Length` and the plain body.
 - Size limits: compressed request ≤ 64 MiB, decompressed body ≤ 256 MiB
-  (configurable); beyond that **413**. The SDK's own limit is 20 MiB per
-  batch, but a single run with large attachments can exceed it.
+  (`ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES`);
+  beyond that **413**. The SDK's own limit is 20 MiB per batch, but a single
+  run with large attachments can exceed it. A zstd frame may use a window
+  of at most 8 MiB (levels 1 to 19 do).
 - Response: **202** `{}` once the request is durable and visible
   ([architecture section 5.1](../architecture.md#51-langsmith-sdk-ingest)).
   Duplicate creates are dropped, never 409. Never 404 (2.4).
@@ -404,7 +417,13 @@ Body: `{"post": [<operation>, …], "patch": [<operation>, …]}` with every fie
 inline (including `inputs`, `outputs`, `extra`, …). Bodies are chunked by
 `size_limit_bytes`. No attachments, no feedback (the SDK sends feedback with
 `POST /feedback` instead). Response **202** `{}`; same duplicate, 404 and 409
-rules as multipart.
+rules as multipart. Operations are numbered posts first, then patches.
+
+A batched operation without `dotted_order` (the SDKs never batch one; a
+hand-written client might) is completed like a single operation (4.6): a
+`post` is a root or goes under its stored parent, a `patch` takes its
+run's stored identity, and a `patch` whose run is not stored is dropped
+and counted (`unknown_run`), not answered 404.
 
 ### 4.6 `POST /runs` and `PATCH /runs/{run_id}`
 
@@ -432,7 +451,12 @@ operations without `trace_id`/`dotted_order` (manual `create_run` /
   present from the SDK. **202** `{}`. If the body lacks `trace_id` or
   `dotted_order`, orrery resolves the run's identity from storage; if the run
   is unknown, **404** (the SDK reports it; batched patches never need this
-  because they carry their identity).
+  because they carry their identity). A path id that is not a UUID is
+  **422**.
+- Both answer an invalid operation with **422** and a `detail` that names
+  the invalid field, never its value; also an unknown `session_id` and a
+  start time outside the accepted window. A `POST /runs` body is checked
+  before the 409: an invalid duplicate is 422.
 
 ### 4.7 Project resolution
 
@@ -456,7 +480,15 @@ operations without `trace_id`/`dotted_order` (manual `create_run` /
 - An unknown `session_name` creates a tracing project with that name on first
   use (LangSmith behavior; `evaluate()` relies on it for the `evaluators`
   project). An unknown `session_id` is a 422 for `POST /runs`/`PATCH` and
-  drops that operation with a logged error for batches (never a 404).
+  drops that operation with a logged error for batches (never a 404). An
+  empty `session_name` is not provided; one over 1,024 bytes or containing
+  NUL (a project name is indexed text) invalidates its operation. Lookups
+  of both kinds are cached per process for 60 s.
+- The deferral queue lives in memory and is bounded (64 MiB of events): an
+  update that does not fit is written to `default` at once, with the same
+  warning and metric. Shutdown writes the queue (resolved updates to their
+  project, the rest to `default`); after a crash the deferred updates are
+  only in the archive, and a replay restores them.
 - The project of a run is fixed by its first event (identity,
   [data-model.md section 3](data-model.md#3-identity)).
 
@@ -806,9 +838,21 @@ fields (a run whose end arrived before its start; every OTLP run stores no
 | `run_type` | `"chain"` |
 | `dotted_order` | OTLP runs: derived from the parent chain within the trace ([data-model.md 6](data-model.md#6-dotted_order)), the same way the trace API derives it; a run whose ancestors are not stored starts the chain at the first stored ancestor; `/runs/query` derives it per page, from the skeletons of the page's traces. `""` only if nothing can be derived. |
 | `trace_id`, `id`, `start_time` | always present (run identity) |
+| `inputs` | `{}` (pydantic requires an object) |
 
 | `GET|PUT|DELETE /runs/{id}/share`, `/public/{token}/...` | sharing | P2. |
 | `POST /runs/group` | JS only | P2. |
+
+`GET /runs/{run_id}` also returns `parent_run_ids` (the ancestors named by
+`dotted_order`, root first), token and cost details from the run's
+`usage_metadata` (`prompt_token_details` from `input_token_details`,
+integers only; `completion_token_details`, `prompt_cost_details`,
+`completion_cost_details` likewise), `app_path: null` (orrery's UI routes
+are not LangSmith's), and `s3_urls` only from processes that hold
+`ORRERY_URL_SIGNING_KEY` (empty otherwise). The `/langsmith/runs` prefix,
+reads included, is served by the processes that run ingest (`all`,
+`ingest`); in other processes those routes, like every unimplemented
+path under `/langsmith`, answer 501.
 
 ## 10. Everything else is P2
 
