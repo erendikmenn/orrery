@@ -254,3 +254,20 @@ pub fn usage(input: u64, output: u64) -> Value {
         "input_tokens": input, "output_tokens": output, "total_tokens": input + output,
     }})
 }
+
+/// Exports one OTLP/protobuf request to `/v1/traces` into `project`.
+pub async fn export_otlp(
+    router: &Router,
+    key: &str,
+    project: &str,
+    request: &orrery_ingest::testing::otlp::ExportTraceServiceRequest,
+) {
+    let request = Request::post("/v1/traces")
+        .header("x-api-key", key)
+        .header("langsmith-project", project)
+        .header(header::CONTENT_TYPE, "application/x-protobuf")
+        .body(Body::from(orrery_ingest::testing::otlp::encode(request)))
+        .unwrap();
+    let answer = send(router, request).await;
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.bytes);
+}

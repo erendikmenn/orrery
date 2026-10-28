@@ -676,3 +676,154 @@ async fn runs_are_queried_with_filters_search_sort_and_cursors() {
     assert_eq!(answer.body["items"], json!([]));
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn run_detail_inlines_small_payloads_and_fetches_offloaded_ones() {
+    use orrery_ingest::testing::otlp;
+
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let run = orrery_core::ids::RunId::new_v7();
+    let mut create = support::root_run(run, support::ago(60), "detail", "big", "llm");
+    create["extra"] = json!({"metadata": {"ls_model_name": "m"}});
+    let big = "x".repeat(70_000);
+    let finished = support::ended(
+        create,
+        250,
+        &json!({"text": big, "usage_metadata": {"input_tokens": 2, "output_tokens": 3, "total_tokens": 5}}),
+        Some("failed late"),
+    );
+    f.ingest_batch(&router, &json!({ "post": [finished] }))
+        .await;
+
+    let uri = format!("/api/v1/runs/{run}");
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let detail = &answer.body;
+    assert_eq!(detail["id"], run.to_string());
+    assert_eq!(detail["status"], "error");
+    assert_eq!(
+        detail["inputs"],
+        json!({"value": {"question": "what about big?"}, "offloaded": false})
+    );
+    assert_eq!(
+        detail["error"],
+        json!({"value": "failed late", "offloaded": false})
+    );
+    assert_eq!(detail["extra"]["value"]["metadata"]["ls_model_name"], "m");
+    let outputs = &detail["outputs"];
+    assert_eq!(outputs["offloaded"], true);
+    assert!(outputs.get("value").is_none());
+    assert!(outputs["size_bytes"].as_u64().unwrap() > 70_000);
+    assert!(outputs["preview"].as_str().unwrap().len() <= 8 * 1024);
+    assert_eq!(detail["usage_details"]["input_tokens"], 2);
+    assert_eq!(detail["total_tokens"], 5);
+    assert!(detail["attributes"].is_null());
+    assert_eq!(detail["links"], json!([]));
+    assert_eq!(detail["attachments"], json!([]));
+    assert_eq!(detail["feedback_stats"], json!({}));
+    assert!(detail.get("serialized").is_none());
+    assert_eq!(detail["otel_span_id"].as_str().unwrap().len(), 16);
+    assert_eq!(detail["otel_trace_id"].as_str().unwrap().len(), 32);
+    // With the trace id as a hint, the same run.
+    let hinted = format!("{uri}?trace_id={run}");
+    assert_eq!(
+        send(&router, request(Method::GET, &hinted, key, None))
+            .await
+            .body,
+        answer.body
+    );
+
+    // Full payload values.
+    let payload = |field: &str| format!("/api/v1/runs/{run}/payloads/{field}");
+    let answer = send(
+        &router,
+        request(Method::GET, &payload("outputs"), key, None),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.headers["content-type"], "application/json");
+    assert_eq!(answer.body["text"].as_str().unwrap().len(), 70_000);
+    let answer = send(&router, request(Method::GET, &payload("inputs"), key, None)).await;
+    assert_eq!(answer.body, json!({"question": "what about big?"}));
+    let answer = send(&router, request(Method::GET, &payload("error"), key, None)).await;
+    assert_eq!(answer.body, json!("failed late"));
+    for missing in [
+        payload("serialized"),
+        payload("nope"),
+        format!(
+            "/api/v1/runs/{}/payloads/inputs",
+            orrery_core::ids::RunId::new_v7()
+        ),
+    ] {
+        let answer = send(&router, request(Method::GET, &missing, key, None)).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(answer.body["error"]["code"], "not_found");
+    }
+    for missing in [
+        "/api/v1/runs/nope".to_owned(),
+        format!("/api/v1/runs/{}", orrery_core::ids::RunId::new_v7()),
+        format!("{uri}?trace_id={}", orrery_core::ids::RunId::new_v7()),
+    ] {
+        let answer = send(&router, request(Method::GET, &missing, key, None)).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
+    }
+    let answer = send(
+        &router,
+        request(Method::GET, &format!("{uri}?trace_id=x"), key, None),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+
+    // An OTLP span: raw attributes, links and its OTel ids.
+    let (trace, span, linked) = (otlp::trace_id(), otlp::span_id(), otlp::trace_id());
+    let mut exported = otlp::span(
+        trace,
+        span,
+        None,
+        "agent",
+        support::ago(30),
+        Some(support::ago(29)),
+        otlp::attributes(&[("gen_ai.operation.name", json!("invoke_agent"))]),
+    );
+    exported.links = vec![otlp::Link {
+        trace_id: bytes::Bytes::copy_from_slice(&linked),
+        span_id: bytes::Bytes::copy_from_slice(&otlp::span_id()),
+        attributes: otlp::attributes(&[("why", json!("fan-in"))]),
+        ..otlp::Link::default()
+    }];
+    support::export_otlp(
+        &router,
+        &f.key,
+        "detail",
+        &otlp::request(Vec::new(), vec![exported]),
+    )
+    .await;
+    let uri = format!("/api/v1/runs/{}", otlp::run_id(trace, span));
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let hex = |bytes: &[u8]| -> String {
+        use std::fmt::Write as _;
+        bytes.iter().fold(String::new(), |mut text, b| {
+            let _ = write!(text, "{b:02x}");
+            text
+        })
+    };
+    assert_eq!(answer.body["otel_trace_id"], hex(&trace));
+    assert_eq!(answer.body["otel_span_id"], hex(&span));
+    assert_eq!(
+        answer.body["attributes"]["span"]["gen_ai.operation.name"],
+        "invoke_agent"
+    );
+    assert_eq!(
+        answer.body["links"][0]["trace_id"],
+        otlp::trace(linked).to_string()
+    );
+    assert_eq!(
+        answer.body["links"][0]["attributes"],
+        json!({"why": "fan-in"})
+    );
+    f.drop().await;
+}
