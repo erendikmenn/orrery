@@ -1,0 +1,6 @@
+# pnpm only installs releases older than its minimum release age. The SDK
+# under test is pinned to the exact version of
+# docs/contracts/langsmith-compat.md, which was newer than that when it was
+# pinned, so it is excluded by name and version.
+minimumReleaseAgeExclude:
+  - langsmith@0.11.2
