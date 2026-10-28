@@ -248,6 +248,14 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
         ),
     )
     .await;
+    // Without an id: the server assigns the request's, which the archive
+    // records, so the replay assigns the same.
+    langsmith(
+        Method::POST,
+        "/langsmith/feedback".to_owned(),
+        Some(json!({"run_id": batched.to_string(), "key": "assigned", "score": 1})),
+    )
+    .await;
     let dropped = uuid::Uuid::now_v7();
     langsmith(
         Method::POST,
@@ -329,7 +337,7 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
             .list_feedback(&f.scope, &every_entry)
             .await
             .unwrap();
-    assert_eq!(live_feedback.items.len(), 5, "{:?}", live_feedback.items);
+    assert_eq!(live_feedback.items.len(), 6, "{:?}", live_feedback.items);
 
     // Replay the archive into a fresh database.
     let fresh = TestClickHouse::create().await;
@@ -348,8 +356,8 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
         .await
         .unwrap();
     replayer.shutdown().await;
-    assert_eq!(report.records, 17, "{report:?}");
-    assert_eq!(report.written, 16, "{report:?}");
+    assert_eq!(report.records, 18, "{report:?}");
+    assert_eq!(report.written, 17, "{report:?}");
     assert_eq!(report.duplicates, 1, "{report:?}");
     assert!(report.failed.is_empty(), "{report:?}");
 

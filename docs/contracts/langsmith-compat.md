@@ -657,7 +657,7 @@ Feedback object (`schemas.py › FeedbackCreate`, observed):
 
 | Field | Notes |
 | --- | --- |
-| `id` | Client UUID (v7 from Python 0.14, v4 elsewhere). Re-sending the same id is idempotent. |
+| `id` | Client UUID (v7 from Python 0.14, v4 elsewhere). Re-sending the same id is idempotent. Optional on `POST /feedback`, as in LangSmith's API (both SDKs always send one): without it orrery assigns the id of the request, a UUIDv7 the archive records, so a replay assigns the same. |
 | `run_id`, `trace_id` | Target run and its trace; `run_id` defaults to `trace_id`. Both `null` for project-level feedback. |
 | `session_id` | The target run's project (or the project itself for project-level feedback). Python warns when run feedback has no `session_id`. |
 | `start_time` | The target run's start time (lets LangSmith locate the run). |

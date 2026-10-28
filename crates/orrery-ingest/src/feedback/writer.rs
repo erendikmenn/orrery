@@ -154,9 +154,16 @@ fn object(body: &[u8]) -> Result<serde_json::Map<String, Value>, FeedbackError> 
     }
 }
 
-/// A LangSmith feedback object (`POST /feedback`).
-fn langsmith_entry(body: &[u8]) -> Result<NewFeedback, FeedbackError> {
-    decode_feedback(object(body)?, None)
+/// A LangSmith feedback object (`POST /feedback`). `id` is optional, as
+/// in LangSmith's API: without one the entry gets the id of the request
+/// that created it (`request`, a `UUIDv7` the archive records, so a replay
+/// assigns the same).
+fn langsmith_entry(body: &[u8], request: RequestId) -> Result<NewFeedback, FeedbackError> {
+    let mut object = object(body)?;
+    if object.get("id").is_none_or(Value::is_null) {
+        object.insert("id".to_owned(), Value::String(request.to_string()));
+    }
+    decode_feedback(object, None)
         .map_err(|err| FeedbackError::Invalid(ValidationError::new(err.field, err.problem)))
 }
 
@@ -346,16 +353,16 @@ impl FeedbackWriter {
         self.storage.seq_clock().reserve(1).base
     }
 
-    /// The archive record of a change.
+    /// The archive record of a change, received as request `request_id`.
     fn record(
         request: &FeedbackRequest<'_>,
-        protocol: ArchiveProtocol,
-        stamp: FeedbackStamp,
+        request_id: RequestId,
+        (protocol, stamp): (ArchiveProtocol, FeedbackStamp),
         body: Bytes,
     ) -> ArchiveRecord {
         ArchiveRecord {
             envelope: ArchiveEnvelope {
-                request_id: RequestId::new_v7(),
+                request_id,
                 received_at: stamp.at,
                 workspace_id: request.scope.workspace_id(),
                 protocol,
@@ -416,7 +423,8 @@ impl FeedbackWriter {
         identity_only(request.content_encoding)?;
         let scope = request.scope;
         let received_at = Timestamp::now();
-        let mut entry = langsmith_entry(&body)?;
+        let request_id = RequestId::new_v7();
+        let mut entry = langsmith_entry(&body, request_id)?;
         self.file(&scope, &mut entry, received_at, false).await?;
         self.check_fits(&scope, &entry).await?;
         let _held = self.locks.lock(&scope, entry.id).await;
@@ -426,7 +434,12 @@ impl FeedbackWriter {
         };
         entry.written = Some(stamp);
         let row = self.prepare(&scope, entry).await?;
-        let record = Self::record(&request, ArchiveProtocol::LangsmithFeedback, stamp, body);
+        let record = Self::record(
+            &request,
+            request_id,
+            (ArchiveProtocol::LangsmithFeedback, stamp),
+            body,
+        );
         let write = FeedbackWrite {
             feedback: row.clone(),
             deleted: false,
@@ -466,8 +479,8 @@ impl FeedbackWriter {
         self.check_changed_fits(&scope, &update, &row).await?;
         let record = Self::record(
             &request,
-            ArchiveProtocol::LangsmithFeedbackUpdate,
-            stamp,
+            RequestId::new_v7(),
+            (ArchiveProtocol::LangsmithFeedbackUpdate, stamp),
             body,
         );
         self.commit(&scope, record, writes).await?;
@@ -495,8 +508,8 @@ impl FeedbackWriter {
         }
         let record = Self::record(
             &request,
-            ArchiveProtocol::LangsmithFeedbackDelete,
-            stamp,
+            RequestId::new_v7(),
+            (ArchiveProtocol::LangsmithFeedbackDelete, stamp),
             Bytes::new(),
         );
         self.commit(&scope, record, writes).await
@@ -527,8 +540,8 @@ impl FeedbackWriter {
         };
         Ok(Self::record(
             &request,
-            ArchiveProtocol::OrreryFeedback,
-            stamp,
+            RequestId::new_v7(),
+            (ArchiveProtocol::OrreryFeedback, stamp),
             Bytes::from(body),
         ))
     }
@@ -622,7 +635,7 @@ impl FeedbackWriter {
         };
         let write = match envelope.protocol {
             ArchiveProtocol::LangsmithFeedback => {
-                let mut entry = langsmith_entry(body)?;
+                let mut entry = langsmith_entry(body, envelope.request_id)?;
                 match self.file(&scope, &mut entry, stamp.at, false).await {
                     Err(FeedbackError::UnknownProject) => {
                         return Ok(FeedbackReplay::Skipped("project deleted since"));
@@ -689,20 +702,30 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let run = orrery_core::ids::RunId::new_v7();
+        let request = RequestId::new_v7();
+        let id = FeedbackId::new_v7();
         let entry = langsmith_entry(
-            json!({"id": FeedbackId::new_v7().to_string(), "run_id": run.to_string(), "key": "k"})
+            json!({"id": id.to_string(), "run_id": run.to_string(), "key": "k"})
                 .to_string()
                 .as_bytes(),
+            request,
         )
         .unwrap();
-        assert_eq!(entry.run_id, Some(run));
+        assert_eq!((entry.run_id, entry.id), (Some(run), id));
+        // Without an id, the entry gets the request's.
+        for body in [
+            json!({"run_id": run.to_string(), "key": "k"}),
+            json!({"id": null, "run_id": run.to_string(), "key": "k"}),
+        ] {
+            let entry = langsmith_entry(body.to_string().as_bytes(), request).unwrap();
+            assert_eq!(entry.id.to_string(), request.to_string());
+        }
         for (body, field) in [
             (&b"[]"[..], "body"),
             (b"{", "body"),
-            (br#"{"key": "k"}"#, "id"),
             (br#"{"id": "not-a-uuid", "key": "k"}"#, "id"),
         ] {
-            match langsmith_entry(body) {
+            match langsmith_entry(body, request) {
                 Err(FeedbackError::Invalid(err)) => assert_eq!(err.field, field),
                 other => panic!("{other:?}"),
             }

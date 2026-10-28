@@ -94,8 +94,33 @@ async fn feedback_is_created_read_listed_updated_and_deleted() {
                                      "session_id": FeedbackId::new_v7().to_string()}))
     .await;
     assert_eq!(unknown_session.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // `id` is optional, as in LangSmith's API: the server assigns one.
+    let assigned = post(json!({"key": "k", "run_id": run.to_string(), "score": 1})).await;
+    assert_eq!(assigned.status, StatusCode::OK, "{}", assigned.body);
+    let assigned_id: FeedbackId = assigned.body["id"].as_str().unwrap().parse().unwrap();
+    let read = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/langsmith/feedback/{assigned_id}"),
+            key,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK);
+    let removed = send(
+        &router,
+        request(
+            Method::DELETE,
+            &format!("/langsmith/feedback/{assigned_id}"),
+            key,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::OK);
     for bad in [
-        json!({"key": "k", "run_id": run.to_string()}),
         json!({"id": FeedbackId::new_v7().to_string(), "run_id": run.to_string()}),
         json!({"id": FeedbackId::new_v7().to_string(), "key": "k"}),
         json!({"id": FeedbackId::new_v7().to_string(), "key": "k", "run_id": run.to_string(),
