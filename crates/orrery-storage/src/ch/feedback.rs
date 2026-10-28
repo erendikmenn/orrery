@@ -392,7 +392,7 @@ impl ClickHouseStorage {
     /// The row that applies `change` to the stored entry `id`, stamped
     /// with `stamp` (else a fresh version and now); `None` when the entry
     /// does not exist.
-    pub(crate) async fn prepare_feedback_change(
+    pub(crate) async fn prepare_feedback_row_change(
         &self,
         scope: &WorkspaceScope,
         id: FeedbackId,
@@ -455,7 +455,7 @@ impl ClickHouseStorage {
         id: FeedbackId,
     ) -> Result<bool, StorageError> {
         let Some(write) = self
-            .prepare_feedback_change(scope, id, &FeedbackChange::Delete, None)
+            .prepare_feedback_row_change(scope, id, &FeedbackChange::Delete, None)
             .await?
         else {
             return Ok(false);

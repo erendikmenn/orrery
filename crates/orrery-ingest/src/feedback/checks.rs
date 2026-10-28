@@ -1,5 +1,4 @@
-//! Feedback checks shared by every way feedback arrives
-//! (`docs/contracts/data-model.md` section 10).
+//! Checks shared by every way feedback arrives.
 //!
 //! - **Feedback configs.** An entry must fit its key's feedback config
 //!   (LangSmith's rule): carry exactly the key's config if it carries

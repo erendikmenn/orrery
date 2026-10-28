@@ -10,15 +10,20 @@
 //! segment), so a create is stored before the updates that follow it.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use orrery_blob::{ArchiveProtocol, ArchiveRecord};
+use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
 use orrery_core::ids::{RunId, WorkspaceId, WorkspaceScope};
 use orrery_core::seq::SeqBlock;
+
+use tracing::Instrument as _;
 
 use super::langsmith::boundary_of;
 use super::{InFlight, Ingest, MAPPING_RULES};
 use crate::body::ContentEncoding;
 use crate::error::IngestError;
+use crate::feedback::StartWindow;
+use crate::feedback::writer::{FeedbackError, FeedbackReplay, FeedbackWriter};
 use crate::otlp::{self, OtlpFormat};
 
 /// What replaying one record did.
@@ -127,12 +132,52 @@ impl Ingest {
             ArchiveProtocol::LangsmithFeedback
             | ArchiveProtocol::LangsmithFeedbackUpdate
             | ArchiveProtocol::LangsmithFeedbackDelete
-            | ArchiveProtocol::OrreryFeedback
-            | ArchiveProtocol::OrreryDelete => {
+            | ArchiveProtocol::OrreryFeedback => return self.replay_feedback(&request).await,
+            ArchiveProtocol::OrreryDelete => {
                 return Ok(Replayed::Skipped("protocol not replayed yet"));
             }
         }
         Ok(Replayed::Written)
+    }
+
+    /// Replays an archived feedback change ([`FeedbackWriter`]).
+    async fn replay_feedback(&self, request: &InFlight) -> Result<Replayed, IngestError> {
+        let inner = &self.inner;
+        let envelope = ArchiveEnvelope {
+            request_id: request.request_id,
+            received_at: request.received_at,
+            workspace_id: request.scope.workspace_id(),
+            protocol: request.protocol,
+            path: request.path.clone(),
+            content_type: request.content_type.clone(),
+            content_encoding: request.content_encoding.clone(),
+            project_hint: None,
+            seq_base: request.pinned_seq.map_or(0, |seq| seq.base),
+            seq_count: request.pinned_seq.map_or(0, |seq| seq.count),
+            mapping_rules: request.mapping_rules,
+            rejected_feedback: Vec::new(),
+        };
+        let writer = FeedbackWriter::new(
+            Arc::clone(&inner.stores.storage),
+            inner.stores.meta.clone(),
+            Arc::clone(&inner.stores.archive),
+            StartWindow {
+                max_age: inner.config.max_start_age,
+                max_ahead: inner.config.max_start_ahead,
+            },
+        );
+        let replayed = writer
+            .replay(&envelope, &request.raw)
+            .instrument(request.span.clone())
+            .await
+            .map_err(|err| match err {
+                FeedbackError::Ingest(err) => err,
+                _ => IngestError::Invalid("an archived feedback change is invalid"),
+            })?;
+        Ok(match replayed {
+            FeedbackReplay::Written => Replayed::Written,
+            FeedbackReplay::Skipped(reason) => Replayed::Skipped(reason),
+        })
     }
 
     /// Replays every archive segment of `workspace`, in key order, then

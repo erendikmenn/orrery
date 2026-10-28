@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use orrery_core::feedback::{
-    Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback, ProjectFeedbackStats,
+    Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackUpdate,
+    NewFeedback, ProjectFeedbackStats,
 };
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
@@ -321,6 +322,30 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         entries: Vec<NewFeedback>,
     ) -> Result<Vec<Feedback>, StorageError>;
+
+    /// The rows [`Storage::create_feedback`] would write for `entries`
+    /// (at most 1,000), without writing them: stamped (with each entry's
+    /// `written` stamp, else a fresh version and now), filed, and keeping
+    /// the target, filing and creation time of entries that exist. A
+    /// writer that must archive what it writes before storing it (with
+    /// [`Storage::write`]) prepares the rows with this.
+    async fn prepare_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        entries: Vec<NewFeedback>,
+    ) -> Result<Vec<Feedback>, StorageError>;
+
+    /// The row that applies `change` to the stored entry `id`, stamped
+    /// with `stamp` (else a fresh version and now), without writing it;
+    /// `None` when the entry does not exist (or is deleted). The row is
+    /// as stored: its filing is kept.
+    async fn prepare_feedback_change(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+        change: &FeedbackChange,
+        stamp: Option<FeedbackStamp>,
+    ) -> Result<Option<FeedbackWrite>, StorageError>;
 
     /// One feedback entry, or `None` (also when deleted).
     async fn get_feedback(

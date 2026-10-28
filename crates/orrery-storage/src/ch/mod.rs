@@ -26,7 +26,8 @@ use clickhouse::Client;
 use std::collections::HashMap;
 
 use orrery_core::feedback::{
-    Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback, ProjectFeedbackStats,
+    Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackUpdate,
+    NewFeedback, ProjectFeedbackStats,
 };
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::metrics::metrics;
@@ -44,7 +45,9 @@ use self::writer::EventWriter;
 pub use self::writer::WriterConfig;
 use crate::error::StorageError;
 use crate::migrations::{self, MigrationError, MigrationReport};
-use crate::storage::{MAX_RUN_LOOKUP, RunKey, RunLocation, Storage, StoredIdentity, WriteBatch};
+use crate::storage::{
+    FeedbackWrite, MAX_RUN_LOOKUP, RunKey, RunLocation, Storage, StoredIdentity, WriteBatch,
+};
 
 /// How to reach ClickHouse.
 #[derive(Clone, Debug)]
@@ -414,6 +417,32 @@ impl Storage for ClickHouseStorage {
     ) -> Result<Vec<Feedback>, StorageError> {
         self.bounded("create_feedback", self.create_feedback_rows(scope, entries))
             .await
+    }
+
+    async fn prepare_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        entries: Vec<NewFeedback>,
+    ) -> Result<Vec<Feedback>, StorageError> {
+        self.bounded(
+            "prepare_feedback",
+            self.prepare_feedback_rows(scope, entries),
+        )
+        .await
+    }
+
+    async fn prepare_feedback_change(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+        change: &FeedbackChange,
+        stamp: Option<FeedbackStamp>,
+    ) -> Result<Option<FeedbackWrite>, StorageError> {
+        self.bounded(
+            "prepare_feedback_change",
+            self.prepare_feedback_row_change(scope, id, change, stamp),
+        )
+        .await
     }
 
     async fn get_feedback(
