@@ -100,7 +100,8 @@ impl InferredRunType {
 ///    other kinds are lowercased);
 /// 3. `gen_ai.operation.name` (`invoke_agent` is a `chain` marked as an
 ///    agent, like OpenInference `AGENT`);
-/// 4. `traceloop.span.kind`;
+/// 4. `traceloop.span.kind`, then Traceloop's `llm.request.type` (which its
+///    model instrumentations set instead of `gen_ai.operation.name`);
 /// 5. `langfuse.observation.type`;
 /// 6. otherwise `chain`.
 pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> InferredRunType {
@@ -142,6 +143,17 @@ pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> I
         let run_type = match kind {
             "workflow" | "task" | "agent" => Some(RunType::CHAIN),
             "tool" => Some(RunType::TOOL),
+            _ => None,
+        };
+        if let Some(run_type) = run_type {
+            return InferredRunType::plain(run_type);
+        }
+    }
+    if let Some(request) = get("llm.request.type") {
+        let run_type = match request {
+            "chat" | "completion" => Some(RunType::LLM),
+            "embedding" => Some(RunType::EMBEDDING),
+            "rerank" => Some("reranker"),
             _ => None,
         };
         if let Some(run_type) = run_type {
@@ -272,6 +284,23 @@ mod tests {
             ]),
             "llm"
         );
+        // Traceloop's model instrumentations name the request type only.
+        for (request, expected) in [
+            ("chat", "llm"),
+            ("completion", "llm"),
+            ("embedding", "embedding"),
+            ("rerank", "reranker"),
+        ] {
+            assert_eq!(infer_type(&[("llm.request.type", request)]), expected);
+        }
+        assert_eq!(
+            infer_type(&[
+                ("traceloop.span.kind", "task"),
+                ("llm.request.type", "chat")
+            ]),
+            "chain"
+        );
+        assert_eq!(infer_type(&[("llm.request.type", "unknown")]), "chain");
         for (kind, expected) in [
             ("generation", "llm"),
             ("embedding", "embedding"),
