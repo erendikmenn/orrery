@@ -207,7 +207,8 @@ queries), **D** = `trace_runs` (trace and run detail).
 - The rules were checked against exports captured from the instrumentations
   themselves (`crates/orrery-ingest/fixtures/otlp/`: the OpenTelemetry
   OpenAI instrumentation with the latest GenAI conventions, OpenInference,
-  Langfuse 5, Traceloop 0.62 and the langsmith SDK's OTel mode).
+  Langfuse 5, Traceloop 0.62 (OpenAI and Ollama) and the langsmith SDK's
+  OTel mode).
 - Run fields not listed (LangSmith `manifest_id`, `app_path`, `in_dataset`,
   `child_run_ids`) are derived or not stored.
 
@@ -229,7 +230,9 @@ For OTLP spans the first rule that applies wins:
    OpenInference `AGENT`); `create_agent`, `invoke_workflow`, `plan` →
    `chain`; other operations fall through.
 4. `traceloop.span.kind`: `workflow`, `task`, `agent` → `chain`; `tool` →
-   `tool`.
+   `tool`; then Traceloop's `llm.request.type` (set by its model
+   instrumentations instead of `gen_ai.operation.name`): `chat`,
+   `completion` → `llm`, `embedding` → `embedding`, `rerank` → `reranker`.
 5. `langfuse.observation.type`: `generation` → `llm`, `embedding` →
    `embedding`, `tool` → `tool`, `retriever` → `retriever`, anything else →
    `chain`.
@@ -750,10 +753,9 @@ queue).
   (architecture open question 7); the merge rule above does not change.
 - Per-key merging of `metadata` and `tags` is not done in v1 (whole-field).
 - The OTLP attribute names of Langfuse and Traceloop were confirmed with
-  captured exports (Langfuse 5.0.4, Traceloop 0.62.4); Traceloop's
-  indexed `gen_ai.prompt.{i}.*` form is mapped from its instrumentations'
-  source, not from a capture (its OpenAI instrumentation now emits the
-  current GenAI attributes). A correction is a new rule version, not a
-  schema change.
+  captured exports (Langfuse 5.0.4; Traceloop 0.62.4, whose OpenAI
+  instrumentation emits the current GenAI attributes while its Ollama
+  instrumentation still emits the indexed `gen_ai.prompt.{i}.*` form). A
+  correction is a new rule version, not a schema change.
 - Costs are stored only as the producer reports them; computing them from
   `model_prices` is not built yet (either protocol).
