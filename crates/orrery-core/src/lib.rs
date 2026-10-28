@@ -10,6 +10,7 @@ pub mod api_key;
 pub mod dotted_order;
 pub mod error;
 pub mod feedback;
+pub mod feedback_config;
 pub mod filter;
 pub mod ids;
 pub mod json;
