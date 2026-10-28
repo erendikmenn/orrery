@@ -515,15 +515,37 @@ never rejects a run because its parent is unknown.
 
 `LANGSMITH_TRACING_MODE=otel|hybrid` (or legacy `LANGSMITH_OTEL_ENABLED`)
 exports spans with the OTLP/HTTP protobuf exporter to
-`{LANGSMITH_ENDPOINT}/otel/v1/traces` with headers `x-api-key` and
-`Langsmith-Project` (`_internal/otel/_otel_client.py`). That endpoint is
-orrery's OTLP ingest ([architecture section 11.3](../architecture.md#113-otlp)),
-P0. The exporter maps ids as `trace_id = run trace UUID (128 bits)` and
-`span_id = first 8 bytes of the run UUID` (`_internal/_otel_utils.py`); see
-[data-model.md section 3.3](data-model.md#33-otel-ids-and-langsmith-ids) for
-how orrery maps them back. Hybrid mode pointed entirely at orrery would ingest
-non-root runs twice (the OTel span id loses half of the run id); this is
-documented as unsupported.
+`{LANGSMITH_ENDPOINT}/otel/v1/traces` with headers `x-api-key` (empty when
+no key is configured, which local mode reads as no key) and
+`Langsmith-Project` (`_internal/otel/_otel_client.py`), unless a tracer
+provider is already set or `OTEL_EXPORTER_OTLP_*` say otherwise. That
+endpoint is orrery's OTLP ingest ([architecture section 11.3](../architecture.md#113-otlp)),
+P0; it takes `x-api-key` or `Authorization: Bearer` and the `X-Tenant-Id`
+header like the other `/langsmith` routes, and answers in OTLP's shapes
+(partial success, `google.rpc.Status`), not `{"detail": ...}`.
+
+What the exporter sends (`_internal/otel/_otel_exporter.py`, observed):
+`langsmith.span.kind`, `langsmith.trace.name`,
+`langsmith.trace.session_name` (and `session_id` when known),
+`langsmith.metadata.<key>` (dicts and lists as JSON text),
+`langsmith.span.tags` (comma-separated, `"a, b"`), `gen_ai.prompt` and
+`gen_ai.completion` (the run's inputs and outputs as JSON text),
+`gen_ai.operation.name`, `gen_ai.system` (`"langchain"` unless the model
+names a provider), `gen_ai.request.model`, `gen_ai.response.model`,
+`gen_ai.usage.*_tokens`, and an `exception` event with status `ERROR` for
+an error. [data-model.md section 4.1](data-model.md#41-fields) maps them.
+
+Ids: the exporter derives `trace_id` from the run's trace UUID and
+`span_id` from the first 8 bytes of the run UUID
+(`_internal/_otel_utils.py`) only for the deterministic context it builds;
+0.14.13 starts every root span in the current OTel context instead (an
+empty one when nothing is active), so in OTel mode spans carry fresh OTel
+ids and orrery's run ids follow from them
+([data-model.md section 3.3](data-model.md#33-otel-ids-and-langsmith-ids)),
+not from the SDK's run UUIDs. Reading a run back therefore needs its OTel
+ids (or, once served, a `/runs/query` over its project). Hybrid mode
+pointed entirely at orrery stores every run twice (once per protocol, with
+different ids); this is documented as unsupported.
 
 ## 5. Projects (sessions) (P1)
 
@@ -911,7 +933,9 @@ JS SDK at the versions above and cover, against a real orrery:
 9. `list_runs` and `read_run` from the Python SDK on a project ingested
    through OTLP (including the SDK's own OTel mode) and on a run whose end
    arrived before its start: every row validates, `dotted_order` reflects
-   the parent chain.
+   the parent chain. (`read_run` of OTLP runs, from the OpenTelemetry SDK
+   over HTTP and gRPC and from the SDK's OTel mode, is covered; `list_runs`
+   waits for `POST /runs/query`.)
 10. Attachments with authentication enabled: an example attachment through
    `read_example` / `evaluate(..., include_attachments=True)` and a run
    attachment through `read_run` / `list_runs`, from both SDKs, read back
