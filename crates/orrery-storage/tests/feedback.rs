@@ -594,3 +594,75 @@ async fn feedback_is_filed_under_its_run_and_found_filed_or_not() {
     assert_eq!(ids, expected);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn project_stats_count_the_feedback_of_its_runs_and_of_itself() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let (a, b, c) = (root(), root(), root());
+    store_run_at(&db, scope, a.0, a.1, at(10)).await;
+    store_run_at(&db, scope, b.0, b.1, at(100)).await;
+    let scored = |run: (TraceId, RunId), score: f64| {
+        let mut entry = on_run(run.1, run.0, "q");
+        entry.score = Some(Score::Number(score));
+        entry
+    };
+    // c is not stored yet: its feedback is unfiled.
+    let mut elsewhere = scored(root(), 1.0);
+    elsewhere.project_id = Some(ProjectId::new_v7());
+    elsewhere.run_start_time = Some(at(10));
+    let mut summary = NewFeedback::new(FeedbackId::new_v7(), "summary");
+    summary.project_id = Some(project());
+    summary.score = Some(Score::Number(0.75));
+    let mut thread = NewFeedback::new(FeedbackId::new_v7(), "q");
+    thread.project_id = Some(project());
+    thread.thread_id = Some("t".into());
+    thread.score = Some(Score::Number(1.0));
+    db.storage
+        .create_feedback(
+            &scope,
+            vec![
+                scored(a, 1.0),
+                scored(b, 0.0),
+                scored(c, 0.5),
+                elsewhere,
+                summary,
+                thread,
+            ],
+        )
+        .await
+        .unwrap();
+    store_run_at(&db, scope, c.0, c.1, at(50)).await;
+
+    let all = db
+        .storage
+        .project_feedback_stats(&scope, project(), None)
+        .await
+        .unwrap();
+    assert_eq!(all.runs["q"].n, 3);
+    assert_eq!(all.runs["q"].avg, Some(0.5));
+    assert_eq!(all.project.len(), 1);
+    assert_eq!(all.project["summary"].avg, Some(0.75));
+
+    let early = TimeRange {
+        from: at(0),
+        to: at(60),
+    };
+    let ranged = db
+        .storage
+        .project_feedback_stats(&scope, project(), Some(&early))
+        .await
+        .unwrap();
+    assert_eq!(ranged.runs["q"].n, 2, "a and c started in the range");
+    assert_eq!(ranged.runs["q"].avg, Some(0.75));
+    assert_eq!(ranged.project, all.project);
+
+    let empty = db
+        .storage
+        .project_feedback_stats(&scope, ProjectId::new_v7(), None)
+        .await
+        .unwrap();
+    assert!(empty.runs.is_empty() && empty.project.is_empty());
+    db.drop().await;
+}

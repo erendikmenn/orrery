@@ -14,6 +14,9 @@
 mod support;
 
 use axum::http::{Method, StatusCode};
+use orrery_core::feedback::{NewFeedback, Score};
+use orrery_core::ids::FeedbackId;
+use orrery_storage::Storage as _;
 use serde_json::json;
 use support::{Fixture, request, send};
 
@@ -356,8 +359,10 @@ async fn project_stats_count_roots_errors_and_model_usage() {
     let router = f.router();
     let key = Some(f.key.as_str());
     let mut posts = Vec::new();
+    let mut roots = Vec::new();
     for (i, failed) in [false, true, false].into_iter().enumerate() {
         let root = orrery_core::ids::RunId::new_v7();
+        roots.push(root);
         let start = support::ago(600 - i64::try_from(i).unwrap() * 60);
         let root_run = support::root_run(root, start, "stats", "root", "chain");
         let order = root_run["dotted_order"].as_str().unwrap().to_owned();
@@ -414,6 +419,34 @@ async fn project_stats_count_roots_errors_and_model_usage() {
     let answer = send(&router, request(Method::GET, &uri, key, None)).await;
     assert_eq!(answer.body["totals"]["run_count"], 6);
     assert_eq!(answer.body["interval"], "1h");
+    assert_eq!(answer.body["feedback_stats"], json!({}));
+    assert_eq!(answer.body["project_feedback_stats"], json!({}));
+
+    // Feedback on the runs in the range, and on the project itself.
+    let mut entries = Vec::new();
+    for (root, score) in roots.iter().zip([1.0, 0.0, 0.5]) {
+        let mut entry = NewFeedback::new(FeedbackId::new_v7(), "correctness");
+        entry.run_id = Some(*root);
+        entry.score = Some(Score::Number(score));
+        entries.push(entry);
+    }
+    let mut summary = NewFeedback::new(FeedbackId::new_v7(), "f1");
+    summary.project_id = Some(project.id);
+    summary.score = Some(Score::Number(0.8));
+    entries.push(summary);
+    f.ch.storage
+        .create_feedback(&f.scope, entries)
+        .await
+        .unwrap();
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.body["feedback_stats"]["correctness"]["n"], 3);
+    assert_eq!(answer.body["feedback_stats"]["correctness"]["avg"], 0.5);
+    assert_eq!(answer.body["project_feedback_stats"]["f1"]["avg"], 0.8);
+    // A range that holds the third root only.
+    let uri = format!("{base}?{}", range(500, -60));
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.body["feedback_stats"]["correctness"]["n"], 1);
+    assert_eq!(answer.body["project_feedback_stats"]["f1"]["n"], 1);
 
     for bad in [
         String::new(),

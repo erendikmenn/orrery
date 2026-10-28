@@ -105,7 +105,8 @@ fn seconds(ms: Option<f64>) -> Value {
 
 /// The `TracerSessionResult` of a project, with its statistics when
 /// asked: root runs (traces) counted, model runs' tokens and cost, over
-/// every start time a run of the project can have.
+/// every start time a run of the project can have; the feedback on its
+/// runs (`feedback_stats`) and on itself (`session_feedback_stats`).
 async fn session_result(
     state: &AppState,
     scope: &WorkspaceScope,
@@ -124,9 +125,10 @@ async fn session_result(
             .saturating_add_micros(1),
     };
     let storage = state.storage();
-    let (totals, last) = tokio::join!(
+    let (totals, last, feedback) = tokio::join!(
         storage.project_totals(scope, project.id, &range, true),
         storage.last_run_starts(scope, std::slice::from_ref(&project.id)),
+        storage.project_feedback_stats(scope, project.id, None),
     );
     let totals = totals.map_err(|e| {
         store_error(
@@ -140,6 +142,13 @@ async fn session_result(
             &e,
             orrery_core::error::HasErrorCode::error_code(&e),
             "project stats",
+        )
+    })?;
+    let feedback = feedback.map_err(|e| {
+        store_error(
+            &e,
+            orrery_core::error::HasErrorCode::error_code(&e),
+            "project feedback stats",
         )
     })?;
     if let Value::Object(fields) = &mut session {
@@ -157,8 +166,8 @@ async fn session_result(
             "completion_cost": totals.completion_cost.map(Usd::to_dollars),
             "error_rate": totals.error_rate,
             "last_run_start_time": last.get(&project.id),
-            "feedback_stats": null,
-            "session_feedback_stats": null,
+            "feedback_stats": feedback.runs,
+            "session_feedback_stats": feedback.project,
         });
         if let Value::Object(summary) = summary {
             fields.extend(summary);

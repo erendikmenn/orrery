@@ -601,8 +601,12 @@ As implemented (served by the processes that serve the API, `all` and
   and `total_cost`, over every start time a run of the project can have
   (from its creation minus `ORRERY_INGEST_MAX_START_AGE_DAYS` to now plus
   `ORRERY_INGEST_MAX_START_AHEAD_HOURS`). `last_run_start_time` is the
-  latest run start. `prompt_cost`, `completion_cost`, `first_token_p99`,
-  `feedback_stats` and `session_feedback_stats` are `null` for now.
+  latest run start. `feedback_stats` aggregates the feedback on the
+  project's runs (root or not) and `session_feedback_stats` the feedback
+  on the project itself (summary evaluators' scores), per key as in
+  [data-model.md 10](data-model.md#10-feedback) (`{}` without any).
+  `prompt_cost`, `completion_cost` and `first_token_p99` are `null` for
+  now.
 - List filters: `id` (repeated), `name` (exact), `name_contains` (case
   insensitive), `reference_dataset`, `reference_free` (`true`: no dataset,
   `false`: experiments only), `metadata` (a JSON object every key of which

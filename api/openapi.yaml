@@ -3052,7 +3052,7 @@ components:
           type: [number, 'null']
     ProjectStats:
       type: object
-      required: [project_id, from, to, interval, totals, buckets]
+      required: [project_id, from, to, interval, totals, buckets, feedback_stats, project_feedback_stats]
       properties:
         project_id:
           $ref: '#/components/schemas/Uuid'
@@ -3068,6 +3068,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/StatsBucket'
+        feedback_stats:
+          description: Feedback on the project's runs (root or not, whatever `root_only` says) that started in the range, per key.
+          allOf:
+            - $ref: '#/components/schemas/FeedbackStats'
+        project_feedback_stats:
+          description: Feedback on the project itself (experiment summary scores) over its whole history, per key.
+          allOf:
+            - $ref: '#/components/schemas/FeedbackStats'
 
     FeedbackSourceType:
       type: string

@@ -25,7 +25,9 @@ use async_trait::async_trait;
 use clickhouse::Client;
 use std::collections::HashMap;
 
-use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
+use orrery_core::feedback::{
+    Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback, ProjectFeedbackStats,
+};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::metrics::metrics;
 use orrery_core::page::Page;
@@ -466,6 +468,19 @@ impl Storage for ClickHouseStorage {
         }
         self.bounded("feedback_stats", self.run_feedback_stats(scope, runs))
             .await
+    }
+
+    async fn project_feedback_stats(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        range: Option<&TimeRange>,
+    ) -> Result<ProjectFeedbackStats, StorageError> {
+        self.bounded(
+            "project_feedback_stats",
+            self.read_project_feedback_stats(scope, project_id, range),
+        )
+        .await
     }
 
     async fn ping(&self) -> Result<(), StorageError> {

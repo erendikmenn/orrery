@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
+use orrery_core::feedback::{
+    Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback, ProjectFeedbackStats,
+};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
@@ -356,6 +358,16 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         runs: &[RunLocation],
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError>;
+
+    /// Feedback statistics of a project per key: over the feedback on its
+    /// runs (those that started in `range`, when given) and over the
+    /// feedback on the project itself.
+    async fn project_feedback_stats(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        range: Option<&TimeRange>,
+    ) -> Result<ProjectFeedbackStats, StorageError>;
 
     /// Checks that the engine answers.
     async fn ping(&self) -> Result<(), StorageError>;

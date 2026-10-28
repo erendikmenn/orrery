@@ -21,11 +21,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use orrery_core::feedback::{
     Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackTarget,
-    NewFeedback, StatsAccumulator, StatsGroup, value_label,
+    NewFeedback, ProjectFeedbackStats, StatsAccumulator, StatsGroup, value_label,
 };
 use orrery_core::filter::{CompareOp, ScalarValue, ScoreCondition, ValueCondition};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, WorkspaceScope};
 use orrery_core::page::Page;
+use orrery_core::query::TimeRange;
 use orrery_core::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -617,6 +618,47 @@ impl ClickHouseStorage {
             .map_err(|e| classify(&e))
     }
 
+    /// Feedback statistics of a project: over the feedback on its runs
+    /// (filed under it, or unfiled with a run of it; started in `range`
+    /// when given) and over the feedback on the project itself.
+    pub(crate) async fn read_project_feedback_stats(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        range: Option<&TimeRange>,
+    ) -> Result<ProjectFeedbackStats, StorageError> {
+        let mut params = Params::default();
+        let project = params.bind("UUID", Value::Text(project_id.to_string()));
+        let projects = format!("({project})");
+        let runs = of_projects(&mut params, &projects, range.map(|r| (r.from, r.to)));
+        let sql = format!(
+            "SELECT toString(target) AS group, {GROUP_AGGREGATES} \
+             FROM {TABLE} FINAL \
+             WHERE workspace_id = {{ws:UUID}} \
+               AND ((target = 'run' AND {runs}) \
+                 OR (target = 'project' AND project_id = {project} \
+                     AND run_start_time = {NO_TIME})) \
+             GROUP BY target, key, value"
+        );
+        let groups = params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .fetch_all::<FeedbackGroup>()
+            .await
+            .map_err(|e| classify(&e))?;
+        let (mut on_runs, mut on_project) = (StatsAccumulator::new(), StatsAccumulator::new());
+        for group in &groups {
+            match group.group.as_str() {
+                "project" => group.add_to(&mut on_project),
+                _ => group.add_to(&mut on_runs),
+            }
+        }
+        Ok(ProjectFeedbackStats {
+            runs: on_runs.finish(),
+            project: on_project.finish(),
+        })
+    }
+
     /// Feedback statistics per run.
     pub(crate) async fn run_feedback_stats(
         &self,
@@ -641,8 +683,6 @@ impl ClickHouseStorage {
 
 #[cfg(test)]
 mod tests {
-    use orrery_core::query::TimeRange;
-
     use super::*;
 
     #[test]

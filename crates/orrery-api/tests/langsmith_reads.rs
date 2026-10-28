@@ -15,7 +15,9 @@
 mod support;
 
 use axum::http::{Method, StatusCode};
-use orrery_core::ids::RunId;
+use orrery_core::feedback::{NewFeedback, Score};
+use orrery_core::ids::{FeedbackId, RunId};
+use orrery_storage::Storage as _;
 use serde_json::{Value, json};
 use support::{Fixture, ago, request, send};
 
@@ -130,6 +132,26 @@ async fn sessions_are_created_read_listed_patched_and_deleted() {
     assert_eq!(answer.body["latency_p50"], 1.5);
     assert_eq!(answer.body["error_rate"], 0.0);
     assert!(answer.body["last_run_start_time"].is_string());
+    assert_eq!(answer.body["feedback_stats"], json!({}));
+    assert_eq!(answer.body["session_feedback_stats"], json!({}));
+    // Feedback on the run and on the session itself (summary scores).
+    let mut on_run = NewFeedback::new(FeedbackId::new_v7(), "correctness");
+    on_run.run_id = Some(run);
+    on_run.score = Some(Score::Bool(true));
+    let mut summary = NewFeedback::new(FeedbackId::new_v7(), "precision");
+    summary.project_id = Some(id.parse().unwrap());
+    summary.score = Some(Score::Number(0.5));
+    f.ch.storage
+        .create_feedback(&f.scope, vec![on_run, summary])
+        .await
+        .unwrap();
+    let answer = send(
+        &router,
+        request(Method::GET, &format!("{uri}?include_stats=true"), key, None),
+    )
+    .await;
+    assert_eq!(answer.body["feedback_stats"]["correctness"]["avg"], 1.0);
+    assert_eq!(answer.body["session_feedback_stats"]["precision"]["n"], 1);
     let answer = send(
         &router,
         request(

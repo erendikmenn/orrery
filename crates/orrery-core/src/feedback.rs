@@ -427,6 +427,16 @@ pub struct KeyStats {
 /// Feedback statistics per key.
 pub type FeedbackStats = BTreeMap<String, KeyStats>;
 
+/// Feedback statistics of a project.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectFeedbackStats {
+    /// Over the feedback on the project's runs.
+    pub runs: FeedbackStats,
+    /// Over the feedback on the project itself (experiment summary
+    /// scores).
+    pub project: FeedbackStats,
+}
+
 /// The label of a feedback value in [`KeyStats::values`]: a string as is,
 /// other values as compact JSON, `null` none.
 pub fn value_label(value: &Value) -> Option<String> {

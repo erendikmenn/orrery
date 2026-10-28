@@ -16,6 +16,7 @@ use orrery_core::error::{ErrorCode, ValidationError};
 use orrery_core::ids::{DatasetId, ProjectId, WorkspaceScope};
 use orrery_core::page::{default_page_size, validate_limit};
 use orrery_core::patch::{self, Patch};
+use orrery_core::query::TimeRange;
 use orrery_core::stats::{StatsInterval, StatsQuery};
 use orrery_core::time::Timestamp;
 use orrery_meta::{
@@ -319,9 +320,21 @@ pub async fn stats(
         root_only: params.root_only,
     };
     query.validate()?;
-    let project_stats = state
-        .storage()
-        .project_stats(tenant.scope(), project.id, &query)
-        .await?;
-    Ok(Json(project_stats).into_response())
+    let storage = state.storage();
+    let range = TimeRange {
+        from: query.from,
+        to: query.to,
+    };
+    let (project_stats, feedback) = tokio::join!(
+        storage.project_stats(tenant.scope(), project.id, &query),
+        storage.project_feedback_stats(tenant.scope(), project.id, Some(&range)),
+    );
+    let (project_stats, feedback) = (project_stats?, feedback?);
+    let Ok(Value::Object(mut body)) = serde_json::to_value(&project_stats) else {
+        tracing::error!("project stats did not serialize to an object");
+        return Err(ApiError::new(ErrorCode::Internal, "internal error"));
+    };
+    body.insert("feedback_stats".to_owned(), json!(feedback.runs));
+    body.insert("project_feedback_stats".to_owned(), json!(feedback.project));
+    Ok(Json(Value::Object(body)).into_response())
 }
