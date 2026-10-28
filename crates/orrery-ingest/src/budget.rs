@@ -1,12 +1,23 @@
 //! The memory budget of requests in flight.
 //!
 //! Every request holds what it reads and decodes until it is
-//! acknowledged: its raw body (the archive stores it as received) and its
-//! decoded JSON. A request reserves budget for those bytes as it reads
-//! them, waiting up to [`MemoryBudget::wait`] for space; a request that
-//! cannot get it is answered 429 with `Retry-After`, so the process's
-//! memory stays bounded however many clients send at once. The
-//! reservation is released when the request ends.
+//! acknowledged: its raw body (the archive stores it as received), its
+//! decoded body and what that decodes into. A request reserves budget for
+//! those bytes as it reads and decodes them, waiting up to
+//! [`MemoryBudget::wait`] for space; a request that cannot get it is
+//! answered 429 with `Retry-After`, so the process's memory stays bounded
+//! however many clients send at once. The reservation is released when
+//! the request ends.
+//!
+//! **No livelock.** A request grows its reservation while it holds what it
+//! has already reserved. If every request waited for more while holding
+//! its part, a budget shared by more demand than it holds would leave all
+//! of them waiting for each other until they all failed. So a request
+//! that holds nothing waits in line (the semaphore is fair), but at most
+//! one request at a time waits for more while holding budget: any other
+//! request that would have to fails at once with
+//! [`IngestError::Overloaded`] and releases what it holds, which lets the
+//! waiting one finish.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +36,8 @@ const STEP_BYTES: usize = 1024 * 1024;
 #[derive(Clone, Debug)]
 pub struct MemoryBudget {
     semaphore: Arc<Semaphore>,
+    /// The one turn to wait for more while holding budget.
+    growing: Arc<Semaphore>,
     permits: u32,
     wait: Duration,
 }
@@ -35,6 +48,7 @@ impl MemoryBudget {
         let permits = u32::try_from(bytes.div_ceil(PERMIT_BYTES).max(1)).unwrap_or(u32::MAX);
         Self {
             semaphore: Arc::new(Semaphore::new(permits as usize)),
+            growing: Arc::new(Semaphore::new(1)),
             permits,
             wait,
         }
@@ -81,8 +95,9 @@ impl Reservation {
 
     /// Makes sure at least `total` bytes are reserved, waiting for space
     /// up to the budget's wait. Fails with [`IngestError::Overloaded`]
-    /// when no space frees up in time, and with
-    /// [`IngestError::BodyTooLarge`] for more than the whole budget.
+    /// when no space frees up in time, or at once when it holds budget,
+    /// has to wait for more and another request already waits so; and
+    /// with [`IngestError::BodyTooLarge`] for more than the whole budget.
     pub async fn ensure(&mut self, total: usize) -> Result<(), IngestError> {
         if total <= self.reserved {
             return Ok(());
@@ -95,11 +110,30 @@ impl Reservation {
         let have = self.reserved / PERMIT_BYTES;
         let want = target.div_ceil(PERMIT_BYTES);
         let more = u32::try_from(want - have).map_err(|_| IngestError::BodyTooLarge { limit })?;
-        let acquire = Arc::clone(&self.budget.semaphore).acquire_many_owned(more);
-        let permit = match tokio::time::timeout(self.budget.wait, acquire).await {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) => return Err(IngestError::Unavailable("ingest")),
-            Err(_) => return Err(IngestError::Overloaded),
+        let semaphore = &self.budget.semaphore;
+        let permit = match Arc::clone(semaphore).try_acquire_many_owned(more) {
+            Ok(permit) => permit,
+            Err(tokio::sync::TryAcquireError::Closed) => {
+                return Err(IngestError::Unavailable("ingest"));
+            }
+            Err(tokio::sync::TryAcquireError::NoPermits) => {
+                // Waiting while holding budget: one request at a time.
+                let _turn = if self.permit.is_some() {
+                    Some(
+                        Arc::clone(&self.budget.growing)
+                            .try_acquire_owned()
+                            .map_err(|_| IngestError::Overloaded)?,
+                    )
+                } else {
+                    None
+                };
+                let acquire = Arc::clone(semaphore).acquire_many_owned(more);
+                match tokio::time::timeout(self.budget.wait, acquire).await {
+                    Ok(Ok(permit)) => permit,
+                    Ok(Err(_)) => return Err(IngestError::Unavailable("ingest")),
+                    Err(_) => return Err(IngestError::Overloaded),
+                }
+            }
         };
         match &mut self.permit {
             Some(held) => held.merge(permit),
@@ -147,6 +181,42 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(5)).await;
         drop(a);
         assert_eq!(waiter.await.unwrap().unwrap(), MIB);
+    }
+
+    #[tokio::test]
+    async fn requests_that_hold_budget_never_all_wait_for_each_other() {
+        // Two requests hold half the budget each and both need more: if
+        // both waited, neither would get it before the wait ran out.
+        let budget = MemoryBudget::new(4 * MIB, Duration::from_secs(2));
+        let mut a = budget.reservation();
+        let mut b = budget.reservation();
+        a.ensure(2 * MIB).await.unwrap();
+        b.ensure(2 * MIB).await.unwrap();
+        let started = std::time::Instant::now();
+        let a_grows = tokio::spawn(async move { a.ensure(3 * MIB).await.map(|()| a) });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // The second one to need more while holding gives up at once...
+        assert!(matches!(
+            b.ensure(3 * MIB).await,
+            Err(IngestError::Overloaded)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // ...and what it releases lets the first one finish.
+        drop(b);
+        let a = a_grows.await.unwrap().unwrap();
+        assert_eq!(a.reserved(), 3 * MIB);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // A request that holds nothing still waits in line.
+        let waiter = tokio::spawn({
+            let budget = budget.clone();
+            async move {
+                let mut c = budget.reservation();
+                c.ensure(2 * MIB).await.map(|()| c.reserved())
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(a);
+        assert_eq!(waiter.await.unwrap().unwrap(), 2 * MIB);
     }
 
     #[tokio::test]

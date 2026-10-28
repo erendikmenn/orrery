@@ -28,6 +28,9 @@ use crate::error::IngestError;
 
 /// The size of decoded chunks handed to the multipart parser.
 const DECODED_CHUNK_BYTES: usize = 64 * 1024;
+/// The longest a body refused for lack of memory is read on (and
+/// discarded) so that its client gets the 429.
+const DRAIN_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Size limits of request bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +106,9 @@ where
             if length > limit {
                 return Err(too_large());
             }
-            reservation.ensure(length).await?;
+            if let Err(err) = reservation.ensure(length).await {
+                return Err(refuse(stream, err, limits, 0).await);
+            }
             length
         }
         None => 0,
@@ -119,10 +124,42 @@ where
         if total > limit {
             return Err(too_large());
         }
-        reservation.ensure(total).await?;
+        if let Err(err) = reservation.ensure(total).await {
+            return Err(refuse(stream, err, limits, total).await);
+        }
         body.extend_from_slice(&chunk);
     }
     Ok(body.freeze())
+}
+
+/// Refuses a body with `err` after `read` bytes of it. A body refused for
+/// lack of room (429) is first read to its end and discarded, within the
+/// body limit and [`DRAIN_DEADLINE`]: a client still sending would
+/// otherwise see the connection close under it (a broken pipe) instead of
+/// the 429 and its `Retry-After`. Nothing read is held.
+async fn refuse<S, E>(
+    mut stream: S,
+    err: IngestError,
+    limits: BodyLimits,
+    read: usize,
+) -> IngestError
+where
+    S: Stream<Item = Result<Bytes, E>> + Unpin,
+{
+    if !matches!(err, IngestError::Overloaded) {
+        return err;
+    }
+    let mut read = read;
+    let drained = tokio::time::timeout(DRAIN_DEADLINE, async {
+        while read <= limits.max_body_bytes {
+            match tokio::time::timeout(limits.idle_timeout, stream.next()).await {
+                Ok(Some(Ok(chunk))) => read = read.saturating_add(chunk.len()),
+                _ => break,
+            }
+        }
+    });
+    let _ = drained.await;
+    err
 }
 
 /// A stream of decoded chunks that fails once more than `limit` bytes
@@ -197,8 +234,12 @@ pub fn decode_stream(
 
 /// The whole decoded body (for the JSON endpoints), at most
 /// `limits.max_decoded_bytes`, charged to `reservation` on top of `held`
-/// bytes as it is decoded: once for the decoded bytes and once for what
-/// they decode into. An uncompressed body is returned as is.
+/// bytes: once for the decoded bytes and once for what they decode into.
+/// An uncompressed body is returned as is. A compressed one is decoded
+/// twice: first only to measure it, so the request reserves what it needs
+/// in one step instead of growing its reservation chunk by chunk while
+/// holding it ([`crate::budget`]), then into a buffer of exactly that
+/// size.
 pub async fn decode_to_bytes(
     raw: Bytes,
     encoding: ContentEncoding,
@@ -214,15 +255,19 @@ pub async fn decode_to_bytes(
         reservation.ensure(held.saturating_add(raw.len())).await?;
         return Ok(raw);
     }
-    let mut decoded = BytesMut::new();
+    let mut size: usize = 0;
+    let mut measure = decode_stream(raw.clone(), encoding, limits);
+    while let Some(chunk) = measure.next().await {
+        size = size.saturating_add(chunk?.len());
+        tokio::task::coop::consume_budget().await;
+    }
+    reservation
+        .ensure(held.saturating_add(size.saturating_mul(2)))
+        .await?;
+    let mut decoded = BytesMut::with_capacity(size);
     let mut chunks = decode_stream(raw, encoding, limits);
     while let Some(chunk) = chunks.next().await {
-        let chunk = chunk?;
-        let total = decoded.len() + chunk.len();
-        reservation
-            .ensure(held.saturating_add(total.saturating_mul(2)))
-            .await?;
-        decoded.extend_from_slice(&chunk);
+        decoded.extend_from_slice(&chunk?);
         tokio::task::coop::consume_budget().await;
     }
     Ok(decoded.freeze())
@@ -351,6 +396,59 @@ mod tests {
             read_raw(Box::pin(stalled), None, quick, &mut reservation).await,
             Err(IngestError::BodyStalled)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_body_refused_for_lack_of_room_is_read_to_its_end_first() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let budget = MemoryBudget::new(1 << 20, Duration::from_millis(10));
+        let mut full = budget.reservation();
+        full.ensure(1 << 20).await.unwrap();
+        let polled = Arc::new(AtomicUsize::new(0));
+        let chunks = || {
+            let polled = Arc::clone(&polled);
+            stream::iter((0..5).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![0_u8; 1_000]))))
+                .inspect(move |_| {
+                    polled.fetch_add(1, Ordering::Relaxed);
+                })
+        };
+        for content_length in [None, Some(5_000)] {
+            polled.store(0, Ordering::Relaxed);
+            let mut reservation = budget.reservation();
+            let result = read_raw(
+                Box::pin(chunks()),
+                content_length,
+                BodyLimits::default(),
+                &mut reservation,
+            )
+            .await;
+            assert!(matches!(result, Err(IngestError::Overloaded)), "{result:?}");
+            assert_eq!(polled.load(Ordering::Relaxed), 5, "{content_length:?}");
+            assert_eq!(reservation.reserved(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn compressed_bodies_are_reserved_in_one_step() {
+        let data = vec![b'x'; 5 << 20];
+        let budget = MemoryBudget::new(64 << 20, Duration::from_millis(10));
+        let mut reservation = budget.reservation();
+        let decoded = decode_to_bytes(
+            Bytes::from(zstd(&data)),
+            ContentEncoding::Zstd,
+            BodyLimits::default(),
+            &mut reservation,
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(decoded.len(), data.len());
+        // Twice the decoded size, not more (the buffer had its exact
+        // size from the start).
+        assert!(reservation.reserved() >= 2 * data.len());
+        assert!(reservation.reserved() < 2 * data.len() + (1 << 20));
     }
 
     #[tokio::test]

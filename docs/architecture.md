@@ -348,9 +348,16 @@ sequenceDiagram
   and are never held. The raw body and the decoded JSON are reserved from
   a process-wide budget (`ORRERY_INGEST_BUFFER_BYTES`) as they are read; a
   request that finds no room within `ORRERY_INGEST_BUFFER_WAIT_MS` is
-  answered 429 with `Retry-After`, and a body whose next chunk does not
-  arrive within 30 s is abandoned (400), so a stalled client cannot hold
-  its reservation. Decompression stops at
+  answered 429 with `Retry-After` (after its body is read to the end and
+  discarded, so the client gets the answer instead of a broken pipe), and
+  a body whose next chunk does not arrive within 30 s is abandoned (400),
+  so a stalled client cannot hold its reservation. A request that holds
+  nothing waits in line for room, but at most one request at a time
+  waits for more while holding some: any other that would have to is
+  answered 429 at once and releases what it holds, so requests that
+  together want more than the budget never all wait for each other
+  (livelock). A compressed JSON body is decompressed once to measure it,
+  then reserved in one step and decompressed into a buffer of that size. Decompression stops at
   `ORRERY_INGEST_MAX_DECODED_BYTES` (413), and a zstd frame may not ask
   for a window over 8 MiB (what levels 1 to 19 use; 422 otherwise).
   What a body decodes into is not proportional to its bytes (a 3-byte

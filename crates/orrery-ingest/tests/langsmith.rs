@@ -1073,3 +1073,54 @@ async fn operations_are_capped_and_charged_before_they_are_decoded() {
     );
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn concurrent_requests_larger_than_the_budget_still_make_progress() {
+    // Eight compressed batches of 10 MiB decoded each (about 20 MiB
+    // reserved each) against a budget of 64 MiB: three fit at once.
+    let h = Harness::with_config(IngestConfig {
+        buffer_bytes: 64 << 20,
+        buffer_wait: Duration::from_secs(10),
+        ..IngestConfig::default()
+    })
+    .await;
+    let start = now_minus(5);
+    let bodies: Vec<Vec<u8>> = (0..8)
+        .map(|_| {
+            let id = RunId::new_v7();
+            let body = json!({"post": [{
+                "id": id.to_string(), "trace_id": id.to_string(),
+                "dotted_order": dotted_order(None, start, id), "start_time": rfc(start),
+                "inputs": {"text": "x".repeat(10 << 20)},
+            }]});
+            zstd(&bytes(&body))
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let results = futures_util::future::join_all(bodies.iter().map(|body| {
+        h.ingest.batch(
+            h.info(
+                "/langsmith/runs/batch",
+                Some("application/json"),
+                Some("zstd"),
+            ),
+            chunked(body),
+        )
+    }))
+    .await;
+    let accepted = results.iter().filter(|r| r.is_ok()).count();
+    let overloaded = results
+        .iter()
+        .filter(|r| matches!(r, Err(IngestError::Overloaded)))
+        .count();
+    assert_eq!(accepted + overloaded, 8, "{results:?}");
+    assert!(accepted >= 3, "{accepted} accepted");
+    // Nobody waited the whole wait for the others.
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    h.drop().await;
+}
