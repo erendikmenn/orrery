@@ -24,12 +24,15 @@ const TURNS_CURSOR: &str = "turns1";
 /// The thread id is selected as `thread`: a `thread_id` alias would
 /// replace the column in the `WHERE` clause too (ClickHouse resolves
 /// aliases there), turning `isNotNull(thread_id)` into a tautology.
+/// The first and last turns are named by id; their previews are merged
+/// afterwards for the page's threads alone (late materialization), not
+/// for every run in the range.
 const THREAD_AGGREGATES: &str = "assumeNotNull(thread_id) AS thread, \
     count() AS turn_count, countIf(status = 'error') AS error_count, \
     min(start_time) AS first_start_time, max(start_time) AS last_start_time, \
     max(end_time) AS last_end_time, \
-    argMin(inputs_preview, (start_time, run_id)) AS first_inputs_preview, \
-    argMax(outputs_preview, (start_time, run_id)) AS last_outputs_preview, \
+    argMin(run_id, (start_time, run_id)) AS first_run, \
+    argMax(run_id, (start_time, run_id)) AS last_run, \
     groupArray(toString(run_id)) AS turn_runs, groupArray(toString(trace_id)) AS turn_traces";
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
@@ -40,8 +43,10 @@ struct ThreadRow {
     first_start_time: i64,
     last_start_time: i64,
     last_end_time: Option<i64>,
-    first_inputs_preview: Option<String>,
-    last_outputs_preview: Option<String>,
+    #[serde(with = "clickhouse::serde::uuid")]
+    first_run: Uuid,
+    #[serde(with = "clickhouse::serde::uuid")]
+    last_run: Uuid,
     /// The run ids of the turns, aligned with `turn_traces`.
     turn_runs: Vec<String>,
     turn_traces: Vec<String>,
@@ -57,6 +62,21 @@ struct Turn {
 /// How many ids one follow-up query sends as a parameter (parameters
 /// travel in the request URL).
 const IDS_PER_QUERY: usize = 5_000;
+
+/// The previews of a first or last turn.
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct PreviewRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    run_id: Uuid,
+    inputs_preview: Option<String>,
+    outputs_preview: Option<String>,
+}
+
+/// The first and last turn of a thread, whose previews it shows.
+struct Ends {
+    first: (Timestamp, Uuid),
+    last: (Timestamp, Uuid),
+}
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct TraceUsageRow {
@@ -86,8 +106,12 @@ fn nanos(sum: i128) -> Usd {
 }
 
 impl ThreadRow {
-    /// The summary and the turns of the thread.
-    fn split(self, project_id: ProjectId) -> Result<(ThreadSummary, Vec<Turn>), StorageError> {
+    /// The summary (without previews), the turns and the first and last
+    /// turn of the thread.
+    fn split(
+        self,
+        project_id: ProjectId,
+    ) -> Result<(ThreadSummary, Vec<Turn>, Ends), StorageError> {
         let turns = self
             .turn_runs
             .iter()
@@ -104,6 +128,13 @@ impl ThreadRow {
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
+        let ends = Ends {
+            first: (
+                Timestamp::from_micros(self.first_start_time),
+                self.first_run,
+            ),
+            last: (Timestamp::from_micros(self.last_start_time), self.last_run),
+        };
         let summary = ThreadSummary {
             thread_id: self.thread,
             project_id,
@@ -114,11 +145,11 @@ impl ThreadRow {
             last_end_time: self.last_end_time.map(Timestamp::from_micros),
             total_tokens: None,
             total_cost: None,
-            first_inputs_preview: self.first_inputs_preview,
-            last_outputs_preview: self.last_outputs_preview,
+            first_inputs_preview: None,
+            last_outputs_preview: None,
             feedback_stats: BTreeMap::new(),
         };
-        Ok((summary, turns))
+        Ok((summary, turns, ends))
     }
 }
 
@@ -177,14 +208,17 @@ impl ClickHouseStorage {
             .map_err(|e| classify(&e))?;
         let mut items = Vec::with_capacity(rows.len());
         let mut turns = Vec::new();
+        let mut ends = Vec::with_capacity(rows.len());
         for row in rows.into_iter().take(query.limit as usize + 1) {
-            let (summary, mut thread_turns) = row.split(project_id)?;
+            let (summary, mut thread_turns, thread_ends) = row.split(project_id)?;
             items.push(summary);
             turns.append(&mut thread_turns);
+            ends.push(thread_ends);
         }
         let limit = query.limit as usize;
         let next_cursor = if items.len() > limit {
             items.truncate(limit);
+            ends.truncate(limit);
             items.last().map(|last| {
                 cursor::encode(
                     THREADS_CURSOR,
@@ -197,9 +231,59 @@ impl ClickHouseStorage {
         } else {
             None
         };
+        self.add_previews(scope, project_id, &ends, &mut items)
+            .await?;
         self.add_totals_and_feedback(scope, project_id, query.time_range.from, &turns, &mut items)
             .await?;
         Ok(Page { items, next_cursor })
+    }
+
+    /// The first turn's inputs preview and the last turn's outputs preview
+    /// of each thread (`ends` aligned with `threads`), merged for those
+    /// runs alone.
+    async fn add_previews(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        ends: &[Ends],
+        threads: &mut [ThreadSummary],
+    ) -> Result<(), StorageError> {
+        let keys = ends.iter().flat_map(|e| [e.first, e.last]);
+        let (Some(from), Some(to)) = (
+            keys.clone().map(|(start, _)| start).min(),
+            keys.clone().map(|(start, _)| start).max(),
+        ) else {
+            return Ok(());
+        };
+        let runs: Vec<String> = keys.map(|(_, run)| run.to_string()).collect();
+        let mut params = Params::default();
+        let project = params.bind("UUID", Value::Text(project_id.to_string()));
+        let from = params.time(from);
+        let to = params.time(to);
+        let list = params.bind("Array(UUID)", Value::TextList(runs));
+        let sql = format!(
+            "SELECT run_id, inputs_preview, outputs_preview \
+             FROM runs_merged(workspace_id = {{ws:UUID}}) \
+             WHERE project_id = {project} AND start_time >= {from} AND start_time <= {to} \
+               AND run_id IN {list}"
+        );
+        let rows = params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .fetch_all::<PreviewRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        let previews: HashMap<Uuid, PreviewRow> =
+            rows.into_iter().map(|row| (row.run_id, row)).collect();
+        for (thread, ends) in threads.iter_mut().zip(ends) {
+            thread.first_inputs_preview = previews
+                .get(&ends.first.1)
+                .and_then(|row| row.inputs_preview.clone());
+            thread.last_outputs_preview = previews
+                .get(&ends.last.1)
+                .and_then(|row| row.outputs_preview.clone());
+        }
+        Ok(())
     }
 
     async fn add_totals_and_feedback(
@@ -317,8 +401,15 @@ impl ClickHouseStorage {
         let Some(row) = row else {
             return Ok(None);
         };
-        let (mut thread, all_turns) = row.split(project_id)?;
+        let (mut thread, all_turns, ends) = row.split(project_id)?;
         let first_start = thread.first_start_time;
+        self.add_previews(
+            scope,
+            project_id,
+            std::slice::from_ref(&ends),
+            std::slice::from_mut(&mut thread),
+        )
+        .await?;
         self.add_totals_and_feedback(
             scope,
             project_id,
