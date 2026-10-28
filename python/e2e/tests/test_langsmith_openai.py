@@ -1,11 +1,13 @@
-"""A real LLM call through OpenRouter, traced with langsmith's wrap_openai
-(docs/contracts/langsmith-compat.md section 12, test 1; ADR 0008).
+"""Real LLM calls through OpenRouter, traced with langsmith's wrap_openai
+(docs/contracts/langsmith-compat.md section 12, test 1; ADR 0008): one
+plain, one streamed.
 
-Skips without ``OPENROUTER_API_KEY``. One call of a few tokens.
+Skip without ``OPENROUTER_API_KEY``. Each call is a few tokens.
 """
 
 from __future__ import annotations
 
+import datetime
 import uuid
 
 import pytest
@@ -86,3 +88,57 @@ def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
     tree = api.trace(orrery_endpoint, root_id)
     assert [r["id"] for r in tree["runs"]] == [str(root_id), str(llm_id)]
     assert tree["total_tokens"] == llm.total_tokens
+
+
+def test_a_streamed_openrouter_call_records_its_first_token(
+    orrery_endpoint: str, openrouter_api_key: str
+) -> None:
+    client = ls.client(orrery_endpoint)
+    project = ls.unique_project("openrouter-stream")
+    openai = wrap_openai(OpenAI(base_url=OPENROUTER_BASE_URL, api_key=openrouter_api_key))
+    root_id, llm_id = uuid.uuid4(), uuid.uuid4()
+
+    @traceable(name="ask-streaming")
+    def ask() -> str:
+        stream = openai.chat.completions.create(
+            model=llm_model(),
+            messages=[{"role": "user", "content": "Reply with the single word: ok"}],
+            max_tokens=5,
+            stream=True,
+            stream_options={"include_usage": True},
+            langsmith_extra={"run_id": llm_id},
+        )
+        return "".join(chunk.choices[0].delta.content or "" for chunk in stream if chunk.choices)
+
+    started = datetime.datetime.now(datetime.UTC)
+    with tracing_context(enabled=True, client=client, project_name=project):
+        ask(langsmith_extra={"run_id": root_id})
+    client.flush()
+
+    # The wrapper records the first streamed token as a `new_token`
+    # event; orrery derives the run's first_token_time from it.
+    llm = client.read_run(llm_id)
+    assert llm.status == "success"
+    assert llm.first_token_time is not None
+    assert llm.start_time <= llm.first_token_time <= llm.end_time
+    stored = api.run(orrery_endpoint, llm_id)
+    assert stored["first_token_time"] is not None
+    assert stored["total_tokens"] == llm.total_tokens
+
+    # The project's statistics over every run report the time to first
+    # token of the streamed call.
+    now = datetime.datetime.now(datetime.UTC)
+    stats = api.get(
+        orrery_endpoint,
+        f"/projects/{stored['project_id']}/stats",
+        **{
+            "from": (started - datetime.timedelta(minutes=5)).isoformat(),
+            "to": (now + datetime.timedelta(minutes=5)).isoformat(),
+            "root_only": "false",
+        },
+    )
+    first_token_ms = stats["totals"]["first_token_p50_ms"]
+    assert first_token_ms is not None
+    assert first_token_ms > 0
+    expected = (llm.first_token_time - llm.start_time).total_seconds() * 1000
+    assert first_token_ms == pytest.approx(expected, abs=1)
