@@ -604,3 +604,189 @@ async fn experiments_are_listed_read_and_compared() {
     assert_eq!(runner.status, StatusCode::NOT_IMPLEMENTED);
     f.drop().await;
 }
+
+/// A JSON value nested `depth` levels (objects and arrays in turn).
+fn nested(depth: usize) -> Value {
+    let mut value = json!("leaf");
+    for level in 0..depth {
+        value = if level % 2 == 0 {
+            json!([value])
+        } else {
+            json!({"k": value})
+        };
+    }
+    value
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deeply_nested_feedback_reads_back_everywhere() {
+    // Every read, update and delete handles what a write accepted: values
+    // nest up to 1,000 levels in a body (langsmith-compat 2.5), deeper
+    // than serde_json's own limit of 128.
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (dataset_id, versions) = dataset(&f, &router, &[1]).await;
+    let experiment_id = experiment(&f, &router, "deep", &dataset_id, json!({})).await;
+    let mut posts = Vec::new();
+    let run = target_run("deep", &versions[0][0], 30, Some("yes"), 3, &mut posts);
+    f.ingest_batch(&router, &json!({"post": posts})).await;
+
+    // The body nests one level more than its value, and the source
+    // metadata two: 998 levels are the deepest a value can have.
+    let mut ids = Vec::new();
+    for depth in [127, 128, 254, 500] {
+        let id = uuid::Uuid::new_v4().to_string();
+        call(
+            &f,
+            &router,
+            Method::POST,
+            "/langsmith/feedback",
+            Some(
+                &json!({"id": id, "run_id": run.to_string(), "trace_id": run.to_string(),
+                "session_id": experiment_id, "key": format!("deep-{depth}"), "score": 1,
+                "value": nested(depth), "correction": nested(depth), "extra": nested(depth),
+                "comment": "c",
+                "feedback_source": {"type": "model", "metadata": nested(depth)}}),
+            ),
+            StatusCode::OK,
+        )
+        .await;
+        let read = call(
+            &f,
+            &router,
+            Method::GET,
+            &format!("/langsmith/feedback/{id}"),
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(read["value"], nested(depth), "depth {depth}");
+        assert_eq!(read["correction"], nested(depth));
+        assert_eq!(read["extra"], nested(depth));
+        assert_eq!(read["feedback_source"]["metadata"], nested(depth));
+        ids.push(id);
+    }
+    // A body nested deeper than 1,000 levels is refused at the write.
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback",
+        Some(
+            &json!({"id": uuid::Uuid::new_v4().to_string(), "run_id": run.to_string(),
+            "key": "too-deep", "value": nested(1_000)}),
+        ),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    // The lists: by run, by project and of the whole workspace.
+    for uri in [
+        format!("/langsmith/feedback?run={run}"),
+        format!("/langsmith/feedback?session={experiment_id}"),
+        "/langsmith/feedback?limit=10".to_owned(),
+        format!("/api/v1/feedback?run_id={run}"),
+    ] {
+        let listed = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+        let items = listed
+            .as_array()
+            .or_else(|| listed["items"].as_array())
+            .unwrap();
+        assert_eq!(items.len(), 4, "{uri}");
+    }
+    // The stats that count the values: the run's, the project's, the
+    // experiment's and the comparison's.
+    let run_read = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/langsmith/runs/{run}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(run_read["feedback_stats"]["deep-500"]["n"], 1);
+    let session = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/langsmith/sessions/{experiment_id}?include_stats=true"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(session["feedback_stats"]["deep-127"]["n"], 1);
+    let read = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/experiments/{experiment_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(read["aggregates"]["feedback_stats"]["deep-254"]["n"], 1);
+    let page = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments/compare",
+        Some(&json!({"experiment_ids": [experiment_id]})),
+        StatusCode::OK,
+    )
+    .await;
+    let entries = &page["rows"][0]["results"][&experiment_id][0]["feedback"];
+    assert_eq!(entries["deep-128"][0]["value"], nested(128));
+
+    // Updates, deletes and re-creates read the stored row first.
+    let (first, second, third) = (&ids[0], &ids[1], &ids[2]);
+    let patched = call(
+        &f,
+        &router,
+        Method::PATCH,
+        &format!("/langsmith/feedback/{first}"),
+        Some(&json!({"comment": "patched"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(patched["comment"], "patched");
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/langsmith/feedback/{second}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/feedback/{}", ids[3]),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback",
+        Some(&json!({"id": third, "run_id": run.to_string(), "key": "deep-254", "value": 1})),
+        StatusCode::OK,
+    )
+    .await;
+    let listed = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/langsmith/feedback?run={run}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    f.drop().await;
+}

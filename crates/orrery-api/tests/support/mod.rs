@@ -170,13 +170,25 @@ pub async fn send(router: &Router, request: Request<Body>) -> Answer {
         .await
         .unwrap()
         .to_vec();
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let body = parse_any_depth(&bytes).unwrap_or(Value::Null);
     Answer {
         status,
         headers,
         body,
         bytes,
     }
+}
+
+/// A JSON body at any nesting: a response wraps values nested up to the
+/// 1,000 levels a write accepts in a few levels more, deeper than
+/// `serde_json`'s default limit of 128.
+fn parse_any_depth(bytes: &[u8]) -> Option<Value> {
+    use serde::Deserialize as _;
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    deserializer.disable_recursion_limit();
+    let value = Value::deserialize(&mut deserializer).ok()?;
+    deserializer.end().ok()?;
+    Some(value)
 }
 
 /// A request with an optional JSON body and the given API key.

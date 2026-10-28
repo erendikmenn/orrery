@@ -619,7 +619,7 @@ impl ClickHouseStorage {
                 let value = row
                     .value
                     .as_deref()
-                    .map(serde_json::from_str)
+                    .map(orrery_core::json::parse)
                     .transpose()
                     .map_err(|_| {
                         StorageError::Corrupt("a feedback value is not JSON".to_owned())

@@ -252,9 +252,11 @@ fn json_text(value: Option<&serde_json::Value>) -> Option<String> {
     value.map(serde_json::Value::to_string)
 }
 
+/// A stored JSON text, parsed at any nesting a write accepts
+/// ([`orrery_core::json::MAX_DEPTH`], not `serde_json`'s 128).
 fn parse_json(text: Option<&str>, column: &str) -> Result<Option<serde_json::Value>, StorageError> {
     text.map(|t| {
-        serde_json::from_str(t)
+        orrery_core::json::parse(t)
             .map_err(|_| StorageError::Corrupt(format!("feedback.{column} is not JSON")))
     })
     .transpose()

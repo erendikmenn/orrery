@@ -210,7 +210,7 @@ pub(crate) const GROUP_AGGREGATES: &str = "key, value, count() AS n, countIf(isN
 /// The label of a stored value (JSON text) in feedback stats.
 pub(crate) fn stored_label(value: Option<&str>) -> Option<String> {
     let text = value?;
-    serde_json::from_str(text)
+    orrery_core::json::parse(text)
         .ok()
         .and_then(|value| value_label(&value))
 }
