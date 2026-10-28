@@ -63,8 +63,10 @@ impl IngestCounters {
         self.accepted.fetch_add(n as u64, Ordering::Relaxed);
     }
 
-    pub(crate) fn rejected(&self, reason: RejectReason) {
-        self.rejected[reason.index()].fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn rejected_n(&self, reason: RejectReason, n: usize) {
+        if n > 0 {
+            self.rejected[reason.index()].fetch_add(n as u64, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn duplicates(&self, n: usize) {
@@ -108,9 +110,9 @@ mod tests {
         let counters = IngestCounters::default();
         counters.request();
         counters.accepted(3);
-        counters.rejected(RejectReason::OutOfWindow);
-        counters.rejected(RejectReason::OutOfWindow);
-        counters.rejected(RejectReason::InvalidJson);
+        counters.rejected_n(RejectReason::OutOfWindow, 2);
+        counters.rejected_n(RejectReason::InvalidJson, 1);
+        counters.rejected_n(RejectReason::InvalidId, 0);
         counters.duplicates(1);
         counters.deferred(2);
         counters.unresolved_project(1);

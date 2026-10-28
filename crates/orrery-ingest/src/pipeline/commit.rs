@@ -168,13 +168,13 @@ impl Inner {
         seq: SeqBlock,
         placed: Vec<Placed>,
         feedback: Vec<NewFeedback>,
+        mut drops: DropSummary,
     ) -> Result<IngestOutcome, IngestError> {
         let scope = request.scope;
         let mut outcome = IngestOutcome::default();
         let mut batch = WriteBatch::new(scope);
         batch.urgent = request.urgent;
         let mut deferred = Vec::new();
-        let mut drops = DropSummary::default();
         for placed in placed {
             match placed {
                 Placed::Event(event, attachments) => {
@@ -186,10 +186,7 @@ impl Inner {
                     tracing::debug!(%run_id, "dropped a duplicate create");
                     outcome.duplicates += 1;
                 }
-                Placed::Dropped(dropped) => {
-                    drops.add(&dropped);
-                    self.counters.rejected(dropped.reason);
-                }
+                Placed::Dropped(dropped) => drops.add(&dropped),
             }
         }
         outcome.rejected = drops.total();
@@ -213,6 +210,7 @@ impl Inner {
             self.identities.insert(scope.workspace_id(), run_id, entry);
         }
         self.counters.request();
+        drops.count_into(&self.counters);
         self.counters.accepted(outcome.accepted);
         self.counters.duplicates(outcome.duplicates);
         self.counters.feedback(outcome.feedback);

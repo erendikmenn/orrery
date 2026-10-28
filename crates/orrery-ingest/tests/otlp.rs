@@ -508,3 +508,81 @@ async fn unreadable_and_empty_requests() {
     assert_eq!(h.ingest.counters().requests, 0);
     h.drop().await;
 }
+
+/// A protobuf export of `n` empty spans (2 bytes each), written on the
+/// wire directly.
+fn empty_spans_protobuf(n: usize) -> Vec<u8> {
+    fn field(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let mut length = body.len();
+        loop {
+            let byte = u8::try_from(length & 0x7f).unwrap();
+            length >>= 7;
+            if length == 0 {
+                out.push(byte);
+                break;
+            }
+            out.push(byte | 0x80);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+    let spans = b"\x12\x00".repeat(n);
+    field(0x0a, &field(0x12, &spans))
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn spans_are_capped_before_they_are_decoded() {
+    let h = Harness::new().await;
+    // 1,000,000 empty spans: 2 MB, a few kB gzipped.
+    let compressed = gzip(&empty_spans_protobuf(1_000_000));
+    assert!(compressed.len() < 100_000);
+    let result = h
+        .ingest
+        .otlp(
+            h.otlp("/v1/traces", PROTOBUF, Some("gzip"), None),
+            chunked(&compressed),
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(IngestError::TooManyOperations { limit: 100_000 })
+        ),
+        "{result:?}"
+    );
+    let mut json_body = br#"{"resourceSpans":[{"scopeSpans":[{"spans":["#.to_vec();
+    for i in 0..200_000 {
+        if i > 0 {
+            json_body.push(b',');
+        }
+        json_body.extend_from_slice(b"{}");
+    }
+    json_body.extend_from_slice(b"]}]}]}");
+    let result = h
+        .ingest
+        .otlp(
+            h.otlp("/v1/traces", JSON, Some("gzip"), None),
+            chunked(&gzip(&json_body)),
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(IngestError::TooManyOperations { limit: 100_000 })
+        ),
+        "{result:?}"
+    );
+    // Within the limit, the empty spans are rejected one by one.
+    let outcome = h
+        .ingest
+        .otlp(
+            h.otlp("/v1/traces", PROTOBUF, None, None),
+            chunked(&empty_spans_protobuf(1_000)),
+        )
+        .await
+        .unwrap();
+    assert_eq!((outcome.accepted, outcome.rejected), (0, 1_000));
+    h.drop().await;
+}

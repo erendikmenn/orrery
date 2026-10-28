@@ -127,7 +127,7 @@ request bodies in `detail`.
 | 404 | `LangSmithNotFoundError`; on `/runs/multipart` the client **permanently disables multipart** and falls back to `/runs/batch` (`_multipart_ingest_ops`; JS `drainAutoBatchQueue`) | same fallback | **Never return 404 from `/runs/multipart`** (not for unknown projects, not for unknown runs). Unimplemented endpoints return **501**, not 404. 404 only for a missing resource addressed by id. |
 | 409 | `LangSmithConflictError`; ignored on `POST /runs`, `/runs/batch` and `/runs/multipart` (treated as success!) | raised on non-batch `POST /runs` | `POST /runs` for an existing run: **409**. `POST /sessions` with a taken name (no `upsert`): **409** (`evaluate()` relies on it, see [section 8](#8-evaluate-and-aevaluate)). **Never 409 for `/runs/batch` or `/runs/multipart`**: the SDK would drop the whole batch silently; drop duplicate creates and return 202. |
 | 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). Never on `GET /info` ([section 3](#3-server-info-get-info)). 429 when the ingest memory budget has no room for a request within `ORRERY_INGEST_BUFFER_WAIT_MS` ([architecture 5.1](../architecture.md#51-langsmith-sdk-ingest)); 503 when a store is unavailable or shutting down. |
-| 413 | not retried; logged | not retried | Request (or decompressed body) too large. |
+| 413 | not retried; logged | not retried | Request (or decompressed body) too large, too many operations (`ORRERY_INGEST_MAX_OPERATIONS`) or parts, or more memory once decoded than the ingest budget. |
 | 422 | not retried; logged | on `/runs/multipart`, JS assumes the host rejected chunked uploads: it sets `multipartStreamingDisabled` for the life of the client (which also ends gzip, applied only to streamed bodies) and retries **once with a buffered body** (`client.js › _sendMultipartRequest`) | Only for a body that cannot be read at all (a broken multipart envelope, a corrupt compression stream, a zstd frame that asks for a window over 8 MiB, a `Content-Encoding` other than `gzip`, `zstd` or `identity`, a body that is not JSON). Never for chunked transfer encoding, never for one bad operation in a batch ([2.5](#25-validation-and-json-decoding)). |
 | 400 | `LangSmithError`, not retried | not retried | A request that parses but is invalid as a whole (an empty batch, a batch body that is not `{"post": [...], "patch": [...]}`, a multipart request without a boundary). Used instead of 422 on batch endpoints so JS keeps streaming. |
 | 401 / 403 | `LangSmithAuthError` / `LangSmithError`; 403 with `{"error": "org_scoped_key_requires_workspace"}` gets a special message | same | See 2.2. |
@@ -405,8 +405,13 @@ Body: `multipart/form-data`. Part names (the `name` of each
   `Content-Encoding: gzip` with `Transfer-Encoding: chunked`. Without
   compression, Python sends `Content-Length` and the plain body.
 - Size limits: compressed request ≤ 64 MiB, decompressed body ≤ 256 MiB
-  (`ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES`);
-  beyond that **413**. The SDK's own limit is 20 MiB per batch, but a single
+  (`ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES`), at
+  most 100,000 operations (`post`, `patch` and `feedback` parts;
+  `ORRERY_INGEST_MAX_OPERATIONS`) and 8 parts per operation of that
+  limit, and no more memory once decoded than the whole ingest budget
+  ([architecture 5.1](../architecture.md#51-langsmith-sdk-ingest));
+  beyond that **413** (never 422, which would end JS streaming). The SDKs
+  send at most a few hundred operations per batch. The SDK's own limit is 20 MiB per batch, but a single
   run with large attachments can exceed it. A zstd frame may use a window
   of at most 8 MiB (levels 1 to 19 do).
 - Response: **202** `{}` once the request is durable and visible

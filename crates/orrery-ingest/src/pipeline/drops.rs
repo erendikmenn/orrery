@@ -10,19 +10,21 @@
 //! `debug` level, and counted per reason in
 //! `orrery_ingest_rejected_operations_total`.
 
-use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use super::decode::Dropped;
+use crate::counters::IngestCounters;
+use crate::error::RejectReason;
 
 /// The drops a request's warning names one by one.
 pub(super) const LOGGED_EXAMPLES: usize = 10;
 
-/// The drops of one request.
+/// The drops of one request: counted, never kept one by one, so a
+/// request's drops take no memory per drop.
 #[derive(Debug, Default)]
 pub(super) struct DropSummary {
     total: usize,
-    by_reason: BTreeMap<&'static str, usize>,
+    by_reason: [usize; RejectReason::ALL.len()],
     examples: String,
 }
 
@@ -47,7 +49,8 @@ impl DropSummary {
         }
         let shown = self.total.min(LOGGED_EXAMPLES);
         self.total += count;
-        *self.by_reason.entry(dropped.reason.as_str()).or_default() += count;
+        let slot = &mut self.by_reason[dropped.reason.index()];
+        *slot = slot.saturating_add(count);
         for _ in shown..self.total.min(LOGGED_EXAMPLES) {
             if !self.examples.is_empty() {
                 self.examples.push_str("; ");
@@ -62,17 +65,27 @@ impl DropSummary {
         self.total
     }
 
+    /// Adds the drops to `counters`, per reason.
+    pub(super) fn count_into(&self, counters: &IngestCounters) {
+        for (reason, count) in RejectReason::ALL.iter().zip(self.by_reason) {
+            counters.rejected_n(*reason, count);
+        }
+    }
+
     /// Logs the request's warning, if it dropped anything.
     pub(super) fn log(&self) {
         if self.total == 0 {
             return;
         }
         let mut reasons = String::new();
-        for (reason, count) in &self.by_reason {
+        for (reason, count) in RejectReason::ALL.iter().zip(self.by_reason) {
+            if count == 0 {
+                continue;
+            }
             if !reasons.is_empty() {
                 reasons.push_str(", ");
             }
-            let _ = write!(reasons, "{reason}={count}");
+            let _ = write!(reasons, "{}={count}", reason.as_str());
         }
         tracing::warn!(
             dropped = self.total,
@@ -108,7 +121,6 @@ mod tests {
     use orrery_core::ids::RunId;
 
     use super::*;
-    use crate::error::RejectReason;
     use crate::langsmith::op::OpError;
 
     /// A log writer that keeps what it is given.
@@ -161,7 +173,7 @@ mod tests {
         assert!(line.contains("WARN"), "{line}");
         assert!(line.contains("dropped=100005"), "{line}");
         assert!(
-            line.contains("invalid_field=100000, invalid_json=5"),
+            line.contains("invalid_json=5, invalid_field=100000"),
             "{line}"
         );
         assert_eq!(
@@ -182,6 +194,11 @@ mod tests {
             ));
             summary.log();
         });
+        let counters = IngestCounters::default();
+        let mut summary = DropSummary::default();
+        summary.add_many(&Dropped::new(RejectReason::OutOfWindow, None), 7);
+        summary.count_into(&counters);
+        assert_eq!(counters.snapshot().rejected(RejectReason::OutOfWindow), 7);
         let warnings: Vec<&str> = output.lines().filter(|l| l.contains("WARN")).collect();
         assert_eq!(warnings.len(), 1, "{output}");
         assert!(warnings[0].contains("- invalid_json; - invalid_json; - invalid_json; "));

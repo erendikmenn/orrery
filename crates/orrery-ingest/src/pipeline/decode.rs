@@ -10,6 +10,7 @@ use orrery_core::ids::RunId;
 use orrery_core::run::{Attachment, RunFields};
 use serde_json::{Map, Value};
 
+use super::drops::DropSummary;
 use crate::error::{IngestError, RejectReason};
 use crate::json;
 use crate::langsmith::batch::{parse_batch, parse_single};
@@ -67,8 +68,8 @@ impl Dropped {
 pub(super) struct Decoded {
     /// The usable operations.
     pub candidates: Vec<Candidate>,
-    /// The dropped operations and parts.
-    pub dropped: Vec<Dropped>,
+    /// The dropped operations and parts, counted.
+    pub drops: DropSummary,
     /// Feedback entries (multipart only).
     pub feedback: Vec<NewFeedback>,
     /// Number of operations: the size of the request's `seq` block.
@@ -118,7 +119,7 @@ pub(super) fn decode_multipart(request: MultipartRequest) -> Decoded {
         ..Decoded::default()
     };
     for (reason, run_id) in request.dropped {
-        decoded.dropped.push(Dropped::new(reason, run_id));
+        decoded.drops.add(&Dropped::new(reason, run_id));
     }
     for op in request.ops {
         let object = op.main.and_then(|main| with_fields(main, op.fields));
@@ -136,7 +137,7 @@ pub(super) fn decode_multipart(request: MultipartRequest) -> Decoded {
             });
         match result {
             Ok(candidate) => decoded.candidates.push(candidate),
-            Err(dropped) => decoded.dropped.push(dropped),
+            Err(dropped) => decoded.drops.add(&dropped),
         }
     }
     for (id, bytes) in request.feedback {
@@ -147,8 +148,8 @@ pub(super) fn decode_multipart(request: MultipartRequest) -> Decoded {
         match entry {
             Some(entry) => decoded.feedback.push(entry),
             None => decoded
-                .dropped
-                .push(Dropped::new(RejectReason::InvalidFeedback, None)),
+                .drops
+                .add(&Dropped::new(RejectReason::InvalidFeedback, None)),
         }
     }
     decoded
@@ -167,7 +168,7 @@ pub(super) fn decode_batch(body: &[u8]) -> Result<Decoded, IngestError> {
             .and_then(|object| candidate(index, kind, object, None, false, Vec::new()));
         match result {
             Ok(candidate) => decoded.candidates.push(candidate),
-            Err(dropped) => decoded.dropped.push(dropped),
+            Err(dropped) => decoded.drops.add(&dropped),
         }
     }
     Ok(decoded)

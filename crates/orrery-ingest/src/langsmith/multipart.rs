@@ -33,6 +33,7 @@ use crate::budget::Reservation;
 use crate::error::{IngestError, RejectReason};
 use crate::json;
 use crate::langsmith::op::{OpKind, timestamp};
+use crate::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_values};
 
 /// The longest attachment name accepted.
 pub const MAX_ATTACHMENT_NAME_BYTES: usize = 1_024;
@@ -129,6 +130,20 @@ pub struct MultipartRequest {
     pub parts: usize,
 }
 
+/// How many operations and parts a request may hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartLimits {
+    /// Operations: `post`, `patch` and `feedback` main parts.
+    pub max_operations: usize,
+    /// Parts of any kind.
+    pub max_parts: usize,
+}
+
+/// Memory one part of any kind takes while the request is read, besides
+/// its bytes: its entry among its operation's fields or attachments, or
+/// among the dropped parts.
+pub const PART_BYTES: usize = 256;
+
 /// Where a request's attachments go.
 #[derive(Clone, Debug)]
 pub struct AttachmentSink<'a> {
@@ -183,8 +198,9 @@ fn multipart_error(err: multer::Error) -> IngestError {
     }
 }
 
-/// Reads one JSON part, charging it (twice: the bytes and their decoded
-/// form) to `reservation` on top of `held` bytes.
+/// Reads one JSON part, charging it to `reservation` on top of `held`
+/// bytes: twice its bytes (the bytes and their decoded form) as they
+/// arrive, then its values ([`crate::shape`]) before it is parsed.
 async fn read_json_part(
     field: &mut multer::Field<'_>,
     reservation: &mut Reservation,
@@ -197,7 +213,18 @@ async fn read_json_part(
         bytes.extend_from_slice(&chunk);
         tokio::task::coop::consume_budget().await;
     }
+    *held = held.saturating_add(json_values(&bytes).saturating_mul(JSON_VALUE_BYTES));
+    charge(reservation, *held).await?;
     Ok(bytes.freeze())
+}
+
+/// Reserves `held` bytes; more than the whole budget is a request that
+/// expands too much.
+async fn charge(reservation: &mut Reservation, held: usize) -> Result<(), IngestError> {
+    match reservation.ensure(held).await {
+        Err(IngestError::BodyTooLarge { limit }) => Err(IngestError::ExpandsTooMuch { limit }),
+        other => other,
+    }
 }
 
 /// Discards the rest of a part.
@@ -253,12 +280,14 @@ async fn store_attachment(
 }
 
 /// Reads a multipart body with `boundary` from the decoded `body`,
-/// storing attachments through `sink`. `held` is what the request's
-/// reservation already holds (its raw body).
+/// storing attachments through `sink`, within `limits`. `held` is what
+/// the request's reservation already holds (its raw body); every part
+/// adds [`PART_BYTES`], every operation [`OPERATION_BYTES`].
 pub async fn read_multipart<S>(
     body: S,
     boundary: &str,
     sink: &AttachmentSink<'_>,
+    limits: PartLimits,
     reservation: &mut Reservation,
     mut held: usize,
 ) -> Result<MultipartRequest, IngestError>
@@ -270,10 +299,30 @@ where
     // The latest operation of a kind and run, and of a run.
     let mut latest: HashMap<(OpKind, RunId), usize> = HashMap::new();
     let mut latest_of_run: HashMap<RunId, usize> = HashMap::new();
+    let mut operations: usize = 0;
     while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
         request.parts += 1;
+        if request.parts > limits.max_parts {
+            return Err(IngestError::TooManyParts {
+                limit: limits.max_parts,
+            });
+        }
         let name = field.name().map(str::to_owned).unwrap_or_default();
-        match PartName::parse(&name) {
+        let part = PartName::parse(&name);
+        let operation = matches!(part, Some(PartName::Main(..) | PartName::Feedback(_)));
+        if operation {
+            operations += 1;
+            if operations > limits.max_operations {
+                return Err(IngestError::TooManyOperations {
+                    limit: limits.max_operations,
+                });
+            }
+        }
+        held = held
+            .saturating_add(PART_BYTES)
+            .saturating_add(if operation { OPERATION_BYTES } else { 0 });
+        charge(reservation, held).await?;
+        match part {
             Some(PartName::Main(kind, run_id)) => {
                 let bytes = read_json_part(&mut field, reservation, &mut held).await?;
                 let main = match json::parse(&bytes) {
@@ -417,8 +466,21 @@ mod tests {
             .chunks(7)
             .map(|c| Ok(Bytes::copy_from_slice(c)))
             .collect();
-        read_multipart(stream::iter(chunks), "B", &sink, &mut reservation, 0).await
+        read_multipart(
+            stream::iter(chunks),
+            "B",
+            &sink,
+            LIMITS,
+            &mut reservation,
+            0,
+        )
+        .await
     }
+
+    const LIMITS: PartLimits = PartLimits {
+        max_operations: 1_000,
+        max_parts: 8_000,
+    };
 
     #[tokio::test]
     async fn parts_are_grouped_by_operation() {
@@ -530,7 +592,15 @@ mod tests {
             Err(IngestError::DecodedTooLarge { limit: 9 }),
         ];
         assert!(matches!(
-            read_multipart(stream::iter(chunks), "B", &sink, &mut reservation, 0).await,
+            read_multipart(
+                stream::iter(chunks),
+                "B",
+                &sink,
+                LIMITS,
+                &mut reservation,
+                0
+            )
+            .await,
             Err(IngestError::DecodedTooLarge { limit: 9 })
         ));
     }

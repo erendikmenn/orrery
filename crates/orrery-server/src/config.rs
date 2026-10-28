@@ -254,7 +254,7 @@ pub struct Settings {
     pub ingest_max_decoded_bytes: usize,
 
     /// Ingest: bytes the requests in flight may hold together (raw
-    /// bodies and decoded JSON).
+    /// bodies, decoded bodies and what they decode into).
     #[arg(
         long,
         default_value_t = 1024 * 1024 * 1024,
@@ -262,6 +262,17 @@ pub struct Settings {
         global = true
     )]
     pub ingest_buffer_bytes: usize,
+
+    /// Ingest: the most operations (LangSmith runs and feedback entries,
+    /// OTLP spans) one request may hold; a multipart request may also
+    /// hold 8 parts per operation.
+    #[arg(
+        long,
+        default_value_t = 100_000,
+        env = "ORRERY_INGEST_MAX_OPERATIONS",
+        global = true
+    )]
+    pub ingest_max_operations: usize,
 
     /// Ingest: milliseconds a request waits for buffer space before it is
     /// answered 429.
@@ -535,14 +546,21 @@ impl Settings {
                 "ORRERY_INGEST_MAX_DECODED_BYTES must be at least ORRERY_INGEST_MAX_BODY_BYTES and at most 4 GiB",
             );
         }
+        if !(1..=10_000_000).contains(&self.ingest_max_operations) {
+            problems.add("ORRERY_INGEST_MAX_OPERATIONS must be between 1 and 10000000");
+        }
         // A request holds its raw body, its decoded body and what that
-        // decodes into.
+        // decodes into: as much again, and its operations.
         let largest = self
             .ingest_max_body_bytes
-            .saturating_add(self.ingest_max_decoded_bytes.saturating_mul(2));
+            .saturating_add(self.ingest_max_decoded_bytes.saturating_mul(2))
+            .saturating_add(
+                self.ingest_max_operations
+                    .saturating_mul(orrery_ingest::shape::OPERATION_BYTES),
+            );
         if self.ingest_buffer_bytes < largest {
             problems.add(
-                "ORRERY_INGEST_BUFFER_BYTES must be at least ORRERY_INGEST_MAX_BODY_BYTES plus twice ORRERY_INGEST_MAX_DECODED_BYTES",
+                "ORRERY_INGEST_BUFFER_BYTES must be at least ORRERY_INGEST_MAX_BODY_BYTES plus twice ORRERY_INGEST_MAX_DECODED_BYTES plus 3 KiB per operation of ORRERY_INGEST_MAX_OPERATIONS",
             );
         }
         if self.ingest_buffer_wait_ms > 60_000 {
@@ -565,6 +583,7 @@ impl Settings {
             },
             buffer_bytes: self.ingest_buffer_bytes,
             buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms),
+            max_operations: self.ingest_max_operations,
             max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600),
             max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600),
             identity_cache_runs: self.ingest_identity_cache_runs,
@@ -830,6 +849,8 @@ mod tests {
             "0",
             "--ingest-identity-cache-runs",
             "1",
+            "--ingest-max-operations",
+            "0",
         ])
         .unwrap_err();
         let message = err.to_string();
@@ -838,12 +859,27 @@ mod tests {
             "ORRERY_INGEST_MAX_DECODED_BYTES",
             "ORRERY_INGEST_MAX_START_AHEAD_HOURS",
             "ORRERY_INGEST_IDENTITY_CACHE_RUNS",
+            "ORRERY_INGEST_MAX_OPERATIONS",
         ] {
             assert!(
                 message.contains(setting),
                 "{setting} missing from {message}"
             );
         }
+    }
+
+    #[test]
+    fn the_buffer_must_hold_the_largest_requests_operations() {
+        if std::env::vars().any(|(name, _)| name.starts_with("ORRERY_INGEST_")) {
+            return;
+        }
+        // The defaults fit: 64 MiB + 2 x 256 MiB + 100,000 x 3 KiB.
+        assert_eq!(resolve(&[]).unwrap().ingest.max_operations, 100_000);
+        let err = resolve(&["--ingest-max-operations", "1000000"]).unwrap_err();
+        assert!(
+            err.to_string().contains("ORRERY_INGEST_BUFFER_BYTES"),
+            "{err}"
+        );
     }
 
     #[test]

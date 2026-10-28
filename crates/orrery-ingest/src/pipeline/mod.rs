@@ -50,6 +50,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
 use self::decode::{Candidate, Decoded};
+use self::drops::DropSummary;
 pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
 use crate::body::{self, BodyLimits, ContentEncoding};
@@ -59,6 +60,12 @@ use crate::deferred::DeferredQueue;
 use crate::error::{IngestError, RejectReason};
 use crate::resolve::identities::IdentityCache;
 use crate::resolve::projects::ProjectResolver;
+use crate::shape::Shape;
+
+/// The parts a multipart request may hold per operation of
+/// [`IngestConfig::max_operations`]: an operation's main part, its field
+/// parts and its attachments.
+pub const PARTS_PER_OPERATION: usize = 8;
 
 /// The version of the mapping from LangSmith operations to run events,
 /// recorded in the archive envelope of every LangSmith request so a replay
@@ -88,6 +95,10 @@ pub struct IngestConfig {
     pub buffer_bytes: usize,
     /// How long a request waits for buffer space before it gets 429.
     pub buffer_wait: Duration,
+    /// The most operations (LangSmith runs and feedback entries, OTLP
+    /// spans) one request may hold; a multipart request may also hold at
+    /// most [`PARTS_PER_OPERATION`] times as many parts.
+    pub max_operations: usize,
     /// The oldest start time accepted, before the receive time.
     pub max_start_age: Duration,
     /// The latest start time accepted, after the receive time.
@@ -108,6 +119,7 @@ impl Default for IngestConfig {
             body: BodyLimits::default(),
             buffer_bytes: 1024 * 1024 * 1024,
             buffer_wait: Duration::from_secs(5),
+            max_operations: 100_000,
             max_start_age: Duration::from_secs(400 * 24 * 3600),
             max_start_ahead: Duration::from_secs(24 * 3600),
             identity_cache_runs: 262_144,
@@ -313,6 +325,32 @@ impl Inner {
         })
     }
 
+    /// Admits what a request's body decodes into, before it is decoded:
+    /// at most [`IngestConfig::max_operations`] operations (else
+    /// [`IngestError::TooManyOperations`]), and their memory and that of
+    /// its values, at `value_bytes` each, reserved on top of what the
+    /// request holds ([`crate::shape`]). A request that would take more
+    /// than the whole budget fails with [`IngestError::ExpandsTooMuch`].
+    async fn admit(
+        &self,
+        request: &mut InFlight,
+        shape: Shape,
+        value_bytes: usize,
+    ) -> Result<(), IngestError> {
+        let limit = self.config.max_operations;
+        if shape.operations > limit {
+            return Err(IngestError::TooManyOperations { limit });
+        }
+        let total = request
+            .reservation
+            .reserved()
+            .saturating_add(shape.memory(value_bytes));
+        match request.reservation.ensure(total).await {
+            Err(IngestError::BodyTooLarge { limit }) => Err(IngestError::ExpandsTooMuch { limit }),
+            other => other,
+        }
+    }
+
     /// The decoded body of a JSON request, charged to its reservation.
     async fn decoded_body(&self, request: &mut InFlight) -> Result<Bytes, IngestError> {
         let held = request.raw.len();
@@ -367,9 +405,10 @@ impl Inner {
         let span = request.span.clone();
         async move {
             let seq = self.reserve(decoded.operations);
-            let mut placed = self.place(&request, seq, decoded.candidates).await?;
-            placed.extend(decoded.dropped.into_iter().map(Placed::Dropped));
-            let outcome = self.commit(request, seq, placed, decoded.feedback).await?;
+            let placed = self.place(&request, seq, decoded.candidates).await?;
+            let outcome = self
+                .commit(request, seq, placed, decoded.feedback, decoded.drops)
+                .await?;
             tracing::debug!(
                 accepted = outcome.accepted,
                 rejected = outcome.rejected,
@@ -417,7 +456,7 @@ impl Inner {
             Some(Placed::Duplicate(_)) => return Err(self.archive_conflict(&request, seq).await),
             _ => {}
         }
-        self.commit(request, seq, placed, Vec::new())
+        self.commit(request, seq, placed, Vec::new(), DropSummary::default())
             .await
             .map(|_| ())
     }

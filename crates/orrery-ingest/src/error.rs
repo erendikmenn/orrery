@@ -37,6 +37,27 @@ pub enum IngestError {
         /// The limit in bytes.
         limit: usize,
     },
+    /// The request holds more operations than the limit.
+    #[error("the request holds more than {limit} operations; send them in several requests")]
+    TooManyOperations {
+        /// The limit.
+        limit: usize,
+    },
+    /// The multipart request holds more parts than the limit.
+    #[error("the request holds more than {limit} parts; send them in several requests")]
+    TooManyParts {
+        /// The limit.
+        limit: usize,
+    },
+    /// What the body decodes into would not fit in the memory of all the
+    /// requests in flight together.
+    #[error(
+        "the request decodes into more than {limit} bytes of memory; send it in several requests"
+    )]
+    ExpandsTooMuch {
+        /// The limit in bytes.
+        limit: usize,
+    },
     /// A `Content-Encoding` other than gzip, zstd or identity.
     #[error("unsupported Content-Encoding (use gzip or zstd)")]
     UnsupportedEncoding,
@@ -77,7 +98,11 @@ impl HasErrorCode for IngestError {
     fn error_code(&self) -> ErrorCode {
         match self {
             Self::BodyRead | Self::BodyStalled | Self::Invalid(_) => ErrorCode::InvalidRequest,
-            Self::BodyTooLarge { .. } | Self::DecodedTooLarge { .. } => ErrorCode::PayloadTooLarge,
+            Self::BodyTooLarge { .. }
+            | Self::DecodedTooLarge { .. }
+            | Self::TooManyOperations { .. }
+            | Self::TooManyParts { .. }
+            | Self::ExpandsTooMuch { .. } => ErrorCode::PayloadTooLarge,
             Self::UnsupportedEncoding
             | Self::Unreadable(_)
             | Self::InvalidOperation(_)
@@ -234,6 +259,9 @@ mod tests {
             (IngestError::Invalid("empty batch"), 400),
             (IngestError::BodyTooLarge { limit: 1 }, 413),
             (IngestError::DecodedTooLarge { limit: 1 }, 413),
+            (IngestError::TooManyOperations { limit: 1 }, 413),
+            (IngestError::TooManyParts { limit: 1 }, 413),
+            (IngestError::ExpandsTooMuch { limit: 1 }, 413),
             (IngestError::UnsupportedEncoding, 422),
             (IngestError::Unreadable("multipart"), 422),
             (

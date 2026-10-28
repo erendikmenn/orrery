@@ -22,6 +22,7 @@ use orrery_core::seq::SeqBlock;
 use prost::Message as _;
 
 use super::decode::Dropped;
+use super::drops::DropSummary;
 use super::place::Placed;
 use super::{InFlight, Ingest, Inner, RequestInfo, blocking};
 use crate::body::{self, ContentEncoding};
@@ -30,7 +31,11 @@ use crate::langsmith::op::OpError;
 use crate::otlp::json::{self, RejectedSpans};
 use crate::otlp::normalize::{NormalizedSpan, RejectedSpan, SpanProject, normalize};
 use crate::otlp::proto::ExportTraceServiceRequest;
+use crate::otlp::shape::proto_shape;
 use crate::otlp::{self, OtlpFormat};
+use crate::shape::{
+    OTLP_JSON_VALUE_BYTES, OTLP_MESSAGE_BYTES, Shape, json_array_elements, json_values,
+};
 
 /// How an OTLP request arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +117,30 @@ fn decoding_bytes(decoded: usize, format: OtlpFormat, max_decoded: usize) -> usi
         .saturating_mul(factor)
         .min(max_decoded.saturating_mul(2))
         .max(decoded.saturating_mul(2))
+}
+
+/// The OTLP/JSON path to spans: resource spans, scope spans, spans
+/// (OTLP/JSON accepts the protobuf field names too).
+const JSON_SPANS: &[&[&str]] = &[
+    &["resourceSpans", "resource_spans"],
+    &["scopeSpans", "scope_spans"],
+    &["spans"],
+];
+
+/// What a decoded body decodes into, and the memory of each of its
+/// values ([`crate::shape`]).
+fn otlp_shape(body: &[u8], format: OtlpFormat) -> (Shape, usize) {
+    match format {
+        OtlpFormat::Protobuf => (proto_shape(body), OTLP_MESSAGE_BYTES),
+        OtlpFormat::Json => {
+            let text = crate::json::repair(body);
+            let shape = Shape {
+                operations: json_array_elements(&text, JSON_SPANS),
+                values: json_values(text.as_bytes()),
+            };
+            (shape, OTLP_JSON_VALUE_BYTES)
+        }
+    }
 }
 
 /// A decoded request: its spans, normalized, in order, and the spans its
@@ -245,6 +274,11 @@ impl Inner {
                 self.config.body.max_decoded_bytes,
             )))
             .await?;
+        let (shape, value_bytes) = {
+            let body = body.clone();
+            blocking(move || Ok(otlp_shape(&body, format))).await?
+        };
+        self.admit(&mut request, shape, value_bytes).await?;
         let decoded = blocking(move || decode(&body, format)).await?;
         let json_rejected: usize = decoded.json_rejected.iter().map(|r| r.count).sum();
         let total = decoded.spans.len() + json_rejected;
@@ -256,7 +290,7 @@ impl Inner {
         let seq = self.reserve(operations);
         request.urgent = total == 1;
 
-        let mut placed = self.place_spans(&request, seq, decoded.spans).await?;
+        let placed = self.place_spans(&request, seq, decoded.spans).await?;
         let mut rejected: Vec<(RejectReason, &'static str, usize)> = placed
             .iter()
             .filter_map(|placed| match placed {
@@ -268,24 +302,24 @@ impl Inner {
                 _ => None,
             })
             .collect();
+        let mut drops = DropSummary::default();
         for json_rejection in &decoded.json_rejected {
             rejected.push((
                 RejectReason::InvalidField,
                 "a field has the wrong type",
                 json_rejection.count,
             ));
-            for _ in 0..json_rejection.count {
-                placed.push(Placed::Dropped(Dropped {
-                    reason: RejectReason::InvalidField,
-                    run_id: None,
-                    detail: Some(OpError::new(
-                        json_rejection.error.field,
-                        json_rejection.error.problem,
-                    )),
-                }));
-            }
+            let dropped = Dropped {
+                reason: RejectReason::InvalidField,
+                run_id: None,
+                detail: Some(OpError::new(
+                    json_rejection.error.field,
+                    json_rejection.error.problem,
+                )),
+            };
+            drops.add_many(&dropped, json_rejection.count);
         }
-        let outcome = self.commit(request, seq, placed, Vec::new()).await?;
+        let outcome = self.commit(request, seq, placed, Vec::new(), drops).await?;
         tracing::debug!(
             accepted = outcome.accepted,
             rejected = outcome.rejected,
@@ -473,6 +507,37 @@ mod tests {
             decoding_bytes(256 * MIB, OtlpFormat::Protobuf, 256 * MIB),
             512 * MIB
         );
+    }
+
+    #[test]
+    fn the_operation_charge_covers_what_a_span_occupies() {
+        use std::mem::size_of;
+
+        use crate::shape::OPERATION_BYTES;
+        type Normalized = Result<NormalizedSpan, RejectedSpan>;
+        // Decoding: the protobuf span and its normalized form; placing:
+        // the normalized span and what it became; committing: that and
+        // its event in the write batch.
+        let phases = [
+            size_of::<crate::otlp::proto::Span>() + size_of::<Normalized>(),
+            size_of::<Normalized>() + size_of::<Placed>(),
+            size_of::<Placed>() + size_of::<RunEvent>(),
+        ];
+        for bytes in phases {
+            assert!(bytes <= OPERATION_BYTES, "{bytes} bytes per span");
+        }
+    }
+
+    #[test]
+    fn shapes_count_spans_in_both_formats() {
+        let json = br#"{"resourceSpans": [{"scopeSpans": [{"spans": [{}, {}, {}]}]}]}"#;
+        let (shape, value_bytes) = otlp_shape(json, OtlpFormat::Json);
+        assert_eq!(shape.operations, 3);
+        assert!(shape.values >= 6);
+        assert_eq!(value_bytes, OTLP_JSON_VALUE_BYTES);
+        let (shape, value_bytes) = otlp_shape(b"", OtlpFormat::Protobuf);
+        assert_eq!(shape, Shape::default());
+        assert_eq!(value_bytes, OTLP_MESSAGE_BYTES);
     }
 
     #[test]

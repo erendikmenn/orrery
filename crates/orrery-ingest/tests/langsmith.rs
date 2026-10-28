@@ -960,3 +960,116 @@ async fn single_operations_do_not_wait_for_the_group_commits() {
     ch.drop().await;
     pg.drop().await;
 }
+
+/// A batch of `n` empty operations: 3 bytes each.
+fn empty_operations(n: usize) -> Vec<u8> {
+    let mut body = b"{\"post\":[".to_vec();
+    for i in 0..n {
+        if i > 0 {
+            body.push(b',');
+        }
+        body.extend_from_slice(b"{}");
+    }
+    body.extend_from_slice(b"]}");
+    body
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn operations_are_capped_and_charged_before_they_are_decoded() {
+    // The default limits: 5,000,000 empty operations (15 MB, a few kB
+    // gzipped) would take gigabytes once decoded and placed.
+    let h = Harness::new().await;
+    let compressed = gzip(&empty_operations(5_000_000));
+    assert!(compressed.len() < 100_000);
+    let result = h
+        .ingest
+        .batch(
+            h.info(
+                "/langsmith/runs/batch",
+                Some("application/json"),
+                Some("gzip"),
+            ),
+            chunked(&compressed),
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(IngestError::TooManyOperations { limit: 100_000 })
+        ),
+        "{result:?}"
+    );
+    h.drop().await;
+
+    // A small budget: what operations take in memory is charged, not
+    // only their bytes (5,000 operations of 3 bytes need about 15 MiB).
+    let h = Harness::with_config(IngestConfig {
+        buffer_bytes: 8 << 20,
+        max_operations: 1_000_000,
+        ..IngestConfig::default()
+    })
+    .await;
+    let batch = |n| {
+        let h = &h;
+        async move {
+            h.ingest
+                .batch(
+                    h.info("/langsmith/runs/batch", Some("application/json"), None),
+                    chunked(&empty_operations(n)),
+                )
+                .await
+        }
+    };
+    let result = batch(5_000).await;
+    assert!(
+        matches!(result, Err(IngestError::ExpandsTooMuch { .. })),
+        "{result:?}"
+    );
+    // A batch that fits is ingested, and its reservation is released.
+    let outcome = batch(1_000).await.unwrap();
+    assert_eq!((outcome.accepted, outcome.rejected), (0, 1_000));
+    assert_eq!(
+        h.ingest.counters().rejected(RejectReason::InvalidField),
+        1_000
+    );
+    h.drop().await;
+
+    // Multipart: operations and parts are capped as they stream.
+    let h = Harness::with_config(IngestConfig {
+        max_operations: 10,
+        ..IngestConfig::default()
+    })
+    .await;
+    let send = |multipart: Multipart| {
+        let h = &h;
+        async move {
+            let content_type = multipart.content_type();
+            h.ingest
+                .multipart(
+                    h.info("/langsmith/runs/multipart", Some(&content_type), None),
+                    chunked(&multipart.finish()),
+                )
+                .await
+        }
+    };
+    let mut operations = Multipart::new();
+    for _ in 0..11 {
+        operations = operations.json(&format!("post.{}", RunId::new_v7()), &json!({}));
+    }
+    let result = send(operations).await;
+    assert!(
+        matches!(result, Err(IngestError::TooManyOperations { limit: 10 })),
+        "{result:?}"
+    );
+    let mut parts = Multipart::new();
+    for _ in 0..81 {
+        parts = parts.part("junk", "text/plain", b"x");
+    }
+    let result = send(parts).await;
+    assert!(
+        matches!(result, Err(IngestError::TooManyParts { limit: 80 })),
+        "{result:?}"
+    );
+    h.drop().await;
+}

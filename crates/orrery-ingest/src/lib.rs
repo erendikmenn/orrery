@@ -15,6 +15,8 @@
 //!   a run event.
 //! - [`otlp`]: OTLP trace requests (protobuf and JSON) and the mapping of
 //!   spans to run events.
+//! - [`shape`]: what a body decodes into, counted before decoding it, so
+//!   the memory budget bounds what decoding builds.
 //! - [`pipeline`]: [`Ingest`], which takes a request of either protocol from its
 //!   body to acknowledged events: decode, place, offload, archive and
 //!   write; [`resolve`] and [`deferred`] complete operations that do not
@@ -30,6 +32,7 @@ pub mod langsmith;
 pub mod otlp;
 pub mod pipeline;
 pub mod resolve;
+pub mod shape;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -37,5 +40,5 @@ pub use counters::CountersSnapshot;
 pub use error::{IngestError, RejectReason};
 pub use pipeline::{
     Ingest, IngestConfig, IngestOutcome, IngestStores, OtlpOutcome, OtlpRequest, OtlpTransport,
-    RequestInfo,
+    PARTS_PER_OPERATION, RequestInfo,
 };

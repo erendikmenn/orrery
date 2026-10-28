@@ -471,3 +471,39 @@ impl Known<'_> {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::mem::size_of;
+
+    use super::*;
+    use crate::langsmith::batch::BatchOp;
+    use crate::shape::OPERATION_BYTES;
+
+    /// The entries of one operation in the maps placing builds (created,
+    /// cached, stored and placed identities, the lookup list).
+    const MAP_ENTRIES: usize = 4 * 96;
+
+    #[test]
+    fn the_operation_charge_covers_what_an_operation_occupies() {
+        // Decoding: the operation's JSON object handle and its candidate.
+        let decoding = size_of::<BatchOp>() + size_of::<Candidate>();
+        // Placing: the candidate (in its queue) and what it became.
+        let placing = size_of::<(usize, Candidate, ResolvedProject)>()
+            + size_of::<Option<Placed>>()
+            + size_of::<Placement>()
+            + MAP_ENTRIES;
+        // Committing: what it became and its event in the write batch.
+        let committing = size_of::<Placed>() + size_of::<RunEvent>() + size_of::<CachedIdentity>();
+        for (phase, bytes) in [
+            ("decoding", decoding),
+            ("placing", placing),
+            ("committing", committing),
+        ] {
+            assert!(
+                bytes <= OPERATION_BYTES,
+                "{phase}: {bytes} bytes per operation"
+            );
+        }
+    }
+}

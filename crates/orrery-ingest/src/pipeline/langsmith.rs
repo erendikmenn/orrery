@@ -8,11 +8,30 @@ use orrery_blob::ArchiveProtocol;
 use orrery_core::ids::RunId;
 
 use super::decode::{decode_batch, decode_multipart, decode_single};
-use super::{Ingest, IngestOutcome, RequestInfo, blocking};
+use super::{Ingest, IngestOutcome, PARTS_PER_OPERATION, RequestInfo, blocking};
 use crate::body;
 use crate::error::IngestError;
-use crate::langsmith::multipart::{AttachmentSink, read_multipart};
+use crate::json;
+use crate::langsmith::multipart::{AttachmentSink, PartLimits, read_multipart};
 use crate::langsmith::op::OpKind;
+use crate::shape::{JSON_VALUE_BYTES, Shape, json_array_elements, json_values};
+
+/// The shape of a decoded `/runs/batch` body: its operations and values.
+fn batch_shape(body: &[u8]) -> Shape {
+    let text = json::repair(body);
+    Shape {
+        operations: json_array_elements(&text, &[&["post", "patch"]]),
+        values: json_values(text.as_bytes()),
+    }
+}
+
+/// The shape of a decoded single-operation body.
+fn single_shape(body: &[u8]) -> Shape {
+    Shape {
+        operations: 1,
+        values: json_values(body),
+    }
+}
 
 impl Ingest {
     /// `POST /runs/multipart`.
@@ -43,8 +62,20 @@ impl Ingest {
             request_id: request.request_id,
             limit: u64::try_from(limits.max_decoded_bytes).unwrap_or(u64::MAX),
         };
-        let parts =
-            read_multipart(stream, &boundary, &sink, &mut request.reservation, held).await?;
+        let max_operations = self.inner.config.max_operations;
+        let counts = PartLimits {
+            max_operations,
+            max_parts: max_operations.saturating_mul(PARTS_PER_OPERATION),
+        };
+        let parts = read_multipart(
+            stream,
+            &boundary,
+            &sink,
+            counts,
+            &mut request.reservation,
+            held,
+        )
+        .await?;
         let decoded = blocking(move || Ok(decode_multipart(parts))).await?;
         self.inner.ingest(request, decoded).await
     }
@@ -63,6 +94,13 @@ impl Ingest {
             .receive(info, body, ArchiveProtocol::LangsmithBatch)
             .await?;
         let body = self.inner.decoded_body(&mut request).await?;
+        let shape = {
+            let body = body.clone();
+            blocking(move || Ok(batch_shape(&body))).await?
+        };
+        self.inner
+            .admit(&mut request, shape, JSON_VALUE_BYTES)
+            .await?;
         let decoded = blocking(move || decode_batch(&body)).await?;
         self.inner.ingest(request, decoded).await
     }
@@ -78,6 +116,9 @@ impl Ingest {
             .receive(info, body, ArchiveProtocol::LangsmithRun)
             .await?;
         let body = self.inner.decoded_body(&mut request).await?;
+        self.inner
+            .admit(&mut request, single_shape(&body), JSON_VALUE_BYTES)
+            .await?;
         let candidate = blocking(move || decode_single(&body, OpKind::Post, None)).await?;
         self.inner
             .check_not_created(&request, candidate.head.id)
@@ -102,6 +143,9 @@ impl Ingest {
             .receive(info, body, ArchiveProtocol::LangsmithPatch)
             .await?;
         let body = self.inner.decoded_body(&mut request).await?;
+        self.inner
+            .admit(&mut request, single_shape(&body), JSON_VALUE_BYTES)
+            .await?;
         let candidate = blocking(move || decode_single(&body, OpKind::Patch, Some(run_id))).await?;
         self.inner.ingest_single(request, candidate).await
     }

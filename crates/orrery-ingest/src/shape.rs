@@ -1,0 +1,380 @@
+//! What a request's body decodes into, counted before it is decoded
+//! (`docs/architecture.md` section 5.1, bounded memory).
+//!
+//! The memory budget ([`crate::budget`]) holds a request's bytes: its raw
+//! body and its decoded body. What decoding builds is not proportional to
+//! those bytes: a 3-byte `{}` operation or a 2-byte empty OTLP span
+//! becomes a candidate, a placement and a run event of about a kilobyte
+//! each, and a 2-byte `0,` becomes a 32-byte JSON value. So before a body
+//! is decoded, its [`Shape`] is counted without building anything: its
+//! operations (LangSmith runs, OTLP spans) and its other values (JSON
+//! values, protobuf messages). A request may hold at most
+//! `ORRERY_INGEST_MAX_OPERATIONS` operations (413 beyond), and it
+//! reserves [`OPERATION_BYTES`] per operation and a fixed amount per
+//! value on top of its bytes before decoding, so the budget bounds what
+//! it builds, not only what it read.
+
+use std::borrow::Cow;
+use std::fmt;
+
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+/// Memory one operation occupies while its request is decoded, placed
+/// and committed, besides its payload bytes: at most two of its decoded
+/// operation, its placement and its run event exist at once (the
+/// structures are about a kilobyte each), plus its entries in the
+/// request's lookup maps. Tests next to those structures check that the
+/// charge covers them.
+pub const OPERATION_BYTES: usize = 3 * 1024;
+
+/// Memory a JSON value occupies once parsed, besides its text: its
+/// `serde_json::Value` (32 bytes) in an array, or an entry of an object's
+/// map with its key, with the slack of growing collections.
+pub const JSON_VALUE_BYTES: usize = 128;
+
+/// Memory an OTLP/JSON value may take once parsed and converted: the JSON
+/// value, and its share of the protobuf message and normalized attribute
+/// it becomes.
+pub const OTLP_JSON_VALUE_BYTES: usize = 256;
+
+/// Memory an OTLP protobuf message other than a span takes once decoded
+/// and normalized (a key-value pair, a value, an event, a link: its
+/// struct, and the entry it becomes in the normalized attributes).
+pub const OTLP_MESSAGE_BYTES: usize = 256;
+
+/// What a body decodes into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    /// Operations: LangSmith runs (and feedback entries), OTLP spans.
+    pub operations: usize,
+    /// Other values: JSON values, or protobuf messages other than spans.
+    pub values: usize,
+}
+
+impl Shape {
+    /// The memory the decoded body takes besides its bytes, when a value
+    /// takes `value_bytes`.
+    pub const fn memory(self, value_bytes: usize) -> usize {
+        self.operations
+            .saturating_mul(OPERATION_BYTES)
+            .saturating_add(self.values.saturating_mul(value_bytes))
+    }
+}
+
+/// An upper bound on the number of JSON values in `text`: every value but
+/// the first of an array or object follows a comma, every array or object
+/// starts with a bracket. Brackets and commas inside strings do not
+/// count. Linear, without allocating.
+pub fn json_values(text: &[u8]) -> usize {
+    let mut values: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut any = false;
+    for &byte in text {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => {
+                in_string = true;
+                any = true;
+            }
+            b'[' | b'{' | b',' => values = values.saturating_add(1),
+            b' ' | b'\t' | b'\n' | b'\r' | b']' | b'}' | b':' => {}
+            _ => any = true,
+        }
+    }
+    values.saturating_add(usize::from(any || values > 0))
+}
+
+/// The number of elements of the arrays found along `path` in the JSON
+/// text: `path[0]` names the keys of the top-level object whose values
+/// are arrays; with more levels, each element of those arrays is an
+/// object whose `path[1]` keys name the next arrays, and so on; the
+/// elements of the last arrays are counted (`[["post", "patch"]]` counts
+/// a batch's operations). Values of other keys and types are skipped
+/// without being built, and so are the elements counted. Text that is not
+/// JSON counts what was found before the error.
+pub fn json_array_elements(text: &str, path: &[&[&str]]) -> usize {
+    let mut count = 0;
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    // Skipping values needs no recursion (serde_json skips iteratively);
+    // the path itself is a few levels deep.
+    let _ = Level {
+        path,
+        count: &mut count,
+    }
+    .deserialize(&mut deserializer);
+    count
+}
+
+/// The top-level object of a [`json_array_elements`] path.
+struct Level<'p, 'c> {
+    path: &'p [&'p [&'p str]],
+    count: &'c mut usize,
+}
+
+impl<'de> DeserializeSeed<'de> for Level<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+/// Scalars and arrays where an object was expected are skipped.
+macro_rules! skip_scalars {
+    () => {
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_none<E: de::Error>(self) -> Result<(), E> {
+            Ok(())
+        }
+    };
+}
+
+impl<'de> Visitor<'de> for Level<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    skip_scalars!();
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let Some((keys, rest)) = self.path.split_first() else {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            return Ok(());
+        };
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            if keys.contains(&key.as_ref()) {
+                map.next_value_seed(Elements {
+                    rest,
+                    count: self.count,
+                })?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An array along a [`json_array_elements`] path: its elements are
+/// counted (last level) or are the objects of the next level.
+struct Elements<'p, 'c> {
+    rest: &'p [&'p [&'p str]],
+    count: &'c mut usize,
+}
+
+impl<'de> DeserializeSeed<'de> for Elements<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Elements<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON array")
+    }
+
+    skip_scalars!();
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        match self.rest.split_first() {
+            None => {
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    *self.count = self.count.saturating_add(1);
+                }
+            }
+            Some((keys, rest)) => {
+                let path = PathLevel { keys, rest };
+                while seq
+                    .next_element_seed(ObjectLevel {
+                        path: &path,
+                        count: self.count,
+                    })?
+                    .is_some()
+                {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The keys of one level and the levels below it.
+struct PathLevel<'p> {
+    keys: &'p [&'p str],
+    rest: &'p [&'p [&'p str]],
+}
+
+/// An element that is an object of a middle level.
+struct ObjectLevel<'a, 'p, 'c> {
+    path: &'a PathLevel<'p>,
+    count: &'c mut usize,
+}
+
+impl<'de> DeserializeSeed<'de> for ObjectLevel<'_, '_, '_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ObjectLevel<'_, '_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    skip_scalars!();
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            if self.path.keys.contains(&key.as_ref()) {
+                map.next_value_seed(Elements {
+                    rest: self.path.rest,
+                    count: self.count,
+                })?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_values_bound_what_parses() {
+        assert_eq!(json_values(b""), 0);
+        assert_eq!(json_values(b"  "), 0);
+        assert_eq!(json_values(b"1"), 1);
+        assert_eq!(json_values(b"\"a,[{\""), 1);
+        assert_eq!(json_values(b"[]"), 2);
+        assert_eq!(json_values(b"[0,0,0]"), 4);
+        assert_eq!(json_values(br#"{"a": [1, 2], "b": "x,y"}"#), 5);
+        assert_eq!(json_values(br#"["\"", ","]"#), 3);
+        // Never fewer than the values a parse builds.
+        for text in [
+            r#"{"post": [{}, {}, {"a": [1, {"b": null}]}]}"#,
+            "[[[]], [], {}]",
+            r#"{"k": "\\", "l": [true, false]}"#,
+        ] {
+            let value: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert!(json_values(text.as_bytes()) >= values_in(&value), "{text}");
+        }
+    }
+
+    fn values_in(value: &serde_json::Value) -> usize {
+        1 + match value {
+            serde_json::Value::Array(items) => items.iter().map(values_in).sum(),
+            serde_json::Value::Object(map) => map.values().map(values_in).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn array_elements_are_counted_along_a_path() {
+        let batch = r#"{"post": [{}, 1, {"post": [1, 2]}], "patch": [{}], "other": [1, 2, 3]}"#;
+        assert_eq!(json_array_elements(batch, &[&["post", "patch"]]), 4);
+        assert_eq!(json_array_elements(r#"{"post": null}"#, &[&["post"]]), 0);
+        assert_eq!(
+            json_array_elements(r#"{"post": {"a": 1}}"#, &[&["post"]]),
+            0
+        );
+        assert_eq!(json_array_elements("[1, 2]", &[&["post"]]), 0);
+        let otlp = r#"{"resourceSpans": [
+            {"scopeSpans": [{"spans": [{}, {}]}, {"spans": [{"name": "x"}]}]},
+            {"resource": {}, "scope_spans": [{"spans": [{}], "scope": {}}]},
+            5, {"scopeSpans": [3, {"spans": 4}]}
+        ], "resource_spans": [{"scopeSpans": [{"spans": [{}]}]}]}"#;
+        let path: &[&[&str]] = &[
+            &["resourceSpans", "resource_spans"],
+            &["scopeSpans", "scope_spans"],
+            &["spans"],
+        ];
+        assert_eq!(json_array_elements(otlp, path), 5);
+        // Text that is not JSON counts what came before the error.
+        assert_eq!(
+            json_array_elements(r#"{"post": [{}, {}, nope"#, &[&["post"]]),
+            2
+        );
+        assert_eq!(json_array_elements("", &[&["post"]]), 0);
+    }
+
+    #[test]
+    fn counting_skips_deep_values_without_recursing() {
+        let deep = format!(
+            r#"{{"post": [{}{}, {{}}]}}"#,
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        assert_eq!(json_array_elements(&deep, &[&["post"]]), 2);
+    }
+
+    #[test]
+    fn memory_saturates() {
+        let shape = Shape {
+            operations: usize::MAX,
+            values: 1,
+        };
+        assert_eq!(shape.memory(JSON_VALUE_BYTES), usize::MAX);
+        assert_eq!(
+            Shape {
+                operations: 2,
+                values: 3
+            }
+            .memory(10),
+            2 * OPERATION_BYTES + 30
+        );
+    }
+}

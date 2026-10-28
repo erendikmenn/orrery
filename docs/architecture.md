@@ -248,7 +248,8 @@ milestones add.
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
 | `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads, and an `ingest` process needs it to list attachments in `GET /langsmith/runs/{id}` | generated per process in `all` mode |
 | `ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES` | The largest request body as sent (an OTLP/gRPC message frame included), and what it may decompress to (413, gRPC `RESOURCE_EXHAUSTED`, beyond either) | 64 MiB, 256 MiB |
-| `ORRERY_INGEST_BUFFER_BYTES`, `ORRERY_INGEST_BUFFER_WAIT_MS` | Memory the ingest requests in flight may hold together (raw bodies and decoded JSON; at least the body limit plus twice the decoded limit), and how long a request waits for room before it is answered 429 | 1 GiB, `5000` |
+| `ORRERY_INGEST_BUFFER_BYTES`, `ORRERY_INGEST_BUFFER_WAIT_MS` | Memory the ingest requests in flight may hold together (raw bodies, decoded bodies and what they decode into; at least the body limit plus twice the decoded limit plus 3 KiB per operation of the operation limit), and how long a request waits for room before it is answered 429 | 1 GiB, `5000` |
+| `ORRERY_INGEST_MAX_OPERATIONS` | The most operations (LangSmith runs and feedback entries, OTLP spans) one request may hold, and an eighth of the parts a multipart request may hold (413 beyond) | `100000` |
 | `ORRERY_INGEST_MAX_START_AGE_DAYS`, `ORRERY_INGEST_MAX_START_AHEAD_HOURS` | The accepted window of run start times around the receive time ([data model 3.1](contracts/data-model.md#31-run-identity)) | `400`, `24` |
 | `ORRERY_INGEST_IDENTITY_CACHE_RUNS` | Run identities cached per process (duplicate creates, updates without project) | `262144` |
 
@@ -352,6 +353,16 @@ sequenceDiagram
   its reservation. Decompression stops at
   `ORRERY_INGEST_MAX_DECODED_BYTES` (413), and a zstd frame may not ask
   for a window over 8 MiB (what levels 1 to 19 use; 422 otherwise).
+  What a body decodes into is not proportional to its bytes (a 3-byte
+  `{}` operation becomes about 3 KiB of candidate, placement and event, a
+  2-byte `0,` a 32-byte JSON value), so before a body is decoded its
+  operations and values are counted without building anything (a scan
+  of the JSON text, a walk of the protobuf wire format): a request may
+  hold at most `ORRERY_INGEST_MAX_OPERATIONS` operations (and a multipart
+  request 8 parts per operation of that limit; 413 beyond), and it
+  reserves 3 KiB per operation and 128 to 256 bytes per value on top of
+  its bytes before decoding (413 when that exceeds the whole budget).
+  Dropped operations are counted, never kept one by one.
 - **Updates without project** (Python's `update_run(..., trace_id=...,
   dotted_order=...)`) take their run's project from the same request's
   create, the identity cache or ClickHouse; one whose run is not stored yet
