@@ -17,8 +17,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use orrery_core::experiment::{
     ComparedRun, ComparisonPage, ComparisonQuery, ComparisonRow, ExperimentAggregates,
-    ExperimentRunStats, ExperimentsQuery, FeedbackEntry, MAX_AGGREGATED_EXPERIMENTS,
-    MAX_FEEDBACK_PER_KEY, MAX_RUNS_PER_EXAMPLE, MAX_RUNS_PER_PAGE, PREVIEW_CHARS,
+    ExperimentRunStats, ExperimentsQuery, FEEDBACK_PREVIEW_CHARS, FeedbackEntry,
+    MAX_AGGREGATED_EXPERIMENTS, MAX_FEEDBACK_PER_KEY, MAX_FEEDBACK_PER_PAGE, MAX_FEEDBACK_PER_RUN,
+    MAX_RUNS_PER_EXAMPLE, MAX_RUNS_PER_PAGE, PREVIEW_CHARS,
 };
 use orrery_core::feedback::{Score, StatsAccumulator};
 use orrery_core::ids::{ExampleId, FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
@@ -148,6 +149,7 @@ struct EntryRow {
     score_is_bool: u8,
     value: Option<String>,
     comment: Option<String>,
+    truncated: u8,
     source_run: Option<String>,
 }
 
@@ -163,6 +165,9 @@ struct RunKey {
     run: RunId,
     trace: TraceId,
 }
+
+/// The feedback entries of compared runs, per run and key.
+type RunFeedback = HashMap<RunId, BTreeMap<String, Vec<FeedbackEntry>>>;
 
 /// The keys of an example's runs per experiment.
 type ExampleKeys = (ExampleId, Vec<(ProjectId, Vec<RunKey>)>);
@@ -489,16 +494,26 @@ impl ClickHouseStorage {
             .flat_map(|(_, experiments)| experiments.iter().flat_map(|(_, runs)| runs))
             .copied()
             .collect();
+        // The feedback first: it may shorten the page.
+        let page_runs: Vec<String> = all.iter().map(|k| k.run.to_string()).collect();
+        let entries = self
+            .compared_feedback(scope, &query.experiments, &page_runs)
+            .await?;
+        let (keys, mut feedback, feedback_truncated) = within_feedback_budget(keys, entries);
+        let all: Vec<RunKey> = keys
+            .rows
+            .iter()
+            .flat_map(|(_, experiments)| experiments.iter().flat_map(|(_, runs)| runs))
+            .copied()
+            .collect();
         let mut states: HashMap<RunId, (TraceId, RunRow)> = HashMap::new();
         let mut rollups = HashMap::new();
-        let mut feedback: HashMap<RunId, BTreeMap<String, Vec<FeedbackEntry>>> = HashMap::new();
         for chunk in all.chunks(MAX_TRACE_LOOKUP) {
             let traces = super::runs::unique(chunk.iter().map(|k| k.trace.to_string()));
             let runs: Vec<String> = chunk.iter().map(|k| k.run.to_string()).collect();
-            let (found, rolled, entries) = tokio::try_join!(
+            let (found, rolled) = tokio::try_join!(
                 self.compared_states(scope, &query.experiments.project_ids, &traces, &runs),
                 self.read_rollups(scope, &traces),
-                self.compared_feedback(scope, &query.experiments, &runs),
             )?;
             for row in found {
                 let run = RunId::from_uuid(parse_uuid(&row.run, "run id")?);
@@ -506,14 +521,6 @@ impl ClickHouseStorage {
                 states.insert(run, (trace, row));
             }
             rollups.extend(rolled);
-            for (run, key, entry) in entries {
-                feedback
-                    .entry(run)
-                    .or_default()
-                    .entry(key)
-                    .or_default()
-                    .push(entry);
-            }
         }
         let mut rows = Vec::with_capacity(keys.rows.len());
         for (example_id, experiments) in keys.rows {
@@ -553,6 +560,7 @@ impl ClickHouseStorage {
         Ok(ComparisonPage {
             rows,
             next_cursor: keys.next_cursor,
+            feedback_truncated,
         })
     }
 
@@ -583,25 +591,45 @@ impl ClickHouseStorage {
             .map_err(|e| classify(&e))
     }
 
-    /// The newest feedback entries per key of the compared runs `runs`.
+    /// The feedback entries of the compared runs `runs` (in page order),
+    /// in that order: per run by key, newest first within a key (at most
+    /// [`MAX_FEEDBACK_PER_KEY`] per key and [`MAX_FEEDBACK_PER_RUN`] per
+    /// run), with their comments and values cut to previews; at most one
+    /// more than [`MAX_FEEDBACK_PER_PAGE`] in all.
     async fn compared_feedback(
         &self,
         scope: &WorkspaceScope,
         experiments: &ExperimentsQuery,
         runs: &[String],
     ) -> Result<Vec<(RunId, String, FeedbackEntry)>, StorageError> {
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut params = Params::default();
         let projects = params.projects(&experiments.project_ids);
         let keys = keys_condition(&mut params, experiments.feedback_keys.as_ref());
+        let page_limit = MAX_FEEDBACK_PER_PAGE + 1;
         let sql = format!(
             "SELECT toString(run_id) AS run, key, toString(id) AS id, score, score_is_bool, \
-               value, comment, toString(source_run_id) AS source_run \
-             FROM {TABLE} FINAL \
-             WHERE workspace_id = {{ws:UUID}} AND target = 'run' \
-               AND run_id IN {{runs:Array(UUID)}} \
-               AND (project_id IN {projects} OR project_id = {NIL_PROJECT}){keys} \
-             ORDER BY run_id, key, created_at DESC, id DESC \
-             LIMIT {MAX_FEEDBACK_PER_KEY} BY run_id, key"
+               value_preview AS value, comment_preview AS comment, truncated, \
+               toString(source_run_id) AS source_run \
+             FROM ( \
+               SELECT run_id, key, id, score, score_is_bool, source_run_id, created_at, \
+                 if(ifNull(length(value) <= {FEEDBACK_PREVIEW_CHARS}, 0), value, NULL) \
+                   AS value_preview, \
+                 substringUTF8(comment, 1, {FEEDBACK_PREVIEW_CHARS}) AS comment_preview, \
+                 toUInt8(ifNull(length(value) > {FEEDBACK_PREVIEW_CHARS}, 0) \
+                   OR ifNull(lengthUTF8(comment) > {FEEDBACK_PREVIEW_CHARS}, 0)) AS truncated, \
+                 indexOf({{runs:Array(UUID)}}, run_id) AS position \
+               FROM {TABLE} FINAL \
+               WHERE workspace_id = {{ws:UUID}} AND target = 'run' \
+                 AND run_id IN {{runs:Array(UUID)}} \
+                 AND (project_id IN {projects} OR project_id = {NIL_PROJECT}){keys} \
+               ORDER BY position, key, created_at DESC, id DESC \
+               LIMIT {MAX_FEEDBACK_PER_KEY} BY position, key) \
+             ORDER BY position, key, created_at DESC, id DESC \
+             LIMIT {MAX_FEEDBACK_PER_RUN} BY position \
+             LIMIT {page_limit}"
         );
         let rows = params
             .apply(self.client.query_raw(&sql))
@@ -628,6 +656,7 @@ impl ClickHouseStorage {
                         .map(|score| Score::from_stored(score, row.score_is_bool == 1)),
                     value,
                     comment: row.comment,
+                    truncated: row.truncated == 1,
                     source_run_id: row
                         .source_run
                         .as_deref()
@@ -655,6 +684,61 @@ impl ClickHouseStorage {
         )
         .await
     }
+}
+
+/// The page `keys` within [`MAX_FEEDBACK_PER_PAGE`] feedback entries,
+/// given its runs' `entries` in page order (at most one past the budget):
+/// it stops before the example of the first entry past the budget; when
+/// that is the first example, the page is that example alone, with the
+/// entries within the budget (truncated). Returns the page, its entries
+/// by run and key, and whether they were truncated.
+fn within_feedback_budget(
+    mut keys: PageKeys,
+    mut entries: Vec<(RunId, String, FeedbackEntry)>,
+) -> (PageKeys, RunFeedback, bool) {
+    let mut truncated = false;
+    if entries.len() > MAX_FEEDBACK_PER_PAGE {
+        let row_of: HashMap<RunId, usize> = keys
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(row, (_, experiments))| {
+                experiments
+                    .iter()
+                    .flat_map(move |(_, runs)| runs.iter().map(move |key| (key.run, row)))
+            })
+            .collect();
+        let past = entries
+            .get(MAX_FEEDBACK_PER_PAGE)
+            .and_then(|(run, _, _)| row_of.get(run))
+            .copied()
+            .unwrap_or(0);
+        let rows = keys.rows.len();
+        if past > 0 {
+            keys.rows.truncate(past);
+            entries.retain(|(run, _, _)| row_of.get(run).is_some_and(|row| *row < past));
+        } else {
+            keys.rows.truncate(1);
+            entries.truncate(MAX_FEEDBACK_PER_PAGE);
+            truncated = true;
+        }
+        if keys.rows.len() < rows {
+            keys.next_cursor = keys
+                .rows
+                .last()
+                .map(|(example, _)| cursor::encode(CURSOR_KIND, &example.as_uuid()));
+        }
+    }
+    let mut feedback = RunFeedback::new();
+    for (run, key, entry) in entries {
+        feedback
+            .entry(run)
+            .or_default()
+            .entry(key)
+            .or_default()
+            .push(entry);
+    }
+    (keys, feedback, truncated)
 }
 
 /// The page of `rows` (at most `limit` examples, and at most
@@ -736,6 +820,65 @@ mod tests {
                 .map(|r| Uuid::from_u128(*r).to_string())
                 .collect(),
         }
+    }
+
+    fn entries(runs: &[(u128, usize)]) -> Vec<(RunId, String, FeedbackEntry)> {
+        runs.iter()
+            .flat_map(|(run, count)| {
+                (0..*count).map(move |_| {
+                    (
+                        RunId::from_uuid(Uuid::from_u128(*run)),
+                        "k".to_owned(),
+                        FeedbackEntry {
+                            id: FeedbackId::new_v7(),
+                            score: None,
+                            value: None,
+                            comment: None,
+                            truncated: false,
+                            source_run_id: None,
+                        },
+                    )
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pages_stop_before_the_example_past_the_feedback_budget() {
+        let rows = || {
+            vec![
+                page_row(1, 10, &[101]),
+                page_row(2, 10, &[102]),
+                page_row(3, 10, &[103]),
+            ]
+        };
+        // Within the budget: the page and its entries are kept.
+        let (page, feedback, truncated) = within_feedback_budget(
+            page_keys(rows(), 2).unwrap(),
+            entries(&[(101, 3), (102, 4)]),
+        );
+        assert_eq!((page.rows.len(), truncated), (2, false));
+        let run = |n: u128| RunId::from_uuid(Uuid::from_u128(n));
+        assert_eq!(feedback[&run(102)]["k"].len(), 4);
+        // Past it at the second example: the page stops before it.
+        let over = MAX_FEEDBACK_PER_PAGE - 10;
+        let (page, feedback, truncated) = within_feedback_budget(
+            page_keys(rows(), 3).unwrap(),
+            entries(&[(101, over), (102, 11)]),
+        );
+        assert_eq!((page.rows.len(), truncated), (1, false));
+        assert!(!feedback.contains_key(&run(102)));
+        let after: Uuid =
+            cursor::decode(CURSOR_KIND, page.next_cursor.as_deref().unwrap()).unwrap();
+        assert_eq!(after, Uuid::from_u128(1));
+        // Past it within the first example: that example alone, truncated.
+        let (page, feedback, truncated) = within_feedback_budget(
+            page_keys(rows(), 3).unwrap(),
+            entries(&[(101, MAX_FEEDBACK_PER_PAGE + 1)]),
+        );
+        assert_eq!((page.rows.len(), truncated), (1, true));
+        assert_eq!(feedback[&run(101)]["k"].len(), MAX_FEEDBACK_PER_PAGE);
+        assert!(page.next_cursor.is_some());
     }
 
     #[test]

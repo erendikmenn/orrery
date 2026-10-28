@@ -3756,16 +3756,20 @@ components:
           default: 50
     ComparisonFeedback:
       type: object
-      required: [feedback_id, score, value, comment, source_run_id]
+      required: [feedback_id, score, value, comment, truncated, source_run_id]
       properties:
         feedback_id:
           $ref: '#/components/schemas/Uuid'
         score:
           $ref: '#/components/schemas/Score'
         value:
-          description: Any JSON value.
+          description: Any JSON value; null also when its JSON text is longer than 500 bytes (`truncated`).
         comment:
           type: [string, 'null']
+          description: The first 500 characters of the comment.
+        truncated:
+          type: boolean
+          description: Whether the value was left out or the comment cut; `GET /feedback/{feedback_id}` returns them whole.
         source_run_id:
           description: The evaluator run that produced it (the SDK's `__run`).
           $ref: '#/components/schemas/NullableUuid'
@@ -3795,7 +3799,7 @@ components:
           type: [number, 'null']
         feedback:
           type: object
-          description: Feedback on the run per key, newest first (at most 50 per key).
+          description: Feedback on the run per key, newest first (at most 50 per key and 100 per run, by key).
           additionalProperties:
             type: array
             items:
@@ -3821,7 +3825,7 @@ components:
               $ref: '#/components/schemas/ComparisonRun'
     ExperimentComparison:
       type: object
-      required: [dataset_id, dataset_version, experiments, rows, next_cursor]
+      required: [dataset_id, dataset_version, experiments, rows, next_cursor, feedback_truncated]
       properties:
         dataset_id:
           $ref: '#/components/schemas/Uuid'
@@ -3839,6 +3843,9 @@ components:
             $ref: '#/components/schemas/ComparisonRow'
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
+        feedback_truncated:
+          type: boolean
+          description: A page holds at most 10,000 feedback entries and stops before the example that would take it past them; true when its only example has more, so some of its runs lack some of theirs.
 
     LlmJudgeConfig:
       type: object

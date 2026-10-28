@@ -18,8 +18,8 @@ use axum::response::{IntoResponse as _, Response};
 use orrery_core::error::ValidationError;
 use orrery_core::experiment::{
     ComparedRun, ComparisonPage, ComparisonQuery, ExperimentAggregates, ExperimentsQuery,
-    FeedbackEntry, MAX_COMPARED_EXPERIMENTS, StatusInputs, derive_status, preview,
-    validate_feedback_keys,
+    FEEDBACK_PREVIEW_CHARS, FeedbackEntry, MAX_COMPARED_EXPERIMENTS, PREVIEW_CHARS, StatusInputs,
+    derive_status, preview, validate_feedback_keys,
 };
 use orrery_core::ids::{ExampleId, ProjectId, WorkspaceScope};
 use orrery_core::page::{default_page_size, validate_cursor, validate_limit};
@@ -231,6 +231,30 @@ pub struct CompareBody {
     limit: u32,
 }
 
+/// About what a comparison page takes as JSON: its previews (example
+/// previews at most twice as much per row) and feedback entries.
+fn page_bytes(page: &ComparisonPage) -> u64 {
+    let text = |text: Option<&String>| text.map_or(0, String::len);
+    let mut bytes: usize = 0;
+    for row in &page.rows {
+        bytes = bytes.saturating_add(4 * PREVIEW_CHARS * 2 + 256);
+        for run in &row.runs {
+            bytes = bytes
+                .saturating_add(512)
+                .saturating_add(text(run.outputs_preview.as_ref()))
+                .saturating_add(text(run.error_preview.as_ref()));
+            for entries in run.feedback.values() {
+                for entry in entries {
+                    bytes = bytes
+                        .saturating_add(256 + FEEDBACK_PREVIEW_CHARS)
+                        .saturating_add(text(entry.comment.as_ref()));
+                }
+            }
+        }
+    }
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
 /// The `ComparisonFeedback` of an entry.
 fn entry_json(entry: &FeedbackEntry) -> Value {
     json!({
@@ -238,6 +262,7 @@ fn entry_json(entry: &FeedbackEntry) -> Value {
         "score": entry.score,
         "value": entry.value,
         "comment": entry.comment,
+        "truncated": entry.truncated,
         "source_run_id": entry.source_run_id,
     })
 }
@@ -430,6 +455,19 @@ async fn compare_in(
         "runs",
         page.rows.iter().map(|r| r.runs.len()).sum::<usize>(),
     );
+    // The page is bounded (previews, feedback entries); what its JSON
+    // takes is reserved before it is built, so concurrent comparisons
+    // wait for room or are answered 429.
+    let mut reservation = state.read_budget().reservation();
+    state
+        .reserve_read(&mut reservation, page_bytes(&page).saturating_mul(3))
+        .await
+        .ok_or_else(|| {
+            ApiError::new(
+                orrery_core::error::ErrorCode::Overloaded,
+                "orrery is busy with other reads; retry later",
+            )
+        })?;
     let dataset_id = experiments.first().and_then(|e| e.reference_dataset_id);
     let previews = match (dataset_id, version) {
         (Some(dataset_id), Some(version)) => {
@@ -449,6 +487,7 @@ async fn compare_in(
         "experiments": experiments_json(&experiments, &aggregates),
         "rows": rows,
         "next_cursor": page.next_cursor,
+        "feedback_truncated": page.feedback_truncated,
     }))
     .into_response())
 }

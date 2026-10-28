@@ -969,7 +969,13 @@ time range (as in LangSmith, which locates runs by the same fields).
     each with its status, outputs and error previews (the first 2,048
     characters), latency, tokens and cost (its trace's totals, the root
     run's rollup) and its feedback entries per key (newest first, at most
-    50 per key), with the evaluator run each came from.
+    50 per key and 100 per run, by key), with the evaluator run each came
+    from; an entry's comment is cut to its first 500 characters and its
+    value left out when its JSON text is longer than 500 bytes (flagged
+    `truncated`; the entry itself has them whole). A page holds at most
+    10,000 feedback entries: it stops before the example that would take
+    it past them, and an example that alone has more is a page of its own
+    with its first 10,000 (`feedback_truncated`).
   - **Example previews:** the example's inputs and reference outputs (the
     first 2,048 characters of their JSON text) at the comparison's
     version, the newest `reference_dataset_version` of the compared

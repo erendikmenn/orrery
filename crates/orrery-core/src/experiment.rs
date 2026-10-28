@@ -44,6 +44,17 @@ pub const MAX_RUNS_PER_PAGE: usize = 2_000;
 pub const MAX_FEEDBACK_PER_KEY: usize = 50;
 /// The most feedback keys a query may restrict itself to.
 pub const MAX_FEEDBACK_KEYS: usize = 100;
+/// The most feedback entries of one compared run (by key, then newest
+/// first within a key).
+pub const MAX_FEEDBACK_PER_RUN: usize = 100;
+/// The most feedback entries of one comparison page: a page stops before
+/// the example that would take it past them; a first example alone past
+/// them keeps its first entries only ([`ComparisonPage::feedback_truncated`]).
+pub const MAX_FEEDBACK_PER_PAGE: usize = 10_000;
+/// The characters of a compared feedback entry's comment returned, and the
+/// longest value (JSON text, bytes) returned whole; the entry itself has
+/// them in full.
+pub const FEEDBACK_PREVIEW_CHARS: usize = 500;
 /// The characters of a payload a comparison previews.
 pub const PREVIEW_CHARS: usize = 2_048;
 
@@ -252,10 +263,13 @@ pub struct FeedbackEntry {
     pub id: FeedbackId,
     /// Its score.
     pub score: Option<Score>,
-    /// Its value.
+    /// Its value; `None` too when its JSON text is longer than
+    /// [`FEEDBACK_PREVIEW_CHARS`] bytes.
     pub value: Option<Value>,
-    /// Its comment.
+    /// The first [`FEEDBACK_PREVIEW_CHARS`] characters of its comment.
     pub comment: Option<String>,
+    /// Whether the value or the comment was left out or cut.
+    pub truncated: bool,
     /// The evaluator run it came from.
     pub source_run_id: Option<RunId>,
 }
@@ -284,7 +298,8 @@ pub struct ComparedRun {
     /// Its trace's cost totals over model runs.
     pub cost: CostUsage,
     /// Its feedback per key, newest first (at most
-    /// [`MAX_FEEDBACK_PER_KEY`] per key).
+    /// [`MAX_FEEDBACK_PER_KEY`] per key and [`MAX_FEEDBACK_PER_RUN`] in
+    /// all, by key).
     pub feedback: BTreeMap<String, Vec<FeedbackEntry>>,
 }
 
@@ -306,6 +321,10 @@ pub struct ComparisonPage {
     pub rows: Vec<ComparisonRow>,
     /// The cursor of the next page; `None` on the last page.
     pub next_cursor: Option<String>,
+    /// Whether the page's only example has more feedback entries than a
+    /// page holds ([`MAX_FEEDBACK_PER_PAGE`]), so some of its runs lack
+    /// some.
+    pub feedback_truncated: bool,
 }
 
 /// The first [`PREVIEW_CHARS`] characters of `text`.

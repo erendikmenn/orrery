@@ -479,6 +479,7 @@ async fn experiments_are_listed_read_and_compared() {
     let feedback = &a_results[0]["feedback"]["correct"][0];
     assert_eq!(feedback["score"].as_f64(), Some(1.0));
     assert_eq!(feedback["comment"], "judged");
+    assert_eq!(feedback["truncated"], false);
     assert_eq!(feedback["source_run_id"], judge.to_string());
     let b_results = row["results"][&b].as_array().unwrap();
     assert_eq!(b_results[0]["status"], "error");
@@ -681,6 +682,22 @@ async fn deeply_nested_feedback_reads_back_everywhere() {
     )
     .await;
 
+    // A long comment and a short value: the comparison cuts the one and
+    // keeps the other.
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback",
+        Some(
+            &json!({"id": uuid::Uuid::new_v4().to_string(), "run_id": run.to_string(),
+            "session_id": experiment_id, "key": "long", "value": "short",
+            "comment": "é".repeat(600)}),
+        ),
+        StatusCode::OK,
+    )
+    .await;
+
     // The lists: by run, by project and of the whole workspace.
     for uri in [
         format!("/langsmith/feedback?run={run}"),
@@ -693,7 +710,7 @@ async fn deeply_nested_feedback_reads_back_everywhere() {
             .as_array()
             .or_else(|| listed["items"].as_array())
             .unwrap();
-        assert_eq!(items.len(), 4, "{uri}");
+        assert_eq!(items.len(), 5, "{uri}");
     }
     // The stats that count the values: the run's, the project's, the
     // experiment's and the comparison's.
@@ -736,8 +753,17 @@ async fn deeply_nested_feedback_reads_back_everywhere() {
         StatusCode::OK,
     )
     .await;
+    // The comparison returns previews: values over 500 bytes are left
+    // out, comments cut to 500 characters.
     let entries = &page["rows"][0]["results"][&experiment_id][0]["feedback"];
-    assert_eq!(entries["deep-128"][0]["value"], nested(128));
+    assert_eq!(entries["deep-128"][0]["feedback_id"], ids[1].as_str());
+    assert!(entries["deep-128"][0]["value"].is_null());
+    assert_eq!(entries["deep-128"][0]["truncated"], true);
+    assert_eq!(page["feedback_truncated"], false);
+    let long = &entries["long"][0];
+    assert_eq!(long["value"], "short");
+    assert_eq!(long["comment"].as_str().unwrap().chars().count(), 500);
+    assert_eq!(long["truncated"], true);
 
     // Updates, deletes and re-creates read the stored row first.
     let (first, second, third) = (&ids[0], &ids[1], &ids[2]);
@@ -787,6 +813,6 @@ async fn deeply_nested_feedback_reads_back_everywhere() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert_eq!(listed.as_array().unwrap().len(), 3);
     f.drop().await;
 }
