@@ -19,7 +19,7 @@ import uuid
 
 import pytest
 
-from orrery_e2e import OPENROUTER_BASE_URL, llm_model, otlp
+from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model, otlp
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -122,3 +122,8 @@ def test_an_instrumented_openrouter_call_reads_back_normalized(
     answer = chat.outputs["messages"][0]
     assert answer["role"] == "assistant"
     assert answer["parts"][0]["content"]
+    stored = api.run(orrery_endpoint, chat_id)
+    assert stored["model"] == llm_model()
+    assert stored["provider"]
+    assert stored["total_tokens"] == chat.total_tokens
+    assert stored["attributes"]["span"]["gen_ai.operation.name"] == "chat"

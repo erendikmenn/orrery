@@ -1,7 +1,8 @@
 """LangSmith SDK tracing against orrery (docs/contracts/langsmith-compat.md
 section 12, tests 1, 2, 3, 7, 8 and the Python half of 11).
 
-Runs are read back with the SDK's own ``read_run`` (``GET /runs/{id}``).
+Runs are read back with the SDK's own ``read_run`` (``GET /runs/{id}``)
+and through orrery's own API (``/api/v1``).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from langsmith import Client, traceable, tracing_context
 from langsmith.run_trees import RunTree
 from langsmith.utils import LangSmithNotFoundError
 
+from orrery_e2e import api
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -51,7 +53,7 @@ def trace_pipeline(client: Client, project: str) -> tuple[uuid.UUID, uuid.UUID]:
     return root_id, llm_id
 
 
-def assert_nested(client: Client, root_id: uuid.UUID, llm_id: uuid.UUID) -> None:
+def assert_nested(client: Client, endpoint: str, root_id: uuid.UUID, llm_id: uuid.UUID) -> None:
     root = client.read_run(root_id)
     llm = client.read_run(llm_id)
     assert root.name == "pipeline"
@@ -75,6 +77,35 @@ def assert_nested(client: Client, root_id: uuid.UUID, llm_id: uuid.UUID) -> None
     assert (llm.prompt_tokens, llm.completion_tokens, llm.total_tokens) == (7, 3, 10)
     assert llm.outputs is not None
     assert llm.outputs["usage_metadata"] == USAGE
+    assert_nested_in_api(endpoint, root_id, llm_id, str(root.session_id))
+
+
+def assert_nested_in_api(
+    endpoint: str, root_id: uuid.UUID, llm_id: uuid.UUID, project_id: str
+) -> None:
+    """The same trace through the orrery API: run detail, the trace tree
+    and the project's runs."""
+    root = api.run(endpoint, root_id, trace_id=root_id)
+    llm = api.run(endpoint, llm_id)
+    assert (root["name"], root["run_type"], root["status"]) == ("pipeline", "chain", "success")
+    assert root["is_root"] is True
+    assert root["project_id"] == project_id
+    assert api.value(root, "inputs")["question"] == "hi"
+    assert api.value(root, "outputs") == {"output": "echo hi"}
+    assert (llm["name"], llm["run_type"], llm["status"]) == ("fake-llm", "llm", "success")
+    assert llm["trace_id"] == str(root_id)
+    assert llm["parent_run_id"] == str(root_id)
+    assert (llm["prompt_tokens"], llm["completion_tokens"], llm["total_tokens"]) == (7, 3, 10)
+    assert llm["usage_details"]["input_tokens"] == 7
+    assert llm["dotted_order"].startswith(root["dotted_order"] + ".")
+    tree = api.trace(endpoint, root_id)
+    assert tree["run_count"] == 2
+    assert [(r["id"], r["depth"]) for r in tree["runs"]] == [(str(root_id), 0), (str(llm_id), 1)]
+    assert tree["total_tokens"] == 10
+    runs = api.query_runs(endpoint, project_id)
+    assert {str(root_id), str(llm_id)} <= {r["id"] for r in runs}
+    roots = api.query_runs(endpoint, project_id, root_only=True)
+    assert str(llm_id) not in {r["id"] for r in roots}
 
 
 def test_traceable_nested_runs_over_zstd_multipart(orrery_endpoint: str) -> None:
@@ -83,7 +114,7 @@ def test_traceable_nested_runs_over_zstd_multipart(orrery_endpoint: str) -> None
     # /info enabled zstd: the SDK sent its batches as compressed multipart.
     assert client.compressed_traces is not None
     assert client.info.batch_ingest_config["use_multipart_endpoint"] is True
-    assert_nested(client, root_id, llm_id)
+    assert_nested(client, orrery_endpoint, root_id, llm_id)
 
 
 def test_runs_batch_is_the_fallback_without_multipart(orrery_endpoint: str) -> None:
@@ -92,14 +123,14 @@ def test_runs_batch_is_the_fallback_without_multipart(orrery_endpoint: str) -> N
     client = ls.client(orrery_endpoint, info=info)
     assert client.info.batch_ingest_config["use_multipart_endpoint"] is False
     root_id, llm_id = trace_pipeline(client, ls.unique_project("batch"))
-    assert_nested(client, root_id, llm_id)
+    assert_nested(client, orrery_endpoint, root_id, llm_id)
 
 
 def test_non_batched_creates_updates_and_duplicates(orrery_endpoint: str) -> None:
     client = ls.client(orrery_endpoint, auto_batch_tracing=False)
     project = ls.unique_project("single")
     root_id, llm_id = trace_pipeline(client, project)
-    assert_nested(client, root_id, llm_id)
+    assert_nested(client, orrery_endpoint, root_id, llm_id)
 
     # A duplicate POST /runs is answered 409, which Python ignores.
     run_id = uuid.uuid4()
@@ -139,6 +170,12 @@ def test_non_batched_creates_updates_and_duplicates(orrery_endpoint: str) -> Non
     assert child.session_id == parent.session_id
     assert child.status == "success"
     assert child.outputs == {"done": True}
+    stored = api.run(orrery_endpoint, child_id)
+    assert stored["trace_id"] == str(parent_id)
+    assert stored["parent_run_id"] == str(parent_id)
+    # The duplicate create stored one run.
+    runs = api.query_runs(orrery_endpoint, str(parent.session_id))
+    assert [r["id"] for r in runs].count(str(run_id)) == 1
 
 
 CHILD_PROCESS = textwrap.dedent(
@@ -200,6 +237,11 @@ def test_a_child_from_another_process_arrives_before_its_parent(orrery_endpoint:
     assert stored_parent.status == "success"
     assert child.dotted_order.startswith(stored_parent.dotted_order + ".")
     assert child.session_id == stored_parent.session_id
+    tree = api.trace(orrery_endpoint, parent.id)
+    assert [(r["id"], r["depth"], r["placeholder"]) for r in tree["runs"]] == [
+        (str(parent.id), 0, False),
+        (str(child_id), 1, False),
+    ]
 
 
 def manual_create(client: Client, project: str) -> tuple[uuid.UUID, str, datetime.datetime]:
@@ -257,6 +299,9 @@ def test_updates_without_project_join_their_create(orrery_endpoint: str) -> None
         assert run.status == "success"
         assert run.inputs == {"q": 1}
         assert run.outputs == {"done": True}
+        stored = api.run(orrery_endpoint, run_id)
+        assert stored["project_id"] == str(project_id)
+        assert stored["status"] == "success"
 
 
 def test_nul_is_kept_and_a_bad_operation_drops_alone(orrery_endpoint: str) -> None:
@@ -287,3 +332,9 @@ def test_nul_is_kept_and_a_bad_operation_drops_alone(orrery_endpoint: str) -> No
     assert run.extra["metadata"]["source"] == "ocr\x00scan"
     with pytest.raises(LangSmithNotFoundError):
         client.read_run(bad)
+    stored = api.run(orrery_endpoint, good)
+    assert api.value(stored, "inputs")["prompt"] == "pdf text a\x00b"
+    assert stored["metadata"]["source"] == "ocr\x00scan"
+    with pytest.raises(api.ApiError) as missing:
+        api.run(orrery_endpoint, bad)
+    assert missing.value.status == 404

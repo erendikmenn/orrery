@@ -13,7 +13,7 @@ from langsmith import traceable, tracing_context
 from langsmith.wrappers import wrap_openai
 from openai import OpenAI
 
-from orrery_e2e import OPENROUTER_BASE_URL, llm_model
+from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -61,3 +61,10 @@ def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
     assert llm.completion_tokens is not None
     assert llm.completion_tokens > 0
     assert llm.total_tokens == llm.prompt_tokens + llm.completion_tokens
+    stored = api.run(orrery_endpoint, llm_id)
+    assert stored["model"] == llm_model()
+    assert stored["total_tokens"] == llm.total_tokens
+    assert stored["usage_details"]["input_tokens"] == llm.prompt_tokens
+    tree = api.trace(orrery_endpoint, root_id)
+    assert [r["id"] for r in tree["runs"]] == [str(root_id), str(llm_id)]
+    assert tree["total_tokens"] == llm.total_tokens

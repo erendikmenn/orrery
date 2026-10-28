@@ -10,8 +10,8 @@ ids: in OTel mode (langsmith 0.14.13) run ids are not the SDK's own run
 UUIDs but follow from the OTel ids.
 
 Every run reads back with the SDK's ``read_run`` (pydantic validates it),
-with the parent chain in ``dotted_order``. ``list_runs`` needs
-``POST /runs/query``, which orrery does not serve yet.
+with the parent chain in ``dotted_order``, and through orrery's own API
+(``/api/v1``).
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ import textwrap
 
 import pytest
 
+from orrery_e2e import api, otlp
 from orrery_e2e import langsmith as ls
-from orrery_e2e import otlp
 
 pytestmark = [
     pytest.mark.e2e,
@@ -122,3 +122,15 @@ def test_the_sdk_otel_mode_reads_back(orrery_endpoint: str) -> None:
     assert (llm.prompt_tokens, llm.completion_tokens, llm.total_tokens) == (7, 3, 10)
     assert llm.outputs is not None
     assert llm.outputs["text"] == "echo hi"
+
+    # The orrery API: the thread and the tree.
+    root = api.run(orrery_endpoint, ids["pipeline"])
+    assert root["thread_id"] == "otel-thread"
+    assert root["tags"] == ["otel-mode"]
+    tree = api.trace(orrery_endpoint, pipeline.trace_id)
+    assert tree["run_count"] == 3
+    assert {r["id"]: r["depth"] for r in tree["runs"]} == {
+        str(ids["pipeline"]): 0,
+        str(ids["lookup"]): 1,
+        str(ids["fake-llm"]): 1,
+    }
