@@ -134,6 +134,23 @@ impl ClickHouseStorage {
         &self.config
     }
 
+    /// Runs a read (or a feedback change) within the query's time limit
+    /// plus 20 %: `max_execution_time` cannot stop a server that does
+    /// not answer at all, and a hung read would hold its caller (and an
+    /// ingest request's memory reservation) forever.
+    async fn bounded<T>(
+        &self,
+        read: impl std::future::Future<Output = Result<T, StorageError>>,
+    ) -> Result<T, StorageError> {
+        let limit = self.config.query_timeout + self.config.query_timeout / 5;
+        tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
+            Err(StorageError::Unavailable {
+                summary: "ClickHouse did not answer in time".to_owned(),
+                diagnostic: format!("no answer within {limit:?}"),
+            })
+        })
+    }
+
     /// Inserts `batch` with its own synchronous `INSERT` statements
     /// (retried like the writer's), bypassing the group-commit writer;
     /// with `async_insert`, as ClickHouse asynchronous inserts that wait
@@ -190,7 +207,7 @@ impl Storage for ClickHouseStorage {
         run_id: RunId,
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError> {
-        self.read_run(scope, run_id, trace_id).await
+        self.bounded(self.read_run(scope, run_id, trace_id)).await
     }
 
     async fn get_runs(
@@ -198,7 +215,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         runs: &[RunKey],
     ) -> Result<Vec<RunDetail>, StorageError> {
-        self.read_runs(scope, runs).await
+        self.bounded(self.read_runs(scope, runs)).await
     }
 
     async fn query_runs(
@@ -206,7 +223,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &RunQuery,
     ) -> Result<RunPage, StorageError> {
-        self.query_runs_page(scope, query).await
+        self.bounded(self.query_runs_page(scope, query)).await
     }
 
     async fn changed_runs(
@@ -214,7 +231,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError> {
-        self.query_changed_runs(scope, query).await
+        self.bounded(self.query_changed_runs(scope, query)).await
     }
 
     async fn query_threads(
@@ -223,7 +240,8 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &ThreadQuery,
     ) -> Result<ThreadPage, StorageError> {
-        self.query_thread_page(scope, project_id, query).await
+        self.bounded(self.query_thread_page(scope, project_id, query))
+            .await
     }
 
     async fn get_thread(
@@ -233,7 +251,8 @@ impl Storage for ClickHouseStorage {
         thread_id: &str,
         query: &ThreadTurnsQuery,
     ) -> Result<Option<ThreadDetail>, StorageError> {
-        self.read_thread(scope, project_id, thread_id, query).await
+        self.bounded(self.read_thread(scope, project_id, thread_id, query))
+            .await
     }
 
     async fn project_stats(
@@ -242,7 +261,8 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &StatsQuery,
     ) -> Result<ProjectStats, StorageError> {
-        self.read_project_stats(scope, project_id, query).await
+        self.bounded(self.read_project_stats(scope, project_id, query))
+            .await
     }
 
     async fn project_totals(
@@ -252,7 +272,7 @@ impl Storage for ClickHouseStorage {
         range: &TimeRange,
         root_only: bool,
     ) -> Result<StatsBucket, StorageError> {
-        self.read_project_totals(scope, project_id, range, root_only)
+        self.bounded(self.read_project_totals(scope, project_id, range, root_only))
             .await
     }
 
@@ -261,7 +281,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         project_ids: &[ProjectId],
     ) -> Result<HashMap<ProjectId, Timestamp>, StorageError> {
-        self.read_last_run_starts(scope, project_ids).await
+        self.bounded(self.read_last_run_starts(scope, project_ids))
+            .await
     }
 
     async fn get_trace(
@@ -269,7 +290,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         trace_id: TraceId,
     ) -> Result<Option<TraceTree>, StorageError> {
-        self.read_trace(scope, trace_id).await
+        self.bounded(self.read_trace(scope, trace_id)).await
     }
 
     async fn get_traces(
@@ -277,7 +298,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         trace_ids: &[TraceId],
     ) -> Result<Vec<TraceTree>, StorageError> {
-        self.read_traces(scope, trace_ids).await
+        self.bounded(self.read_traces(scope, trace_ids)).await
     }
 
     async fn run_identities(
@@ -285,7 +306,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         run_ids: &[RunId],
     ) -> Result<Vec<StoredIdentity>, StorageError> {
-        self.read_identities(scope, run_ids).await
+        self.bounded(self.read_identities(scope, run_ids)).await
     }
 
     async fn create_feedback(
@@ -293,7 +314,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         entries: Vec<NewFeedback>,
     ) -> Result<Vec<Feedback>, StorageError> {
-        self.create_feedback_rows(scope, entries).await
+        self.bounded(self.create_feedback_rows(scope, entries))
+            .await
     }
 
     async fn get_feedback(
@@ -301,7 +323,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<Option<Feedback>, StorageError> {
-        self.read_feedback(scope, id).await
+        self.bounded(self.read_feedback(scope, id)).await
     }
 
     async fn update_feedback(
@@ -310,7 +332,7 @@ impl Storage for ClickHouseStorage {
         id: FeedbackId,
         update: &FeedbackUpdate,
     ) -> Result<Option<Feedback>, StorageError> {
-        self.patch_feedback(scope, id, update).await
+        self.bounded(self.patch_feedback(scope, id, update)).await
     }
 
     async fn delete_feedback(
@@ -318,7 +340,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<bool, StorageError> {
-        self.remove_feedback(scope, id).await
+        self.bounded(self.remove_feedback(scope, id)).await
     }
 
     async fn list_feedback(
@@ -326,7 +348,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &FeedbackQuery,
     ) -> Result<Page<Feedback>, StorageError> {
-        self.list_feedback_page(scope, query).await
+        self.bounded(self.list_feedback_page(scope, query)).await
     }
 
     async fn feedback_stats(
@@ -334,20 +356,23 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         run_ids: &[RunId],
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError> {
-        self.run_feedback_stats(scope, run_ids).await
+        self.bounded(self.run_feedback_stats(scope, run_ids)).await
     }
 
     async fn ping(&self) -> Result<(), StorageError> {
-        self.client
-            .query("SELECT 1")
-            .fetch_one::<u8>()
-            .await
-            .map(|_| ())
-            .map_err(|err| classify(&err))
+        self.bounded(async {
+            self.client
+                .query("SELECT 1")
+                .fetch_one::<u8>()
+                .await
+                .map(|_| ())
+                .map_err(|err| classify(&err))
+        })
+        .await
     }
 
-    async fn shutdown(&self) {
-        self.writer.shutdown().await;
+    async fn shutdown(&self) -> usize {
+        self.writer.shutdown().await
     }
 }
 
@@ -357,8 +382,26 @@ pub(crate) fn admin_client(config: &ClickHouseConfig) -> Client {
     base_client(config).with_database("default")
 }
 
+/// How long a connection to ClickHouse may take to open.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The HTTP client under the ClickHouse client: the crate's defaults
+/// (TCP keepalive, idle connections dropped before ClickHouse's 3 s
+/// keep-alive timeout) and a connect timeout.
+fn http_client() -> Client {
+    let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+    connector.set_keepalive(Some(Duration::from_secs(60)));
+    connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+    connector.set_nodelay(true);
+    Client::with_http_client(
+        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .pool_idle_timeout(Duration::from_secs(2))
+            .build(connector),
+    )
+}
+
 fn base_client(config: &ClickHouseConfig) -> Client {
-    Client::default()
+    http_client()
         .with_url(config.url.clone())
         .with_user(config.user.clone())
         .with_password(config.password.expose().clone())
@@ -474,6 +517,42 @@ mod tests {
         assert_eq!(exception_code("garbage"), (None, None));
         assert_eq!(exception_code("Code: 1. no name"), (Some(1), None));
         assert!(classify(&clickhouse::error::Error::TimedOut).is_retryable());
+    }
+
+    #[tokio::test]
+    async fn reads_from_an_unanswering_server_fail_in_time() {
+        // A server that accepts connections and never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                sockets.push(socket);
+            }
+        });
+        let mut config = ClickHouseConfig::local();
+        config.url = format!("http://{addr}");
+        config.query_timeout = Duration::from_millis(200);
+        let storage = ClickHouseStorage::new(config).unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(orrery_core::ids::WorkspaceId::new_v7());
+        let started = std::time::Instant::now();
+        let read = storage.get_run(&scope, RunId::new_v7(), None).await;
+        assert!(
+            matches!(read, Err(StorageError::Unavailable { .. })),
+            "{read:?}"
+        );
+        assert!(matches!(
+            storage.ping().await,
+            Err(StorageError::Unavailable { .. })
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        storage.shutdown().await;
+        held.abort();
     }
 
     #[tokio::test]

@@ -149,8 +149,13 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
 
     // Graceful shutdown: the servers have stopped taking requests; store
     // every buffered write before exiting.
-    app.shutdown().await;
-    tracing::info!("buffers flushed; orrery stopped");
+    match app.shutdown().await {
+        0 => tracing::info!("buffers flushed; orrery stopped"),
+        lost => tracing::error!(
+            lost,
+            "orrery stopped; buffered writes could not be stored (their requests were answered with an error)"
+        ),
+    }
     served
 }
 

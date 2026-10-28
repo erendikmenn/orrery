@@ -28,6 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use clickhouse::Client;
@@ -63,6 +64,10 @@ pub struct WriterConfig {
     pub insert_timeout: Duration,
     /// Retries of an insert that failed with a transient error.
     pub insert_retries: u32,
+    /// Time limit of a write across its attempts: an unanswering
+    /// ClickHouse fails a write after this long, well within the SDKs'
+    /// request timeouts, instead of after every attempt's timeout.
+    pub write_deadline: Duration,
 }
 
 impl Default for WriterConfig {
@@ -73,8 +78,9 @@ impl Default for WriterConfig {
             flush_interval: Duration::from_millis(250),
             buffer_bytes: 256 * 1024 * 1024,
             max_concurrent_inserts: 8,
-            insert_timeout: Duration::from_secs(60),
+            insert_timeout: Duration::from_secs(20),
             insert_retries: 2,
+            write_deadline: Duration::from_secs(30),
         }
     }
 }
@@ -94,6 +100,8 @@ pub(crate) struct EventWriter {
     budget: Arc<Semaphore>,
     budget_permits: u32,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Writes that could not be stored, since the writer started.
+    failed: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for EventWriter {
@@ -111,12 +119,14 @@ impl EventWriter {
             u32::try_from(config.buffer_bytes.div_ceil(PERMIT_BYTES).max(1)).unwrap_or(u32::MAX);
         // The channel only carries handles; memory is bounded by the budget.
         let (sender, receiver) = mpsc::channel(16_384);
-        let task = tokio::spawn(collect(client, config, receiver));
+        let failed = Arc::new(AtomicUsize::new(0));
+        let task = tokio::spawn(collect(client, config, receiver, Arc::clone(&failed)));
         Self {
             sender: std::sync::Mutex::new(Some(sender)),
             budget: Arc::new(Semaphore::new(budget_permits as usize)),
             budget_permits,
             task: Mutex::new(Some(task)),
+            failed,
         }
     }
 
@@ -199,9 +209,11 @@ impl EventWriter {
     }
 
     /// Stops accepting writes, stores everything queued and waits for
-    /// every insert to finish. Later writes fail with
-    /// [`StorageError::ShuttingDown`].
-    pub(crate) async fn shutdown(&self) {
+    /// every insert to finish (each within the write deadline). Later
+    /// writes fail with [`StorageError::ShuttingDown`]. Returns how many
+    /// writes failed meanwhile.
+    pub(crate) async fn shutdown(&self) -> usize {
+        let before = self.failed.load(Ordering::Relaxed);
         let sender = self.sender.lock().ok().and_then(|mut s| s.take());
         drop(sender);
         self.budget.close();
@@ -211,6 +223,7 @@ impl EventWriter {
         {
             tracing::error!(%err, "the storage writer task failed");
         }
+        self.failed.load(Ordering::Relaxed).saturating_sub(before)
     }
 }
 
@@ -252,7 +265,12 @@ impl Group {
 /// write already queued, so a burst of single operations becomes a few
 /// inserts instead of one each. While a closed group waits for an insert
 /// slot it keeps taking queued writes, up to its limits.
-async fn collect(client: Client, config: WriterConfig, mut receiver: mpsc::Receiver<Pending>) {
+async fn collect(
+    client: Client,
+    config: WriterConfig,
+    mut receiver: mpsc::Receiver<Pending>,
+    failed: Arc<AtomicUsize>,
+) {
     let slots = Arc::new(Semaphore::new(config.max_concurrent_inserts.max(1)));
     let mut inserts = JoinSet::new();
     let config = Arc::new(config);
@@ -298,9 +316,11 @@ async fn collect(client: Client, config: WriterConfig, mut receiver: mpsc::Recei
         };
         let client = client.clone();
         let config = Arc::clone(&config);
+        let failed = Arc::clone(&failed);
         inserts.spawn(async move {
             let _slot = slot;
-            store_group(&client, &config, group.writes).await;
+            let lost = store_group(&client, &config, group.writes).await;
+            failed.fetch_add(lost, Ordering::Relaxed);
         });
     }
     // The channel closed (shutdown) and every queued write was taken:
@@ -308,8 +328,9 @@ async fn collect(client: Client, config: WriterConfig, mut receiver: mpsc::Recei
     while inserts.join_next().await.is_some() {}
 }
 
-/// Inserts a group and answers its callers.
-async fn store_group(client: &Client, config: &WriterConfig, group: Vec<Pending>) {
+/// Inserts a group and answers its callers; returns how many of its
+/// writes failed.
+async fn store_group(client: &Client, config: &WriterConfig, group: Vec<Pending>) -> usize {
     let started = Instant::now();
     let rows: usize = group.iter().map(|p| p.rows).sum();
     let bytes: usize = group.iter().map(|p| p.bytes).sum();
@@ -328,22 +349,27 @@ async fn store_group(client: &Client, config: &WriterConfig, group: Vec<Pending>
             for pending in group {
                 let _ = pending.done.send(Ok(()));
             }
+            0
         }
         Err(err) if writes > 1 && !err.is_retryable() => {
             tracing::warn!(writes, rows, error = %err, "group insert failed; retrying each write alone");
+            let mut lost = 0;
             for pending in group {
                 let alone = insert_with_retries(client, config, &[&pending.batch]).await;
                 if let Err(err) = &alone {
                     tracing::error!(rows = pending.rows, error = %err, "write failed");
+                    lost += 1;
                 }
                 let _ = pending.done.send(alone);
             }
+            lost
         }
         Err(err) => {
             tracing::error!(writes, rows, error = %err, "group insert failed");
             for pending in group {
                 let _ = pending.done.send(Err(clone_error(&err)));
             }
+            writes
         }
     }
 }
@@ -378,18 +404,36 @@ pub(crate) async fn insert_with_retries(
     config: &WriterConfig,
     batches: &[&WriteBatch],
 ) -> Result<(), StorageError> {
+    let deadline = tokio::time::Instant::now() + config.write_deadline;
     let mut attempt = 0;
     loop {
-        match insert_batches(client, config, batches).await {
+        let attempted = tokio::time::timeout_at(deadline, insert_batches(client, config, batches))
+            .await
+            .unwrap_or_else(|_| Err(deadline_passed(config)));
+        match attempted {
             Ok(()) => return Ok(()),
             Err(err) if err.is_retryable() && attempt < config.insert_retries => {
                 attempt += 1;
                 let backoff = Duration::from_millis(100 * 2_u64.pow(attempt));
+                if tokio::time::Instant::now() + backoff >= deadline {
+                    return Err(err);
+                }
                 tracing::warn!(attempt, error = %err, "insert failed; retrying");
                 tokio::time::sleep(backoff).await;
             }
             Err(err) => return Err(err),
         }
+    }
+}
+
+/// The error of a write whose deadline passed.
+fn deadline_passed(config: &WriterConfig) -> StorageError {
+    StorageError::Unavailable {
+        summary: "ClickHouse did not store the write in time".to_owned(),
+        diagnostic: format!(
+            "no answer within the write deadline of {:?}",
+            config.write_deadline
+        ),
     }
 }
 
@@ -562,5 +606,66 @@ mod tests {
         let config = WriterConfig::default();
         assert_eq!(config.flush_interval, Duration::from_millis(250));
         assert_eq!(config.max_batch_bytes, 8 * 1024 * 1024);
+        // A write gives up well within the SDKs' request timeouts.
+        assert!(config.write_deadline <= Duration::from_secs(30));
+        assert!(config.insert_timeout < config.write_deadline);
+    }
+
+    fn event(scope: orrery_core::ids::WorkspaceScope) -> RunEvent {
+        use orrery_core::ids::{EventId, ProjectId, RequestId, RunId, TraceId};
+        use orrery_core::run::{EventKind, EventSource, RunIdentity};
+        let now = orrery_core::time::Timestamp::now();
+        let run = RunId::new_v7();
+        let request_id = RequestId::new_v7();
+        RunEvent {
+            identity: RunIdentity {
+                workspace_id: scope.workspace_id(),
+                project_id: ProjectId::new_v7(),
+                trace_id: TraceId::from_uuid(run.as_uuid()),
+                run_id: run,
+                start_time: now,
+            },
+            event_id: EventId::derive(request_id, 0),
+            seq: 1,
+            kind: EventKind::Start,
+            event_time: now,
+            received_at: now,
+            source: EventSource::Langsmith,
+            request_id,
+            fields: RunFields::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_to_an_unanswering_server_fails_by_its_deadline() {
+        #[allow(clippy::disallowed_methods)]
+        let scope = orrery_core::ids::WorkspaceScope::new(orrery_core::ids::WorkspaceId::new_v7());
+        // A server that accepts connections and never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                sockets.push(socket);
+            }
+        });
+        let client = Client::default().with_url(format!("http://{addr}"));
+        let config = WriterConfig {
+            write_deadline: Duration::from_millis(300),
+            ..WriterConfig::default()
+        };
+        let batch = WriteBatch::of_events(scope, vec![event(scope)]);
+        let started = std::time::Instant::now();
+        let result = insert_with_retries(&client, &config, &[&batch]).await;
+        assert!(
+            matches!(result, Err(StorageError::Unavailable { .. })),
+            "{result:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        held.abort();
     }
 }

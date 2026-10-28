@@ -32,6 +32,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -142,6 +143,8 @@ pub struct ArchiveWriter {
     budget: Arc<Semaphore>,
     budget_permits: u32,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Records that could not be written, since the writer started.
+    failed: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for ArchiveWriter {
@@ -159,12 +162,14 @@ impl ArchiveWriter {
             u32::try_from(config.buffer_bytes.div_ceil(PERMIT_BYTES).max(1)).unwrap_or(u32::MAX);
         // The channel only carries handles; memory is bounded by the budget.
         let (sender, receiver) = mpsc::channel(16_384);
-        let task = tokio::spawn(collect(store, config, receiver));
+        let failed = Arc::new(AtomicUsize::new(0));
+        let task = tokio::spawn(collect(store, config, receiver, Arc::clone(&failed)));
         Self {
             sender: std::sync::Mutex::new(Some(sender)),
             budget: Arc::new(Semaphore::new(budget_permits as usize)),
             budget_permits,
             task: Mutex::new(Some(task)),
+            failed,
         }
     }
 
@@ -262,8 +267,10 @@ impl ArchiveWriter {
 
     /// Stops accepting records, writes everything queued and waits for
     /// every write to finish. Later appends fail with
-    /// [`BlobError::ShuttingDown`].
-    pub async fn shutdown(&self) {
+    /// [`BlobError::ShuttingDown`]. Returns how many records could not be
+    /// written meanwhile.
+    pub async fn shutdown(&self) -> usize {
+        let before = self.failed.load(Ordering::Relaxed);
         let sender = self.sender.lock().ok().and_then(|mut s| s.take());
         drop(sender);
         self.budget.close();
@@ -273,11 +280,17 @@ impl ArchiveWriter {
         {
             tracing::error!(%err, "the archive writer task failed");
         }
+        self.failed.load(Ordering::Relaxed).saturating_sub(before)
     }
 }
 
 /// Collects pending records into groups and dispatches their segments.
-async fn collect(store: BlobStore, config: ArchiveConfig, mut receiver: mpsc::Receiver<Pending>) {
+async fn collect(
+    store: BlobStore,
+    config: ArchiveConfig,
+    mut receiver: mpsc::Receiver<Pending>,
+    failed: Arc<AtomicUsize>,
+) {
     let slots = Arc::new(Semaphore::new(config.max_concurrent_puts.max(1)));
     let mut writes = JoinSet::new();
     let config = Arc::new(config);
@@ -343,14 +356,17 @@ async fn collect(store: BlobStore, config: ArchiveConfig, mut receiver: mpsc::Re
                 None => Arc::clone(&slots).acquire_owned().await,
             };
             let Ok(slot) = slot else {
+                failed.fetch_add(segment.records.len(), Ordering::Relaxed);
                 fail(segment, &BlobError::ShuttingDown);
                 continue;
             };
             let store = store.clone();
             let config = Arc::clone(&config);
+            let failed = Arc::clone(&failed);
             writes.spawn(async move {
                 let _slot = slot;
-                write_segment(&store, &config, segment).await;
+                let lost = write_segment(&store, &config, segment).await;
+                failed.fetch_add(lost, Ordering::Relaxed);
             });
         }
     }
@@ -393,8 +409,9 @@ fn fail(segment: Segment, err: &BlobError) {
     }
 }
 
-/// Encodes and writes one segment, then answers its callers.
-async fn write_segment(store: &BlobStore, config: &ArchiveConfig, segment: Segment) {
+/// Encodes and writes one segment, then answers its callers; returns how
+/// many of its records could not be written.
+async fn write_segment(store: &BlobStore, config: &ArchiveConfig, segment: Segment) -> usize {
     let started = Instant::now();
     let key = keys::archive_segment_key(
         segment.workspace_id,
@@ -439,15 +456,18 @@ async fn write_segment(store: &BlobStore, config: &ArchiveConfig, segment: Segme
                     index: u32::try_from(index).unwrap_or(u32::MAX),
                 }));
             }
+            0
         }
         Err(err) => {
+            let records = segment.records.len();
             tracing::error!(
                 workspace = %segment.workspace_id,
-                records = segment.records.len(),
+                records,
                 error = %err,
                 "archive segment write failed"
             );
             fail(segment, &err);
+            records
         }
     }
 }
@@ -757,6 +777,34 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let err = result.unwrap_err();
         assert!(matches!(err, BlobError::Unavailable { .. }), "{err}");
-        writer.shutdown().await;
+        // Failures before the shutdown are not its own.
+        assert_eq!(writer.shutdown().await, 0);
+
+        // Records whose segment fails while shutdown flushes them are
+        // reported by it.
+        let writer = Arc::new(ArchiveWriter::start(
+            BlobStore::open(&url::Url::from_directory_path(dir.path()).unwrap())
+                .await
+                .unwrap(),
+            ArchiveConfig {
+                flush_interval: Duration::from_secs(3_600),
+                ..config("n")
+            },
+        ));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let pending: Vec<_> = (0..3)
+            .map(|_| {
+                let writer = Arc::clone(&writer);
+                let record = record(WorkspaceId::new_v7(), Timestamp::now(), b"lost");
+                tokio::spawn(async move { writer.append(record).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let lost = writer.shutdown().await;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(lost, 3);
+        for task in pending {
+            assert!(task.await.unwrap().is_err());
+        }
     }
 }

@@ -119,13 +119,15 @@ impl App {
     }
 
     /// Writes the updates ingest deferred, then every buffered archive
-    /// record and trace write, then closes the Postgres pool.
-    pub(crate) async fn shutdown(self) {
+    /// record and trace write, then closes the Postgres pool. Returns how
+    /// many buffered records and writes could not be stored.
+    pub(crate) async fn shutdown(self) -> usize {
         if let Some(ingest) = &self.ingest {
             ingest.shutdown().await;
         }
-        tokio::join!(self.archive.shutdown(), self.storage.shutdown());
+        let (archive, storage) = tokio::join!(self.archive.shutdown(), self.storage.shutdown());
         self.meta.close().await;
+        archive + storage
     }
 }
 

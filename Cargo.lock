@@ -1922,6 +1922,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clickhouse",
+ "hyper-util",
  "orrery-core",
  "orrery-storage",
  "serde",

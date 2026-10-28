@@ -336,6 +336,7 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
     async fn ping(&self) -> Result<(), StorageError>;
 
     /// Stops accepting writes and flushes every buffered write. Called on
-    /// graceful shutdown.
-    async fn shutdown(&self);
+    /// graceful shutdown. Returns how many buffered writes could not be
+    /// stored (their callers were answered with an error).
+    async fn shutdown(&self) -> usize;
 }

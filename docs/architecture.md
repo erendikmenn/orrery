@@ -232,7 +232,7 @@ milestones add.
 | `ORRERY_CLICKHOUSE_URL` | ClickHouse HTTP endpoint (`http://` or `https://`, no credentials in the URL) | `http://127.0.0.1:18123` (see `deploy/.env.example`) |
 | `ORRERY_CLICKHOUSE_USER`, `ORRERY_CLICKHOUSE_PASSWORD` | ClickHouse credentials (the password is a secret) | `orrery` / `orrery-dev` |
 | `ORRERY_CLICKHOUSE_DATABASE` | Database holding orrery's tables (created by the migrations) | `orrery` |
-| `ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS` | Server-side time limit of one query (`max_execution_time`), at least 1,000 | `30000` |
+| `ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS` | Time limit of one query: on the server (`max_execution_time`), and on the client 20 % later, so a ClickHouse that does not answer at all fails reads with 503 instead of holding them (connections open within 5 s); at least 1,000. A write (all its attempts) fails after 30 s | `30000` |
 | `ORRERY_WRITER_MAX_BATCH_ROWS`, `ORRERY_WRITER_MAX_BATCH_BYTES`, `ORRERY_WRITER_FLUSH_INTERVAL_MS` | Group commit: a group is inserted at this many rows or bytes, or this long after its first write. The archive's group commit uses the same bytes and interval, so a request waits about as long for both | `100000`, 8 MiB, `250` |
 | `ORRERY_WRITER_BUFFER_BYTES` | Bytes of queued and in-flight writes before writers wait (or get 429/503); the trace writer and the archive writer each have a budget of this size | 256 MiB |
 | `ORRERY_WRITER_CONCURRENCY` | Inserts (and archive segment writes) running at once ([benchmarks](benchmarks.md)) | `8` |
@@ -278,8 +278,10 @@ lowercased with other characters than `[a-z0-9-]` replaced, else
 
 On SIGTERM or Ctrl-C the HTTP server and the OTLP gRPC server stop taking
 requests and finish the ones in flight (either failing stops both), then
-the archive writer and the storage writer store every buffered write, and
-the Postgres pool closes, before the process exits.
+the archive writer and the storage writer store every buffered write
+(each within its write deadline), and the Postgres pool closes, before the
+process exits. The last log line says how many buffered writes could not
+be stored, if any (their requests were answered with an error).
 
 ## 5. Request flows
 
