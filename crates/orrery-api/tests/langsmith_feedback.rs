@@ -105,6 +105,32 @@ async fn feedback_is_created_read_listed_updated_and_deleted() {
         assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
         assert!(answer.body["detail"].is_string());
     }
+    // Single feedback changes are sent uncompressed; the error names the
+    // header and does not suggest the encoding just sent.
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(
+        &mut encoder,
+        json!({"id": FeedbackId::new_v7().to_string(), "run_id": run.to_string(), "key": "k"})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let gzipped = send(
+        &router,
+        axum::http::Request::post("/langsmith/feedback")
+            .header("x-api-key", &f.key)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::CONTENT_ENCODING, "gzip")
+            .body(axum::body::Body::from(encoder.finish().unwrap()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(gzipped.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let detail = gzipped.body["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("Content-Encoding") && !detail.contains("use gzip"),
+        "{detail}"
+    );
     // A key with a config: the feedback must fit it (LangSmith's rule).
     let pass_fail = FeedbackConfig::from_json(&json!({"type": "categorical", "categories": [
         {"value": 1, "label": "Pass"}, {"value": 0, "label": "Fail"}]}))

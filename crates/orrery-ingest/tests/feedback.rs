@@ -139,7 +139,10 @@ async fn single_changes_are_checked_archived_stored_and_replayed() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, FeedbackError::Ingest(_)), "{err:?}");
+    assert!(
+        matches!(&err, FeedbackError::Invalid(e) if e.field == "Content-Encoding"),
+        "{err:?}"
+    );
 
     // Feedback stored before its key's config can still be annotated.
     let before = FeedbackId::new_v7();

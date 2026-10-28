@@ -127,11 +127,15 @@ enum WriteOp {
 }
 
 /// Refuses a body that is not sent as is (single feedback changes are
-/// small; the SDKs never compress them).
+/// small; the SDKs never compress them), naming the header: the error of
+/// the run endpoints would tell the client to use gzip or zstd.
 fn identity_only(encoding: Option<&str>) -> Result<(), FeedbackError> {
     match encoding.map(str::trim) {
         None | Some("" | "identity") => Ok(()),
-        Some(_) => Err(IngestError::UnsupportedEncoding.into()),
+        Some(_) => Err(FeedbackError::Invalid(ValidationError::new(
+            "Content-Encoding",
+            "must be identity or absent: single feedback changes are sent uncompressed",
+        ))),
     }
 }
 
@@ -677,10 +681,13 @@ mod tests {
     fn bodies_decode_or_name_what_is_wrong() {
         assert!(identity_only(None).is_ok());
         assert!(identity_only(Some("identity")).is_ok());
-        assert!(matches!(
-            identity_only(Some("gzip")),
-            Err(FeedbackError::Ingest(IngestError::UnsupportedEncoding))
-        ));
+        match identity_only(Some("gzip")) {
+            Err(FeedbackError::Invalid(err)) => {
+                assert_eq!(err.field, "Content-Encoding");
+                assert!(!err.to_string().contains("use gzip"), "{err}");
+            }
+            other => panic!("{other:?}"),
+        }
         let run = orrery_core::ids::RunId::new_v7();
         let entry = langsmith_entry(
             json!({"id": FeedbackId::new_v7().to_string(), "run_id": run.to_string(), "key": "k"})
