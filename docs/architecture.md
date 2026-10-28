@@ -252,6 +252,7 @@ milestones add.
 | `ORRERY_INGEST_MAX_OPERATIONS` | The most operations (LangSmith runs and feedback entries, OTLP spans) one request may hold, and an eighth of the parts a multipart request may hold (413 beyond) | `100000` |
 | `ORRERY_INGEST_MAX_START_AGE_DAYS`, `ORRERY_INGEST_MAX_START_AHEAD_HOURS` | The accepted window of run start times around the receive time ([data model 3.1](contracts/data-model.md#31-run-identity)) | `400`, `24` |
 | `ORRERY_INGEST_IDENTITY_CACHE_RUNS` | Run identities cached per process (duplicate creates, updates without project) | `262144` |
+| `ORRERY_SHUTDOWN_TIMEOUT_MS` | How long a graceful shutdown may take: the requests in flight get half of it, storing the buffers the rest | `25000` |
 
 Commands are subcommands next to the server flags, which are global and may
 come before or after them:
@@ -276,12 +277,19 @@ segment keys carry a node id: `$HOSTNAME` (the pod name on Kubernetes)
 lowercased with other characters than `[a-z0-9-]` replaced, else
 `orrery-` and 8 random hex digits.
 
+The HTTP server closes a connection whose client does not send a
+request's headers within 10 s (a half-sent request would otherwise hold
+it for ever) and serves at most 16,384 connections at once.
+
 On SIGTERM or Ctrl-C the HTTP server and the OTLP gRPC server stop taking
-requests and finish the ones in flight (either failing stops both), then
-the archive writer and the storage writer store every buffered write
-(each within its write deadline), and the Postgres pool closes, before the
-process exits. The last log line says how many buffered writes could not
-be stored, if any (their requests were answered with an error).
+requests and finish the ones in flight (either failing stops both), for
+at most half of `ORRERY_SHUTDOWN_TIMEOUT_MS` (connections still open then
+are dropped, and their clients retry), then the archive writer and the
+storage writer store every buffered write (each within its write
+deadline), and the Postgres pool closes, before the process exits: the
+whole shutdown stays within the timeout, below the 30 s grace period of
+a Kubernetes pod. The last log line says how many buffered writes could
+not be stored, if any.
 
 ## 5. Request flows
 
@@ -358,8 +366,9 @@ sequenceDiagram
   request that finds no room within `ORRERY_INGEST_BUFFER_WAIT_MS` is
   answered 429 with `Retry-After` (after its body is read to the end and
   discarded, so the client gets the answer instead of a broken pipe), and
-  a body whose next chunk does not arrive within 30 s is abandoned (400),
-  so a stalled client cannot hold its reservation. A request that holds
+  a body whose next chunk does not arrive within 30 s, or that is not
+  complete within 120 s, is abandoned (400), so a stalled or trickling
+  client cannot hold its reservation. A request that holds
   nothing waits in line for room, but at most one request at a time
   waits for more while holding some: any other that would have to is
   answered 429 at once and releases what it holds, so requests that

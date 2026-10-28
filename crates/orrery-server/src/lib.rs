@@ -9,11 +9,11 @@
 pub mod admin;
 mod app;
 pub mod config;
+pub mod serve;
 
 use std::fmt;
 
 use anyhow::Context as _;
-use axum::Router;
 use clap::{Parser, Subcommand, ValueEnum};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 use tokio::net::TcpListener;
@@ -21,6 +21,7 @@ use tokio::sync::watch;
 
 use crate::app::App;
 use crate::config::{Config, Settings};
+pub use crate::serve::{ServeLimits, serve};
 
 /// The server role a process runs, selected with `--role`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -84,17 +85,6 @@ pub enum Command {
     },
 }
 
-/// Serves `router` on `listener` until `shutdown` resolves, then lets the
-/// requests in flight finish.
-pub async fn serve<F>(listener: TcpListener, router: Router, shutdown: F) -> std::io::Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
-        .await
-}
-
 /// Runs the command selected in `cli`, or the server until a shutdown
 /// signal.
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
@@ -148,15 +138,27 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
     let served = serve_all(&config, app.state()).await;
 
     // Graceful shutdown: the servers have stopped taking requests; store
-    // every buffered write before exiting.
-    match app.shutdown().await {
-        0 => tracing::info!("buffers flushed; orrery stopped"),
-        lost => tracing::error!(
+    // every buffered write before exiting, within the rest of the
+    // shutdown time (the requests in flight had the first half).
+    let flush = config.shutdown_timeout.saturating_sub(drain_time(&config));
+    match tokio::time::timeout(flush, app.shutdown()).await {
+        Ok(0) => tracing::info!("buffers flushed; orrery stopped"),
+        Ok(lost) => tracing::error!(
             lost,
             "orrery stopped; buffered writes could not be stored (their requests were answered with an error)"
         ),
+        Err(_) => tracing::error!(
+            flush_ms = flush.as_millis(),
+            "orrery stopped at the shutdown deadline; writes still buffered were not stored (their requests were not acknowledged)"
+        ),
     }
     served
+}
+
+/// The part of `ORRERY_SHUTDOWN_TIMEOUT_MS` the requests in flight get to
+/// finish; the rest is for flushing the buffers.
+fn drain_time(config: &Config) -> std::time::Duration {
+    config.shutdown_timeout / 2
 }
 
 /// Resolves once `stop` is set (or its sender is gone).
@@ -195,12 +197,17 @@ async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Resu
             let _ = stop.send(true);
         })
     };
+    let drain = drain_time(config);
     let http = {
         let stop = stop.clone();
         let router = orrery_api::router(state.clone());
         let stop_rx = stop_rx.clone();
+        let limits = ServeLimits {
+            drain,
+            ..ServeLimits::default()
+        };
         async move {
-            let result = serve(listener, router, stopped(stop_rx))
+            let result = serve(listener, router, stopped(stop_rx), limits)
                 .await
                 .context("the HTTP server failed");
             let _ = stop.send(true);
@@ -211,9 +218,20 @@ async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Resu
         let Some(listener) = grpc_listener else {
             return Ok(());
         };
-        let result = orrery_api::otlp::grpc::serve(listener, state, stopped(stop_rx))
-            .await
-            .context("the OTLP gRPC server failed");
+        let serving = orrery_api::otlp::grpc::serve(listener, state, stopped(stop_rx.clone()));
+        // tonic waits for the calls in flight without a limit: stop
+        // waiting `drain` after the shutdown signal.
+        let deadline = async {
+            stopped(stop_rx).await;
+            tokio::time::sleep(drain).await;
+        };
+        let result = tokio::select! {
+            result = serving => result.context("the OTLP gRPC server failed"),
+            () = deadline => {
+                tracing::warn!("OTLP gRPC calls still in flight at the shutdown deadline are cut off");
+                Ok(())
+            }
+        };
         let _ = stop.send(true);
         result
     };
@@ -254,6 +272,7 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use clap::CommandFactory as _;
@@ -324,9 +343,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve(listener, liveness(), async {
-            let _ = stop_rx.await;
-        }));
+        let server = tokio::spawn(serve(
+            listener,
+            liveness(),
+            async {
+                let _ = stop_rx.await;
+            },
+            ServeLimits::default(),
+        ));
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream

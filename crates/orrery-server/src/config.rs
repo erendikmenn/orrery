@@ -304,6 +304,16 @@ pub struct Settings {
     )]
     pub ingest_max_start_ahead_hours: u64,
 
+    /// Milliseconds a graceful shutdown may take: the requests in flight
+    /// get half of it to finish, the buffers the rest to be stored.
+    #[arg(
+        long,
+        default_value_t = 25_000,
+        env = "ORRERY_SHUTDOWN_TIMEOUT_MS",
+        global = true
+    )]
+    pub shutdown_timeout_ms: u64,
+
     /// Ingest: runs whose identity is cached per process.
     #[arg(
         long,
@@ -346,6 +356,8 @@ pub struct Config {
     pub migrate_on_startup: bool,
     /// LangSmith ingest (used by the `all` and `ingest` roles).
     pub ingest: IngestConfig,
+    /// How long a graceful shutdown may take.
+    pub shutdown_timeout: Duration,
 }
 
 /// Every problem found in the settings. Messages name the setting, never
@@ -431,6 +443,9 @@ impl Settings {
         }
         let writer = self.writer_config(&mut problems);
         let ingest = self.ingest_config(&mut problems);
+        if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {
+            problems.add("ORRERY_SHUTDOWN_TIMEOUT_MS must be between 1000 and 600000");
+        }
         let blob_url = problems.check(
             parse_blob_url(&self.blob_url),
             "ORRERY_BLOB_URL must be file://<path> or s3://<bucket>[/<prefix>]",
@@ -500,6 +515,7 @@ impl Settings {
             url_signing_key,
             migrate_on_startup: self.migrate.unwrap_or(self.role == Role::All),
             ingest,
+            shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms),
         })
     }
 }

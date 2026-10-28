@@ -11,8 +11,9 @@
 //! fails after that many bytes instead of exhausting memory, and a zstd
 //! frame may not ask for a window larger than
 //! 2^[`BodyLimits::zstd_window_log_max`] bytes. A body whose next chunk
-//! does not arrive within [`BodyLimits::idle_timeout`] is abandoned, so a
-//! stalled client cannot hold its reservation.
+//! does not arrive within [`BodyLimits::idle_timeout`], or that is not
+//! complete within [`BodyLimits::read_timeout`], is abandoned, so a
+//! stalled or trickling client cannot hold its reservation.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -43,6 +44,10 @@ pub struct BodyLimits {
     pub zstd_window_log_max: u32,
     /// The longest wait for the next chunk of a body.
     pub idle_timeout: Duration,
+    /// The longest a whole body may take to arrive: a client trickling a
+    /// byte now and then never trips the idle timeout, but must not hold
+    /// its reservation (and its connection) for ever.
+    pub read_timeout: Duration,
 }
 
 impl Default for BodyLimits {
@@ -54,6 +59,7 @@ impl Default for BodyLimits {
             // unknown size; only "ultra" levels need more.
             zstd_window_log_max: 23,
             idle_timeout: Duration::from_secs(30),
+            read_timeout: Duration::from_secs(120),
         }
     }
 }
@@ -114,8 +120,12 @@ where
         None => 0,
     };
     let mut body = BytesMut::with_capacity(expected);
+    let deadline = tokio::time::Instant::now() + limits.read_timeout;
     loop {
-        let next = tokio::time::timeout(limits.idle_timeout, stream.next())
+        let wait = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(limits.idle_timeout);
+        let next = tokio::time::timeout(wait, stream.next())
             .await
             .map_err(|_| IngestError::BodyStalled)?;
         let Some(chunk) = next else { break };
@@ -396,6 +406,23 @@ mod tests {
             read_raw(Box::pin(stalled), None, quick, &mut reservation).await,
             Err(IngestError::BodyStalled)
         ));
+        // So is one that trickles in within the idle timeout but takes
+        // longer than the whole-body deadline.
+        let trickle = stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Some((Ok::<_, std::io::Error>(Bytes::from_static(b"a")), ()))
+        });
+        let slow = BodyLimits {
+            idle_timeout: Duration::from_millis(50),
+            read_timeout: Duration::from_millis(100),
+            ..limits(1_000)
+        };
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            read_raw(Box::pin(trickle), None, slow, &mut reservation).await,
+            Err(IngestError::BodyStalled)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]

@@ -22,8 +22,8 @@ pub enum IngestError {
     /// The body could not be read from the connection.
     #[error("the request body could not be read")]
     BodyRead,
-    /// The client stopped sending the body.
-    #[error("the request body stalled")]
+    /// The client stopped sending the body, or sent it too slowly.
+    #[error("the request body stalled or took too long to arrive")]
     BodyStalled,
     /// The body is larger than the limit.
     #[error("the request body is larger than {limit} bytes")]

@@ -16,6 +16,9 @@ axum.workspace = true
 base64.workspace = true
 clap.workspace = true
 getrandom.workspace = true
+# The HTTP server's connections, with a header read timeout and a bounded
+# graceful shutdown (what axum::serve runs on, already in the build).
+hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "service"] }
 orrery-api.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
