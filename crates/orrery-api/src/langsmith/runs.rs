@@ -1,5 +1,6 @@
-//! `GET /langsmith/runs/{run_id}` (`docs/contracts/langsmith-compat.md`
-//! section 9): one run in the LangSmith `Run` shape.
+//! Runs in the LangSmith `Run` shape (`docs/contracts/langsmith-compat.md`
+//! section 9): `GET /langsmith/runs/{run_id}`, and the rows of
+//! `POST /langsmith/runs/query` ([`crate::langsmith::query`]).
 //!
 //! Payloads are returned in full (offloaded ones fetched from the blob
 //! store), attachments as absolute, self-authorizing `s3_urls`
@@ -9,6 +10,8 @@
 //! an object, and a run that stores no `dotted_order` (an OTLP run, a
 //! manual child of an unknown parent) gets one derived from its trace.
 
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
@@ -16,7 +19,7 @@ use axum::response::{IntoResponse as _, Response};
 use orrery_core::dotted_order::DottedOrder;
 use orrery_core::error::{ErrorCode, HasErrorCode as _};
 use orrery_core::ids::{RunId, WorkspaceScope};
-use orrery_core::run::{Payload, RunDetail};
+use orrery_core::run::{Payload, PayloadField, RunDetail, RunSummary};
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
 use serde_json::{Map, Value, json};
@@ -27,18 +30,70 @@ use crate::auth::{LangSmithApi, Tenant};
 use crate::error::LangSmithError;
 use crate::state::AppState;
 
-/// A failure while reading a run, already in the LangSmith error shape.
-struct ReadError(Response);
+/// The fields every `Run` carries, whatever was selected: pydantic
+/// requires them (`dotted_order` defaults to `""`, but the SDK reads it).
+const REQUIRED: [&str; 6] = [
+    "id",
+    "name",
+    "run_type",
+    "start_time",
+    "trace_id",
+    "dotted_order",
+];
 
-impl ReadError {
-    fn new(code: ErrorCode, detail: &str) -> Self {
-        Self(LangSmithError::new(code, detail).into_response())
+/// The `Run` fields read from the full run state rather than the list
+/// state: payloads, attachments and usage details.
+const DETAIL_FIELDS: [&str; 11] = [
+    "inputs",
+    "outputs",
+    "error",
+    "events",
+    "extra",
+    "serialized",
+    "s3_urls",
+    "prompt_token_details",
+    "completion_token_details",
+    "prompt_cost_details",
+    "completion_cost_details",
+];
+
+/// Which `Run` fields a response carries: the `select` of a runs query,
+/// or every field.
+#[derive(Clone, Debug, Default)]
+pub struct Selection(Option<HashSet<String>>);
+
+impl Selection {
+    /// Every field.
+    pub const fn all() -> Self {
+        Self(None)
+    }
+
+    /// The fields of `select` (plus the required ones).
+    pub fn of(select: &[String]) -> Self {
+        Self(Some(select.iter().cloned().collect()))
+    }
+
+    /// Whether the response carries `field`.
+    pub fn wants(&self, field: &str) -> bool {
+        REQUIRED.contains(&field) || self.0.as_ref().is_none_or(|set| set.contains(field))
+    }
+
+    /// Whether a field needs the full run state.
+    pub fn needs_detail(&self) -> bool {
+        DETAIL_FIELDS.iter().any(|field| self.wants(field))
+    }
+
+    /// The selected payload fields.
+    pub fn payloads(&self) -> impl Iterator<Item = PayloadField> + '_ {
+        PayloadField::ALL
+            .into_iter()
+            .filter(|field| self.wants(field.as_str()))
     }
 }
 
 /// The scheme and host the request reached, for attachment URLs when
 /// `ORRERY_PUBLIC_URL` is not set.
-fn request_base(headers: &HeaderMap) -> Option<Url> {
+pub fn request_base(headers: &HeaderMap) -> Option<Url> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let scheme = match headers
         .get("x-forwarded-proto")
@@ -52,12 +107,24 @@ fn request_base(headers: &HeaderMap) -> Option<Url> {
         .filter(|url| url.path() == "/" && url.query().is_none())
 }
 
+/// The payload of `field` in `detail`.
+pub fn payload_of(detail: &RunDetail, field: PayloadField) -> Option<&Payload> {
+    match field {
+        PayloadField::Inputs => detail.inputs.as_ref(),
+        PayloadField::Outputs => detail.outputs.as_ref(),
+        PayloadField::Error => detail.error.as_ref(),
+        PayloadField::Events => detail.events.as_ref(),
+        PayloadField::Extra => detail.extra.as_ref(),
+        PayloadField::Serialized => detail.serialized.as_ref(),
+    }
+}
+
 /// The JSON value of a stored payload, fetching an offloaded one.
 async fn payload_value(
     state: &AppState,
     scope: &WorkspaceScope,
     payload: Option<&Payload>,
-) -> Result<Option<Value>, ReadError> {
+) -> Result<Option<Value>, LangSmithError> {
     let Some(payload) = payload else {
         return Ok(None);
     };
@@ -70,7 +137,7 @@ async fn payload_value(
                 .await
                 .map_err(|err| {
                     tracing::warn!(error = %err, "reading an offloaded payload failed");
-                    ReadError::new(err.error_code(), "reading an offloaded payload failed")
+                    LangSmithError::new(err.error_code(), "reading an offloaded payload failed")
                 })?;
             std::borrow::Cow::Owned(full)
         }
@@ -87,21 +154,21 @@ async fn payload_value(
 async fn dotted_order(
     state: &AppState,
     scope: &WorkspaceScope,
-    detail: &RunDetail,
-) -> Result<String, ReadError> {
-    if let Some(stored) = &detail.summary.dotted_order {
+    summary: &RunSummary,
+) -> Result<String, LangSmithError> {
+    if let Some(stored) = &summary.dotted_order {
         return Ok(stored.clone());
     }
     let tree = state
         .storage()
-        .get_trace(scope, detail.summary.trace_id)
+        .get_trace(scope, summary.trace_id)
         .await
-        .map_err(|err| ReadError::new(err.error_code(), "reading the run's trace failed"))?;
+        .map_err(|err| LangSmithError::new(err.error_code(), "reading the run's trace failed"))?;
     Ok(tree
         .and_then(|tree| {
             tree.runs
                 .into_iter()
-                .find(|run| run.id == detail.summary.id && !run.placeholder)
+                .find(|run| run.id == summary.id && !run.placeholder)
                 .map(|run| run.dotted_order)
         })
         .unwrap_or_default())
@@ -162,15 +229,18 @@ fn s3_urls(
     Value::Object(urls)
 }
 
-/// The LangSmith `Run` of a stored run.
-async fn langsmith_run(
-    state: &AppState,
-    scope: &WorkspaceScope,
-    detail: &RunDetail,
-    base: Option<&Url>,
-) -> Result<Value, ReadError> {
-    let summary = &detail.summary;
-    let dotted = dotted_order(state, scope, detail).await?;
+/// Where a `Run` is read from.
+pub struct RunSource<'a> {
+    /// The list state (always).
+    pub summary: &'a RunSummary,
+    /// The full state, when the selection needs it.
+    pub detail: Option<&'a RunDetail>,
+    /// The stored or derived `dotted_order`.
+    pub dotted_order: String,
+}
+
+/// The `Run` fields of the list state.
+fn list_fields(summary: &RunSummary, dotted: String, put: &mut impl FnMut(&str, Value)) {
     let parent_run_ids: Vec<String> = match DottedOrder::parse(&dotted) {
         Ok(parsed) => parsed.segments()[..parsed.segments().len() - 1]
             .iter()
@@ -182,54 +252,98 @@ async fn langsmith_run(
             .map(ToString::to_string)
             .collect(),
     };
-    let inputs = payload_value(state, scope, detail.inputs.as_ref())
-        .await?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    put("id", Value::from(summary.id.to_string()));
+    put("name", Value::from(summary.name.as_deref().unwrap_or("")));
+    put(
+        "run_type",
+        Value::from(summary.run_type.as_ref().map_or("chain", |t| t.as_str())),
+    );
+    put("start_time", Value::from(summary.start_time.to_rfc3339()));
+    put(
+        "end_time",
+        json!(summary.end_time.map(Timestamp::to_rfc3339)),
+    );
+    put("tags", json!(summary.tags));
+    put("trace_id", Value::from(summary.trace_id.to_string()));
+    put("dotted_order", Value::from(dotted));
+    put(
+        "parent_run_id",
+        json!(summary.parent_run_id.map(|id| id.to_string())),
+    );
+    put("parent_run_ids", json!(parent_run_ids));
+    put("session_id", Value::from(summary.project_id.to_string()));
+    put(
+        "reference_example_id",
+        json!(summary.reference_example_id.map(|id| id.to_string())),
+    );
+    put("status", Value::from(summary.status.as_str()));
+    put("prompt_tokens", json!(summary.tokens.prompt_tokens));
+    put("completion_tokens", json!(summary.tokens.completion_tokens));
+    put("total_tokens", json!(summary.tokens.total_tokens));
+    let dollars = |usd: Option<Usd>| json!(usd.map(Usd::to_dollars));
+    put("prompt_cost", dollars(summary.cost.prompt_cost));
+    put("completion_cost", dollars(summary.cost.completion_cost));
+    put("total_cost", dollars(summary.cost.total_cost));
+    put(
+        "first_token_time",
+        json!(summary.first_token_time.map(Timestamp::to_rfc3339)),
+    );
+    put(
+        "feedback_stats",
+        summary
+            .feedback_stats
+            .as_ref()
+            .and_then(|stats| serde_json::to_value(stats).ok())
+            .unwrap_or(Value::Null),
+    );
+    put("app_path", Value::Null);
+}
+
+/// The LangSmith `Run` of a stored run, with the selected fields.
+pub async fn run_json(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    source: RunSource<'_>,
+    base: Option<&Url>,
+    selection: &Selection,
+) -> Result<Value, LangSmithError> {
+    let mut run = Map::new();
+    let mut put = |field: &str, value: Value| {
+        if selection.wants(field) {
+            run.insert(field.to_owned(), value);
+        }
+    };
+    list_fields(source.summary, source.dotted_order, &mut put);
+    let Some(detail) = source.detail else {
+        put("inputs", json!({}));
+        return Ok(Value::Object(run));
+    };
+    for field in selection.payloads() {
+        let value = payload_value(state, scope, payload_of(detail, field)).await?;
+        let value = match field {
+            PayloadField::Inputs => value.filter(Value::is_object).unwrap_or_else(|| json!({})),
+            _ => value.unwrap_or(Value::Null),
+        };
+        put(field.as_str(), value);
+    }
     let usage: Option<Value> = detail
         .usage_details
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok());
-    let feedback_stats = summary
-        .feedback_stats
-        .as_ref()
-        .and_then(|stats| serde_json::to_value(stats).ok())
-        .unwrap_or(Value::Null);
-    Ok(json!({
-        "id": summary.id.to_string(),
-        "name": summary.name.as_deref().unwrap_or(""),
-        "run_type": summary.run_type.as_ref().map_or("chain", |t| t.as_str()),
-        "start_time": summary.start_time.to_rfc3339(),
-        "end_time": summary.end_time.map(Timestamp::to_rfc3339),
-        "inputs": inputs,
-        "outputs": payload_value(state, scope, detail.outputs.as_ref()).await?,
-        "error": payload_value(state, scope, detail.error.as_ref()).await?,
-        "extra": payload_value(state, scope, detail.extra.as_ref()).await?,
-        "events": payload_value(state, scope, detail.events.as_ref()).await?,
-        "serialized": payload_value(state, scope, detail.serialized.as_ref()).await?,
-        "tags": summary.tags,
-        "trace_id": summary.trace_id.to_string(),
-        "dotted_order": dotted,
-        "parent_run_id": summary.parent_run_id.map(|id| id.to_string()),
-        "parent_run_ids": parent_run_ids,
-        "session_id": summary.project_id.to_string(),
-        "reference_example_id": summary.reference_example_id.map(|id| id.to_string()),
-        "status": summary.status.as_str(),
-        "prompt_tokens": summary.tokens.prompt_tokens,
-        "completion_tokens": summary.tokens.completion_tokens,
-        "total_tokens": summary.tokens.total_tokens,
-        "prompt_token_details": token_details(usage.as_ref(), "input_token_details"),
-        "completion_token_details": token_details(usage.as_ref(), "output_token_details"),
-        "prompt_cost": summary.cost.prompt_cost.map(Usd::to_dollars),
-        "completion_cost": summary.cost.completion_cost.map(Usd::to_dollars),
-        "total_cost": summary.cost.total_cost.map(Usd::to_dollars),
-        "prompt_cost_details": cost_details(usage.as_ref(), "input_cost_details"),
-        "completion_cost_details": cost_details(usage.as_ref(), "output_cost_details"),
-        "first_token_time": summary.first_token_time.map(Timestamp::to_rfc3339),
-        "feedback_stats": feedback_stats,
-        "app_path": null,
-        "s3_urls": s3_urls(state, scope, detail, base),
-    }))
+    for (field, key) in [
+        ("prompt_token_details", "input_token_details"),
+        ("completion_token_details", "output_token_details"),
+    ] {
+        put(field, token_details(usage.as_ref(), key));
+    }
+    for (field, key) in [
+        ("prompt_cost_details", "input_cost_details"),
+        ("completion_cost_details", "output_cost_details"),
+    ] {
+        put(field, cost_details(usage.as_ref(), key));
+    }
+    put("s3_urls", s3_urls(state, scope, detail, base));
+    Ok(Value::Object(run))
 }
 
 /// `GET /langsmith/runs/{run_id}`.
@@ -255,9 +369,18 @@ pub async fn read_run(
         }
     };
     let base = request_base(&headers);
-    match langsmith_run(&state, &scope, &detail, base.as_ref()).await {
+    let run = async {
+        let dotted = dotted_order(&state, &scope, &detail.summary).await?;
+        let source = RunSource {
+            summary: &detail.summary,
+            detail: Some(&detail),
+            dotted_order: dotted,
+        };
+        run_json(&state, &scope, source, base.as_ref(), &Selection::all()).await
+    };
+    match run.await {
         Ok(run) => Json(run).into_response(),
-        Err(ReadError(response)) => response,
+        Err(error) => error.into_response(),
     }
 }
 
@@ -304,5 +427,19 @@ mod tests {
             token_details(Some(&usage), "output_token_details"),
             Value::Null
         );
+    }
+
+    #[test]
+    fn selections_keep_the_required_fields() {
+        let all = Selection::all();
+        assert!(all.wants("outputs") && all.needs_detail());
+        assert_eq!(all.payloads().count(), 6);
+        let some = Selection::of(&["status".to_owned(), "outputs".to_owned()]);
+        assert!(some.wants("id") && some.wants("dotted_order") && some.wants("status"));
+        assert!(!some.wants("inputs"));
+        assert!(some.needs_detail());
+        assert_eq!(some.payloads().collect::<Vec<_>>(), [PayloadField::Outputs]);
+        let light = Selection::of(&["status".to_owned(), "total_tokens".to_owned()]);
+        assert!(!light.needs_detail());
     }
 }

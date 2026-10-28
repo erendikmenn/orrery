@@ -324,3 +324,340 @@ async fn sessions_are_created_read_listed_patched_and_deleted() {
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     f.drop().await;
 }
+
+/// `POST /langsmith/runs/query` with `body`; every page, concatenated
+/// (the SDKs repeat the body with the next cursor until there is none).
+async fn query_all(router: &axum::Router, key: &str, body: &Value) -> Vec<Value> {
+    let mut body = body.clone();
+    let mut runs = Vec::new();
+    for _ in 0..50 {
+        let answer = send(
+            router,
+            request(
+                Method::POST,
+                "/langsmith/runs/query",
+                Some(key),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{body}: {}", answer.body);
+        runs.extend(answer.body["runs"].as_array().unwrap().iter().cloned());
+        match answer.body["cursors"]["next"].as_str() {
+            Some(cursor) => body["cursor"] = json!(cursor),
+            None => return runs,
+        }
+    }
+    panic!("pagination did not end");
+}
+
+fn ids_of(runs: &[Value]) -> Vec<String> {
+    runs.iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Every run validates like the SDK's pydantic `Run`: the required fields
+/// are present and never null.
+fn assert_valid_runs(runs: &[Value]) {
+    for run in runs {
+        for field in [
+            "id",
+            "name",
+            "run_type",
+            "start_time",
+            "trace_id",
+            "dotted_order",
+        ] {
+            assert!(run[field].is_string(), "{field} of {run}");
+        }
+        assert!(run["inputs"].is_object(), "inputs of {run}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn runs_are_queried_like_list_runs() {
+    use orrery_ingest::testing::otlp;
+
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = f.key.as_str();
+
+    // Two LangSmith traces (one failed, one with a big output and tags)
+    // and a run whose end arrived without its start.
+    let mut posts = Vec::new();
+    let mut roots = Vec::new();
+    for i in 0..2_i64 {
+        let root = RunId::new_v7();
+        let start = ago(600 - i * 60);
+        let mut create = support::root_run(root, start, "query", &format!("root {i}"), "chain");
+        create["tags"] = json!([format!("t{i}")]);
+        let order = create["dotted_order"].as_str().unwrap().to_owned();
+        let child = RunId::new_v7();
+        let llm = support::child_run(
+            &support::Child {
+                id: child,
+                trace: root,
+                parent: root,
+                parent_order: &order,
+                start,
+            },
+            "query",
+            "llm",
+            "llm",
+        );
+        let mut outputs = support::usage(1, 2);
+        if i == 1 {
+            outputs["text"] = json!("z".repeat(70_000));
+        }
+        posts.push(support::ended(llm, 20 * (i + 1), &outputs, None));
+        posts.push(support::ended(
+            create,
+            100,
+            &json!({"i": i}),
+            (i == 0).then_some("broke"),
+        ));
+        roots.push((root, child));
+    }
+    let early = RunId::new_v7();
+    let early_start = ago(500);
+    let end_only = json!({
+        "id": early.to_string(), "trace_id": early.to_string(), "session_name": "query",
+        "dotted_order": orrery_ingest::testing::dotted_order(None, early_start, early),
+        "end_time": ago(499).to_rfc3339(), "outputs": {"late": true},
+    });
+    f.ingest_batch(&router, &json!({"post": posts, "patch": [end_only]}))
+        .await;
+    // An OTLP trace: an agent and its chat child store no dotted_order.
+    let (trace, agent, chat) = (otlp::trace_id(), otlp::span_id(), otlp::span_id());
+    let spans = vec![
+        otlp::span(
+            trace,
+            agent,
+            None,
+            "agent",
+            ago(400),
+            Some(ago(398)),
+            Vec::new(),
+        ),
+        otlp::span(
+            trace,
+            chat,
+            Some(agent),
+            "chat",
+            ago(399),
+            Some(ago(398)),
+            otlp::attributes(&[("gen_ai.operation.name", json!("chat"))]),
+        ),
+    ];
+    support::export_otlp(&router, key, "query", &otlp::request(Vec::new(), spans)).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "query")
+            .await
+            .unwrap()
+            .unwrap();
+    let session = json!([project.id.to_string()]);
+
+    // Every run of the project, newest first, valid and complete.
+    let all = query_all(&router, key, &json!({"session": session, "limit": 2})).await;
+    assert_eq!(all.len(), 7);
+    assert_valid_runs(&all);
+    let by_id: std::collections::HashMap<String, Value> = all
+        .iter()
+        .map(|r| (r["id"].as_str().unwrap().to_owned(), r.clone()))
+        .collect();
+    let early_run = &by_id[&early.to_string()];
+    assert_eq!(
+        (early_run["name"].clone(), early_run["run_type"].clone()),
+        (json!(""), json!("chain"))
+    );
+    assert_eq!(early_run["outputs"], json!({"late": true}));
+    let (agent_id, chat_id) = (
+        otlp::run_id(trace, agent).to_string(),
+        otlp::run_id(trace, chat).to_string(),
+    );
+    let (agent_run, chat_run) = (&by_id[&agent_id], &by_id[&chat_id]);
+    let agent_order = agent_run["dotted_order"].as_str().unwrap();
+    assert!(!agent_order.is_empty());
+    assert!(
+        chat_run["dotted_order"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{agent_order}."))
+    );
+    assert_eq!(chat_run["parent_run_ids"], json!([agent_id]));
+    assert_eq!(chat_run["run_type"], "llm");
+    let big = &by_id[&roots[1].1.to_string()];
+    assert_eq!(big["outputs"]["text"].as_str().unwrap().len(), 70_000);
+    assert_eq!(
+        (big["prompt_tokens"].clone(), big["total_tokens"].clone()),
+        (json!(1), json!(3))
+    );
+    assert_eq!(big["session_id"], project.id.to_string());
+    assert_eq!(big["feedback_stats"], json!({}));
+    assert!(big["app_path"].is_null());
+    let starts: Vec<&str> = all
+        .iter()
+        .map(|r| r["start_time"].as_str().unwrap())
+        .collect();
+    let mut sorted = starts.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(starts, sorted);
+    let ascending = query_all(&router, key, &json!({"session": session, "order": "asc"})).await;
+    assert_eq!(
+        ids_of(&ascending),
+        ids_of(&all).into_iter().rev().collect::<Vec<_>>()
+    );
+
+    // The body's own filters, the filter language and search.
+    let ids = |body: Value| {
+        let router = router.clone();
+        async move { ids_of(&query_all(&router, key, &body).await) }
+    };
+    let (first_root, first_child) = (roots[0].0.to_string(), roots[0].1.to_string());
+    let (second_root, second_child) = (roots[1].0.to_string(), roots[1].1.to_string());
+    let mut roots_only = ids(json!({"session": session, "is_root": true})).await;
+    roots_only.sort();
+    let mut expected = vec![
+        first_root.clone(),
+        second_root.clone(),
+        early.to_string(),
+        agent_id.clone(),
+    ];
+    expected.sort();
+    assert_eq!(roots_only, expected);
+    assert_eq!(
+        ids(json!({"session": session, "error": true})).await,
+        std::slice::from_ref(&first_root)
+    );
+    assert_eq!(
+        ids(json!({"session": session, "run_type": "llm", "filter": "has(tags, \"none\")"})).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        ids(json!({"session": session, "filter": "and(eq(run_type, \"llm\"), gt(latency, 0.03), lt(latency, 0.5))"}))
+            .await,
+        std::slice::from_ref(&second_child)
+    );
+    assert_eq!(
+        ids(json!({"session": session, "filter": "has(tags, \"t1\")"})).await,
+        std::slice::from_ref(&second_root)
+    );
+    assert_eq!(
+        ids(json!({"session": session, "filter": "eq(status, \"error\")"})).await,
+        std::slice::from_ref(&first_root)
+    );
+    assert_eq!(
+        ids(json!({"session": session, "query": "root 0"})).await,
+        std::slice::from_ref(&first_root)
+    );
+    assert_eq!(
+        ids(json!({"session": session, "start_time": ago(450).to_rfc3339()}))
+            .await
+            .len(),
+        2
+    );
+
+    // Runs named by id, trace or parent, without a session.
+    let mut named =
+        ids(json!({"id": [first_child, early.to_string(), RunId::new_v7().to_string()]})).await;
+    named.sort();
+    let mut expected = vec![first_child.clone(), early.to_string()];
+    expected.sort();
+    assert_eq!(named, expected);
+    let mut traced = ids(json!({"trace": second_root})).await;
+    traced.sort();
+    let mut expected = vec![second_root.clone(), second_child.clone()];
+    expected.sort();
+    assert_eq!(traced, expected);
+    assert_eq!(
+        ids(json!({"parent_run": agent_id})).await,
+        std::slice::from_ref(&chat_id)
+    );
+    assert_eq!(
+        ids(json!({"trace": RunId::new_v7().to_string()})).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        ids(json!({"session": [uuid::Uuid::new_v4().to_string()]})).await,
+        Vec::<String>::new()
+    );
+
+    // A selection returns the required fields and the selected ones.
+    let selected = query_all(
+        &router,
+        key,
+        &json!({"session": session, "select": ["status"], "limit": 100}),
+    )
+    .await;
+    assert_eq!(selected.len(), 7);
+    for run in &selected {
+        let mut fields: Vec<&str> = run
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            [
+                "dotted_order",
+                "id",
+                "name",
+                "run_type",
+                "start_time",
+                "status",
+                "trace_id"
+            ]
+        );
+    }
+
+    // Refusals name the part.
+    for (body, part) in [
+        (
+            json!({"session": session, "filter": "eq(secret, \"x\")"}),
+            "`secret`",
+        ),
+        (
+            json!({"session": session, "trace_filter": "eq(name, \"x\")"}),
+            "trace_filter",
+        ),
+        (json!({"session": session, "limit": 101}), "limit"),
+        (json!({"session": session, "order": "up"}), "order"),
+        (json!({"session": session, "cursor": "bogus"}), "cursor"),
+        (json!({"run_type": "llm"}), "session"),
+    ] {
+        let answer = send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/runs/query",
+                Some(key),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            answer.body["detail"].as_str().unwrap().contains(part),
+            "{body}: {}",
+            answer.body
+        );
+    }
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/runs/query",
+            Some(key),
+            Some(&json!({"session": "nope"})),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    f.drop().await;
+}
