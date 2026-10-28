@@ -141,6 +141,30 @@ async fn single_changes_are_checked_archived_stored_and_replayed() {
         .unwrap_err();
     assert!(matches!(err, FeedbackError::Ingest(_)), "{err:?}");
 
+    // Feedback stored before its key's config can still be annotated.
+    let before = FeedbackId::new_v7();
+    writer
+        .create_langsmith(
+            request("/langsmith/feedback"),
+            body(json!({"id": before.to_string(), "run_id": run.to_string(),
+                        "key": "grade", "score": 7})),
+        )
+        .await
+        .unwrap();
+    h.pg.meta
+        .feedback_configs()
+        .put(&scope, "grade", &scale, false)
+        .await
+        .unwrap();
+    let note: FeedbackUpdate = serde_json::from_value(json!({"comment": "kept"})).unwrap();
+    let noted = writer.update(&scope, before, note).await.unwrap();
+    assert_eq!(noted.score, Some(Score::Number(7.0)));
+    let rescored: FeedbackUpdate = serde_json::from_value(json!({"score": 8})).unwrap();
+    assert!(matches!(
+        writer.update(&scope, before, rescored).await,
+        Err(FeedbackError::Unfit(_))
+    ));
+
     // PATCH: omitted keys unchanged; the result must still fit.
     let path = format!("/langsmith/feedback/{first}");
     let path: &'static str = Box::leak(path.into_boxed_str());
@@ -224,6 +248,8 @@ async fn single_changes_are_checked_archived_stored_and_replayed() {
     protocols.sort_by_key(|p| p.as_str());
     let mut expected = vec![
         ArchiveProtocol::LangsmithFeedback,
+        ArchiveProtocol::OrreryFeedback,
+        ArchiveProtocol::LangsmithFeedback,
         ArchiveProtocol::LangsmithFeedback,
         ArchiveProtocol::LangsmithFeedbackUpdate,
         ArchiveProtocol::OrreryFeedback,
@@ -248,7 +274,7 @@ async fn single_changes_are_checked_archived_stored_and_replayed() {
         IngestConfig::default(),
     );
     let report = second.replay_workspace(scope.workspace_id()).await.unwrap();
-    assert_eq!(report.written, 9, "{report:?}");
+    assert_eq!(report.written, 11, "{report:?}");
     assert!(report.failed.is_empty(), "{report:?}");
     for id in [first, summary.id, doomed.id, gone] {
         let original = h.ch.storage.get_feedback(&scope, id).await.unwrap();

@@ -691,7 +691,10 @@ paths:
       tags: [Feedback]
       operationId: updateFeedback
       summary: Update feedback
-      description: The result must fit the key's feedback config, if any (else 400).
+      description: >-
+        A change of the score or value must leave the entry fitting its
+        key's feedback config, if any (else 400); a change of the comment
+        or correction alone is not checked.
       requestBody:
         required: true
         content:

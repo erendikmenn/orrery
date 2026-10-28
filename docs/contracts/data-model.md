@@ -818,7 +818,10 @@ time range (as in LangSmith, which locates runs by the same fields).
   **refused**, as LangSmith refuses it, never stored with a flag: 422
   from LangSmith's `POST /feedback` and `PATCH`, 400 from orrery's API,
   dropped and counted (`invalid_feedback`) from a multipart request.
-  Changing a config leaves stored feedback as it is.
+  Changing a config leaves stored feedback as it is; an update is checked
+  only when it changes the score or value, so such feedback can still
+  be annotated. Feedback filed under a project or start time the client
+  named wrongly (its run not stored yet) stays filed there.
 - **Feedback stats** (per run, thread, project or experiment), per key:
   `{"n": count, "avg": mean score or null, "values": {"<value>": count},
   "errors": count, "comments": count}`; booleans count as 1/0 in `avg`;

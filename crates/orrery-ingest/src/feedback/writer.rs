@@ -21,6 +21,7 @@ use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord, ArchiveWriter
 use orrery_core::error::{ErrorCode, HasErrorCode, ValidationError};
 use orrery_core::feedback::{Feedback, FeedbackChange, FeedbackStamp, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, RequestId, WorkspaceScope};
+use orrery_core::patch::Patch;
 use orrery_core::time::Timestamp;
 use orrery_meta::{MetaError, MetaStore};
 use orrery_storage::{FeedbackWrite, Storage, StorageError, WriteBatch};
@@ -252,13 +253,20 @@ impl FeedbackWriter {
         }
     }
 
-    /// Fails when the changed row `feedback` does not fit its key's
-    /// stored feedback config.
+    /// Fails when `update` changes the score or value of the row
+    /// `feedback` (as changed) so that it does not fit its key's stored
+    /// feedback config. A change of the comment or correction alone is
+    /// not checked: feedback stored before its key's config was set (or
+    /// changed) can still be annotated.
     async fn check_changed_fits(
         &self,
         scope: &WorkspaceScope,
+        update: &FeedbackUpdate,
         feedback: &Feedback,
     ) -> Result<(), FeedbackError> {
+        if update.score == Patch::Unchanged && update.value == Patch::Unchanged {
+            return Ok(());
+        }
         let configs = self
             .meta
             .feedback_configs()
@@ -382,12 +390,14 @@ impl FeedbackWriter {
             at: Timestamp::now(),
             version: self.version(),
         };
+        let change = FeedbackChange::Update(update.clone());
         let write = self
             .storage
-            .prepare_feedback_change(&scope, id, &FeedbackChange::Update(update), Some(stamp))
+            .prepare_feedback_change(&scope, id, &change, Some(stamp))
             .await?
             .ok_or(FeedbackError::NotFound)?;
-        self.check_changed_fits(&scope, &write.feedback).await?;
+        self.check_changed_fits(&scope, &update, &write.feedback)
+            .await?;
         let record = Self::record(
             &request,
             ArchiveProtocol::LangsmithFeedbackUpdate,
@@ -488,12 +498,14 @@ impl FeedbackWriter {
         id: FeedbackId,
         update: FeedbackUpdate,
     ) -> Result<Feedback, FeedbackError> {
+        let change = FeedbackChange::Update(update.clone());
         let write = self
             .storage
-            .prepare_feedback_change(scope, id, &FeedbackChange::Update(update), None)
+            .prepare_feedback_change(scope, id, &change, None)
             .await?
             .ok_or(FeedbackError::NotFound)?;
-        self.check_changed_fits(scope, &write.feedback).await?;
+        self.check_changed_fits(scope, &update, &write.feedback)
+            .await?;
         let path = format!("/api/v1/feedback/{id}");
         let record = Self::normalized(scope, &path, WriteOp::Update, &write)?;
         let row = write.feedback.clone();

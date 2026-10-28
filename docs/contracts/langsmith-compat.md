@@ -710,8 +710,9 @@ ones that run ingest):
   Without filters it lists the workspace's feedback. Newest first.
 - `PATCH /feedback/{id}`: a merge patch of `score`, `value`, `comment`,
   `correction` (omitted keys unchanged, an explicit `null` clears);
-  **200** with the entry, **404** unknown, **422** when the result does
-  not fit the key's config.
+  **200** with the entry, **404** unknown, **422** when it changes the
+  score or value so that the entry does not fit the key's config (a
+  change of the comment or correction alone is not checked).
 - `DELETE /feedback/{id}`: **200** `{}`, **404** unknown.
 - Every accepted change is archived before it is answered
   (`langsmith-feedback`, `langsmith-feedback-update`,
