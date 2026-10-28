@@ -236,6 +236,19 @@ impl ClickHouseStorage {
         writer::insert_with_retries(&client, &self.config.writer, &[batch]).await
     }
 
+    /// Whether the trace store holds any event of the workspace (`orrery
+    /// replay` refuses to replay into tables that do).
+    pub async fn holds_events(&self, scope: &WorkspaceScope) -> Result<bool, StorageError> {
+        let found: Option<u8> = self
+            .client
+            .query("SELECT 1 FROM run_events WHERE workspace_id = ? LIMIT 1")
+            .bind(scope.workspace_id().as_uuid())
+            .fetch_optional()
+            .await
+            .map_err(|e| classify(&e))?;
+        Ok(found.is_some())
+    }
+
     /// Creates the database if needed and applies every pending schema
     /// migration (`crates/orrery-storage/migrations/`).
     pub async fn migrate(&self) -> Result<MigrationReport, MigrationError> {
