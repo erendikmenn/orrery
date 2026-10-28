@@ -14,6 +14,15 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-grpc==1.45.1",
     # OTLP/JSON over HTTP (the OpenTelemetry JSON exporter, still beta).
     "opentelemetry-exporter-otlp-json-http==0.66b1",
+    # The OpenTelemetry OpenAI instrumentation (GenAI semantic
+    # conventions), traced into orrery over OTLP. 2.4b0 needs the
+    # opentelemetry-util-genai of its release (0.4b0); later util-genai
+    # versions dropped the module it imports.
+    "opentelemetry-instrumentation-openai-v2==2.4b0",
+    "opentelemetry-util-genai==0.4b0",
+    # Imported by opentelemetry-instrumentation-openai-v2 2.4b0 without
+    # being declared (openai 3 uses httpx2).
+    "httpx==0.28.1",
     # The OpenAI-compatible client the traced LLM tests call OpenRouter
     # with, through langsmith's wrap_openai.
     "openai==3.40.0",
