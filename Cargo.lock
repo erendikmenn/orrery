@@ -1496,6 +1496,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "orrery-blob",
  "orrery-core",
  "orrery-ingest",

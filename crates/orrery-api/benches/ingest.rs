@@ -1,0 +1,422 @@
+//! LangSmith ingest benchmark over HTTP, against the real ClickHouse and
+//! Postgres from `deploy/docker-compose.yml` (see `docs/benchmarks.md`).
+//!
+//! The whole `/langsmith/runs/multipart` path runs as in production:
+//! authentication with an API key, zstd decoding, multipart parsing,
+//! project resolution, payload offload to a file blob store, the raw
+//! archive and the trace store's group commits with their default
+//! tuning. Clients are concurrent tasks that each send one request at a
+//! time and wait for its 202, as the SDKs' background senders do, on a
+//! runtime separate from the server's.
+//!
+//! Scenarios: requests of 100 operations (the SDK's `size_limit`; a
+//! root and a child run, each with a post and a patch, per trace) with
+//! small payloads at several concurrency levels, and requests of 20
+//! operations whose inputs and outputs sit just below and just above the
+//! 64 KiB offload threshold.
+//!
+//! ```sh
+//! just dev-up
+//! cargo bench -p orrery-api --bench ingest
+//! ```
+//!
+//! Settings: `ORRERY_BENCH_CONCURRENCY` (`1,16,64`), `ORRERY_BENCH_REQUESTS`
+//! (requests per client, 30), `ORRERY_BENCH_SERVER_THREADS` (8),
+//! `ORRERY_BENCH_CLIENT_THREADS` (4), `ORRERY_BENCH_BLOB` (`file`: a
+//! temporary directory with the production `fsync` of every write;
+//! `memory`: an in-memory store, which isolates the cost of the
+//! filesystem). Connection: `ORRERY_CLICKHOUSE_*`, `ORRERY_DATABASE_URL`.
+
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines
+)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt as _, Full};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+use orrery_api::{AppParts, AppState, AuthConfig, AuthMode, Authenticator};
+use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore};
+use orrery_core::ids::RunId;
+use orrery_core::time::Timestamp;
+use orrery_ingest::testing::{Multipart, dotted_order, zstd};
+use orrery_ingest::{IngestConfig, IngestStores, LangSmithIngest};
+use orrery_meta::testing::TestDatabase;
+use orrery_storage::WriterConfig;
+use orrery_storage::testing::TestClickHouse;
+use serde_json::json;
+use url::Url;
+
+const WORDS: &[&str] = &[
+    "agent",
+    "invoice",
+    "shipping",
+    "delay",
+    "customer",
+    "order",
+    "status",
+    "search",
+    "weather",
+    "summary",
+    "translate",
+    "python",
+    "error",
+    "retry",
+    "database",
+    "schema",
+    "deploy",
+    "account",
+    "billing",
+    "upgrade",
+    "cancel",
+    "report",
+    "analysis",
+    "chart",
+    "email",
+    "draft",
+    "meeting",
+    "calendar",
+    "travel",
+    "flight",
+    "hotel",
+    "recipe",
+    "contract",
+    "review",
+    "policy",
+    "latency",
+];
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// xorshift64*, so every run generates the same text.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    /// About `bytes` bytes of words.
+    fn text(&mut self, bytes: usize) -> String {
+        let mut text = String::with_capacity(bytes + 16);
+        while text.len() < bytes {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(WORDS[(self.next() % WORDS.len() as u64) as usize]);
+        }
+        text
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Scenario {
+    name: &'static str,
+    /// Traces per request (each is 4 operations).
+    traces: usize,
+    /// Characters of text in each run's inputs and in its outputs.
+    payload: usize,
+    concurrency: usize,
+    requests: usize,
+}
+
+struct Body {
+    content_type: String,
+    compressed: Bytes,
+    decoded_bytes: usize,
+}
+
+/// One SDK-like multipart request: `traces` traces of a chain root and an
+/// llm child, every run sent as a post (with inputs) and a patch (with
+/// outputs and token usage).
+fn body(rng: &mut Rng, scenario: Scenario) -> Body {
+    let mut multipart = Multipart::new();
+    let now = Timestamp::now();
+    for _ in 0..scenario.traces {
+        let root = RunId::new_v7();
+        let child = RunId::new_v7();
+        let root_start = now.saturating_add_micros(-2_000_000);
+        let child_start = now.saturating_add_micros(-1_500_000);
+        let root_order = dotted_order(None, root_start, root);
+        let child_order = dotted_order(Some(&root_order), child_start, child);
+        for (id, order, parent, name, run_type, start) in [
+            (root, root_order.clone(), None, "agent", "chain", root_start),
+            (child, child_order, Some(root), "llm", "llm", child_start),
+        ] {
+            let mut main = json!({
+                "id": id.to_string(), "trace_id": root.to_string(), "dotted_order": order,
+                "parent_run_id": parent.map(|p: RunId| p.to_string()), "name": name,
+                "run_type": run_type, "start_time": start.to_rfc3339(),
+                "session_name": "bench", "tags": ["bench"],
+            });
+            multipart = multipart
+                .json(&format!("post.{id}"), &main)
+                .json(
+                    &format!("post.{id}.inputs"),
+                    &json!({"messages": [{"role": "user", "content": rng.text(scenario.payload)}]}),
+                )
+                .json(
+                    &format!("post.{id}.extra"),
+                    &json!({"metadata": {"user": "u-1", "ls_model_name": "m"}, "runtime": {"sdk": "bench"}}),
+                );
+            main["end_time"] = json!(now.to_rfc3339());
+            multipart = multipart.json(&format!("patch.{id}"), &main).json(
+                &format!("patch.{id}.outputs"),
+                &json!({
+                    "content": rng.text(scenario.payload),
+                    "usage_metadata": {"input_tokens": 120, "output_tokens": 40, "total_tokens": 160},
+                }),
+            );
+        }
+    }
+    let content_type = multipart.content_type();
+    let decoded = multipart.finish();
+    Body {
+        content_type,
+        compressed: Bytes::from(zstd(&decoded)),
+        decoded_bytes: decoded.len(),
+    }
+}
+
+fn percentile(sorted: &[Duration], p: f64) -> Duration {
+    if sorted.is_empty() {
+        return Duration::ZERO;
+    }
+    let rank = ((p / 100.0) * (sorted.len() - 1) as f64).round() as usize;
+    sorted[rank.min(sorted.len() - 1)]
+}
+
+struct Report {
+    elapsed: Duration,
+    latencies: Vec<Duration>,
+    requests: usize,
+    operations: usize,
+    decoded: usize,
+    compressed: usize,
+}
+
+async fn run(
+    client: Client<HttpConnector, Full<Bytes>>,
+    url: Arc<str>,
+    key: Arc<str>,
+    bodies: Vec<Body>,
+    scenario: Scenario,
+) -> Report {
+    let bodies = Arc::new(bodies);
+    let next = Arc::new(AtomicUsize::new(0));
+    let start = Instant::now();
+    let mut tasks = Vec::new();
+    for _ in 0..scenario.concurrency {
+        let (client, url, key, bodies, next) = (
+            client.clone(),
+            Arc::clone(&url),
+            Arc::clone(&key),
+            Arc::clone(&bodies),
+            Arc::clone(&next),
+        );
+        tasks.push(tokio::spawn(async move {
+            let mut latencies = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(body) = bodies.get(index) else {
+                    return latencies;
+                };
+                let request = hyper::Request::post(&*url)
+                    .header("x-api-key", &*key)
+                    .header("content-type", &body.content_type)
+                    .header("content-encoding", "zstd")
+                    .body(Full::new(body.compressed.clone()))
+                    .unwrap();
+                let sent = Instant::now();
+                let response = client.request(request).await.unwrap();
+                let status = response.status();
+                let answer = response.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(status, 202, "{}", String::from_utf8_lossy(&answer));
+                latencies.push(sent.elapsed());
+            }
+        }));
+    }
+    let mut latencies = Vec::new();
+    for task in tasks {
+        latencies.extend(task.await.unwrap());
+    }
+    let elapsed = start.elapsed();
+    latencies.sort();
+    Report {
+        elapsed,
+        requests: bodies.len(),
+        operations: bodies.len() * scenario.traces * 4,
+        decoded: bodies.iter().map(|b| b.decoded_bytes).sum(),
+        compressed: bodies.iter().map(|b| b.compressed.len()).sum(),
+        latencies,
+    }
+}
+
+fn main() {
+    let concurrency: Vec<usize> = std::env::var("ORRERY_BENCH_CONCURRENCY")
+        .unwrap_or_else(|_| "1,16,64".to_owned())
+        .split(',')
+        .filter_map(|c| c.trim().parse().ok())
+        .collect();
+    let per_client = env_u64("ORRERY_BENCH_REQUESTS", 30) as usize;
+    let server = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(env_u64("ORRERY_BENCH_SERVER_THREADS", 8) as usize)
+        .enable_all()
+        .build()
+        .unwrap();
+    let clients = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(env_u64("ORRERY_BENCH_CLIENT_THREADS", 4) as usize)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (ch, pg, archive, ingest, key, addr) = server.block_on(async {
+        // The production writer tuning (the tests' helper flushes faster).
+        let ch = TestClickHouse::with_writer(WriterConfig::default()).await;
+        let pg = TestDatabase::create().await;
+        let tenant = pg.meta.ensure_local_tenant().await.unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let scope = tenant.workspace.scope();
+        let key = pg
+            .meta
+            .api_keys()
+            .create(&scope, "bench", None)
+            .await
+            .unwrap()
+            .key
+            .expose()
+            .clone();
+        let blob = if std::env::var("ORRERY_BENCH_BLOB").as_deref() == Ok("memory") {
+            BlobStore::in_memory()
+        } else {
+            BlobStore::open(&Url::from_directory_path(dir.path()).unwrap())
+                .await
+                .unwrap()
+        };
+        let archive = Arc::new(ArchiveWriter::start(blob.clone(), ArchiveConfig::default()));
+        let ingest = LangSmithIngest::start(
+            IngestStores {
+                storage: Arc::new(ch.storage.clone()),
+                meta: pg.meta.clone(),
+                blob: blob.clone(),
+                archive: Arc::clone(&archive),
+            },
+            IngestConfig::default(),
+        );
+        let router = orrery_api::router(AppState::new(AppParts {
+            storage: Arc::new(ch.storage.clone()),
+            meta: pg.meta.clone(),
+            blob,
+            archive: Arc::clone(&archive),
+            auth: Arc::new(Authenticator::new(
+                pg.meta.clone(),
+                AuthMode::ApiKey,
+                AuthConfig::default(),
+            )),
+            ingest: Some(ingest.clone()),
+            url_signer: None,
+            public_url: None,
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (ch, pg, archive, ingest, key, addr)
+    });
+
+    let mut scenarios = Vec::new();
+    for &c in &concurrency {
+        scenarios.push(Scenario {
+            name: "small payloads (0.5 KB text per field)",
+            traces: 25,
+            payload: 512,
+            concurrency: c,
+            requests: c * per_client,
+        });
+    }
+    let large = *concurrency.iter().max().unwrap_or(&16).min(&16);
+    for (name, payload) in [
+        (
+            "payloads just below the offload threshold (60 KiB)",
+            60 * 1024,
+        ),
+        (
+            "payloads just above the offload threshold (70 KiB)",
+            70 * 1024,
+        ),
+    ] {
+        scenarios.push(Scenario {
+            name,
+            traces: 5,
+            payload,
+            concurrency: large,
+            requests: large * per_client,
+        });
+    }
+
+    println!("## LangSmith multipart ingest over HTTP (zstd)\n");
+    println!(
+        "| Scenario | Clients | Ops/request | Requests | Seconds | Requests/s | Ops/s | Decoded MB/s | Sent MB/s | p50 ms | p99 ms |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    let url: Arc<str> = format!("http://{addr}/langsmith/runs/multipart").into();
+    let key: Arc<str> = key.into();
+    let mut rng = Rng(0x0dd5_eed5_1234_5678);
+    for scenario in scenarios {
+        let bodies: Vec<Body> = (0..scenario.requests)
+            .map(|_| body(&mut rng, scenario))
+            .collect();
+        let report = clients.block_on(async {
+            let client = Client::builder(TokioExecutor::new())
+                .pool_max_idle_per_host(scenario.concurrency)
+                .build_http();
+            run(client, Arc::clone(&url), Arc::clone(&key), bodies, scenario).await
+        });
+        let seconds = report.elapsed.as_secs_f64();
+        println!(
+            "| {} | {} | {} | {} | {:.2} | {:.0} | {:.0} | {:.1} | {:.1} | {:.1} | {:.1} |",
+            scenario.name,
+            scenario.concurrency,
+            scenario.traces * 4,
+            report.requests,
+            seconds,
+            report.requests as f64 / seconds,
+            report.operations as f64 / seconds,
+            report.decoded as f64 / seconds / 1e6,
+            report.compressed as f64 / seconds / 1e6,
+            percentile(&report.latencies, 50.0).as_secs_f64() * 1e3,
+            percentile(&report.latencies, 99.0).as_secs_f64() * 1e3,
+        );
+    }
+    let counters = ingest.counters();
+    println!(
+        "\nAccepted {} operations, rejected {}, duplicates {}.",
+        counters.accepted,
+        counters.rejected_total(),
+        counters.duplicates
+    );
+    server.block_on(async {
+        ingest.shutdown().await;
+        archive.shutdown().await;
+        if std::env::var_os("ORRERY_BENCH_KEEP").is_none() {
+            ch.drop().await;
+            pg.drop().await;
+        }
+    });
+}

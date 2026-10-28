@@ -21,12 +21,19 @@ url.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util.workspace = true
 orrery-ingest = { workspace = true, features = ["testing"] }
 orrery-meta = { workspace = true, features = ["testing"] }
 orrery-storage = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
 uuid.workspace = true
+
+[[bench]]
+name = "ingest"
+harness = false
 
 [lints]
 workspace = true
