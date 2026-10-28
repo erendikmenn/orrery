@@ -9,6 +9,7 @@
 //! another method 405, both with an `Error` body.
 
 pub mod extract;
+pub mod projects;
 pub mod workspaces;
 
 use axum::Router;
@@ -100,11 +101,11 @@ fn table() -> Routes {
         .serve(post, "/workspaces", workspaces::create)
         .serve(get, "/workspaces/{workspace_id}", workspaces::get)
         .serve(patch, "/workspaces/{workspace_id}", workspaces::update)
-        .later(get, "/projects")
-        .later(post, "/projects")
-        .later(get, "/projects/{project_id}")
-        .later(patch, "/projects/{project_id}")
-        .later(delete, "/projects/{project_id}")
+        .serve(get, "/projects", projects::list)
+        .serve(post, "/projects", projects::create)
+        .serve(get, "/projects/{project_id}", projects::get)
+        .serve(patch, "/projects/{project_id}", projects::update)
+        .serve(delete, "/projects/{project_id}", projects::delete)
         .later(post, "/runs/query")
         .later(get, "/runs/{run_id}")
         .later(get, "/runs/{run_id}/payloads/{field}")
