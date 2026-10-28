@@ -346,7 +346,7 @@ impl Inner {
         let raw = body::read_raw(
             body,
             info.content_length,
-            self.config.body.max_body_bytes,
+            self.config.body,
             &mut reservation,
         )
         .await?;

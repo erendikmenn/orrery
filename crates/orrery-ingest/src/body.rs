@@ -10,10 +10,13 @@
 //! capped at [`BodyLimits::max_decoded_bytes`], so a decompression bomb
 //! fails after that many bytes instead of exhausting memory, and a zstd
 //! frame may not ask for a window larger than
-//! 2^[`BodyLimits::zstd_window_log_max`] bytes.
+//! 2^[`BodyLimits::zstd_window_log_max`] bytes. A body whose next chunk
+//! does not arrive within [`BodyLimits::idle_timeout`] is abandoned, so a
+//! stalled client cannot hold its reservation.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use async_compression::tokio::bufread::{GzipDecoder, ZstdDecoder};
 use bytes::{Bytes, BytesMut};
@@ -35,6 +38,8 @@ pub struct BodyLimits {
     pub max_decoded_bytes: usize,
     /// The largest zstd window (as a power of two) a body may use.
     pub zstd_window_log_max: u32,
+    /// The longest wait for the next chunk of a body.
+    pub idle_timeout: Duration,
 }
 
 impl Default for BodyLimits {
@@ -45,6 +50,7 @@ impl Default for BodyLimits {
             // 8 MiB: what zstd's levels 1 to 19 use for a stream of
             // unknown size; only "ultra" levels need more.
             zstd_window_log_max: 23,
+            idle_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -76,18 +82,20 @@ impl ContentEncoding {
     }
 }
 
-/// Reads a whole body from `stream`: at most `limit` bytes, reserved in
-/// `reservation` as they arrive (all at once when `content_length` says
-/// how many there will be).
+/// Reads a whole body from `stream`: at most `limits.max_body_bytes`,
+/// reserved in `reservation` as they arrive (all at once when
+/// `content_length` says how many there will be), each chunk within
+/// `limits.idle_timeout` of the previous one.
 pub async fn read_raw<S, E>(
     mut stream: S,
     content_length: Option<u64>,
-    limit: usize,
+    limits: BodyLimits,
     reservation: &mut Reservation,
 ) -> Result<Bytes, IngestError>
 where
     S: Stream<Item = Result<Bytes, E>> + Unpin,
 {
+    let limit = limits.max_body_bytes;
     let too_large = || IngestError::BodyTooLarge { limit };
     let expected = match content_length {
         Some(length) => {
@@ -101,7 +109,11 @@ where
         None => 0,
     };
     let mut body = BytesMut::with_capacity(expected);
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::time::timeout(limits.idle_timeout, stream.next())
+            .await
+            .map_err(|_| IngestError::BodyStalled)?;
+        let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|_| IngestError::BodyRead)?;
         let total = body.len() + chunk.len();
         if total > limit {
@@ -303,24 +315,41 @@ mod tests {
                 Ok(Bytes::from_static(b"def")),
             ])
         };
+        let limits = |max_body_bytes| BodyLimits {
+            max_body_bytes,
+            ..BodyLimits::default()
+        };
         let mut reservation = budget.reservation();
-        let body = read_raw(chunks(), None, 6, &mut reservation).await.unwrap();
+        let body = read_raw(chunks(), None, limits(6), &mut reservation)
+            .await
+            .unwrap();
         assert_eq!(&body[..], b"abcdef");
         assert!(reservation.reserved() >= 6);
         let mut reservation = budget.reservation();
         assert!(matches!(
-            read_raw(chunks(), None, 5, &mut reservation).await,
+            read_raw(chunks(), None, limits(5), &mut reservation).await,
             Err(IngestError::BodyTooLarge { limit: 5 })
         ));
         // A declared length over the limit fails before reading.
         assert!(matches!(
-            read_raw(chunks(), Some(100), 50, &mut reservation).await,
+            read_raw(chunks(), Some(100), limits(50), &mut reservation).await,
             Err(IngestError::BodyTooLarge { limit: 50 })
         ));
         let failing = stream::iter(vec![Err::<Bytes, _>(std::io::Error::other("reset"))]);
         assert!(matches!(
-            read_raw(failing, None, 5, &mut reservation).await,
+            read_raw(failing, None, limits(5), &mut reservation).await,
             Err(IngestError::BodyRead)
+        ));
+        // A body that stops arriving is abandoned.
+        let stalled = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from_static(b"a"))])
+            .chain(stream::pending());
+        let quick = BodyLimits {
+            idle_timeout: Duration::from_millis(20),
+            ..limits(5)
+        };
+        assert!(matches!(
+            read_raw(Box::pin(stalled), None, quick, &mut reservation).await,
+            Err(IngestError::BodyStalled)
         ));
     }
 

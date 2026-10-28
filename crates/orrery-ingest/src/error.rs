@@ -21,6 +21,9 @@ pub enum IngestError {
     /// The body could not be read from the connection.
     #[error("the request body could not be read")]
     BodyRead,
+    /// The client stopped sending the body.
+    #[error("the request body stalled")]
+    BodyStalled,
     /// The body is larger than the limit.
     #[error("the request body is larger than {limit} bytes")]
     BodyTooLarge {
@@ -72,7 +75,7 @@ pub enum IngestError {
 impl HasErrorCode for IngestError {
     fn error_code(&self) -> ErrorCode {
         match self {
-            Self::BodyRead | Self::Invalid(_) => ErrorCode::InvalidRequest,
+            Self::BodyRead | Self::BodyStalled | Self::Invalid(_) => ErrorCode::InvalidRequest,
             Self::BodyTooLarge { .. } | Self::DecodedTooLarge { .. } => ErrorCode::PayloadTooLarge,
             Self::UnsupportedEncoding
             | Self::Unreadable(_)
@@ -209,6 +212,7 @@ mod tests {
     fn errors_map_to_the_contract_statuses() {
         for (error, status) in [
             (IngestError::BodyRead, 400),
+            (IngestError::BodyStalled, 400),
             (IngestError::Invalid("empty batch"), 400),
             (IngestError::BodyTooLarge { limit: 1 }, 413),
             (IngestError::DecodedTooLarge { limit: 1 }, 413),

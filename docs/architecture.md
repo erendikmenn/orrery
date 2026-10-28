@@ -343,7 +343,9 @@ sequenceDiagram
   and are never held. The raw body and the decoded JSON are reserved from
   a process-wide budget (`ORRERY_INGEST_BUFFER_BYTES`) as they are read; a
   request that finds no room within `ORRERY_INGEST_BUFFER_WAIT_MS` is
-  answered 429 with `Retry-After`. Decompression stops at
+  answered 429 with `Retry-After`, and a body whose next chunk does not
+  arrive within 30 s is abandoned (400), so a stalled client cannot hold
+  its reservation. Decompression stops at
   `ORRERY_INGEST_MAX_DECODED_BYTES` (413), and a zstd frame may not ask
   for a window over 8 MiB (what levels 1 to 19 use; 422 otherwise).
 - **Updates without project** (Python's `update_run(..., trace_id=...,
