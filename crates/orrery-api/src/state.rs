@@ -7,6 +7,7 @@ use axum::extract::FromRef;
 use orrery_blob::{ArchiveWriter, BlobStore, UrlSigner};
 use orrery_ingest::Ingest;
 use orrery_ingest::budget::{MemoryBudget, Reservation};
+use orrery_ingest::feedback::{FeedbackWriter, StartWindow};
 use orrery_meta::MetaStore;
 use orrery_storage::Storage;
 use url::Url;
@@ -64,6 +65,7 @@ struct Inner {
     ingest: Option<Ingest>,
     url_signer: Option<UrlSigner>,
     public_url: Option<Url>,
+    feedback: FeedbackWriter,
 }
 
 /// The parts of an [`AppState`].
@@ -97,8 +99,18 @@ impl AppState {
         // The ingest role serves LangSmith run reads too, with the
         // default read budget.
         let reads = parts.api.unwrap_or_default();
+        let feedback = FeedbackWriter::new(
+            Arc::clone(&parts.storage),
+            parts.meta.clone(),
+            Arc::clone(&parts.archive),
+            StartWindow {
+                max_age: reads.max_start_age,
+                max_ahead: reads.max_start_ahead,
+            },
+        );
         Self {
             inner: Arc::new(Inner {
+                feedback,
                 read_budget: MemoryBudget::new(reads.read_buffer_bytes, reads.read_buffer_wait)
                     .named("read"),
                 storage: parts.storage,
@@ -146,6 +158,11 @@ impl AppState {
     /// The blob store.
     pub fn blob(&self) -> &BlobStore {
         &self.inner.blob
+    }
+
+    /// The writer of single feedback changes, which archives them.
+    pub fn feedback(&self) -> &FeedbackWriter {
+        &self.inner.feedback
     }
 
     /// The raw event archive writer.

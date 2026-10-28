@@ -2,8 +2,8 @@
 //! (`docs/contracts/langsmith-compat.md`).
 //!
 //! - [`info`]: `GET /info`, served by every role, without authentication.
-//! - [`sessions`]: projects as sessions, in the processes that serve the
-//!   API.
+//! - [`sessions`]: projects as sessions, and [`feedback`], in the
+//!   processes that serve the API.
 //! - [`ingest`]: `POST /runs`, `PATCH /runs/{id}`, `POST /runs/batch` and
 //!   `POST /runs/multipart`, in the processes that run ingest, which also
 //!   serve [`runs`]: `GET /runs/{id}`, and [`query`]: `POST /runs/query`
@@ -18,6 +18,7 @@
 //! "multipart is not supported" and give it up for good, and put the
 //! `detail` in their exception messages.
 
+pub mod feedback;
 pub mod info;
 pub mod ingest;
 pub mod query;
@@ -56,6 +57,16 @@ pub fn routes(state: &AppState) -> Router<AppState> {
                 get(sessions::read)
                     .patch(sessions::update)
                     .delete(sessions::delete),
+            )
+            .route(
+                "/langsmith/feedback",
+                get(feedback::list).post(feedback::create),
+            )
+            .route(
+                "/langsmith/feedback/{feedback_id}",
+                get(feedback::read)
+                    .patch(feedback::update)
+                    .delete(feedback::delete),
             );
     }
     if state.ingest().is_some() {

@@ -133,7 +133,8 @@ the SDKs reach it, end-to-end tests.
 | Costs from model prices (seed rows, `orrery admin sync-prices`, `/api/v1/model-prices`), token and cost rollups | Built |
 | Reads: `/api/v1` workspaces, projects, runs (query, detail, payloads, attachments), traces, threads, stats, API keys; LangSmith sessions, `GET /runs/{id}`, `POST /runs/query`, attachment downloads | Built |
 | `orrery replay`, `/metrics`, request ids, JSON logs, `/healthz`, `/readyz`, roles, admin commands | Built |
-| Feedback endpoints (`/api/v1/feedback`, LangSmith `/feedback`), feedback configs | Planned (501); feedback storage is built and fed by multipart `feedback.*` parts |
+| LangSmith `/feedback` (create, read, list, update, delete), checks against feedback configs, feedback filters and stats on runs and projects | Built |
+| orrery's `/api/v1/feedback` and `/api/v1/feedback-configs` | Planned (501) |
 | Datasets, examples, experiments, `evaluate()` | Planned (501); Postgres schema built |
 | Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`), worker API, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the crate is a stub, the worker API answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
@@ -225,7 +226,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | Role | Runs | Scales with |
 | --- | --- | --- |
 | `all` | Every role below in one process | One machine (local mode) |
-| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions now; datasets, examples and feedback planned; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
+| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions and feedback now; datasets and examples planned; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
 | `worker` | Background loops (planned: online rule scheduler, experiment orchestration, lease reaper; later retention and zombie detection). Today the role serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
@@ -898,8 +899,9 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   time): rebuilding ClickHouse, backfilling a new schema, or loading a
   different engine all use this path. Tested end to end: requests of both
   protocols ingested over HTTP, replayed into a fresh database, read back
-  equal field for field. Records of protocols not built yet (feedback
-  endpoints, deletion tombstones) are skipped and counted. Projects are
+  equal field for field. Feedback changes of either API replay to the
+  same rows; records of protocols not built yet (deletion tombstones)
+  are skipped and counted. Projects are
   resolved through the metadata store as it is at replay time, so a
   project renamed or deleted since gets the name's current project (a
   new one, for a deleted name). Replay runs sequentially (about 70

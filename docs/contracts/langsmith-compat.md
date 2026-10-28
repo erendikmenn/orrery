@@ -670,6 +670,54 @@ P2: `POST /feedback/tokens`, `GET /feedback/tokens`,
 `/feedback-configs` endpoints (orrery manages feedback configs through its
 own API in v1).
 
+**As implemented** (the `/feedback` routes are served by the processes
+that serve the API, `all` and `api`; batched `feedback.{id}` parts by the
+ones that run ingest):
+
+- `POST /feedback` answers **200** with the stored `Feedback`; re-sending
+  an id rewrites the entry (same target, filing and `created_at`). It is
+  accepted for runs not stored yet: the entry is filed under the
+  `session_id` and `start_time` it names, or left unfiled and found
+  through its run once the run arrives
+  ([data-model.md 10](data-model.md#10-feedback)). A `session_id` that
+  names no project of the workspace is dropped for run feedback and
+  answered **422** for project-level feedback (`run_id` null, as summary
+  evaluators send it). The body must be identity-encoded JSON of at most
+  1 MiB (422 for another `Content-Encoding`, 413 beyond).
+- **Feedback configs.** A key's config is set through orrery's API
+  (`/api/v1/feedback-configs`) or by the first feedback of the key that
+  carries a `feedback_config`, which is stored as the key's (LangSmith's
+  rule). Feedback on a key with a config must carry exactly that config
+  if it carries one, and fit it: a continuous score within `min` and
+  `max`, a categorical score equal to a category's value and a value
+  equal to a category's label or value; freeform accepts anything.
+  `POST /feedback` and `PATCH` answer **422** naming the field
+  otherwise; a batched part that does not fit is dropped and counted
+  (`invalid_feedback`), the rest of its request stored. Invalid feedback
+  is never stored with a flag. JS 0.11.2 sends the config as
+  `feedbackConfig`, which is ignored: JS feedback never sets a config.
+- `GET /feedback/{id}`: **200** `Feedback` with `run_id` and `trace_id`
+  always present (`null` for project-level feedback), `session_id` (the
+  project, also resolved through the run for unfiled entries),
+  `start_time`, `feedback_source` (`type`, `metadata` with `__run`,
+  `user_id`, `user_name`), `extra`; **404** for an unknown or deleted id
+  (and an id of another workspace), **422** for an id that is not a UUID.
+- `GET /feedback`: `run` (repeated; empty values, which Python sends when
+  it names no runs, are ignored), `key` (repeated), `source` (repeated:
+  `api`, `model`, `app`), `session` (one project: its runs' feedback,
+  filed or resolved, and its project-level feedback), `limit` (at most
+  100; larger values give pages of 100), `offset` (at most 1,000,000).
+  Without filters it lists the workspace's feedback. Newest first.
+- `PATCH /feedback/{id}`: a merge patch of `score`, `value`, `comment`,
+  `correction` (omitted keys unchanged, an explicit `null` clears);
+  **200** with the entry, **404** unknown, **422** when the result does
+  not fit the key's config.
+- `DELETE /feedback/{id}`: **200** `{}`, **404** unknown.
+- Every accepted change is archived before it is answered
+  (`langsmith-feedback`, `langsmith-feedback-update`,
+  `langsmith-feedback-delete`, [data-model.md 8.4](data-model.md#84-raw-event-archive))
+  and replays to the same row.
+
 ## 7. Datasets and examples (P1)
 
 `client.py › create_dataset, read_dataset, has_dataset, list_datasets,
