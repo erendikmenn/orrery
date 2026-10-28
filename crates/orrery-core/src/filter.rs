@@ -29,6 +29,8 @@ pub const MAX_FILTER_STRING_LEN: usize = 4_096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunField {
+    /// Run id.
+    Id,
     /// Display name.
     Name,
     /// Run type.
@@ -92,7 +94,8 @@ pub enum FieldKind {
 
 impl RunField {
     /// Every field.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
+        Self::Id,
         Self::Name,
         Self::RunType,
         Self::Status,
@@ -119,6 +122,7 @@ impl RunField {
     /// The field name.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Id => "id",
             Self::Name => "name",
             Self::RunType => "run_type",
             Self::Status => "status",
@@ -161,17 +165,19 @@ impl RunField {
             | Self::PromptCost
             | Self::CompletionCost
             | Self::TotalCost => FieldKind::Number,
-            Self::ReferenceExampleId | Self::TraceId | Self::ParentRunId => FieldKind::Id,
+            Self::Id | Self::ReferenceExampleId | Self::TraceId | Self::ParentRunId => {
+                FieldKind::Id
+            }
             Self::IsRoot => FieldKind::Bool,
         }
     }
 
-    /// Whether the field is never null in a run (`status`, `start_time`,
-    /// `trace_id`, `is_root`).
+    /// Whether the field is never null in a run (`id`, `status`,
+    /// `start_time`, `trace_id`, `is_root`).
     pub const fn is_always_set(self) -> bool {
         matches!(
             self,
-            Self::Status | Self::StartTime | Self::TraceId | Self::IsRoot
+            Self::Id | Self::Status | Self::StartTime | Self::TraceId | Self::IsRoot
         )
     }
 }
@@ -880,7 +886,24 @@ mod tests {
             let _ = field.kind();
         }
         assert!(RunField::Status.is_always_set());
+        assert!(RunField::Id.is_always_set());
         assert!(!RunField::Name.is_always_set());
+        assert_eq!(RunField::Id.kind(), FieldKind::Id);
+        let by_id: RunFilter = serde_json::from_value(json!({
+            "op": "in", "field": "id", "values": ["01a17e76-9c64-738e-9cc4-e33934b7a2de"]
+        }))
+        .unwrap();
+        assert!(matches!(
+            by_id,
+            RunFilter::In {
+                field: RunField::Id,
+                ..
+            }
+        ));
+        assert!(
+            serde_json::from_value::<RunFilter>(json!({"op": "eq", "field": "id", "value": "x"}))
+                .is_err()
+        );
         assert!(CompareOp::Gte.holds(&2, &2));
         assert!(!CompareOp::Neq.holds(&2, &2));
     }

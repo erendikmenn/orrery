@@ -112,6 +112,7 @@ fn dataset(scope: WorkspaceScope) -> Vec<RunEvent> {
 fn field_value(run: &RunSummary, field: RunField) -> Option<FilterValue> {
     let text = |s: &Option<String>| s.clone().map(FilterValue::Text);
     match field {
+        RunField::Id => Some(FilterValue::Id(run.id.as_uuid())),
         RunField::Name => text(&run.name),
         RunField::RunType => run
             .run_type
@@ -405,6 +406,11 @@ async fn filters_match_the_reference_evaluation() {
         json!({"op": "eq", "field": "error", "value": "\"Boom happened\""}),
         json!({"op": "eq", "field": "is_root", "value": false}),
         json!({"op": "eq", "field": "trace_id", "value": trace.to_string()}),
+        json!({"op": "in", "field": "id", "values": [
+            fixture.runs[1].identity.run_id.to_string(),
+            fixture.runs[5].identity.run_id.to_string(),
+        ]}),
+        json!({"op": "neq", "field": "id", "value": fixture.runs[2].identity.run_id.to_string()}),
         json!({"op": "exists", "field": "parent_run_id"}),
         json!({"op": "eq", "field": "thread_id", "value": "t1"}),
         json!({"op": "gt", "field": "name", "value": "alpha"}),

@@ -129,6 +129,7 @@ pub(crate) fn search_runs(params: &mut Params, scope: &SearchScope, text: &str) 
 /// The column (on the merged views) of a filter field.
 fn column(field: RunField) -> &'static str {
     match field {
+        RunField::Id => "run_id",
         RunField::Name => "name",
         RunField::RunType => "run_type",
         RunField::Status => "status",
