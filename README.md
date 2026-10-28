@@ -48,6 +48,26 @@ just run       # run orrery with every role in one process on 127.0.0.1:8484
 just ui-dev    # start the UI dev server
 ```
 
+### Sending traces
+
+With `just run` (local mode: no API key needed on loopback):
+
+```sh
+# The langsmith SDKs, unchanged
+export LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith LANGSMITH_TRACING=true
+
+# Any OpenTelemetry exporter: OTLP/HTTP (protobuf or JSON) ...
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8484
+# ... or OTLP/gRPC
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4317 OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc
+# Optional: the project of the spans (else `default`)
+export OTEL_EXPORTER_OTLP_HEADERS=Langsmith-Project=my-project
+```
+
+OTLP spans with OpenTelemetry GenAI, OpenInference, LangSmith, Langfuse or
+Traceloop attributes are normalized into runs; outside local mode, send an
+orrery API key as `x-api-key` or `Authorization: Bearer`.
+
 Contributor and agent conventions (commit rules, checks, secrets policy) are in
 [AGENTS.md](AGENTS.md). Read it before changing anything.
 
