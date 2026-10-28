@@ -33,6 +33,7 @@ pub mod feedback;
 pub mod json;
 pub mod langsmith;
 pub mod otlp;
+pub mod parts;
 pub mod pipeline;
 pub mod prices;
 pub mod resolve;

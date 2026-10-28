@@ -29,6 +29,7 @@ use orrery_core::run::Attachment;
 use orrery_ingest::IngestError;
 use orrery_ingest::body::{BodyLimits, ContentEncoding, decode_stream, read_raw};
 use orrery_ingest::budget::Reservation;
+use orrery_ingest::parts::{Part, Parts};
 use orrery_ingest::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_values};
 use orrery_meta::{KeptAttachments, MAX_EXAMPLES_PER_WRITE};
 use serde_json::{Map, Value};
@@ -47,8 +48,6 @@ pub const MAX_PARTS: usize = 200_000;
 pub const READ_TIMEOUT: Duration = Duration::from_secs(300);
 /// Memory a part takes besides its bytes, while the body is read.
 const PART_BYTES: usize = 256;
-/// The content type of an attachment that names none.
-const DEFAULT_ATTACHMENT_TYPE: &str = "application/octet-stream";
 
 /// Whether a request creates or updates examples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,7 +168,7 @@ async fn charge(reservation: &mut Reservation, held: usize) -> Result<(), Failur
 
 /// Reads one JSON part, charging it to `reservation` on top of `held`.
 async fn read_json(
-    field: &mut multer::Field<'_>,
+    field: &mut Part<'_>,
     reservation: &mut Reservation,
     held: &mut usize,
     what: &str,
@@ -186,33 +185,15 @@ async fn read_json(
     orrery_ingest::json::parse(&bytes).map_err(|err| Failure::invalid(what, err.to_string()))
 }
 
-/// The content type of an attachment part, without the `length`
-/// parameter the SDKs add.
-fn content_type_of(field: &multer::Field<'_>) -> String {
-    let Some(mime) = field.content_type() else {
-        return DEFAULT_ATTACHMENT_TYPE.to_owned();
-    };
-    let mut text = mime.essence_str().to_owned();
-    for (name, value) in mime.params() {
-        if name.as_str() != "length" {
-            text.push_str("; ");
-            text.push_str(name.as_str());
-            text.push('=');
-            text.push_str(value.as_str());
-        }
-    }
-    text
-}
-
 /// Streams an attachment part to the blob store.
 async fn store_attachment(
     state: &AppState,
     upload: &mut Upload,
-    field: &mut multer::Field<'_>,
+    field: &mut Part<'_>,
     (dataset_id, example_id): (DatasetId, ExampleId),
     name: &str,
 ) -> Result<Attachment, Failure> {
-    let content_type = content_type_of(field);
+    let content_type = field.attachment_content_type();
     let part = upload.next_part();
     let mut writer = state.blob().example_attachment_writer(
         upload.scope(),
@@ -275,7 +256,7 @@ impl Examples {
     async fn main_part(
         &mut self,
         id: ExampleId,
-        field: &mut multer::Field<'_>,
+        field: &mut Part<'_>,
         reservation: &mut Reservation,
     ) -> Result<(), Failure> {
         if self.positions.contains_key(&id) {
@@ -314,7 +295,7 @@ impl Examples {
         &mut self,
         (state, upload, dataset_id): (&AppState, &mut Upload, DatasetId),
         part: PartName<'_>,
-        field: &mut multer::Field<'_>,
+        field: &mut Part<'_>,
         reservation: &mut Reservation,
     ) -> Result<(), Failure> {
         let id = match part {
@@ -378,14 +359,14 @@ async fn read_parts(
     let boundary = multer::parse_boundary(content_type)
         .map_err(|_| Failure::invalid("body", "must be multipart/form-data with a boundary"))?;
     let chunks = decoded(headers, body, reservation).await?;
-    let mut multipart = multer::Multipart::new(chunks, boundary);
+    let mut multipart = Parts::new(chunks, boundary);
     let mut examples = Examples {
         read: Vec::new(),
         positions: HashMap::new(),
         held: reservation.reserved(),
     };
     let mut count = 0_usize;
-    while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
+    while let Some(mut field) = multipart.next_part().await.map_err(multipart_error)? {
         count += 1;
         if count > MAX_PARTS {
             return Err(IngestError::TooManyParts { limit: MAX_PARTS }.into());

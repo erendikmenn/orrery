@@ -33,12 +33,11 @@ use crate::budget::Reservation;
 use crate::error::{IngestError, RejectReason};
 use crate::json;
 use crate::langsmith::op::{OpKind, timestamp};
+use crate::parts::{Part, Parts};
 use crate::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_values};
 
 /// The longest attachment name accepted.
 pub const MAX_ATTACHMENT_NAME_BYTES: usize = 1_024;
-/// The content type of an attachment that names none.
-pub const DEFAULT_ATTACHMENT_TYPE: &str = "application/octet-stream";
 
 /// The fields an operation may send as separate parts.
 const FIELD_PARTS: [&str; 6] = [
@@ -166,24 +165,6 @@ fn start_time_of(main: &Map<String, Value>) -> Option<Timestamp> {
     }
 }
 
-/// The content type of an attachment part: its media type and
-/// parameters, without the `length` parameter the SDKs add.
-fn content_type_of(field: &multer::Field<'_>) -> String {
-    let Some(mime) = field.content_type() else {
-        return DEFAULT_ATTACHMENT_TYPE.to_owned();
-    };
-    let mut text = mime.essence_str().to_owned();
-    for (name, value) in mime.params() {
-        if name.as_str() != "length" {
-            text.push_str("; ");
-            text.push_str(name.as_str());
-            text.push('=');
-            text.push_str(value.as_str());
-        }
-    }
-    text
-}
-
 fn multipart_error(err: multer::Error) -> IngestError {
     match err {
         multer::Error::StreamReadFailed(inner) => match inner.downcast::<IngestError>() {
@@ -202,7 +183,7 @@ fn multipart_error(err: multer::Error) -> IngestError {
 /// bytes: twice its bytes (the bytes and their decoded form) as they
 /// arrive, then its values ([`crate::shape`]) before it is parsed.
 async fn read_json_part(
-    field: &mut multer::Field<'_>,
+    field: &mut Part<'_>,
     reservation: &mut Reservation,
     held: &mut usize,
 ) -> Result<Bytes, IngestError> {
@@ -228,7 +209,7 @@ async fn charge(reservation: &mut Reservation, held: usize) -> Result<(), Ingest
 }
 
 /// Discards the rest of a part.
-async fn drain(field: &mut multer::Field<'_>) -> Result<(), IngestError> {
+async fn drain(field: &mut Part<'_>) -> Result<(), IngestError> {
     while field.chunk().await.map_err(multipart_error)?.is_some() {
         tokio::task::coop::consume_budget().await;
     }
@@ -237,7 +218,7 @@ async fn drain(field: &mut multer::Field<'_>) -> Result<(), IngestError> {
 
 /// Streams an attachment part to the blob store.
 async fn store_attachment(
-    field: &mut multer::Field<'_>,
+    field: &mut Part<'_>,
     sink: &AttachmentSink<'_>,
     op: &OpParts,
     start_time: Timestamp,
@@ -254,7 +235,7 @@ async fn store_attachment(
     };
     let part_index =
         u32::try_from(field.index()).map_err(|_| IngestError::Invalid("too many parts"))?;
-    let content_type = content_type_of(field);
+    let content_type = field.attachment_content_type();
     let mut writer = sink.blob.run_attachment_writer(
         &key_identity,
         EventId::derive(sink.request_id, op.index),
@@ -294,13 +275,13 @@ pub async fn read_multipart<S>(
 where
     S: Stream<Item = Result<Bytes, IngestError>> + Send + 'static,
 {
-    let mut multipart = multer::Multipart::new(body, boundary.to_owned());
+    let mut multipart = Parts::new(body, boundary.to_owned());
     let mut request = MultipartRequest::default();
     // The latest operation of a kind and run, and of a run.
     let mut latest: HashMap<(OpKind, RunId), usize> = HashMap::new();
     let mut latest_of_run: HashMap<RunId, usize> = HashMap::new();
     let mut operations: usize = 0;
-    while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
+    while let Some(mut field) = multipart.next_part().await.map_err(multipart_error)? {
         request.parts += 1;
         if request.parts > limits.max_parts {
             return Err(IngestError::TooManyParts {

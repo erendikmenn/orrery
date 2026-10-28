@@ -899,6 +899,34 @@ async fn malformed_bodies_and_runs_as_sources() {
     )
     .await;
     assert_eq!(no_boundary.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Part headers that never end are refused once they exceed 64 KiB,
+    // not held until the decoded body ends (a 250 KB gzip body decodes
+    // to 256 MiB).
+    let mut endless = b"--XbX\r\nContent-Disposition: form-data; name=\"".to_vec();
+    endless.extend(vec![b'n'; 32 << 20]);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&endless).unwrap();
+    let endless = send(
+        &router,
+        Request::post(format!(
+            "/langsmith/v1/platform/datasets/{dataset}/examples"
+        ))
+        .header("x-api-key", &f.key)
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XbX")
+        .header(header::CONTENT_ENCODING, "gzip")
+        .body(Body::from(encoder.finish().unwrap()))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(endless.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        endless.body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("part headers"),
+        "{}",
+        endless.body
+    );
 
     // An example made from a run copies its merged IO and attachments.
     let run = RunId::new_v7();
