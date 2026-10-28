@@ -1,8 +1,9 @@
 # Benchmarks
 
 Measurements of the trace storage layer (`crates/orrery-storage`) against a
-real ClickHouse, and of LangSmith ingest over HTTP
-([below](#langsmith-ingest-over-http)). They are a baseline for the physical
+real ClickHouse, of LangSmith ingest over HTTP
+([below](#langsmith-ingest-over-http)) and of OTLP ingest
+([below](#otlp-ingest-over-http-and-grpc)). They are a baseline for the physical
 layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
@@ -226,3 +227,82 @@ to the trace store writer's own ceiling measured above.
   (what the SDKs send without auto-batching, from the traced code itself)
   close both group commits at once, so they are not held for the 250 ms
   interval; the benchmark measures batches only.
+
+## OTLP ingest over HTTP and gRPC
+
+### How to run
+
+```sh
+just dev-up
+cargo bench -p orrery-api --bench otlp
+```
+
+The benchmark ([`benches/otlp.rs`](../crates/orrery-api/benches/otlp.rs))
+serves orrery's router and its OTLP/gRPC service on local TCP ports and
+sends exports through the whole production path: API key authentication,
+gzip decoding, protobuf decoding, normalization of the spans' attributes
+([data model 4.1](contracts/data-model.md#41-fields)), project
+resolution, and the archive's and the trace store's group commits with
+their default tuning. It creates fresh `orrery_it_<uuid>` databases and
+drops them at the end. Settings: `ORRERY_BENCH_CONCURRENCY` (`1,16,64`;
+the runs below used `1,16,64,256`), `ORRERY_BENCH_REQUESTS` (20 exports
+per client), `ORRERY_BENCH_SERVER_THREADS` (8),
+`ORRERY_BENCH_CLIENT_THREADS` (4).
+
+### Workload
+
+Exports of 512 spans (the batch span processor's
+`max_export_batch_size`), gzip-compressed like the OpenTelemetry
+exporters send them: 256 traces of an `invoke_agent` root and a `chat`
+child carrying GenAI attributes (model, provider, tokens, request
+parameters) and about 0.5 KB of message text in each of
+`gen_ai.input.messages` and `gen_ai.output.messages`; about 450 KB of
+protobuf per export, 85 KB after gzip. Clients are concurrent tasks that
+each send one export and wait for its answer, as a batch span processor
+does; over gRPC they share HTTP/2 connections. Client and server share
+the machine.
+
+### Environment (2026-10-28)
+
+Same machine, containers, ClickHouse and Postgres as the LangSmith ingest
+runs above, 8 server and 4 client worker threads, `bench` profile.
+
+### Results
+
+Two runs; their throughput differed by under 3 %. The second:
+
+| Transport | Clients | Exports | Exports/s | Spans/s | Message MB/s | Sent MB/s | p50 ms | p99 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| OTLP/HTTP protobuf | 1 | 20 | 3.3 | 1,708 | 1.5 | 0.3 | 301 | 370 |
+| OTLP/HTTP protobuf | 16 | 320 | 51.5 | 26,359 | 23.0 | 4.4 | 333 | 375 |
+| OTLP/HTTP protobuf | 64 | 1,280 | 207.5 | 106,241 | 92.9 | 17.6 | 275 | 474 |
+| OTLP/HTTP protobuf | 256 | 5,120 | 258.4 | 132,314 | 115.7 | 21.9 | 961 | 1,126 |
+| OTLP/gRPC | 1 | 20 | 3.6 | 1,829 | 1.6 | 0.3 | 277 | 324 |
+| OTLP/gRPC | 16 | 320 | 49.2 | 25,207 | 22.0 | 4.2 | 347 | 422 |
+| OTLP/gRPC | 64 | 1,280 | 208.9 | 106,940 | 93.5 | 17.7 | 273 | 440 |
+| OTLP/gRPC | 256 | 5,120 | 254.8 | 130,439 | 114.1 | 21.6 | 980 | 1,269 |
+
+### Findings
+
+- **Both transports cost the same.** gRPC and HTTP share everything after
+  the frame, and their numbers match within the noise; the throughput is
+  set by the pipeline behind them.
+- **Exports wait for the group commits**, as LangSmith batches do: one
+  client gets about 3 exports/s at the 250 ms flush interval, and
+  throughput grows with clients at a steady latency up to about 105,000
+  spans/s (64 clients); at 256 clients ingest saturates near 131,000
+  spans/s and latency grows instead.
+- **An OTLP event is about twice as wide as a LangSmith one.** Measured on
+  the stored rows: a `chat` span's `attributes` column averages 1.6 KB
+  against 0.6 KB each for `inputs` and `outputs`, because the raw
+  attributes repeat the message text the mapping put in the payloads
+  (escaped as JSON in a string) and every span repeats its resource's
+  attributes; about 2 KB per event uncompressed, 0.5 KB compressed. The
+  writer's 8 MiB groups therefore hold fewer events, which likely explains
+  most of the gap to the LangSmith ceiling (179,000 operations/s; not
+  profiled further).
+  **Open question:** leaving out of `attributes` the values a payload
+  field holds verbatim (with a marker), and storing resource attributes
+  once per request, which would bring OTLP events close to LangSmith's
+  width; the raw archive keeps every value either way.
+
