@@ -106,6 +106,20 @@ pub struct Example {
     pub modified_at: Timestamp,
 }
 
+/// The previews of an example's inputs and reference outputs (the first
+/// [`PREVIEW_CHARS`] characters of their JSON text), as a comparison of
+/// experiments shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExamplePreview {
+    /// Inputs; `None` when they are offloaded.
+    pub inputs: Option<String>,
+    /// Reference outputs; `None` without them or when they are offloaded.
+    pub outputs: Option<String>,
+}
+
+/// The characters of an example payload [`Examples::previews`] returns.
+pub const PREVIEW_CHARS: i32 = 2_048;
+
 /// An attachment as the `attachments` column stores it, under its name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredAttachment {
@@ -647,6 +661,52 @@ impl<'a> Examples<'a> {
                 Page { items, next_cursor }
             }
         })
+    }
+
+    /// The previews of the examples `ids` (at most
+    /// [`MAX_EXAMPLE_LOOKUP`]) of the live dataset `dataset_id`, each from
+    /// its revision valid at `version`, else its newest revision before
+    /// it (it was deleted by then), else its first (it was created
+    /// after). Examples the dataset does not hold, and every example of a
+    /// deleted dataset, are absent.
+    pub async fn previews(
+        &self,
+        scope: &WorkspaceScope,
+        dataset_id: DatasetId,
+        ids: &[ExampleId],
+        version: i64,
+    ) -> Result<HashMap<ExampleId, ExamplePreview>, MetaError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        if ids.len() > MAX_EXAMPLE_LOOKUP {
+            return Err(MetaError::Invalid {
+                constraint: Some("example lookup size".to_owned()),
+            });
+        }
+        let uuids: Vec<Uuid> = ids.iter().map(ExampleId::as_uuid).collect();
+        let rows: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT ON (r.example_id) r.example_id, \
+               left(r.inputs, $5), left(r.outputs, $5) \
+             FROM example_revisions r \
+             JOIN datasets d ON d.id = r.dataset_id AND d.deleted_at IS NULL \
+             WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.example_id = ANY($3) \
+             ORDER BY r.example_id, (r.version_from <= $4) DESC, \
+               CASE WHEN r.version_from <= $4 THEN -r.version_from ELSE r.version_from END",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(dataset_id.as_uuid())
+        .bind(&uuids)
+        .bind(version)
+        .bind(PREVIEW_CHARS)
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, inputs, outputs)| {
+                (ExampleId::from_uuid(id), ExamplePreview { inputs, outputs })
+            })
+            .collect())
     }
 
     /// The examples named in `filter.ids` (at most

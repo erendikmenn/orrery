@@ -51,9 +51,9 @@ pub use datasets::{
 };
 pub use error::MetaError;
 pub use examples::{
-    DatasetWrite, Example, ExampleChange, ExampleFilter, ExamplePaging, ExampleUpdate,
-    ExampleValue, Examples, KeptAttachments, MAX_EXAMPLE_LOOKUP, MAX_EXAMPLES_PER_WRITE,
-    NewExample, WriteError, WriteRejection, WrittenVersion,
+    DatasetWrite, Example, ExampleChange, ExampleFilter, ExamplePaging, ExamplePreview,
+    ExampleUpdate, ExampleValue, Examples, KeptAttachments, MAX_EXAMPLE_LOOKUP,
+    MAX_EXAMPLES_PER_WRITE, NewExample, WriteError, WriteRejection, WrittenVersion,
 };
 pub use feedback_configs::{
     FEEDBACK_CONFIG_IN_USE_CONSTRAINT, FeedbackConfigFilter, FeedbackConfigs,

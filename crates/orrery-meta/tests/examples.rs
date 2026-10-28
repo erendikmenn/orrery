@@ -849,3 +849,82 @@ async fn futures_join(
     }
     out
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn previews_come_from_the_revision_of_a_version() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let meta = &db.meta;
+    let id = dataset(meta, &scope, "previews").await;
+    let (a, b, c, unknown) = (
+        ExampleId::new_v7(),
+        ExampleId::new_v7(),
+        ExampleId::new_v7(),
+        ExampleId::new_v7(),
+    );
+    let long = format!(r#"{{"q":"{}"}}"#, "é".repeat(3_000));
+    let mut with_outputs = new_example(b, r#"{"q":"b"}"#, &[]);
+    with_outputs.outputs = Some(ExampleValue::Inline(r#"{"a":1}"#.to_owned()));
+    // v1: a and b; v2: a updated, b deleted; v3: c created.
+    write(
+        meta,
+        &scope,
+        id,
+        vec![
+            ExampleChange::Create(new_example(a, r#"{"q":"a1"}"#, &[])),
+            ExampleChange::Create(with_outputs),
+        ],
+    )
+    .await
+    .unwrap();
+    let mut update = ExampleUpdate::of(a);
+    update.inputs = Some(ExampleValue::Inline(long.clone()));
+    write(
+        meta,
+        &scope,
+        id,
+        vec![ExampleChange::Update(update), ExampleChange::Delete(b)],
+    )
+    .await
+    .unwrap();
+    write(
+        meta,
+        &scope,
+        id,
+        vec![ExampleChange::Create(new_example(c, r#"{"q":"c"}"#, &[]))],
+    )
+    .await
+    .unwrap();
+
+    let examples = meta.examples();
+    let names = [a, b, c, unknown];
+    let at = |version| examples.previews(&scope, id, &names, version);
+    let v1 = at(1).await.unwrap();
+    assert_eq!(v1[&a].inputs.as_deref(), Some(r#"{"q":"a1"}"#));
+    assert_eq!(v1[&b].outputs.as_deref(), Some(r#"{"a":1}"#));
+    // c did not exist yet: its first revision.
+    assert_eq!(v1[&c].inputs.as_deref(), Some(r#"{"q":"c"}"#));
+    assert!(!v1.contains_key(&unknown));
+    let v3 = at(3).await.unwrap();
+    // The update, cut to 2,048 characters.
+    let inputs = v3[&a].inputs.as_deref().unwrap();
+    assert_eq!(inputs.chars().count(), 2_048);
+    assert!(long.starts_with(inputs));
+    // b was deleted at v2: its last revision.
+    assert_eq!(v3[&b].inputs.as_deref(), Some(r#"{"q":"b"}"#));
+    assert_eq!(v3[&c].outputs, None);
+
+    // Another workspace and a deleted dataset show nothing.
+    let other = db.scope().await;
+    assert!(
+        examples
+            .previews(&other, id, &[a], 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    meta.datasets().delete(&scope, id).await.unwrap();
+    assert!(at(3).await.unwrap().is_empty());
+    db.drop().await;
+}
