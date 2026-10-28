@@ -1102,3 +1102,85 @@ async fn threads_group_root_runs_by_thread_id() {
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn api_keys_are_shown_once_listed_and_revoked_at_once() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let body = json!({"name": "ci", "expires_at": support::ago(-86_400).to_rfc3339()});
+    let answer = send(
+        &router,
+        request(Method::POST, "/api/v1/api-keys", key, Some(&body)),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
+    let created = answer.body.clone();
+    let new_key = created["key"].as_str().unwrap().to_owned();
+    assert!(new_key.starts_with(created["prefix"].as_str().unwrap()));
+    assert_eq!(created["name"], "ci");
+    assert!(created["revoked_at"].is_null());
+
+    // The new key works; the list never shows a secret.
+    let answer = send(
+        &router,
+        request(Method::GET, "/api/v1/api-keys", Some(&new_key), None),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let items = answer.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|k| k.get("key").is_none()));
+    assert!(
+        !answer
+            .body
+            .to_string()
+            .contains(new_key.rsplit('_').next().unwrap())
+    );
+
+    // Revoked: refused at once by this process.
+    let uri = format!("/api/v1/api-keys/{}", created["id"].as_str().unwrap());
+    let answer = send(&router, request(Method::DELETE, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    let answer = send(
+        &router,
+        request(Method::GET, "/api/v1/api-keys", Some(&new_key), None),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    let answer = send(&router, request(Method::GET, "/api/v1/api-keys", key, None)).await;
+    let revoked = answer.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == created["id"])
+        .unwrap()
+        .clone();
+    assert!(revoked["revoked_at"].is_string());
+
+    for (bad, field) in [
+        (json!({"name": ""}), "name"),
+        (
+            json!({"name": "old", "expires_at": support::ago(60).to_rfc3339()}),
+            "expires_at",
+        ),
+        (json!({"name": "x", "expires_at": "tomorrow"}), "expires_at"),
+    ] {
+        let answer = send(
+            &router,
+            request(Method::POST, "/api/v1/api-keys", key, Some(&bad)),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(answer.body["error"]["details"]["field"], field, "{bad}");
+    }
+    for missing in [
+        format!("/api/v1/api-keys/{}", orrery_core::ids::ApiKeyId::new_v7()),
+        "/api/v1/api-keys/x".to_owned(),
+    ] {
+        let answer = send(&router, request(Method::DELETE, &missing, key, None)).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
+    }
+    f.drop().await;
+}

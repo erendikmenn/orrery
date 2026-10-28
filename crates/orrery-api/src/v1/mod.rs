@@ -8,6 +8,7 @@
 //! the contract. Unknown paths under the prefix are 404, known paths with
 //! another method 405, both with an `Error` body.
 
+pub mod api_keys;
 pub mod extract;
 pub mod projects;
 pub mod runs;
@@ -173,9 +174,9 @@ fn table() -> Routes {
         .later(patch, "/provider-credentials/{credential_id}")
         .later(delete, "/provider-credentials/{credential_id}")
         .later(post, "/provider-credentials/{credential_id}/test")
-        .later(get, "/api-keys")
-        .later(post, "/api-keys")
-        .later(delete, "/api-keys/{api_key_id}")
+        .serve(get, "/api-keys", api_keys::list)
+        .serve(post, "/api-keys", api_keys::create)
+        .serve(delete, "/api-keys/{api_key_id}", api_keys::revoke)
         .later(post, "/worker/jobs/lease")
         .later(post, "/worker/jobs/{job_id}/heartbeat")
         .later(post, "/worker/jobs/{job_id}/complete")
