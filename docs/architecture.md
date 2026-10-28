@@ -3,10 +3,10 @@
 > **Status:** target architecture for v1 (LangSmith core parity), as of
 > 2026-10-28. Tracing is built (both ingest protocols, the trace store,
 > run reads, costs and rollups, the orrery API's tracing resources, the
-> LangSmith reads, replay, metrics); feedback endpoints, datasets,
-> experiments, evaluators, annotation queues, the job queue, the worker
-> API and loops, the Python worker and the UI are not yet
-> ([implementation status](#implementation-status)). This document
+> LangSmith reads, replay, metrics), and so are feedback and versioned
+> datasets and examples; experiments, evaluators, annotation queues, the
+> job queue, the worker API and loops, the Python worker and the UI are
+> not yet ([implementation status](#implementation-status)). This document
 > describes what is being built and the constraints every change must
 > respect. Decisions are recorded as ADRs under `docs/adr/`
 > ([ADR 0001](adr/0001-record-architecture-decisions.md)). Anything not
@@ -134,7 +134,8 @@ the SDKs reach it, end-to-end tests.
 | Reads: `/api/v1` workspaces, projects, runs (query, detail, payloads, attachments), traces, threads, stats, API keys; LangSmith sessions, `GET /runs/{id}`, `POST /runs/query`, attachment downloads | Built |
 | `orrery replay`, `/metrics`, request ids, JSON logs, `/healthz`, `/readyz`, roles, admin commands | Built |
 | Feedback: LangSmith `/feedback` and orrery's `/api/v1/feedback` (create, read, list, update, delete), feedback configs (`/api/v1/feedback-configs`) and the checks of feedback against them, feedback filters and stats on runs and projects | Built |
-| Datasets, examples, experiments, `evaluate()` | Planned (501); Postgres schema built |
+| Datasets, versions, tags and examples: LangSmith's `/datasets` and `/examples` endpoints (the multipart platform endpoints with attachments and the legacy JSON ones), orrery's `/api/v1/datasets` (examples, versions, tags, examples from runs, example attachments) | Built |
+| Experiments (orrery's `/api/v1/experiments`, comparison), `evaluate()` end to end | Planned (501); sessions with `reference_dataset_id` and runs with `reference_example_id` are stored |
 | Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`), worker API, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the crate is a stub, the worker API answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
 | Python eval worker (`python/worker`) | Planned (a stub package) |
@@ -225,7 +226,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | Role | Runs | Scales with |
 | --- | --- | --- |
 | `all` | Every role below in one process | One machine (local mode) |
-| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions and feedback now; datasets and examples planned; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
+| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets and examples; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
 | `worker` | Background loops (planned: online rule scheduler, experiment orchestration, lease reaper; later retention and zombie detection). Today the role serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
@@ -961,6 +962,21 @@ archives and stores them; the processes that serve the API serve both.
 - **Experiments:** a project with `reference_dataset_id` and the dataset
   version used; its root runs carry `reference_example_id`. Comparison joins
   runs and feedback per example across experiments.
+- **As built.** A write (a LangSmith multipart or legacy JSON request, an
+  orrery API create, update or delete) is one Postgres transaction: the
+  dataset's row is locked, so its writes are serialized; the request's
+  example ids are checked against the workspace's examples (409 for a
+  live or another dataset's id, a reopen for a deleted one of the same
+  dataset); the version gets the commit time cut to milliseconds and
+  strictly after the previous one; revisions are closed and opened in
+  bulk; the dataset's example and split counts are adjusted. Inputs,
+  outputs and attachments go to the blob store before the transaction,
+  under the request's upload id, and are deleted when it fails. Lists
+  read a page's keys from an index in list order (newest first) before
+  its rows, at any version ([benchmarks](benchmarks.md#datasets-and-examples)).
+  The LangSmith and orrery handlers share one service
+  (`orrery-api`'s `datasets` module) on `orrery-meta`'s `Datasets` and
+  `Examples` repositories.
 
 ### 6.10 Postgres schema overview
 
@@ -984,7 +1000,8 @@ Tenant rows reference each other through composite `(id, workspace_id)`
 foreign keys ([data model section 12](contracts/data-model.md#12-postgres-schema)).
 
 `orrery-meta` exposes one repository per table group on a `MetaStore`
-(organizations, workspaces, projects, API keys so far); every tenant-owned
+(organizations, workspaces, projects, API keys, feedback configs, model
+prices, datasets, examples so far); every tenant-owned
 read and write takes a `WorkspaceScope`. Queries are checked at run time,
 not with sqlx's `query!` macros: those need a database, or offline query
 data regenerated with `sqlx-cli` after every query or migration change, to

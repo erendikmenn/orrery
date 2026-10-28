@@ -984,7 +984,7 @@ paths:
       tags: [Examples]
       operationId: listExamples
       summary: List examples
-      description: Examples as of a version (the latest by default). At most one of `version`, `tag` and `as_of` may be given.
+      description: Examples as of a version (the latest by default), newest first by creation time (ties by id). At most one of `version`, `tag` and `as_of` may be given; an unknown version or tag is 404, a time before the first version reads an empty page at version 0.
       parameters:
         - $ref: '#/components/parameters/AsOfVersion'
         - $ref: '#/components/parameters/AsOfTag'

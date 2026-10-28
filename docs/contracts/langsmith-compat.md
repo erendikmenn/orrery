@@ -847,12 +847,14 @@ API):
   SDK compresses it today) and is read as a stream: attachments go
   straight to the blob store, JSON parts are held within the API's read
   memory budget (**429** with `Retry-After` when there is no room), at
-  most 256 MiB decoded (**413**), at most 20,000 examples. Part names are
+  most 256 MiB decoded (**413**), at most 20,000 examples (**413**
+  beyond). Part names are
   exactly the forms above (the attachment name runs to the end of the
   part name, so it may hold periods); any other part, a field or
   attachment part before its example's main part, a JSON part that is not
-  an object (`null` outputs mean none), or `attachments_operations` on a
-  create is **422** for the request. Main-part fields other than those
+  an object (`null` outputs mean none), a part or main part that comes
+  twice, or `attachments_operations` on a create is **422** for the
+  request. Main-part fields other than those
   above are ignored, and an update reads only `metadata` and `split`.
   JSON is decoded leniently ([2.5](#25-validation-and-json-decoding)):
   lone surrogates become U+FFFD; NUL is kept in inputs and outputs and
@@ -860,8 +862,9 @@ API):
   the blob store like run payloads.
 - A create needs `{id}.inputs` unless it sets `use_source_run_io` (**422**).
   `use_source_run_io` reads the source run (**404** when it is not
-  stored) and copies its merged inputs and outputs (the outputs only when
-  the create sends none) and its attachments; `use_source_run_attachments`
+  stored) and copies its merged inputs and outputs (each only when the
+  create sends none) and its attachments, inside the blob store (an
+  uploaded attachment wins a name clash); `use_source_run_attachments`
   copies the named attachments (**422** for a name the run lacks). An
   update or a delete of an example that is not a live example of the
   dataset is **404**; an unknown dataset is **404**; the id rules above
@@ -882,21 +885,23 @@ API):
   `source_run_id`, `metadata`, `inputs` and `outputs`, as LangSmith's;
   `attachment_urls` comes only when selected (which `include_attachments`
   does). `exclude_default_fields=true` returns `id` and the selected
-  fields only. `GET /examples/{id}` returns every field, `attachment_urls`
+  fields only. A field LangSmith does not have is **422**; `name` is
+  accepted and never returned (orrery's examples have no names). `GET /examples/{id}` returns every field, `attachment_urls`
   included (**404** when the example does not exist at the version read).
 - An `Example` carries `id`, `dataset_id`, `inputs`, `outputs` (`null`
   when it has none), `metadata` (always with `dataset_split`, a list:
   the pytest plugin pops it without a default), `created_at`,
   `modified_at`, `source_run_id`, and `attachment_urls` (`{}` without
   attachments).
-- **Deletes** answer **200** `{}`. `DELETE /examples?example_ids=…` (at
-  most 1,000) is all or nothing: **404** when an id is not a live example;
+- **Deletes** answer **200** `{}`. `DELETE /examples?example_ids=…` (1 to
+  1,000, else **422**) is all or nothing: **404** when an id is not a live example;
   the examples of several datasets get one version per dataset.
 - **Legacy JSON** (bodies of at most 64 MiB, held within the read budget):
   `POST /examples` takes `{dataset_id, id?, created_at?, inputs, outputs?,
   metadata?, split?, source_run_id?, use_source_run_io?}` and answers the
-  `Example`; `POST /examples/bulk` takes an array of those, all of one
-  dataset (**422** otherwise), and answers the array of created
+  `Example`; `POST /examples/bulk` takes an array of at most 20,000 of
+  those (**413** beyond), all of one dataset (**422** otherwise), and
+  answers the array of created
   `Example`s; `PATCH /examples/{id}` takes `{inputs?, outputs?, metadata?,
   split?, dataset_id?, attachments_operations?}` (`null` fields are
   ignored; a `dataset_id` other than the example's is **409**, examples
