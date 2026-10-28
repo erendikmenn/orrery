@@ -87,6 +87,12 @@ pub struct ReadLimits {
     /// Heavy reads (project statistics and totals, threads) running at
     /// once; more wait for a turn.
     pub heavy_concurrency: usize,
+    /// The most stored rows of runs that an experiment read merges with
+    /// `FINAL`, which is two to three times faster than grouping but
+    /// holds every finalized state of the range at once (about 2.5 KiB a
+    /// row for the aggregates); larger reads group in key order, a few
+    /// runs at a time.
+    pub final_merge_rows: u64,
 }
 
 impl Default for ReadLimits {
@@ -94,6 +100,7 @@ impl Default for ReadLimits {
         Self {
             max_query_memory: 4 * 1024 * 1024 * 1024,
             heavy_concurrency: 4,
+            final_merge_rows: 300_000,
         }
     }
 }

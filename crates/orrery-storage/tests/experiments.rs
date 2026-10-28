@@ -349,6 +349,36 @@ async fn experiments_are_aggregated_and_compared_per_example() {
         .collect();
     assert_eq!(keys, ["concise"]);
 
+    // Grouping in key order (larger reads) gives the same answers as
+    // FINAL.
+    let mut config = common::config(&db.name);
+    config.reads.final_merge_rows = 0;
+    let grouped = orrery_storage::ClickHouseStorage::new(config).unwrap();
+    assert_eq!(
+        grouped.experiment_aggregates(&scope, &query).await.unwrap(),
+        aggregates
+    );
+    for cursor in [
+        None,
+        db.storage
+            .compare_experiments(&scope, &compare(None))
+            .await
+            .unwrap()
+            .next_cursor,
+    ] {
+        assert_eq!(
+            grouped
+                .compare_experiments(&scope, &compare(cursor.clone()))
+                .await
+                .unwrap(),
+            db.storage
+                .compare_experiments(&scope, &compare(cursor))
+                .await
+                .unwrap()
+        );
+    }
+    grouped.shutdown().await;
+
     // Another workspace sees nothing; a bad cursor is refused.
     let other = common::scope();
     let foreign = db

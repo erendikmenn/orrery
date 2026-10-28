@@ -2,10 +2,11 @@
 //! section 11), from the merged runs and the feedback of experiment
 //! projects.
 //!
-//! - **Aggregates** merge every run of the experiments once
-//!   (`runs_merged`, grouped by project): root runs with a reference
-//!   example are counted, model runs summed. Their feedback is joined to
-//!   those root runs; summary feedback is the projects' own.
+//! - **Aggregates** merge every run of the experiments once, grouped by
+//!   project: root runs with a reference example are counted, model runs
+//!   summed. Their feedback is joined to those root runs; summary feedback
+//!   is the projects' own. The merge reads `runs FINAL` up to a number of
+//!   stored rows and `runs_merged` in key order above it ([`Merge`]).
 //! - **Comparison pages** find a page of example ids and the keys of
 //!   their root runs (start time, run, trace) in one merge of the
 //!   experiments' runs; everything else is read by trace from
@@ -175,6 +176,78 @@ struct PageKeys {
     next_cursor: Option<String>,
 }
 
+/// How a read merges the stored rows of the experiments' runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Merge {
+    /// `runs FINAL`: the table engine's merge, which passes the rows of
+    /// runs stored in one row through and merges only the others, in
+    /// parallel: two to three times faster than grouping, but holding the
+    /// finalized states of the whole range at once.
+    Final,
+    /// `runs_merged`, grouped in key order: a few runs' states at a time,
+    /// whatever the range holds.
+    Grouped,
+}
+
+impl Merge {
+    /// The merge for a read of `rows` stored rows that may use `FINAL` up
+    /// to `max_final` rows ([`crate::ReadLimits::final_merge_rows`]).
+    const fn for_rows(rows: u64, max_final: u64) -> Self {
+        if rows <= max_final {
+            Self::Final
+        } else {
+            Self::Grouped
+        }
+    }
+
+    /// A subquery of the merged runs of `projects` that started in
+    /// `[from, to)`, with the columns of `runs_merged` the experiment
+    /// reads use: `project_id`, `start_time`, `run_id`, `trace_id`,
+    /// `status`, `is_root`, `latency_ms`, `end_time`,
+    /// `reference_example_id`, `run_type`, the token and cost columns and
+    /// `last_received_at`. Unused columns are not read.
+    fn source(self, projects: &str, from: &str, to: &str) -> String {
+        let scope = format!(
+            "workspace_id = {{ws:UUID}} AND project_id IN {projects} \
+             AND start_time >= {from} AND start_time < {to}"
+        );
+        match self {
+            // The flags give status and is_root exactly (migration 0007).
+            Self::Final => format!(
+                "(SELECT project_id, start_time, run_id, trace_id, status, is_root, \
+                   if(isNotNull(f_end), greatest(toUnixTimestamp64Micro(assumeNotNull(f_end)) \
+                     - toUnixTimestamp64Micro(start_time), 0) / 1000., NULL) AS latency_ms, \
+                   f_end AS end_time, f_ref AS reference_example_id, f_type AS run_type, \
+                   f_prompt AS prompt_tokens, f_completion AS completion_tokens, \
+                   f_total AS total_tokens, f_cost AS total_cost, last_received_at \
+                 FROM ( \
+                   SELECT project_id, start_time, run_id, trace_id, last_received_at, \
+                     multiIf(has_error = 1, 'error', has_end = 1, 'success', 'pending') AS status, \
+                     toUInt8(has_parent = 0) AS is_root, \
+                     finalizeAggregation(end_time) AS f_end, \
+                     finalizeAggregation(reference_example_id) AS f_ref, \
+                     finalizeAggregation(run_type) AS f_type, \
+                     finalizeAggregation(prompt_tokens) AS f_prompt, \
+                     finalizeAggregation(completion_tokens) AS f_completion, \
+                     finalizeAggregation(total_tokens) AS f_total, \
+                     finalizeAggregation(total_cost) AS f_cost \
+                   FROM runs FINAL WHERE {scope}))"
+            ),
+            Self::Grouped => {
+                format!("(SELECT * FROM runs_merged(workspace_id = {{ws:UUID}}) WHERE {scope})")
+            }
+        }
+    }
+
+    /// The `optimize_aggregation_in_order` setting of the read.
+    const fn in_order(self) -> &'static str {
+        match self {
+            Self::Final => "0",
+            Self::Grouped => "1",
+        }
+    }
+}
+
 /// The `key IN` condition of a feedback key filter, or nothing.
 fn keys_condition(params: &mut Params, keys: Option<&Vec<String>>) -> String {
     keys.map_or_else(String::new, |keys| {
@@ -192,9 +265,13 @@ impl ClickHouseStorage {
         query: &ExperimentsQuery,
     ) -> Result<HashMap<ProjectId, ExperimentAggregates>, StorageError> {
         query.validate(MAX_AGGREGATED_EXPERIMENTS)?;
+        let merge = Merge::for_rows(
+            self.stored_rows(scope, query).await?,
+            self.config.reads.final_merge_rows,
+        );
         let (runs, feedback) = tokio::try_join!(
-            self.experiment_run_stats(scope, query),
-            self.experiment_feedback_stats(scope, query),
+            self.experiment_run_stats(scope, query, merge),
+            self.experiment_feedback_stats(scope, query, merge),
         )?;
         let mut aggregates: HashMap<ProjectId, ExperimentAggregates> = query
             .project_ids
@@ -224,16 +301,41 @@ impl ClickHouseStorage {
         Ok(aggregates)
     }
 
+    /// The stored rows of the experiments' runs in the query's range: a
+    /// count from the primary key, which picks the [`Merge`] of a read.
+    async fn stored_rows(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ExperimentsQuery,
+    ) -> Result<u64, StorageError> {
+        let mut params = Params::default();
+        let projects = params.projects(&query.project_ids);
+        let from = params.time(query.range.from);
+        let to = params.time(query.range.to);
+        let sql = format!(
+            "SELECT count() FROM runs WHERE workspace_id = {{ws:UUID}} \
+             AND project_id IN {projects} AND start_time >= {from} AND start_time < {to}"
+        );
+        params
+            .apply(self.client.query_raw(&sql))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .fetch_one::<u64>()
+            .await
+            .map_err(|e| classify(&e))
+    }
+
     /// One merge of the experiments' runs, grouped by experiment.
     async fn experiment_run_stats(
         &self,
         scope: &WorkspaceScope,
         query: &ExperimentsQuery,
+        merge: Merge,
     ) -> Result<Vec<RunStatsRow>, StorageError> {
         let mut params = Params::default();
         let projects = params.projects(&query.project_ids);
         let from = params.time(query.range.from);
         let to = params.time(query.range.to);
+        let source = merge.source(&projects, &from, &to);
         // Percentiles as in project stats: a deterministic sample by run.
         let sql = format!(
             "SELECT project_id, \
@@ -255,14 +357,13 @@ impl ClickHouseStorage {
                       last_received_at, end_time, cityHash64(run_id) AS run_hash, \
                       (is_root = 1 AND isNotNull(reference_example_id)) AS counted, \
                       ifNull(run_type IN ('llm', 'embedding'), 0) AS is_model \
-               FROM runs_merged(workspace_id = {{ws:UUID}}) \
-               WHERE project_id IN {projects} AND start_time >= {from} AND start_time < {to}) \
+               FROM {source}) \
              GROUP BY project_id"
         );
         params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
-            .with_setting("optimize_aggregation_in_order", "1")
+            .with_setting("optimize_aggregation_in_order", merge.in_order())
             .fetch_all::<RunStatsRow>()
             .await
             .map_err(|e| classify(&e))
@@ -274,12 +375,14 @@ impl ClickHouseStorage {
         &self,
         scope: &WorkspaceScope,
         query: &ExperimentsQuery,
+        merge: Merge,
     ) -> Result<Vec<FeedbackStatsRow>, StorageError> {
         let mut params = Params::default();
         let projects = params.projects(&query.project_ids);
         let from = params.time(query.range.from);
         let to = params.time(query.range.to);
         let keys = keys_condition(&mut params, query.feedback_keys.as_ref());
+        let source = merge.source(&projects, &from, &to);
         // Run feedback is filed under the run's project, or unfiled (the
         // nil project, or the project at the epoch); the join keeps the
         // entries on counted root runs.
@@ -290,9 +393,8 @@ impl ClickHouseStorage {
                WHERE workspace_id = {{ws:UUID}} AND target = 'run' \
                  AND (project_id IN {projects} OR project_id = {NIL_PROJECT}){keys}) AS f \
              INNER JOIN ( \
-               SELECT project_id, run_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
-               WHERE project_id IN {projects} AND start_time >= {from} AND start_time < {to} \
-                 AND is_root = 1 AND isNotNull(reference_example_id)) AS r \
+               SELECT project_id, run_id FROM {source} \
+               WHERE is_root = 1 AND isNotNull(reference_example_id)) AS r \
              ON f.run_id = r.run_id \
              GROUP BY r.project_id, key, value \
              UNION ALL \
@@ -305,6 +407,7 @@ impl ClickHouseStorage {
         params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
+            .with_setting("optimize_aggregation_in_order", merge.in_order())
             .fetch_all::<FeedbackStatsRow>()
             .await
             .map_err(|e| classify(&e))
@@ -324,10 +427,15 @@ impl ClickHouseStorage {
             .map(|c| cursor::decode(CURSOR_KIND, c))
             .transpose()?;
         let experiments = &query.experiments;
+        let merge = Merge::for_rows(
+            self.stored_rows(scope, experiments).await?,
+            self.config.reads.final_merge_rows,
+        );
         let mut params = Params::default();
         let projects = params.projects(&experiments.project_ids);
         let from = params.time(experiments.range.from);
         let to = params.time(experiments.range.to);
+        let source = merge.source(&projects, &from, &to);
         let after = after.map_or_else(String::new, |after| {
             let after = params.bind("UUID", Value::Text(after.to_string()));
             format!(" AND UUIDToNum(assumeNotNull(reference_example_id)) > UUIDToNum({after})")
@@ -343,9 +451,8 @@ impl ClickHouseStorage {
                FROM ( \
                  SELECT assumeNotNull(reference_example_id) AS example_id, project_id, \
                    groupArraySorted({MAX_RUNS_PER_EXAMPLE})((start_time, run_id, trace_id)) AS runs \
-                 FROM runs_merged(workspace_id = {{ws:UUID}}) \
-                 WHERE project_id IN {projects} AND start_time >= {from} AND start_time < {to} \
-                   AND is_root = 1 AND isNotNull(reference_example_id){after} \
+                 FROM {source} \
+                 WHERE is_root = 1 AND isNotNull(reference_example_id){after} \
                  GROUP BY example_id, project_id) \
                GROUP BY example_id \
                ORDER BY UUIDToNum(example_id) \
@@ -356,7 +463,7 @@ impl ClickHouseStorage {
         let rows = params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
-            .with_setting("optimize_aggregation_in_order", "1")
+            .with_setting("optimize_aggregation_in_order", merge.in_order())
             .fetch_all::<PageRow>()
             .await
             .map_err(|e| classify(&e))?;
@@ -663,6 +770,19 @@ mod tests {
         let page = page_keys(vec![page_row(1, 10, &bigger)], 5).unwrap();
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.next_cursor, None);
+    }
+
+    #[test]
+    fn small_reads_merge_with_final_and_large_ones_in_key_order() {
+        assert_eq!(Merge::for_rows(300, 300), Merge::Final);
+        assert_eq!(Merge::for_rows(301, 300), Merge::Grouped);
+        let final_source = Merge::Final.source("(p)", "f", "t");
+        assert!(final_source.contains("FROM runs FINAL WHERE workspace_id = {ws:UUID}"));
+        assert!(final_source.contains("start_time >= f AND start_time < t"));
+        let grouped = Merge::Grouped.source("(p)", "f", "t");
+        assert!(grouped.contains("FROM runs_merged(workspace_id = {ws:UUID})"));
+        assert_eq!(Merge::Final.in_order(), "0");
+        assert_eq!(Merge::Grouped.in_order(), "1");
     }
 
     #[test]

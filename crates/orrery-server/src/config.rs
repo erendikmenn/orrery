@@ -606,6 +606,7 @@ impl Settings {
         ReadLimits {
             max_query_memory: self.clickhouse_max_query_memory_bytes,
             heavy_concurrency: self.clickhouse_heavy_reads,
+            ..ReadLimits::default()
         }
     }
 
