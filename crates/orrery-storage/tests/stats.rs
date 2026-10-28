@@ -90,6 +90,7 @@ fn root_with_llm(
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+#[allow(clippy::too_many_lines)]
 async fn stats_bucket_counts_latencies_and_model_usage() {
     let db = TestDb::new().await;
     let scope = scope();
@@ -99,10 +100,16 @@ async fn stats_bucket_counts_latencies_and_model_usage() {
         let start = i64::try_from(i).unwrap() * 60;
         events.extend(root_with_llm(scope, start, Some(latency), i == 1, None));
     }
-    // Hour 1: nothing. Hour 2: two open roots and one ended, streaming.
-    events.extend(root_with_llm(scope, 7_200, None, false, None));
-    events.extend(root_with_llm(scope, 7_260, None, false, None));
-    events.extend(root_with_llm(scope, 7_320, Some(1_000), false, Some(250)));
+    // Hour 1: nothing. Hour 2: two open roots and one ended, streaming,
+    // whose model runs have tokens but no known cost.
+    let mut unpriced = Vec::new();
+    unpriced.extend(root_with_llm(scope, 7_200, None, false, None));
+    unpriced.extend(root_with_llm(scope, 7_260, None, false, None));
+    unpriced.extend(root_with_llm(scope, 7_320, Some(1_000), false, Some(250)));
+    for event in &mut unpriced {
+        event.fields.cost = CostUsage::default();
+    }
+    events.extend(unpriced);
     // Outside the range, and in another project or workspace.
     events.extend(root_with_llm(scope, 10_800, Some(5), false, None));
     let mut elsewhere = root_with_llm(scope, 30, Some(5), false, None);
@@ -155,21 +162,29 @@ async fn stats_bucket_counts_latencies_and_model_usage() {
         ),
         (24, 16, 40)
     );
-    assert_eq!(first.total_cost, Usd::from_dollars(0.004).unwrap());
+    assert_eq!(first.total_cost, Usd::from_dollars(0.004));
+    // Only total costs were reported: the parts are unknown, not 0.
+    assert_eq!(first.prompt_cost, None);
+    assert_eq!(first.completion_cost, None);
 
     let gap = &stats.buckets[1];
     assert_eq!(gap.run_count, 0);
     assert_eq!(gap.error_rate, None);
     assert_eq!(gap.latency_p50_ms, None);
+    assert_eq!(gap.total_cost, None);
 
     let last = &stats.buckets[2];
     assert_eq!(last.run_count, 3);
     assert_eq!(last.latency_p50_ms, Some(1_000.0));
     assert_eq!(last.first_token_p50_ms, Some(250.0));
+    // Tokens without a known cost: the cost is unknown, never 0.
+    assert_eq!(last.total_tokens, 30);
+    assert_eq!(last.total_cost, None);
 
     assert_eq!(stats.totals.run_count, 7);
     assert_eq!(stats.totals.error_count, 1);
     assert_eq!(stats.totals.total_tokens, 70);
+    assert_eq!(stats.totals.total_cost, Usd::from_dollars(0.004));
     assert_eq!(stats.totals.start, at(0));
 
     // Counting every run: roots and their llm children.
@@ -186,7 +201,7 @@ async fn stats_bucket_counts_latencies_and_model_usage() {
     assert_eq!(stats.totals.run_count, 14);
     assert_eq!(stats.totals.total_tokens, 70);
 
-    // Too many buckets are refused; an empty project is all zeros.
+    // Too many buckets are refused; an empty project counts nothing.
     let too_fine = StatsQuery {
         interval: StatsInterval::OneMinute,
         to: at(1_000_000),
@@ -202,6 +217,7 @@ async fn stats_bucket_counts_latencies_and_model_usage() {
         .await
         .unwrap();
     assert_eq!(empty.totals.run_count, 0);
+    assert_eq!(empty.totals.total_cost, None);
     assert!(empty.buckets.iter().all(|b| b.run_count == 0));
     db.drop().await;
 }

@@ -192,8 +192,13 @@ pub struct StatsBucket {
     pub completion_tokens: u64,
     /// Total tokens of model runs.
     pub total_tokens: u64,
-    /// Total cost of model runs.
-    pub total_cost: Usd,
+    /// Cost of the input tokens of model runs; `None` when no model run's
+    /// cost is known (unknown, never 0).
+    pub prompt_cost: Option<Usd>,
+    /// Cost of the output tokens of model runs; `None` likewise.
+    pub completion_cost: Option<Usd>,
+    /// Total cost of model runs; `None` likewise.
+    pub total_cost: Option<Usd>,
 }
 
 impl StatsBucket {
@@ -210,7 +215,9 @@ impl StatsBucket {
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0,
-            total_cost: Usd::ZERO,
+            prompt_cost: None,
+            completion_cost: None,
+            total_cost: None,
         }
     }
 }

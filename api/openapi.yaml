@@ -2959,12 +2959,18 @@ components:
             streamed, estimated like `latency_p50_ms`.
         prompt_tokens:
           type: integer
+          description: Sum over the counted model runs (`llm`, `embedding`); 0 without any.
         completion_tokens:
           type: integer
         total_tokens:
           type: integer
+        prompt_cost:
+          type: [number, 'null']
+          description: USD, summed over the model runs whose cost is known; null when none is (unknown, never 0).
+        completion_cost:
+          type: [number, 'null']
         total_cost:
-          type: number
+          type: [number, 'null']
     ProjectStats:
       type: object
       required: [project_id, from, to, interval, totals, buckets]

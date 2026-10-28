@@ -21,6 +21,7 @@ use orrery_core::ids::{DatasetId, ProjectId, WorkspaceScope};
 use orrery_core::patch::Patch;
 use orrery_core::query::TimeRange;
 use orrery_core::time::Timestamp;
+use orrery_core::usage::Usd;
 use orrery_meta::{
     ExperimentDataset, MetaError, NewProject, PROGRESS_KEY, PROJECT_ID_CONSTRAINT,
     PROJECT_NAME_CONSTRAINT, Project, ProjectFilter, ProjectUpdate,
@@ -151,9 +152,9 @@ async fn session_result(
             "total_tokens": totals.total_tokens,
             "prompt_tokens": totals.prompt_tokens,
             "completion_tokens": totals.completion_tokens,
-            "total_cost": totals.total_cost.to_dollars(),
-            "prompt_cost": null,
-            "completion_cost": null,
+            "total_cost": totals.total_cost.map(Usd::to_dollars),
+            "prompt_cost": totals.prompt_cost.map(Usd::to_dollars),
+            "completion_cost": totals.completion_cost.map(Usd::to_dollars),
             "error_rate": totals.error_rate,
             "last_run_start_time": last.get(&project.id),
             "feedback_stats": null,
