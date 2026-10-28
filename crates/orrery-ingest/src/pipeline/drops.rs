@@ -49,8 +49,9 @@ impl DropSummary {
         }
         let shown = self.total.min(LOGGED_EXAMPLES);
         self.total += count;
-        let slot = &mut self.by_reason[dropped.reason.index()];
-        *slot = slot.saturating_add(count);
+        if let Some(slot) = self.by_reason.get_mut(dropped.reason.index()) {
+            *slot = slot.saturating_add(count);
+        }
         for _ in shown..self.total.min(LOGGED_EXAMPLES) {
             if !self.examples.is_empty() {
                 self.examples.push_str("; ");

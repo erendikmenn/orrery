@@ -277,7 +277,9 @@ impl Known<'_> {
                         Draft::Placed(_) | Draft::Stored { .. } => true,
                     };
                 if ready {
-                    placed[position] = Some(self.place(candidate, project));
+                    if let Some(slot) = placed.get_mut(position) {
+                        *slot = Some(self.place(candidate, project));
+                    }
                 } else {
                     waiting.push((position, candidate, project));
                 }
@@ -288,7 +290,9 @@ impl Known<'_> {
             creates = waiting;
         }
         for (position, candidate, project) in updates {
-            placed[position] = Some(self.place(candidate, project));
+            if let Some(slot) = placed.get_mut(position) {
+                *slot = Some(self.place(candidate, project));
+            }
         }
         placed.into_iter().flatten().collect()
     }

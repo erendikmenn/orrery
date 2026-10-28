@@ -44,8 +44,8 @@ pub struct CountersSnapshot {
 
 impl CountersSnapshot {
     /// The drops for `reason`.
-    pub const fn rejected(&self, reason: RejectReason) -> u64 {
-        self.rejected[reason.index()]
+    pub fn rejected(&self, reason: RejectReason) -> u64 {
+        self.rejected.get(reason.index()).copied().unwrap_or(0)
     }
 
     /// Every drop.
@@ -64,8 +64,10 @@ impl IngestCounters {
     }
 
     pub(crate) fn rejected_n(&self, reason: RejectReason, n: usize) {
-        if n > 0 {
-            self.rejected[reason.index()].fetch_add(n as u64, Ordering::Relaxed);
+        if n > 0
+            && let Some(counter) = self.rejected.get(reason.index())
+        {
+            counter.fetch_add(n as u64, Ordering::Relaxed);
         }
     }
 
@@ -92,7 +94,7 @@ impl IngestCounters {
         CountersSnapshot {
             requests: load(&self.requests),
             accepted: load(&self.accepted),
-            rejected: std::array::from_fn(|i| load(&self.rejected[i])),
+            rejected: std::array::from_fn(|i| self.rejected.get(i).map_or(0, load)),
             duplicates: load(&self.duplicates),
             deferred: load(&self.deferred),
             unresolved_project: load(&self.unresolved_project),

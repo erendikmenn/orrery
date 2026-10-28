@@ -81,7 +81,7 @@ fn fix_lone_surrogates(text: &str) -> Cow<'_, str> {
     let mut repaired: Option<Vec<u8>> = None;
     let mut copied = 0;
     let mut i = 0;
-    while let Some(offset) = memchr::memchr(b'\\', &bytes[i..]) {
+    while let Some(offset) = bytes.get(i..).and_then(|rest| memchr::memchr(b'\\', rest)) {
         let at = i + offset;
         match bytes.get(at + 1) {
             Some(b'u') => {}
@@ -111,7 +111,7 @@ fn fix_lone_surrogates(text: &str) -> Cow<'_, str> {
             continue;
         }
         let out = repaired.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
-        out.extend_from_slice(&bytes[copied..at]);
+        out.extend_from_slice(bytes.get(copied..at).unwrap_or_default());
         out.extend_from_slice(REPLACEMENT_ESCAPE);
         copied = at + 6;
         i = at + 6;
@@ -119,7 +119,7 @@ fn fix_lone_surrogates(text: &str) -> Cow<'_, str> {
     match repaired {
         None => Cow::Borrowed(text),
         Some(mut out) => {
-            out.extend_from_slice(&bytes[copied..]);
+            out.extend_from_slice(bytes.get(copied..).unwrap_or_default());
             // Only ASCII escapes were replaced by ASCII escapes, at
             // positions that start with an ASCII backslash.
             Cow::Owned(

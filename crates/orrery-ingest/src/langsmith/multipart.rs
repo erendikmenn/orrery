@@ -347,8 +347,11 @@ where
             }
             Some(PartName::Field(kind, run_id, field_name)) => {
                 let bytes = read_json_part(&mut field, reservation, &mut held).await?;
-                match latest.get(&(kind, run_id)) {
-                    Some(&position) => request.ops[position].fields.push((field_name, bytes)),
+                match latest
+                    .get(&(kind, run_id))
+                    .and_then(|&position| request.ops.get_mut(position))
+                {
+                    Some(op) => op.fields.push((field_name, bytes)),
                     None => request
                         .dropped
                         .push((RejectReason::MissingMainPart, Some(run_id))),
@@ -357,20 +360,14 @@ where
             Some(PartName::Attachment(run_id, attachment)) => {
                 let op = latest_of_run
                     .get(&run_id)
-                    .copied()
-                    .filter(|&position| request.ops[position].main.is_ok());
-                if let Some((position, start_time)) =
-                    op.and_then(|p| request.ops[p].start_time.map(|start| (p, start)))
+                    .and_then(|&position| request.ops.get_mut(position))
+                    .filter(|op| op.main.is_ok());
+                if let Some((op, start_time)) =
+                    op.and_then(|op| op.start_time.map(|start| (op, start)))
                 {
-                    let stored = store_attachment(
-                        &mut field,
-                        sink,
-                        &request.ops[position],
-                        start_time,
-                        attachment,
-                    )
-                    .await?;
-                    request.ops[position].attachments.push(stored);
+                    let stored =
+                        store_attachment(&mut field, sink, op, start_time, attachment).await?;
+                    op.attachments.push(stored);
                 } else {
                     drain(&mut field).await?;
                     request

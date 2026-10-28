@@ -85,8 +85,12 @@ impl Attributes {
         for pair in pairs {
             let key = proto::text(&pair.key).into_owned();
             let value = to_json(pair.value.as_ref());
-            if let Some(&position) = attributes.index.get(&key) {
-                attributes.entries[position].1 = value;
+            if let Some(entry) = attributes
+                .index
+                .get(&key)
+                .and_then(|&position| attributes.entries.get_mut(position))
+            {
+                entry.1 = value;
             } else {
                 attributes
                     .index
@@ -101,7 +105,8 @@ impl Attributes {
     pub fn get(&self, name: &str) -> Option<&Json> {
         self.index
             .get(name)
-            .map(|&position| &self.entries[position].1)
+            .and_then(|&position| self.entries.get(position))
+            .map(|(_, value)| value)
     }
 
     /// The value of `name` when it is a non-empty string.

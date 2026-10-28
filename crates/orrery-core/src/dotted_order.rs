@@ -37,7 +37,10 @@ pub struct Segment {
 /// and of the run itself, last.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DottedOrder {
+    /// Every segment, root first; never empty.
     segments: Vec<Segment>,
+    /// The last segment, kept apart so reading it cannot fail.
+    own: Segment,
 }
 
 /// A `dotted_order` that does not parse or contradicts the run's ids.
@@ -76,16 +79,17 @@ impl Segment {
         if bytes.len() != SEGMENT_LEN || !text.is_ascii() {
             return None;
         }
-        if bytes[8] != b'T' || bytes[21] != b'Z' {
+        if bytes.get(8) != Some(&b'T') || bytes.get(21) != Some(&b'Z') {
             return None;
         }
-        let year = digits(&bytes[0..4])?;
-        let month = digits(&bytes[4..6])?;
-        let day = digits(&bytes[6..8])?;
-        let hour = digits(&bytes[9..11])?;
-        let minute = digits(&bytes[11..13])?;
-        let second = digits(&bytes[13..15])?;
-        let micros = digits(&bytes[15..21])?;
+        let field = |range: std::ops::Range<usize>| bytes.get(range).and_then(digits);
+        let year = field(0..4)?;
+        let month = field(4..6)?;
+        let day = field(6..8)?;
+        let hour = field(9..11)?;
+        let minute = field(11..13)?;
+        let second = field(13..15)?;
+        let micros = field(15..21)?;
         let date = NaiveDate::from_ymd_opt(i32::try_from(year).ok()?, month, day)?;
         let datetime = date.and_hms_micro_opt(hour, minute, second, micros)?;
         let start_time = Timestamp::from_micros(datetime.and_utc().timestamp_micros());
@@ -137,13 +141,15 @@ impl DottedOrder {
                 Segment::parse(segment).ok_or(DottedOrderError::InvalidSegment { index })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { segments })
+        Self::from_segments(segments).ok_or(DottedOrderError::Empty)
     }
 
     /// The `dotted_order` of a root run.
     pub fn root(start_time: Timestamp, run_id: RunId) -> Self {
+        let own = Segment { start_time, run_id };
         Self {
-            segments: vec![Segment { start_time, run_id }],
+            segments: vec![own],
+            own,
         }
     }
 
@@ -152,14 +158,16 @@ impl DottedOrder {
     pub fn child(&self, start_time: Timestamp, run_id: RunId) -> Self {
         let mut segments = Vec::with_capacity(self.segments.len() + 1);
         segments.extend_from_slice(&self.segments);
-        segments.push(Segment { start_time, run_id });
-        Self { segments }
+        let own = Segment { start_time, run_id };
+        segments.push(own);
+        Self { segments, own }
     }
 
     /// Builds a `dotted_order` from segments, root first. `None` when
     /// `segments` is empty.
     pub fn from_segments(segments: Vec<Segment>) -> Option<Self> {
-        (!segments.is_empty()).then_some(Self { segments })
+        let own = *segments.last()?;
+        Some(Self { segments, own })
     }
 
     /// The segments, root first.
@@ -167,10 +175,17 @@ impl DottedOrder {
         &self.segments
     }
 
+    /// The segments of the run's ancestors, root first (every segment but
+    /// the last).
+    pub fn ancestors(&self) -> &[Segment] {
+        self.segments
+            .split_last()
+            .map_or(&[], |(_, ancestors)| ancestors)
+    }
+
     /// The run's own segment (the last).
     pub fn last(&self) -> Segment {
-        // Never empty by construction.
-        self.segments[self.segments.len() - 1]
+        self.own
     }
 
     /// The run this `dotted_order` belongs to.
@@ -186,18 +201,18 @@ impl DottedOrder {
 
     /// The trace: the run named by the first segment.
     pub fn trace_id(&self) -> TraceId {
-        TraceId::from_uuid(self.segments[0].run_id.as_uuid())
+        let root = self.segments.first().unwrap_or(&self.own);
+        TraceId::from_uuid(root.run_id.as_uuid())
     }
 
     /// The parent run: the run named by the second-to-last segment.
     pub fn parent_run_id(&self) -> Option<RunId> {
-        let len = self.segments.len();
-        (len >= 2).then(|| self.segments[len - 2].run_id)
+        self.ancestors().last().map(|parent| parent.run_id)
     }
 
     /// The depth in the tree: the number of segments minus one.
     pub fn depth(&self) -> usize {
-        self.segments.len() - 1
+        self.ancestors().len()
     }
 
     /// Checks the consequences of the format against a run's ids

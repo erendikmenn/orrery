@@ -79,7 +79,7 @@ impl ApiKey {
         prefix.extend(
             choices
                 .iter()
-                .map(|b| char::from(BASE32[usize::from(b & 31)])),
+                .filter_map(|b| BASE32.get(usize::from(b & 31)).copied().map(char::from)),
         );
         let mut secret = vec![0_u8; SECRET_LEN];
         let filled = getrandom::fill(&mut secret);

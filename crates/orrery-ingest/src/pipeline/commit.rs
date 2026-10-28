@@ -98,7 +98,9 @@ impl Inner {
         .buffer_unordered(OFFLOAD_CONCURRENCY);
         while let Some(result) = stored.next().await {
             let (position, field, payload) = result?;
-            *events[position].fields.payload_mut(field) = Some(payload);
+            if let Some(event) = events.get_mut(position) {
+                *event.fields.payload_mut(field) = Some(payload);
+            }
         }
         Ok(())
     }

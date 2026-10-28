@@ -75,7 +75,7 @@ impl IdentityCache {
     /// The cached identity of a run.
     pub fn get(&self, workspace_id: WorkspaceId, run_id: RunId) -> Option<CachedIdentity> {
         let key = (workspace_id, run_id);
-        let mut shard = self.shards[shard_of(run_id)].lock().ok()?;
+        let mut shard = self.shards.get(shard_of(run_id))?.lock().ok()?;
         if let Some(found) = shard.current.get(&key) {
             return Some(*found);
         }
@@ -88,7 +88,7 @@ impl IdentityCache {
     /// a later update of the same identity is recorded.
     pub fn insert(&self, workspace_id: WorkspaceId, run_id: RunId, mut identity: CachedIdentity) {
         let key = (workspace_id, run_id);
-        let Ok(mut shard) = self.shards[shard_of(run_id)].lock() else {
+        let Some(Ok(mut shard)) = self.shards.get(shard_of(run_id)).map(Mutex::lock) else {
             return;
         };
         let known = shard.current.get(&key).or_else(|| shard.previous.get(&key));

@@ -374,8 +374,11 @@ fn encode_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        for nibble in [byte >> 4, byte & 0x0f] {
+            if let Some(digit) = DIGITS.get(usize::from(nibble)) {
+                out.push(char::from(*digit));
+            }
+        }
     }
     out
 }
@@ -387,8 +390,8 @@ fn decode_hex(hex: &str, out: &mut [u8]) -> Option<()> {
         return None;
     }
     for (byte, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
-        let high = hex_value(pair[0])?;
-        let low = hex_value(pair[1])?;
+        let &[high, low] = pair else { return None };
+        let (high, low) = (hex_value(high)?, hex_value(low)?);
         *byte = (high << 4) | low;
     }
     Some(())

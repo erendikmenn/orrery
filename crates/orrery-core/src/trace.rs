@@ -200,9 +200,12 @@ pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u6
     // Placeholders for every missing ancestor a stored dotted_order names
     // (their start times are known exactly).
     for (stored, project_id) in &stored_orders {
-        let segments = stored.segments();
-        for (index, segment) in segments[..segments.len() - 1].iter().enumerate() {
-            let parent = index.checked_sub(1).map(|i| segments[i].run_id);
+        let ancestors = stored.ancestors();
+        for (index, segment) in ancestors.iter().enumerate() {
+            let parent = index
+                .checked_sub(1)
+                .and_then(|i| ancestors.get(i))
+                .map(|parent| parent.run_id);
             nodes.entry(segment.run_id).or_insert_with(|| {
                 placeholder(segment.run_id, parent, *project_id, segment.start_time)
             });
@@ -213,7 +216,7 @@ pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u6
     let missing: Vec<(RunId, ProjectId, Timestamp)> = order
         .iter()
         .filter_map(|id| {
-            let node = &nodes[id];
+            let node = nodes.get(id)?;
             let parent = node.parent?;
             (!nodes.contains_key(&parent)).then_some((
                 parent,
@@ -294,7 +297,7 @@ fn flatten(mut nodes: HashMap<RunId, Node>) -> Vec<RunSkeleton> {
     // segment, within the byte budget.
     let derived_bytes: usize = placed
         .iter()
-        .filter(|(id, _)| nodes[id].stored.is_none())
+        .filter(|(id, _)| nodes.get(id).is_some_and(|node| node.stored.is_none()))
         .map(|(_, depth)| (*depth as usize + 1) * (SEGMENT_LEN + 1))
         .sum();
     let full_paths = derived_bytes <= MAX_DERIVED_DOTTED_ORDER_BYTES;

@@ -254,7 +254,8 @@ pub struct RunSource<'a> {
 /// The `Run` fields of the list state.
 fn list_fields(summary: &RunSummary, dotted: String, put: &mut impl FnMut(&str, Value)) {
     let parent_run_ids: Vec<String> = match DottedOrder::parse(&dotted) {
-        Ok(parsed) => parsed.segments()[..parsed.segments().len() - 1]
+        Ok(parsed) => parsed
+            .ancestors()
             .iter()
             .map(|segment| segment.run_id.to_string())
             .collect(),
