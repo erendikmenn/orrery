@@ -14,7 +14,9 @@
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use orrery_core::error::ErrorCode;
+use orrery_core::error::{ErrorCode, HasErrorCode as _, ValidationError};
+use orrery_meta::MetaError;
+use orrery_storage::StorageError;
 use serde_json::{Map, Value, json};
 
 /// Seconds a client is asked to wait after 429 or 503.
@@ -59,6 +61,77 @@ impl ApiError {
     pub fn with_details(mut self, details: Map<String, Value>) -> Self {
         self.details = Some(details);
         self
+    }
+
+    /// 400 for an invalid field, naming it in `details.field`.
+    pub fn invalid(error: &ValidationError) -> Self {
+        let mut details = Map::new();
+        details.insert("field".to_owned(), Value::from(error.field.clone()));
+        Self::new(ErrorCode::InvalidRequest, error.to_string()).with_details(details)
+    }
+
+    /// 404 for a missing `what`.
+    pub fn not_found(what: &str) -> Self {
+        Self::new(ErrorCode::NotFound, format!("{what} not found"))
+    }
+
+    /// The error of a failed dependency (`store` names it in the
+    /// message): 429 and 503 ask to retry, anything else is a 500 whose
+    /// cause is logged, never returned.
+    fn dependency(code: ErrorCode, store: &str, error: &dyn std::fmt::Display) -> Self {
+        match code {
+            ErrorCode::Overloaded => {
+                Self::new(code, format!("the {store} is overloaded; retry later"))
+            }
+            ErrorCode::Unavailable => {
+                tracing::warn!(error = %error, "the {store} is unavailable");
+                Self::new(code, format!("the {store} is unavailable; retry later"))
+            }
+            _ => {
+                tracing::error!(error = %error, "a {store} request failed");
+                Self::new(ErrorCode::Internal, "internal error")
+            }
+        }
+    }
+}
+
+impl From<ValidationError> for ApiError {
+    fn from(error: ValidationError) -> Self {
+        Self::invalid(&error)
+    }
+}
+
+impl From<StorageError> for ApiError {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::Invalid(validation) => Self::invalid(&validation),
+            StorageError::InvalidCursor => Self::invalid(&ValidationError::new(
+                "cursor",
+                "is not a cursor of this query",
+            )),
+            other => Self::dependency(other.error_code(), "trace store", &other),
+        }
+    }
+}
+
+impl From<MetaError> for ApiError {
+    fn from(error: MetaError) -> Self {
+        match error {
+            MetaError::InvalidCursor => Self::invalid(&ValidationError::new(
+                "cursor",
+                "is not a cursor of this list",
+            )),
+            MetaError::Conflict { .. } => {
+                Self::new(ErrorCode::Conflict, "conflicts with an existing resource")
+            }
+            MetaError::MissingReference { .. } => {
+                Self::new(ErrorCode::NotFound, "a referenced resource does not exist")
+            }
+            MetaError::Invalid { .. } => {
+                Self::new(ErrorCode::InvalidRequest, "a value is out of range")
+            }
+            other => Self::dependency(other.error_code(), "metadata store", &other),
+        }
     }
 }
 
@@ -135,6 +208,47 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[header::RETRY_AFTER], "1");
         assert_eq!(body(response).await["error"]["details"]["field"], "name");
+    }
+
+    #[tokio::test]
+    async fn store_errors_never_leak_their_cause() {
+        let response = ApiError::from(StorageError::Backend {
+            summary: "ClickHouse error 62 (SYNTAX_ERROR)".to_owned(),
+            diagnostic: "SELECT secret".to_owned(),
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let text = body(response).await.to_string();
+        assert!(
+            !text.contains("secret") && !text.contains("SYNTAX"),
+            "{text}"
+        );
+
+        let response = ApiError::from(StorageError::Overloaded).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+
+        let response = ApiError::from(StorageError::Invalid(ValidationError::new(
+            "time_range.to",
+            "must be after from",
+        )))
+        .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(response).await,
+            json!({"error": {
+                "code": "invalid_request",
+                "message": "time_range.to: must be after from",
+                "details": {"field": "time_range.to"}
+            }})
+        );
+        let response = ApiError::from(MetaError::Conflict {
+            constraint: Some("projects_name_idx".to_owned()),
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = ApiError::from(MetaError::InvalidCursor).into_response();
+        assert_eq!(body(response).await["error"]["details"]["field"], "cursor");
     }
 
     #[tokio::test]

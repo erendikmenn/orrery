@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 bytes.workspace = true
+form_urlencoded.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -17,7 +18,10 @@ orrery-core.workspace = true
 orrery-ingest.workspace = true
 orrery-meta.workspace = true
 orrery-storage.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
+serde_urlencoded.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 # OTLP/gRPC: the HTTP/2 server and gRPC statuses (the call itself is

@@ -1,0 +1,236 @@
+//! orrery's own API, mounted at `/api/v1` (`api/openapi.yaml`).
+//!
+//! Every operation of the contract is routed: implemented ones by their
+//! handlers, the others (the next milestones' feedback, datasets,
+//! experiments, evaluators, rules, annotation queues, credentials and the
+//! worker API) by [`not_implemented`], which answers 501 with an `Error`
+//! body. [`operations`] lists them all, so a test can hold the router to
+//! the contract. Unknown paths under the prefix are 404, known paths with
+//! another method 405, both with an `Error` body.
+
+pub mod extract;
+
+use axum::Router;
+use axum::handler::Handler;
+use axum::http::Method;
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::{MethodFilter, on};
+use orrery_core::error::ErrorCode;
+
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// Where the API is mounted.
+pub const PREFIX: &str = "/api/v1";
+
+/// One operation of the contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operation {
+    /// The HTTP method.
+    pub method: Method,
+    /// The path as written in `api/openapi.yaml` (without [`PREFIX`]).
+    pub path: &'static str,
+    /// Whether a handler serves it (else it answers 501).
+    pub implemented: bool,
+}
+
+/// The router and the operations it serves, built together so they
+/// cannot disagree.
+struct Routes {
+    router: Router<AppState>,
+    operations: Vec<Operation>,
+}
+
+impl Routes {
+    fn new() -> Self {
+        Self {
+            router: Router::new(),
+            operations: Vec::new(),
+        }
+    }
+
+    fn add<H, T>(mut self, method: &Method, path: &'static str, handler: H, done: bool) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        let filter = match *method {
+            Method::GET => MethodFilter::GET,
+            Method::POST => MethodFilter::POST,
+            Method::PUT => MethodFilter::PUT,
+            Method::PATCH => MethodFilter::PATCH,
+            _ => MethodFilter::DELETE,
+        };
+        self.router = self.router.route(path, on(filter, handler));
+        self.operations.push(Operation {
+            method: method.clone(),
+            path,
+            implemented: done,
+        });
+        self
+    }
+
+    /// An operation of a later milestone.
+    fn later(self, method: &Method, path: &'static str) -> Self {
+        self.add(method, path, not_implemented, false)
+    }
+}
+
+/// Every operation of the API with its handler.
+fn table() -> Routes {
+    let (get, post, put, patch, delete) = (
+        &Method::GET,
+        &Method::POST,
+        &Method::PUT,
+        &Method::PATCH,
+        &Method::DELETE,
+    );
+    Routes::new()
+        .later(get, "/workspaces")
+        .later(post, "/workspaces")
+        .later(get, "/workspaces/{workspace_id}")
+        .later(patch, "/workspaces/{workspace_id}")
+        .later(get, "/projects")
+        .later(post, "/projects")
+        .later(get, "/projects/{project_id}")
+        .later(patch, "/projects/{project_id}")
+        .later(delete, "/projects/{project_id}")
+        .later(post, "/runs/query")
+        .later(get, "/runs/{run_id}")
+        .later(get, "/runs/{run_id}/payloads/{field}")
+        .later(get, "/runs/{run_id}/attachments/{name}")
+        .later(get, "/traces/{trace_id}")
+        .later(post, "/projects/{project_id}/threads/query")
+        .later(get, "/projects/{project_id}/threads/{thread_id}")
+        .later(get, "/projects/{project_id}/stats")
+        .later(get, "/feedback")
+        .later(post, "/feedback")
+        .later(get, "/feedback/{feedback_id}")
+        .later(patch, "/feedback/{feedback_id}")
+        .later(delete, "/feedback/{feedback_id}")
+        .later(get, "/feedback-configs")
+        .later(put, "/feedback-configs/{feedback_key}")
+        .later(delete, "/feedback-configs/{feedback_key}")
+        .later(get, "/datasets")
+        .later(post, "/datasets")
+        .later(get, "/datasets/{dataset_id}")
+        .later(patch, "/datasets/{dataset_id}")
+        .later(delete, "/datasets/{dataset_id}")
+        .later(get, "/datasets/{dataset_id}/versions")
+        .later(put, "/datasets/{dataset_id}/tags/{tag}")
+        .later(delete, "/datasets/{dataset_id}/tags/{tag}")
+        .later(get, "/datasets/{dataset_id}/examples")
+        .later(post, "/datasets/{dataset_id}/examples")
+        .later(post, "/datasets/{dataset_id}/examples/from-runs")
+        .later(get, "/datasets/{dataset_id}/examples/{example_id}")
+        .later(patch, "/datasets/{dataset_id}/examples/{example_id}")
+        .later(delete, "/datasets/{dataset_id}/examples/{example_id}")
+        .later(get, "/experiments")
+        .later(post, "/experiments")
+        .later(get, "/experiments/{experiment_id}")
+        .later(post, "/experiments/compare")
+        .later(get, "/evaluators")
+        .later(post, "/evaluators")
+        .later(get, "/evaluators/{evaluator_id}")
+        .later(put, "/evaluators/{evaluator_id}")
+        .later(delete, "/evaluators/{evaluator_id}")
+        .later(get, "/evaluator-rules")
+        .later(post, "/evaluator-rules")
+        .later(get, "/evaluator-rules/{rule_id}")
+        .later(put, "/evaluator-rules/{rule_id}")
+        .later(delete, "/evaluator-rules/{rule_id}")
+        .later(get, "/annotation-queues")
+        .later(post, "/annotation-queues")
+        .later(get, "/annotation-queues/{queue_id}")
+        .later(put, "/annotation-queues/{queue_id}")
+        .later(delete, "/annotation-queues/{queue_id}")
+        .later(get, "/annotation-queues/{queue_id}/items")
+        .later(post, "/annotation-queues/{queue_id}/items")
+        .later(get, "/annotation-queues/{queue_id}/items/next")
+        .later(delete, "/annotation-queues/{queue_id}/items/{item_id}")
+        .later(post, "/annotation-queues/{queue_id}/items/{item_id}/submit")
+        .later(get, "/provider-credentials")
+        .later(post, "/provider-credentials")
+        .later(get, "/provider-credentials/{credential_id}")
+        .later(patch, "/provider-credentials/{credential_id}")
+        .later(delete, "/provider-credentials/{credential_id}")
+        .later(post, "/provider-credentials/{credential_id}/test")
+        .later(get, "/api-keys")
+        .later(post, "/api-keys")
+        .later(delete, "/api-keys/{api_key_id}")
+        .later(post, "/worker/jobs/lease")
+        .later(post, "/worker/jobs/{job_id}/heartbeat")
+        .later(post, "/worker/jobs/{job_id}/complete")
+        .later(get, "/worker/jobs/{job_id}/credential")
+}
+
+/// Every operation of the API, implemented or not.
+pub fn operations() -> Vec<Operation> {
+    table().operations
+}
+
+/// The `/api/v1` routes.
+pub fn routes() -> Router<AppState> {
+    let api = table()
+        .router
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed);
+    Router::new().nest(PREFIX, api)
+}
+
+/// The answer to an operation of a later milestone.
+pub async fn not_implemented() -> Response {
+    ApiError::new(
+        ErrorCode::NotImplemented,
+        "this endpoint is not implemented yet",
+    )
+    .into_response()
+}
+
+async fn not_found() -> Response {
+    ApiError::new(ErrorCode::NotFound, "no such endpoint").into_response()
+}
+
+async fn method_not_allowed() -> Response {
+    ApiError::new(
+        ErrorCode::MethodNotAllowed,
+        "the endpoint does not support this method",
+    )
+    .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// The operations of api/openapi.yaml as `METHOD path`.
+    fn contract() -> BTreeSet<String> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/openapi.yaml");
+        let text = std::fs::read_to_string(path).unwrap();
+        let document: serde_json::Value = serde_norway::from_str(&text).unwrap();
+        let mut operations = BTreeSet::new();
+        for (path, item) in document["paths"].as_object().unwrap() {
+            for method in ["get", "put", "post", "patch", "delete"] {
+                if item.get(method).is_some() {
+                    operations.insert(format!("{} {path}", method.to_uppercase()));
+                }
+            }
+        }
+        operations
+    }
+
+    #[test]
+    fn every_operation_of_the_contract_is_routed_once() {
+        let routed: Vec<String> = operations()
+            .iter()
+            .map(|op| format!("{} {}", op.method, op.path))
+            .collect();
+        let unique: BTreeSet<String> = routed.iter().cloned().collect();
+        assert_eq!(unique.len(), routed.len(), "an operation is routed twice");
+        assert_eq!(unique, contract());
+        // Building the router checks that the paths do not conflict.
+        let _ = routes();
+    }
+}

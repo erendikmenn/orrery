@@ -1,6 +1,7 @@
 //! The state shared by every handler.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::FromRef;
 use orrery_blob::{ArchiveWriter, BlobStore, UrlSigner};
@@ -11,10 +12,32 @@ use url::Url;
 
 use crate::auth::Authenticator;
 
+/// Settings of the query and management API (`all` and `api` roles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApiConfig {
+    /// How long before it was received a run may have started
+    /// (`ORRERY_INGEST_MAX_START_AGE_DAYS`): with the project's creation
+    /// time it bounds the start times of the project's runs, the time
+    /// range of LangSmith run queries that name none.
+    pub max_start_age: Duration,
+    /// How long after it was received a run may start
+    /// (`ORRERY_INGEST_MAX_START_AHEAD_HOURS`).
+    pub max_start_ahead: Duration,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            max_start_age: Duration::from_secs(400 * 24 * 3600),
+            max_start_ahead: Duration::from_secs(24 * 3600),
+        }
+    }
+}
+
 /// What the process is connected to: the trace store, the metadata store,
-/// the blob store and the archive writer, authentication, LangSmith
-/// ingest (in the roles that run it), and the settings handlers need.
-/// Cheap to clone.
+/// the blob store and the archive writer, authentication, the API and
+/// LangSmith ingest (in the roles that run them), and the settings
+/// handlers need. Cheap to clone.
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
@@ -26,6 +49,7 @@ struct Inner {
     blob: BlobStore,
     archive: Arc<ArchiveWriter>,
     auth: Arc<Authenticator>,
+    api: Option<ApiConfig>,
     ingest: Option<Ingest>,
     url_signer: Option<UrlSigner>,
     public_url: Option<Url>,
@@ -43,6 +67,10 @@ pub struct AppParts {
     pub archive: Arc<ArchiveWriter>,
     /// Authentication.
     pub auth: Arc<Authenticator>,
+    /// The orrery API (`/api/v1`) and LangSmith's management and read
+    /// endpoints (`all` and `api` roles); their routes are served only
+    /// when it is set.
+    pub api: Option<ApiConfig>,
     /// LangSmith ingest (`all` and `ingest` roles); its routes are served
     /// only when it is set.
     pub ingest: Option<Ingest>,
@@ -62,6 +90,7 @@ impl AppState {
                 blob: parts.blob,
                 archive: parts.archive,
                 auth: parts.auth,
+                api: parts.api,
                 ingest: parts.ingest,
                 url_signer: parts.url_signer,
                 public_url: parts.public_url,
@@ -92,6 +121,11 @@ impl AppState {
     /// Authentication.
     pub fn auth(&self) -> &Arc<Authenticator> {
         &self.inner.auth
+    }
+
+    /// The API's settings, in the roles that serve it.
+    pub fn api(&self) -> Option<&ApiConfig> {
+        self.inner.api.as_ref()
     }
 
     /// LangSmith ingest, in the roles that run it.

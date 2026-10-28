@@ -48,6 +48,7 @@ fn state(
             AuthMode::ApiKey,
             AuthConfig::default(),
         )),
+        api: None,
         ingest: None,
         url_signer: signer,
         public_url: public,

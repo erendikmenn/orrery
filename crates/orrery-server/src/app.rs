@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
-use orrery_api::{AppParts, AppState, AuthConfig, Authenticator};
+use orrery_api::{ApiConfig, AppParts, AppState, AuthConfig, Authenticator};
 use orrery_blob::archive::node_id;
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobError, BlobStore, UrlSigner};
 use orrery_core::api_key::ApiKey;
@@ -89,12 +89,17 @@ impl App {
                 config.ingest.clone(),
             )
         });
+        let api = matches!(config.role, Role::All | Role::Api).then(|| ApiConfig {
+            max_start_age: config.ingest.max_start_age,
+            max_start_ahead: config.ingest.max_start_ahead,
+        });
         let state = AppState::new(AppParts {
             storage: storage_handle,
             meta: meta.clone(),
             blob,
             archive: Arc::clone(&archive),
             auth,
+            api,
             ingest: ingest.clone(),
             url_signer,
             public_url: config.public_url.clone(),

@@ -313,6 +313,7 @@ fn main() {
                 AuthMode::ApiKey,
                 AuthConfig::default(),
             )),
+            api: None,
             ingest: Some(ingest.clone()),
             url_signer: None,
             public_url: None,

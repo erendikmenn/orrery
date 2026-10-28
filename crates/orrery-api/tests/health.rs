@@ -45,6 +45,7 @@ fn state(db: &TestDatabase, storage: ClickHouseStorage, blob: BlobStore) -> AppS
             AuthMode::ApiKey,
             AuthConfig::default(),
         )),
+        api: None,
         ingest: None,
         url_signer: None,
         public_url: None,

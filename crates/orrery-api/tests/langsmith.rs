@@ -94,6 +94,7 @@ impl Fixture {
                 AuthMode::ApiKey,
                 AuthConfig::default(),
             )),
+            api: (!with_ingest).then(orrery_api::ApiConfig::default),
             ingest: with_ingest.then(|| self.ingest.clone()),
             url_signer: Some(UrlSigner::new(&SecretBytes::new(vec![7; 32])).unwrap()),
             public_url: None,

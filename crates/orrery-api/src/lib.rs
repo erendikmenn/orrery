@@ -1,7 +1,7 @@
 //! HTTP API.
 //!
-//! The query and management API used by the UI and the SDKs: projects, runs,
-//! traces, feedback, datasets, experiments, evaluators and annotation queues.
+//! The query and management API used by the UI and the SDKs ([`v1`]), the
+//! LangSmith-compatible API ([`langsmith`]) and OTLP ingest ([`otlp`]).
 //! Every tenant-scoped handler takes an authenticated [`auth::Tenant`].
 
 pub mod attachments;
@@ -11,23 +11,28 @@ pub mod health;
 pub mod langsmith;
 pub mod otlp;
 mod state;
+pub mod v1;
 
 use axum::Router;
 use axum::routing::get;
 
 pub use auth::{AuthConfig, AuthError, AuthMode, Authenticator, Principal, Tenant};
 pub use error::{ApiError, LangSmithError};
-pub use state::{AppParts, AppState};
+pub use state::{ApiConfig, AppParts, AppState};
 
-/// Every HTTP route of the process. The LangSmith and OTLP ingest routes
-/// are served only by processes that run ingest, and signed attachment
-/// downloads only by processes that hold the URL signing key.
+/// Every HTTP route of the process. The orrery API is served only by
+/// processes that serve the API, the LangSmith and OTLP ingest routes only
+/// by processes that run ingest, and signed attachment downloads only by
+/// processes that hold the URL signing key.
 pub fn router(state: AppState) -> Router {
     let mut router = Router::new()
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
         .merge(langsmith::routes(&state))
         .merge(otlp::routes(&state));
+    if state.api().is_some() {
+        router = router.merge(v1::routes());
+    }
     if state.url_signer().is_some() {
         router = router.route(attachments::ATTACHMENT_ROUTE, get(attachments::download));
     }
