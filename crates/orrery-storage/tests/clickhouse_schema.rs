@@ -1400,3 +1400,104 @@ fn permutations(n: usize) -> Vec<Vec<usize>> {
     go(&mut Vec::new(), &mut (0..n).collect(), &mut out);
     out
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn run_flags_apply_to_runs_stored_before_the_migration() {
+    // A database at migration 6, with runs stored, then migrated to 7.
+    let name = format!("orrery_it_{}", Uuid::new_v4().simple());
+    create_database(&base_client(), &name).await.unwrap();
+    let client = base_client().with_database(name.clone());
+    let flags = MIGRATIONS
+        .iter()
+        .find(|m| m.name == "run_flags")
+        .expect("migration 7");
+    for migration in MIGRATIONS.iter().filter(|m| m.version < flags.version) {
+        for statement in migration.statements() {
+            client.query_raw(&statement).execute().await.unwrap();
+        }
+    }
+    let db = TestDb {
+        name: name.clone(),
+        client: client.clone(),
+    };
+    let ws = Uuid::new_v4();
+    let (ok, failed, open, child) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let end = "2026-10-27 10:00:01.000000";
+    db.insert_events(&[
+        ev(ws, ok, "start", START, 1),
+        ev(ws, ok, "end", end, 2).set("end_time", end),
+        ev(ws, failed, "end", end, 3)
+            .set("end_time", end)
+            .set("error", r#""boom""#),
+        ev(ws, open, "start", START, 4),
+        ev(ws, child, "start", START, 5).set("parent_run_id", ok.to_string()),
+    ])
+    .await;
+    let expected = |run: Uuid| -> (&str, u64) {
+        match run {
+            r if r == ok => ("success", 1),
+            r if r == failed => ("error", 1),
+            r if r == child => ("pending", 0),
+            _ => ("pending", 1),
+        }
+    };
+    let check = |label: &'static str| {
+        let db = &db;
+        async move {
+            for run in [ok, failed, open, child] {
+                let row = db.run(ws, run).await.unwrap();
+                assert_eq!(
+                    (
+                        get(&row, "status").as_str().unwrap(),
+                        get(&row, "is_root").as_u64().unwrap()
+                    ),
+                    expected(run),
+                    "{label}: {run}"
+                );
+            }
+        }
+    };
+    check("before").await;
+    for statement in flags.statements() {
+        client.query_raw(&statement).execute().await.unwrap();
+    }
+    // Old parts compute the flags from their states on read.
+    check("defaults on read").await;
+    // A row stored after the migration computes them on insert.
+    db.insert_events(&[ev(ws, open, "end", end, 6)
+        .set("end_time", end)
+        .set("error", r#""late""#)])
+        .await;
+    let row = db.run(ws, open).await.unwrap();
+    assert_eq!(get(&row, "status"), "error");
+    // Once the mutations have written the columns, nothing changes.
+    client
+        .query_raw("OPTIMIZE TABLE runs FINAL")
+        .execute()
+        .await
+        .unwrap();
+    let rows = db
+        .rows(
+            "SELECT run_id, status, is_root FROM runs_merged(workspace_id = {ws:UUID}) \
+             ORDER BY run_id",
+            &[("ws", ws.to_string())],
+        )
+        .await;
+    assert_eq!(rows.len(), 4);
+    let raw = db
+        .rows(
+            "SELECT count() AS rows, sum(has_error) AS errors FROM runs \
+             WHERE workspace_id = {ws:UUID}",
+            &[("ws", ws.to_string())],
+        )
+        .await;
+    assert_eq!(get(&raw[0], "rows"), 4);
+    assert_eq!(get(&raw[0], "errors"), 2);
+    db.drop().await;
+}

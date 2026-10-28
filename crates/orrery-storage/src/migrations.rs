@@ -9,8 +9,9 @@
 //!
 //! ClickHouse has no transactional DDL, so a migration that fails halfway is
 //! not rolled back. Every statement must therefore be idempotent
-//! (`CREATE ... IF NOT EXISTS`), so that re-running a failed migration
-//! completes it. An applied migration must never be edited: [`migrate`]
+//! (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE VIEW`, `ALTER TABLE ...
+//! ADD COLUMN IF NOT EXISTS`, `ALTER TABLE ... MATERIALIZE COLUMN`), so that
+//! re-running a failed migration completes it. An applied migration must never be edited: [`migrate`]
 //! refuses to run when the checksum of an applied migration changed.
 
 use clickhouse::Client;
@@ -57,6 +58,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(4, "feedback", "0004_feedback.sql"),
     migration!(5, "run_attachments", "0005_run_attachments.sql"),
     migration!(6, "traces_runs", "0006_traces_runs.sql"),
+    migration!(7, "run_flags", "0007_run_flags.sql"),
 ];
 
 /// The table that records applied migrations, created by [`migrate`].
@@ -391,10 +393,15 @@ mod tests {
     fn migration_statements_are_idempotent() {
         for migration in MIGRATIONS {
             for statement in migration.statements() {
+                let alter = statement.starts_with("ALTER TABLE ")
+                    && (statement.contains(" ADD COLUMN IF NOT EXISTS ")
+                        || statement.contains(" MATERIALIZE COLUMN "));
                 assert!(
                     statement.starts_with("CREATE TABLE IF NOT EXISTS ")
                         || statement.starts_with("CREATE VIEW IF NOT EXISTS ")
-                        || statement.starts_with("CREATE MATERIALIZED VIEW IF NOT EXISTS "),
+                        || statement.starts_with("CREATE OR REPLACE VIEW ")
+                        || statement.starts_with("CREATE MATERIALIZED VIEW IF NOT EXISTS ")
+                        || alter,
                     "migration {} has a statement that is not idempotent: {}",
                     migration.version,
                     statement.lines().next().unwrap_or_default()
