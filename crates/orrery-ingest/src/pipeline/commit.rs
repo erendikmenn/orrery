@@ -193,9 +193,14 @@ impl Inner {
                     .filter_map(|&p| usize::try_from(p).ok()),
             );
         } else {
-            let entries: Vec<&NewFeedback> = feedback.iter().collect();
+            // Entries already refused neither set nor meet a config.
+            let (positions, entries): (Vec<usize>, Vec<&NewFeedback>) = feedback
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !refused.contains(index))
+                .unzip();
             let verdicts = feedback::check_configs(&self.stores.meta, &scope, &entries).await?;
-            for (index, verdict) in verdicts.into_iter().enumerate() {
+            for (index, verdict) in positions.into_iter().zip(verdicts) {
                 if let Some(err) = verdict {
                     tracing::debug!(
                         field = %err.field,

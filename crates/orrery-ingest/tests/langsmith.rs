@@ -1091,7 +1091,7 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
     let run = RunId::new_v7();
     let start = now_minus(5);
     let order = dotted_order(None, start, run);
-    let ids: Vec<FeedbackId> = (0..5).map(|_| FeedbackId::new_v7()).collect();
+    let ids: Vec<FeedbackId> = (0..6).map(|_| FeedbackId::new_v7()).collect();
     let unknown_run = RunId::new_v7();
     let entries = [
         // On the request's own run: filed under its identity.
@@ -1110,6 +1110,10 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         // unfiled.
         json!({"run_id": unknown_run.to_string(), "trace_id": unknown_run.to_string(),
                "key": "verdict", "score": 0, "session_id": ProjectId::new_v7().to_string()}),
+        // About a project that does not exist: refused, and its config is
+        // not stored.
+        json!({"key": "never", "score": 1, "session_id": ProjectId::new_v7().to_string(),
+               "feedback_config": {"type": "freeform"}}),
     ];
     let mut body = Multipart::new().json(
         &format!("post.{run}"),
@@ -1132,10 +1136,10 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         .unwrap();
     assert_eq!(
         (outcome.accepted, outcome.rejected, outcome.feedback),
-        (1, 2, 3)
+        (1, 3, 3)
     );
     let snapshot = h.ingest.counters();
-    assert_eq!(snapshot.rejected(RejectReason::InvalidFeedback), 2);
+    assert_eq!(snapshot.rejected(RejectReason::InvalidFeedback), 3);
 
     let project = h.project("feedback-checks").await.unwrap();
     let stored = |id: FeedbackId| {
@@ -1161,6 +1165,16 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
             .await
             .unwrap();
     assert_eq!(accuracy.len(), 1, "the first config of a key is stored");
+    assert!(
+        h.pg.meta
+            .feedback_configs()
+            .get_many(&h.scope, &["never".to_owned()])
+            .await
+            .unwrap()
+            .is_empty(),
+        "a refused entry stores no config"
+    );
+    assert!(stored(ids[5]).await.is_none());
 
     let segments = h
         .blob
@@ -1168,8 +1182,8 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         .await
         .unwrap();
     let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
-    assert_eq!(records[0].envelope.rejected_feedback, [1, 3]);
-    assert_eq!(records[0].envelope.seq_count, 6);
+    assert_eq!(records[0].envelope.rejected_feedback, [1, 3, 5]);
+    assert_eq!(records[0].envelope.seq_count, 7);
 
     // A replay refuses the same entries, even with the configs changed
     // since, and writes the same rows.
