@@ -3,8 +3,10 @@
 Measurements of the trace storage layer (`crates/orrery-storage`) against a
 real ClickHouse, of LangSmith ingest over HTTP
 ([below](#langsmith-ingest-over-http)), of OTLP ingest
-([below](#otlp-ingest-over-http-and-grpc)) and of the query API over HTTP
-([below](#query-api-over-http)). They are a baseline for the physical
+([below](#otlp-ingest-over-http-and-grpc)), of the query API over HTTP
+([below](#query-api-over-http)), of cost computation at ingest
+([below](#cost-computation-at-ingest)) and of token and cost rollups
+([below](#token-and-cost-rollups)). They are a baseline for the physical
 layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
@@ -205,7 +207,8 @@ end. Settings: `ORRERY_BENCH_CONCURRENCY` (`1,16,64`; the runs below used
 Requests built like the Python SDK's zstd multipart batches: each trace is
 a `chain` root and an `llm` child, every run sent as a `post` part (with
 `inputs` and `extra` parts) and a `patch` part (with `outputs` and
-`usage_metadata`), all in one project. **Small** requests carry 25 traces
+`usage_metadata`, and since 1b739e2 `extra` again, as the SDKs send it;
+the results below predate that), all in one project. **Small** requests carry 25 traces
 (100 operations, the SDK's `size_limit`) with about 0.5 KB of text in each
 inputs and outputs (about 15 KB per request decoded, 1.5 KB after zstd).
 **Large** requests carry 5 traces (20 operations) with 60 KiB (inline) or
@@ -463,3 +466,126 @@ queries (stats 276 and 242 ms p50); the second is shown.
   narrower merge key for the argMaxIf states (which needs a new table and
   an in-ClickHouse replay from `run_events`), are the next steps; both
   change the physical schema beyond an added column.
+
+## Cost computation at ingest
+
+### How to run
+
+```sh
+cargo bench -p orrery-core --bench pricing
+just dev-up
+cargo bench -p orrery-api --bench ingest
+```
+
+The pricing benchmark ([`benches/pricing.rs`](../crates/orrery-core/benches/pricing.rs))
+builds a price book of 470 rows (the size of the seed rows plus an
+OpenRouter import), then prices 1,000,000 llm events of 16 models with a
+`cache_read` breakdown, which parses each event's usage details from
+JSON. The ingest benchmark ([above](#langsmith-ingest-over-http)) now
+repeats `extra` (with the model name) in its patches, as both SDKs do
+(1b739e2), and gives its model a workspace price (d2ffb95), so every llm
+end event is priced: 256,800 events per run of all scenarios.
+
+### Results (2026-10-28)
+
+Pricing one event: **327 to 338 ns** (three runs; the price book builds
+in 7 to 12 ms). Ingest over HTTP, operations per second, before (1b739e2,
+no price applies) and after (d2ffb95, every llm end event priced), runs
+interleaved where marked:
+
+| Clients | Before | After |
+| --- | --- | --- |
+| 16 | 5,211, 5,310 (interleaved); 5,434 | 5,231, 5,240 (interleaved); 5,163, 5,278 |
+| 64 | 17,025, 17,017 (interleaved); 17,048 | 17,032, 16,881 (interleaved); 16,518, 16,393 |
+| 256 | 89,981, 89,963; 90,346 | 89,372 |
+
+The benchmark client gives up a run at 256 clients when a connection is
+reset (macOS's default limits of the shared machine); three after runs and
+one before run at 256 clients ended that way and are not counted.
+
+### Findings
+
+- **No measurable regression.** Interleaved runs differ by under 1 % at 16
+  and 64 clients, and the 256-client runs by 0.7 %; two later after runs
+  at 64 clients were 3 % lower, within the spread of the machine under the
+  other runs' load. The microbenchmark bounds the work: at the measured
+  peak of about 90,000 operations a second, a quarter of which are priced
+  llm end events, pricing takes about 7 ms of CPU a second, under 1 % of
+  one core.
+- **Why it is cheap.** The book is in memory (no Postgres round trip), the
+  rows are ordered once at load, and the rows matching a (workspace,
+  provider, model) are memoized, so a lookup is a hash probe and a few
+  time comparisons; most of the 0.33 µs is parsing the usage details for
+  the breakdown, done only when the row has one.
+
+## Token and cost rollups
+
+### How to run
+
+```sh
+just dev-up
+cargo bench -p orrery-api --bench query
+```
+
+The query benchmark ([above](#query-api-over-http)), with three probes for
+the queries rollups change (d72ee81): root runs over a token total in the
+last day and week, and every run sorted by total tokens.
+
+### Results (2026-10-28)
+
+Before: d72ee81, where a run's usage is its own (so root runs, which
+report none in this workload, match no token filter). After: rollups as
+built, every list page included.
+
+| Query (`/api/v1` unless noted) | Before p50 ms | Before p99 ms | After p50 ms | After p99 ms |
+| --- | --- | --- | --- | --- |
+| Runs list: root runs, last 24 h, newest 50, with feedback stats | 44.5 | 57.3 | 59.3 | 68.8 |
+| Runs list, second page (cursor) | 36.8 | 69.1 | 53.1 | 102.2 |
+| Filtered list: llm runs slower than 1.5 s, last 24 h | 59.9 | 76.7 | 76.8 | 101.9 |
+| Filtered list: metadata user = user-7, last 7 days | 153.7 | 174.5 | 164.2 | 213.9 |
+| Full-text search "refund", last 24 h | 56.9 | 112.2 | 73.4 | 136.1 |
+| Full-text search "refund", last 7 days | 67.6 | 73.4 | 84.0 | 93.5 |
+| Filtered list: root runs over 1,500 total tokens, last 24 h | 32.0 | 36.6 | 90.1 | 117.1 |
+| Filtered list: root runs over 1,500 total tokens, last 7 days | 56.9 | 63.1 | 136.5 | 160.8 |
+| Sorted list: every run by total tokens, last 24 h | 80.5 | 87.2 | 273.9 | 290.2 |
+| Trace tree (4 runs) | 12.0 | 14.7 | 11.2 | 13.7 |
+| Run detail with the trace id | 28.1 | 30.7 | 34.1 | 37.9 |
+| Run detail without the trace id | 31.9 | 64.5 | 35.7 | 39.6 |
+| Project stats: 7 days in 1 h buckets | 343.0 | 359.6 | 340.1 | 431.6 |
+| Threads: last 24 h, most recent 50 | 76.5 | 102.0 | 76.8 | 82.2 |
+| Projects list (with last run start) | 5.2 | 6.2 | 5.0 | 8.8 |
+| LangSmith runs query: root runs, newest 100, full runs | 115.4 | 121.3 | 155.0 | 218.9 |
+| LangSmith read_run | 31.2 | 35.2 | 36.4 | 39.9 |
+
+### Findings and decisions
+
+- **Read-time aggregation over `run_events`, no new table.** Rollups are
+  sums of merged values: an aggregate fed by a materialized view cannot
+  sum events (a retried or repeated event would count twice), so any
+  stored aggregate would still merge per run first. `run_events` is sorted
+  by trace, so a trace's events are one key range; merging the usage of a
+  day's 18,000 traces from it took 21 ms (1.1 million rows, 90 MiB).
+- **Pages are summed in Rust.** A first version computed every rollup with
+  one recursive ClickHouse query (parent chains, then sums), which
+  evaluates the merged usage once per reference: list pages went from 44
+  to 104 ms and the 24-hour root filter took 282 ms. Reading the page's
+  traces' usage once and summing it with the reference rollup costs about
+  15 ms per page (44 to 59 ms for root runs; every list, search and
+  detail read pays the same), and the root filter compares trace totals
+  from one aggregation: 90 ms for a day and 137 ms for a week, with
+  results (before, roots matched nothing).
+- **The recursive query stays for non-root filters and sorts** (274 ms for
+  a day's runs sorted by tokens), which need every run's subtree; they
+  are the rare case. A trace-keyed usage table (one row per run after
+  merges, its columns only) would cut the page cost further, at the price
+  of a second insert target for every event; it waits until a workload
+  needs it.
+
+## Replay
+
+`orrery replay` of the development archive (1,641 records in 1,603
+segments, from the end-to-end runs) into a fresh database took 24.6 s:
+about 70 records a second, one at a time, each record its own insert. It
+rebuilt the same 7,042 runs, with one event more than the original 7,464
+(a repeated event, which changes no merged field; not traced further).
+Parallel replay per workspace is a later optimization.
