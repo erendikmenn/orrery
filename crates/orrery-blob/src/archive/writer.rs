@@ -9,6 +9,9 @@
 //! layout of data model 8.3), written in parallel. A caller's
 //! [`ArchiveWriter::append`] returns only after the segment holding its
 //! record is durably stored, so an acknowledged request is in the archive.
+//! An urgent record ([`ArchiveWriter::append_urgent`], an interactive
+//! single-operation request) closes its group at once instead of waiting
+//! for the interval.
 //!
 //! **Durability.** A segment is written once, under a fresh `UUIDv7` key,
 //! with one atomic put (a staged file renamed into place and fsynced on
@@ -126,6 +129,7 @@ struct Pending {
     workspace_id: WorkspaceId,
     received_at: Timestamp,
     bytes: usize,
+    urgent: bool,
     _permit: OwnedSemaphorePermit,
     done: oneshot::Sender<Result<ArchivedRecord, BlobError>>,
 }
@@ -165,13 +169,28 @@ impl ArchiveWriter {
     /// Archives `record`, waiting for buffer space if needed, and returns
     /// once it is durably stored.
     pub async fn append(&self, record: ArchiveRecord) -> Result<ArchivedRecord, BlobError> {
+        self.append_with(record, false).await
+    }
+
+    /// Archives `record` like [`append`](Self::append), and writes its
+    /// group at once instead of waiting for more records to group with:
+    /// for interactive requests that carry one operation.
+    pub async fn append_urgent(&self, record: ArchiveRecord) -> Result<ArchivedRecord, BlobError> {
+        self.append_with(record, true).await
+    }
+
+    async fn append_with(
+        &self,
+        record: ArchiveRecord,
+        urgent: bool,
+    ) -> Result<ArchivedRecord, BlobError> {
         let (envelope, bytes, permits) = self.prepare(&record)?;
         let sender = self.sender()?;
         let permit = Arc::clone(&self.budget)
             .acquire_many_owned(permits)
             .await
             .map_err(|_| BlobError::ShuttingDown)?;
-        Self::submit(sender, record, envelope, bytes, permit).await
+        Self::submit(sender, record, envelope, bytes, urgent, permit).await
     }
 
     /// Archives `record` like [`append`](Self::append), but fails with
@@ -185,7 +204,7 @@ impl ArchiveWriter {
                 tokio::sync::TryAcquireError::Closed => BlobError::ShuttingDown,
                 tokio::sync::TryAcquireError::NoPermits => BlobError::Overloaded,
             })?;
-        Self::submit(sender, record, envelope, bytes, permit).await
+        Self::submit(sender, record, envelope, bytes, false, permit).await
     }
 
     fn prepare(&self, record: &ArchiveRecord) -> Result<(Vec<u8>, usize, u32), BlobError> {
@@ -214,6 +233,7 @@ impl ArchiveWriter {
         record: ArchiveRecord,
         envelope: Vec<u8>,
         bytes: usize,
+        urgent: bool,
         permit: OwnedSemaphorePermit,
     ) -> Result<ArchivedRecord, BlobError> {
         let (done, result) = oneshot::channel();
@@ -223,6 +243,7 @@ impl ArchiveWriter {
             received_at: record.envelope.received_at,
             body: record.body,
             bytes,
+            urgent,
             _permit: permit,
             done,
         };
@@ -261,13 +282,15 @@ async fn collect(store: BlobStore, config: ArchiveConfig, mut receiver: mpsc::Re
     while let Some(first) = receiver.recv().await {
         let deadline = tokio::time::Instant::now() + config.flush_interval;
         let mut bytes = first.bytes;
+        let mut urgent = first.urgent;
         let mut group = vec![first];
-        while bytes < config.max_group_bytes && group.len() < config.max_group_records {
+        while !urgent && bytes < config.max_group_bytes && group.len() < config.max_group_records {
             tokio::select! {
                 biased;
                 next = receiver.recv() => match next {
                     Some(pending) => {
                         bytes += pending.bytes;
+                        urgent = pending.urgent;
                         group.push(pending);
                     }
                     None => break,
@@ -513,6 +536,33 @@ mod tests {
         assert!(listed.iter().all(|key| keys::workspace_of(key) == Some(a)));
         assert!(listed.iter().any(|key| key.contains("/2026/10/27/17/")));
         assert!(listed.iter().any(|key| key.contains("/2026/10/27/18/")));
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn urgent_records_close_their_group_at_once() {
+        let store = BlobStore::in_memory();
+        let writer = ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                // Far beyond the test's run time: only urgency triggers.
+                flush_interval: Duration::from_secs(3_600),
+                ..config("n")
+            },
+        );
+        let workspace = WorkspaceId::new_v7();
+        let archived = tokio::time::timeout(
+            Duration::from_secs(10),
+            writer.append_urgent(record(workspace, Timestamp::now(), b"single")),
+        )
+        .await
+        .expect("an urgent record is written without waiting for the interval")
+        .unwrap();
+        let read = store
+            .read_archive_segment(&archived.segment_key)
+            .await
+            .unwrap();
+        assert_eq!(&read[0].body[..], b"single");
         writer.shutdown().await;
     }
 
