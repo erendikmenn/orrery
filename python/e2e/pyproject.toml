@@ -12,6 +12,9 @@ dependencies = [
     "opentelemetry-sdk==1.45.1",
     "opentelemetry-exporter-otlp-proto-http==1.45.1",
     "opentelemetry-exporter-otlp-proto-grpc==1.45.1",
+    # The OpenAI-compatible client the traced LLM tests call OpenRouter
+    # with, through langsmith's wrap_openai.
+    "openai==3.40.0",
 ]
 
 [build-system]

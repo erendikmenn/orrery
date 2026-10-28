@@ -8,3 +8,9 @@ SDKs against a running orrery and make real LLM calls through OpenRouter.
   never printed or written anywhere.
 - `ORRERY_TEST_MODEL` overrides the default model
   (`anthropic/claude-haiku-5.5`). Keep token usage tiny.
+- The suite talks only to the orrery under test: it removes every
+  `LANGSMITH_*` and `LANGCHAIN_*` variable from its own environment and
+  from the processes it starts, so a LangSmith key in your shell is never
+  sent anywhere.
+- Runs are read back through orrery's LangSmith-compatible API with the
+  SDK's own `read_run`.

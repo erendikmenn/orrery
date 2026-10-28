@@ -2,6 +2,13 @@ import os
 
 import pytest
 
+from orrery_e2e.langsmith import clean_environment
+
+# The suite must only ever talk to the orrery under test: drop the
+# shell's LangSmith settings (keys, endpoints, projects) before the SDK
+# reads and caches them.
+clean_environment()
+
 
 @pytest.fixture
 def orrery_endpoint() -> str:

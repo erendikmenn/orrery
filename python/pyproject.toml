@@ -18,6 +18,11 @@ known-first-party = ["orrery_worker", "orrery_e2e"]
 addopts = ["--import-mode=importlib", "--strict-markers", "-m", "not e2e"]
 testpaths = ["worker/tests", "e2e/tests", "tools/tests"]
 markers = ["e2e: needs a running orrery (run with `just e2e`)"]
+filterwarnings = [
+    # Raised by importing langsmith.wrappers (langsmith 0.14.13), not by
+    # anything the tests call.
+    "ignore:langsmith.wrappers._openai_agents is deprecated:DeprecationWarning",
+]
 
 [tool.mypy]
 python_version = "3.12"
