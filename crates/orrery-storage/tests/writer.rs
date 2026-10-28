@@ -295,3 +295,46 @@ async fn inserts_never_go_through_the_servers_async_insert_buffer() {
     assert!(settings.iter().all(|value| value == "0"), "{settings:?}");
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_burst_of_urgent_writes_shares_inserts() {
+    // Single operations close their group at once, but take what is
+    // queued behind them: 200 of them must not become 200 inserts.
+    let db = TestDb::with_writer(WriterConfig {
+        flush_interval: Duration::from_secs(3_600),
+        max_concurrent_inserts: 1,
+        ..WriterConfig::default()
+    })
+    .await;
+    let storage = Arc::new(db.storage.clone());
+    let scope = scope();
+    let tasks: Vec<_> = (0..200)
+        .map(|i| {
+            let storage = Arc::clone(&storage);
+            tokio::spawn(async move {
+                let mut batch =
+                    WriteBatch::of_events(scope, vec![named_start(scope, &format!("r{i}"))]);
+                batch.urgent = true;
+                storage.write(batch).await.unwrap();
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+    db.raw.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let inserts: u64 = db
+        .raw
+        .query(
+            "SELECT count() FROM system.query_log \
+             WHERE type = 'QueryFinish' AND query_kind = 'Insert' \
+               AND has(tables, ?) AND event_date >= yesterday()",
+        )
+        .bind(format!("{}.run_events", db.name))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(inserts <= 40, "{inserts} inserts for 200 writes");
+    db.drop().await;
+}

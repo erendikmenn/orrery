@@ -214,27 +214,63 @@ impl EventWriter {
     }
 }
 
+/// The writes collected for one insert.
+struct Group {
+    writes: Vec<Pending>,
+    rows: usize,
+    bytes: usize,
+    urgent: bool,
+}
+
+impl Group {
+    fn new(first: Pending) -> Self {
+        Self {
+            rows: first.rows,
+            bytes: first.bytes,
+            urgent: first.batch.urgent,
+            writes: vec![first],
+        }
+    }
+
+    fn add(&mut self, pending: Pending) {
+        self.rows += pending.rows;
+        self.bytes += pending.bytes;
+        self.urgent |= pending.batch.urgent;
+        self.writes.push(pending);
+    }
+
+    fn is_full(&self, config: &WriterConfig) -> bool {
+        self.rows >= config.max_batch_rows || self.bytes >= config.max_batch_bytes
+    }
+}
+
 /// Collects pending writes into groups and dispatches their inserts.
+///
+/// A group closes when it is full or `flush_interval` after its first
+/// write. An urgent write (a single operation sent from the traced code)
+/// closes it without waiting for the interval, but still takes every
+/// write already queued, so a burst of single operations becomes a few
+/// inserts instead of one each. While a closed group waits for an insert
+/// slot it keeps taking queued writes, up to its limits.
 async fn collect(client: Client, config: WriterConfig, mut receiver: mpsc::Receiver<Pending>) {
     let slots = Arc::new(Semaphore::new(config.max_concurrent_inserts.max(1)));
     let mut inserts = JoinSet::new();
     let config = Arc::new(config);
     while let Some(first) = receiver.recv().await {
         let deadline = tokio::time::Instant::now() + config.flush_interval;
-        let mut rows = first.rows;
-        let mut bytes = first.bytes;
-        let mut urgent = first.batch.urgent;
-        let mut group = vec![first];
-        while !urgent && rows < config.max_batch_rows && bytes < config.max_batch_bytes {
+        let mut group = Group::new(first);
+        while !group.is_full(&config) {
+            if group.urgent {
+                match receiver.try_recv() {
+                    Ok(pending) => group.add(pending),
+                    Err(_) => break,
+                }
+                continue;
+            }
             tokio::select! {
                 biased;
                 next = receiver.recv() => match next {
-                    Some(pending) => {
-                        rows += pending.rows;
-                        bytes += pending.bytes;
-                        urgent = pending.batch.urgent;
-                        group.push(pending);
-                    }
+                    Some(pending) => group.add(pending),
                     None => break,
                 },
                 () = tokio::time::sleep_until(deadline) => break,
@@ -242,14 +278,29 @@ async fn collect(client: Client, config: WriterConfig, mut receiver: mpsc::Recei
         }
         // Reap finished inserts so the set does not grow.
         while inserts.try_join_next().is_some() {}
-        let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
+        let acquire = Arc::clone(&slots).acquire_owned();
+        tokio::pin!(acquire);
+        let slot = loop {
+            if group.is_full(&config) {
+                break (&mut acquire).await;
+            }
+            tokio::select! {
+                biased;
+                slot = &mut acquire => break slot,
+                next = receiver.recv() => match next {
+                    Some(pending) => group.add(pending),
+                    None => break (&mut acquire).await,
+                },
+            }
+        };
+        let Ok(slot) = slot else {
             break;
         };
         let client = client.clone();
         let config = Arc::clone(&config);
         inserts.spawn(async move {
             let _slot = slot;
-            store_group(&client, &config, group).await;
+            store_group(&client, &config, group.writes).await;
         });
     }
     // The channel closed (shutdown) and every queued write was taken:

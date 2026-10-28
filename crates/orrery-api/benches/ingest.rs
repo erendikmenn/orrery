@@ -11,9 +11,11 @@
 //!
 //! Scenarios: requests of 100 operations (the SDK's `size_limit`; a
 //! root and a child run, each with a post and a patch, per trace) with
-//! small payloads at several concurrency levels, and requests of 20
+//! small payloads at several concurrency levels, requests of 20
 //! operations whose inputs and outputs sit just below and just above the
-//! 64 KiB offload threshold.
+//! 64 KiB offload threshold, and single operations (`POST /runs`, which
+//! the SDKs send without batching, urgent in both group commits) from 64
+//! and 256 clients.
 //!
 //! ```sh
 //! just dev-up
@@ -128,7 +130,8 @@ impl Rng {
 #[derive(Clone, Copy)]
 struct Scenario {
     name: &'static str,
-    /// Traces per request (each is 4 operations).
+    /// Traces per request (each is 4 operations); 0 for single
+    /// operations (`POST /runs`).
     traces: usize,
     /// Characters of text in each run's inputs and in its outputs.
     payload: usize,
@@ -136,16 +139,47 @@ struct Scenario {
     requests: usize,
 }
 
+impl Scenario {
+    const fn operations_per_request(&self) -> usize {
+        if self.traces == 0 { 1 } else { self.traces * 4 }
+    }
+}
+
 struct Body {
+    path: &'static str,
     content_type: String,
+    content_encoding: Option<&'static str>,
     compressed: Bytes,
     decoded_bytes: usize,
+}
+
+/// One `POST /runs` body: a root run's create, as `create_run` sends it
+/// without batching.
+fn single_body(rng: &mut Rng, scenario: Scenario) -> Body {
+    let id = RunId::new_v7();
+    let start = Timestamp::now().saturating_add_micros(-1_000_000);
+    let body = json!({
+        "id": id.to_string(), "name": "agent", "run_type": "chain",
+        "start_time": start.to_rfc3339(), "session_name": "bench",
+        "inputs": {"messages": [{"role": "user", "content": rng.text(scenario.payload)}]},
+    });
+    let bytes = serde_json::to_vec(&body).unwrap();
+    Body {
+        path: "/langsmith/runs",
+        content_type: "application/json".to_owned(),
+        content_encoding: None,
+        decoded_bytes: bytes.len(),
+        compressed: Bytes::from(bytes),
+    }
 }
 
 /// One SDK-like multipart request: `traces` traces of a chain root and an
 /// llm child, every run sent as a post (with inputs) and a patch (with
 /// outputs and token usage).
 fn body(rng: &mut Rng, scenario: Scenario) -> Body {
+    if scenario.traces == 0 {
+        return single_body(rng, scenario);
+    }
     let mut multipart = Multipart::new();
     let now = Timestamp::now();
     for _ in 0..scenario.traces {
@@ -188,7 +222,9 @@ fn body(rng: &mut Rng, scenario: Scenario) -> Body {
     let content_type = multipart.content_type();
     let decoded = multipart.finish();
     Body {
+        path: "/langsmith/runs/multipart",
         content_type,
+        content_encoding: Some("zstd"),
         compressed: Bytes::from(zstd(&decoded)),
         decoded_bytes: decoded.len(),
     }
@@ -237,12 +273,13 @@ async fn run(
                 let Some(body) = bodies.get(index) else {
                     return latencies;
                 };
-                let request = hyper::Request::post(&*url)
+                let mut request = hyper::Request::post(format!("{url}{}", body.path))
                     .header("x-api-key", &*key)
-                    .header("content-type", &body.content_type)
-                    .header("content-encoding", "zstd")
-                    .body(Full::new(body.compressed.clone()))
-                    .unwrap();
+                    .header("content-type", &body.content_type);
+                if let Some(encoding) = body.content_encoding {
+                    request = request.header("content-encoding", encoding);
+                }
+                let request = request.body(Full::new(body.compressed.clone())).unwrap();
                 let sent = Instant::now();
                 let response = client.request(request).await.unwrap();
                 let status = response.status();
@@ -261,7 +298,7 @@ async fn run(
     Report {
         elapsed,
         requests: bodies.len(),
-        operations: bodies.len() * scenario.traces * 4,
+        operations: bodies.len() * scenario.operations_per_request(),
         decoded: bodies.iter().map(|b| b.decoded_bytes).sum(),
         compressed: bodies.iter().map(|b| b.compressed.len()).sum(),
         latencies,
@@ -371,12 +408,22 @@ fn main() {
         });
     }
 
-    println!("## LangSmith multipart ingest over HTTP (zstd)\n");
+    for clients in [64, 256] {
+        scenarios.push(Scenario {
+            name: "single operations (POST /runs, 0.5 KB inputs)",
+            traces: 0,
+            payload: 512,
+            concurrency: clients,
+            requests: clients * per_client,
+        });
+    }
+
+    println!("## LangSmith ingest over HTTP (multipart with zstd, and POST /runs)\n");
     println!(
         "| Scenario | Clients | Ops/request | Requests | Seconds | Requests/s | Ops/s | Decoded MB/s | Sent MB/s | p50 ms | p99 ms |"
     );
     println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    let url: Arc<str> = format!("http://{addr}/langsmith/runs/multipart").into();
+    let url: Arc<str> = format!("http://{addr}").into();
     let key: Arc<str> = key.into();
     let mut rng = Rng(0x0dd5_eed5_1234_5678);
     for scenario in scenarios {
@@ -394,7 +441,7 @@ fn main() {
             "| {} | {} | {} | {} | {:.2} | {:.0} | {:.0} | {:.1} | {:.1} | {:.1} | {:.1} |",
             scenario.name,
             scenario.concurrency,
-            scenario.traces * 4,
+            scenario.operations_per_request(),
             report.requests,
             seconds,
             report.requests as f64 / seconds,

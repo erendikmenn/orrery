@@ -62,6 +62,9 @@ fn env_or(name: &str, default: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     GroupCommit,
+    /// The group-commit writer with every write urgent, as single
+    /// operations (`POST /runs`, one-span OTLP exports) are.
+    Urgent,
     AsyncInsert,
     SyncPerRequest,
 }
@@ -70,6 +73,7 @@ impl Mode {
     fn name(self) -> &'static str {
         match self {
             Self::GroupCommit => "group-commit writer",
+            Self::Urgent => "group-commit writer, urgent writes",
             Self::AsyncInsert => "ClickHouse async_insert (wait)",
             Self::SyncPerRequest => "one INSERT per request",
         }
@@ -139,10 +143,11 @@ async fn ingest(
                     // events: each event alone).
                     for chunk in events.chunks(batch.max(1) as usize) {
                         let count = chunk.len() as u64;
-                        let batch = WriteBatch::of_events(workload.scope, chunk.to_vec());
+                        let mut batch = WriteBatch::of_events(workload.scope, chunk.to_vec());
+                        batch.urgent = mode == Mode::Urgent;
                         let sent = Instant::now();
                         let result = match mode {
-                            Mode::GroupCommit => storage.write(batch).await,
+                            Mode::GroupCommit | Mode::Urgent => storage.write(batch).await,
                             Mode::AsyncInsert => storage.insert_unbatched(&batch, true).await,
                             Mode::SyncPerRequest => storage.insert_unbatched(&batch, false).await,
                         };
@@ -300,6 +305,22 @@ async fn main() {
             print_row(producers, mode, &report, active_parts(&name).await);
             drop_database(&name).await;
         }
+    }
+
+    // Single operations: one-event urgent writes, as `POST /runs` and
+    // one-span OTLP exports send them.
+    println!("\n## Single-operation writes ({compare_events} events, one per request)\n");
+    println!(
+        "| Producers | Strategy | Events | Seconds | Events/s | Request p50 ms | Request p99 ms | Failed requests | Active parts after |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    for producers in [64, 256] {
+        let (name, storage) = fresh_storage().await;
+        let count = compare_events.min(20_000);
+        let report = ingest(&storage, &workload(), Mode::Urgent, count, producers, 1).await;
+        storage.shutdown().await;
+        print_row(producers, Mode::Urgent, &report, active_parts(&name).await);
+        drop_database(&name).await;
     }
 
     let (name, storage) = fresh_storage().await;

@@ -11,7 +11,9 @@
 //! record is durably stored, so an acknowledged request is in the archive.
 //! An urgent record ([`ArchiveWriter::append_urgent`], an interactive
 //! single-operation request) closes its group at once instead of waiting
-//! for the interval.
+//! for the interval, with every record already queued; a closed group
+//! waiting for a write slot keeps taking queued records, so a burst of
+//! single operations becomes a few segments, not one each.
 //!
 //! **Durability.** A segment is written once, under a fresh `UUIDv7` key,
 //! with one atomic put (a staged file renamed into place and fsynced on
@@ -284,25 +286,63 @@ async fn collect(store: BlobStore, config: ArchiveConfig, mut receiver: mpsc::Re
         let mut bytes = first.bytes;
         let mut urgent = first.urgent;
         let mut group = vec![first];
-        while !urgent && bytes < config.max_group_bytes && group.len() < config.max_group_records {
-            tokio::select! {
-                biased;
-                next = receiver.recv() => match next {
-                    Some(pending) => {
-                        bytes += pending.bytes;
-                        urgent = pending.urgent;
-                        group.push(pending);
-                    }
-                    None => break,
-                },
-                () = tokio::time::sleep_until(deadline) => break,
+        let full = |bytes: usize, records: usize| {
+            bytes >= config.max_group_bytes || records >= config.max_group_records
+        };
+        while !full(bytes, group.len()) {
+            // An urgent record closes the group without waiting for the
+            // interval, but takes every record already queued.
+            let next = if urgent {
+                match receiver.try_recv() {
+                    Ok(pending) => Some(pending),
+                    Err(_) => break,
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    next = receiver.recv() => match next {
+                        Some(pending) => Some(pending),
+                        None => break,
+                    },
+                    () = tokio::time::sleep_until(deadline) => break,
+                }
+            };
+            if let Some(pending) = next {
+                bytes += pending.bytes;
+                urgent |= pending.urgent;
+                group.push(pending);
             }
         }
         // Reap finished writes so the set does not grow.
         while writes.try_join_next().is_some() {}
+        // While the group waits for its first write slot, it keeps taking
+        // queued records, up to its limits.
+        let acquire = Arc::clone(&slots).acquire_owned();
+        tokio::pin!(acquire);
+        let first_slot = loop {
+            if full(bytes, group.len()) {
+                break (&mut acquire).await;
+            }
+            tokio::select! {
+                biased;
+                slot = &mut acquire => break slot,
+                next = receiver.recv() => match next {
+                    Some(pending) => {
+                        bytes += pending.bytes;
+                        group.push(pending);
+                    }
+                    None => break (&mut acquire).await,
+                },
+            }
+        };
+        let mut first_slot = Some(first_slot);
         for segment in split(group) {
             // The semaphore is never closed, so this always succeeds.
-            let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
+            let slot = match first_slot.take() {
+                Some(slot) => slot,
+                None => Arc::clone(&slots).acquire_owned().await,
+            };
+            let Ok(slot) = slot else {
                 fail(segment, &BlobError::ShuttingDown);
                 continue;
             };
@@ -563,6 +603,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(&read[0].body[..], b"single");
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_urgent_records_shares_segments() {
+        let store = BlobStore::in_memory();
+        let writer = Arc::new(ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                flush_interval: Duration::from_secs(3_600),
+                max_concurrent_puts: 1,
+                ..config("n")
+            },
+        ));
+        let workspace = WorkspaceId::new_v7();
+        let tasks: Vec<_> = (0..100)
+            .map(|_| {
+                let writer = Arc::clone(&writer);
+                let record = record(workspace, Timestamp::now(), b"single");
+                tokio::spawn(async move { writer.append_urgent(record).await.unwrap() })
+            })
+            .collect();
+        let mut keys = BTreeSet::new();
+        for task in tasks {
+            keys.insert(task.await.unwrap().segment_key);
+        }
+        // Each urgent record closed its group at once, but took the
+        // records queued behind it: not one segment per record.
+        assert!(keys.len() <= 10, "{} segments for 100 records", keys.len());
         writer.shutdown().await;
     }
 

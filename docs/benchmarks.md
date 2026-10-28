@@ -87,6 +87,22 @@ the group-commit writer's throughput varied by under 10 %, while
 `async_insert` at 2,048 producers has measured from 26,000 to 124,000
 events/s (its flush is adaptive and server-wide).
 
+### Single-operation writes
+
+20,000 one-event writes, every one urgent as single operations are
+(`POST /runs`, `PATCH /runs/{id}`, one-span OTLP exports): it closes its
+group at once, with every write queued behind it, and a closed group keeps
+taking queued writes while it waits for an insert slot.
+
+| Producers | Events/s | Request p50 ms | Request p99 ms |
+| --- | --- | --- | --- |
+| 64 | 1,842 | 34 | 57 |
+| 256 | 8,392 | 27 | 53 |
+
+Before urgent writes shared groups, each was its own insert: through
+HTTP, single operations topped out at about 134 requests/s whatever the
+number of clients (below).
+
 ### Ingest through the group-commit writer
 
 1,000,000 events (500,000 runs, 125,000 traces) from 2,048 producers in
@@ -209,6 +225,18 @@ Two runs; their throughput differed by under 3 %. The second:
 | large, 70 KiB (offloaded) | 16 | 20 | 480 | 7 | 147 | 10.7 | 2.1 | 2,216 | 3,356 |
 | large, 70 KiB, blob store in memory | 16 | 20 | 480 | 52 | 1,042 | 75.7 | 14.6 | 309 | 325 |
 
+Single operations (`POST /runs` with a create of 0.5 KB inputs, no
+compression), measured after inserts stopped going through ClickHouse's
+async-insert buffer, before and after urgent writes started sharing
+groups ([above](#single-operation-writes)):
+
+| Workload | Clients | Requests | Requests/s | p50 ms | p99 ms |
+| --- | --- | --- | --- | --- | --- |
+| single, one insert and one segment each | 64 | 1,920 | 134 | 447 | 939 |
+| single, one insert and one segment each | 256 | 7,680 | 133 | 1,887 | 3,153 |
+| single, sharing groups | 64 | 1,920 | 997 | 62 | 91 |
+| single, sharing groups | 256 | 7,680 | 1,374 | 176 | 412 |
+
 The first run measured 74,771 operations/s at 256 clients (p50 335 ms, p99
 549 ms) and 145 operations/s for offloaded payloads on the file store. A
 third run with 1,024 clients (8 requests each, 819,200 operations) reached
@@ -238,10 +266,16 @@ to the trace store writer's own ceiling measured above.
   [data model 8.3](contracts/data-model.md#83-blob-key-layout).
 - **Inline payloads up to the threshold are cheap.** At 60 KiB per field,
   16 clients ingest 73 MB/s of decoded JSON at the small requests' latency.
-- **Single operations do not wait.** `POST /runs` and `PATCH /runs/{id}`
-  (what the SDKs send without auto-batching, from the traced code itself)
-  close both group commits at once, so they are not held for the 250 ms
-  interval; the benchmark measures batches only.
+- **Single operations do not wait, and share inserts.** `POST /runs` and
+  `PATCH /runs/{id}` (what the SDKs send without auto-batching, from the
+  traced code itself) close both group commits at once, so they are not
+  held for the 250 ms interval. They used to close them alone, one
+  ClickHouse insert and one archive segment per request, which capped
+  them at about 134 requests/s however many clients sent (and at about
+  40 while inserts also went through ClickHouse's async-insert buffer).
+  Taking the writes queued behind them, and collecting while a group
+  waits for an insert slot, lifts that to 997 requests/s from 64 clients
+  and 1,374 from 256, at p50 62 and 176 ms.
 
 ## OTLP ingest over HTTP and gRPC
 

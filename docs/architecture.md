@@ -328,7 +328,10 @@ sequenceDiagram
   turns into 429/503. A single-operation request (`POST /runs`,
   `PATCH /runs/{id}`, sent from the traced code itself when the SDK does
   not batch) is urgent: it closes its archive group and its insert group
-  at once instead of waiting up to 250 ms. Client-side batching was measured against
+  at once instead of waiting up to 250 ms, taking every write already
+  queued behind it, and a closed group keeps taking queued writes while
+  it waits for an insert slot, so concurrent single operations share
+  inserts and segments instead of costing one each. Client-side batching was measured against
   ClickHouse `async_insert` and one insert per request: it sustains more
   events per second with a steadier p99 under load, and it is the batching
   the raw archive needs anyway ([benchmarks](benchmarks.md)). orrery's
