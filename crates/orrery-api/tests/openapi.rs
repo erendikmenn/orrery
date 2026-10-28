@@ -375,6 +375,7 @@ async fn every_response_matches_the_contract() {
         seen: Mutex::new(BTreeMap::new()),
     };
     let (get, post, patch, delete) = (Method::GET, Method::POST, Method::PATCH, Method::DELETE);
+    let put = Method::PUT;
     let missing = uuid::Uuid::now_v7().to_string();
 
     // Workspaces.
@@ -784,6 +785,53 @@ async fn every_response_matches_the_contract() {
             "{invalid}"
         );
     }
+
+    // Feedback configs.
+    let route = "/feedback-configs/{feedback_key}";
+    let stored = r
+        .ok(
+            put.clone(),
+            route,
+            "/feedback-configs/verdict",
+            Some(&json!({"config": {"type": "categorical", "categories": [
+                {"value": 1, "label": "Pass"}, {"value": 0, "label": "Fail"}]},
+                "is_lower_score_better": false})),
+        )
+        .await;
+    assert_eq!(stored["config"]["categories"][0]["label"], "Fail");
+    r.ok(
+        put.clone(),
+        route,
+        "/feedback-configs/notes",
+        Some(&json!({"config": {"type": "freeform"}})),
+    )
+    .await;
+    for body in [
+        json!({"config": {"type": "categorical", "categories": [{"value": 1}]}}),
+        json!({"config": {"type": "unknown"}}),
+        json!({}),
+    ] {
+        assert_eq!(
+            r.status(put.clone(), route, "/feedback-configs/bad", Some(&body))
+                .await,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    let configs = r
+        .ok(get.clone(), "/feedback-configs", "/feedback-configs", None)
+        .await;
+    assert_eq!(configs["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        r.status(delete.clone(), route, "/feedback-configs/notes", None)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(delete.clone(), route, "/feedback-configs/notes", None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
 
     // Feedback: on a run (setting its key's config), a thread, the
     // project; then reads, lists, a change and a delete.

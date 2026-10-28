@@ -758,6 +758,12 @@ paths:
       tags: [Feedback configs]
       operationId: putFeedbackConfig
       summary: Create or replace a feedback config
+      description: >-
+        New feedback on the key must fit the config; feedback stored
+        before keeps its values. A continuous config may bound its scores
+        (`min` < `max`) and label points within them; a categorical one
+        has at least two categories with distinct values and labels and no
+        bounds; a freeform one has neither.
       requestBody:
         required: true
         content:
@@ -779,6 +785,7 @@ paths:
       tags: [Feedback configs]
       operationId: deleteFeedbackConfig
       summary: Delete a feedback config
+      description: 409 while an annotation queue's rubric uses it.
       responses:
         '204':
           description: Deleted.

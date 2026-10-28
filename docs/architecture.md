@@ -133,8 +133,7 @@ the SDKs reach it, end-to-end tests.
 | Costs from model prices (seed rows, `orrery admin sync-prices`, `/api/v1/model-prices`), token and cost rollups | Built |
 | Reads: `/api/v1` workspaces, projects, runs (query, detail, payloads, attachments), traces, threads, stats, API keys; LangSmith sessions, `GET /runs/{id}`, `POST /runs/query`, attachment downloads | Built |
 | `orrery replay`, `/metrics`, request ids, JSON logs, `/healthz`, `/readyz`, roles, admin commands | Built |
-| Feedback: LangSmith `/feedback` and orrery's `/api/v1/feedback` (create, read, list, update, delete), checks against feedback configs, feedback filters and stats on runs and projects | Built |
-| orrery's `/api/v1/feedback-configs` | Planned (501) |
+| Feedback: LangSmith `/feedback` and orrery's `/api/v1/feedback` (create, read, list, update, delete), feedback configs (`/api/v1/feedback-configs`) and the checks of feedback against them, feedback filters and stats on runs and projects | Built |
 | Datasets, examples, experiments, `evaluate()` | Planned (501); Postgres schema built |
 | Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`), worker API, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the crate is a stub, the worker API answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |

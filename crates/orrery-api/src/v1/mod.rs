@@ -11,6 +11,7 @@
 pub mod api_keys;
 pub mod extract;
 pub mod feedback;
+pub mod feedback_configs;
 pub mod model_prices;
 pub mod projects;
 pub mod runs;
@@ -129,9 +130,17 @@ fn table() -> Routes {
         .serve(get, "/feedback/{feedback_id}", feedback::get)
         .serve(patch, "/feedback/{feedback_id}", feedback::update)
         .serve(delete, "/feedback/{feedback_id}", feedback::delete)
-        .later(get, "/feedback-configs")
-        .later(put, "/feedback-configs/{feedback_key}")
-        .later(delete, "/feedback-configs/{feedback_key}")
+        .serve(get, "/feedback-configs", feedback_configs::list)
+        .serve(
+            put,
+            "/feedback-configs/{feedback_key}",
+            feedback_configs::put,
+        )
+        .serve(
+            delete,
+            "/feedback-configs/{feedback_key}",
+            feedback_configs::delete,
+        )
         .later(get, "/datasets")
         .later(post, "/datasets")
         .later(get, "/datasets/{dataset_id}")
