@@ -240,14 +240,14 @@ milestones add.
 | `ORRERY_DATABASE_MAX_CONNECTIONS` | Postgres pool size | `10` |
 | `ORRERY_MIGRATE` | Apply pending ClickHouse and Postgres migrations at startup | on in the `all` role, off otherwise |
 | `ORRERY_BLOB_URL` | Blob store root: `file://<path>` (created if missing; every write is fsynced before it returns) or `s3://<bucket>[/<prefix>]`, whose region, endpoint (for S3-compatible services) and credentials come from the standard `AWS_*` variables (`AWS_REGION`, `AWS_ENDPOINT_URL`, `AWS_ALLOW_HTTP`, static keys, web identity, ECS and instance credentials) | `file://./.orrery/blobs` |
-| `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener; *validated* | `127.0.0.1:4317` |
+| `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener of the `all` and `ingest` roles | `127.0.0.1:4317` |
 | `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption; *validated* | none (required once a credential is stored) |
-| `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused on other listeners ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
+| `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused unless `ORRERY_LISTEN` and, in the roles that serve it, `ORRERY_OTLP_GRPC_LISTEN` are loopback addresses ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
 | `ORRERY_WORKER_TOKEN` | Shared secret for the worker API, at least 32 characters; required in the `api` role; *validated* | generated per process in `all` mode |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
 | `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads, and an `ingest` process needs it to list attachments in `GET /langsmith/runs/{id}` | generated per process in `all` mode |
-| `ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES` | The largest request body as sent, and what it may decompress to (413 beyond either) | 64 MiB, 256 MiB |
+| `ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES` | The largest request body as sent (an OTLP/gRPC message frame included), and what it may decompress to (413, gRPC `RESOURCE_EXHAUSTED`, beyond either) | 64 MiB, 256 MiB |
 | `ORRERY_INGEST_BUFFER_BYTES`, `ORRERY_INGEST_BUFFER_WAIT_MS` | Memory the ingest requests in flight may hold together (raw bodies and decoded JSON; at least the body limit plus twice the decoded limit), and how long a request waits for room before it is answered 429 | 1 GiB, `5000` |
 | `ORRERY_INGEST_MAX_START_AGE_DAYS`, `ORRERY_INGEST_MAX_START_AHEAD_HOURS` | The accepted window of run start times around the receive time ([data model 3.1](contracts/data-model.md#31-run-identity)) | `400`, `24` |
 | `ORRERY_INGEST_IDENTITY_CACHE_RUNS` | Run identities cached per process (duplicate creates, updates without project) | `262144` |
@@ -275,9 +275,10 @@ segment keys carry a node id: `$HOSTNAME` (the pod name on Kubernetes)
 lowercased with other characters than `[a-z0-9-]` replaced, else
 `orrery-` and 8 random hex digits.
 
-On SIGTERM or Ctrl-C the HTTP server stops taking requests, then the
-archive writer and the storage writer store every buffered write, and the
-Postgres pool closes, before the process exits.
+On SIGTERM or Ctrl-C the HTTP server and the OTLP gRPC server stop taking
+requests and finish the ones in flight (either failing stops both), then
+the archive writer and the storage writer store every buffered write, and
+the Postgres pool closes, before the process exits.
 
 ## 5. Request flows
 
@@ -392,21 +393,63 @@ sequenceDiagram
 - Endpoints: `POST /v1/traces` (the standard OTLP/HTTP path, so
   `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:8484` works),
   `POST /langsmith/otel/v1/traces` (where the LangSmith SDK's OTel mode sends),
-  and the gRPC `TraceService/Export` on `ORRERY_OTLP_GRPC_LISTEN`.
-- Auth: `x-api-key` (what the LangSmith OTel exporter sends) or
-  `Authorization: Bearer` (common for OTel exporters and Collectors), on both
-  OTLP paths, including `/langsmith/otel/v1/traces`. Project: the `Langsmith-Project`
-  header, else a resource attribute (`langsmith.project`, `orrery.project`),
-  else `default`.
-- A completed OTel span becomes a single event that carries every field. If an
-  SDK later sends in-progress spans (our future heartbeat processor), they map
-  to `start`/`heartbeat` events of the same run.
+  and the gRPC `TraceService/Export` on `ORRERY_OTLP_GRPC_LISTEN`. HTTP
+  bodies are protobuf (`application/x-protobuf`) or OTLP/JSON
+  (`application/json`), any other type is 415; `Content-Encoding` gzip or
+  zstd (others 415); gRPC messages may be compressed with gzip or zstd
+  (`grpc-encoding`; others `UNIMPLEMENTED`).
+- Auth: `x-api-key` (what the LangSmith OTel exporter sends, empty without
+  a key) or `Authorization: Bearer` (common for OTel exporters and
+  Collectors), on both OTLP paths and as gRPC metadata. The workspace
+  header is `X-Workspace-Id` (`X-Tenant-Id` on `/langsmith/otel/v1/traces`).
+  Project: span attribute `langsmith.trace.session_id` or `session_name`,
+  else the `Langsmith-Project` header, else a resource attribute
+  (`langsmith.project`, `orrery.project`), else `default`
+  ([data model 3.1](contracts/data-model.md#31-run-identity)).
+- **One pipeline.** OTLP requests take the LangSmith path's steps and
+  limits ([section 5.1](#51-langsmith-sdk-ingest)): the raw body is read
+  within `ORRERY_INGEST_MAX_BODY_BYTES` and the process-wide memory budget
+  (gRPC included: the message is read from the HTTP/2 stream like an HTTP
+  body, not buffered by the gRPC library), decompressed as a stream within
+  the decoded limit, decoded and normalized on the blocking pool, then
+  offloaded, archived as received and written through both group commits.
+  A request with a single span closes its groups at once (a
+  `SimpleSpanProcessor` exports from the traced code path).
+- **Decoding** is lenient where producers are: text fields are read as
+  bytes and decoded with U+FFFD (prost would refuse the whole request for
+  one invalid UTF-8 string; the Collector does not validate either), and
+  OTLP/JSON accepts what the Collector accepts (snake_case keys, enum names,
+  64-bit integers as numbers or strings, base64 ids). prost's recursion
+  limit bounds nested attribute values.
+- **Mapping:** a completed span becomes a single `end` event that carries
+  every field; a span without an end time becomes a `start` event, so an
+  SDK that later sends in-progress spans (our future heartbeat processor)
+  shows open runs; heartbeats will map to `heartbeat` events of the same
+  run.
 - Normalization rules are data-driven and versioned (the GenAI conventions are
-  still "Development" status and churn). Explicit OpenInference attributes win
-  over inferred ones; the raw attribute map is always kept.
-- Backpressure: per-workspace buffer limits; over budget, HTTP returns 429/503
-  with `Retry-After` and gRPC returns `UNAVAILABLE` with `RetryInfo`. Request
-  size limit follows the OTLP recommendation (64 MiB, configurable).
+  still "Development" status and churn; their attributes moved to their own
+  repository in 2026). LangSmith's own attributes win over OpenInference's,
+  which win over values inferred from `gen_ai.*`; the raw attribute map is
+  always kept (long strings cut to 8 KiB in the `attributes` column, whole
+  in the archive). The rules are tested against exports captured from the
+  instrumentations themselves ([data model 4.1](contracts/data-model.md#41-fields)).
+- **Responses** follow the OTLP specification: 200 (gRPC `OK`) with an
+  `ExportTraceServiceResponse` whose `partial_success` counts the spans
+  that were not stored and says why without request contents (invalid ids,
+  a field of the wrong type, an unknown session id, a start time outside
+  the window); a `google.rpc.Status` body in the request's encoding for a
+  request refused as a whole: 400 / `INVALID_ARGUMENT` for an unreadable
+  body, 401 / `UNAUTHENTICATED`, 403 / `PERMISSION_DENIED`, 413 /
+  `RESOURCE_EXHAUSTED`. A store that fails or is unavailable is 503 /
+  `UNAVAILABLE`, not 500, because OTLP clients do not retry a 500 and a
+  retried export merges idempotently.
+- Backpressure: the process-wide memory budget; a request that finds no
+  room within `ORRERY_INGEST_BUFFER_WAIT_MS` is answered 429 (HTTP) with
+  `Retry-After`, `UNAVAILABLE` with a `RetryInfo` detail (gRPC), and a
+  full writer buffer or an unavailable store 503 / `UNAVAILABLE` likewise.
+  The request size limit follows the OTLP recommendation (64 MiB,
+  configurable). **Open question:** per-workspace budgets, so one tenant
+  cannot take the whole buffer.
 
 ### 5.3 UI query
 
@@ -542,10 +585,12 @@ bumped by one whenever it would not increase), so it is unique and increasing
 within a process and roughly time-ordered across processes. A request reserves
 a block of `n` values for its `n` operations.
 
-The OTel mapping is aligned with the LangSmith SDK's hybrid mode
-(`trace_id = UUID`, `span_id = run_id[0..8]`): root runs sent through both
-protocols collapse into one; non-root runs cannot, because a span id keeps
-only half of a run id.
+The OTel mapping is aligned with the LangSmith SDK's id mapping
+(`trace_id = UUID`, `span_id = run_id[0..8]`), so a root run whose span
+ids the SDK derived from its UUID collapses with its LangSmith-mode
+self; non-root runs cannot, because a span id keeps only half of a run
+id. The SDK's OTel mode (0.14.13) starts root spans with fresh OTel ids,
+so its runs get ids of their own ([LangSmith compatibility 4.9](contracts/langsmith-compat.md#49-otel-mode)).
 
 ### 6.2 Run events and merge semantics
 
@@ -1077,8 +1122,12 @@ use.
 ### 11.3 OTLP
 
 `POST /v1/traces` and `POST /langsmith/otel/v1/traces` (protobuf and JSON,
-gzip) and gRPC `opentelemetry.proto.collector.trace.v1.TraceService/Export`.
-Metrics and logs are not accepted in v1.
+gzip or zstd) and gRPC `opentelemetry.proto.collector.trace.v1.TraceService/Export`
+(implemented in `orrery-api`'s `otlp` module: tonic serves HTTP/2 and the
+gRPC trailers, the unary call is handled without a generated server so
+ingest gets the message as received; [section 5.2](#52-otlp-ingest)).
+Metrics and logs are not accepted in v1 (`/v1/metrics` and `/v1/logs` are
+not served).
 
 ## 12. UI architecture
 
