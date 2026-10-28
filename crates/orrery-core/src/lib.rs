@@ -7,6 +7,7 @@
 //! this crate.
 
 pub mod api_key;
+pub mod dataset;
 pub mod dotted_order;
 pub mod error;
 pub mod feedback;
