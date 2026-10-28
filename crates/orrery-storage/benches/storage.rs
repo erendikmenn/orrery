@@ -25,6 +25,13 @@
 //! `ORRERY_CLICKHOUSE_URL`, `ORRERY_CLICKHOUSE_USER`,
 //! `ORRERY_CLICKHOUSE_PASSWORD`.
 
+// Benchmark code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,

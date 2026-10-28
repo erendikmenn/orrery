@@ -11,6 +11,13 @@
 //! its common failures, and every other operation to its 501, against
 //! real ClickHouse and Postgres, so code and contract cannot drift.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 // The scenario reads best as one block.
 #![allow(clippy::too_many_lines)]
 

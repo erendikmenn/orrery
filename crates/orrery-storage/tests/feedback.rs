@@ -1,6 +1,13 @@
 //! Feedback writes and reads against the real ClickHouse from
 //! `deploy/docker-compose.yml` (`just test-integration`).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 // Scenario tests read best as one block.
 #![allow(clippy::too_many_lines)]
 

@@ -1,6 +1,14 @@
 //! Liveness and readiness against real ClickHouse, Postgres and a blob
 //! directory.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

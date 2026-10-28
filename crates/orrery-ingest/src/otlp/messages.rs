@@ -443,7 +443,7 @@ mod tests {
                         Json::String(text) => Value::StringValue(Bytes::from(text.clone())),
                         Json::Number(n) => Value::IntValue(n.as_i64().unwrap()),
                         Json::Bool(b) => Value::BoolValue(*b),
-                        _ => unreachable!("test values are scalars"),
+                        _ => panic!("test values are scalars"),
                     }),
                 }),
             })

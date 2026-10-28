@@ -1,6 +1,14 @@
 //! Integration tests of the group-commit writer against the real
 //! ClickHouse from `deploy/docker-compose.yml` (`just test-integration`).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 mod common;
 
 use std::sync::Arc;

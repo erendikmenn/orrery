@@ -5,6 +5,13 @@
 //! page is checked against a plain-Rust evaluation of the same filter over
 //! the reference merge (`MergedRun::merge`).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 #![allow(clippy::too_many_lines)]
 
 mod common;

@@ -7,6 +7,14 @@
 //! variable the test passes without doing anything, since no S3 server is
 //! part of `deploy/docker-compose.yml`.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::sync::Arc;
 
 use bytes::Bytes;

@@ -1,5 +1,13 @@
 //! Signed attachment downloads over HTTP.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -671,7 +671,7 @@ mod tests {
             Json::Bool(flag) => Value::BoolValue(flag),
             Json::Number(n) if n.is_i64() => Value::IntValue(n.as_i64().unwrap()),
             Json::Number(n) => Value::DoubleValue(n.as_f64().unwrap()),
-            _ => unreachable!("test attributes are scalars"),
+            _ => panic!("test attributes are scalars"),
         };
         KeyValue {
             key: Bytes::from(key.to_owned()),

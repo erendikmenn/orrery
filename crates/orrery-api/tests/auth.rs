@@ -4,6 +4,14 @@
 //! extractor produced; every case of `docs/architecture.md` section 7 and
 //! `docs/contracts/langsmith-compat.md` section 2.2 is sent through it.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

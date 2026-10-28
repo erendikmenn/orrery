@@ -113,3 +113,14 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
+# No panics on untrusted input: production code returns errors instead.
+# Test code may panic (clippy.toml allows these in #[test] functions and
+# #[cfg(test)] modules; integration tests, benchmarks and test-support
+# modules allow them at their top).
+expect_used = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"

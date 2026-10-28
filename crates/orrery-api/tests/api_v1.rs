@@ -1,6 +1,13 @@
 //! The orrery API (`/api/v1`, `api/openapi.yaml`) over HTTP, against real
 //! ClickHouse and Postgres.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 // Scenario tests read best as one block.
 #![allow(clippy::too_many_lines)]
 

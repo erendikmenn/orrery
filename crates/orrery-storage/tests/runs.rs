@@ -4,6 +4,13 @@
 //! computes them. Runs against the real ClickHouse from
 //! `deploy/docker-compose.yml` (`just test-integration`).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 // Scenario tests name their runs a, b, c... and read best as one block.
 #![allow(clippy::many_single_char_names, clippy::too_many_lines)]
 

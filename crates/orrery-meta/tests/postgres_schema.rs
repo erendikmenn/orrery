@@ -7,6 +7,14 @@
 //! Connection settings: `ORRERY_DATABASE_URL`, defaulting to
 //! `deploy/.env.example`.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::str::FromStr as _;
 
 use orrery_meta::MIGRATOR;

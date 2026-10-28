@@ -134,7 +134,7 @@ mod tests {
 
     fn object(value: Value) -> Map<String, Value> {
         let Value::Object(map) = value else {
-            unreachable!("a test object")
+            panic!("a test object")
         };
         map
     }

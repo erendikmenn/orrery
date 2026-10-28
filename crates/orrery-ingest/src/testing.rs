@@ -2,6 +2,14 @@
 //! way the SDKs do, for the integration tests and benchmarks of this crate
 //! and the crates above it.
 
+// Test support: failures panic, so a broken test setup stops the test.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::io::Write as _;
 
 use orrery_core::dotted_order::segment_text;

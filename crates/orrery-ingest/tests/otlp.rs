@@ -2,6 +2,13 @@
 //! (`docs/architecture.md` section 5.2, `docs/contracts/data-model.md`
 //! sections 3 and 4).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 // Each test is one scenario from request to stored state.
 #![allow(clippy::too_many_lines)]
 

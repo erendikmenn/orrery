@@ -1,6 +1,13 @@
 //! OTLP/HTTP and OTLP/gRPC ingest over the wire, against real ClickHouse
 //! and Postgres (`docs/architecture.md` sections 5.2 and 11.3).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 // Each test is one scenario over the wire, which reads best as one
 // function.
 #![allow(clippy::too_many_lines)]

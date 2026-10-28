@@ -143,7 +143,7 @@ mod tests {
 
     fn op(kind: OpKind, body: Value) -> RunOp {
         let Value::Object(map) = body else {
-            unreachable!("a test object")
+            panic!("a test object")
         };
         RunOp::decode(kind, map, Some(RunId::new_v7()), false).unwrap()
     }

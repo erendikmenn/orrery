@@ -1,5 +1,13 @@
 //! API keys against a real Postgres.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 mod common;
 
 use common::TestDb;

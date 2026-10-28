@@ -7,6 +7,14 @@
 //! `ORRERY_DATABASE_URL`, defaulting to `deploy/.env.example`. Failures
 //! panic: this module is for tests only.
 
+// Test support: failures panic, so a broken test setup stops the test.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::str::FromStr as _;
 use std::time::Duration;
 

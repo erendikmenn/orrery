@@ -1,6 +1,13 @@
 //! LangSmith ingest against real ClickHouse and Postgres and a file blob
 //! store (`docs/contracts/langsmith-compat.md` sections 2 to 4).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 // Each test is one scenario from request to stored state, which reads
 // best as one function.
 #![allow(clippy::too_many_lines)]

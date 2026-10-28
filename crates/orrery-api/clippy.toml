@@ -24,3 +24,10 @@ disallowed-methods = [
     { path = "orrery_meta::Workspace::scope", reason = "take the scope from the authenticated `Tenant`" },
     { path = "orrery_blob::SignedAttachment::scope", reason = "only the signed-URL download may act on a token's workspace" },
 ]
+
+# The no-panic lints of the workspace (Cargo.toml) apply to production
+# code; #[test] functions and #[cfg(test)] modules may panic.
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true

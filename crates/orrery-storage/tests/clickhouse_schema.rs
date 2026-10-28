@@ -7,6 +7,14 @@
 //! Connection settings: `ORRERY_CLICKHOUSE_URL`, `ORRERY_CLICKHOUSE_USER`,
 //! `ORRERY_CLICKHOUSE_PASSWORD`, defaulting to `deploy/.env.example`.
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use clickhouse::Client;
 use orrery_storage::migrations::{MIGRATIONS, MigrationError, create_database, migrate};
 use serde_json::{Map, Value, json};

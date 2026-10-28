@@ -20,6 +20,13 @@
 //! `ORRERY_BENCH_KEEP=1` keeps the databases (their names are printed).
 //! Connection: `ORRERY_CLICKHOUSE_*`, `ORRERY_DATABASE_URL`.
 
+// Benchmark code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,

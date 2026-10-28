@@ -24,6 +24,13 @@
 //! `ORRERY_BENCH_CLIENT_THREADS` (4). Connection: `ORRERY_CLICKHOUSE_*`,
 //! `ORRERY_DATABASE_URL`.
 
+// Benchmark code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,

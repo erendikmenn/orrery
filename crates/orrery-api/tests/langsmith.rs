@@ -2,6 +2,14 @@
 //! and Postgres (`docs/contracts/langsmith-compat.md` sections 2 to 4 and
 //! 9).
 
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
