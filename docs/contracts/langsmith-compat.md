@@ -1256,11 +1256,16 @@ JS SDK at the versions above and cover, against a real orrery:
    `/runs/query`. Python `evaluate()` and `aevaluate()` and JS
    `evaluate()`, with a target calling OpenRouter, a client-side LLM judge
    calling OpenRouter, a code evaluator, a summary evaluator and
-   `num_repetitions=2`, read back through the SDKs (`get_test_results`
-   included) and through `/api/v1/experiments` and
-   `/api/v1/experiments/compare`. **Pending (next milestone):** the
-   orrery-side judge, which needs the job queue and the eval worker; the
-   client-side judge covers the SDK path meanwhile.
+   `num_repetitions=2`, read back through the SDKs and through
+   `/api/v1/experiments` and `/api/v1/experiments/compare`; a taken
+   experiment name retried with a suffix; and `evaluate()` on an
+   existing experiment of more root runs than one `/runs/query` page.
+   `get_test_results` itself is not called: it needs pandas, whose numpy
+   dependency carries 0BSD, which the license policy (ADR 0009, ADR 0011)
+   does not list; the test makes the reads it makes instead.
+   **Pending (next milestone):** the orrery-side judge, which needs the
+   job queue and the eval worker; the client-side judge covers the SDK
+   path meanwhile.
 7. Distributed tracing: a child posted from a second process before its
    parent.
 8. `create_run(..., project_name="X")` followed by a batched
