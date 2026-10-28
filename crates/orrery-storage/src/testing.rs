@@ -9,6 +9,8 @@
 //! `ORRERY_CLICKHOUSE_USER` and `ORRERY_CLICKHOUSE_PASSWORD`, defaulting to
 //! `deploy/.env.example`. Failures panic: this module is for tests only.
 
+pub mod workload;
+
 use std::time::Duration;
 
 use uuid::Uuid;

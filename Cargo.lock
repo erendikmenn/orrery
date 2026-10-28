@@ -1922,6 +1922,7 @@ dependencies = [
  "chrono",
  "clickhouse",
  "orrery-core",
+ "orrery-storage",
  "serde",
  "serde_json",
  "thiserror",

@@ -25,6 +25,9 @@ uuid.workspace = true
 testing = []
 
 [dev-dependencies]
+# The benchmark shares its workload with other crates' benchmarks
+# (`testing::workload`).
+orrery-storage = { path = ".", features = ["testing"] }
 tokio.workspace = true
 
 [[bench]]
