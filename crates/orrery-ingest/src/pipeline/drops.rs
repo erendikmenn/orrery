@@ -12,6 +12,8 @@
 
 use std::fmt::{self, Write as _};
 
+use orrery_core::metrics::{ReasonLabels, metrics};
+
 use super::decode::Dropped;
 use crate::counters::IngestCounters;
 use crate::error::RejectReason;
@@ -70,6 +72,14 @@ impl DropSummary {
     pub(super) fn count_into(&self, counters: &IngestCounters) {
         for (reason, count) in RejectReason::ALL.iter().zip(self.by_reason) {
             counters.rejected_n(*reason, count);
+            if count > 0 {
+                metrics()
+                    .ingest_rejected_operations
+                    .get_or_create(&ReasonLabels {
+                        reason: reason.as_str(),
+                    })
+                    .inc_by(u64::try_from(count).unwrap_or(u64::MAX));
+            }
         }
     }
 

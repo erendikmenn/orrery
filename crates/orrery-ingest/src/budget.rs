@@ -22,6 +22,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use orrery_core::metrics::{BudgetLabels, gauge_value, metrics};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::IngestError;
@@ -40,10 +41,13 @@ pub struct MemoryBudget {
     growing: Arc<Semaphore>,
     permits: u32,
     wait: Duration,
+    /// The `budget` label of its metrics.
+    name: &'static str,
 }
 
 impl MemoryBudget {
-    /// A budget of `bytes`; a request waits at most `wait` for space.
+    /// A budget of `bytes`; a request waits at most `wait` for space. Its
+    /// metrics are labelled `ingest` unless [`MemoryBudget::named`].
     pub fn new(bytes: usize, wait: Duration) -> Self {
         let permits = u32::try_from(bytes.div_ceil(PERMIT_BYTES).max(1)).unwrap_or(u32::MAX);
         Self {
@@ -51,7 +55,37 @@ impl MemoryBudget {
             growing: Arc::new(Semaphore::new(1)),
             permits,
             wait,
+            name: "ingest",
         }
+    }
+
+    /// The budget with its metrics labelled `name`.
+    #[must_use]
+    pub const fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets the budget's gauges (its size and the bytes reserved); called
+    /// when the metrics are scraped.
+    pub fn record_gauges(&self) {
+        let m = metrics();
+        let labels = BudgetLabels { budget: self.name };
+        m.budget_bytes
+            .get_or_create(&labels)
+            .set(gauge_value(self.bytes()));
+        m.budget_reserved_bytes
+            .get_or_create(&labels)
+            .set(gauge_value(self.bytes().saturating_sub(self.available())));
+    }
+
+    /// Counts a request refused for lack of room.
+    fn rejected(&self) -> IngestError {
+        metrics()
+            .budget_rejections
+            .get_or_create(&BudgetLabels { budget: self.name })
+            .inc();
+        IngestError::Overloaded
     }
 
     /// The total budget in bytes.
@@ -122,7 +156,7 @@ impl Reservation {
                     Some(
                         Arc::clone(&self.budget.growing)
                             .try_acquire_owned()
-                            .map_err(|_| IngestError::Overloaded)?,
+                            .map_err(|_| self.budget.rejected())?,
                     )
                 } else {
                     None
@@ -131,7 +165,7 @@ impl Reservation {
                 match tokio::time::timeout(self.budget.wait, acquire).await {
                     Ok(Ok(permit)) => permit,
                     Ok(Err(_)) => return Err(IngestError::Unavailable("ingest")),
-                    Err(_) => return Err(IngestError::Overloaded),
+                    Err(_) => return Err(self.budget.rejected()),
                 }
             }
         };

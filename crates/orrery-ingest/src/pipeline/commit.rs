@@ -9,9 +9,10 @@
 //! client's retry is merged idempotently.
 
 use futures_util::StreamExt as _;
-use orrery_blob::{ArchiveEnvelope, ArchiveRecord};
+use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
 use orrery_core::feedback::NewFeedback;
 use orrery_core::ids::RunId;
+use orrery_core::metrics::{IngestOperationLabels, metrics};
 use orrery_core::run::{EventKind, Payload, PayloadField, RunEvent, RunFields};
 use orrery_core::seq::SeqBlock;
 use orrery_storage::WriteBatch;
@@ -56,6 +57,30 @@ fn archive_record(request: &InFlight, seq: SeqBlock) -> ArchiveRecord {
             mapping_rules: request.mapping_rules,
         },
         body: request.raw.clone(),
+    }
+}
+
+/// Counts the operations of an acknowledged request by result.
+fn record_operations(protocol: ArchiveProtocol, outcome: &IngestOutcome) {
+    let m = metrics();
+    for (result, n) in [
+        ("accepted", outcome.accepted),
+        ("rejected", outcome.rejected),
+        ("duplicate", outcome.duplicates),
+        ("deferred", outcome.deferred),
+    ] {
+        if n > 0 {
+            m.ingest_operations
+                .get_or_create(&IngestOperationLabels {
+                    protocol: protocol.as_str(),
+                    result,
+                })
+                .inc_by(u64::try_from(n).unwrap_or(u64::MAX));
+        }
+    }
+    if outcome.feedback > 0 {
+        m.ingest_feedback
+            .inc_by(u64::try_from(outcome.feedback).unwrap_or(u64::MAX));
     }
 }
 
@@ -173,6 +198,7 @@ impl Inner {
         mut drops: DropSummary,
     ) -> Result<IngestOutcome, IngestError> {
         let scope = request.scope;
+        let protocol = request.protocol;
         let mut outcome = IngestOutcome::default();
         let mut batch = WriteBatch::new(scope);
         batch.urgent = request.urgent;
@@ -211,6 +237,7 @@ impl Inner {
         for (run_id, entry) in cached {
             self.identities.insert(scope.workspace_id(), run_id, entry);
         }
+        record_operations(protocol, &outcome);
         self.counters.request();
         drops.count_into(&self.counters);
         self.counters.accepted(outcome.accepted);

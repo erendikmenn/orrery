@@ -94,6 +94,32 @@ pub enum IngestError {
     Internal(&'static str),
 }
 
+impl IngestError {
+    /// The kind of error, as a metric label.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::BodyRead => "body_read",
+            Self::BodyStalled => "body_stalled",
+            Self::BodyTooLarge { .. } => "body_too_large",
+            Self::DecodedTooLarge { .. } => "decoded_too_large",
+            Self::TooManyOperations { .. } => "too_many_operations",
+            Self::TooManyParts { .. } => "too_many_parts",
+            Self::ExpandsTooMuch { .. } => "expands_too_much",
+            Self::UnsupportedEncoding => "unsupported_encoding",
+            Self::Unreadable(_) => "unreadable",
+            Self::Invalid(_) => "invalid",
+            Self::InvalidOperation(_) => "invalid_operation",
+            Self::UnknownProject => "unknown_project",
+            Self::OutOfWindow => "out_of_window",
+            Self::Conflict => "conflict",
+            Self::RunNotFound => "run_not_found",
+            Self::Overloaded => "overloaded",
+            Self::Unavailable(_) => "unavailable",
+            Self::Internal(_) => "internal",
+        }
+    }
+}
+
 impl HasErrorCode for IngestError {
     fn error_code(&self) -> ErrorCode {
         match self {
@@ -277,6 +303,13 @@ mod tests {
             (IngestError::Internal("x"), 500),
         ] {
             assert_eq!(error.error_code().http_status(), status, "{error:?}");
+            assert!(
+                error
+                    .kind()
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{error:?}"
+            );
         }
         assert_eq!(
             IngestError::from(StorageError::Overloaded).error_code(),

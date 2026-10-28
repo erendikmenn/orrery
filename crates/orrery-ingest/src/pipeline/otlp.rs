@@ -24,7 +24,7 @@ use prost::Message as _;
 use super::decode::Dropped;
 use super::drops::DropSummary;
 use super::place::Placed;
-use super::{InFlight, Ingest, Inner, RequestInfo, blocking};
+use super::{InFlight, Ingest, Inner, RequestInfo, blocking, observed};
 use crate::body::{self, ContentEncoding};
 use crate::error::{IngestError, RejectReason};
 use crate::langsmith::op::OpError;
@@ -200,6 +200,21 @@ impl Ingest {
             OtlpTransport::Http(OtlpFormat::Json) => ArchiveProtocol::OtlpHttpJson,
             OtlpTransport::Grpc => ArchiveProtocol::OtlpGrpc,
         };
+        observed(
+            protocol,
+            self.otlp_unobserved(request, protocol, body).await,
+        )
+    }
+
+    async fn otlp_unobserved<S, E>(
+        &self,
+        request: OtlpRequest<'_>,
+        protocol: ArchiveProtocol,
+        body: S,
+    ) -> Result<OtlpOutcome, IngestError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
         let not_a_name =
             || IngestError::Invalid("the Langsmith-Project header is not a project name");
         let project = request

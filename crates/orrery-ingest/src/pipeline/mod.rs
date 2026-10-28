@@ -41,6 +41,7 @@ use bytes::Bytes;
 use futures_util::Stream;
 use orrery_blob::{ArchiveProtocol, ArchiveWriter, BlobStore};
 use orrery_core::ids::{ProjectId, RequestId, RunId, WorkspaceScope};
+use orrery_core::metrics::{IngestLabels, ProtocolLabels, gauge_value, metrics};
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
 use orrery_meta::MetaStore;
@@ -212,6 +213,25 @@ impl std::fmt::Debug for Ingest {
     }
 }
 
+/// Counts a finished ingest request of `protocol` by its result.
+fn observed<T>(
+    protocol: ArchiveProtocol,
+    result: Result<T, IngestError>,
+) -> Result<T, IngestError> {
+    let label = match &result {
+        Ok(_) => "ok",
+        Err(err) => err.kind(),
+    };
+    metrics()
+        .ingest_requests
+        .get_or_create(&IngestLabels {
+            protocol: protocol.as_str(),
+            result: label,
+        })
+        .inc();
+    result
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, IngestError> + Send + 'static,
 ) -> Result<T, IngestError> {
@@ -263,6 +283,15 @@ impl Ingest {
         self.inner.deferred.len()
     }
 
+    /// Sets ingest's gauges (the memory budget and the deferred updates);
+    /// called when the metrics are scraped.
+    pub fn record_gauges(&self) {
+        self.inner.budget.record_gauges();
+        metrics()
+            .ingest_deferred_updates
+            .set(gauge_value(self.deferred_len()));
+    }
+
     /// Stops the deferred-update resolver and writes what it holds:
     /// resolved updates to their project, the rest to `default`. Call it
     /// after the HTTP server stopped and before the stores shut down.
@@ -297,10 +326,16 @@ impl Inner {
             &mut reservation,
         )
         .await?;
+        metrics()
+            .ingest_body_bytes
+            .get_or_create(&ProtocolLabels {
+                protocol: protocol.as_str(),
+            })
+            .inc_by(u64::try_from(raw.len()).unwrap_or(u64::MAX));
         let request_id = RequestId::new_v7();
         let span = tracing::info_span!(
             "ingest_request",
-            %request_id,
+            ingest_request_id = %request_id,
             workspace = %info.scope.workspace_id(),
             protocol = ?protocol,
         );

@@ -8,7 +8,7 @@ use orrery_blob::ArchiveProtocol;
 use orrery_core::ids::RunId;
 
 use super::decode::{decode_batch, decode_multipart, decode_single};
-use super::{Ingest, IngestOutcome, PARTS_PER_OPERATION, RequestInfo, blocking};
+use super::{Ingest, IngestOutcome, PARTS_PER_OPERATION, RequestInfo, blocking, observed};
 use crate::body;
 use crate::error::IngestError;
 use crate::json;
@@ -36,6 +36,20 @@ fn single_shape(body: &[u8]) -> Shape {
 impl Ingest {
     /// `POST /runs/multipart`.
     pub async fn multipart<S, E>(
+        &self,
+        info: RequestInfo<'_>,
+        body: S,
+    ) -> Result<IngestOutcome, IngestError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
+        observed(
+            ArchiveProtocol::LangsmithMultipart,
+            self.multipart_unobserved(info, body).await,
+        )
+    }
+
+    async fn multipart_unobserved<S, E>(
         &self,
         info: RequestInfo<'_>,
         body: S,
@@ -89,6 +103,20 @@ impl Ingest {
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
     {
+        observed(
+            ArchiveProtocol::LangsmithBatch,
+            self.batch_unobserved(info, body).await,
+        )
+    }
+
+    async fn batch_unobserved<S, E>(
+        &self,
+        info: RequestInfo<'_>,
+        body: S,
+    ) -> Result<IngestOutcome, IngestError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
         let mut request = self
             .inner
             .receive(info, body, ArchiveProtocol::LangsmithBatch)
@@ -111,6 +139,20 @@ impl Ingest {
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
     {
+        observed(
+            ArchiveProtocol::LangsmithRun,
+            self.create_run_unobserved(info, body).await,
+        )
+    }
+
+    async fn create_run_unobserved<S, E>(
+        &self,
+        info: RequestInfo<'_>,
+        body: S,
+    ) -> Result<(), IngestError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
         let mut request = self
             .inner
             .receive(info, body, ArchiveProtocol::LangsmithRun)
@@ -130,6 +172,21 @@ impl Ingest {
     /// [`IngestError::RunNotFound`] when it has no `dotted_order` and the
     /// run is not stored.
     pub async fn update_run<S, E>(
+        &self,
+        info: RequestInfo<'_>,
+        run_id: RunId,
+        body: S,
+    ) -> Result<(), IngestError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
+        observed(
+            ArchiveProtocol::LangsmithPatch,
+            self.update_run_unobserved(info, run_id, body).await,
+        )
+    }
+
+    async fn update_run_unobserved<S, E>(
         &self,
         info: RequestInfo<'_>,
         run_id: RunId,
