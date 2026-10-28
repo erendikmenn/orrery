@@ -177,7 +177,8 @@ async fn multipart_runs_round_trip_with_offload_attachments_and_feedback() {
     let envelope = &records[0].envelope;
     assert_eq!(envelope.protocol, ArchiveProtocol::LangsmithMultipart);
     assert_eq!(envelope.content_encoding.as_deref(), Some("zstd"));
-    assert_eq!(envelope.seq_count, 4);
+    // Four operations, then the feedback entry.
+    assert_eq!(envelope.seq_count, 5);
     assert_eq!(envelope.path, "/langsmith/runs/multipart");
     assert_eq!(&records[0].body[..], &raw[..]);
     h.drop().await;
