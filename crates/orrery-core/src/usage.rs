@@ -240,6 +240,220 @@ fn cost(value: Option<&Value>) -> Option<Usd> {
         .filter(|usd| !usd.is_negative())
 }
 
+/// The OTLP attributes of each token count, in order of preference
+/// (`docs/contracts/data-model.md` section 9): the current OpenTelemetry
+/// generative-AI names, their deprecated predecessors, Traceloop's and
+/// OpenInference's.
+pub mod otel_names {
+    /// Input (prompt) tokens.
+    pub const INPUT_TOKENS: [&str; 3] = [
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.prompt_tokens",
+        "llm.token_count.prompt",
+    ];
+    /// Output (completion) tokens.
+    pub const OUTPUT_TOKENS: [&str; 3] = [
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.completion_tokens",
+        "llm.token_count.completion",
+    ];
+    /// Total tokens.
+    pub const TOTAL_TOKENS: [&str; 3] = [
+        "gen_ai.usage.total_tokens",
+        "llm.usage.total_tokens",
+        "llm.token_count.total",
+    ];
+    /// Input tokens read from a prompt cache
+    /// (`input_token_details.cache_read`).
+    pub const CACHE_READ_TOKENS: [&str; 3] = [
+        "gen_ai.usage.cache_read.input_tokens",
+        "gen_ai.usage.cache_read_input_tokens",
+        "llm.token_count.prompt_details.cache_read",
+    ];
+    /// Input tokens written to a prompt cache
+    /// (`input_token_details.cache_creation`).
+    pub const CACHE_WRITE_TOKENS: [&str; 4] = [
+        "gen_ai.usage.cache_write.input_tokens",
+        "gen_ai.usage.cache_creation.input_tokens",
+        "gen_ai.usage.cache_creation_input_tokens",
+        "llm.token_count.prompt_details.cache_write",
+    ];
+    /// Audio input tokens (`input_token_details.audio`).
+    pub const AUDIO_INPUT_TOKENS: [&str; 2] = [
+        "gen_ai.usage.audio.input_tokens",
+        "llm.token_count.prompt_details.audio",
+    ];
+    /// Reasoning output tokens (`output_token_details.reasoning`).
+    pub const REASONING_TOKENS: [&str; 4] = [
+        "gen_ai.usage.reasoning.output_tokens",
+        "gen_ai.usage.reasoning_tokens",
+        "llm.usage.reasoning_tokens",
+        "llm.token_count.completion_details.reasoning",
+    ];
+    /// Audio output tokens (`output_token_details.audio`).
+    pub const AUDIO_OUTPUT_TOKENS: [&str; 2] = [
+        "gen_ai.usage.audio.output_tokens",
+        "llm.token_count.completion_details.audio",
+    ];
+    /// Cost of the input tokens (USD).
+    pub const INPUT_COST: [&str; 1] = ["llm.cost.prompt"];
+    /// Cost of the output tokens (USD).
+    pub const OUTPUT_COST: [&str; 1] = ["llm.cost.completion"];
+    /// Total cost (USD).
+    pub const TOTAL_COST: [&str; 1] = ["llm.cost.total"];
+    /// Langfuse's usage object (a JSON object as text).
+    pub const LANGFUSE_USAGE: &str = "langfuse.observation.usage_details";
+    /// Langfuse's cost object (a JSON object as text).
+    pub const LANGFUSE_COST: &str = "langfuse.observation.cost_details";
+}
+
+/// The keys of Langfuse's usage and cost objects, in order of preference:
+/// its own names, then the usage names of `OpenAI` that its `OpenAI` wrapper
+/// sends.
+const LANGFUSE_INPUT: [&str; 3] = ["input", "prompt_tokens", "input_tokens"];
+const LANGFUSE_OUTPUT: [&str; 3] = ["output", "completion_tokens", "output_tokens"];
+const LANGFUSE_TOTAL: [&str; 2] = ["total", "total_tokens"];
+
+/// Extracts usage from the attributes of an OTLP span
+/// (`docs/contracts/data-model.md` section 9). `attribute(name)` returns
+/// an attribute's value as JSON.
+///
+/// Each count takes the first of its attributes ([`otel_names`]) that
+/// holds a non-negative integer (a float without fraction counts too:
+/// JavaScript numbers), else the matching key of Langfuse's
+/// `usage_details`; costs take OpenInference's `llm.cost.*`, else
+/// Langfuse's `cost_details`. A missing total is the sum of both parts.
+/// `details` is the usage in LangSmith's `usage_metadata` shape
+/// (`input_tokens`, `output_tokens`, `total_tokens`,
+/// `input_token_details` with `cache_read`, `cache_creation` and
+/// `audio`, `output_token_details` with `reasoning` and `audio`, and
+/// `input_cost`, `output_cost`, `total_cost`), so both protocols read the
+/// same; it is `None` when the span reports no usage.
+pub fn usage_from_otel<'a>(attribute: impl Fn(&str) -> Option<&'a Value>) -> ExtractedUsage {
+    let first_count = |names: &[&str]| names.iter().find_map(|name| lenient_count(attribute(name)));
+    let first_cost = |names: &[&str]| names.iter().find_map(|name| cost(attribute(name)));
+    let langfuse_usage = json_object(attribute(otel_names::LANGFUSE_USAGE));
+    let langfuse_cost = json_object(attribute(otel_names::LANGFUSE_COST));
+    let langfuse_count = |keys: &[&str]| {
+        langfuse_usage
+            .as_ref()
+            .and_then(|usage| keys.iter().find_map(|key| lenient_count(usage.get(*key))))
+    };
+    let langfuse_cost_of = |key: &str| langfuse_cost.as_ref().and_then(|c| cost(c.get(key)));
+
+    let tokens = TokenUsage {
+        prompt_tokens: first_count(&otel_names::INPUT_TOKENS)
+            .or_else(|| langfuse_count(&LANGFUSE_INPUT)),
+        completion_tokens: first_count(&otel_names::OUTPUT_TOKENS)
+            .or_else(|| langfuse_count(&LANGFUSE_OUTPUT)),
+        total_tokens: first_count(&otel_names::TOTAL_TOKENS)
+            .or_else(|| langfuse_count(&LANGFUSE_TOTAL)),
+    }
+    .normalized();
+    let costs = CostUsage {
+        prompt_cost: first_cost(&otel_names::INPUT_COST).or_else(|| langfuse_cost_of("input")),
+        completion_cost: first_cost(&otel_names::OUTPUT_COST)
+            .or_else(|| langfuse_cost_of("output")),
+        total_cost: first_cost(&otel_names::TOTAL_COST).or_else(|| langfuse_cost_of("total")),
+    }
+    .normalized();
+
+    let langfuse_detail = |group: &str, key: &str| {
+        langfuse_usage
+            .as_ref()
+            .and_then(|usage| usage.get(group))
+            .and_then(|group| lenient_count(group.get(key)))
+    };
+    let mut input_details = serde_json::Map::new();
+    let mut output_details = serde_json::Map::new();
+    let put = |map: &mut serde_json::Map<String, Value>, key: &str, value: Option<u64>| {
+        if let Some(value) = value {
+            map.insert(key.to_owned(), Value::from(value));
+        }
+    };
+    put(
+        &mut input_details,
+        "cache_read",
+        first_count(&otel_names::CACHE_READ_TOKENS)
+            .or_else(|| langfuse_detail("prompt_tokens_details", "cached_tokens")),
+    );
+    put(
+        &mut input_details,
+        "cache_creation",
+        first_count(&otel_names::CACHE_WRITE_TOKENS),
+    );
+    put(
+        &mut input_details,
+        "audio",
+        first_count(&otel_names::AUDIO_INPUT_TOKENS)
+            .or_else(|| langfuse_detail("prompt_tokens_details", "audio_tokens")),
+    );
+    put(
+        &mut output_details,
+        "reasoning",
+        first_count(&otel_names::REASONING_TOKENS)
+            .or_else(|| langfuse_detail("completion_tokens_details", "reasoning_tokens")),
+    );
+    put(
+        &mut output_details,
+        "audio",
+        first_count(&otel_names::AUDIO_OUTPUT_TOKENS)
+            .or_else(|| langfuse_detail("completion_tokens_details", "audio_tokens")),
+    );
+
+    let mut details = serde_json::Map::new();
+    put(&mut details, "input_tokens", tokens.prompt_tokens);
+    put(&mut details, "output_tokens", tokens.completion_tokens);
+    put(&mut details, "total_tokens", tokens.total_tokens);
+    for (key, map) in [
+        ("input_token_details", input_details),
+        ("output_token_details", output_details),
+    ] {
+        if !map.is_empty() {
+            details.insert(key.to_owned(), Value::Object(map));
+        }
+    }
+    for (key, amount) in [
+        ("input_cost", costs.prompt_cost),
+        ("output_cost", costs.completion_cost),
+        ("total_cost", costs.total_cost),
+    ] {
+        if let Some(amount) = amount {
+            details.insert(key.to_owned(), Value::from(amount.to_dollars()));
+        }
+    }
+    ExtractedUsage {
+        tokens,
+        cost: costs,
+        details: (!details.is_empty()).then_some(Value::Object(details)),
+    }
+}
+
+/// A JSON object given as an object or as JSON text.
+fn json_object(value: Option<&Value>) -> Option<serde_json::Map<String, Value>> {
+    match value? {
+        Value::Object(map) => Some(map.clone()),
+        Value::String(text) => match serde_json::from_str(text) {
+            Ok(Value::Object(map)) => Some(map),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A token count from an OTLP attribute: a non-negative integer, or a
+/// float without fraction (JavaScript numbers) up to 2^53.
+fn lenient_count(value: Option<&Value>) -> Option<u64> {
+    const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
+    let value = value?;
+    value.as_u64().or_else(|| {
+        let float = value.as_f64()?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        (float.is_finite() && float >= 0.0 && float.fract() == 0.0 && float <= MAX_EXACT)
+            .then_some(float as u64)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -332,6 +546,102 @@ mod tests {
         let usage = usage_from_langsmith(Some(&outputs), None);
         assert!(usage.tokens.is_empty());
         assert!(usage.cost.is_empty());
+    }
+
+    fn otel(attributes: &Value) -> ExtractedUsage {
+        usage_from_otel(|name| attributes.get(name))
+    }
+
+    #[test]
+    fn otel_usage_takes_the_first_present_name() {
+        let usage = otel(&json!({
+            "gen_ai.usage.input_tokens": 20,
+            "gen_ai.usage.prompt_tokens": 99,
+            "gen_ai.usage.output_tokens": 5.0,
+            "gen_ai.usage.cache_read.input_tokens": 3,
+            "gen_ai.usage.cache_creation.input_tokens": 1,
+            "gen_ai.usage.reasoning_tokens": 2,
+        }));
+        assert_eq!(
+            usage.tokens,
+            TokenUsage {
+                prompt_tokens: Some(20),
+                completion_tokens: Some(5),
+                total_tokens: Some(25),
+            }
+        );
+        assert_eq!(
+            usage.details,
+            Some(json!({
+                "input_tokens": 20, "output_tokens": 5, "total_tokens": 25,
+                "input_token_details": {"cache_read": 3, "cache_creation": 1},
+                "output_token_details": {"reasoning": 2},
+            }))
+        );
+        assert!(usage.cost.is_empty());
+    }
+
+    #[test]
+    fn otel_usage_reads_deprecated_and_openinference_names() {
+        let usage = otel(&json!({
+            "gen_ai.usage.prompt_tokens": 7,
+            "gen_ai.usage.completion_tokens": 3,
+            "llm.usage.total_tokens": 11,
+        }));
+        assert_eq!(usage.tokens.total_tokens, Some(11));
+        let usage = otel(&json!({
+            "llm.token_count.prompt": 4,
+            "llm.token_count.completion": 6,
+            "llm.token_count.total": 10,
+            "llm.token_count.prompt_details.audio": 1,
+            "llm.token_count.completion_details.reasoning": 2,
+            "llm.cost.prompt": 0.000_01,
+            "llm.cost.completion": 0.000_02,
+        }));
+        assert_eq!(usage.tokens.prompt_tokens, Some(4));
+        assert_eq!(usage.cost.total_cost, Some(Usd::from_nanos(30_000)));
+        let details = usage.details.unwrap();
+        assert_eq!(details["input_token_details"], json!({"audio": 1}));
+        assert_eq!(details["output_token_details"], json!({"reasoning": 2}));
+        assert_eq!(details["input_cost"], json!(0.000_01));
+    }
+
+    #[test]
+    fn otel_usage_falls_back_to_langfuse_details() {
+        let usage = otel(&json!({
+            "langfuse.observation.usage_details":
+                r#"{"prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24,
+                    "prompt_tokens_details": {"cached_tokens": 2},
+                    "completion_tokens_details": {"reasoning_tokens": 1}}"#,
+            "langfuse.observation.cost_details": r#"{"total": 4e-06}"#,
+        }));
+        assert_eq!(usage.tokens.prompt_tokens, Some(20));
+        assert_eq!(usage.tokens.total_tokens, Some(24));
+        assert_eq!(usage.cost.total_cost, Some(Usd::from_nanos(4_000)));
+        let details = usage.details.unwrap();
+        assert_eq!(details["input_token_details"]["cache_read"], json!(2));
+        assert_eq!(details["output_token_details"]["reasoning"], json!(1));
+
+        let usage = otel(&json!({
+            "langfuse.observation.usage_details": {"input": 1, "output": 2},
+        }));
+        assert_eq!(usage.tokens.total_tokens, Some(3));
+    }
+
+    #[test]
+    fn otel_usage_drops_invalid_values() {
+        let usage = otel(&json!({
+            "gen_ai.usage.input_tokens": -1,
+            "gen_ai.usage.output_tokens": 2.5,
+            "gen_ai.usage.total_tokens": "7",
+            "llm.cost.total": -0.1,
+            "langfuse.observation.usage_details": "not json",
+        }));
+        assert_eq!(usage, ExtractedUsage::default());
+        assert_eq!(otel(&json!({})), ExtractedUsage::default());
+        // A count beyond 2^53 as a float is not exact and is dropped.
+        let usage = otel(&json!({"gen_ai.usage.input_tokens": 1e300}));
+        assert!(usage.tokens.is_empty());
     }
 
     #[test]
