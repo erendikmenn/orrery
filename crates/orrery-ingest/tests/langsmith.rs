@@ -613,3 +613,73 @@ async fn oversized_and_unreadable_bodies_fail_as_a_whole() {
     );
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn single_operations_do_not_wait_for_the_group_commits() {
+    use orrery_blob::{ArchiveConfig, ArchiveWriter};
+    use orrery_storage::WriterConfig;
+    use orrery_storage::testing::TestClickHouse;
+
+    // Group commits that would hold a batch for a minute.
+    let slow = Duration::from_secs(60);
+    let ch = TestClickHouse::with_writer(WriterConfig {
+        flush_interval: slow,
+        ..WriterConfig::default()
+    })
+    .await;
+    let pg = orrery_meta::testing::TestDatabase::create().await;
+    let tenant = pg.meta.ensure_local_tenant().await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope = tenant.workspace.scope();
+    let blob = orrery_blob::BlobStore::in_memory();
+    let archive = std::sync::Arc::new(ArchiveWriter::start(
+        blob.clone(),
+        ArchiveConfig {
+            flush_interval: slow,
+            ..ArchiveConfig::default()
+        },
+    ));
+    let ingest = orrery_ingest::LangSmithIngest::start(
+        orrery_ingest::IngestStores {
+            storage: std::sync::Arc::new(ch.storage.clone()),
+            meta: pg.meta.clone(),
+            blob,
+            archive: std::sync::Arc::clone(&archive),
+        },
+        IngestConfig::default(),
+    );
+    let info = |path| orrery_ingest::RequestInfo {
+        scope,
+        path,
+        content_type: None,
+        content_encoding: None,
+        content_length: None,
+    };
+    let id = RunId::new_v7();
+    let started = std::time::Instant::now();
+    let create = json!({"id": id.to_string(), "start_time": rfc(now_minus(1)), "name": "fast"});
+    ingest
+        .create_run(info("/langsmith/runs"), chunked(&bytes(&create)))
+        .await
+        .unwrap();
+    ingest
+        .update_run(
+            info("/langsmith/runs/x"),
+            id,
+            chunked(&bytes(&json!({"end_time": rfc(now_minus(0))}))),
+        )
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+    let run = ch.storage.get_run(&scope, id, None).await.unwrap().unwrap();
+    assert_eq!(run.summary.status, RunStatus::Success);
+    ingest.shutdown().await;
+    archive.shutdown().await;
+    ch.drop().await;
+    pg.drop().await;
+}

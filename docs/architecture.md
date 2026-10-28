@@ -323,7 +323,10 @@ sequenceDiagram
   write, with at most 8 inserts at once ([configuration](#configuration)).
   Queued writes hold permits of a 256 MiB byte budget, so a full buffer
   makes writers wait, or fail at once with an overload error that ingest
-  turns into 429/503. Client-side batching was measured against
+  turns into 429/503. A single-operation request (`POST /runs`,
+  `PATCH /runs/{id}`, sent from the traced code itself when the SDK does
+  not batch) is urgent: it closes its archive group and its insert group
+  at once instead of waiting up to 250 ms. Client-side batching was measured against
   ClickHouse `async_insert` and one insert per request: it sustains more
   events per second with a steadier p99 under load, and it is the batching
   the raw archive needs anyway ([benchmarks](benchmarks.md)).

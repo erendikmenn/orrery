@@ -17,7 +17,9 @@
 //! 4. **Offload** and 5. **commit** ([`commit`]): payloads over 64 KiB go
 //!    to the blob store; the raw request is archived and the events,
 //!    attachments and feedback are written, concurrently, through both
-//!    group commits; the request is acknowledged when both succeeded.
+//!    group commits; the request is acknowledged when both succeeded. A
+//!    single-operation request closes both groups at once: it is sent
+//!    from the traced code itself, not from a background batcher.
 //!
 //! Updates whose project is still unknown are deferred and resolved in
 //! the background ([`deferral`]).
@@ -152,6 +154,9 @@ struct InFlight {
     encoding: ContentEncoding,
     raw: Bytes,
     reservation: Reservation,
+    /// A single operation, sent from the caller's own code path: its group
+    /// commits do not wait for others to group with.
+    urgent: bool,
 }
 
 /// LangSmith ingest. Cheap to clone; clones share caches, counters and
@@ -361,6 +366,10 @@ impl Inner {
             encoding,
             raw,
             reservation,
+            urgent: matches!(
+                protocol,
+                ArchiveProtocol::LangsmithRun | ArchiveProtocol::LangsmithPatch
+            ),
         })
     }
 

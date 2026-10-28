@@ -92,7 +92,9 @@ impl Inner {
         Ok(())
     }
 
-    /// Archives the request and writes what it stores, concurrently.
+    /// Archives the request and writes what it stores, concurrently. An
+    /// urgent batch (a single operation) closes both group commits at
+    /// once.
     async fn write(
         &self,
         record: ArchiveRecord,
@@ -100,14 +102,16 @@ impl Inner {
         feedback: Vec<NewFeedback>,
     ) -> Result<(), IngestError> {
         let scope = batch.scope;
+        let urgent = batch.urgent;
         let storage = &self.stores.storage;
         let archived = async {
-            self.stores
-                .archive
-                .append(record)
-                .await
-                .map(|_| ())
-                .map_err(IngestError::from)
+            let archive = &self.stores.archive;
+            let appended = if urgent {
+                archive.append_urgent(record).await
+            } else {
+                archive.append(record).await
+            };
+            appended.map(|_| ()).map_err(IngestError::from)
         };
         let written = async {
             if batch.is_empty() {
@@ -139,6 +143,7 @@ impl Inner {
         let scope = request.scope;
         let mut outcome = IngestOutcome::default();
         let mut batch = WriteBatch::new(scope);
+        batch.urgent = request.urgent;
         let mut deferred = Vec::new();
         for placed in placed {
             match placed {
