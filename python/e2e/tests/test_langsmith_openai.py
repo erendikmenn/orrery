@@ -13,7 +13,7 @@ from langsmith import traceable, tracing_context
 from langsmith.wrappers import wrap_openai
 from openai import OpenAI
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model
+from orrery_e2e import DEFAULT_LLM_MODEL, OPENROUTER_BASE_URL, api, llm_model
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -65,6 +65,17 @@ def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
     assert stored["model"] == llm_model()
     assert stored["total_tokens"] == llm.total_tokens
     assert stored["usage_details"]["input_tokens"] == llm.prompt_tokens
+    if llm_model() == DEFAULT_LLM_MODEL:
+        # Priced at ingest from the built-in prices (OpenRouter's name
+        # through the OpenAI client, provider "openai"): $0.10 per million
+        # input tokens, $0.50 per million output tokens.
+        expected = (llm.prompt_tokens * 0.1 + llm.completion_tokens * 0.5) / 1e6
+        assert llm.total_cost is not None
+        assert float(llm.total_cost) == pytest.approx(expected, abs=1e-9)
+        assert float(llm.prompt_cost or 0) == pytest.approx(llm.prompt_tokens * 0.1 / 1e6, abs=1e-9)
+        assert stored["total_cost"] == pytest.approx(expected, abs=1e-9)
+    # The chain repeats no usage of its own: its cost is unknown, not 0.
+    assert api.run(orrery_endpoint, root_id)["total_cost"] is None
     tree = api.trace(orrery_endpoint, root_id)
     assert [r["id"] for r in tree["runs"]] == [str(root_id), str(llm_id)]
     assert tree["total_tokens"] == llm.total_tokens
