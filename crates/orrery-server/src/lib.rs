@@ -130,6 +130,7 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
         config = %config.summary(),
         "orrery starting"
     );
+    orrery_core::metrics::register_build_info(env!("CARGO_PKG_VERSION"), config.role.as_str());
     if config.migrate_on_startup {
         migrate(&config).await?;
     }
@@ -166,28 +167,59 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
 }
 
-/// Serves HTTP, and OTLP/gRPC in the roles that run ingest, until a
-/// shutdown signal or until one server fails; either way both stop
-/// taking requests and finish the ones in flight.
-async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(config.listen)
+/// The listeners of a server process.
+struct Listeners {
+    http: TcpListener,
+    /// OTLP/gRPC, in the roles that run ingest.
+    grpc: Option<TcpListener>,
+    /// `GET /metrics`, when it has a listener of its own.
+    metrics: Option<TcpListener>,
+}
+
+/// Binds `addr`.
+async fn bind(addr: std::net::SocketAddr) -> anyhow::Result<TcpListener> {
+    TcpListener::bind(addr)
         .await
-        .with_context(|| format!("failed to bind {}", config.listen))?;
-    let grpc_listener = if matches!(config.role, Role::All | Role::Ingest) {
-        Some(
-            TcpListener::bind(config.otlp_grpc_listen)
-                .await
-                .with_context(|| format!("failed to bind {}", config.otlp_grpc_listen))?,
-        )
+        .with_context(|| format!("failed to bind {addr}"))
+}
+
+/// Binds every listener of the process and logs their addresses.
+async fn bind_all(config: &Config) -> anyhow::Result<Listeners> {
+    let http = bind(config.listen).await?;
+    let grpc = if matches!(config.role, Role::All | Role::Ingest) {
+        Some(bind(config.otlp_grpc_listen).await?)
     } else {
         None
     };
-    let addr = listener.local_addr()?;
-    let grpc_addr = grpc_listener
-        .as_ref()
-        .map(TcpListener::local_addr)
-        .transpose()?;
-    tracing::info!(role = %config.role, %addr, otlp_grpc = ?grpc_addr, "orrery listening");
+    let metrics = match config.metrics_listen {
+        Some(addr) => Some(bind(addr).await?),
+        None => None,
+    };
+    let local = |listener: Option<&TcpListener>| listener.map(TcpListener::local_addr).transpose();
+    tracing::info!(
+        role = %config.role,
+        addr = %http.local_addr()?,
+        otlp_grpc = ?local(grpc.as_ref())?,
+        metrics = ?local(metrics.as_ref())?,
+        "orrery listening"
+    );
+    Ok(Listeners {
+        http,
+        grpc,
+        metrics,
+    })
+}
+
+/// Serves HTTP, and OTLP/gRPC in the roles that run ingest, until a
+/// shutdown signal or until one server fails; either way both stop
+/// taking requests and finish the ones in flight. `/metrics` is served
+/// on its own listener when one is configured, else on the HTTP one.
+async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Result<()> {
+    let Listeners {
+        http: listener,
+        grpc: grpc_listener,
+        metrics: metrics_listener,
+    } = bind_all(config).await?;
 
     let (stop, stop_rx) = watch::channel(false);
     let on_signal = {
@@ -198,9 +230,36 @@ async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Resu
         })
     };
     let drain = drain_time(config);
+    let metrics_router = orrery_api::observe::metrics_router(state.clone());
+    let (main_router, metrics_router) = match metrics_listener {
+        // /metrics on its own listener, off the public one.
+        Some(listener) => (
+            orrery_api::router(state.clone()),
+            Some((listener, metrics_router)),
+        ),
+        None => (
+            orrery_api::router(state.clone()).merge(metrics_router),
+            None,
+        ),
+    };
+    let metrics = {
+        let stop_rx = stop_rx.clone();
+        async move {
+            let Some((listener, router)) = metrics_router else {
+                return Ok(());
+            };
+            let limits = ServeLimits {
+                drain,
+                ..ServeLimits::default()
+            };
+            serve(listener, router, stopped(stop_rx), limits)
+                .await
+                .context("the metrics server failed")
+        }
+    };
     let http = {
         let stop = stop.clone();
-        let router = orrery_api::router(state.clone());
+        let router = main_router;
         let stop_rx = stop_rx.clone();
         let limits = ServeLimits {
             drain,
@@ -235,9 +294,9 @@ async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Resu
         let _ = stop.send(true);
         result
     };
-    let (http, grpc) = tokio::join!(http, grpc);
+    let (http, grpc, metrics) = tokio::join!(http, grpc, metrics);
     on_signal.abort();
-    http.and(grpc)
+    http.and(grpc).and(metrics)
 }
 
 /// Resolves on Ctrl-C, or on SIGTERM on Unix.

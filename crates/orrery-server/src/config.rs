@@ -44,6 +44,17 @@ impl AuthMode {
     }
 }
 
+/// The format of log lines on stderr.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum LogFormat {
+    /// Human-readable lines (coloured only on a terminal).
+    #[default]
+    Text,
+    /// One JSON object per line, with the fields of every enclosing span
+    /// (the request id among them).
+    Json,
+}
+
 // clap's value parsers return a Result.
 #[allow(clippy::unnecessary_wraps)]
 fn secret(value: &str) -> Result<SecretString, std::convert::Infallible> {
@@ -173,6 +184,21 @@ pub struct Settings {
         global = true
     )]
     pub otlp_grpc_listen: SocketAddr,
+
+    /// A listener of its own for `GET /metrics` (Prometheus); without it,
+    /// `/metrics` is served on the HTTP listener.
+    #[arg(long, env = "ORRERY_METRICS_LISTEN", global = true)]
+    pub metrics_listen: Option<SocketAddr>,
+
+    /// Format of the log lines on stderr.
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = LogFormat::Text,
+        env = "ORRERY_LOG_FORMAT",
+        global = true
+    )]
+    pub log_format: LogFormat,
 
     /// Base64 256-bit master key for BYOK envelope encryption.
     #[arg(long, env = "ORRERY_MASTER_KEY", hide_env_values = true, value_parser = secret, global = true)]
@@ -370,6 +396,8 @@ pub struct Config {
     pub blob_url: Url,
     /// OTLP gRPC listener (the `all` and `ingest` roles).
     pub otlp_grpc_listen: SocketAddr,
+    /// The listener of `GET /metrics`, when not the HTTP listener.
+    pub metrics_listen: Option<SocketAddr>,
     /// BYOK master key (32 bytes), if configured.
     pub master_key: Option<SecretBytes>,
     /// Authentication mode.
@@ -540,6 +568,7 @@ impl Settings {
             },
             blob_url,
             otlp_grpc_listen: self.otlp_grpc_listen,
+            metrics_listen: self.metrics_listen,
             master_key,
             auth,
             worker_token,
@@ -892,6 +921,26 @@ mod tests {
         assert_eq!(ingest.body.max_body_bytes, 2 * 1024 * 1024);
         assert_eq!(ingest.max_start_age, Duration::from_secs(30 * 86_400));
         assert_eq!(ingest.buffer_wait, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn logs_and_metrics_are_configurable() {
+        if std::env::var_os("ORRERY_METRICS_LISTEN").is_none() {
+            assert_eq!(resolve(&[]).unwrap().metrics_listen, None);
+        }
+        if std::env::var_os("ORRERY_LOG_FORMAT").is_none() {
+            assert_eq!(settings(&[]).log_format, LogFormat::Text);
+        }
+        let config = resolve(&["--metrics-listen", "127.0.0.1:9464"]).unwrap();
+        assert_eq!(
+            config.metrics_listen,
+            Some("127.0.0.1:9464".parse().unwrap())
+        );
+        assert_eq!(
+            settings(&["--log-format", "json"]).log_format,
+            LogFormat::Json
+        );
+        assert!(Cli::try_parse_from(["orrery", "--log-format", "logfmt"]).is_err());
     }
 
     #[test]
