@@ -98,7 +98,8 @@ impl InferredRunType {
 /// 1. `langsmith.span.kind`, as is;
 /// 2. `openinference.span.kind` (`AGENT` is a `chain` marked as an agent,
 ///    other kinds are lowercased);
-/// 3. `gen_ai.operation.name`;
+/// 3. `gen_ai.operation.name` (`invoke_agent` is a `chain` marked as an
+///    agent, like OpenInference `AGENT`);
 /// 4. `traceloop.span.kind`;
 /// 5. `langfuse.observation.type`;
 /// 6. otherwise `chain`.
@@ -119,11 +120,18 @@ pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> I
         };
     }
     if let Some(operation) = get("gen_ai.operation.name") {
+        if operation == "invoke_agent" {
+            return InferredRunType {
+                run_type: RunType::chain(),
+                is_agent: true,
+            };
+        }
         let run_type = match operation {
             "chat" | "text_completion" | "generate_content" => Some(RunType::LLM),
             "embeddings" => Some(RunType::EMBEDDING),
             "execute_tool" => Some(RunType::TOOL),
-            "invoke_agent" | "create_agent" | "invoke_workflow" => Some(RunType::CHAIN),
+            "retrieval" => Some(RunType::RETRIEVER),
+            "create_agent" | "invoke_workflow" | "plan" => Some(RunType::CHAIN),
             _ => None,
         };
         if let Some(run_type) = run_type {
@@ -218,15 +226,25 @@ mod tests {
             ("generate_content", "llm"),
             ("embeddings", "embedding"),
             ("execute_tool", "tool"),
-            ("invoke_agent", "chain"),
+            ("retrieval", "retriever"),
             ("create_agent", "chain"),
             ("invoke_workflow", "chain"),
+            ("plan", "chain"),
         ] {
             assert_eq!(
-                infer_type(&[("gen_ai.operation.name", operation)]),
-                expected
+                infer(&[("gen_ai.operation.name", operation)]),
+                InferredRunType::plain(expected),
+                "{operation}"
             );
         }
+        // An agent invocation is a chain marked as an agent.
+        assert_eq!(
+            infer(&[("gen_ai.operation.name", "invoke_agent")]),
+            InferredRunType {
+                run_type: RunType::chain(),
+                is_agent: true
+            }
+        );
         // An unknown operation falls through to the next rule.
         assert_eq!(
             infer_type(&[
