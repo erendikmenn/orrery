@@ -106,6 +106,22 @@ impl WriteBatch {
 /// many the trace holds.
 pub const MAX_TRACE_RUNS: u64 = 50_000;
 
+/// The most runs one [`Storage::get_runs`] call may name.
+pub const MAX_RUN_LOOKUP: usize = 1_000;
+
+/// The most traces one [`Storage::get_traces`] call may name.
+pub const MAX_TRACE_LOOKUP: usize = 1_000;
+
+/// A run named together with its trace, which makes its lookup a
+/// primary-key read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RunKey {
+    /// The run's trace.
+    pub trace_id: TraceId,
+    /// The run.
+    pub run_id: RunId,
+}
+
 /// The stored identity of a run, for completing updates that omit it,
 /// placing children that name only their parent, and detecting duplicate
 /// creates.
@@ -149,6 +165,16 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         run_id: RunId,
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError>;
+
+    /// The merged state of several runs, each named with its trace, as
+    /// [`Storage::get_run`] returns it (full payloads, attachments,
+    /// feedback stats), in no particular order. Runs that are not stored
+    /// are absent. At most [`MAX_RUN_LOOKUP`] runs.
+    async fn get_runs(
+        &self,
+        scope: &WorkspaceScope,
+        runs: &[RunKey],
+    ) -> Result<Vec<RunDetail>, StorageError>;
 
     /// A page of runs of one or more projects whose start time lies in
     /// the query's range, matching its filter and full-text search, in the
@@ -213,6 +239,18 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         trace_id: TraceId,
     ) -> Result<Option<TraceTree>, StorageError>;
+
+    /// The trees of several traces, as [`Storage::get_trace`] builds them,
+    /// in no particular order; traces without a stored run are absent. At
+    /// most [`MAX_TRACE_LOOKUP`] traces, and at most [`MAX_TRACE_RUNS`]
+    /// runs over all of them: when they hold more, the traces that do not
+    /// fit come back with their earliest runs only, or not at all (a tree's
+    /// `run_count` counts every stored run of its trace).
+    async fn get_traces(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+    ) -> Result<Vec<TraceTree>, StorageError>;
 
     /// The stored identities of `run_ids` (at most 10,000), with their
     /// merged `dotted_order`; runs not stored are absent. Used to complete

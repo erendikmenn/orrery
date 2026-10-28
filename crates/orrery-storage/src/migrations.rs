@@ -56,6 +56,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(3, "trace_runs", "0003_trace_runs.sql"),
     migration!(4, "feedback", "0004_feedback.sql"),
     migration!(5, "run_attachments", "0005_run_attachments.sql"),
+    migration!(6, "traces_runs", "0006_traces_runs.sql"),
 ];
 
 /// The table that records applied migrations, created by [`migrate`].

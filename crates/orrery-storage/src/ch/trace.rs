@@ -9,14 +9,17 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::read_rows::parse_status;
+use super::runs::unique;
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
-use crate::storage::MAX_TRACE_RUNS;
+use crate::storage::{MAX_TRACE_LOOKUP, MAX_TRACE_RUNS};
 
 /// The payload-free columns of a run in a trace, with the trace's run
 /// count.
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct SkeletonReadRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    trace_id: Uuid,
     #[serde(with = "clickhouse::serde::uuid")]
     run_id: Uuid,
     #[serde(with = "clickhouse::serde::uuid::option")]
@@ -36,6 +39,32 @@ struct SkeletonReadRow {
     run_count: u64,
 }
 
+/// The skeleton columns of `trace_runs` and `traces_runs`, with the
+/// trace's run count.
+const SKELETON_COLUMNS: &str = "trace_id, run_id, parent_run_id, project_id, name, run_type, \
+    status, start_time, end_time, latency_ms, dotted_order, total_tokens, total_cost, model, \
+    count() OVER (PARTITION BY trace_id) AS run_count";
+
+impl SkeletonReadRow {
+    fn into_skeleton(self) -> Result<SkeletonRow, StorageError> {
+        Ok(SkeletonRow {
+            id: RunId::from_uuid(self.run_id),
+            parent_run_id: self.parent_run_id.map(RunId::from_uuid),
+            project_id: ProjectId::from_uuid(self.project_id),
+            name: self.name,
+            run_type: self.run_type.map(RunType::new),
+            status: parse_status(&self.status)?,
+            start_time: Timestamp::from_micros(self.start_time),
+            end_time: self.end_time.map(Timestamp::from_micros),
+            latency_ms: self.latency_ms,
+            dotted_order: self.dotted_order,
+            total_tokens: self.total_tokens,
+            total_cost: self.total_cost.map(Usd::from_nanos),
+            model: self.model,
+        })
+    }
+}
+
 impl ClickHouseStorage {
     /// The tree of a trace: its runs as skeletons (at most
     /// [`MAX_TRACE_RUNS`], earliest first), merged on read from one key
@@ -47,14 +76,12 @@ impl ClickHouseStorage {
     ) -> Result<Option<TraceTree>, StorageError> {
         let rows = self
             .client
-            .query_raw(
-                "SELECT run_id, parent_run_id, project_id, name, run_type, status, start_time, \
-                        end_time, latency_ms, dotted_order, total_tokens, total_cost, model, \
-                        count() OVER () AS run_count \
-                 FROM trace_runs(workspace_id = {ws:UUID}, trace_id = {trace:UUID}) \
+            .query_raw(&format!(
+                "SELECT {SKELETON_COLUMNS} \
+                 FROM trace_runs(workspace_id = {{ws:UUID}}, trace_id = {{trace:UUID}}) \
                  ORDER BY start_time, run_id \
-                 LIMIT {limit:UInt64}",
-            )
+                 LIMIT {{limit:UInt64}}"
+            ))
             .param("ws", scope.workspace_id().as_uuid().to_string())
             .param("trace", trace_id.to_string())
             .param("limit", MAX_TRACE_RUNS)
@@ -66,24 +93,61 @@ impl ClickHouseStorage {
         };
         let skeletons = rows
             .into_iter()
-            .map(|row| {
-                Ok(SkeletonRow {
-                    id: RunId::from_uuid(row.run_id),
-                    parent_run_id: row.parent_run_id.map(RunId::from_uuid),
-                    project_id: ProjectId::from_uuid(row.project_id),
-                    name: row.name,
-                    run_type: row.run_type.map(RunType::new),
-                    status: parse_status(&row.status)?,
-                    start_time: Timestamp::from_micros(row.start_time),
-                    end_time: row.end_time.map(Timestamp::from_micros),
-                    latency_ms: row.latency_ms,
-                    dotted_order: row.dotted_order,
-                    total_tokens: row.total_tokens,
-                    total_cost: row.total_cost.map(Usd::from_nanos),
-                    model: row.model,
-                })
-            })
+            .map(SkeletonReadRow::into_skeleton)
             .collect::<Result<Vec<_>, StorageError>>()?;
         Ok(Some(build_trace_tree(trace_id, skeletons, run_count)))
+    }
+
+    /// The trees of several traces, at most [`MAX_TRACE_RUNS`] runs over
+    /// all of them (earliest first within each trace).
+    pub(crate) async fn read_traces(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+    ) -> Result<Vec<TraceTree>, StorageError> {
+        if trace_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if trace_ids.len() > MAX_TRACE_LOOKUP {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new(
+                    "trace_ids",
+                    format!("at most {MAX_TRACE_LOOKUP} traces per lookup"),
+                ),
+            ));
+        }
+        let traces = unique(trace_ids.iter().map(ToString::to_string));
+        let rows = self
+            .client
+            .query_raw(&format!(
+                "SELECT {SKELETON_COLUMNS} \
+                 FROM traces_runs(workspace_id = {{ws:UUID}}, trace_ids = {{traces:Array(UUID)}}) \
+                 ORDER BY trace_id, start_time, run_id \
+                 LIMIT {{limit:UInt64}}"
+            ))
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("traces", traces)
+            .param("limit", MAX_TRACE_RUNS)
+            .fetch_all::<SkeletonReadRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        let mut trees = Vec::new();
+        let mut current: Option<(Uuid, u64, Vec<SkeletonRow>)> = None;
+        for row in rows {
+            let trace = row.trace_id;
+            if current.as_ref().is_none_or(|(id, _, _)| *id != trace) {
+                if let Some((id, count, skeletons)) = current.take() {
+                    trees.push(build_trace_tree(TraceId::from_uuid(id), skeletons, count));
+                }
+                current = Some((trace, row.run_count, Vec::new()));
+            }
+            if let Some((_, _, skeletons)) = current.as_mut() {
+                skeletons.push(row.into_skeleton()?);
+            }
+        }
+        if let Some((id, count, skeletons)) = current {
+            trees.push(build_trace_tree(TraceId::from_uuid(id), skeletons, count));
+        }
+        Ok(trees)
     }
 }

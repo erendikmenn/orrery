@@ -1,5 +1,7 @@
-//! Run lookups: one run by id (with attachments and feedback stats) and
-//! stored run identities.
+//! Run lookups: one run by id or many by trace and id (with attachments
+//! and feedback stats), and stored run identities.
+
+use std::collections::{HashMap, HashSet};
 
 use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
 use orrery_core::run::{Attachment, RunDetail, RunIdentity};
@@ -10,7 +12,7 @@ use uuid::Uuid;
 use super::read_rows::{AttachmentReadRow, DETAIL_COLUMNS, DetailRow};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
-use crate::storage::StoredIdentity;
+use crate::storage::{MAX_RUN_LOOKUP, RunKey, StoredIdentity};
 
 /// The most run ids one identity lookup may name.
 pub(crate) const MAX_IDENTITY_LOOKUP: usize = 10_000;
@@ -19,6 +21,20 @@ pub(crate) const MAX_IDENTITY_LOOKUP: usize = 10_000;
 struct TraceIdRow {
     #[serde(with = "clickhouse::serde::uuid")]
     trace_id: Uuid,
+}
+
+/// An attachment with the run it belongs to.
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct KeyedAttachmentRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    trace_id: Uuid,
+    #[serde(with = "clickhouse::serde::uuid")]
+    run_id: Uuid,
+    name: String,
+    content_type: String,
+    size_bytes: u64,
+    blake3: String,
+    blob_key: String,
 }
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
@@ -105,6 +121,124 @@ impl ClickHouseStorage {
         Ok(Some(detail))
     }
 
+    /// The merged state of several runs named with their traces, with
+    /// attachments and feedback stats.
+    pub(crate) async fn read_runs(
+        &self,
+        scope: &WorkspaceScope,
+        keys: &[RunKey],
+    ) -> Result<Vec<RunDetail>, StorageError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        if keys.len() > MAX_RUN_LOOKUP {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new(
+                    "runs",
+                    format!("at most {MAX_RUN_LOOKUP} runs per lookup"),
+                ),
+            ));
+        }
+        let wanted: HashSet<RunKey> = keys.iter().copied().collect();
+        let traces: Vec<String> = unique(keys.iter().map(|k| k.trace_id.to_string()));
+        let runs: Vec<String> = unique(keys.iter().map(|k| k.run_id.to_string()));
+        let workspace = scope.workspace_id().as_uuid().to_string();
+        let rows = self
+            .client
+            .query_raw(&format!(
+                "SELECT {DETAIL_COLUMNS} \
+                 FROM traces_runs(workspace_id = {{ws:UUID}}, trace_ids = {{traces:Array(UUID)}}) \
+                 WHERE run_id IN {{runs:Array(UUID)}}"
+            ))
+            .param("ws", &workspace)
+            .param("traces", traces.clone())
+            .param("runs", runs.clone())
+            .fetch_all::<DetailRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        // The IN lists pair every trace with every run; keep the asked
+        // pairs, and of a run id stored under conflicting identities (a
+        // producer error) the most recently changed row, as `read_run`
+        // does.
+        let mut best: HashMap<RunKey, DetailRow> = HashMap::new();
+        for row in rows {
+            let key = RunKey {
+                trace_id: TraceId::from_uuid(row.trace_id),
+                run_id: RunId::from_uuid(row.run_id),
+            };
+            if !wanted.contains(&key) {
+                continue;
+            }
+            match best.get(&key) {
+                Some(kept) if kept.last_received_at >= row.last_received_at => {}
+                _ => {
+                    best.insert(key, row);
+                }
+            }
+        }
+        let mut details = best
+            .into_values()
+            .map(DetailRow::into_detail)
+            .collect::<Result<Vec<_>, _>>()?;
+        if details.is_empty() {
+            return Ok(details);
+        }
+
+        let mut attachments = self.attachments_of(&workspace, &traces, &runs).await?;
+        let ids: Vec<RunId> = details.iter().map(|d| d.summary.id).collect();
+        let mut stats = self.run_feedback_stats(scope, &ids).await?;
+        for detail in &mut details {
+            let key = RunKey {
+                trace_id: detail.summary.trace_id,
+                run_id: detail.summary.id,
+            };
+            detail.attachments = attachments.remove(&key).unwrap_or_default();
+            detail.summary.feedback_stats =
+                Some(stats.remove(&detail.summary.id).unwrap_or_default());
+        }
+        Ok(details)
+    }
+
+    /// The attachments of the runs among `traces` x `runs`, by run.
+    async fn attachments_of(
+        &self,
+        workspace: &str,
+        traces: &[String],
+        runs: &[String],
+    ) -> Result<HashMap<RunKey, Vec<Attachment>>, StorageError> {
+        let rows = self
+            .client
+            .query_raw(
+                "SELECT trace_id, run_id, name, content_type, size_bytes, \
+                        toString(blake3) AS blake3, blob_key \
+                 FROM run_attachments FINAL \
+                 WHERE workspace_id = {ws:UUID} AND trace_id IN {traces:Array(UUID)} \
+                   AND run_id IN {runs:Array(UUID)} \
+                 ORDER BY trace_id, run_id, name",
+            )
+            .param("ws", workspace)
+            .param("traces", traces.to_vec())
+            .param("runs", runs.to_vec())
+            .fetch_all::<KeyedAttachmentRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        let mut by_run: HashMap<RunKey, Vec<Attachment>> = HashMap::new();
+        for row in rows {
+            let key = RunKey {
+                trace_id: TraceId::from_uuid(row.trace_id),
+                run_id: RunId::from_uuid(row.run_id),
+            };
+            by_run.entry(key).or_default().push(Attachment {
+                name: row.name,
+                content_type: row.content_type,
+                size_bytes: row.size_bytes,
+                blake3: row.blake3,
+                blob_key: row.blob_key,
+            });
+        }
+        Ok(by_run)
+    }
+
     /// A run's attachments by name (the latest upload of each name).
     async fn attachments(
         &self,
@@ -178,4 +312,10 @@ impl ClickHouseStorage {
             })
             .collect())
     }
+}
+
+/// The distinct values of `items`, in first-seen order.
+pub(crate) fn unique(items: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    items.filter(|item| seen.insert(item.clone())).collect()
 }

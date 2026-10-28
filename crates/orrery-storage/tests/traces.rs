@@ -94,6 +94,38 @@ async fn langsmith_traces_load_in_dotted_order_with_model_totals() {
     assert_eq!(tree.total_cost, Some(Usd::from_nanos(107_000)));
     assert_eq!(tree.start_time, Some(at(0)));
     assert_eq!(tree.end_time, Some(at(4)));
+
+    // Several traces at once read like one at a time.
+    let second = DottedOrder::root(at(10), RunId::new_v7());
+    let second_child = second.child(at(11), RunId::new_v7());
+    let mut events = langsmith_run(scope, &second, "chain", None);
+    events.extend(langsmith_run(scope, &second_child, "llm", Some(3)));
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let mut trees = db
+        .storage
+        .get_traces(
+            &scope,
+            &[
+                second.trace_id(),
+                root.trace_id(),
+                TraceId::from_uuid(Uuid::now_v7()),
+                root.trace_id(),
+            ],
+        )
+        .await
+        .unwrap();
+    trees.sort_by_key(|tree| tree.start_time);
+    let second_tree = db
+        .storage
+        .get_trace(&scope, second.trace_id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(trees, [tree, second_tree]);
+    assert!(db.storage.get_traces(&scope, &[]).await.unwrap().is_empty());
     db.drop().await;
 }
 
@@ -165,6 +197,10 @@ async fn otlp_children_before_their_parents_hang_under_placeholders() {
     assert!(tree.runs.iter().all(|r| !r.placeholder));
     assert_eq!(tree.runs[0].id, parent);
     assert_eq!(tree.run_count, 3);
+    assert_eq!(
+        db.storage.get_traces(&scope, &[trace]).await.unwrap(),
+        [tree]
+    );
 
     // Other workspaces and other traces see nothing.
     let other = WorkspaceScope::new(WorkspaceId::new_v7());
@@ -212,5 +248,37 @@ async fn huge_traces_are_capped_but_counted() {
     assert_eq!(tree.run_count, total);
     assert_eq!(tree.runs.len(), usize::try_from(MAX_TRACE_RUNS).unwrap());
     assert_eq!(tree.runs[0].id, root);
+    // Several traces share the cap: the earliest runs come back, counted.
+    let small = TraceId::from_uuid(Uuid::now_v7());
+    let small_start = base.saturating_add_micros(-1);
+    db.storage
+        .write(WriteBatch::of_events(
+            scope,
+            vec![event(
+                identity(scope, small, RunId::from_uuid(small.as_uuid()), small_start),
+                EventKind::Start,
+                1,
+                small_start,
+                RunFields::default(),
+            )],
+        ))
+        .await
+        .unwrap();
+    let trees = db
+        .storage
+        .get_traces(&scope, &[trace, small])
+        .await
+        .unwrap();
+    let returned: usize = trees.iter().map(|t| t.runs.len()).sum();
+    assert!(
+        returned <= usize::try_from(MAX_TRACE_RUNS).unwrap() + 1,
+        "{returned}"
+    );
+    for tree in &trees {
+        assert_eq!(
+            tree.run_count,
+            if tree.trace_id == trace { total } else { 1 }
+        );
+    }
     db.drop().await;
 }

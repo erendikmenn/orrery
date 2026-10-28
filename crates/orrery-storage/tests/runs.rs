@@ -19,7 +19,7 @@ use orrery_core::run::{
 };
 use orrery_core::time::Timestamp;
 use orrery_core::usage::{CostUsage, TokenUsage, Usd};
-use orrery_storage::{Storage, WriteBatch};
+use orrery_storage::{RunKey, Storage, WriteBatch};
 use uuid::Uuid;
 
 /// Writes each event on its own (one part per event, merged on read).
@@ -32,9 +32,27 @@ async fn write_each(db: &TestDb, scope: WorkspaceScope, events: &[RunEvent]) {
     }
 }
 
-/// Asserts that every run of `events` reads back as the reference merge.
+/// Asserts that every run of `events` reads back as the reference merge,
+/// one at a time and all at once.
 async fn assert_reference(db: &TestDb, scope: WorkspaceScope, events: &[RunEvent], label: &str) {
-    for expected in MergedRun::merge(events) {
+    let merged = MergedRun::merge(events);
+    let keys: Vec<RunKey> = merged
+        .iter()
+        .map(|run| RunKey {
+            trace_id: run.identity.trace_id,
+            run_id: run.identity.run_id,
+        })
+        .collect();
+    let mut together: BTreeMap<RunId, _> = db
+        .storage
+        .get_runs(&scope, &keys)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|detail| (detail.summary.id, detail))
+        .collect();
+    assert_eq!(together.len(), merged.len(), "{label}: get_runs");
+    for expected in merged {
         let id = expected.identity;
         let stored = db
             .storage
@@ -46,6 +64,12 @@ async fn assert_reference(db: &TestDb, scope: WorkspaceScope, events: &[RunEvent
         // No feedback in these tests: empty stats.
         expected.summary.feedback_stats = Some(BTreeMap::new());
         assert_eq!(stored, expected, "{label}: run {}", id.run_id);
+        assert_eq!(
+            together.remove(&id.run_id),
+            Some(expected),
+            "{label}: get_runs of {}",
+            id.run_id
+        );
     }
 }
 
@@ -527,6 +551,27 @@ async fn tenants_never_see_each_others_runs() {
     assert_eq!(read(bob).await, Some(Some("bob".into())));
     let carol = WorkspaceScope::new(WorkspaceId::new_v7());
     assert_eq!(read(carol).await, None);
+    let key = [RunKey {
+        trace_id: trace,
+        run_id: run,
+    }];
+    let names: Vec<_> = db
+        .storage
+        .get_runs(&bob, &key)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.summary.name)
+        .collect();
+    assert_eq!(names, [Some("bob".to_owned())]);
+    assert!(db.storage.get_runs(&carol, &key).await.unwrap().is_empty());
+    assert!(
+        db.storage
+            .get_traces(&carol, &[trace])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         db.storage
             .run_identities(&carol, &[run])
@@ -600,6 +645,50 @@ async fn identities_attachments_and_missing_runs() {
     assert_eq!(names, [("a.txt", 7), ("b.txt", 10)]);
     assert_eq!(detail.attachments[0].blake3, HASH);
     assert_eq!(detail.attachments[0].blob_key, "attachments/x/a.txt/2");
+    // Many runs at once: attachments by run, unknown keys and a known
+    // run id under another trace are absent.
+    let many = db
+        .storage
+        .get_runs(
+            &scope,
+            &[
+                RunKey {
+                    trace_id: trace,
+                    run_id: run,
+                },
+                RunKey {
+                    trace_id: trace,
+                    run_id: other.run_id,
+                },
+                RunKey {
+                    trace_id: TraceId::from_uuid(Uuid::now_v7()),
+                    run_id: run,
+                },
+                RunKey {
+                    trace_id: trace,
+                    run_id: RunId::new_v7(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(many.len(), 2);
+    for read in &many {
+        if read.summary.id == run {
+            assert_eq!(read.attachments, detail.attachments);
+        } else {
+            assert!(read.attachments.is_empty());
+        }
+    }
+    assert!(db.storage.get_runs(&scope, &[]).await.unwrap().is_empty());
+    let too_many = vec![
+        RunKey {
+            trace_id: trace,
+            run_id: run,
+        };
+        orrery_storage::MAX_RUN_LOOKUP + 1
+    ];
+    assert!(db.storage.get_runs(&scope, &too_many).await.is_err());
 
     let mut identities = db
         .storage

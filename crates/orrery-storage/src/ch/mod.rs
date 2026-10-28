@@ -39,7 +39,7 @@ use self::writer::EventWriter;
 pub use self::writer::WriterConfig;
 use crate::error::StorageError;
 use crate::migrations::{self, MigrationError, MigrationReport};
-use crate::storage::{Storage, StoredIdentity, WriteBatch};
+use crate::storage::{RunKey, Storage, StoredIdentity, WriteBatch};
 
 /// How to reach ClickHouse.
 #[derive(Clone, Debug)]
@@ -193,6 +193,14 @@ impl Storage for ClickHouseStorage {
         self.read_run(scope, run_id, trace_id).await
     }
 
+    async fn get_runs(
+        &self,
+        scope: &WorkspaceScope,
+        runs: &[RunKey],
+    ) -> Result<Vec<RunDetail>, StorageError> {
+        self.read_runs(scope, runs).await
+    }
+
     async fn query_runs(
         &self,
         scope: &WorkspaceScope,
@@ -243,6 +251,14 @@ impl Storage for ClickHouseStorage {
         trace_id: TraceId,
     ) -> Result<Option<TraceTree>, StorageError> {
         self.read_trace(scope, trace_id).await
+    }
+
+    async fn get_traces(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+    ) -> Result<Vec<TraceTree>, StorageError> {
+        self.read_traces(scope, trace_ids).await
     }
 
     async fn run_identities(

@@ -232,6 +232,7 @@ async fn migrations_apply_once_and_reject_edited_history() {
             "runs_merged",
             "runs_mv",
             "trace_runs",
+            "traces_runs",
         ]
     );
 
