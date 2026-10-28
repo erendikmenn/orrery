@@ -68,6 +68,22 @@ OTLP spans with OpenTelemetry GenAI, OpenInference, LangSmith, Langfuse or
 Traceloop attributes are normalized into runs; outside local mode, send an
 orrery API key as `x-api-key` or `Authorization: Bearer`.
 
+### Reading traces
+
+The langsmith SDKs read back through `/langsmith` (`read_run`, `list_runs`,
+projects). orrery's own API, which the UI uses, is `/api/v1`, specified in
+[api/openapi.yaml](api/openapi.yaml):
+
+```sh
+curl -s http://127.0.0.1:8484/api/v1/projects
+curl -s http://127.0.0.1:8484/api/v1/runs/query -H 'Content-Type: application/json' -d '{
+  "project_ids": ["<project id>"],
+  "time_range": {"from": "2026-10-27T00:00:00Z", "to": "2026-10-29T00:00:00Z"},
+  "filter": {"op": "eq", "field": "run_type", "value": "llm"}, "search": "refund"
+}'
+curl -s http://127.0.0.1:8484/api/v1/traces/<trace id>
+```
+
 Contributor and agent conventions (commit rules, checks, secrets policy) are in
 [AGENTS.md](AGENTS.md). Read it before changing anything.
 
@@ -77,5 +93,5 @@ Contributor and agent conventions (commit rules, checks, secrets policy) are in
   model and the open questions.
 - [Architecture decision records](docs/adr/README.md): what was decided, why,
   and which alternatives were rejected.
-- [Benchmarks](docs/benchmarks.md): storage ingest throughput and query
-  latency, how to rerun them, and the decisions they back.
+- [Benchmarks](docs/benchmarks.md): ingest throughput and query latency
+  (storage and HTTP), how to rerun them, and the decisions they back.
