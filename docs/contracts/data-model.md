@@ -774,15 +774,19 @@ primary key, aligned with `runs`:
 - thread and project feedback: under the project, at the epoch.
 
 The filing of an id never changes (it is the sort key): rewrites keep it.
-Reads of a project's or a run's feedback look at the filed range (a day
-around the runs' start times, since a client's start time may differ
-slightly from the identity's) and at the unfiled feedback, whose runs
-are looked up in `runs`; reads by run id, trace id or feedback id use
-skip indexes. Unfiled feedback is rare: the SDKs name the project and
+Reads of a project's feedback (its stats, experiment aggregates, run
+filters) look at the filed range (a day around the runs' start times,
+since a client's start time may differ slightly from the identity's) and
+at the unfiled feedback, whose runs are looked up in `runs`; reads of a
+run's feedback (its `feedback_stats`, comparison rows) and reads by run
+id, trace id or feedback id use skip indexes and match whatever the
+filing. Unfiled feedback is rare: the SDKs name the project and
 start time of the runs they score, and the runs of feedback written later
 are usually stored. Feedback filed under a project the client named
-wrongly is found by run id and trace id, not by that run's project or
-time range (as in LangSmith, which locates runs by the same fields).
+wrongly is found by run id and trace id (and counts in its run's
+`feedback_stats`), not by that run's project or time range: it counts in
+the stats of the project it names, not in those of the run's project or
+experiment (as in LangSmith, which locates runs by the same fields).
 
 | Field | Type | Source |
 | --- | --- | --- |

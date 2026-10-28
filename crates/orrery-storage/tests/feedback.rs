@@ -731,3 +731,46 @@ async fn stats_stay_small_whatever_the_values_hold() {
     }
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_runs_stats_count_its_feedback_however_it_was_filed() {
+    // Feedback sent before its run, naming another project or a start
+    // time a day and more off: filed there, still the run's feedback.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let (trace, run) = root();
+    let mut elsewhere = on_run(run, trace, "wrong_project");
+    elsewhere.project_id = Some(ProjectId::new_v7());
+    elsewhere.run_start_time = Some(at(0));
+    let mut late = on_run(run, trace, "wrong_time");
+    late.project_id = Some(project());
+    late.run_start_time = Some(at(30 * 3600));
+    let unfiled = on_run(run, trace, "unfiled");
+    db.storage
+        .create_feedback(&scope, vec![elsewhere, late, unfiled])
+        .await
+        .unwrap();
+    store_run(&db, scope, trace, run).await;
+    let located = RunLocation {
+        project_id: project(),
+        start_time: at(0),
+        run_id: run,
+    };
+    let stats = db.storage.feedback_stats(&scope, &[located]).await.unwrap();
+    let keys: Vec<&String> = stats[&run].keys().collect();
+    assert_eq!(keys, ["unfiled", "wrong_project", "wrong_time"]);
+    let listed = db
+        .storage
+        .list_feedback(
+            &scope,
+            &FeedbackQuery {
+                limit: 10,
+                ..FeedbackQuery::for_runs(vec![run])
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.items.len(), 3);
+    db.drop().await;
+}

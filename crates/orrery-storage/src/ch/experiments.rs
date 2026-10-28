@@ -590,7 +590,7 @@ impl ClickHouseStorage {
     }
 
     /// The feedback entries of the compared runs `runs` (in page order),
-    /// in that order: per run by key, newest first within a key (at most
+    /// by run id whatever they are filed under, in that order: per run by key, newest first within a key (at most
     /// [`MAX_FEEDBACK_PER_KEY`] per key and [`MAX_FEEDBACK_PER_RUN`] per
     /// run), with their comments and values cut to previews; at most one
     /// more than [`MAX_FEEDBACK_PER_PAGE`] in all.
@@ -604,7 +604,6 @@ impl ClickHouseStorage {
             return Ok(Vec::new());
         }
         let mut params = Params::default();
-        let projects = params.projects(&experiments.project_ids);
         let keys = keys_condition(&mut params, experiments.feedback_keys.as_ref());
         let page_limit = MAX_FEEDBACK_PER_PAGE + 1;
         let sql = format!(
@@ -621,8 +620,7 @@ impl ClickHouseStorage {
                  indexOf({{runs:Array(UUID)}}, run_id) AS position \
                FROM {TABLE} FINAL \
                WHERE workspace_id = {{ws:UUID}} AND target = 'run' \
-                 AND run_id IN {{runs:Array(UUID)}} \
-                 AND (project_id IN {projects} OR project_id = {NIL_PROJECT}){keys} \
+                 AND run_id IN {{runs:Array(UUID)}}{keys} \
                ORDER BY position, key, created_at DESC, id DESC \
                LIMIT {MAX_FEEDBACK_PER_KEY} BY position, key) \
              ORDER BY position, key, created_at DESC, id DESC \

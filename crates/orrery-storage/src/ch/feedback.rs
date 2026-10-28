@@ -12,10 +12,11 @@
 //! filed under its run's stored identity, else under the project and start
 //! time it names; one with neither is *unfiled* (the nil project, or its
 //! project with the Unix epoch) and found through the run at read time.
-//! Reads by project or run therefore look at the filed range and at the
-//! unfiled rows, which are few: the SDKs name the project and start time
-//! of the runs they score, and the runs of feedback written later are
-//! usually stored.
+//! Reads by project therefore look at the filed range and at the unfiled
+//! rows, which are few: the SDKs name the project and start time of the
+//! runs they score, and the runs of feedback written later are usually
+//! stored. Reads of given runs' feedback match their run ids through the
+//! skip index, however the feedback is filed.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -630,36 +631,26 @@ impl ClickHouseStorage {
         })
     }
 
-    /// Feedback on the given runs, grouped by run (`group` is the run id),
-    /// key and value: the feedback filed around the runs' projects and
-    /// start times, and unfiled feedback.
+    /// Feedback stats of the given runs, per run (`stats_group` is the run
+    /// id): their feedback by run id (the skip index), whatever it is
+    /// filed under, so a run's stats count what `GET /feedback?run=`
+    /// lists, also feedback filed under a project or start time the client
+    /// named wrongly.
     pub(crate) async fn run_feedback_groups(
         &self,
         scope: &WorkspaceScope,
         runs: &[RunLocation],
     ) -> Result<Vec<FeedbackGroup>, StorageError> {
-        let (Some(earliest), Some(latest)) = (
-            runs.iter().map(|r| r.start_time).min(),
-            runs.iter().map(|r| r.start_time).max(),
-        ) else {
+        if runs.is_empty() {
             return Ok(Vec::new());
-        };
-        let mut projects: Vec<ProjectId> = runs.iter().map(|r| r.project_id).collect();
-        projects.sort_unstable();
-        projects.dedup();
+        }
         let mut params = Params::default();
-        let projects = params.projects(&projects);
-        let from = params.time(earliest.saturating_add_micros(-START_SLACK_MICROS));
-        let to = params.time(latest.saturating_add_micros(START_SLACK_MICROS));
         let ids: Vec<String> = runs.iter().map(|r| r.run_id.to_string()).collect();
         let ids = params.bind("Array(UUID)", Value::TextList(ids));
         let entries = format!(
             "SELECT toString(run_id) AS stats_group, key, value, score, is_error, comment \
              FROM {TABLE} FINAL \
-             WHERE workspace_id = {{ws:UUID}} AND target = 'run' AND run_id IN {ids} \
-               AND ((project_id IN {projects} AND run_start_time >= {from} \
-                     AND run_start_time <= {to}) OR {unfiled})",
-            unfiled = unfiled(&projects),
+             WHERE workspace_id = {{ws:UUID}} AND target = 'run' AND run_id IN {ids}"
         );
         let sql = stats_sql("stats_group", &entries);
         params
