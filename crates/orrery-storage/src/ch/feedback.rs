@@ -57,9 +57,9 @@ const COLUMNS: &str = "workspace_id, project_id, run_start_time, run_id, id, tar
     created_at, modified_at, version, is_deleted";
 
 /// The project of unfiled feedback.
-const NIL_PROJECT: &str = "toUUID('00000000-0000-0000-0000-000000000000')";
+pub(crate) const NIL_PROJECT: &str = "toUUID('00000000-0000-0000-0000-000000000000')";
 /// The start time of feedback filed at no time.
-const NO_TIME: &str = "toDateTime64(0, 6, 'UTC')";
+pub(crate) const NO_TIME: &str = "toDateTime64(0, 6, 'UTC')";
 
 const CURSOR_KIND: &str = "fb1";
 
@@ -203,12 +203,12 @@ impl FeedbackGroup {
 }
 
 /// The aggregates of [`FeedbackGroup`].
-const GROUP_AGGREGATES: &str = "key, value, count() AS n, countIf(isNotNull(score)) AS scored, \
+pub(crate) const GROUP_AGGREGATES: &str = "key, value, count() AS n, countIf(isNotNull(score)) AS scored, \
     sum(ifNull(score, 0)) AS score_sum, countIf(is_error = 1) AS errors, \
     countIf(isNotNull(comment) AND comment != '') AS comments";
 
 /// The label of a stored value (JSON text) in feedback stats.
-fn stored_label(value: Option<&str>) -> Option<String> {
+pub(crate) fn stored_label(value: Option<&str>) -> Option<String> {
     let text = value?;
     serde_json::from_str(text)
         .ok()

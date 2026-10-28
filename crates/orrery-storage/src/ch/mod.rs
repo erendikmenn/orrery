@@ -6,6 +6,7 @@
 //! `workspace_id` through the parameterized views or the sort-key prefix.
 
 mod cursor;
+mod experiments;
 mod feedback;
 mod query;
 mod read_rows;
@@ -25,6 +26,9 @@ use async_trait::async_trait;
 use clickhouse::Client;
 use std::collections::HashMap;
 
+use orrery_core::experiment::{
+    ComparisonPage, ComparisonQuery, ExperimentAggregates, ExperimentsQuery,
+};
 use orrery_core::feedback::{
     Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackUpdate,
     NewFeedback, ProjectFeedbackStats,
@@ -510,6 +514,26 @@ impl Storage for ClickHouseStorage {
             self.read_project_feedback_stats(scope, project_id, range),
         )
         .await
+    }
+
+    async fn experiment_aggregates(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ExperimentsQuery,
+    ) -> Result<HashMap<ProjectId, ExperimentAggregates>, StorageError> {
+        self.heavy(
+            "experiment_aggregates",
+            self.read_experiment_aggregates(scope, query),
+        )
+        .await
+    }
+
+    async fn compare_experiments(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ComparisonQuery,
+    ) -> Result<ComparisonPage, StorageError> {
+        self.read_comparison(scope, query).await
     }
 
     async fn ping(&self) -> Result<(), StorageError> {

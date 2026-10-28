@@ -1282,7 +1282,8 @@ paths:
 
         A row is an example that a root run of at least one of the
         experiments references (`reference_example_id`); experiments without
-        a run for it have an empty list. Every id must name an experiment of
+        a run for it have an empty list. A page stops early, before the row
+        that would take it past 2,000 runs (it holds at least one row). Every id must name an experiment of
         the workspace (404 otherwise); experiments on different datasets are
         400. An id given twice counts once. See
         `docs/contracts/data-model.md` section 11 for the rules.

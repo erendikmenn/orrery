@@ -950,7 +950,9 @@ time range (as in LangSmith, which locates runs by the same fields).
   `reference_example_id`, computed in ClickHouse:
   - **Rows** are the examples that a root run of at least one of them
     references, ordered by example id (UUID byte order) and paged with a
-    cursor after the last example id of a page (1 to 200 rows).
+    cursor after the last example id of a page (1 to 200 rows; a page
+    stops before the example that would take it past 2,000 runs, but
+    holds at least one).
   - **Per experiment and row:** its root runs for that example, earliest
     first by start time and id (at most 100 per experiment and example),
     each with its status, outputs and error previews (the first 2,048

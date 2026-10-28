@@ -9,6 +9,9 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
+use orrery_core::experiment::{
+    ComparisonPage, ComparisonQuery, ExperimentAggregates, ExperimentsQuery,
+};
 use orrery_core::feedback::{
     Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackUpdate,
     NewFeedback, ProjectFeedbackStats,
@@ -393,6 +396,31 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         project_id: ProjectId,
         range: Option<&TimeRange>,
     ) -> Result<ProjectFeedbackStats, StorageError>;
+
+    /// The aggregates of each experiment of `query` (at most
+    /// [`orrery_core::experiment::MAX_AGGREGATED_EXPERIMENTS`]) over its
+    /// runs in the query's range: its root runs that reference an example
+    /// (counts, errors, latency percentiles, distinct examples), the sums
+    /// of its model runs, its open root runs and last activity, the
+    /// feedback on those root runs and on the experiment itself
+    /// (restricted to the query's keys). Every experiment of the query is
+    /// present, empty when it has nothing.
+    async fn experiment_aggregates(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ExperimentsQuery,
+    ) -> Result<HashMap<ProjectId, ExperimentAggregates>, StorageError>;
+
+    /// A page of a comparison of experiments: the examples that root runs
+    /// of the experiments reference, by example id in byte order, each
+    /// with every experiment's earliest root runs for it (their state,
+    /// trace rollups and newest feedback per key), and the cursor of the
+    /// next page (`docs/contracts/data-model.md` section 11).
+    async fn compare_experiments(
+        &self,
+        scope: &WorkspaceScope,
+        query: &ComparisonQuery,
+    ) -> Result<ComparisonPage, StorageError>;
 
     /// Checks that the engine answers.
     async fn ping(&self) -> Result<(), StorageError>;
