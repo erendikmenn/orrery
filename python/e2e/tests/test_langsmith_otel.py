@@ -9,9 +9,9 @@ in-memory copy of the exported spans to that provider and prints their
 ids: in OTel mode (langsmith 0.14.13) run ids are not the SDK's own run
 UUIDs but follow from the OTel ids.
 
-Every run reads back with the SDK's ``read_run`` (pydantic validates it),
-with the parent chain in ``dotted_order``, and through orrery's own API
-(``/api/v1``).
+Every run reads back with the SDK's ``read_run`` and ``list_runs``
+(pydantic validates them), with the parent chain in ``dotted_order``, and
+through orrery's own API (``/api/v1``).
 """
 
 from __future__ import annotations
@@ -122,6 +122,23 @@ def test_the_sdk_otel_mode_reads_back(orrery_endpoint: str) -> None:
     assert (llm.prompt_tokens, llm.completion_tokens, llm.total_tokens) == (7, 3, 10)
     assert llm.outputs is not None
     assert llm.outputs["text"] == "echo hi"
+
+    # list_runs: every row validates, the same runs and dotted orders.
+    listed = {run.id: run for run in client.list_runs(project_name=project)}
+    assert set(listed) == set(ids.values())
+    for read in (pipeline, lookup, llm):
+        assert listed[read.id].dotted_order == read.dotted_order
+        assert listed[read.id].parent_run_ids == read.parent_run_ids
+    assert [run.id for run in client.list_runs(project_name=project, is_root=True)] == [
+        ids["pipeline"]
+    ]
+    # Children inherit the parent's tags in the SDK.
+    tagged = client.list_runs(project_name=project, filter='has(tags, "otel-mode")')
+    assert {run.id for run in tagged} == set(ids.values())
+    tagged_roots = client.list_runs(
+        project_name=project, is_root=True, filter='has(tags, "otel-mode")'
+    )
+    assert [run.id for run in tagged_roots] == [ids["pipeline"]]
 
     # The orrery API: the thread and the tree.
     root = api.run(orrery_endpoint, ids["pipeline"])

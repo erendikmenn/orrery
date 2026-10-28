@@ -1,6 +1,7 @@
 """OpenTelemetry SDK exports into orrery over OTLP/HTTP (protobuf and JSON)
 and OTLP/gRPC (docs/architecture.md sections 5.2 and 11.3), read back
-through the LangSmith-compatible API with the langsmith SDK's ``read_run``,
+through the LangSmith-compatible API with the langsmith SDK's ``read_run``
+and ``list_runs`` (docs/contracts/langsmith-compat.md section 12, test 9),
 and through orrery's own API (``/api/v1``).
 """
 
@@ -198,3 +199,36 @@ def test_projects_follow_the_header(orrery_endpoint: str) -> None:
     a = client.read_run(otlp.span_run_id(first["invoke_agent helper"]))
     b = client.read_run(otlp.span_run_id(second["invoke_agent helper"]))
     assert a.session_id != b.session_id
+
+
+def test_list_runs_reads_an_otlp_project(orrery_endpoint: str) -> None:
+    """Contract test 9: ``list_runs`` over runs ingested through OTLP; every
+    row validates and ``dotted_order`` follows the parent chain."""
+    project = ls.unique_project("otlp-list")
+    exporter = HttpSpanExporter(
+        endpoint=f"{orrery_endpoint}/v1/traces",
+        headers={"Langsmith-Project": project},
+    )
+    spans = trace_agent(exporter, "e2e-otlp-list")
+    client = ls.client(orrery_endpoint)
+    runs = {run.id: run for run in client.list_runs(project_name=project)}
+    agent_id = otlp.span_run_id(spans["invoke_agent helper"])
+    chat_id = otlp.span_run_id(spans["chat fake-model"])
+    tool_id = otlp.span_run_id(spans["execute_tool lookup"])
+    assert set(runs) == {agent_id, chat_id, tool_id}
+    agent = runs[agent_id]
+    assert agent.dotted_order
+    for child_id in (chat_id, tool_id):
+        child = runs[child_id]
+        assert child.dotted_order.startswith(agent.dotted_order + ".")
+        assert child.parent_run_ids == [agent_id]
+    assert runs[chat_id].inputs["messages"][0]["parts"][0]["content"] == "Say ok"
+    assert runs[tool_id].error == "ValueError: not found"
+    roots = list(client.list_runs(project_name=project, is_root=True))
+    assert [run.id for run in roots] == [agent_id]
+    llms = list(client.list_runs(project_name=project, filter='eq(run_type, "llm")'))
+    assert [run.id for run in llms] == [chat_id]
+    trace = otlp.trace_uuid(spans["invoke_agent helper"].get_span_context().trace_id)
+    assert {run.id for run in client.list_runs(trace_id=trace)} == set(runs)
+    failed = list(client.list_runs(project_name=project, error=True, select=["status"]))
+    assert [(run.id, run.status) for run in failed] == [(tool_id, "error")]

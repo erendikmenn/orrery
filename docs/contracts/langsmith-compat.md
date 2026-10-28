@@ -990,9 +990,7 @@ JS SDK at the versions above and cover, against a real orrery:
 9. `list_runs` and `read_run` from the Python SDK on a project ingested
    through OTLP (including the SDK's own OTel mode) and on a run whose end
    arrived before its start: every row validates, `dotted_order` reflects
-   the parent chain. (`read_run` of OTLP runs, from the OpenTelemetry SDK
-   over HTTP and gRPC and from the SDK's OTel mode, is covered; `list_runs`
-   waits for `POST /runs/query`.)
+   the parent chain.
 10. Attachments with authentication enabled: an example attachment through
    `read_example` / `evaluate(..., include_attachments=True)` and a run
    attachment through `read_run` / `list_runs`, from both SDKs, read back

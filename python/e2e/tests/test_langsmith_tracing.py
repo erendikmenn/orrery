@@ -1,8 +1,10 @@
 """LangSmith SDK tracing against orrery (docs/contracts/langsmith-compat.md
-section 12, tests 1, 2, 3, 7, 8 and the Python half of 11).
+section 12, tests 1, 2, 3, 7, 8, the Python half of 11, and the
+end-before-start half of 9).
 
 Runs are read back with the SDK's own ``read_run`` (``GET /runs/{id}``)
-and through orrery's own API (``/api/v1``).
+and ``list_runs`` (``POST /runs/query``), and through orrery's own API
+(``/api/v1``).
 """
 
 from __future__ import annotations
@@ -338,3 +340,67 @@ def test_nul_is_kept_and_a_bad_operation_drops_alone(orrery_endpoint: str) -> No
     with pytest.raises(api.ApiError) as missing:
         api.run(orrery_endpoint, bad)
     assert missing.value.status == 404
+
+
+def test_a_run_whose_end_arrived_first_lists_and_reads_back(orrery_endpoint: str) -> None:
+    """Contract test 9: the end of a child run arrives before its start;
+    ``list_runs`` and ``read_run`` validate every row before and after the
+    start arrives, and ``dotted_order`` follows the parent chain."""
+    client = ls.client(orrery_endpoint)
+    project = ls.unique_project("end-first")
+    root_id, child_id = uuid.uuid4(), uuid.uuid4()
+    start = datetime.datetime.now(datetime.UTC)
+    root_order = ls.dotted_order_segment(start, root_id)
+    child_start = start + datetime.timedelta(milliseconds=5)
+    child_order = f"{root_order}.{ls.dotted_order_segment(child_start, child_id)}"
+    client.create_run(
+        "root",
+        {"q": "end first"},
+        "chain",
+        id=root_id,
+        trace_id=root_id,
+        dotted_order=root_order,
+        start_time=start,
+        project_name=project,
+    )
+    # The child's end, alone: a batched patch naming its project.
+    client.update_run(
+        child_id,
+        trace_id=root_id,
+        parent_run_id=root_id,
+        dotted_order=child_order,
+        session_name=project,
+        outputs={"answer": 42},
+        end_time=child_start + datetime.timedelta(milliseconds=20),
+    )
+    client.flush()
+    early = {run.id: run for run in client.list_runs(project_name=project)}
+    assert set(early) == {root_id, child_id}
+    assert (early[child_id].name, early[child_id].run_type) == ("", "chain")
+    assert early[child_id].outputs == {"answer": 42}
+    assert early[child_id].dotted_order == child_order
+    assert client.read_run(child_id).status == "success"
+
+    # Then its start.
+    client.create_run(
+        "child",
+        {"q": "late start"},
+        "tool",
+        id=child_id,
+        trace_id=root_id,
+        parent_run_id=root_id,
+        dotted_order=child_order,
+        start_time=child_start,
+        project_name=project,
+    )
+    client.flush()
+    runs = {run.id: run for run in client.list_runs(project_name=project)}
+    child = runs[child_id]
+    assert (child.name, child.run_type, child.status) == ("child", "tool", "success")
+    assert child.inputs == {"q": "late start"}
+    assert child.outputs == {"answer": 42}
+    assert child.dotted_order.startswith(runs[root_id].dotted_order + ".")
+    assert child.parent_run_ids == [root_id]
+    assert [run.id for run in client.list_runs(project_name=project, is_root=True)] == [root_id]
+    stored = api.run(orrery_endpoint, child_id)
+    assert (stored["name"], stored["event_count"]) == ("child", 2)
