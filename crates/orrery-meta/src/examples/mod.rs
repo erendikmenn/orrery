@@ -320,47 +320,128 @@ macro_rules! revision_columns {
     };
 }
 
-/// The filters of a list over `$3` (ids), `$4` (splits) and `$5`
-/// (metadata).
-macro_rules! revision_filter {
-    () => {
-        " AND ($3::uuid[] IS NULL OR r.example_id = ANY($3)) \
-          AND ($4::text[] IS NULL OR r.splits && $4) \
-          AND ($5::jsonb IS NULL OR r.metadata @> $5)"
+/// A page of a dataset's examples in two steps: the keys of the page
+/// (`page`, newest first), read from an index alone when the filters
+/// allow (`example_revisions_current_order_idx` at the latest version,
+/// `example_revisions_order_idx` as of an older one), then the page's rows
+/// by primary key.
+///
+/// `$1` is the workspace, `$2` the dataset, `$3` the ids, `$4` the splits,
+/// `$5` the metadata, `$6` the version; `$versions` selects the revisions
+/// valid at `$6`, `$metadata` filters by `$5` (or only names it, so an
+/// unfiltered page needs no table access), `$paging` orders and cuts.
+macro_rules! example_page {
+    ($versions:expr, $metadata:expr, $paging:expr) => {
+        concat!(
+            "WITH page AS (SELECT r.example_id, r.version_from, r.example_created_at \
+             FROM example_revisions r WHERE r.dataset_id = $2 AND ",
+            $versions,
+            " AND ($3::uuid[] IS NULL OR r.example_id = ANY($3)) \
+             AND ($4::text[] IS NULL OR r.splits && $4) AND ",
+            $metadata,
+            $paging,
+            ") SELECT ",
+            revision_columns!(),
+            " FROM page p JOIN example_revisions r ON r.example_id = p.example_id \
+             AND r.dataset_id = $2 AND r.version_from = p.version_from \
+             WHERE r.workspace_id = $1 \
+             ORDER BY p.example_created_at DESC, p.example_id DESC"
+        )
     };
 }
 
-/// The revisions of dataset `$2` (of workspace `$1`) current at the
-/// newest version.
-macro_rules! current_revisions {
+/// The current revisions (all are valid at the newest version `$6`).
+macro_rules! current {
     () => {
-        " FROM example_revisions r \
-          WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.version_to IS NULL"
+        "r.version_to IS NULL AND r.version_from <= $6"
     };
 }
 
-/// The revisions of dataset `$2` (of workspace `$1`) valid at version
-/// `$6`.
-macro_rules! revisions_at {
+/// The revisions valid at version `$6`.
+macro_rules! valid_at {
     () => {
-        " FROM example_revisions r \
-          WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.version_from <= $6 \
-            AND (r.version_to IS NULL OR r.version_to > $6)"
+        "r.version_from <= $6 AND (r.version_to IS NULL OR r.version_to > $6)"
     };
 }
 
-/// Newest first, a page by offset (`$7`, `$8`).
+/// A metadata filter (`$5`).
+macro_rules! by_metadata {
+    () => {
+        "r.metadata @> $5"
+    };
+}
+
+/// No metadata filter (`$5` is NULL).
+macro_rules! any_metadata {
+    () => {
+        "$5::jsonb IS NULL"
+    };
+}
+
+/// Newest first, skipping `$7`, at most `$8`.
 macro_rules! offset_page {
     () => {
         " ORDER BY r.example_created_at DESC, r.example_id DESC OFFSET $7 LIMIT $8"
     };
 }
 
-/// Newest first, a page after the key (`$7`, `$8`), at most `$9` rows.
-macro_rules! cursor_page {
+/// Newest first, the first `$9` (`$7` and `$8` are NULL).
+macro_rules! first_page {
     () => {
-        " AND ($7::timestamptz IS NULL OR (r.example_created_at, r.example_id) < ($7, $8)) \
+        " AND $7::timestamptz IS NULL AND $8::uuid IS NULL \
           ORDER BY r.example_created_at DESC, r.example_id DESC LIMIT $9"
+    };
+}
+
+/// Newest first, at most `$9` after the key (`$7`, `$8`).
+macro_rules! next_page {
+    () => {
+        " AND (r.example_created_at, r.example_id) < ($7, $8) \
+          ORDER BY r.example_created_at DESC, r.example_id DESC LIMIT $9"
+    };
+}
+
+/// How a list query pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageKind {
+    Offset,
+    First,
+    Next,
+}
+
+/// The statement of a page of examples.
+fn page_sql(latest: bool, metadata: bool, kind: PageKind) -> &'static str {
+    match (latest, metadata, kind) {
+        (true, false, PageKind::Offset) => {
+            example_page!(current!(), any_metadata!(), offset_page!())
+        }
+        (true, false, PageKind::First) => example_page!(current!(), any_metadata!(), first_page!()),
+        (true, false, PageKind::Next) => example_page!(current!(), any_metadata!(), next_page!()),
+        (true, true, PageKind::Offset) => example_page!(current!(), by_metadata!(), offset_page!()),
+        (true, true, PageKind::First) => example_page!(current!(), by_metadata!(), first_page!()),
+        (true, true, PageKind::Next) => example_page!(current!(), by_metadata!(), next_page!()),
+        (false, false, PageKind::Offset) => {
+            example_page!(valid_at!(), any_metadata!(), offset_page!())
+        }
+        (false, false, PageKind::First) => {
+            example_page!(valid_at!(), any_metadata!(), first_page!())
+        }
+        (false, false, PageKind::Next) => example_page!(valid_at!(), any_metadata!(), next_page!()),
+        (false, true, PageKind::Offset) => {
+            example_page!(valid_at!(), by_metadata!(), offset_page!())
+        }
+        (false, true, PageKind::First) => example_page!(valid_at!(), by_metadata!(), first_page!()),
+        (false, true, PageKind::Next) => example_page!(valid_at!(), by_metadata!(), next_page!()),
+    }
+}
+
+/// The filters of [`Examples::list_by_ids`] over `$3` (ids), `$4`
+/// (splits) and `$5` (metadata).
+macro_rules! revision_filter {
+    () => {
+        " AND ($3::uuid[] IS NULL OR r.example_id = ANY($3)) \
+          AND ($4::text[] IS NULL OR r.splits && $4) \
+          AND ($5::jsonb IS NULL OR r.metadata @> $5)"
     };
 }
 
@@ -462,8 +543,9 @@ impl<'a> Examples<'a> {
             sqlx::query_as(concat!(
                 "SELECT ",
                 revision_columns!(),
-                current_revisions!(),
-                " AND r.example_id = $3"
+                " FROM example_revisions r \
+                 WHERE r.workspace_id = $1 AND r.dataset_id = $2 AND r.example_id = $3 \
+                   AND r.version_to IS NULL"
             ))
             .bind(scope.workspace_id().as_uuid())
             .bind(dataset_id.as_uuid())
@@ -500,75 +582,32 @@ impl<'a> Examples<'a> {
         paging: ExamplePaging<'_>,
     ) -> Result<Page<Example>, MetaError> {
         let (ids, splits, metadata) = filter_binds(filter);
-        let workspace = scope.workspace_id().as_uuid();
-        let dataset = dataset_id.as_uuid();
-        let rows: Vec<RevisionRow> = match (paging.clone(), latest) {
-            (ExamplePaging::Offset { offset, limit }, true) => {
-                sqlx::query_as(concat!(
-                    "SELECT ",
-                    revision_columns!(),
-                    current_revisions!(),
-                    revision_filter!(),
-                    " AND r.version_from <= $6",
-                    offset_page!()
-                ))
-                .bind(workspace)
-                .bind(dataset)
-                .bind(ids)
-                .bind(splits)
-                .bind(metadata)
+        let by_metadata = metadata.is_some();
+        let query = |kind: PageKind| {
+            sqlx::query_as::<_, RevisionRow>(page_sql(latest, by_metadata, kind))
+                .bind(scope.workspace_id().as_uuid())
+                .bind(dataset_id.as_uuid())
+                .bind(ids.clone())
+                .bind(splits.clone())
+                .bind(metadata.clone())
                 .bind(version)
-                .bind(i64::try_from(offset).unwrap_or(i64::MAX))
-                .bind(i64::from(limit))
-                .fetch_all(self.pool)
-                .await?
+        };
+        let rows: Vec<RevisionRow> = match paging.clone() {
+            ExamplePaging::Offset { offset, limit } => {
+                query(PageKind::Offset)
+                    .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+                    .bind(i64::from(limit))
+                    .fetch_all(self.pool)
+                    .await?
             }
-            (ExamplePaging::Offset { offset, limit }, false) => {
-                sqlx::query_as(concat!(
-                    "SELECT ",
-                    revision_columns!(),
-                    revisions_at!(),
-                    revision_filter!(),
-                    offset_page!()
-                ))
-                .bind(workspace)
-                .bind(dataset)
-                .bind(ids)
-                .bind(splits)
-                .bind(metadata)
-                .bind(version)
-                .bind(i64::try_from(offset).unwrap_or(i64::MAX))
-                .bind(i64::from(limit))
-                .fetch_all(self.pool)
-                .await?
-            }
-            (ExamplePaging::Cursor { cursor, limit }, latest) => {
+            ExamplePaging::Cursor { cursor, limit } => {
                 let after = cursor.map(Cursor::decode).transpose()?;
-                let query = if latest {
-                    sqlx::query_as(concat!(
-                        "SELECT ",
-                        revision_columns!(),
-                        current_revisions!(),
-                        revision_filter!(),
-                        " AND r.version_from <= $6",
-                        cursor_page!()
-                    ))
+                let kind = if after.is_some() {
+                    PageKind::Next
                 } else {
-                    sqlx::query_as(concat!(
-                        "SELECT ",
-                        revision_columns!(),
-                        revisions_at!(),
-                        revision_filter!(),
-                        cursor_page!()
-                    ))
+                    PageKind::First
                 };
-                query
-                    .bind(workspace)
-                    .bind(dataset)
-                    .bind(ids)
-                    .bind(splits)
-                    .bind(metadata)
-                    .bind(version)
+                query(kind)
                     .bind(after.map(|c| c.created_at.to_datetime()))
                     .bind(after.map(|c| c.id))
                     .bind(i64::from(limit) + 1)

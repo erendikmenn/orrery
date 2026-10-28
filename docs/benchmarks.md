@@ -6,8 +6,9 @@ real ClickHouse, of LangSmith ingest over HTTP
 ([below](#otlp-ingest-over-http-and-grpc)), of the query API over HTTP
 ([below](#query-api-over-http)), of cost computation at ingest
 ([below](#cost-computation-at-ingest)), of token and cost rollups
-([below](#token-and-cost-rollups)) and of feedback reads
-([below](#feedback)). They are a baseline for the physical
+([below](#token-and-cost-rollups)), of feedback reads
+([below](#feedback)) and of dataset and example reads
+([below](#datasets-and-examples)). They are a baseline for the physical
 layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
@@ -671,6 +672,94 @@ rows rewritten, 3 to 13 parts):
   19 ms for the feedback of its turns. Moving unfiled feedback under its run once the run arrives
   (a background rewrite) is not built; such entries are found through
   their runs on every read until then.
+
+## Datasets and examples
+
+### How to run
+
+```sh
+just dev-up
+cargo bench -p orrery-api --bench datasets
+```
+
+The benchmark ([`benches/datasets.rs`](../crates/orrery-api/benches/datasets.rs))
+loads one dataset with 100,000 examples over 1,000 versions through the
+metadata store's write path (`orrery_meta::Examples::write`): 100
+versions of 1,000 creates, then 900 versions that each update the
+metadata of 100 random examples (every tenth also deletes 10 and creates
+10), 190,900 revisions in all. Inputs are a question and a short context
+(about 120 bytes), outputs an answer, metadata two keys; splits are 70 %
+`train`, 20 % `test` and 10 % `validation`, every 50th example also
+`hard`. After a `VACUUM ANALYZE` it serves orrery's router on a local TCP
+port and sends each read 50 times after one warm-up, one request at a
+time over a kept-alive HTTP/1.1 connection with an API key (Postgres
+queries, the read budget, JSON encoding and the transfer included), then
+20 multipart creates of 100 examples, each a new version. Settings:
+`ORRERY_BENCH_EXAMPLES`, `ORRERY_BENCH_VERSIONS`,
+`ORRERY_BENCH_ITERATIONS`, `ORRERY_BENCH_SERVER_THREADS` (8),
+`ORRERY_BENCH_KEEP=1`.
+
+### Results (2026-10-28)
+
+Same machine and containers as above, Postgres 18.6 with the compose
+defaults. Before: migration 0008, each page selected with one query that
+sorted the dataset's revisions valid at the version. After: migration
+0009's indexes and two-step pages (below). Each column is the second of
+two runs; the p50s of the first runs differed by up to 10 % before and
+by up to 1.1 ms after.
+
+| Query | Before p50 ms | Before p99 ms | After p50 ms | After p99 ms |
+| --- | --- | --- | --- | --- |
+| LangSmith `GET /examples`: latest version, first 100 | 34.2 | 40.0 | 1.4 | 3.1 |
+| Latest, offset 50,000 | 65.4 | 91.3 | 5.1 | 6.5 |
+| Latest, offset 99,900 | 71.9 | 81.8 | 9.7 | 11.1 |
+| As of an early version (5 % of the examples), first 100 | 16.0 | 22.4 | 8.0 | 12.2 |
+| As of the middle version, first 100 | 17.9 | 24.0 | 1.6 | 2.5 |
+| As of the middle version, offset 50,000 | 50.1 | 52.4 | 8.2 | 10.0 |
+| Split `validation` (10 %), latest | 20.5 | 24.6 | 1.3 | 1.6 |
+| Split `hard` (2 %), as of the middle version | 14.6 | 18.0 | 2.1 | 2.6 |
+| Metadata `{"bucket": 3}`, latest | 20.1 | 28.6 | 1.8 | 2.9 |
+| `GET /examples/{id}` | 0.9 | 1.3 | 0.8 | 1.0 |
+| `GET /datasets/{id}` (example count, experiments) | 0.5 | 1.3 | 0.5 | 1.3 |
+| `GET /datasets/{id}/versions`, newest 100 | 0.6 | 0.9 | 0.6 | 1.0 |
+| `/api/v1` examples, first page of 100 | 34.9 | 38.4 | 1.3 | 1.5 |
+| `/api/v1` split `test` at version 500 | 13.3 | 16.0 | 1.4 | 1.5 |
+| `/api/v1` dataset (counts and splits) | 0.6 | 1.2 | 0.4 | 0.6 |
+| `/api/v1` page 500 of 100 (cursor) | 26.6 | 40.6 | 1.5 | 1.7 |
+| Multipart create of 100 examples (a new version) | 5.9 | 18.8 | 6.9 | 126.4 |
+
+The write's p99 is the slowest of 20 requests; it varies between runs
+(25 and 47 ms in the first runs) and is not attributed to the indexes.
+Loading the 1,000 versions took 11.7 s before and 12.7 s after (one
+run before took 37 s on a busy machine).
+
+### Findings and decisions
+
+- **Where the time went.** Postgres read the whole dataset (a parallel
+  sequential scan of 190,900 revisions) and sorted the 100,000 valid at
+  the version for every page, however small (13 ms in SQL for the first
+  page, 21 ms at offset 50,000); the rest is the 100 rows' decoding and
+  JSON.
+- **Migration 0009.** Two indexes in the list order, `(dataset_id,
+  example_created_at DESC, example_id DESC)`: a partial one of the
+  current revisions, which includes `version_from` and `splits`, for
+  reads at the latest version, and a full one that also includes
+  `version_to`, for reads as of an older version. Lists select a page's
+  keys first (`WITH page AS (...)`) with an index-only scan, then its
+  rows by primary key, so neither a sort nor skipped rows touch the table
+  (`EXPLAIN`: `Index Only Scan`, `Heap Fetches: 0`). A split filter is
+  checked in the index; a metadata filter reads the rows it tests.
+- **What is left.** An offset still walks the index entries before it
+  (10 ms at 99,900, linear), so a LangSmith `list_examples` over all of a
+  100,000-example dataset in pages of 100 costs about 5 s of queries in
+  total; the orrery API's cursors read every page at the same cost. A
+  read as of an early version walks past the newer examples it does not
+  hold (8 ms here with 95 % of them newer). Index-only scans need the
+  visibility map that autovacuum keeps; right after a bulk write some
+  pages read the table until it runs.
+- **Writes.** Every write locks its dataset's row, so writes of one
+  dataset are serialized; a version of 100 creates commits in about
+  6 ms.
 
 ## Replay
 
