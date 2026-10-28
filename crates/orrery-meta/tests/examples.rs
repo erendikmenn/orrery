@@ -928,3 +928,86 @@ async fn previews_come_from_the_revision_of_a_version() {
     assert!(at(3).await.unwrap().is_empty());
     db.drop().await;
 }
+
+/// A JSON object nested `depth` levels (objects and arrays in turn).
+fn nested_object(depth: usize) -> Map<String, Value> {
+    let mut value = json!("leaf");
+    for level in 1..depth {
+        value = if level % 2 == 0 {
+            json!({"k": value})
+        } else {
+            json!([value])
+        };
+    }
+    object(&json!({"x": value}))
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deeply_nested_metadata_reads_back_at_every_version() {
+    // Writes accept metadata nested up to 1,000 levels (langsmith-compat
+    // 2.5), deeper than serde_json's own limit of 128: every read returns
+    // it, at the latest version and as of the versions that hold it.
+    let db = TestDb::new().await;
+    let meta = &db.meta;
+    let scope = db.scope().await;
+    let qa = dataset(meta, &scope, "deep").await;
+    let depths = [127, 128, 254, 500];
+    let mut changes = Vec::new();
+    let mut ids = Vec::new();
+    for depth in depths {
+        let id = ExampleId::new_v7();
+        let mut example = new_example(id, r#"{"q":1}"#, &[]);
+        example.metadata = nested_object(depth);
+        changes.push(ExampleChange::Create(example));
+        ids.push(id);
+    }
+    let v1 = write(meta, &scope, qa, changes).await.unwrap();
+    for (id, depth) in ids.iter().zip(depths) {
+        let example = meta
+            .examples()
+            .get(&scope, qa, *id, v1.version, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(example.metadata, nested_object(depth), "depth {depth}");
+    }
+    let listed = read(meta, &scope, qa, VersionRef::Latest).await;
+    assert_eq!(listed.len(), depths.len());
+    let by_ids = meta
+        .examples()
+        .list_by_ids(
+            &scope,
+            None,
+            &ExampleFilter {
+                ids: Some(ids.clone()),
+                ..ExampleFilter::default()
+            },
+            0,
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_ids.len(), depths.len());
+    // A later version replaces them; the first still reads them.
+    let v2 = write(
+        meta,
+        &scope,
+        qa,
+        ids.iter().map(|id| ExampleChange::Delete(*id)).collect(),
+    )
+    .await
+    .unwrap();
+    assert!(read(meta, &scope, qa, VersionRef::Latest).await.is_empty());
+    let old = read(meta, &scope, qa, VersionRef::Number(v1.version)).await;
+    assert_eq!(old.len(), depths.len());
+    assert!(v2.version > v1.version);
+    let example = meta
+        .examples()
+        .get(&scope, qa, ids[3], v1.version, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(example.metadata, nested_object(500));
+    db.drop().await;
+}

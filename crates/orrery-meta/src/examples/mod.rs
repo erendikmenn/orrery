@@ -291,7 +291,10 @@ struct RevisionRow {
     inputs_ref: Option<String>,
     outputs: Option<String>,
     outputs_ref: Option<String>,
-    metadata: Json<Map<String, Value>>,
+    /// The `jsonb` as text, parsed with [`orrery_core::json::parse`]: a
+    /// write accepts metadata nested up to its 1,000 levels, deeper than
+    /// what `sqlx`'s `Json` decoding (`serde_json`, 128 levels) reads.
+    metadata: String,
     splits: Vec<String>,
     source_run_id: Option<Uuid>,
     attachments: Json<BTreeMap<String, StoredAttachment>>,
@@ -310,7 +313,10 @@ impl TryFrom<RevisionRow> for Example {
             inputs: ExampleValue::from_columns(row.inputs, row.inputs_ref)?
                 .ok_or(MetaError::Corrupt("an example revision has no inputs"))?,
             outputs: ExampleValue::from_columns(row.outputs, row.outputs_ref)?,
-            metadata: row.metadata.0,
+            metadata: match orrery_core::json::parse(&row.metadata) {
+                Ok(Value::Object(metadata)) => metadata,
+                _ => return Err(MetaError::Corrupt("an example's metadata is not an object")),
+            },
             splits: row.splits,
             source_run_id: row.source_run_id.map(RunId::from_uuid),
             attachments: row
@@ -329,8 +335,8 @@ impl TryFrom<RevisionRow> for Example {
 macro_rules! revision_columns {
     () => {
         "r.example_id, r.dataset_id, r.version_from, r.inputs, r.inputs_ref, r.outputs, \
-         r.outputs_ref, r.metadata, r.splits, r.source_run_id, r.attachments, r.modified_at, \
-         r.example_created_at"
+         r.outputs_ref, r.metadata::text AS metadata, r.splits, r.source_run_id, r.attachments, \
+         r.modified_at, r.example_created_at"
     };
 }
 
