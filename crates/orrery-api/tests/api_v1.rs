@@ -889,3 +889,84 @@ async fn attachments_download_as_hardened_attachments() {
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn traces_load_as_skeleton_trees_with_placeholders() {
+    use orrery_ingest::testing::otlp;
+
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let ids = three_traces(&f, &router, "trees").await;
+    let (root, child) = ids[0];
+    let answer = send(
+        &router,
+        request(Method::GET, &format!("/api/v1/traces/{root}"), key, None),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let tree = &answer.body;
+    assert_eq!(tree["trace_id"], root.to_string());
+    assert_eq!(tree["run_count"], 2);
+    assert_eq!(tree["total_tokens"], 10);
+    let runs = tree["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        (runs[0]["id"].clone(), runs[0]["depth"].clone()),
+        (json!(root.to_string()), json!(0))
+    );
+    assert_eq!(
+        (runs[1]["id"].clone(), runs[1]["depth"].clone()),
+        (json!(child.to_string()), json!(1))
+    );
+    assert_eq!(runs[1]["parent_run_id"], root.to_string());
+    assert!(
+        runs[1]["dotted_order"]
+            .as_str()
+            .unwrap()
+            .starts_with(runs[0]["dotted_order"].as_str().unwrap())
+    );
+    assert_eq!(runs[1]["model"], serde_json::Value::Null);
+    assert!(
+        runs.iter()
+            .all(|r| r.get("inputs").is_none() && r["placeholder"] == false)
+    );
+
+    // An OTLP child whose parent has not arrived hangs under a placeholder.
+    let (trace, parent, span) = (otlp::trace_id(), otlp::span_id(), otlp::span_id());
+    let orphan = otlp::span(
+        trace,
+        span,
+        Some(parent),
+        "orphan",
+        support::ago(10),
+        Some(support::ago(9)),
+        Vec::new(),
+    );
+    support::export_otlp(
+        &router,
+        &f.key,
+        "trees",
+        &otlp::request(Vec::new(), vec![orphan]),
+    )
+    .await;
+    let uri = format!("/api/v1/traces/{}", otlp::trace(trace));
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    let runs = answer.body["runs"].as_array().unwrap();
+    assert_eq!(answer.body["run_count"], 1);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0]["placeholder"], true);
+    assert_eq!(runs[0]["id"], otlp::run_id(trace, parent).to_string());
+    assert_eq!(runs[1]["id"], otlp::run_id(trace, span).to_string());
+    assert_eq!(runs[1]["depth"], 1);
+
+    for missing in [
+        format!("/api/v1/traces/{}", orrery_core::ids::TraceId::new_v7()),
+        "/api/v1/traces/x".to_owned(),
+    ] {
+        let answer = send(&router, request(Method::GET, &missing, key, None)).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
+    }
+    f.drop().await;
+}
