@@ -4,6 +4,7 @@ use sqlx::PgPool;
 
 use crate::api_keys::ApiKeys;
 use crate::error::MetaError;
+use crate::feedback_configs::FeedbackConfigs;
 use crate::model_prices::ModelPrices;
 use crate::projects::Projects;
 use crate::tenancy::{Organizations, Workspaces};
@@ -75,6 +76,11 @@ impl MetaStore {
     /// API keys.
     pub const fn api_keys(&self) -> ApiKeys<'_> {
         ApiKeys::new(&self.pool)
+    }
+
+    /// Feedback configs.
+    pub const fn feedback_configs(&self) -> FeedbackConfigs<'_> {
+        FeedbackConfigs::new(&self.pool)
     }
 
     /// Model prices.
