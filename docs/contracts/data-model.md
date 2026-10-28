@@ -59,7 +59,7 @@ Every event carries the run identity, and it is **immutable** for a run:
 | Field | Type | Source |
 | --- | --- | --- |
 | `workspace_id` | UUID | The authenticated API key ([langsmith-compat.md 2.2](langsmith-compat.md#22-authentication)). |
-| `project_id` | UUID | LangSmith: `session_id`, else `session_name` (created on first use), else the `default` project. OTLP: span attribute `langsmith.trace.session_id`, else `langsmith.trace.session_name`, else the `Langsmith-Project` request header, else resource attribute `langsmith.project` or `orrery.project`, else `default`. |
+| `project_id` | UUID | LangSmith: `session_id`, else `session_name` (created on first use), else the `default` project. OTLP: span attribute `langsmith.trace.session_id`, else `langsmith.trace.session_name`, else the `Langsmith-Project` request header (gRPC: `langsmith-project` metadata), else resource attribute `langsmith.project` or `orrery.project`, else `default`. Names follow the LangSmith rules (created on first use, at most 1,024 bytes, no NUL); a span whose session id is not a UUID or names no stored project, or whose name attribute is invalid, is rejected (OTLP partial success); an invalid header refuses the request (400). |
 | `trace_id` | UUID | LangSmith `trace_id`; OTLP trace id ([3.3](#33-otel-ids-and-langsmith-ids)). |
 | `run_id` | UUID | LangSmith `id`; OTLP span id ([3.3](#33-otel-ids-and-langsmith-ids)). |
 | `start_time` | DateTime64(6, UTC) | The timestamp of the **last segment of `dotted_order`** when present, else the `start_time` field, else (OTLP) `start_time_unix_nano` truncated to microseconds. |
@@ -138,15 +138,20 @@ Properties:
 
 - OTel → orrery → OTel is the identity, so raw OTel ids need no columns:
   they are recomputed (`hex(trace_id)`, `hex(run_id[0..8])`).
-- A LangSmith **root** run (`trace_id = run_id`) exported by the SDK's OTel
-  mode maps back to the same `run_id`, so LangSmith-mode and OTel-mode roots
-  of one trace collapse. Non-root runs do not (the span id keeps only half of
-  the run id); pointing the SDK's hybrid mode entirely at orrery is therefore
-  unsupported ([langsmith-compat.md 4.9](langsmith-compat.md#49-otel-mode)).
+- A span whose ids the LangSmith SDK derived from a root run's UUID
+  (`trace_id = run_id`) maps back to that `run_id`. In practice the SDK
+  (0.14.13) starts each root span in the current OTel context, so in OTel
+  mode its spans carry fresh OTel ids and their runs get ids from them, not
+  the SDK's run UUIDs; and a non-root run could never map back (the span id
+  keeps only half of the run id). Pointing the SDK's hybrid mode entirely at
+  orrery is therefore unsupported: it stores each run twice
+  ([langsmith-compat.md 4.9](langsmith-compat.md#49-otel-mode)).
 - The resulting UUIDs need not have RFC 9562 version or variant bits; UUID
   columns store any 128 bits.
 - An all-zero OTel trace id or span id is invalid: the span is rejected and
-  reported through OTLP partial success.
+  reported through OTLP partial success (`invalid_id`), as is a parent span
+  id of another length than 0 or 8 bytes. An empty or all-zero parent span
+  id makes a root.
 - Span links store `{trace_id, run_id, attributes}` with the same mapping.
 - A UUID is shown in OTel form as 32 lowercase hex digits (trace) or 16 (span).
 
@@ -161,39 +166,48 @@ queries), **D** = `trace_runs` (trace and run detail).
 
 | Field | ClickHouse type | In | LangSmith source | OTLP source (first present wins; mapping rules v1) |
 | --- | --- | --- | --- | --- |
-| `name` | `Nullable(String)` | L D | `name` | `langsmith.trace.name`, `langfuse.trace.name` (roots), span `name` |
+| `name` | `Nullable(String)` | L D | `name` | `langsmith.trace.name`, `traceloop.entity.name`, `langfuse.trace.name` (roots), span `name` |
 | `run_type` | `LowCardinality(Nullable(String))` | L D | `run_type` | [4.2](#42-run-types) |
 | `parent_run_id` | `Nullable(UUID)` | L D | `parent_run_id` | parent span id ([3.3](#33-otel-ids-and-langsmith-ids)) |
 | `dotted_order` | `Nullable(String)` | L D | `dotted_order` | none; derived at read time ([section 6](#6-dotted_order)) |
-| `end_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | `end_time` (ISO 8601 or epoch ms) | `end_time_unix_nano` |
-| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` |
+| `end_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | `end_time` (ISO 8601 or epoch ms) | `end_time_unix_nano` (0, an open span: not provided) |
+| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` (RFC 3339, also as JSON text), else the start plus `gen_ai.response.time_to_first_chunk` seconds |
 | `reference_example_id` | `Nullable(UUID)` | L D | `reference_example_id` | `langsmith.reference_example_id`, `orrery.reference_example_id` |
 | `thread_id` | `Nullable(String)` | L D | [section 7](#7-threads) | [section 7](#7-threads) |
-| `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name` |
-| `provider` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_provider` | `gen_ai.provider.name`, `gen_ai.system`, `llm.provider`, `llm.system` |
-| `tags` + `tags_set` | `Array(LowCardinality(String))`, `UInt8` | L D | `tags` | `langsmith.span.tags` (array or comma-separated), `tag.tags`, `langfuse.trace.tags` |
-| `metadata` + `metadata_set` | `Map(LowCardinality(String), String)`, `UInt8` | L D | top-level keys of `extra.metadata`: string values raw, other values as compact JSON, each value cut to 1 KiB (a filter index; the exact value stays in `extra`) | the flattened metadata assembled from `langsmith.metadata.*`, OpenInference `metadata` (JSON string), `langfuse.observation.metadata.*`, `langfuse.trace.metadata.*`, `traceloop.association.properties.*` |
-| `inputs` + `inputs_ref` | `Nullable(String)` ×2 | D (L: `inputs_preview`) | `inputs` (JSON object) | `input.value` (parsed when `input.mime_type` is JSON, else `{"input": value}`), `gen_ai.input.messages` + `gen_ai.system_instructions` → `{"messages": [...], "system": ...}`, indexed `gen_ai.prompt.{i}.*` / `llm.input_messages.{i}.*` → `{"messages": [...]}`, `langfuse.observation.input`, `traceloop.entity.input` |
-| `outputs` + `outputs_ref` | `Nullable(String)` ×2 | D (L: `outputs_preview`) | `outputs` | `output.value`, `gen_ai.output.messages`, indexed `gen_ai.completion.{i}.*` / `llm.output_messages.{i}.*`, `langfuse.observation.output`, `traceloop.entity.output` |
+| `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `langsmith.metadata.ls_model_name`, `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name` |
+| `provider` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_provider` | `langsmith.metadata.ls_provider`, `gen_ai.provider.name`, `gen_ai.system`, `llm.provider`, `llm.system` |
+| `tags` + `tags_set` | `Array(LowCardinality(String))`, `UInt8` | L D | `tags` | `langsmith.span.tags`, `tag.tags`, `langfuse.trace.tags`: an array of strings, a JSON array as text, or comma-separated text (what the LangSmith exporter sends: `"a, b"`) |
+| `metadata` + `metadata_set` | `Map(LowCardinality(String), String)`, `UInt8` | L D | top-level keys of `extra.metadata`: string values raw, other values as compact JSON, each value cut to 1 KiB (a filter index; the exact value stays in `extra`) | the index of the assembled metadata: the keys of `langsmith.metadata.*`, `langfuse.observation.metadata.*`, `langfuse.trace.metadata.*` (Langfuse sends every value as JSON text, strings included; parsed), `traceloop.association.properties.*`, then the objects of OpenInference `metadata` (JSON text) and older Langfuse SDKs' `langfuse.observation.metadata` / `langfuse.trace.metadata`; for a key two sources set, the earlier wins. A span that names a model also gets `ls_model_name` and `ls_provider` (unless sent), an agent (4.2) `ls_agent = "true"`. Always provided. |
+| `inputs` + `inputs_ref` | `Nullable(String)` ×2 | D (L: `inputs_preview`) | `inputs` (JSON object) | the first of: `input.value` (parsed when `input.mime_type` is JSON, else `{"input": value}`); `gen_ai.input.messages` + `gen_ai.system_instructions` → `{"messages": [...], "system": [...]}`; `gen_ai.prompt` (the LangSmith exporter's inputs as JSON text; also GenAI ≤ 1.26); indexed `gen_ai.prompt.{i}.*` (Traceloop) / `llm.input_messages.{i}.*` (OpenInference, `message.` wrappers removed) → `{"messages": [...]}`; `langfuse.observation.input`; `langfuse.trace.input` (roots); `traceloop.entity.input`; `gen_ai.tool.call.arguments`; `gen_ai.retrieval.query.text` → `{"query": text}`; span events: `gen_ai.client.inference.operation.details` (its message attributes), `gen_ai.content.prompt` (`gen_ai.prompt`), else the `gen_ai.{system,user,assistant,tool}.message` events as messages. JSON text is parsed; an object is the payload, an array of objects with a `role` is `{"messages": [...]}`, anything else `{"input": value}` |
+| `outputs` + `outputs_ref` | `Nullable(String)` ×2 | D (L: `outputs_preview`) | `outputs` | likewise, with `{"output": value}`: `output.value`; `gen_ai.output.messages` → `{"messages": [...]}`; `gen_ai.completion`; indexed `gen_ai.completion.{i}.*` / `llm.output_messages.{i}.*`; OpenInference `retrieval.documents.{i}.document.*` → `{"documents": [...]}`; `gen_ai.retrieval.documents`; `langfuse.observation.output`; `langfuse.trace.output` (roots); `traceloop.entity.output`; `gen_ai.tool.call.result`; span events: operation details, `gen_ai.content.completion` (`gen_ai.completion`), else `gen_ai.choice` events as assistant messages |
 | `error` + `error_ref` | `Nullable(String)` ×2 | D (L: `error_preview`) | `error` (string) | status `ERROR`: `status.message`, else `"<exception.type>: <exception.message>"` of the last `exception` span event, else `"error"` |
 | `events` + `events_ref` | `Nullable(String)` ×2 | D | `events` (JSON array) | span events as `[{"name", "time", "kwargs": <attributes>}]` |
-| `extra` + `extra_ref` | `Nullable(String)` ×2 | D | `extra` (full object, `metadata` included) | `{"metadata": <the assembled metadata>}` |
+| `extra` + `extra_ref` | `Nullable(String)` ×2 | D | `extra` (full object, `metadata` included) | `{"metadata": <the assembled metadata>, "invocation_params": ...}`; `invocation_params` from `llm.invocation_parameters` or `langfuse.observation.model.parameters` (JSON objects), else the `gen_ai.request.*` attributes other than the model, prefix removed |
 | `serialized` + `serialized_ref` | `Nullable(String)` ×2 | D | `serialized` (llm and prompt runs only) | none |
 | `prompt_tokens`, `completion_tokens`, `total_tokens` | `Nullable(UInt64)` | L D | [section 9](#9-tokens-and-cost) | [section 9](#9-tokens-and-cost) |
 | `prompt_cost`, `completion_cost`, `total_cost` | `Nullable(Decimal(18, 9))` (USD) | L D | [section 9](#9-tokens-and-cost) | [section 9](#9-tokens-and-cost) |
-| `usage_details` | `Nullable(String)` (JSON) | D | the whole `usage_metadata` object (token and cost details) | `gen_ai.usage.*` and `llm.token_count.*` details as JSON |
-| `attributes` | `Nullable(String)` (JSON) | D | none | `{"span": {...}, "resource": {...}, "scope": {"name", "version", "attributes"}, "kind": "<SpanKind>", "trace_state": "...", "dropped": {"attributes", "events", "links"}}` |
-| `links` | `Nullable(String)` (JSON) | D | none | `[{"trace_id", "run_id", "attributes"}]` |
+| `usage_details` | `Nullable(String)` (JSON) | D | the whole `usage_metadata` object (token and cost details) | the usage in the shape of LangSmith's `usage_metadata` ([section 9](#9-tokens-and-cost)) |
+| `attributes` | `Nullable(String)` (JSON) | D | none | `{"span": {...}, "resource": {...}, "scope": {"name", "version", "attributes", "dropped_attributes"}, "kind": "unspecified\|internal\|server\|client\|producer\|consumer", "trace_state": "...", "flags": n, "status": {"code": "unset\|ok\|error", "message"}, "dropped": {"attributes", "events", "links", "resource_attributes"}, "truncated": {"span": [keys], "resource": [keys], "scope": [keys]}}`; keys whose value is empty or zero are left out. Attribute values: strings, booleans and integers as themselves, doubles as numbers (`"NaN"`, `"Infinity"`, `"-Infinity"` as strings), arrays and key-value lists as arrays and objects, bytes as base64, empty values as `null`; every string longer than 8 KiB is cut on a character boundary and its attribute listed under `truncated` (the archived request keeps it whole; content the rules map lives in the payload fields, which offload) |
+| `links` | `Nullable(String)` (JSON) | D | none | `[{"trace_id", "run_id", "attributes"}]` (ids mapped as in [3.3](#33-otel-ids-and-langsmith-ids); links with invalid ids are left out; long attribute strings cut as in `attributes`) |
 | attachments | `run_attachments` rows | | multipart `attachment.{run_id}.{name}` | none |
 
 - JSON text is canonical: re-serialized as compact UTF-8 JSON (no `\uXXXX`
   escapes for non-ASCII), so full-text search sees the characters.
 - The raw OTel attribute map is always kept in `attributes`, whatever the
-  mapping extracted. Mapping rules are data-driven and versioned; an event's
-  rule version is recorded in the archive envelope, so replay can use either
-  the recorded or the current rules, under the replay rule in
-  [8.4](#84-raw-event-archive). Explicit OpenInference attributes win over
-  values inferred from `gen_ai.*`.
+  mapping extracted. Mapping rules are data-driven (tables of attribute
+  names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
+  protocol (`otlp::MAPPING_RULES`, 1); an event's rule version is recorded
+  in the archive envelope, so replay can use either the recorded or the
+  current rules, under the replay rule in [8.4](#84-raw-event-archive).
+  Explicit OpenInference attributes win over values inferred from
+  `gen_ai.*`, and LangSmith's (the SDK's own values) over both.
+- Attribute values are read from the span; repeated keys keep their last
+  value. Text that is not UTF-8 is decoded with U+FFFD (OTLP protobuf and
+  JSON alike), so one bad string never refuses a request.
+- The rules were checked against exports captured from the instrumentations
+  themselves (`crates/orrery-ingest/fixtures/otlp/`: the OpenTelemetry
+  OpenAI instrumentation with the latest GenAI conventions, OpenInference,
+  Langfuse 5, Traceloop 0.62 and the langsmith SDK's OTel mode).
 - Run fields not listed (LangSmith `manifest_id`, `app_path`, `in_dataset`,
   `child_run_ids`) are derived or not stored.
 
@@ -211,7 +225,9 @@ For OTLP spans the first rule that applies wins:
    reserved type for decision-model evaluators).
 3. `gen_ai.operation.name`: `chat`, `text_completion`, `generate_content` →
    `llm`; `embeddings` → `embedding`; `execute_tool` → `tool`;
-   `invoke_agent`, `create_agent`, `invoke_workflow` → `chain`.
+   `retrieval` → `retriever`; `invoke_agent` → `chain` (an agent, like
+   OpenInference `AGENT`); `create_agent`, `invoke_workflow`, `plan` →
+   `chain`; other operations fall through.
 4. `traceloop.span.kind`: `workflow`, `task`, `agent` → `chain`; `tool` →
    `tool`.
 5. `langfuse.observation.type`: `generation` → `llm`, `embedding` →
@@ -263,7 +279,7 @@ For OTLP spans the first rule that applies wins:
 | --- | --- |
 | `start` | A LangSmith create (`POST /runs`, a `post` operation), even when it also carries `end_time` (a coalesced or complete run). |
 | `update` | A LangSmith update that does not set `end_time` (the SDKs always set it, so this comes from other clients). |
-| `end` | A LangSmith update that sets `end_time`; every OTLP span (OTel exports completed spans, so one span is one event carrying every field). |
+| `end` | A LangSmith update that sets `end_time`; every ended OTLP span (OTel exports completed spans, so one span is one event carrying every field). An OTLP span without an end (`end_time_unix_nano` 0, what an in-progress exporter sends) is a `start` event carrying every field it has. |
 | `heartbeat` | Reserved for long-running runs: the run identity, the producer's time, optionally a partial snapshot (outputs or token usage so far). Sets `last_heartbeat_at`. Snapshot values are provisional: they rank below every `start`, `update` and `end` ([5.3](#53-the-rule)). |
 
 The kind enters the merge only through the merge key ([5.3](#53-the-rule)):
@@ -451,9 +467,10 @@ API in `orrery-core` from the trace's runs.
   - LangSmith `extra.metadata.thread_id`, `extra.metadata.session_id`,
     `extra.metadata.conversation_id` (LangSmith's thread keys; the SDK
     copies a parent's metadata to its children);
-  - OTLP `session.id` (OpenInference), `gen_ai.conversation.id`,
-    `langfuse.session.id`, and the same three keys under
-    `langsmith.metadata.*`.
+  - OTLP `session.id` (OpenInference and Langfuse), `gen_ai.conversation.id`,
+    `langfuse.session.id`, the same three keys under `langsmith.metadata.*`,
+    then the three LangSmith keys of the span's assembled metadata
+    ([4.1](#41-fields): Langfuse, OpenInference and Traceloop metadata).
 - Values are strings (numbers in decimal); empty strings, other JSON types
   and values longer than 1 KiB are not thread ids, so the next key is tried.
   The merged `thread_id` follows the merge rule; it is not cleared by a later
@@ -537,7 +554,8 @@ none):
 
 | Protocol | Body |
 | --- | --- |
-| `langsmith-*`, `otlp-*` | the request body exactly as received |
+| `langsmith-*`, `otlp-http-*` | the request body exactly as received |
+| `otlp-grpc` | the `ExportTraceServiceRequest` message as received, without its 5-byte gRPC frame header; when the frame was compressed, still compressed, with the `grpc-encoding` as `content_encoding` (`content_type` is `application/grpc`) |
 | `langsmith-feedback-update`, `langsmith-feedback-delete` | the `PATCH` body as received (empty for a delete); the feedback id is in `path` |
 | `orrery-feedback` | the normalized write as JSON: `{"op": "create" \| "update" \| "delete", "feedback": <the complete row written, including id and version>}`, from orrery's API, annotation-queue submissions and evaluator jobs |
 | `orrery-delete` | a tombstone: `{"kind": "project" \| "runs", "project_id", "run_ids"?}` |
@@ -545,6 +563,11 @@ none):
 Credentials (`x-api-key`, `Authorization`, cookies) are never archived.
 Replay feeds records through the same decoding with `request_id` and `seq`
 from the envelope, so it reproduces each event's `event_id` and `seq`.
+`mapping_rules` is the version of the rules of the record's protocol
+family (LangSmith and OTLP each count their own versions from 1). An OTLP
+record's `seq` block counts the spans its body decoded to; spans rejected
+while decoding (OTLP/JSON spans with a field of the wrong type) take no
+`seq`, rejected decoded spans do. An export without spans is not archived.
 
 **Deletes on replay.** Replay reads the tombstones of a workspace first
 (they are few) and skips every record they cover that was received before
@@ -572,14 +595,42 @@ appends changed events next to the originals.
     `outputs.llm_output.token_usage` (`prompt_tokens`, `completion_tokens`,
     `total_tokens`). Details (`input_token_details`, `output_token_details`,
     `*_cost_details`) go to `usage_details`.
-  - OTLP: `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`
-    (deprecated `gen_ai.usage.prompt_tokens` / `completion_tokens`),
-    `llm.token_count.prompt` / `completion` / `total` (OpenInference),
-    `llm.usage.total_tokens` (Traceloop); costs from `llm.cost.prompt` /
-    `completion` / `total`; cache and reasoning details
-    (`gen_ai.usage.cache_read.input_tokens`,
-    `llm.token_count.prompt_details.*`,
-    `llm.token_count.completion_details.*`) to `usage_details`.
+  - OTLP (`orrery_core::usage::usage_from_otel`; each count takes the
+    first attribute that holds a non-negative integer, or a float without
+    fraction, as JavaScript exporters send):
+    - input: `gen_ai.usage.input_tokens`, deprecated
+      `gen_ai.usage.prompt_tokens`, `llm.token_count.prompt`
+      (OpenInference); output: `gen_ai.usage.output_tokens`,
+      `gen_ai.usage.completion_tokens`, `llm.token_count.completion`;
+      total: `gen_ai.usage.total_tokens` (Traceloop, the LangSmith
+      exporter), `llm.usage.total_tokens` (Traceloop's older
+      instrumentations), `llm.token_count.total`;
+    - else Langfuse's `langfuse.observation.usage_details` (a JSON object
+      as text: `input` / `output` / `total`, or the OpenAI usage object its
+      OpenAI wrapper sends: `prompt_tokens`, `completion_tokens`,
+      `total_tokens`, `prompt_tokens_details`,
+      `completion_tokens_details`);
+    - costs from `llm.cost.prompt` / `completion` / `total`
+      (OpenInference), else `langfuse.observation.cost_details` (`input`,
+      `output`, `total`);
+    - details: cache reads (`gen_ai.usage.cache_read.input_tokens`,
+      Traceloop's `gen_ai.usage.cache_read_input_tokens`,
+      `llm.token_count.prompt_details.cache_read`), cache writes
+      (`gen_ai.usage.cache_write.input_tokens`, its earlier name
+      `gen_ai.usage.cache_creation.input_tokens`,
+      `gen_ai.usage.cache_creation_input_tokens`,
+      `llm.token_count.prompt_details.cache_write`), audio
+      (`gen_ai.usage.audio.input_tokens` / `output_tokens`,
+      `llm.token_count.*_details.audio`) and reasoning
+      (`gen_ai.usage.reasoning.output_tokens`, Traceloop's
+      `gen_ai.usage.reasoning_tokens` and `llm.usage.reasoning_tokens`,
+      `llm.token_count.completion_details.reasoning`).
+    - `usage_details` holds the result in the shape of LangSmith's
+      `usage_metadata` (`input_tokens`, `output_tokens`, `total_tokens`,
+      `input_token_details` with `cache_read`, `cache_creation`, `audio`,
+      `output_token_details` with `reasoning`, `audio`, and `input_cost`,
+      `output_cost`, `total_cost`), so runs of both protocols read back the
+      same.
   - `total_tokens` missing but both parts present: their sum. Negative or
     non-integer counts are dropped.
 - **Cost:** a cost reported by the producer is stored as is. Otherwise, when
@@ -698,7 +749,11 @@ queue).
 - Whether to add a "settled runs" table and per-minute rollups for stats
   (architecture open question 7); the merge rule above does not change.
 - Per-key merging of `metadata` and `tags` is not done in v1 (whole-field).
-- The exact OTLP attribute names of Langfuse and Traceloop instrumentations
-  are to be confirmed with captured fixtures when the OTLP decoder is built;
-  they live in the versioned mapping rules, so a correction is a new rule
-  version, not a schema change.
+- The OTLP attribute names of Langfuse and Traceloop were confirmed with
+  captured exports (Langfuse 5.0.4, Traceloop 0.62.4); Traceloop's
+  indexed `gen_ai.prompt.{i}.*` form is mapped from its instrumentations'
+  source, not from a capture (its OpenAI instrumentation now emits the
+  current GenAI attributes). A correction is a new rule version, not a
+  schema change.
+- Costs are stored only as the producer reports them; computing them from
+  `model_prices` is not built yet (either protocol).
