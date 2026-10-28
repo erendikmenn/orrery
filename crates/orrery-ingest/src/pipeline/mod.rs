@@ -2,8 +2,8 @@
 //! `docs/contracts/langsmith-compat.md` sections 2.4, 2.5 and 4).
 //!
 //! [`Ingest`] takes requests of every protocol from their body to
-//! acknowledged events; the LangSmith endpoints are in [`langsmith`]. Every
-//! request goes through the same steps:
+//! acknowledged events; the LangSmith endpoints are in [`langsmith`], the
+//! OTLP one in [`otlp`]. Every request goes through the same steps:
 //!
 //! 1. **Receive**: the raw body is read within the size limit and the
 //!    memory budget.
@@ -30,6 +30,7 @@ mod commit;
 mod decode;
 mod deferral;
 mod langsmith;
+mod otlp;
 mod place;
 
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
 use self::decode::{Candidate, Decoded};
+pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};

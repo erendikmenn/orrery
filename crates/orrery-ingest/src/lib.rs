@@ -35,4 +35,7 @@ pub mod testing;
 
 pub use counters::CountersSnapshot;
 pub use error::{IngestError, RejectReason};
-pub use pipeline::{Ingest, IngestConfig, IngestOutcome, IngestStores, RequestInfo};
+pub use pipeline::{
+    Ingest, IngestConfig, IngestOutcome, IngestStores, OtlpOutcome, OtlpRequest, OtlpTransport,
+    RequestInfo,
+};

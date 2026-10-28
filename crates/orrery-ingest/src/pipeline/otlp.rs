@@ -1,0 +1,454 @@
+//! The OTLP endpoint of [`Ingest`] (`docs/architecture.md` sections 5.2
+//! and 11.3): OTLP/HTTP with protobuf or JSON bodies, and the message of
+//! an OTLP/gRPC `Export` call.
+//!
+//! A request goes through the shared steps: its raw body is read within
+//! the limits and the memory budget, decoded and normalized on the
+//! blocking pool ([`crate::otlp`]), placed (projects resolved, the start
+//! window checked, each span given its event id and `seq`), then archived
+//! and written through both group commits. Spans that cannot be stored are
+//! rejected one by one and reported in the response (OTLP partial
+//! success); the request fails as a whole only when its body cannot be
+//! read or a store fails.
+
+use std::collections::{BTreeMap, HashMap};
+
+use bytes::{Buf as _, Bytes};
+use futures_util::Stream;
+use orrery_blob::ArchiveProtocol;
+use orrery_core::ids::{EventId, ProjectId, WorkspaceScope};
+use orrery_core::run::{EventSource, RunEvent, RunIdentity, event_time};
+use orrery_core::seq::SeqBlock;
+use prost::Message as _;
+
+use super::decode::Dropped;
+use super::place::Placed;
+use super::{InFlight, Ingest, Inner, RequestInfo, blocking};
+use crate::body::{self, ContentEncoding};
+use crate::error::{IngestError, RejectReason};
+use crate::langsmith::op::OpError;
+use crate::otlp::json::{self, RejectedSpans};
+use crate::otlp::normalize::{NormalizedSpan, RejectedSpan, SpanProject, normalize};
+use crate::otlp::proto::ExportTraceServiceRequest;
+use crate::otlp::{self, OtlpFormat};
+
+/// How an OTLP request arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtlpTransport {
+    /// OTLP/HTTP with a body in this format.
+    Http(OtlpFormat),
+    /// OTLP/gRPC: the body is the gRPC-framed request message, and
+    /// `content_encoding` is its `grpc-encoding`.
+    Grpc,
+}
+
+/// One OTLP request, as the transport saw it.
+#[derive(Clone, Copy, Debug)]
+pub struct OtlpRequest<'a> {
+    /// The request as every protocol has it. For gRPC, `content_encoding`
+    /// is the `grpc-encoding` header and `content_length` is `None`.
+    pub info: RequestInfo<'a>,
+    /// How it arrived.
+    pub transport: OtlpTransport,
+    /// The `Langsmith-Project` header.
+    pub project: Option<&'a str>,
+}
+
+/// What happened to the spans of an acknowledged OTLP request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtlpOutcome {
+    /// Spans written.
+    pub accepted: usize,
+    /// Spans that were not.
+    pub rejected: usize,
+    /// Why they were not, without request contents (OTLP partial
+    /// success `error_message`); `None` when every span was written.
+    pub message: Option<String>,
+}
+
+/// The largest gRPC message frame header: the compressed flag and the
+/// length.
+const GRPC_FRAME_HEADER: usize = 5;
+
+/// The message of a unary gRPC request body: exactly one length-prefixed
+/// message, and whether it is compressed.
+fn grpc_message(mut frame: Bytes) -> Result<(Bytes, bool), IngestError> {
+    if frame.len() < GRPC_FRAME_HEADER {
+        return Err(IngestError::Unreadable(
+            "the gRPC message frame is incomplete",
+        ));
+    }
+    let compressed = match frame.get_u8() {
+        0 => false,
+        1 => true,
+        _ => return Err(IngestError::Unreadable("the gRPC message frame is invalid")),
+    };
+    let length = usize::try_from(frame.get_u32())
+        .map_err(|_| IngestError::Unreadable("the gRPC message frame is invalid"))?;
+    if frame.len() != length {
+        return Err(IngestError::Unreadable(
+            "the gRPC request must hold exactly one message",
+        ));
+    }
+    Ok((frame, compressed))
+}
+
+/// A decoded request: its spans, normalized, in order, and the spans its
+/// JSON body could not express.
+struct Decoded {
+    spans: Vec<Result<NormalizedSpan, RejectedSpan>>,
+    json_rejected: Vec<RejectedSpans>,
+}
+
+fn decode(body: &Bytes, format: OtlpFormat) -> Result<Decoded, IngestError> {
+    let (request, json_rejected) = match format {
+        OtlpFormat::Protobuf => (
+            ExportTraceServiceRequest::decode(body.clone())
+                .map_err(|_| IngestError::Unreadable("the body is not an OTLP protobuf request"))?,
+            Vec::new(),
+        ),
+        OtlpFormat::Json => {
+            let decoded = json::decode(body)?;
+            (decoded.request, decoded.rejected)
+        }
+    };
+    Ok(Decoded {
+        spans: normalize(&request),
+        json_rejected,
+    })
+}
+
+/// The partial-success message: how many spans were rejected, and why.
+fn rejection_message(total: usize, rejected: &[(RejectReason, &'static str, usize)]) -> String {
+    let count: usize = rejected.iter().map(|(_, _, n)| n).sum();
+    let mut reasons: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (_, detail, n) in rejected {
+        *reasons.entry(detail).or_default() += n;
+    }
+    let mut reasons: Vec<(&'static str, usize)> = reasons.into_iter().collect();
+    reasons.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let reasons: Vec<String> = reasons
+        .into_iter()
+        .map(|(detail, n)| format!("{detail} ({n})"))
+        .collect();
+    format!("{count} of {total} spans rejected: {}", reasons.join("; "))
+}
+
+impl Ingest {
+    /// Ingests an OTLP trace export: `POST /v1/traces`,
+    /// `POST /langsmith/otel/v1/traces`, or the gRPC `TraceService/Export`.
+    pub async fn otlp<S, E>(
+        &self,
+        request: OtlpRequest<'_>,
+        body: S,
+    ) -> Result<OtlpOutcome, IngestError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
+        let protocol = match request.transport {
+            OtlpTransport::Http(OtlpFormat::Protobuf) => ArchiveProtocol::OtlpHttpProtobuf,
+            OtlpTransport::Http(OtlpFormat::Json) => ArchiveProtocol::OtlpHttpJson,
+            OtlpTransport::Grpc => ArchiveProtocol::OtlpGrpc,
+        };
+        let project = request.project.map(str::trim).filter(|p| !p.is_empty());
+        if project.is_some_and(|p| {
+            p.len() > crate::langsmith::op::MAX_PROJECT_NAME_BYTES || p.contains('\0')
+        }) {
+            return Err(IngestError::Invalid(
+                "the Langsmith-Project header is not a project name",
+            ));
+        }
+        let mut info = request.info;
+        if request.transport == OtlpTransport::Grpc {
+            // The archive keeps the message; its encoding is the frame's.
+            info.content_encoding = None;
+        }
+        let mut in_flight = self.inner.receive(info, body, protocol).await?;
+        in_flight.mapping_rules = otlp::MAPPING_RULES;
+        in_flight.project_hint = project.map(str::to_owned);
+        let format = match request.transport {
+            OtlpTransport::Http(format) => format,
+            OtlpTransport::Grpc => {
+                let (message, compressed) = grpc_message(in_flight.raw.clone())?;
+                let grpc_encoding = request.info.content_encoding;
+                in_flight.encoding = if compressed {
+                    match ContentEncoding::from_header(grpc_encoding)? {
+                        ContentEncoding::Identity => {
+                            return Err(IngestError::Unreadable(
+                                "a compressed gRPC message needs a grpc-encoding",
+                            ));
+                        }
+                        encoding => encoding,
+                    }
+                } else {
+                    ContentEncoding::Identity
+                };
+                in_flight.content_encoding = compressed
+                    .then(|| grpc_encoding.map(str::to_owned))
+                    .flatten();
+                in_flight.content_type = Some("application/grpc".to_owned());
+                in_flight.raw = message;
+                OtlpFormat::Protobuf
+            }
+        };
+        let span = in_flight.span.clone();
+        tracing::Instrument::instrument(self.inner.ingest_otlp(in_flight, format), span).await
+    }
+}
+
+impl Inner {
+    async fn ingest_otlp(
+        &self,
+        mut request: InFlight,
+        format: OtlpFormat,
+    ) -> Result<OtlpOutcome, IngestError> {
+        let held = request.raw.len();
+        let body = body::decode_to_bytes(
+            request.raw.clone(),
+            request.encoding,
+            self.config.body,
+            &mut request.reservation,
+            held,
+        )
+        .await?;
+        if format == OtlpFormat::Json {
+            // The JSON tree takes several times its text while it is
+            // converted.
+            request
+                .reservation
+                .ensure(held.saturating_add(body.len().saturating_mul(4)))
+                .await?;
+        }
+        let decoded = blocking(move || decode(&body, format)).await?;
+        let json_rejected: usize = decoded.json_rejected.iter().map(|r| r.count).sum();
+        let total = decoded.spans.len() + json_rejected;
+        if total == 0 {
+            return Ok(OtlpOutcome::default());
+        }
+        let operations = u32::try_from(decoded.spans.len())
+            .map_err(|_| IngestError::Invalid("the request holds too many spans"))?;
+        let seq = self.reserve(operations);
+        request.urgent = total == 1;
+
+        let mut placed = self.place_spans(&request, seq, decoded.spans).await?;
+        let mut rejected: Vec<(RejectReason, &'static str, usize)> = placed
+            .iter()
+            .filter_map(|placed| match placed {
+                Placed::Dropped(dropped) => Some((
+                    dropped.reason,
+                    dropped.detail.map_or("rejected", |d| d.problem),
+                    1,
+                )),
+                _ => None,
+            })
+            .collect();
+        for json_rejection in &decoded.json_rejected {
+            rejected.push((
+                RejectReason::InvalidField,
+                "a field has the wrong type",
+                json_rejection.count,
+            ));
+            for _ in 0..json_rejection.count {
+                placed.push(Placed::Dropped(Dropped {
+                    reason: RejectReason::InvalidField,
+                    run_id: None,
+                    detail: Some(OpError::new(
+                        json_rejection.error.field,
+                        json_rejection.error.problem,
+                    )),
+                }));
+            }
+        }
+        let outcome = self.commit(request, seq, placed, Vec::new()).await?;
+        tracing::debug!(
+            accepted = outcome.accepted,
+            rejected = outcome.rejected,
+            "OTLP export ingested"
+        );
+        Ok(OtlpOutcome {
+            accepted: outcome.accepted,
+            rejected: outcome.rejected,
+            message: (outcome.rejected > 0).then(|| rejection_message(total, &rejected)),
+        })
+    }
+
+    /// Resolves each project a request's spans name once.
+    async fn span_projects(
+        &self,
+        scope: &WorkspaceScope,
+        header: Option<&str>,
+        spans: &[Result<NormalizedSpan, RejectedSpan>],
+    ) -> Result<Vec<Result<ProjectId, RejectReason>>, IngestError> {
+        let mut by_id: HashMap<ProjectId, bool> = HashMap::new();
+        let mut by_name: HashMap<String, ProjectId> = HashMap::new();
+        let mut resolved = Vec::with_capacity(spans.len());
+        for span in spans {
+            let Ok(span) = span else {
+                resolved.push(Err(RejectReason::InvalidField));
+                continue;
+            };
+            let SpanProject {
+                session_id,
+                session_name,
+                resource_project,
+            } = &span.project;
+            if let Some(id) = session_id {
+                let exists = if let Some(exists) = by_id.get(id) {
+                    *exists
+                } else {
+                    let exists = self.projects.exists(scope, *id).await?;
+                    by_id.insert(*id, exists);
+                    exists
+                };
+                resolved.push(if exists {
+                    Ok(*id)
+                } else {
+                    Err(RejectReason::UnknownProject)
+                });
+                continue;
+            }
+            let name = session_name
+                .as_deref()
+                .or(header)
+                .or(resource_project.as_deref())
+                .unwrap_or(orrery_meta::DEFAULT_PROJECT_NAME);
+            let id = if let Some(id) = by_name.get(name) {
+                *id
+            } else {
+                let id = self.projects.by_name(scope, name).await?;
+                by_name.insert(name.to_owned(), id);
+                id
+            };
+            resolved.push(Ok(id));
+        }
+        Ok(resolved)
+    }
+
+    /// Turns normalized spans into events, or drops.
+    async fn place_spans(
+        &self,
+        request: &InFlight,
+        seq: SeqBlock,
+        spans: Vec<Result<NormalizedSpan, RejectedSpan>>,
+    ) -> Result<Vec<Placed>, IngestError> {
+        let projects = self
+            .span_projects(&request.scope, request.project_hint.as_deref(), &spans)
+            .await?;
+        let earliest = request
+            .received_at
+            .saturating_sub(self.config.max_start_age);
+        let latest = request
+            .received_at
+            .saturating_add(self.config.max_start_ahead);
+        let dropped = |reason, run_id, detail| {
+            Placed::Dropped(Dropped {
+                reason,
+                run_id,
+                detail: Some(OpError::new("span", detail)),
+            })
+        };
+        Ok((0_u32..)
+            .zip(spans.into_iter().zip(projects))
+            .map(|(index, (span, project))| {
+                let span = match span {
+                    Ok(span) => span,
+                    Err(rejected) => {
+                        return dropped(rejected.reason, rejected.run_id, rejected.detail);
+                    }
+                };
+                let Ok(project) = project else {
+                    return dropped(
+                        RejectReason::UnknownProject,
+                        Some(span.run_id),
+                        "unknown langsmith.trace.session_id",
+                    );
+                };
+                if span.start_time < earliest || span.start_time > latest {
+                    return dropped(
+                        RejectReason::OutOfWindow,
+                        Some(span.run_id),
+                        "start time outside the accepted window",
+                    );
+                }
+                let identity = RunIdentity {
+                    workspace_id: request.scope.workspace_id(),
+                    project_id: project,
+                    trace_id: span.trace_id,
+                    run_id: span.run_id,
+                    start_time: span.start_time,
+                };
+                let event = RunEvent {
+                    identity,
+                    event_id: EventId::derive(request.request_id, index),
+                    seq: seq.base + u64::from(index),
+                    kind: span.kind,
+                    event_time: event_time(
+                        span.kind,
+                        span.start_time,
+                        span.fields.end_time,
+                        None,
+                        request.received_at,
+                    ),
+                    received_at: request.received_at,
+                    source: EventSource::Otlp,
+                    request_id: request.request_id,
+                    fields: span.fields,
+                };
+                Placed::Event(event, Vec::new())
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grpc_frames_hold_exactly_one_message() {
+        let frame = |flag: u8, length: u32, body: &[u8]| {
+            let mut bytes = vec![flag];
+            bytes.extend_from_slice(&length.to_be_bytes());
+            bytes.extend_from_slice(body);
+            Bytes::from(bytes)
+        };
+        assert_eq!(
+            grpc_message(frame(0, 3, b"abc")).unwrap(),
+            (Bytes::from_static(b"abc"), false)
+        );
+        assert_eq!(
+            grpc_message(frame(1, 0, b"")).unwrap(),
+            (Bytes::new(), true)
+        );
+        for bad in [
+            Bytes::from_static(b"\x00\x00"),
+            frame(2, 3, b"abc"),
+            frame(0, 4, b"abc"),
+            frame(0, 2, b"abc"),
+        ] {
+            assert!(matches!(grpc_message(bad), Err(IngestError::Unreadable(_))));
+        }
+    }
+
+    #[test]
+    fn rejection_messages_count_reasons_without_values() {
+        let message = rejection_message(
+            10,
+            &[
+                (RejectReason::InvalidId, "invalid trace id", 1),
+                (
+                    RejectReason::OutOfWindow,
+                    "start time outside the accepted window",
+                    1,
+                ),
+                (RejectReason::InvalidId, "invalid trace id", 1),
+                (RejectReason::InvalidField, "a field has the wrong type", 3),
+            ],
+        );
+        assert_eq!(
+            message,
+            "6 of 10 spans rejected: a field has the wrong type (3); invalid trace id (2); \
+             start time outside the accepted window (1)"
+        );
+    }
+}
