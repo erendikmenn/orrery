@@ -63,6 +63,26 @@ pub enum ArchiveProtocol {
     OrreryDelete,
 }
 
+impl ArchiveProtocol {
+    /// The name in the envelope (and in metrics).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LangsmithMultipart => "langsmith-multipart",
+            Self::LangsmithBatch => "langsmith-batch",
+            Self::LangsmithRun => "langsmith-run",
+            Self::LangsmithPatch => "langsmith-patch",
+            Self::OtlpHttpProtobuf => "otlp-http-protobuf",
+            Self::OtlpHttpJson => "otlp-http-json",
+            Self::OtlpGrpc => "otlp-grpc",
+            Self::LangsmithFeedback => "langsmith-feedback",
+            Self::LangsmithFeedbackUpdate => "langsmith-feedback-update",
+            Self::LangsmithFeedbackDelete => "langsmith-feedback-delete",
+            Self::OrreryFeedback => "orrery-feedback",
+            Self::OrreryDelete => "orrery-delete",
+        }
+    }
+}
+
 /// The envelope of one archived request. It never holds credentials: the
 /// only request headers it records are the content type and encoding and
 /// the project hint.

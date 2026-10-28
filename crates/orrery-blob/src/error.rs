@@ -50,6 +50,21 @@ pub enum BlobError {
 }
 
 impl BlobError {
+    /// The kind of error, as a metric label.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidUrl(_) => "invalid_url",
+            Self::NotFound => "not_found",
+            Self::ForeignKey => "foreign_key",
+            Self::Corrupt(_) => "corrupt",
+            Self::TooLarge { .. } => "too_large",
+            Self::Overloaded => "overloaded",
+            Self::ShuttingDown => "shutting_down",
+            Self::Unavailable { .. } => "unavailable",
+            Self::Internal(_) => "internal",
+        }
+    }
+
     /// The backend's full message, which can name keys and endpoints. For
     /// tests and local debugging; never return it to a client.
     pub fn diagnostic(&self) -> Option<&str> {

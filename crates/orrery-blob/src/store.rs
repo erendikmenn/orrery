@@ -14,6 +14,8 @@ use object_store::prefix::PrefixStore;
 use object_store::{BackoffConfig, ObjectStore, ObjectStoreExt as _, PutPayload, RetryConfig};
 use url::Url;
 
+use orrery_core::metrics::metrics;
+
 use crate::error::BlobError;
 use crate::http::HyperConnector;
 
@@ -155,28 +157,34 @@ impl BlobStore {
     /// Writes `bytes` at `key`, replacing what is there. Durable when it
     /// returns.
     pub(crate) async fn put(&self, key: &str, bytes: Bytes) -> Result<(), BlobError> {
-        self.store
-            .put(&path(key)?, PutPayload::from_bytes(bytes))
-            .await
-            .map_err(|err| BlobError::store("put", err))?;
-        Ok(())
+        observed("put", async {
+            self.store
+                .put(&path(key)?, PutPayload::from_bytes(bytes))
+                .await
+                .map_err(|err| BlobError::store("put", err))?;
+            Ok(())
+        })
+        .await
     }
 
     /// Reads the blob at `key`, refusing one larger than `limit` bytes
     /// before reading it.
     pub(crate) async fn get(&self, key: &str, limit: u64) -> Result<Bytes, BlobError> {
-        let result = self
-            .store
-            .get(&path(key)?)
-            .await
-            .map_err(|err| BlobError::store("get", err))?;
-        if result.meta.size > limit {
-            return Err(BlobError::TooLarge { limit });
-        }
-        result
-            .bytes()
-            .await
-            .map_err(|err| BlobError::store("get", err))
+        observed("get", async {
+            let result = self
+                .store
+                .get(&path(key)?)
+                .await
+                .map_err(|err| BlobError::store("get", err))?;
+            if result.meta.size > limit {
+                return Err(BlobError::TooLarge { limit });
+            }
+            result
+                .bytes()
+                .await
+                .map_err(|err| BlobError::store("get", err))
+        })
+        .await
     }
 
     /// Streams the blob at `key`: its size and its bytes.
@@ -184,11 +192,13 @@ impl BlobStore {
         &self,
         key: &str,
     ) -> Result<(u64, BoxStream<'static, Result<Bytes, BlobError>>), BlobError> {
-        let result = self
-            .store
-            .get(&path(key)?)
-            .await
-            .map_err(|err| BlobError::store("get", err))?;
+        let result = observed("get_stream", async {
+            self.store
+                .get(&path(key)?)
+                .await
+                .map_err(|err| BlobError::store("get", err))
+        })
+        .await?;
         let size = result.meta.size;
         let stream = result
             .into_stream()
@@ -201,6 +211,22 @@ impl BlobStore {
     pub(crate) fn backend(&self) -> &Arc<dyn ObjectStore> {
         &self.store
     }
+}
+
+/// Runs one blob store operation, counting it by outcome and timing it
+/// (`orrery_blob_operations_total`, `orrery_blob_operation_duration_seconds`).
+pub(crate) async fn observed<T>(
+    operation: &'static str,
+    run: impl std::future::Future<Output = Result<T, BlobError>>,
+) -> Result<T, BlobError> {
+    let started = std::time::Instant::now();
+    let result = run.await;
+    let outcome = match &result {
+        Ok(_) => "ok",
+        Err(err) => err.kind(),
+    };
+    metrics().blob_operation(operation, outcome, started.elapsed());
+    result
 }
 
 /// A key as an `object_store` path. orrery's keys are already

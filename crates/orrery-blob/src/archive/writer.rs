@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use orrery_core::ids::WorkspaceId;
+use orrery_core::metrics::{OutcomeLabels, gauge_value, metrics};
 use orrery_core::time::Timestamp;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -134,7 +135,26 @@ struct Pending {
     bytes: usize,
     urgent: bool,
     _permit: OwnedSemaphorePermit,
+    _buffered: Buffered,
     done: oneshot::Sender<Result<ArchivedRecord, BlobError>>,
+}
+
+/// Bytes counted in `orrery_archive_buffered_bytes` while a record is
+/// queued or being written.
+struct Buffered(i64);
+
+impl Buffered {
+    fn new(bytes: usize) -> Self {
+        let bytes = gauge_value(bytes);
+        metrics().archive_buffered_bytes.inc_by(bytes);
+        Self(bytes)
+    }
+}
+
+impl Drop for Buffered {
+    fn drop(&mut self) {
+        metrics().archive_buffered_bytes.dec_by(self.0);
+    }
 }
 
 /// The raw event archive writer. Share one per process.
@@ -252,6 +272,7 @@ impl ArchiveWriter {
             bytes,
             urgent,
             _permit: permit,
+            _buffered: Buffered::new(bytes),
             done,
         };
         sender
@@ -439,6 +460,23 @@ async fn write_segment(store: &BlobStore, config: &ArchiveConfig, segment: Segme
         }
         Err(err) => Err(err),
     };
+    let m = metrics();
+    m.archive_segment_duration
+        .observe(started.elapsed().as_secs_f64());
+    #[allow(clippy::cast_precision_loss)]
+    m.archive_group_records
+        .observe(segment.records.len() as f64);
+    let outcome = match &result {
+        Ok(compressed) => {
+            #[allow(clippy::cast_precision_loss)]
+            m.archive_segment_bytes.observe(*compressed as f64);
+            "ok"
+        }
+        Err(err) => err.kind(),
+    };
+    m.archive_segments
+        .get_or_create(&OutcomeLabels { outcome })
+        .inc();
     match result {
         Ok(compressed) => {
             tracing::debug!(
