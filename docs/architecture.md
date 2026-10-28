@@ -1,10 +1,16 @@
 # orrery architecture
 
 > **Status:** target architecture for v1 (LangSmith core parity), as of
-> 2026-10-27. The repository is still a skeleton; this document describes what
-> is being built and the constraints every change must respect. Decisions are
-> recorded as ADRs under `docs/adr/` ([ADR 0001](adr/0001-record-architecture-decisions.md)). Anything not yet decided is
-> marked **Open question**.
+> 2026-10-28. Tracing is built (both ingest protocols, the trace store,
+> run reads, costs and rollups, the orrery API's tracing resources, the
+> LangSmith reads, replay, metrics); feedback endpoints, datasets,
+> experiments, evaluators, annotation queues, the job queue, the worker
+> API and loops, the Python worker and the UI are not yet
+> ([implementation status](#implementation-status)). This document
+> describes what is being built and the constraints every change must
+> respect. Decisions are recorded as ADRs under `docs/adr/`
+> ([ADR 0001](adr/0001-record-architecture-decisions.md)). Anything not
+> yet decided is marked **Open question**.
 
 The interfaces between components are fixed by three checked-in contracts
 ([ADR 0010](adr/0010-checked-in-contracts.md)):
@@ -114,6 +120,27 @@ with the core of LangSmith:
 | 6 | Annotation queues | Add runs or threads to queues; reviewer UI with a rubric; results stored as feedback |
 | 7 | Tenancy and auth | Organization > workspaces > projects; workspace-scoped API keys (`x-api-key`); simple local mode; BYOK credentials encrypted at rest (AES-256-GCM envelope, master key from env, KMS later) |
 
+### Implementation status
+
+As of 2026-10-28. "Built" means implemented and covered by unit,
+integration (real ClickHouse, Postgres, S3-compatible store) and, where
+the SDKs reach it, end-to-end tests.
+
+| Part | Status |
+| --- | --- |
+| LangSmith ingest (`/runs`, `/runs/batch`, `/runs/multipart` with attachments and `feedback.*` parts), OTLP over HTTP and gRPC | Built |
+| Trace store: event model, merge on read, offload, raw archive, group commits, memory budgets | Built |
+| Costs from model prices (seed rows, `orrery admin sync-prices`, `/api/v1/model-prices`), token and cost rollups | Built |
+| Reads: `/api/v1` workspaces, projects, runs (query, detail, payloads, attachments), traces, threads, stats, API keys; LangSmith sessions, `GET /runs/{id}`, `POST /runs/query`, attachment downloads | Built |
+| `orrery replay`, `/metrics`, request ids, JSON logs, `/healthz`, `/readyz`, roles, admin commands | Built |
+| Feedback endpoints (`/api/v1/feedback`, LangSmith `/feedback`), feedback configs | Planned (501); feedback storage is built and fed by multipart `feedback.*` parts |
+| Datasets, examples, experiments, `evaluate()` | Planned (501); Postgres schema built |
+| Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
+| Job queue (`orrery-queue`), worker API, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the crate is a stub, the worker API answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
+| Python eval worker (`python/worker`) | Planned (a stub package) |
+| UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
+| Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
+
 ## 3. System overview
 
 ```mermaid
@@ -198,14 +225,24 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | Role | Runs | Scales with |
 | --- | --- | --- |
 | `all` | Every role below in one process | One machine (local mode) |
-| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, datasets, examples, feedback, run reads; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers, UI assets | UI and SDK read traffic |
+| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions now; datasets, examples and feedback planned; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
-| `worker` | Background loops: online rule scheduler, experiment orchestration, lease reaper; later retention and zombie detection | Number of rules and jobs |
+| `worker` | Background loops (planned: online rule scheduler, experiment orchestration, lease reaper; later retention and zombie detection). Today the role serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
 Every role is stateless: all durable state is in ClickHouse, Postgres and the
 blob store. In a split deployment the load balancer routes by path prefix
 only: `/langsmith/runs`, `/langsmith/otel`, `/v1/traces` and gRPC go to
 `ingest`, everything else to `api`.
+
+**Off-role requests.** Every role serves `/healthz`, `/readyz`,
+`/metrics` and `GET /langsmith/info`. A path that another role serves
+answers **501** in its surface's error shape, so a misrouted request says
+why instead of looking unknown: `/api/v1/*` with an `Error` body (`code`
+`not_implemented`) in the `ingest` and `worker` roles; `/langsmith/*`
+with `{"detail"}` where the role does not serve it (the run routes
+outside `ingest`, sessions outside `api`); `POST /v1/traces` with a
+`google.rpc.Status` (`UNIMPLEMENTED`) outside `ingest`. Paths no role
+serves are 404.
 
 The Python eval worker (`orrery-worker`) is a separate process in every mode.
 It talks to orrery only over HTTP (the worker API and the normal ingest/feedback
@@ -1247,8 +1284,8 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | --- | --- | --- |
 | Rust unit | Parsers (LangSmith JSON and multipart, OTLP protobuf and JSON), normalization rules, merge semantics (including property tests that permute event order), filter AST, crypto envelope, queue state machine | `just test`, CI `check` |
 | Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical query results (with feedback updates and deletes and a project delete in the archive) | `just test-integration` (`scripts/test-integration.sh`; tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
-| Python unit | Worker adapter, schema validation, code-evaluator subprocess | `just test` |
-| UI | vitest component and hook tests | `just test` |
+| Python unit | Worker adapter, schema validation, code-evaluator subprocess (planned with the worker; today the e2e helpers' own tests) | `just test` |
+| UI | vitest component and hook tests (planned with the UI; today the scaffold's) | `just test` |
 | End-to-end | A freshly built `orrery --role all`; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` with an orrery-side LLM judge) and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); real LLM calls through OpenRouter | `just e2e`, CI `e2e` |
 
 - LLM calls use `https://openrouter.ai/api/v1`, the key from
@@ -1269,6 +1306,10 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
   `ORRERY_TEST_S3_URL` and the `AWS_*` variables (never inherited from
   the shell). Without them the S3 test fails saying why, instead of
   passing without running.
+- Clippy denies `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
+  `unreachable!` and unchecked indexing or slicing in production code
+  (workspace lints in `Cargo.toml`), so untrusted input cannot panic a
+  process; tests, benchmarks and the `testing` support modules may.
 - `just lint` also checks the license of every Rust, Python and UI dependency
   against the policy of [ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)
   and the exceptions of [ADR 0011](adr/0011-license-exceptions-and-automated-license-checks.md).
@@ -1347,7 +1388,7 @@ plus blob lifecycle rules).
   without limit. Per-workspace views belong in orrery's own API, not in
   metrics. Planned with the job queue: queue depth per kind, lease latency,
   job outcomes, rate-limit waits and failed jobs.
-- **Traces:** orrery's own spans can be exported over OTLP to an external
+- **Traces (planned):** orrery's own spans can be exported over OTLP to an external
   endpoint (off by default). orrery never sends its own traces into the same
   instance by default, to avoid feedback loops.
 - **Health:** `/healthz` (liveness: answers `ok` without touching a
