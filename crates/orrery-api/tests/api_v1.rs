@@ -970,3 +970,135 @@ async fn traces_load_as_skeleton_trees_with_placeholders() {
     }
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn threads_group_root_runs_by_thread_id() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let mut posts = Vec::new();
+    let mut turns = Vec::new();
+    for (i, thread) in ["chat/1", "chat/1", "chat 2"].into_iter().enumerate() {
+        let run = orrery_core::ids::RunId::new_v7();
+        let start = support::ago(300 - i64::try_from(i).unwrap() * 60);
+        let mut create = support::root_run(run, start, "threads", &format!("turn {i}"), "chain");
+        create["extra"] = json!({"metadata": {"thread_id": thread}});
+        posts.push(support::ended(create, 10, &json!({"reply": i}), None));
+        turns.push(run);
+    }
+    f.ingest_batch(&router, &json!({ "post": posts })).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "threads")
+            .await
+            .unwrap()
+            .unwrap();
+    let range =
+        json!({"from": support::ago(3_600).to_rfc3339(), "to": support::ago(-60).to_rfc3339()});
+    let uri = format!("/api/v1/projects/{}/threads/query", project.id);
+    let answer = send(
+        &router,
+        request(Method::POST, &uri, key, Some(&json!({"time_range": range}))),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let items = answer.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["thread_id"], "chat 2");
+    assert_eq!(items[1]["thread_id"], "chat/1");
+    assert_eq!(items[1]["turn_count"], 2);
+    assert_eq!(
+        items[1]["first_inputs_preview"],
+        "{\"question\":\"what about turn 0?\"}"
+    );
+    assert_eq!(items[1]["last_outputs_preview"], "{\"reply\":1}");
+    assert_eq!(items[1]["project_id"], project.id.to_string());
+    let first_page = send(
+        &router,
+        request(
+            Method::POST,
+            &uri,
+            key,
+            Some(&json!({"time_range": range, "limit": 1})),
+        ),
+    )
+    .await;
+    let cursor = first_page.body["next_cursor"].clone();
+    assert!(cursor.is_string());
+    let second = send(
+        &router,
+        request(
+            Method::POST,
+            &uri,
+            key,
+            Some(&json!({"time_range": range, "limit": 1, "cursor": cursor})),
+        ),
+    )
+    .await;
+    assert_eq!(second.body["items"][0]["thread_id"], "chat/1");
+    let searched = send(
+        &router,
+        request(
+            Method::POST,
+            &uri,
+            key,
+            Some(&json!({"time_range": range, "search": "turn 2"})),
+        ),
+    )
+    .await;
+    assert_eq!(searched.body["items"].as_array().unwrap().len(), 1);
+
+    // One thread with its turns in start order; the id is a path segment.
+    let thread_uri = format!("/api/v1/projects/{}/threads/chat%2F1?limit=1", project.id);
+    let answer = send(&router, request(Method::GET, &thread_uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["thread"]["turn_count"], 2);
+    assert_eq!(answer.body["turns"][0]["id"], turns[0].to_string());
+    let next = answer.body["next_cursor"].as_str().unwrap().to_owned();
+    let answer = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("{thread_uri}&cursor={next}"),
+            key,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.body["turns"][0]["id"], turns[1].to_string());
+    assert!(answer.body["next_cursor"].is_null());
+
+    let missing = format!("/api/v1/projects/{}/threads/nobody", project.id);
+    assert_eq!(
+        send(&router, request(Method::GET, &missing, key, None))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let unknown_project = format!(
+        "/api/v1/projects/{}/threads/query",
+        orrery_core::ids::ProjectId::new_v7()
+    );
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            &unknown_project,
+            key,
+            Some(&json!({"time_range": range})),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    let answer = send(&router, request(Method::POST, &uri, key, Some(&json!({})))).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    let answer = send(
+        &router,
+        request(Method::GET, &format!("{thread_uri}&limit=0"), key, None),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    f.drop().await;
+}

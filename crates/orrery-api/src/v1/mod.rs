@@ -11,6 +11,7 @@
 pub mod extract;
 pub mod projects;
 pub mod runs;
+pub mod threads;
 pub mod traces;
 pub mod workspaces;
 
@@ -113,8 +114,12 @@ fn table() -> Routes {
         .serve(get, "/runs/{run_id}/payloads/{field}", runs::payload)
         .serve(get, "/runs/{run_id}/attachments/{name}", runs::attachment)
         .serve(get, "/traces/{trace_id}", traces::get)
-        .later(post, "/projects/{project_id}/threads/query")
-        .later(get, "/projects/{project_id}/threads/{thread_id}")
+        .serve(post, "/projects/{project_id}/threads/query", threads::query)
+        .serve(
+            get,
+            "/projects/{project_id}/threads/{thread_id}",
+            threads::get,
+        )
         .serve(get, "/projects/{project_id}/stats", projects::stats)
         .later(get, "/feedback")
         .later(post, "/feedback")
