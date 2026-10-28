@@ -1405,7 +1405,9 @@ plus blob lifecycle rules).
     `memory_budget_reserved_bytes{budget}`,
     `memory_budget_rejections_total{budget}` (`ingest`, `read`);
   - trace store: `store_queries_total{operation, outcome}` and
-    `store_query_duration_seconds{operation}` per `Storage` read;
+    `store_query_duration_seconds{operation}` per `Storage` read (and
+    per example write of the metadata store, operation `examples_write`,
+    outcome `ok`, `rejected` or the failure);
     `writer_groups_total{outcome}`, `writer_group_rows`,
     `writer_group_bytes`, `writer_group_writes`,
     `writer_group_duration_seconds`, `writer_insert_retries_total`,

@@ -25,6 +25,7 @@ use orrery_meta::{
     WrittenVersion,
 };
 use serde_json::{Map, Value};
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::datasets::Failure;
@@ -460,11 +461,39 @@ pub async fn commit(
     writes: Vec<(DatasetId, Vec<Draft>)>,
     reservation: &mut Reservation,
 ) -> Result<Vec<WrittenVersion>, Failure> {
-    let result = prepare_and_write(state, &mut upload, writes, reservation).await;
-    if result.is_err() {
-        upload.discard(state).await;
+    let changes: usize = writes.iter().map(|(_, drafts)| drafts.len()).sum();
+    let span = tracing::info_span!(
+        "examples.write",
+        datasets = writes.len(),
+        changes,
+        upload = %upload.id(),
+    );
+    async {
+        let result = prepare_and_write(state, &mut upload, writes, reservation).await;
+        match &result {
+            Ok(written) => {
+                for version in written {
+                    tracing::debug!(
+                        dataset = %version.dataset_id,
+                        version = version.version,
+                        examples = version.example_ids.len(),
+                        "examples written"
+                    );
+                }
+            }
+            Err(failure) => {
+                tracing::debug!(
+                    code = failure.code.as_str(),
+                    blobs = upload.keys.len(),
+                    "example write refused"
+                );
+                upload.discard(state).await;
+            }
+        }
+        result
     }
-    result
+    .instrument(span)
+    .await
 }
 
 async fn prepare_and_write(

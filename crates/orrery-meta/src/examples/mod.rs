@@ -479,12 +479,25 @@ impl<'a> Examples<'a> {
 
     /// Applies `writes` (one per dataset) all or nothing: each dataset's
     /// changes become its next version. See [`write`].
+    ///
+    /// Counted and timed as the store operation `examples_write`
+    /// (`orrery_store_queries_total`), with the outcome `ok`, `rejected`
+    /// or the kind of failure.
     pub async fn write(
         &self,
         scope: &WorkspaceScope,
         writes: Vec<DatasetWrite>,
     ) -> Result<Vec<WrittenVersion>, WriteError> {
-        write::apply(self.pool, scope, writes).await
+        let started = std::time::Instant::now();
+        let result = write::apply(self.pool, scope, writes).await;
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(WriteError::Rejected(_)) => "rejected",
+            Err(WriteError::Store(MetaError::Unavailable(_))) => "unavailable",
+            Err(WriteError::Store(_)) => "error",
+        };
+        orrery_core::metrics::metrics().store_query("examples_write", outcome, started.elapsed());
+        result
     }
 
     /// The live dataset of example `id`, if the example exists (live or

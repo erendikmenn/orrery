@@ -345,6 +345,14 @@ async fn creates_follow_the_id_rules_all_or_nothing() {
     );
     assert_counts(&db, qa).await;
     assert_counts(&db, other).await;
+    // Writes are counted by outcome.
+    let metrics = orrery_core::metrics::encode();
+    for outcome in ["ok", "rejected"] {
+        let line = format!(
+            r#"orrery_store_queries_total{{operation="examples_write",outcome="{outcome}"}}"#
+        );
+        assert!(metrics.contains(&line), "{line}");
+    }
     db.drop().await;
 }
 
