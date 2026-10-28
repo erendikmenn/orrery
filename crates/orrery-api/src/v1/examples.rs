@@ -205,6 +205,18 @@ fn check_count(field: &str, count: usize) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Splits as the orrery API takes them: a list names at least one
+/// (`ExampleCreate.splits` has `minItems: 1`; leave it out for `base`).
+fn named_splits(splits: Option<Vec<String>>) -> Result<Option<Vec<String>>, ApiError> {
+    if splits.as_ref().is_some_and(Vec::is_empty) {
+        return Err(ApiError::invalid(&ValidationError::new(
+            "splits",
+            "must name at least one split (leave it out for base)",
+        )));
+    }
+    Ok(splits)
+}
+
 /// `POST /datasets/{dataset_id}/examples`: one new version.
 pub async fn create(
     State(state): State<AppState>,
@@ -222,11 +234,11 @@ pub async fn create(
             draft.inputs = Some(Value::Object(example.inputs));
             draft.outputs = example.outputs.map(Value::Object);
             draft.metadata = example.metadata.unwrap_or_default();
-            draft.split = example.splits;
+            draft.split = named_splits(example.splits)?;
             draft.source_run_id = example.source_run_id;
-            Draft::Create(draft)
+            Ok(Draft::Create(draft))
         })
-        .collect();
+        .collect::<Result<Vec<_>, ApiError>>()?;
     let written = write(&state, *tenant.scope(), dataset.id, drafts).await?;
     Ok((StatusCode::CREATED, Json(write_result(&written)?)).into_response())
 }
@@ -263,6 +275,7 @@ pub async fn from_runs(
 ) -> Result<Response, ApiError> {
     let dataset = live_dataset(&state, tenant.scope(), &dataset_id).await?;
     check_count("runs", body.runs.len())?;
+    let splits = named_splits(body.splits)?;
     let drafts = body
         .runs
         .into_iter()
@@ -275,7 +288,7 @@ pub async fn from_runs(
                 // An explicit null: the run's outputs are not copied.
                 draft.outputs = Some(Value::Null);
             }
-            draft.split.clone_from(&body.splits);
+            draft.split.clone_from(&splits);
             Draft::Create(draft)
         })
         .collect();
@@ -374,7 +387,7 @@ pub async fn update(
         Patch::Set(map) => Patch::Set(Value::Object(map)),
     };
     draft.metadata = body.metadata;
-    draft.split = body.splits;
+    draft.split = named_splits(body.splits)?;
     let written = write(&state, scope, dataset, vec![Draft::Update(draft)]).await?;
     let version = written
         .first()

@@ -1280,6 +1280,12 @@ async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
             json!({"examples": []}),
             StatusCode::BAD_REQUEST,
         ),
+        // `splits` has minItems 1.
+        (
+            format!("/datasets/{dataset}/examples"),
+            json!({"examples": [{"inputs": {}, "splits": []}]}),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             format!("/datasets/{missing}/examples"),
             json!({"examples": [{"inputs": {}}]}),
