@@ -5,7 +5,7 @@
 //! `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`,
 //! `AWS_ALLOW_HTTP`); every run writes under a fresh prefix.
 //! `scripts/test-integration.sh` (`just test-integration`, CI) starts the
-//! SeaweedFS of `deploy/docker-compose.yml` and sets them. Without them the
+//! `SeaweedFS` of `deploy/docker-compose.yml` and sets them. Without them the
 //! test fails, saying so: a test that cannot run must not pass.
 
 // Test code: failures panic.
