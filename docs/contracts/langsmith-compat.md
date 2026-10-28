@@ -561,7 +561,7 @@ list_projects, delete_project, _get_optional_tenant_id`; JS `createProject`,
 | `GET /sessions?name=&limit=1&include_stats=` | read by name, `has_project` | **200** JSON array (empty array, not 404, when no match: the SDK raises its own not-found). |
 | `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
 | `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side), **except the reserved key `__progress`**, which orrery owns and keeps: `evaluate()`'s final PATCH sends `extra: {"metadata": …}` only (`_ExperimentManager._end` → `update_project(metadata=…)`), which would otherwise erase the progress hints and evaluator keys just when the comparison view needs them. A client value for `__progress` is ignored. |
-| `DELETE /sessions/{id}` | | **202**/**204**; runs are deleted asynchronously. |
+| `DELETE /sessions/{id}` | | **204**; the project disappears at once (its name is free again), its runs stay in the trace store, unreachable through it. |
 
 `TracerSession` (`schemas.py › TracerSession`, pydantic): `id`, `name`,
 `description`, `start_time`, `end_time`, `extra`, **`tenant_id` (required; the
@@ -571,6 +571,28 @@ workspace id)**, **`reference_dataset_id` (required key, may be `null`)**.
 `total_tokens`, `prompt_tokens`, `completion_tokens`, `total_cost`,
 `prompt_cost`, `completion_cost`, `last_run_start_time`, `feedback_stats`,
 `error_rate`, `first_token_p50`, `first_token_p99`, `session_feedback_stats`.
+
+As implemented (served by the processes that serve the API, `all` and
+`api`):
+
+- `include_stats` counts the project's **root runs** (traces) for
+  `run_count`, `error_rate` and the latency and first-token percentiles
+  (seconds as numbers), and its model runs (`llm`, `embedding`) for tokens
+  and `total_cost`, over every start time a run of the project can have
+  (from its creation minus `ORRERY_INGEST_MAX_START_AGE_DAYS` to now plus
+  `ORRERY_INGEST_MAX_START_AHEAD_HOURS`). `last_run_start_time` is the
+  latest run start. `prompt_cost`, `completion_cost`, `first_token_p99`,
+  `feedback_stats` and `session_feedback_stats` are `null` for now.
+- List filters: `id` (repeated), `name` (exact), `name_contains` (case
+  insensitive), `reference_dataset`, `reference_free` (`true`: no dataset,
+  `false`: experiments only), `metadata` (a JSON object every key of which
+  must equal the project's `extra.metadata`), `dataset_version` (the same
+  containment on `extra.metadata.dataset_version`, which `evaluate()`'s
+  final PATCH writes). Pages are newest first; `limit` above 100 is 422.
+- A malformed session id or query value is 422, an unknown id 404 with a
+  `detail`. Creating with `reference_dataset_id` needs the dataset in the
+  workspace (404 otherwise). `extra.__progress` from a client is ignored on
+  create and on PATCH.
 
 ## 6. Feedback (P1)
 
@@ -864,6 +886,41 @@ fields (a run whose end arrived before its start; every OTLP run stores no
 
 | `GET|PUT|DELETE /runs/{id}/share`, `/public/{token}/...` | sharing | P2. |
 | `POST /runs/group` | JS only | P2. |
+
+**`POST /runs/query` as implemented.**
+
+- **Scope.** `session` (one id or a list, at most 50) selects projects;
+  without it, `id` (at most 1,000), `trace` or `parent_run` name the runs,
+  and one of the four is required (400 otherwise). The trace store needs a
+  start-time range: for sessions it runs from the earliest project's
+  creation minus `ORRERY_INGEST_MAX_START_AGE_DAYS` (ingest refuses runs
+  that started earlier) to now plus `ORRERY_INGEST_MAX_START_AHEAD_HOURS`;
+  for runs named by id, trace or parent it spans their stored start times.
+  `start_time` raises the lower bound. Unknown sessions, ids or traces give
+  an empty page, not an error.
+- **Narrowing.** `run_type`, `reference_example` (a list), `is_root`,
+  `error` (`true`: failed runs), `parent_run`, `trace`, `id`, `query`
+  (full-text search, as `search`), and `filter`. `execution_order: 1` (the
+  JS SDK's legacy root filter) means `is_root: true`. Unknown keys are
+  ignored; `trace_filter` and `tree_filter` are 400.
+- **Filter language.** Besides the fields above, `filter` accepts
+  `first_token_time`, `prompt_tokens`, `completion_tokens`, `prompt_cost`,
+  `completion_cost`, `trace_id`, `parent_run_id`, `reference_example_id`
+  and `is_root`. `latency` is in seconds. `error` compared with `null` or a
+  boolean tests whether the run failed, with a string compares the
+  message. `eq(metadata_key, "k")` and `eq(feedback_key, "k")` alone test
+  that the key exists; within one `and(...)` they pair with
+  `eq(metadata_value, "v")` and with comparisons of `feedback_score`
+  (booleans as 1 and 0). Literal values are never repeated in errors.
+- **Order and pages.** By start time, newest first (`order: "asc"` for the
+  reverse), `limit` 1 to 100 (default 100), `cursors.next` until `null`.
+- **Rows.** `select` picks the `Run` fields; `id`, `name`, `run_type`,
+  `start_time`, `trace_id` and `dotted_order` always come, and without
+  `select` every field does. Payloads are complete (offloaded ones fetched
+  from the blob store); a page stops before the run whose offloaded
+  payloads would take it over 64 MiB (at least one run per page), and its
+  cursor continues after the last run returned. `dotted_order` is derived
+  per page from the page's traces, read at once.
 
 `GET /runs/{run_id}` also returns `parent_run_ids` (the ancestors named by
 `dotted_order`, root first), token and cost details from the run's
