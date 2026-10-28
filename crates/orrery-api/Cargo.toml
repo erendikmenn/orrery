@@ -8,6 +8,10 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
 orrery-ingest.workspace = true
@@ -16,13 +20,16 @@ orrery-storage.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# OTLP/gRPC: the HTTP/2 server and gRPC statuses (the call itself is
+# handled without codegen, otlp::grpc).
+tonic = { workspace = true, features = ["server", "router"] }
+tower.workspace = true
 tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-bytes.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "http1"] }
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util.workspace = true
 orrery-ingest = { workspace = true, features = ["testing"] }
 orrery-meta = { workspace = true, features = ["testing"] }

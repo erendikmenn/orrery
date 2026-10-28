@@ -5,6 +5,7 @@
 //!   `OTEL_EXPORTER_OTLP_ENDPOINT=http://<orrery>` works) and
 //!   `POST /langsmith/otel/v1/traces` (where the LangSmith SDK's OpenTelemetry mode
 //!   sends), in the processes that run ingest.
+//! - [`grpc`]: OTLP/gRPC `TraceService/Export` on its own listener.
 //!
 //! Errors follow the OTLP specification: a `google.rpc.Status` body in the
 //! request's encoding, 400 for what must not be retried, 429 and 503 with
@@ -12,6 +13,7 @@
 //! 500, because OTLP clients do not retry a 500 and a retried export
 //! merges idempotently.
 
+pub mod grpc;
 pub mod http;
 
 use std::time::Duration;

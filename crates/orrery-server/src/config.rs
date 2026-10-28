@@ -145,7 +145,7 @@ pub struct Settings {
     )]
     pub blob_url: String,
 
-    /// OTLP gRPC listener.
+    /// OTLP gRPC listener (the `all` and `ingest` roles).
     #[arg(
         long,
         default_value = "127.0.0.1:4317",
@@ -316,7 +316,7 @@ pub struct Config {
     pub postgres: PostgresConfig,
     /// Blob store root.
     pub blob_url: Url,
-    /// OTLP gRPC listener.
+    /// OTLP gRPC listener (the `all` and `ingest` roles).
     pub otlp_grpc_listen: SocketAddr,
     /// BYOK master key (32 bytes), if configured.
     pub master_key: Option<SecretBytes>,
@@ -573,13 +573,17 @@ impl Settings {
     }
 
     /// `local` by default on loopback listeners, `api-key` otherwise;
-    /// `local` is refused on other listeners.
+    /// `local` is refused on other listeners: the HTTP listener, and the
+    /// OTLP gRPC listener in the roles that serve it.
     fn auth_mode(&self, problems: &mut Problems) -> AuthMode {
-        let loopback = self.listen.ip().is_loopback();
+        let serves_grpc = matches!(self.role, Role::All | Role::Ingest);
+        let loopback = self.listen.ip().is_loopback()
+            && (!serves_grpc || self.otlp_grpc_listen.ip().is_loopback());
         match self.auth {
             Some(AuthMode::Local) if !loopback => {
                 problems.add(
-                    "ORRERY_AUTH=local is only allowed when ORRERY_LISTEN is a loopback address",
+                    "ORRERY_AUTH=local is only allowed when ORRERY_LISTEN (and \
+                     ORRERY_OTLP_GRPC_LISTEN in the all and ingest roles) are loopback addresses",
                 );
                 AuthMode::Local
             }
@@ -794,6 +798,20 @@ mod tests {
         assert_eq!(ingest.body.max_body_bytes, 2 * 1024 * 1024);
         assert_eq!(ingest.max_start_age, Duration::from_secs(30 * 86_400));
         assert_eq!(ingest.buffer_wait, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn local_mode_needs_loopback_listeners() {
+        let open_grpc = ["--otlp-grpc-listen", "0.0.0.0:4317"];
+        // A public gRPC listener turns the default to API keys...
+        assert_eq!(resolve(&open_grpc).unwrap().auth, AuthMode::ApiKey);
+        // ...and refuses local mode, except in roles without gRPC.
+        let mut local = open_grpc.to_vec();
+        local.extend(["--auth", "local"]);
+        let err = resolve(&local).unwrap_err();
+        assert!(err.to_string().contains("ORRERY_OTLP_GRPC_LISTEN"), "{err}");
+        local.extend(["--role", "worker"]);
+        assert_eq!(resolve(&local).unwrap().auth, AuthMode::Local);
     }
 
     #[test]

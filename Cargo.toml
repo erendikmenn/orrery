@@ -39,7 +39,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
-tonic = "0.14"
+tonic = { version = "0.14", default-features = false }
 tower = "0.5"
 
 # OpenTelemetry protocol types (prost-generated)

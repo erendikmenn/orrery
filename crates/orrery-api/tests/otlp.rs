@@ -1,5 +1,9 @@
-//! OTLP/HTTP ingest over HTTP, against real ClickHouse and Postgres
-//! (`docs/architecture.md` sections 5.2 and 11.3).
+//! OTLP/HTTP and OTLP/gRPC ingest over the wire, against real ClickHouse
+//! and Postgres (`docs/architecture.md` sections 5.2 and 11.3).
+
+// Each test is one scenario over the wire, which reads best as one
+// function.
+#![allow(clippy::too_many_lines)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -387,5 +391,204 @@ async fn api_keys_come_as_x_api_key_or_bearer() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
+    f.drop().await;
+}
+
+/// A gRPC call's outcome: the HTTP status, `grpc-status` (from the
+/// trailers, or the headers of a trailers-only answer) and the message.
+struct GrpcReply {
+    http: StatusCode,
+    grpc_status: String,
+    message: Option<Vec<u8>>,
+    details: Option<String>,
+}
+
+async fn grpc_call(
+    addr: std::net::SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    frame: Vec<u8>,
+) -> GrpcReply {
+    use http_body_util::BodyExt as _;
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .http2_only(true)
+        .build_http::<http_body_util::Full<bytes::Bytes>>();
+    let mut request = Request::post(format!("http://{addr}{path}"))
+        .header(header::CONTENT_TYPE, "application/grpc")
+        .header("te", "trailers");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
+        .body(http_body_util::Full::new(bytes::Bytes::from(frame)))
+        .unwrap();
+    let response = client.request(request).await.unwrap();
+    let http = response.status();
+    let head = response.headers().clone();
+    let collected = response.into_body().collect().await.unwrap();
+    let trailers = collected.trailers().cloned().unwrap_or_default();
+    let body = collected.to_bytes();
+    let field = |name: &str| {
+        trailers
+            .get(name)
+            .or_else(|| head.get(name))
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    let message = (body.len() >= 5).then(|| body[5..].to_vec());
+    GrpcReply {
+        http,
+        grpc_status: field("grpc-status").unwrap_or_default(),
+        message,
+        details: field("grpc-status-details-bin"),
+    }
+}
+
+async fn grpc_server(
+    router_state: AppState,
+) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(orrery_api::otlp::grpc::serve(
+        listener,
+        router_state,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    (addr, stop)
+}
+
+impl Fixture {
+    fn state(&self, mode: AuthMode) -> AppState {
+        AppState::new(AppParts {
+            storage: Arc::new(self.ch.storage.clone()),
+            meta: self.pg.meta.clone(),
+            blob: self.blob.clone(),
+            archive: Arc::clone(&self.archive),
+            auth: Arc::new(Authenticator::new(
+                self.pg.meta.clone(),
+                mode,
+                AuthConfig::default(),
+            )),
+            ingest: Some(self.ingest.clone()),
+            url_signer: None,
+            public_url: None,
+        })
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn grpc_exports_are_answered_with_grpc_statuses() {
+    use orrery_ingest::testing::otlp::grpc_frame;
+    const EXPORT: &str = "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
+
+    let f = Fixture::new().await;
+    let (addr, stop) = grpc_server(f.state(f.local())).await;
+
+    // A gzip-compressed message, with one valid and one invalid span.
+    let (trace, good, bad) = (trace_id(), span_id(), span_id());
+    let mut invalid = span(
+        trace,
+        bad,
+        None,
+        "bad",
+        now_minus(5),
+        Some(now_minus(1)),
+        vec![],
+    );
+    invalid.trace_id = bytes::Bytes::from_static(&[0; 16]);
+    let message = encode(&request(
+        vec![],
+        vec![
+            span(
+                trace,
+                good,
+                None,
+                "good",
+                now_minus(5),
+                Some(now_minus(1)),
+                vec![],
+            ),
+            invalid,
+        ],
+    ));
+    let reply = grpc_call(
+        addr,
+        EXPORT,
+        &[
+            ("grpc-encoding", "gzip"),
+            ("langsmith-project", "grpc-project"),
+        ],
+        grpc_frame(&gzip(&message), true),
+    )
+    .await;
+    assert_eq!(
+        (reply.http, reply.grpc_status.as_str()),
+        (StatusCode::OK, "0")
+    );
+    let response = ExportTraceServiceResponse::decode(reply.message.unwrap().as_slice()).unwrap();
+    assert_eq!(response.partial_success.unwrap().rejected_spans, 1);
+    let stored =
+        f.ch.storage
+            .get_run(&f.scope, run_id(trace, good), None)
+            .await
+            .unwrap()
+            .unwrap();
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "grpc-project")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stored.summary.project_id, project.id);
+
+    // Errors are gRPC statuses.
+    let reply = grpc_call(
+        addr,
+        "/opentelemetry.proto.collector.trace.v1.TraceService/Other",
+        &[],
+        grpc_frame(b"", false),
+    )
+    .await;
+    assert_eq!(reply.grpc_status, "12");
+    let reply = grpc_call(addr, EXPORT, &[], grpc_frame(b"\xff\xff", false)).await;
+    assert_eq!(reply.grpc_status, "3");
+    let reply = grpc_call(
+        addr,
+        EXPORT,
+        &[("grpc-encoding", "snappy")],
+        grpc_frame(b"x", true),
+    )
+    .await;
+    assert_eq!(reply.grpc_status, "12");
+    let _ = stop.send(());
+
+    // With API keys, a call without one is UNAUTHENTICATED; with one as
+    // Bearer metadata it is stored.
+    let (addr, stop) = grpc_server(f.state(AuthMode::ApiKey)).await;
+    let (body, run) = one_span();
+    let reply = grpc_call(addr, EXPORT, &[], grpc_frame(&body, false)).await;
+    assert_eq!(reply.grpc_status, "16");
+    assert!(reply.details.is_some());
+    let bearer = format!("Bearer {}", f.key);
+    let reply = grpc_call(
+        addr,
+        EXPORT,
+        &[("authorization", bearer.as_str())],
+        grpc_frame(&body, false),
+    )
+    .await;
+    assert_eq!(reply.grpc_status, "0");
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let _ = stop.send(());
     f.drop().await;
 }

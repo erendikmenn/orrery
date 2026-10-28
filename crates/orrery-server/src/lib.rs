@@ -17,6 +17,7 @@ use axum::Router;
 use clap::{Parser, Subcommand, ValueEnum};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::app::App;
 use crate::config::{Config, Settings};
@@ -144,22 +145,76 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
     }
 
     let app = App::start(&config).await?;
-    let served = async {
-        let listener = TcpListener::bind(config.listen)
-            .await
-            .with_context(|| format!("failed to bind {}", config.listen))?;
-        let addr = listener.local_addr()?;
-        tracing::info!(role = %config.role, %addr, "orrery listening");
-        serve(listener, orrery_api::router(app.state()), shutdown_signal()).await?;
-        anyhow::Ok(())
-    }
-    .await;
+    let served = serve_all(&config, app.state()).await;
 
-    // Graceful shutdown: the HTTP server has stopped taking requests;
-    // store every buffered write before exiting.
+    // Graceful shutdown: the servers have stopped taking requests; store
+    // every buffered write before exiting.
     app.shutdown().await;
     tracing::info!("buffers flushed; orrery stopped");
     served
+}
+
+/// Resolves once `stop` is set (or its sender is gone).
+async fn stopped(mut stop: watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stop| *stop).await;
+}
+
+/// Serves HTTP, and OTLP/gRPC in the roles that run ingest, until a
+/// shutdown signal or until one server fails; either way both stop
+/// taking requests and finish the ones in flight.
+async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Result<()> {
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .with_context(|| format!("failed to bind {}", config.listen))?;
+    let grpc_listener = if matches!(config.role, Role::All | Role::Ingest) {
+        Some(
+            TcpListener::bind(config.otlp_grpc_listen)
+                .await
+                .with_context(|| format!("failed to bind {}", config.otlp_grpc_listen))?,
+        )
+    } else {
+        None
+    };
+    let addr = listener.local_addr()?;
+    let grpc_addr = grpc_listener
+        .as_ref()
+        .map(TcpListener::local_addr)
+        .transpose()?;
+    tracing::info!(role = %config.role, %addr, otlp_grpc = ?grpc_addr, "orrery listening");
+
+    let (stop, stop_rx) = watch::channel(false);
+    let on_signal = {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            let _ = stop.send(true);
+        })
+    };
+    let http = {
+        let stop = stop.clone();
+        let router = orrery_api::router(state.clone());
+        let stop_rx = stop_rx.clone();
+        async move {
+            let result = serve(listener, router, stopped(stop_rx))
+                .await
+                .context("the HTTP server failed");
+            let _ = stop.send(true);
+            result
+        }
+    };
+    let grpc = async move {
+        let Some(listener) = grpc_listener else {
+            return Ok(());
+        };
+        let result = orrery_api::otlp::grpc::serve(listener, state, stopped(stop_rx))
+            .await
+            .context("the OTLP gRPC server failed");
+        let _ = stop.send(true);
+        result
+    };
+    let (http, grpc) = tokio::join!(http, grpc);
+    on_signal.abort();
+    http.and(grpc)
 }
 
 /// Resolves on Ctrl-C, or on SIGTERM on Unix.
