@@ -265,6 +265,17 @@ pub(crate) fn stored_label(value: Option<&str>) -> Option<String> {
         .and_then(|value| value_label(&value))
 }
 
+/// The newest of the live rows of one id: concurrent first writes from
+/// several processes may have filed it twice.
+fn newest(rows: &mut Vec<Feedback>) -> Option<Feedback> {
+    let position = rows
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, row)| row.version)
+        .map(|(position, _)| position)?;
+    Some(rows.swap_remove(position))
+}
+
 /// Where each stored run of `identities` is, preferring an identity with
 /// a start (a run id stored under conflicting identities is a producer
 /// error).
@@ -370,12 +381,16 @@ impl ClickHouseStorage {
                 .map_err(|e| StorageError::Invalid(e.within(&format!("[{index}]"))))?;
         }
         let ids: Vec<FeedbackId> = entries.iter().map(|e| e.id).collect();
-        let mut filed: HashMap<FeedbackId, Feedback> = self
-            .current_feedback(scope, &ids)
-            .await?
-            .into_iter()
-            .map(|f| (f.id, f))
-            .collect();
+        let mut filed: HashMap<FeedbackId, Feedback> = HashMap::new();
+        for row in self.current_feedback(scope, &ids).await? {
+            // The newest row's filing, when an id was filed twice.
+            if filed
+                .get(&row.id)
+                .is_none_or(|kept| kept.version < row.version)
+            {
+                filed.insert(row.id, row);
+            }
+        }
         let runs: Vec<RunId> = entries
             .iter()
             .filter(|e| !filed.contains_key(&e.id))
@@ -439,32 +454,46 @@ impl ClickHouseStorage {
         Ok(rows)
     }
 
-    /// The row that applies `change` to the stored entry `id`, stamped
-    /// with `stamp` (else a fresh version and now); `None` when the entry
-    /// does not exist.
+    /// The rows that apply `change` to the stored entry `id`, stamped
+    /// with `stamp` (else a fresh version and now); none when the entry
+    /// does not exist. An update rewrites the newest row; a delete
+    /// tombstones every live row of the id.
     pub(crate) async fn prepare_feedback_row_change(
         &self,
         scope: &WorkspaceScope,
         id: FeedbackId,
         change: &FeedbackChange,
         stamp: Option<FeedbackStamp>,
-    ) -> Result<Option<FeedbackWrite>, StorageError> {
-        let Some(mut feedback) = self.current_feedback(scope, &[id]).await?.pop() else {
-            return Ok(None);
-        };
-        if let FeedbackChange::Update(update) = change {
-            update.apply(&mut feedback);
-        }
+    ) -> Result<Vec<FeedbackWrite>, StorageError> {
+        let mut rows = self.current_feedback(scope, &[id]).await?;
         let stamp = stamp.unwrap_or_else(|| FeedbackStamp {
             at: Timestamp::now(),
             version: self.seq_clock().next(),
         });
-        feedback.version = stamp.version;
-        feedback.modified_at = stamp.at.max(feedback.created_at);
-        Ok(Some(FeedbackWrite {
-            feedback,
-            deleted: matches!(change, FeedbackChange::Delete),
-        }))
+        let stamped = |mut feedback: Feedback| {
+            feedback.version = stamp.version;
+            feedback.modified_at = stamp.at.max(feedback.created_at);
+            feedback
+        };
+        Ok(match change {
+            FeedbackChange::Update(update) => newest(&mut rows)
+                .map(|mut feedback| {
+                    update.apply(&mut feedback);
+                    FeedbackWrite {
+                        feedback: stamped(feedback),
+                        deleted: false,
+                    }
+                })
+                .into_iter()
+                .collect(),
+            FeedbackChange::Delete => rows
+                .into_iter()
+                .map(|feedback| FeedbackWrite {
+                    feedback: stamped(feedback),
+                    deleted: true,
+                })
+                .collect(),
+        })
     }
 
     /// One feedback entry.
@@ -474,8 +503,9 @@ impl ClickHouseStorage {
         id: FeedbackId,
     ) -> Result<Option<Feedback>, StorageError> {
         let mut rows = self.current_feedback(scope, &[id]).await?;
-        self.resolve_projects(scope, &mut rows).await?;
-        Ok(rows.pop())
+        let mut found: Vec<Feedback> = newest(&mut rows).into_iter().collect();
+        self.resolve_projects(scope, &mut found).await?;
+        Ok(found.pop())
     }
 
     /// Applies a merge patch to an entry.
@@ -486,14 +516,14 @@ impl ClickHouseStorage {
         update: &orrery_core::feedback::FeedbackUpdate,
     ) -> Result<Option<Feedback>, StorageError> {
         let change = FeedbackChange::Update(update.clone());
-        let Some(write) = self
+        let writes = self
             .prepare_feedback_change(scope, id, &change, None)
-            .await?
-        else {
+            .await?;
+        let mut rows: Vec<Feedback> = writes.iter().map(|w| w.feedback.clone()).collect();
+        if rows.is_empty() {
             return Ok(None);
-        };
-        let mut rows = vec![write.feedback.clone()];
-        self.write_feedback(scope, vec![write]).await?;
+        }
+        self.write_feedback(scope, writes).await?;
         self.resolve_projects(scope, &mut rows).await?;
         Ok(rows.pop())
     }
@@ -504,13 +534,13 @@ impl ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<bool, StorageError> {
-        let Some(write) = self
+        let writes = self
             .prepare_feedback_row_change(scope, id, &FeedbackChange::Delete, None)
-            .await?
-        else {
+            .await?;
+        if writes.is_empty() {
             return Ok(false);
-        };
-        self.write_feedback(scope, vec![write]).await?;
+        }
+        self.write_feedback(scope, writes).await?;
         Ok(true)
     }
 

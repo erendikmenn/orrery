@@ -338,17 +338,19 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         entries: Vec<NewFeedback>,
     ) -> Result<Vec<Feedback>, StorageError>;
 
-    /// The row that applies `change` to the stored entry `id`, stamped
-    /// with `stamp` (else a fresh version and now), without writing it;
-    /// `None` when the entry does not exist (or is deleted). The row is
-    /// as stored: its filing is kept.
+    /// The rows that apply `change` to the stored entry `id`, stamped
+    /// with `stamp` (else a fresh version and now), without writing them;
+    /// none when the entry does not exist (or is deleted). An update
+    /// rewrites the entry's newest row, as stored (its filing is kept); a
+    /// delete tombstones every live row of the id (concurrent first
+    /// writes may have filed it twice).
     async fn prepare_feedback_change(
         &self,
         scope: &WorkspaceScope,
         id: FeedbackId,
         change: &FeedbackChange,
         stamp: Option<FeedbackStamp>,
-    ) -> Result<Option<FeedbackWrite>, StorageError>;
+    ) -> Result<Vec<FeedbackWrite>, StorageError>;
 
     /// One feedback entry, or `None` (also when deleted).
     async fn get_feedback(

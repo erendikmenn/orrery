@@ -810,7 +810,14 @@ time range (as in LangSmith, which locates runs by the same fields).
   A create of an id that exists rewrites the row with the new content but
   keeps its `run_id`, `target`, filing (`project_id`, `run_start_time`)
   and `created_at`, so it stays under the same sort key and partition.
-  `FINAL` reads drop superseded and deleted rows (tested).
+  `FINAL` reads drop superseded and deleted rows (tested). The single
+  changes of one id (LangSmith's and orrery's `POST`, `PATCH`, `DELETE
+  /feedback`) are serialized within a process and versioned once they
+  hold the id, so concurrent ones never lose an update, undo a delete or
+  file a new id twice (tested). Changes of one id from several processes
+  at once, and batched `feedback.{id}` parts, are not serialized with
+  them: an id filed twice that way reads as its newest row, and a delete
+  tombstones every row of the id.
 - Annotation-queue submissions put `queue_id` and `item_id` in
   `source_metadata`.
 - **Feedback configs** (Postgres `feedback_configs`, one per workspace and

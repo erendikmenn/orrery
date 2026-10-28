@@ -13,6 +13,13 @@
 //! (`orrery-feedback`). Replay goes through the same decoding with the
 //! recorded receive time and `seq`, without the config checks (the change
 //! was accepted when it was received), so it writes the same rows.
+//!
+//! Changes of one id are serialized in the process ([`IdLocks`]): each
+//! reads the stored row, then writes the row it makes from it, so two
+//! at once would lose one of them (an update, or a delete undone by an
+//! update that read the row before it) or file a new id twice. Changes
+//! from several processes at once, and batched `feedback.{id}` parts,
+//! are not serialized with them.
 
 use std::sync::Arc;
 
@@ -181,6 +188,45 @@ pub(crate) enum FeedbackReplay {
     Skipped(&'static str),
 }
 
+/// Locks that serialize the changes of one feedback id, striped by id.
+struct IdLocks {
+    stripes: Vec<tokio::sync::Mutex<()>>,
+    /// Never used: a stripe index is always below the number of stripes.
+    fallback: tokio::sync::Mutex<()>,
+}
+
+impl IdLocks {
+    /// Stripes: changes of different ids rarely wait for each other.
+    const STRIPES: u64 = 1_024;
+
+    fn new() -> Self {
+        Self {
+            stripes: (0..Self::STRIPES)
+                .map(|_| tokio::sync::Mutex::new(()))
+                .collect(),
+            fallback: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Holds the lock of `id` in `scope` until the guard is dropped.
+    async fn lock(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+    ) -> tokio::sync::MutexGuard<'_, ()> {
+        use std::hash::{Hash as _, Hasher as _};
+        // Fixed keys: an id always maps to the same stripe.
+        let mut hasher = std::hash::DefaultHasher::new();
+        (scope.workspace_id(), id).hash(&mut hasher);
+        let stripe = usize::try_from(hasher.finish() % Self::STRIPES).unwrap_or(0);
+        self.stripes
+            .get(stripe)
+            .unwrap_or(&self.fallback)
+            .lock()
+            .await
+    }
+}
+
 /// Single feedback changes, archived and stored. Cheap to clone.
 #[derive(Clone)]
 pub struct FeedbackWriter {
@@ -188,6 +234,7 @@ pub struct FeedbackWriter {
     meta: MetaStore,
     archive: Arc<ArchiveWriter>,
     window: StartWindow,
+    locks: Arc<IdLocks>,
 }
 
 impl std::fmt::Debug for FeedbackWriter {
@@ -212,6 +259,7 @@ impl FeedbackWriter {
             meta,
             archive,
             window,
+            locks: Arc::new(IdLocks::new()),
         }
     }
 
@@ -320,15 +368,15 @@ impl FeedbackWriter {
         }
     }
 
-    /// Archives `record` and stores `write`, concurrently.
+    /// Archives `record` and stores `writes`, concurrently.
     async fn commit(
         &self,
         scope: &WorkspaceScope,
         record: ArchiveRecord,
-        write: FeedbackWrite,
+        writes: Vec<FeedbackWrite>,
     ) -> Result<(), FeedbackError> {
         let mut batch = WriteBatch::new(*scope);
-        batch.feedback = vec![write];
+        batch.feedback = writes;
         batch.urgent = true;
         let (archived, written) = tokio::join!(
             self.archive.append_urgent(record),
@@ -367,6 +415,7 @@ impl FeedbackWriter {
         let mut entry = langsmith_entry(&body)?;
         self.file(&scope, &mut entry, received_at, false).await?;
         self.check_fits(&scope, &entry).await?;
+        let _held = self.locks.lock(&scope, entry.id).await;
         let stamp = FeedbackStamp {
             at: received_at,
             version: self.version(),
@@ -378,7 +427,7 @@ impl FeedbackWriter {
             feedback: row.clone(),
             deleted: false,
         };
-        self.commit(&scope, record, write).await?;
+        self.commit(&scope, record, vec![write]).await?;
         tracing::debug!(feedback = %row.id, "feedback created");
         Ok(row)
     }
@@ -394,26 +443,30 @@ impl FeedbackWriter {
         identity_only(request.content_encoding)?;
         let update = update_of(&body)?;
         let scope = request.scope;
+        let _held = self.locks.lock(&scope, id).await;
+        // Stamped once the change holds the id: a later change gets a
+        // later version.
         let stamp = FeedbackStamp {
             at: Timestamp::now(),
             version: self.version(),
         };
         let change = FeedbackChange::Update(update.clone());
-        let write = self
+        let writes = self
             .storage
             .prepare_feedback_change(&scope, id, &change, Some(stamp))
-            .await?
-            .ok_or(FeedbackError::NotFound)?;
-        self.check_changed_fits(&scope, &update, &write.feedback)
             .await?;
+        let row = writes
+            .first()
+            .map(|write| write.feedback.clone())
+            .ok_or(FeedbackError::NotFound)?;
+        self.check_changed_fits(&scope, &update, &row).await?;
         let record = Self::record(
             &request,
             ArchiveProtocol::LangsmithFeedbackUpdate,
             stamp,
             body,
         );
-        let row = write.feedback.clone();
-        self.commit(&scope, record, write).await?;
+        self.commit(&scope, record, writes).await?;
         Ok(row)
     }
 
@@ -424,22 +477,25 @@ impl FeedbackWriter {
         id: FeedbackId,
     ) -> Result<(), FeedbackError> {
         let scope = request.scope;
+        let _held = self.locks.lock(&scope, id).await;
         let stamp = FeedbackStamp {
             at: Timestamp::now(),
             version: self.version(),
         };
-        let write = self
+        let writes = self
             .storage
             .prepare_feedback_change(&scope, id, &FeedbackChange::Delete, Some(stamp))
-            .await?
-            .ok_or(FeedbackError::NotFound)?;
+            .await?;
+        if writes.is_empty() {
+            return Err(FeedbackError::NotFound);
+        }
         let record = Self::record(
             &request,
             ArchiveProtocol::LangsmithFeedbackDelete,
             stamp,
             Bytes::new(),
         );
-        self.commit(&scope, record, write).await
+        self.commit(&scope, record, writes).await
     }
 
     /// The archive record of an orrery API change: the row it writes.
@@ -484,6 +540,7 @@ impl FeedbackWriter {
         let received_at = Timestamp::now();
         self.file(scope, &mut entry, received_at, true).await?;
         self.check_fits(scope, &entry).await?;
+        let _held = self.locks.lock(scope, entry.id).await;
         entry.written = Some(FeedbackStamp {
             at: received_at,
             version: self.version(),
@@ -495,7 +552,7 @@ impl FeedbackWriter {
         };
         let record = Self::normalized(scope, "/api/v1/feedback", WriteOp::Create, &write)?;
         let row = write.feedback.clone();
-        self.commit(scope, record, write).await?;
+        self.commit(scope, record, vec![write]).await?;
         Ok(row)
     }
 
@@ -507,17 +564,18 @@ impl FeedbackWriter {
         update: FeedbackUpdate,
     ) -> Result<Feedback, FeedbackError> {
         let change = FeedbackChange::Update(update.clone());
-        let write = self
+        let _held = self.locks.lock(scope, id).await;
+        let mut writes = self
             .storage
             .prepare_feedback_change(scope, id, &change, None)
-            .await?
-            .ok_or(FeedbackError::NotFound)?;
+            .await?;
+        let write = writes.pop().ok_or(FeedbackError::NotFound)?;
         self.check_changed_fits(scope, &update, &write.feedback)
             .await?;
         let path = format!("/api/v1/feedback/{id}");
         let record = Self::normalized(scope, &path, WriteOp::Update, &write)?;
         let row = write.feedback.clone();
-        self.commit(scope, record, write).await?;
+        self.commit(scope, record, vec![write]).await?;
         Ok(row)
     }
 
@@ -527,14 +585,17 @@ impl FeedbackWriter {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<(), FeedbackError> {
-        let write = self
+        let _held = self.locks.lock(scope, id).await;
+        let writes = self
             .storage
             .prepare_feedback_change(scope, id, &FeedbackChange::Delete, None)
-            .await?
-            .ok_or(FeedbackError::NotFound)?;
+            .await?;
+        // The record is the newest row's tombstone; replay tombstones it
+        // (the rows of an id filed twice share it but for the filing).
+        let first = writes.first().ok_or(FeedbackError::NotFound)?;
         let path = format!("/api/v1/feedback/{id}");
-        let record = Self::normalized(scope, &path, WriteOp::Delete, &write)?;
-        self.commit(scope, record, write).await
+        let record = Self::normalized(scope, &path, WriteOp::Delete, first)?;
+        self.commit(scope, record, writes).await
     }
 
     /// Replays an archived feedback change: writes the row it wrote, with
@@ -565,10 +626,10 @@ impl FeedbackWriter {
                     other => other?,
                 }
                 entry.written = Some(stamp);
-                FeedbackWrite {
+                vec![FeedbackWrite {
                     feedback: self.prepare(&scope, entry).await?,
                     deleted: false,
-                }
+                }]
             }
             ArchiveProtocol::LangsmithFeedbackUpdate | ArchiveProtocol::LangsmithFeedbackDelete => {
                 let id = path_id(&envelope.path)
@@ -578,28 +639,28 @@ impl FeedbackWriter {
                 } else {
                     FeedbackChange::Delete
                 };
-                let Some(write) = self
+                let writes = self
                     .storage
                     .prepare_feedback_change(&scope, id, &change, Some(stamp))
-                    .await?
-                else {
+                    .await?;
+                if writes.is_empty() {
                     return Ok(FeedbackReplay::Skipped("feedback not found"));
-                };
-                write
+                }
+                writes
             }
             ArchiveProtocol::OrreryFeedback => {
                 let normalized = normalized_write(body)?;
                 let mut feedback = normalized.feedback;
                 feedback.version = normalized.version;
-                FeedbackWrite {
+                vec![FeedbackWrite {
                     feedback,
                     deleted: normalized.op == WriteOp::Delete,
-                }
+                }]
             }
             _ => return Ok(FeedbackReplay::Skipped("not a feedback change")),
         };
         let mut batch = WriteBatch::new(scope);
-        batch.feedback = vec![write];
+        batch.feedback = write;
         batch.urgent = true;
         self.storage.write(batch).await?;
         Ok(FeedbackReplay::Written)

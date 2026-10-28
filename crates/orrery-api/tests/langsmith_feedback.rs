@@ -244,3 +244,109 @@ async fn feedback_is_created_read_listed_updated_and_deleted() {
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn concurrent_changes_of_one_id_are_never_lost() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let run = RunId::new_v7();
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::root_run(run, ago(30), "races", "judged", "chain")]}),
+    )
+    .await;
+    let call = |method: Method, uri: String, body: Option<Value>| {
+        let router = router.clone();
+        async move { send(&router, request(method, &uri, key, body.as_ref())).await }
+    };
+    for _ in 0..10 {
+        // Two updates at once: both apply.
+        let id = FeedbackId::new_v7();
+        let created = call(
+            Method::POST,
+            "/langsmith/feedback".to_owned(),
+            Some(json!({"id": id.to_string(), "run_id": run.to_string(), "key": "k"})),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+        let uri = format!("/langsmith/feedback/{id}");
+        let (score, comment) = tokio::join!(
+            call(Method::PATCH, uri.clone(), Some(json!({"score": 1}))),
+            call(
+                Method::PATCH,
+                uri.clone(),
+                Some(json!({"comment": "hello"}))
+            ),
+        );
+        assert_eq!(
+            (score.status, comment.status),
+            (StatusCode::OK, StatusCode::OK)
+        );
+        let read = call(Method::GET, uri.clone(), None).await;
+        assert_eq!(read.body["score"], 1.0, "{}", read.body);
+        assert_eq!(read.body["comment"], "hello", "{}", read.body);
+
+        // A delete and an update at once: the entry ends deleted (the
+        // update either came first, or found nothing).
+        let (deleted, late) = tokio::join!(
+            call(Method::DELETE, uri.clone(), None),
+            call(Method::PATCH, uri.clone(), Some(json!({"comment": "late"}))),
+        );
+        assert_eq!(deleted.status, StatusCode::OK);
+        assert!(
+            [StatusCode::OK, StatusCode::NOT_FOUND].contains(&late.status),
+            "{}",
+            late.status
+        );
+        assert_eq!(
+            call(Method::GET, uri, None).await.status,
+            StatusCode::NOT_FOUND
+        );
+
+        // Two first writes of a new id for a run not stored yet, one
+        // naming where to file it: one entry.
+        let id = FeedbackId::new_v7();
+        let later = RunId::new_v7();
+        let session =
+            f.pg.meta
+                .projects()
+                .get_by_name(&f.scope, "races")
+                .await
+                .unwrap()
+                .unwrap()
+                .id;
+        let (hinted, plain) = tokio::join!(
+            call(
+                Method::POST,
+                "/langsmith/feedback".to_owned(),
+                Some(
+                    json!({"id": id.to_string(), "run_id": later.to_string(), "key": "k",
+                            "score": 1, "session_id": session.to_string(),
+                            "start_time": ago(5).to_rfc3339()})
+                ),
+            ),
+            call(
+                Method::POST,
+                "/langsmith/feedback".to_owned(),
+                Some(
+                    json!({"id": id.to_string(), "run_id": later.to_string(), "key": "k",
+                            "score": 0})
+                ),
+            ),
+        );
+        assert_eq!(
+            (hinted.status, plain.status),
+            (StatusCode::OK, StatusCode::OK)
+        );
+        let listed = call(
+            Method::GET,
+            format!("/langsmith/feedback?run={later}"),
+            None,
+        )
+        .await;
+        assert_eq!(listed.body.as_array().unwrap().len(), 1, "{}", listed.body);
+    }
+    f.drop().await;
+}

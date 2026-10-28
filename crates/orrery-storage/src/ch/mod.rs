@@ -448,7 +448,7 @@ impl Storage for ClickHouseStorage {
         id: FeedbackId,
         change: &FeedbackChange,
         stamp: Option<FeedbackStamp>,
-    ) -> Result<Option<FeedbackWrite>, StorageError> {
+    ) -> Result<Vec<FeedbackWrite>, StorageError> {
         self.bounded(
             "prepare_feedback_change",
             self.prepare_feedback_row_change(scope, id, change, stamp),
