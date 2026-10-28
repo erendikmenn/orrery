@@ -1079,9 +1079,10 @@ async fn operations_are_capped_and_charged_before_they_are_decoded() {
 async fn concurrent_requests_larger_than_the_budget_still_make_progress() {
     // Eight compressed batches of 10 MiB decoded each (about 20 MiB
     // reserved each) against a budget of 64 MiB: three fit at once.
+    let buffer_wait = Duration::from_secs(10);
     let h = Harness::with_config(IngestConfig {
         buffer_bytes: 64 << 20,
-        buffer_wait: Duration::from_secs(10),
+        buffer_wait,
         ..IngestConfig::default()
     })
     .await;
@@ -1116,11 +1117,9 @@ async fn concurrent_requests_larger_than_the_budget_still_make_progress() {
         .count();
     assert_eq!(accepted + overloaded, 8, "{results:?}");
     assert!(accepted >= 3, "{accepted} accepted");
-    // Nobody waited the whole wait for the others.
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
-    );
+    // Nobody waited the whole wait for the others. Before the fix they
+    // starved each other for longer than the wait; a fixed bound of a few
+    // seconds failed on slower CI runners.
+    assert!(started.elapsed() < buffer_wait, "{:?}", started.elapsed());
     h.drop().await;
 }
