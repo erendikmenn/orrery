@@ -19,9 +19,10 @@ use orrery_core::error::ValidationError;
 use orrery_core::experiment::{
     ComparedRun, ComparisonPage, ComparisonQuery, ExperimentAggregates, ExperimentsQuery,
     FeedbackEntry, MAX_COMPARED_EXPERIMENTS, StatusInputs, derive_status, preview,
+    validate_feedback_keys,
 };
 use orrery_core::ids::{ExampleId, ProjectId, WorkspaceScope};
-use orrery_core::page::{default_page_size, validate_limit};
+use orrery_core::page::{default_page_size, validate_cursor, validate_limit};
 use orrery_core::query::TimeRange;
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
@@ -374,12 +375,16 @@ pub async fn compare(
     ApiJson(body): ApiJson<CompareBody>,
 ) -> Result<Response, ApiError> {
     let scope = tenant.scope();
+    // The body is checked before any store is read.
     if body.experiment_ids.is_empty() || body.experiment_ids.len() > MAX_COMPARED_EXPERIMENTS {
         return Err(ApiError::invalid(&ValidationError::new(
             "experiment_ids",
             format!("must name 1 to {MAX_COMPARED_EXPERIMENTS} experiments"),
         )));
     }
+    validate_limit(body.limit)?;
+    validate_cursor(body.cursor.as_deref())?;
+    validate_feedback_keys(body.feedback_keys.as_deref())?;
     let span = tracing::info_span!(
         "experiments.compare",
         experiments = body.experiment_ids.len(),

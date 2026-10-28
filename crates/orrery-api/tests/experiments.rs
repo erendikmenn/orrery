@@ -520,6 +520,11 @@ async fn experiments_are_listed_read_and_compared() {
             json!({"experiment_ids": [a], "limit": 0}),
             StatusCode::BAD_REQUEST,
         ),
+        // A bad body is refused before its ids are looked up.
+        (
+            json!({"experiment_ids": [uuid::Uuid::new_v4().to_string()], "limit": 201}),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             json!({"experiment_ids": [a], "cursor": "nope"}),
             StatusCode::BAD_REQUEST,

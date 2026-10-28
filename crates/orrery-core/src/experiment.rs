@@ -151,25 +151,32 @@ impl ExperimentsQuery {
                 format!("must name 1 to {max} experiments"),
             ));
         }
-        if let Some(keys) = &self.feedback_keys {
-            if keys.len() > MAX_FEEDBACK_KEYS {
-                return Err(ValidationError::new(
-                    "feedback_keys",
-                    format!("must name at most {MAX_FEEDBACK_KEYS} keys"),
-                ));
-            }
-            if keys
-                .iter()
-                .any(|key| key.is_empty() || key.len() > MAX_KEY_LEN)
-            {
-                return Err(ValidationError::new(
-                    "feedback_keys",
-                    format!("keys must be 1 to {MAX_KEY_LEN} bytes"),
-                ));
-            }
-        }
-        Ok(())
+        validate_feedback_keys(self.feedback_keys.as_deref())
     }
+}
+
+/// Checks a feedback key filter: at most [`MAX_FEEDBACK_KEYS`] keys of 1
+/// to [`MAX_KEY_LEN`] bytes.
+pub fn validate_feedback_keys(keys: Option<&[String]>) -> Result<(), ValidationError> {
+    let Some(keys) = keys else {
+        return Ok(());
+    };
+    if keys.len() > MAX_FEEDBACK_KEYS {
+        return Err(ValidationError::new(
+            "feedback_keys",
+            format!("must name at most {MAX_FEEDBACK_KEYS} keys"),
+        ));
+    }
+    if keys
+        .iter()
+        .any(|key| key.is_empty() || key.len() > MAX_KEY_LEN)
+    {
+        return Err(ValidationError::new(
+            "feedback_keys",
+            format!("keys must be 1 to {MAX_KEY_LEN} bytes"),
+        ));
+    }
+    Ok(())
 }
 
 /// The run aggregates of an experiment.
