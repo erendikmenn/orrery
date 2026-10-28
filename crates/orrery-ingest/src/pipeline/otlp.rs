@@ -50,8 +50,10 @@ pub struct OtlpRequest<'a> {
     pub info: RequestInfo<'a>,
     /// How it arrived.
     pub transport: OtlpTransport,
-    /// The `Langsmith-Project` header.
-    pub project: Option<&'a str>,
+    /// The `Langsmith-Project` header, as sent: a project name in UTF-8
+    /// (OpenTelemetry exporters send the bytes of `OTEL_EXPORTER_OTLP_HEADERS`
+    /// as they are).
+    pub project: Option<&'a [u8]>,
 }
 
 /// What happened to the spans of an acknowledged OTLP request.
@@ -169,13 +171,18 @@ impl Ingest {
             OtlpTransport::Http(OtlpFormat::Json) => ArchiveProtocol::OtlpHttpJson,
             OtlpTransport::Grpc => ArchiveProtocol::OtlpGrpc,
         };
-        let project = request.project.map(str::trim).filter(|p| !p.is_empty());
+        let not_a_name =
+            || IngestError::Invalid("the Langsmith-Project header is not a project name");
+        let project = request
+            .project
+            .map(|bytes| std::str::from_utf8(bytes).map_err(|_| not_a_name()))
+            .transpose()?
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
         if project.is_some_and(|p| {
             p.len() > crate::langsmith::op::MAX_PROJECT_NAME_BYTES || p.contains('\0')
         }) {
-            return Err(IngestError::Invalid(
-                "the Langsmith-Project header is not a project name",
-            ));
+            return Err(not_a_name());
         }
         let mut info = request.info;
         if request.transport == OtlpTransport::Grpc {

@@ -41,7 +41,7 @@ impl Harness {
         OtlpRequest {
             info: self.info(path, content_type, encoding),
             transport,
-            project,
+            project: project.map(str::as_bytes),
         }
     }
 }

@@ -107,6 +107,19 @@ fn metadata<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
+/// The workspace metadata: absent, or text (refused otherwise, as over
+/// HTTP, never read as absent).
+fn workspace_metadata(headers: &HeaderMap) -> Result<Option<&str>, AuthError> {
+    headers
+        .get(OtlpApi::WORKSPACE_HEADER)
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| AuthError::InvalidWorkspaceHeader)
+        })
+        .transpose()
+}
+
 /// The response of a successful unary call: the message, then the
 /// trailers with `grpc-status: 0`.
 fn ok_response(message: &[u8]) -> http::Response<Body> {
@@ -148,7 +161,7 @@ async fn export(state: AppState, request: http::Request<Body>) -> Result<Vec<u8>
             credential
                 .as_ref()
                 .map(crate::auth::surface::PresentedKey::expose),
-            metadata(headers, OtlpApi::WORKSPACE_HEADER),
+            workspace_metadata(headers).map_err(auth_status)?,
         )
         .await
         .map_err(auth_status)?;
@@ -161,7 +174,9 @@ async fn export(state: AppState, request: http::Request<Body>) -> Result<Vec<u8>
             content_length: None,
         },
         transport: OtlpTransport::Grpc,
-        project: metadata(headers, super::http::PROJECT_HEADER),
+        project: headers
+            .get(super::http::PROJECT_HEADER)
+            .map(HeaderValue::as_bytes),
     };
     let outcome = ingest
         .otlp(request, BodyDataStream::new(body))

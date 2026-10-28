@@ -70,7 +70,7 @@ async fn export<S: AuthSurface>(
                 .and_then(|value| value.parse().ok()),
         },
         transport: OtlpTransport::Http(format),
-        project: header(headers, PROJECT_HEADER),
+        project: headers.get(PROJECT_HEADER).map(HeaderValue::as_bytes),
     };
     match ingest.otlp(request, body.into_data_stream()).await {
         Ok(outcome) => (

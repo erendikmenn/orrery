@@ -285,6 +285,64 @@ async fn bad_requests_get_otlp_statuses() {
     .await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
 
+    // A Langsmith-Project header in UTF-8 names its project (exporters
+    // send OTEL_EXPORTER_OTLP_HEADERS values as they are); one that is
+    // not UTF-8 is refused, never read as absent.
+    let utf8_name = "проект-é";
+    let (body, run) = one_span();
+    let reply = send(
+        &router,
+        post("/v1/traces", "application/x-protobuf")
+            .header(
+                "langsmith-project",
+                header::HeaderValue::from_bytes(utf8_name.as_bytes()).unwrap(),
+            )
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, utf8_name)
+            .await
+            .unwrap()
+            .unwrap();
+    let stored =
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stored.summary.project_id, project.id);
+    let (body, run) = one_span();
+    let reply = send(
+        &router,
+        post("/v1/traces", "application/x-protobuf")
+            .header(
+                "langsmith-project",
+                header::HeaderValue::from_bytes(b"caf\xe9").unwrap(),
+            )
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let status = RpcStatus::decode(reply.body.as_slice()).unwrap();
+    assert!(
+        status.message.contains("Langsmith-Project"),
+        "{}",
+        status.message
+    );
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     // Without ingest (the api role), /v1/traces is not served here and
     // the LangSmith OTel path answers 501 like other unserved paths.
     let api = f.router(f.local(), false);
@@ -410,6 +468,20 @@ async fn grpc_call(
     headers: &[(&str, &str)],
     frame: Vec<u8>,
 ) -> GrpcReply {
+    let headers: Vec<(&str, &[u8])> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_bytes()))
+        .collect();
+    grpc_call_bytes(addr, path, &headers, frame).await
+}
+
+/// A gRPC call whose metadata values are bytes, not necessarily text.
+async fn grpc_call_bytes(
+    addr: std::net::SocketAddr,
+    path: &str,
+    headers: &[(&str, &[u8])],
+    frame: Vec<u8>,
+) -> GrpcReply {
     use http_body_util::BodyExt as _;
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
         .http2_only(true)
@@ -418,7 +490,7 @@ async fn grpc_call(
         .header(header::CONTENT_TYPE, "application/grpc")
         .header("te", "trailers");
     for (name, value) in headers {
-        request = request.header(*name, *value);
+        request = request.header(*name, header::HeaderValue::from_bytes(value).unwrap());
     }
     let request = request
         .body(http_body_util::Full::new(bytes::Bytes::from(frame)))
@@ -566,6 +638,55 @@ async fn grpc_exports_are_answered_with_grpc_statuses() {
     )
     .await;
     assert_eq!(reply.grpc_status, "12");
+    // Metadata that is not text is refused, never read as absent: a
+    // project name not in UTF-8, a workspace that is not text.
+    let (body, run) = one_span();
+    let reply = grpc_call_bytes(
+        addr,
+        EXPORT,
+        &[("langsmith-project", b"caf\xe9")],
+        grpc_frame(&body, false),
+    )
+    .await;
+    assert_eq!(reply.grpc_status, "3");
+    let reply = grpc_call_bytes(
+        addr,
+        EXPORT,
+        &[("x-workspace-id", b"\xff")],
+        grpc_frame(&body, false),
+    )
+    .await;
+    assert_eq!(reply.grpc_status, "3");
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let utf8_name = "grpc-проект";
+    let reply = grpc_call_bytes(
+        addr,
+        EXPORT,
+        &[("langsmith-project", utf8_name.as_bytes())],
+        grpc_frame(&body, false),
+    )
+    .await;
+    assert_eq!(reply.grpc_status, "0");
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, utf8_name)
+            .await
+            .unwrap()
+            .unwrap();
+    let stored =
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stored.summary.project_id, project.id);
     let _ = stop.send(());
 
     // With API keys, a call without one is UNAUTHENTICATED; with one as
