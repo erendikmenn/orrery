@@ -255,6 +255,8 @@ milestones add.
 | `ORRERY_INGEST_IDENTITY_CACHE_RUNS` | Run identities cached per process (duplicate creates, updates without project) | `262144` |
 | `ORRERY_API_READ_BUFFER_BYTES` | Memory the reads in flight may hold together for run payloads (LangSmith run reads and queries, payload downloads): a read reserves its payloads (offloaded ones at their stored size, inline ones at their largest, three times over for the text, the parsed value and the response) before it reads them, and is answered 429 with `Retry-After` when there is no room within 5 s. The `ingest` role, which serves the LangSmith run reads too, uses the default | 1 GiB |
 | `ORRERY_SHUTDOWN_TIMEOUT_MS` | How long a graceful shutdown may take: the requests in flight get half of it, storing the buffers the rest | `25000` |
+| `ORRERY_LOG_FORMAT` | Log lines on stderr: `text` (human-readable, coloured only when stderr is a terminal) or `json` (one object per line with the fields of every enclosing span, the request id among them); `RUST_LOG` sets the level filter | `text` |
+| `ORRERY_METRICS_LISTEN` | A listener of its own for `GET /metrics` ([section 15](#15-self-observability)); unset, `/metrics` is served on `ORRERY_LISTEN` | unset |
 
 Commands are subcommands next to the server flags, which are global and may
 come before or after them:
@@ -1260,17 +1262,61 @@ plus blob lifecycle rules).
 
 ## 15. Self-observability
 
-- **Logs:** `tracing` with `tracing-subscriber`; human-readable locally, JSON in
-  deployments. Every request gets a request id (`x-request-id`, generated if
-  absent) attached to log lines and responses.
+- **Logs:** `tracing` with `tracing-subscriber` on stderr; human-readable
+  locally (without colour codes when stderr is not a terminal), JSON in
+  deployments (`ORRERY_LOG_FORMAT=json`). Every HTTP request gets a request
+  id: the client's `x-request-id` when it is 1 to 128 characters of letters,
+  digits and `-_.:/+=` (anything else could forge or bloat log lines), else
+  a fresh UUID v7. It is echoed in the response's `x-request-id` (errors and
+  unknown paths included) and carried by the `http_request` span, so every
+  log line of the request has it; OTLP/gRPC calls get the same in a
+  `grpc_request` span and response metadata. An ingest request's own id
+  (the archive's `request_id`, from which event ids derive) is a separate
+  server-generated UUID, logged as `ingest_request_id`: a client-chosen
+  value never feeds event ids.
 - **Redaction:** `x-api-key`, `Authorization`, the worker token, provider
   secrets and the master key are never logged; a redaction layer for headers
   and credential types is covered by tests.
-- **Metrics:** a Prometheus text endpoint (`/metrics`): ingest requests, events,
-  bytes and rejections per protocol; group commit size and latency; archive and
-  ClickHouse write latency; blob operations; query latency per endpoint; queue
-  depth per kind and workspace, lease latency, job outcomes, rate-limit waits,
-  failed jobs. **Open question:** metrics crate choice.
+- **Metrics:** `GET /metrics` in the OpenMetrics text format (which
+  Prometheus scrapes), from `prometheus-client` (Apache-2.0 OR MIT, the
+  Prometheus project's own Rust client: typed families, no global macros,
+  no protobuf). One registry per process (`orrery_core::metrics`), so every
+  process reports only its own work and a deployment scrapes every pod.
+  Every role serves it, unauthenticated (it holds no tenant data), on the
+  HTTP listener, or on `ORRERY_METRICS_LISTEN` when set, which keeps it off
+  a public load balancer (the recommended setting outside local mode). The
+  series, all prefixed `orrery_`:
+  - HTTP: `http_requests_total{method, route, status}`,
+    `http_request_duration_seconds{method, route}`,
+    `http_requests_in_flight` (`route` is the route template, never a path);
+  - ingest: `ingest_requests_total{protocol, result}` (`ok` or the error
+    kind), `ingest_body_bytes_total{protocol}`,
+    `ingest_operations_total{protocol, result}` (accepted, rejected,
+    duplicate, deferred), `ingest_rejected_operations_total{reason}`,
+    `ingest_feedback_total`, `ingest_deferred_updates`;
+  - memory budgets: `memory_budget_bytes{budget}`,
+    `memory_budget_reserved_bytes{budget}`,
+    `memory_budget_rejections_total{budget}` (`ingest`, `read`);
+  - trace store: `store_queries_total{operation, outcome}` and
+    `store_query_duration_seconds{operation}` per `Storage` read;
+    `writer_groups_total{outcome}`, `writer_group_rows`,
+    `writer_group_bytes`, `writer_group_writes`,
+    `writer_group_duration_seconds`, `writer_insert_retries_total`,
+    `writer_buffered_bytes` for the group commit;
+  - archive and blob store: `archive_segments_total{outcome}`,
+    `archive_group_records`, `archive_segment_bytes`,
+    `archive_segment_duration_seconds`, `archive_buffered_bytes`,
+    `blob_operations_total{operation, outcome}`,
+    `blob_operation_duration_seconds{operation}`;
+  - Postgres: `postgres_pool_connections{state}` (idle, busy),
+    `postgres_pool_max_connections`;
+  - `build_info{version, role}`.
+
+  No label takes a tenant, project, run or trace id, or any other value
+  without a bound set by the code: one tenant could otherwise create series
+  without limit. Per-workspace views belong in orrery's own API, not in
+  metrics. Planned with the job queue: queue depth per kind, lease latency,
+  job outcomes, rate-limit waits and failed jobs.
 - **Traces:** orrery's own spans can be exported over OTLP to an external
   endpoint (off by default). orrery never sends its own traces into the same
   instance by default, to avoid feedback loops.
@@ -1378,7 +1424,8 @@ Collected from the sections above:
 14. JSON versus Arrow IPC for large UI result sets
     ([section 12](#12-ui-architecture)).
 15. Per-workspace retention ([section 14](#14-deployment-local-now-aws-later)).
-16. Metrics crate ([section 15](#15-self-observability)).
+16. Resolved: metrics use `prometheus-client`, served at `/metrics`
+    ([section 15](#15-self-observability)).
 17. Priority starvation between job classes within a workspace
     ([section 9](#9-job-queue-rate-limiting-and-fairness)).
 18. The repository license if orrery is open-sourced ([ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)).
