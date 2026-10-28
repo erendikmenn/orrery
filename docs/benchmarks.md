@@ -2,8 +2,9 @@
 
 Measurements of the trace storage layer (`crates/orrery-storage`) against a
 real ClickHouse, of LangSmith ingest over HTTP
-([below](#langsmith-ingest-over-http)) and of OTLP ingest
-([below](#otlp-ingest-over-http-and-grpc)). They are a baseline for the physical
+([below](#langsmith-ingest-over-http)), of OTLP ingest
+([below](#otlp-ingest-over-http-and-grpc)) and of the query API over HTTP
+([below](#query-api-over-http)). They are a baseline for the physical
 layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
@@ -131,11 +132,11 @@ On the 1,000,000-event data, 50 iterations each after one warm-up, no
   aggregate for the same reason (207 to 165 ms).
 - **Stats and status merge `error_preview`.** The derived status needs the
   merged error preview, so 7-day stats merge every preview of 500,000 runs
-  (384 ms). A `has_error` simple aggregate column (`max(isNotNull(error))`,
-  exact because an error is never cleared) or the settled-runs table and
-  rollups of [architecture open question 7](architecture.md#17-open-questions)
-  would remove that cost; both need a migration and a replay plan, so they
-  are left for the schema review the open question calls for.
+  (384 ms). Migration 0007 derives status and `is_root` from exact
+  `has_error`, `has_end` and `has_parent` flags instead
+  ([below](#query-api-over-http)); the settled-runs table and rollups of
+  [architecture open question 7](architecture.md#17-open-questions) remain
+  the larger step.
 
 ## LangSmith ingest over HTTP
 
@@ -306,3 +307,100 @@ Two runs; their throughput differed by under 3 %. The second:
   once per request, which would bring OTLP events close to LangSmith's
   width; the raw archive keeps every value either way.
 
+
+## Query API over HTTP
+
+### How to run
+
+```sh
+just dev-up
+cargo bench -p orrery-api --bench query
+```
+
+The benchmark ([`benches/query.rs`](../crates/orrery-api/benches/query.rs))
+loads the storage benchmark's workload (the same generator, now
+`orrery_storage::testing::workload`: 1,000,000 events, 500,000 runs,
+125,000 traces over 7 days in one project) through the trace store's
+group-commit writer from 256 producers, serves orrery's router on a local
+TCP port and sends each query 50 times after one warm-up, one request at a
+time over a kept-alive HTTP/1.1 connection with an API key. Latencies are
+of the whole exchange: authentication, the ClickHouse and Postgres
+queries, JSON encoding and the body transfer. It creates fresh
+`orrery_it_<uuid>` databases and drops them at the end
+(`ORRERY_BENCH_KEEP=1` keeps them for profiling). Settings:
+`ORRERY_BENCH_EVENTS`, `ORRERY_BENCH_WRITERS`, `ORRERY_BENCH_ITERATIONS`,
+`ORRERY_BENCH_SERVER_THREADS` (8).
+
+### Environment (2026-10-28)
+
+Same machine, containers, ClickHouse 26.8.36.3 and Postgres as above, 8
+server threads and a 2-thread client runtime, `bench` profile, measured
+right after the load (background merges still running, as in the storage
+benchmark).
+
+### Results
+
+Before: the API as first built, on schema 0006. After: migration 0007
+(run flags), stats in one pass and thread previews merged for the page
+alone. Two runs after the changes differed by up to 15 % on the slowest
+queries (stats 276 and 242 ms p50); the second is shown.
+
+| Query (`/api/v1` unless noted) | Before p50 ms | Before p99 ms | After p50 ms | After p99 ms |
+| --- | --- | --- | --- | --- |
+| Runs list: root runs, last 24 h, newest 50, with feedback stats | 39.9 | 45.6 | 32.4 | 40.8 |
+| Runs list, second page (cursor) | 40.5 | 48.5 | 34.7 | 40.7 |
+| Filtered list: llm runs slower than 1.5 s, last 24 h | 56.7 | 61.2 | 52.5 | 56.6 |
+| Filtered list: metadata `user` = `user-7`, last 7 days | 143.1 | 160.3 | 159.7 | 190.5 |
+| Full-text search "refund", last 24 h | 55.1 | 72.2 | 51.1 | 59.1 |
+| Full-text search "refund", last 7 days | 65.6 | 76.6 | 60.8 | 72.1 |
+| Trace tree (4 runs) | 7.9 | 9.2 | 8.2 | 9.5 |
+| Run detail with the trace id | 20.8 | 22.0 | 21.6 | 22.7 |
+| Run detail without the trace id | 23.7 | 27.6 | 23.6 | 29.3 |
+| Project stats: 7 days in 1 h buckets (169 buckets) | 394.1 | 450.0 | 241.5 | 265.5 |
+| Threads: last 24 h, most recent 50 | 117.5 | 158.9 | 66.1 | 75.7 |
+| Projects list (with last run start) | 4.9 | 7.2 | 4.9 | 6.5 |
+| LangSmith `POST /runs/query`: root runs, newest 100, full runs | 125.3 | 150.8 | 107.3 | 175.5 |
+| LangSmith `GET /runs/{id}` | 23.9 | 25.7 | 23.8 | 26.2 |
+
+### Findings and decisions
+
+- **HTTP is not the cost.** The storage benchmark's runs of the same
+  queries (above, on another load of the same data) are of the same
+  magnitude; the cost is the merge on read.
+- **Where the time goes.** Every list, filter and aggregate merges the
+  argMaxIf states of the runs in its range, and each state carries its
+  merge key (34 bytes) next to the value: the 7-day stats read 652 MB
+  (uncompressed) and used 2 GB of memory for 500,000 runs before the
+  changes. Reading fewer states is what pays.
+- **Run flags (migration 0007).** `status` and `is_root` only test
+  whether `error`, `end_time` and `parent_run_id` are set, which is
+  exact as `max()` of a per-row flag because nulls never overwrite
+  values. The flags replace three argMaxIf merges in every status and
+  root-only test (counting failed runs over 7 days: 60 to 14 ms; a
+  root-only page's key selection: 21 to 9 ms). The columns' DEFAULT
+  expressions fill inserted rows and old parts, so neither the insert path
+  nor a replay changes.
+- **Stats in one pass.** Buckets and totals were two queries merging the
+  same runs at once; grouping sets do it once (394 to 242-276 ms).
+- **Thread previews for the page.** The threads aggregate merged the
+  previews of every root run of the range; it now keeps the first and
+  last turns' ids and merges their previews for the page alone (117 to
+  66 ms).
+- **Not justified: projections, skip indexes, PREWHERE.** PREWHERE is
+  already applied: the conditions on the sort key reach `runs` through
+  the views as a PREWHERE that the primary key prunes (`EXPLAIN
+  indexes=1`). Filters on merged values (status, latency, metadata) can
+  only be evaluated after the merge, so neither a skip index nor a
+  projection on the raw rows of `runs` can prune by them, and a
+  projection grouping per hour would aggregate partial rows of runs, not
+  runs. The metadata filter (about 150 ms over 7 days, variance included)
+  is bound by merging the metadata maps of 500,000 runs; a superset
+  prefilter from `run_events` would read every event of the range's
+  traces and cannot prune either (each granule holds many users).
+- **What is left.** Stats over a week remain about 250 ms, because
+  latency, run type, tokens and cost still need their merged values.
+  The settled-runs table and per-minute rollups of
+  [architecture open question 7](architecture.md#17-open-questions), or a
+  narrower merge key for the argMaxIf states (which needs a new table and
+  an in-ClickHouse replay from `run_events`), are the next steps; both
+  change the physical schema beyond an added column.
