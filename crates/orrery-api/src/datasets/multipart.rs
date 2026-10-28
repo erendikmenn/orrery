@@ -29,7 +29,7 @@ use orrery_core::run::Attachment;
 use orrery_ingest::IngestError;
 use orrery_ingest::body::{BodyLimits, ContentEncoding, decode_stream, read_raw};
 use orrery_ingest::budget::Reservation;
-use orrery_ingest::parts::{Part, Parts};
+use orrery_ingest::parts::{MAX_CONTENT_TYPE_BYTES, Part, Parts};
 use orrery_ingest::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_values};
 use orrery_meta::{KeptAttachments, MAX_EXAMPLES_PER_WRITE};
 use serde_json::{Map, Value};
@@ -193,7 +193,14 @@ async fn store_attachment(
     (dataset_id, example_id): (DatasetId, ExampleId),
     name: &str,
 ) -> Result<Attachment, Failure> {
-    let content_type = field.attachment_content_type();
+    let content_type = field.attachment_content_type().ok_or_else(|| {
+        Failure::invalid(
+            "attachment",
+            format!(
+                "example {example_id}: a content type is at most {MAX_CONTENT_TYPE_BYTES} bytes"
+            ),
+        )
+    })?;
     let part = upload.next_part();
     let mut writer = state.blob().example_attachment_writer(
         upload.scope(),

@@ -32,6 +32,11 @@ pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 /// The content type of an attachment that names none.
 pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 
+/// The longest content type an attachment may have: it is stored with the
+/// attachment and travels in its signed URLs, whose tokens are bounded
+/// (4,096 characters), so a longer one made URLs that never worked.
+pub const MAX_CONTENT_TYPE_BYTES: usize = 255;
+
 /// Bytes that reached the parser since it last handed out a part or part
 /// data.
 #[derive(Clone, Debug, Default)]
@@ -151,10 +156,11 @@ impl Part<'_> {
 
     /// The content type of an attachment part: its media type and
     /// parameters, without the `length` parameter the SDKs add;
-    /// [`DEFAULT_CONTENT_TYPE`] when it names none.
-    pub fn attachment_content_type(&self) -> String {
+    /// [`DEFAULT_CONTENT_TYPE`] when it names none, `None` when it is
+    /// longer than [`MAX_CONTENT_TYPE_BYTES`].
+    pub fn attachment_content_type(&self) -> Option<String> {
         let Some(mime) = self.field.content_type() else {
-            return DEFAULT_CONTENT_TYPE.to_owned();
+            return Some(DEFAULT_CONTENT_TYPE.to_owned());
         };
         let mut text = mime.essence_str().to_owned();
         for (name, value) in mime.params() {
@@ -165,7 +171,7 @@ impl Part<'_> {
                 text.push_str(value.as_str());
             }
         }
-        text
+        (text.len() <= MAX_CONTENT_TYPE_BYTES).then_some(text)
     }
 
     /// The part's position in the body (0-based).
@@ -269,6 +275,30 @@ mod tests {
         preamble.extend_from_slice(b"--XbX--\r\n");
         let err = read(preamble, 8 * 1024).await.unwrap_err();
         assert!(unreadable(&err), "{err:?}");
+
+        // Content types longer than signed URLs carry are refused.
+        let typed = |content_type: String| {
+            format!(
+                "--XbX\r\nContent-Disposition: form-data; name=\"a\"\r\n\
+                 Content-Type: {content_type}\r\n\r\nx\r\n--XbX--\r\n"
+            )
+            .into_bytes()
+        };
+        for (content_type, expected) in [
+            (
+                "text/plain; length=3".to_owned(),
+                Some("text/plain".to_owned()),
+            ),
+            (
+                format!("text/plain; p={}", "x".repeat(MAX_CONTENT_TYPE_BYTES)),
+                None,
+            ),
+        ] {
+            let body = typed(content_type);
+            let mut parts = Parts::new(chunked(&body, 1 << 10), "XbX");
+            let part = parts.next_part().await.unwrap().unwrap();
+            assert_eq!(part.attachment_content_type(), expected);
+        }
 
         // Errors of the body pass through unchanged.
         let failing = stream::iter(vec![Err::<Bytes, _>(IngestError::BodyStalled)]);

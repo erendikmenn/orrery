@@ -899,6 +899,29 @@ async fn malformed_bodies_and_runs_as_sources() {
     )
     .await;
     assert_eq!(no_boundary.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // An attachment's content type travels in its signed URLs: at most
+    // 255 bytes.
+    let long_type = c
+        .examples(
+            Method::POST,
+            &dataset,
+            Body64::new().json(&b.to_string(), &json!({})).part(
+                &format!("{b}.attachment.doc"),
+                &format!("text/plain; p={}", "x".repeat(300)),
+                b"text",
+                false,
+            ),
+        )
+        .await;
+    assert_eq!(long_type.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        long_type.body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("content type"),
+        "{}",
+        long_type.body
+    );
     // Part headers that never end are refused once they exceed 64 KiB,
     // not held until the decoded body ends (a 250 KB gzip body decodes
     // to 256 MiB).

@@ -419,7 +419,10 @@ Body: `multipart/form-data`. Part names (the `name` of each
   of at most 8 MiB (levels 1 to 19 do). The parser is fed one decoded
   chunk at a time, and what it holds outside part data (a preamble, a
   boundary, part headers) is at most 64 KiB: beyond that the body is
-  unreadable (**422**).
+  unreadable (**422**). An attachment's content type (with its
+  parameters) is at most 255 bytes, since it travels in the attachment's
+  signed URLs; an attachment part with a longer one is dropped and
+  counted (`invalid_part`).
 - Response: **202** `{}` once the request is durable and visible
   ([architecture section 5.1](../architecture.md#51-langsmith-sdk-ingest)).
   Duplicate creates are dropped, never 409. Never 404 (2.4).
@@ -870,7 +873,8 @@ API):
   memory budget (**429** with `Retry-After` when there is no room), at
   most 256 MiB decoded (**413**), at most 20,000 examples (**413**
   beyond); a preamble, boundary or part headers over 64 KiB make the
-  body unreadable (**422**), as for `/runs/multipart` (4.4). Part names are
+  body unreadable (**422**), as for `/runs/multipart` (4.4); an
+  attachment's content type over 255 bytes is **422**. Part names are
   exactly the forms above (the attachment name runs to the end of the
   part name, so it may hold periods); any other part, a field or
   attachment part before its example's main part, a JSON part that is not

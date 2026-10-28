@@ -235,7 +235,9 @@ async fn store_attachment(
     };
     let part_index =
         u32::try_from(field.index()).map_err(|_| IngestError::Invalid("too many parts"))?;
-    let content_type = field.attachment_content_type();
+    let content_type = field.attachment_content_type().ok_or(IngestError::Invalid(
+        "an attachment's content type is too long",
+    ))?;
     let mut writer = sink.blob.run_attachment_writer(
         &key_identity,
         EventId::derive(sink.request_id, op.index),
@@ -258,6 +260,32 @@ async fn store_attachment(
         }
     }
     Ok(writer.finish(name, content_type).await?)
+}
+
+/// Stores an attachment part under `op`, the latest operation of its run;
+/// the reason it is dropped instead, if it is: its operation has no usable
+/// main part or start time, or its content type is longer than its signed
+/// URLs carry.
+async fn attachment_part(
+    field: &mut Part<'_>,
+    sink: &AttachmentSink<'_>,
+    op: Option<&mut OpParts>,
+    name: &str,
+) -> Result<Option<RejectReason>, IngestError> {
+    let placed = op
+        .filter(|op| op.main.is_ok())
+        .and_then(|op| op.start_time.map(|start| (op, start)));
+    let dropped = if field.attachment_content_type().is_none() {
+        RejectReason::InvalidPart
+    } else if let Some((op, start_time)) = placed {
+        let stored = store_attachment(field, sink, op, start_time, name).await?;
+        op.attachments.push(stored);
+        return Ok(None);
+    } else {
+        RejectReason::MissingMainPart
+    };
+    drain(field).await?;
+    Ok(Some(dropped))
 }
 
 /// Reads a multipart body with `boundary` from the decoded `body`,
@@ -341,19 +369,9 @@ where
             Some(PartName::Attachment(run_id, attachment)) => {
                 let op = latest_of_run
                     .get(&run_id)
-                    .and_then(|&position| request.ops.get_mut(position))
-                    .filter(|op| op.main.is_ok());
-                if let Some((op, start_time)) =
-                    op.and_then(|op| op.start_time.map(|start| (op, start)))
-                {
-                    let stored =
-                        store_attachment(&mut field, sink, op, start_time, attachment).await?;
-                    op.attachments.push(stored);
-                } else {
-                    drain(&mut field).await?;
-                    request
-                        .dropped
-                        .push((RejectReason::MissingMainPart, Some(run_id)));
+                    .and_then(|&position| request.ops.get_mut(position));
+                if let Some(dropped) = attachment_part(&mut field, sink, op, attachment).await? {
+                    request.dropped.push((dropped, Some(run_id)));
                 }
             }
             Some(PartName::Feedback(id)) => {
