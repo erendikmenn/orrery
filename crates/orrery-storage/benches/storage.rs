@@ -59,7 +59,7 @@ fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     GroupCommit,
     AsyncInsert,
@@ -89,7 +89,10 @@ fn ms(duration: Duration) -> String {
 }
 
 struct IngestReport {
+    /// Events stored.
     events: u64,
+    /// Requests that failed (not retried).
+    failed: u64,
     elapsed: Duration,
     latencies: Vec<Duration>,
     sample_traces: Vec<TraceId>,
@@ -116,6 +119,7 @@ async fn ingest(
                 let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (writer + 1));
                 let mut latencies = Vec::new();
                 let mut samples = Vec::new();
+                let mut failed: (u64, u64) = (0, 0);
                 let mut index = writer;
                 while index < traces_total {
                     let mut events =
@@ -131,33 +135,47 @@ async fn ingest(
                         events.extend(trace_events);
                         index += writers;
                     }
-                    let batch = WriteBatch::of_events(workload.scope, events);
-                    let sent = Instant::now();
-                    let result = match mode {
-                        Mode::GroupCommit => storage.write(batch).await,
-                        Mode::AsyncInsert => storage.insert_unbatched(&batch, true).await,
-                        Mode::SyncPerRequest => storage.insert_unbatched(&batch, false).await,
-                    };
-                    if let Err(err) = result {
-                        panic!("write failed: {err} {:?}", err.diagnostic());
+                    // Requests of `batch` events (fewer than a trace's
+                    // events: each event alone).
+                    for chunk in events.chunks(batch.max(1) as usize) {
+                        let count = chunk.len() as u64;
+                        let batch = WriteBatch::of_events(workload.scope, chunk.to_vec());
+                        let sent = Instant::now();
+                        let result = match mode {
+                            Mode::GroupCommit => storage.write(batch).await,
+                            Mode::AsyncInsert => storage.insert_unbatched(&batch, true).await,
+                            Mode::SyncPerRequest => storage.insert_unbatched(&batch, false).await,
+                        };
+                        match result {
+                            Ok(()) => latencies.push(sent.elapsed()),
+                            Err(err) => {
+                                if failed.0 == 0 {
+                                    eprintln!("write failed: {err} {:?}", err.diagnostic());
+                                }
+                                failed = (failed.0 + 1, failed.1 + count);
+                            }
+                        }
                     }
-                    latencies.push(sent.elapsed());
                 }
-                (latencies, samples)
+                (latencies, samples, failed)
             })
         })
         .collect();
     let mut latencies = Vec::new();
     let mut sample_traces = Vec::new();
+    let (mut failed, mut failed_events) = (0, 0);
     for task in tasks {
-        let (mut l, mut s) = task.await.unwrap();
+        let (mut l, mut s, (requests, events)) = task.await.unwrap();
         latencies.append(&mut l);
         sample_traces.append(&mut s);
+        failed += requests;
+        failed_events += events;
     }
     let elapsed = started.elapsed();
     latencies.sort_unstable();
     IngestReport {
-        events: traces_total * EVENTS_PER_TRACE,
+        events: traces_total * EVENTS_PER_TRACE - failed_events,
+        failed,
         elapsed,
         latencies,
         sample_traces,
@@ -221,6 +239,19 @@ fn workload() -> Arc<Workload> {
     })
 }
 
+fn print_row(producers: u64, mode: Mode, report: &IngestReport, parts: u64) {
+    println!(
+        "| {producers} | {} | {} | {:.2} | {:.0} | {} | {} | {} | {parts} |",
+        mode.name(),
+        report.events,
+        report.elapsed.as_secs_f64(),
+        report.events as f64 / report.elapsed.as_secs_f64(),
+        ms(percentile(&report.latencies, 50.0)),
+        ms(percentile(&report.latencies, 99.0)),
+        report.failed,
+    );
+}
+
 async fn timed<F, Fut, T>(iterations: u64, mut f: F) -> (Duration, Duration)
 where
     F: FnMut(u64) -> Fut,
@@ -248,9 +279,9 @@ async fn main() {
 
     println!("## Write strategies ({compare_events} events, {batch} events per request)\n");
     println!(
-        "| Producers | Strategy | Events | Seconds | Events/s | Request p50 ms | Request p99 ms | Active parts after |"
+        "| Producers | Strategy | Events | Seconds | Events/s | Request p50 ms | Request p99 ms | Failed requests | Active parts after |"
     );
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     let compare_writers: Vec<u64> = env_or("ORRERY_BENCH_COMPARE_WRITERS", "64,512,2048")
         .split(',')
         .filter_map(|w| w.trim().parse().ok())
@@ -266,16 +297,7 @@ async fn main() {
             let (name, storage) = fresh_storage().await;
             let report = ingest(&storage, &workload(), mode, count, producers, batch).await;
             storage.shutdown().await;
-            println!(
-                "| {producers} | {} | {} | {:.2} | {:.0} | {} | {} | {} |",
-                mode.name(),
-                report.events,
-                report.elapsed.as_secs_f64(),
-                report.events as f64 / report.elapsed.as_secs_f64(),
-                ms(percentile(&report.latencies, 50.0)),
-                ms(percentile(&report.latencies, 99.0)),
-                active_parts(&name).await,
-            );
+            print_row(producers, mode, &report, active_parts(&name).await);
             drop_database(&name).await;
         }
     }

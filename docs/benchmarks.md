@@ -61,35 +61,45 @@ pessimistic for CPU contention.
 
 200,000 events per strategy (40,000 for one insert per request, which
 creates two parts per request and would otherwise reach ClickHouse's
-too-many-parts limit), 100 events per request:
+too-many-parts limit), 100 events per request. Every strategy but the
+`async_insert` one inserts with `async_insert = 0`: ClickHouse 26.8
+enables `async_insert` (with `wait_for_async_insert`) by default, and an
+earlier run of this table, before orrery set it, had all three strategies
+go through the server's async-insert buffer (inserts of one row took
+184 to 191 ms at p50, the buffer's adaptive timeout).
 
-| Producers | Strategy | Events/s | Request p50 ms | Request p99 ms |
-| --- | --- | --- | --- | --- |
-| 64 | group-commit writer | 17,148 | 344 | 527 |
-| 64 | ClickHouse `async_insert` (`wait_for_async_insert=1`) | 20,406 | 283 | 668 |
-| 64 | one `INSERT` per request | 18,889 | 276 | 481 |
-| 512 | group-commit writer | 92,924 | 348 | 499 |
-| 512 | ClickHouse `async_insert` | 87,143 | 344 | 753 |
-| 512 | one `INSERT` per request | 58,427 | 465 | 645 |
-| 2,048 | group-commit writer | 162,518 | 666 | 997 |
-| 2,048 | ClickHouse `async_insert` | 124,386 | 483 | 1,375 |
-| 2,048 | one `INSERT` per request | 5,106 | 434 | 4,257 |
+| Producers | Strategy | Events/s | Request p50 ms | Request p99 ms | Failed requests |
+| --- | --- | --- | --- | --- | --- |
+| 64 | group-commit writer | 18,286 | 330 | 350 | 0 |
+| 64 | ClickHouse `async_insert` (`wait_for_async_insert=1`) | 21,097 | 280 | 390 | 0 |
+| 64 | one `INSERT` per request | 27,475 | 192 | 309 | 0 |
+| 512 | group-commit writer | 160,777 | 193 | 360 | 0 |
+| 512 | ClickHouse `async_insert` | 81,430 | 360 | 876 | 0 |
+| 512 | one `INSERT` per request | 23,957 | 1,531 | 1,640 | 0 |
+| 2,048 | group-commit writer | 283,481 | 413 | 617 | 0 |
+| 2,048 | ClickHouse `async_insert` | 124,763 | 496 | 1,110 | 76 |
+| 2,048 | one `INSERT` per request | 4,644 | 3,951 | 4,018 | 1,093 |
 
-Across repeated runs the group-commit writer's throughput varied by under
-10 %, while `async_insert` at 2,048 producers measured 26,000 and 124,000
-events/s in two runs, with a p99 up to 4.2 s (its flush is adaptive and
-server-wide).
+The failed requests were refused by ClickHouse with
+`TOO_MANY_SIMULTANEOUS_QUERIES` (more than 1,000 queries at once): only the
+group-commit writer bounds the inserts it runs (8). Across repeated runs
+the group-commit writer's throughput varied by under 10 %, while
+`async_insert` at 2,048 producers has measured from 26,000 to 124,000
+events/s (its flush is adaptive and server-wide).
 
 ### Ingest through the group-commit writer
 
 1,000,000 events (500,000 runs, 125,000 traces) from 2,048 producers in
-4.60 s: **217,603 events/s**, request latency p50 738 ms, p99 1,015 ms, 23
-active parts in `run_events` and `runs` right after ingest.
+3.03 s: **329,823 events/s**, request latency p50 522 ms, p99 723 ms, 33
+active parts in `run_events` and `runs` right after ingest (217,603
+events/s, p50 738 ms, p99 1,015 ms while inserts went through the
+server's async-insert buffer).
 
 Insert concurrency is the main writer knob once producers saturate it (same
-workload): 4 inserts at once reached 146,000 events/s, 8 reached 224,000 and
-16 reached 300,000, with more parts per second. Row validation
-(`RowBinaryWithNamesAndTypes`) costs about 4 %, so it stays on.
+workload, measured with the async-insert buffer): 4 inserts at once reached
+146,000 events/s, 8 reached 224,000 and 16 reached 300,000, with more parts
+per second. Row validation (`RowBinaryWithNamesAndTypes`) costs about 4 %,
+so it stays on.
 
 ### Query latency
 
@@ -111,15 +121,19 @@ On the 1,000,000-event data, 50 iterations each after one warm-up, no
 
 ## Decisions and findings
 
-- **Client-side group commit, not `async_insert`.** The writer matches or
-  beats `async_insert` at every load above a few dozen producers, with a
-  lower and steadier p99, and it is the only option that also gives the
+- **Client-side group commit, not `async_insert`.** The writer beats
+  `async_insert` at every load above a few dozen producers (twice its
+  throughput at 512 and 2,048 producers, with a lower and steadier p99,
+  and no refused inserts), and it is the only option that also gives the
   raw archive its batching ([architecture 6.6](architecture.md#66-raw-event-archive-and-replay)):
   a request is acknowledged when both its archive segment and its
   ClickHouse insert are stored, which needs batching orrery controls.
   `async_insert` would also hide the batch size from orrery's backpressure
   and make throughput depend on a server-wide adaptive timer. One insert
-  per request collapses under load (two new parts per request).
+  per request collapses under load (two new parts per request, and more
+  concurrent queries than ClickHouse accepts). orrery sets
+  `async_insert = 0` on its connections, so its group commits are not
+  buffered a second time by the server's default `async_insert = 1`.
 - **The price is latency at low load:** with few producers a write waits up
   to the 250 ms flush interval (p50 344 ms at 64 producers). SDKs send from
   background threads, so this is not user-visible; a lower

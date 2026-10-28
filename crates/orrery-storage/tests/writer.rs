@@ -265,3 +265,33 @@ async fn feedback_and_attachments_are_written_with_events() {
     let _ = RunId::from_uuid(Uuid::nil());
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn inserts_never_go_through_the_servers_async_insert_buffer() {
+    // ClickHouse 26.8 defaults to async_insert = 1, which would buffer
+    // every group commit again on the server (50 to 200 ms more).
+    let db = TestDb::new().await;
+    let scope = scope();
+    db.storage
+        .write(WriteBatch::of_events(scope, vec![named_start(scope, "a")]))
+        .await
+        .unwrap();
+    let batch = WriteBatch::of_events(scope, vec![named_start(scope, "b")]);
+    db.storage.insert_unbatched(&batch, false).await.unwrap();
+    db.raw.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
+    let settings: Vec<String> = db
+        .raw
+        .query(
+            "SELECT Settings['async_insert'] FROM system.query_log \
+             WHERE type = 'QueryFinish' AND query_kind = 'Insert' \
+               AND has(databases, ?) AND event_date >= yesterday()",
+        )
+        .bind(&db.name)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(settings.len() >= 2, "{settings:?}");
+    assert!(settings.iter().all(|value| value == "0"), "{settings:?}");
+    db.drop().await;
+}

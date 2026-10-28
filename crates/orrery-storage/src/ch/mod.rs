@@ -134,12 +134,11 @@ impl ClickHouseStorage {
         &self.config
     }
 
-    /// Inserts `batch` with its own `INSERT` statements (retried like the
-    /// writer's), bypassing the group-commit writer; with `async_insert`,
-    /// as ClickHouse asynchronous inserts that wait for the server's flush.
-    /// For the writer benchmark,
-    /// which compares both strategies; services write through
-    /// [`Storage::write`].
+    /// Inserts `batch` with its own synchronous `INSERT` statements
+    /// (retried like the writer's), bypassing the group-commit writer;
+    /// with `async_insert`, as ClickHouse asynchronous inserts that wait
+    /// for the server's flush. For the writer benchmark, which compares
+    /// the strategies; services write through [`Storage::write`].
     #[doc(hidden)]
     pub async fn insert_unbatched(
         &self,
@@ -367,6 +366,10 @@ fn base_client(config: &ClickHouseConfig) -> Client {
             "max_execution_time",
             config.query_timeout.as_secs().max(1).to_string(),
         )
+        // Inserts are batched by the group-commit writer; the server's
+        // async-insert buffer (on by default since ClickHouse 24.x) would
+        // hold every group again for its adaptive 50 to 200 ms timeout.
+        .with_setting("async_insert", "0")
 }
 
 /// Turns a ClickHouse client error into a [`StorageError`] whose message

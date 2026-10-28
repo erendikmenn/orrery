@@ -331,7 +331,10 @@ sequenceDiagram
   at once instead of waiting up to 250 ms. Client-side batching was measured against
   ClickHouse `async_insert` and one insert per request: it sustains more
   events per second with a steadier p99 under load, and it is the batching
-  the raw archive needs anyway ([benchmarks](benchmarks.md)).
+  the raw archive needs anyway ([benchmarks](benchmarks.md)). orrery's
+  ClickHouse connections set `async_insert = 0`, so the server (whose
+  default is `async_insert = 1` since 24.x) does not buffer each group
+  again.
 - **Duplicates:** `POST /runs` for a run whose start event already exists
   returns **409**, which the SDK treats as success; it is checked against
   the in-process identity cache, then ClickHouse. In `/runs/batch` and
