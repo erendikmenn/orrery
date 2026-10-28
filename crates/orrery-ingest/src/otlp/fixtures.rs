@@ -271,6 +271,48 @@ fn traceloop() {
 }
 
 #[test]
+fn traceloop_indexed_messages() {
+    let spans = spans("traceloop-ollama");
+    let workflow = named(&spans, "local_chat");
+    let chat = named(&spans, "ollama.chat");
+    assert_child(chat, workflow);
+    assert_eq!(run_type(workflow), "chain");
+    // Traceloop's model instrumentations only name the request type.
+    assert_eq!(run_type(chat), "llm");
+    assert_eq!(chat.fields.model.as_deref(), Some("llama3.2"));
+    assert_eq!(chat.fields.provider.as_deref(), Some("Ollama"));
+    assert_eq!(
+        payload(chat.fields.inputs.as_ref()),
+        json!({"messages": [
+            {"role": "system", "content": "Answer in one word."},
+            {"role": "user", "content": "Say ok"},
+        ]})
+    );
+    assert_eq!(
+        payload(chat.fields.outputs.as_ref()),
+        json!({"messages": [{"role": "assistant", "content": "ok"}]})
+    );
+    assert_eq!(
+        (
+            chat.fields.tokens.prompt_tokens,
+            chat.fields.tokens.completion_tokens,
+            chat.fields.tokens.total_tokens
+        ),
+        (Some(21), Some(2), Some(23))
+    );
+    // The session association property is the thread.
+    assert_eq!(
+        workflow.fields.thread_id.as_deref(),
+        Some("session-tl-ollama")
+    );
+    assert_eq!(chat.fields.thread_id.as_deref(), Some("session-tl-ollama"));
+    assert_eq!(
+        payload(workflow.fields.outputs.as_ref()),
+        json!({"output": "ok"})
+    );
+}
+
+#[test]
 fn langsmith_otel_exporter() {
     let spans = spans("langsmith");
     let pipeline = named(&spans, "pipeline");
