@@ -33,6 +33,7 @@ mod drops;
 mod langsmith;
 mod otlp;
 mod place;
+mod replay;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,6 +55,7 @@ use self::decode::{Candidate, Decoded};
 use self::drops::DropSummary;
 pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
+pub use self::replay::{ReplayReport, Replayed};
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};
 use crate::counters::{CountersSnapshot, IngestCounters};
@@ -189,6 +191,11 @@ struct InFlight {
     /// The request's span: its id, workspace and protocol on every log
     /// line of its placement and commit.
     span: tracing::Span,
+    /// The `seq` block recorded in the archive, for a replayed request:
+    /// its events get the same `seq` as when it was first ingested.
+    pinned_seq: Option<SeqBlock>,
+    /// A request replayed from the archive: it is not archived again.
+    replay: bool,
 }
 
 /// Trace ingest of every protocol. Cheap to clone; clones share the
@@ -390,6 +397,8 @@ impl Inner {
             ),
             mapping_rules: MAPPING_RULES,
             project_hint: None,
+            pinned_seq: None,
+            replay: false,
         })
     }
 
@@ -450,12 +459,27 @@ impl Inner {
                 .iter()
                 .any(|s| s.has_start);
         if created {
-            return Err(self.archive_conflict(request, self.reserve(1)).await);
+            return Err(self
+                .archive_conflict(request, self.seq_for(request, 1)?)
+                .await);
         }
         Ok(())
     }
 
-    /// The `seq` block of a request with `operations` operations.
+    /// The `seq` block of `request`'s `operations` operations: the
+    /// recorded one when it is replayed (which must have as many values),
+    /// else a fresh one.
+    fn seq_for(&self, request: &InFlight, operations: u32) -> Result<SeqBlock, IngestError> {
+        match request.pinned_seq {
+            None => Ok(self.reserve(operations)),
+            Some(seq) if seq.count == operations => Ok(seq),
+            Some(_) => Err(IngestError::Invalid(
+                "the archived request decodes to another number of operations",
+            )),
+        }
+    }
+
+    /// A fresh `seq` block of `operations` values.
     fn reserve(&self, operations: u32) -> SeqBlock {
         let block = self.stores.storage.seq_clock().reserve(operations);
         SeqBlock {
@@ -472,7 +496,11 @@ impl Inner {
     ) -> Result<IngestOutcome, IngestError> {
         let span = request.span.clone();
         async move {
-            let seq = self.reserve(decoded.operations);
+            // Feedback entries take the block's values after the
+            // operations: their versions, recorded with the request.
+            let feedback = u32::try_from(decoded.feedback.len())
+                .map_err(|_| IngestError::Invalid("too much feedback"))?;
+            let seq = self.seq_for(&request, decoded.operations.saturating_add(feedback))?;
             let placed = self.place(&request, seq, decoded.candidates).await?;
             let outcome = self
                 .commit(request, seq, placed, decoded.feedback, decoded.drops)
@@ -509,7 +537,7 @@ impl Inner {
         request: InFlight,
         candidate: Candidate,
     ) -> Result<(), IngestError> {
-        let seq = self.reserve(1);
+        let seq = self.seq_for(&request, 1)?;
         let placed = self.place(&request, seq, vec![candidate]).await?;
         match placed.first() {
             Some(Placed::Dropped(dropped)) => {

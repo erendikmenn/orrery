@@ -42,5 +42,5 @@ pub use counters::CountersSnapshot;
 pub use error::{IngestError, RejectReason};
 pub use pipeline::{
     Ingest, IngestConfig, IngestOutcome, IngestStores, OtlpOutcome, OtlpRequest, OtlpTransport,
-    PARTS_PER_OPERATION, RequestInfo,
+    PARTS_PER_OPERATION, ReplayReport, Replayed, RequestInfo,
 };

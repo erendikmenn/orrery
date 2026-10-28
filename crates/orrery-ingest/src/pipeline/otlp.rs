@@ -267,7 +267,9 @@ impl Ingest {
 }
 
 impl Inner {
-    async fn ingest_otlp(
+    /// Decodes and ingests an OTLP request whose body (for gRPC, the
+    /// message) was read.
+    pub(super) async fn ingest_otlp(
         &self,
         mut request: InFlight,
         format: OtlpFormat,
@@ -302,8 +304,8 @@ impl Inner {
         }
         let operations = u32::try_from(decoded.spans.len())
             .map_err(|_| IngestError::Invalid("the request holds too many spans"))?;
-        let seq = self.reserve(operations);
-        request.urgent = total == 1;
+        let seq = self.seq_for(&request, operations)?;
+        request.urgent |= total == 1;
 
         let placed = self.place_spans(&request, seq, decoded.spans).await?;
         let mut rejected: Vec<(RejectReason, &'static str, usize)> = placed

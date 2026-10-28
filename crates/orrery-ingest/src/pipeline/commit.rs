@@ -10,7 +10,7 @@
 
 use futures_util::StreamExt as _;
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
-use orrery_core::feedback::NewFeedback;
+use orrery_core::feedback::{FeedbackStamp, NewFeedback};
 use orrery_core::ids::RunId;
 use orrery_core::metrics::{IngestOperationLabels, metrics};
 use orrery_core::run::{EventKind, Payload, PayloadField, RunEvent, RunFields};
@@ -84,6 +84,27 @@ fn record_operations(protocol: ArchiveProtocol, outcome: &IngestOutcome) {
     }
 }
 
+/// Stamps feedback entries with the request's receive time and the last
+/// values of its `seq` block (after its operations'), so a replay of the
+/// request writes the same rows.
+fn stamp_feedback(
+    mut feedback: Vec<NewFeedback>,
+    request: &InFlight,
+    seq: SeqBlock,
+) -> Vec<NewFeedback> {
+    let first = seq
+        .base
+        .saturating_add(u64::from(seq.count))
+        .saturating_sub(u64::try_from(feedback.len()).unwrap_or(u64::MAX));
+    for (index, entry) in feedback.iter_mut().enumerate() {
+        entry.written = Some(FeedbackStamp {
+            at: request.received_at,
+            version: first.saturating_add(u64::try_from(index).unwrap_or(u64::MAX)),
+        });
+    }
+    feedback
+}
+
 /// The identity cache entry of a written event.
 pub(super) fn cache_entry(event: &RunEvent) -> (RunId, CachedIdentity) {
     (
@@ -154,12 +175,12 @@ impl Inner {
         Ok(())
     }
 
-    /// Archives the request and writes what it stores, concurrently. An
-    /// urgent batch (a single operation) closes both group commits at
-    /// once.
+    /// Archives the request (unless it is replayed from the archive) and
+    /// writes what it stores, concurrently. An urgent batch (a single
+    /// operation) closes both group commits at once.
     async fn write(
         &self,
-        record: ArchiveRecord,
+        record: Option<ArchiveRecord>,
         batch: WriteBatch,
         feedback: Vec<NewFeedback>,
     ) -> Result<(), IngestError> {
@@ -167,6 +188,9 @@ impl Inner {
         let urgent = batch.urgent;
         let storage = &self.stores.storage;
         let archived = async {
+            let Some(record) = record else {
+                return Ok(());
+            };
             let archive = &self.stores.archive;
             let appended = if urgent {
                 archive.append_urgent(record).await
@@ -200,6 +224,9 @@ impl Inner {
     /// trace store took it; archiving the retry keeps the archive complete
     /// (replay drops a second create of a run, as ingest does).
     pub(super) async fn archive_conflict(&self, request: &InFlight, seq: SeqBlock) -> IngestError {
+        if request.replay {
+            return IngestError::Conflict;
+        }
         match self
             .stores
             .archive
@@ -224,6 +251,7 @@ impl Inner {
         let scope = request.scope;
         let protocol = request.protocol;
         let mut outcome = IngestOutcome::default();
+        let feedback = stamp_feedback(feedback, &request, seq);
         let mut batch = WriteBatch::new(scope);
         batch.urgent = request.urgent;
         let mut deferred = Vec::new();
@@ -255,7 +283,7 @@ impl Inner {
         outcome.deferred = deferred.len();
         outcome.feedback = feedback.len();
 
-        let record = archive_record(&request, seq);
+        let record = (!request.replay).then(|| archive_record(&request, seq));
         self.write(record, batch, feedback).await?;
         drop(request);
 
