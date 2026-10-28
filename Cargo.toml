@@ -36,14 +36,14 @@ multer = "3.1"
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2", "native-tokio", "ring", "tls12", "logging"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "tokio"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-prost = "0.14"
+prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 tonic = "0.14"
 tower = "0.5"
 
 # OpenTelemetry protocol types (prost-generated)
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "trace", "with-serde"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
 
 # Storage
 clickhouse = { version = "0.15", features = ["uuid", "chrono"] }
