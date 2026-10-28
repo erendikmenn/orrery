@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use clickhouse::Client;
+use orrery_core::metrics::{OutcomeLabels, gauge_value, metrics};
 use orrery_core::run::{Payload, RunEvent, RunFields};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -91,7 +92,26 @@ struct Pending {
     rows: usize,
     bytes: usize,
     _permit: OwnedSemaphorePermit,
+    _buffered: Buffered,
     done: oneshot::Sender<Result<(), StorageError>>,
+}
+
+/// Bytes counted in `orrery_writer_buffered_bytes` while a write is queued
+/// or in flight.
+struct Buffered(i64);
+
+impl Buffered {
+    fn new(bytes: usize) -> Self {
+        let bytes = gauge_value(bytes);
+        metrics().writer_buffered_bytes.inc_by(bytes);
+        Self(bytes)
+    }
+}
+
+impl Drop for Buffered {
+    fn drop(&mut self) {
+        metrics().writer_buffered_bytes.dec_by(self.0);
+    }
 }
 
 /// The writer handle shared by every caller.
@@ -195,6 +215,7 @@ impl EventWriter {
             batch,
             bytes,
             _permit: permit,
+            _buffered: Buffered::new(bytes),
             done,
         };
         sender
@@ -337,6 +358,23 @@ async fn store_group(client: &Client, config: &WriterConfig, group: Vec<Pending>
     let writes = group.len();
     let batches: Vec<&WriteBatch> = group.iter().map(|p| &p.batch).collect();
     let result = insert_with_retries(client, config, &batches).await;
+    let m = metrics();
+    m.writer_group_duration
+        .observe(started.elapsed().as_secs_f64());
+    #[allow(clippy::cast_precision_loss)]
+    {
+        m.writer_group_rows.observe(rows as f64);
+        m.writer_group_bytes.observe(bytes as f64);
+        m.writer_group_writes.observe(writes as f64);
+    }
+    let outcome = match &result {
+        Ok(()) => "ok",
+        Err(err) if writes > 1 && !err.is_retryable() => "split",
+        Err(err) => err.kind(),
+    };
+    m.writer_groups
+        .get_or_create(&OutcomeLabels { outcome })
+        .inc();
     match result {
         Ok(()) => {
             tracing::debug!(
@@ -419,6 +457,7 @@ pub(crate) async fn insert_with_retries(
                     return Err(err);
                 }
                 tracing::warn!(attempt, error = %err, "insert failed; retrying");
+                metrics().writer_insert_retries.inc();
                 tokio::time::sleep(backoff).await;
             }
             Err(err) => return Err(err),

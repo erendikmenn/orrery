@@ -26,6 +26,7 @@ use std::collections::HashMap;
 
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
+use orrery_core::metrics::metrics;
 use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
 use orrery_core::run::{RunDetail, RunSummary};
@@ -169,9 +170,10 @@ impl ClickHouseStorage {
     /// (the wait for a turn included).
     async fn heavy<T>(
         &self,
+        operation: &'static str,
         read: impl std::future::Future<Output = Result<T, StorageError>>,
     ) -> Result<T, StorageError> {
-        self.bounded(async {
+        self.bounded(operation, async {
             let _turn = self
                 .heavy
                 .acquire()
@@ -186,17 +188,28 @@ impl ClickHouseStorage {
     /// plus 20 %: `max_execution_time` cannot stop a server that does
     /// not answer at all, and a hung read would hold its caller (and an
     /// ingest request's memory reservation) forever.
+    ///
+    /// Each operation is counted by outcome and timed under `operation`
+    /// (the `Storage` method).
     async fn bounded<T>(
         &self,
+        operation: &'static str,
         read: impl std::future::Future<Output = Result<T, StorageError>>,
     ) -> Result<T, StorageError> {
+        let started = std::time::Instant::now();
         let limit = self.config.query_timeout + self.config.query_timeout / 5;
-        tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
+        let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
             Err(StorageError::Unavailable {
                 summary: "ClickHouse did not answer in time".to_owned(),
                 diagnostic: format!("no answer within {limit:?}"),
             })
-        })
+        });
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(err) => err.kind(),
+        };
+        metrics().store_query(operation, outcome, started.elapsed());
+        result
     }
 
     /// Inserts `batch` with its own synchronous `INSERT` statements
@@ -255,7 +268,8 @@ impl Storage for ClickHouseStorage {
         run_id: RunId,
         trace_id: Option<TraceId>,
     ) -> Result<Option<RunDetail>, StorageError> {
-        self.bounded(self.read_run(scope, run_id, trace_id)).await
+        self.bounded("get_run", self.read_run(scope, run_id, trace_id))
+            .await
     }
 
     async fn get_runs(
@@ -263,7 +277,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         runs: &[RunKey],
     ) -> Result<Vec<RunDetail>, StorageError> {
-        self.bounded(self.read_runs(scope, runs)).await
+        self.bounded("get_runs", self.read_runs(scope, runs)).await
     }
 
     async fn query_runs(
@@ -271,7 +285,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &RunQuery,
     ) -> Result<RunPage, StorageError> {
-        self.bounded(self.query_runs_page(scope, query)).await
+        self.bounded("query_runs", self.query_runs_page(scope, query))
+            .await
     }
 
     async fn changed_runs(
@@ -279,7 +294,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError> {
-        self.bounded(self.query_changed_runs(scope, query)).await
+        self.bounded("changed_runs", self.query_changed_runs(scope, query))
+            .await
     }
 
     async fn query_threads(
@@ -288,8 +304,11 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &ThreadQuery,
     ) -> Result<ThreadPage, StorageError> {
-        self.heavy(self.query_thread_page(scope, project_id, query))
-            .await
+        self.heavy(
+            "query_threads",
+            self.query_thread_page(scope, project_id, query),
+        )
+        .await
     }
 
     async fn get_thread(
@@ -299,8 +318,11 @@ impl Storage for ClickHouseStorage {
         thread_id: &str,
         query: &ThreadTurnsQuery,
     ) -> Result<Option<ThreadDetail>, StorageError> {
-        self.heavy(self.read_thread(scope, project_id, thread_id, query))
-            .await
+        self.heavy(
+            "get_thread",
+            self.read_thread(scope, project_id, thread_id, query),
+        )
+        .await
     }
 
     async fn project_stats(
@@ -309,8 +331,11 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &StatsQuery,
     ) -> Result<ProjectStats, StorageError> {
-        self.heavy(self.read_project_stats(scope, project_id, query))
-            .await
+        self.heavy(
+            "project_stats",
+            self.read_project_stats(scope, project_id, query),
+        )
+        .await
     }
 
     async fn project_totals(
@@ -320,8 +345,11 @@ impl Storage for ClickHouseStorage {
         range: &TimeRange,
         root_only: bool,
     ) -> Result<StatsBucket, StorageError> {
-        self.heavy(self.read_project_totals(scope, project_id, range, root_only))
-            .await
+        self.heavy(
+            "project_totals",
+            self.read_project_totals(scope, project_id, range, root_only),
+        )
+        .await
     }
 
     async fn last_run_starts(
@@ -329,8 +357,11 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         project_ids: &[ProjectId],
     ) -> Result<HashMap<ProjectId, Timestamp>, StorageError> {
-        self.bounded(self.read_last_run_starts(scope, project_ids))
-            .await
+        self.bounded(
+            "last_run_starts",
+            self.read_last_run_starts(scope, project_ids),
+        )
+        .await
     }
 
     async fn get_trace(
@@ -338,7 +369,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         trace_id: TraceId,
     ) -> Result<Option<TraceTree>, StorageError> {
-        self.bounded(self.read_trace(scope, trace_id)).await
+        self.bounded("get_trace", self.read_trace(scope, trace_id))
+            .await
     }
 
     async fn get_traces(
@@ -346,7 +378,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         trace_ids: &[TraceId],
     ) -> Result<Vec<TraceTree>, StorageError> {
-        self.bounded(self.read_traces(scope, trace_ids)).await
+        self.bounded("get_traces", self.read_traces(scope, trace_ids))
+            .await
     }
 
     async fn run_identities(
@@ -354,7 +387,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         run_ids: &[RunId],
     ) -> Result<Vec<StoredIdentity>, StorageError> {
-        self.bounded(self.read_identities(scope, run_ids)).await
+        self.bounded("run_identities", self.read_identities(scope, run_ids))
+            .await
     }
 
     async fn create_feedback(
@@ -362,7 +396,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         entries: Vec<NewFeedback>,
     ) -> Result<Vec<Feedback>, StorageError> {
-        self.bounded(self.create_feedback_rows(scope, entries))
+        self.bounded("create_feedback", self.create_feedback_rows(scope, entries))
             .await
     }
 
@@ -371,7 +405,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<Option<Feedback>, StorageError> {
-        self.bounded(self.read_feedback(scope, id)).await
+        self.bounded("get_feedback", self.read_feedback(scope, id))
+            .await
     }
 
     async fn update_feedback(
@@ -380,7 +415,8 @@ impl Storage for ClickHouseStorage {
         id: FeedbackId,
         update: &FeedbackUpdate,
     ) -> Result<Option<Feedback>, StorageError> {
-        self.bounded(self.patch_feedback(scope, id, update)).await
+        self.bounded("update_feedback", self.patch_feedback(scope, id, update))
+            .await
     }
 
     async fn delete_feedback(
@@ -388,7 +424,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<bool, StorageError> {
-        self.bounded(self.remove_feedback(scope, id)).await
+        self.bounded("delete_feedback", self.remove_feedback(scope, id))
+            .await
     }
 
     async fn list_feedback(
@@ -396,7 +433,8 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &FeedbackQuery,
     ) -> Result<Page<Feedback>, StorageError> {
-        self.bounded(self.list_feedback_page(scope, query)).await
+        self.bounded("list_feedback", self.list_feedback_page(scope, query))
+            .await
     }
 
     async fn feedback_stats(
@@ -404,11 +442,12 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         run_ids: &[RunId],
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError> {
-        self.bounded(self.run_feedback_stats(scope, run_ids)).await
+        self.bounded("feedback_stats", self.run_feedback_stats(scope, run_ids))
+            .await
     }
 
     async fn ping(&self) -> Result<(), StorageError> {
-        self.bounded(async {
+        self.bounded("ping", async {
             self.client
                 .query("SELECT 1")
                 .fetch_one::<u8>()

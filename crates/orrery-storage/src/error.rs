@@ -63,6 +63,20 @@ impl StorageError {
         }
     }
 
+    /// The kind of error, as a metric label.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) => "invalid",
+            Self::InvalidCursor => "invalid_cursor",
+            Self::Overloaded => "overloaded",
+            Self::TooLarge { .. } => "too_large",
+            Self::ShuttingDown => "shutting_down",
+            Self::Unavailable { .. } => "unavailable",
+            Self::Backend { .. } => "backend",
+            Self::Corrupt(_) => "corrupt",
+        }
+    }
+
     /// Whether the same request may succeed when retried later.
     pub fn is_retryable(&self) -> bool {
         self.error_code().is_retryable()
