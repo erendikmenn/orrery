@@ -10,6 +10,7 @@
 
 pub mod extract;
 pub mod projects;
+pub mod runs;
 pub mod workspaces;
 
 use axum::Router;
@@ -106,7 +107,7 @@ fn table() -> Routes {
         .serve(get, "/projects/{project_id}", projects::get)
         .serve(patch, "/projects/{project_id}", projects::update)
         .serve(delete, "/projects/{project_id}", projects::delete)
-        .later(post, "/runs/query")
+        .serve(post, "/runs/query", runs::query)
         .later(get, "/runs/{run_id}")
         .later(get, "/runs/{run_id}/payloads/{field}")
         .later(get, "/runs/{run_id}/attachments/{name}")

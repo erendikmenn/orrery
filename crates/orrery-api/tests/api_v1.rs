@@ -433,3 +433,246 @@ async fn project_stats_count_roots_errors_and_model_usage() {
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     f.drop().await;
 }
+
+/// Ingests three traces into `project` (a root with an llm child each;
+/// the second root fails, the third mentions refunds) and returns the
+/// root and child ids in start order.
+async fn three_traces(
+    f: &Fixture,
+    router: &axum::Router,
+    project: &str,
+) -> Vec<(orrery_core::ids::RunId, orrery_core::ids::RunId)> {
+    let mut posts = Vec::new();
+    let mut ids = Vec::new();
+    for i in 0..3_i64 {
+        let root = orrery_core::ids::RunId::new_v7();
+        let start = support::ago(900 - i * 60);
+        let mut root_run = support::root_run(root, start, project, &format!("root {i}"), "chain");
+        if i == 2 {
+            root_run["inputs"] = json!({"question": "where is my refund"});
+        }
+        root_run["tags"] = json!([format!("tag{i}")]);
+        root_run["extra"] = json!({"metadata": {"user": format!("u{i}")}});
+        let order = root_run["dotted_order"].as_str().unwrap().to_owned();
+        let child = orrery_core::ids::RunId::new_v7();
+        let llm = support::child_run(
+            &support::Child {
+                id: child,
+                trace: root,
+                parent: root,
+                parent_order: &order,
+                start: start.saturating_add_micros(1_000),
+            },
+            project,
+            "llm",
+            "llm",
+        );
+        posts.push(support::ended(
+            llm,
+            100 * (i + 1),
+            &support::usage(5, 5),
+            None,
+        ));
+        let error = (i == 1).then_some("boom");
+        posts.push(support::ended(
+            root_run,
+            1_000 * (i + 1),
+            &json!({"answer": i}),
+            error,
+        ));
+        ids.push((root, child));
+    }
+    f.ingest_batch(router, &json!({ "post": posts })).await;
+    ids
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn runs_are_queried_with_filters_search_sort_and_cursors() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let ids = three_traces(&f, &router, "queries").await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "queries")
+            .await
+            .unwrap()
+            .unwrap();
+    let range = json!({
+        "from": support::ago(3_600).to_rfc3339(),
+        "to": support::ago(-60).to_rfc3339(),
+    });
+    let query = |extra: serde_json::Value| {
+        let mut body = json!({"project_ids": [project.id.to_string()], "time_range": range});
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    let run_ids = |body: &serde_json::Value| -> Vec<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let post = |body: serde_json::Value| {
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                request(Method::POST, "/api/v1/runs/query", key, Some(&body)),
+            )
+            .await
+        }
+    };
+
+    // Every run, newest first, with previews and feedback stats.
+    let answer = post(query(json!({}))).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["items"].as_array().unwrap().len(), 6);
+    assert!(answer.body["next_cursor"].is_null());
+    let newest = &answer.body["items"][0];
+    assert_eq!(newest["id"], ids[2].1.to_string());
+    assert_eq!(newest["run_type"], "llm");
+    assert_eq!(newest["total_tokens"], 10);
+    assert_eq!(newest["feedback_stats"], json!({}));
+    let roots = post(query(json!({"root_only": true}))).await;
+    assert_eq!(
+        run_ids(&roots.body),
+        ids.iter()
+            .rev()
+            .map(|(root, _)| root.to_string())
+            .collect::<Vec<_>>()
+    );
+    let root = &roots.body["items"][1];
+    assert_eq!(root["status"], "error");
+    assert_eq!(root["error_preview"], "\"boom\"");
+    assert_eq!(root["tags"], json!(["tag1"]));
+    assert_eq!(root["metadata"], json!({"user": "u1"}));
+    assert_eq!(
+        root["inputs_preview"],
+        "{\"question\":\"what about root 1?\"}"
+    );
+    assert_eq!(root["is_root"], true);
+    assert_eq!(root["latency_ms"], 2_000.0);
+
+    // Filters, search and sorts.
+    let failed = post(query(
+        json!({"filter": {"op": "eq", "field": "status", "value": "error"}}),
+    ))
+    .await;
+    assert_eq!(run_ids(&failed.body), [ids[1].0.to_string()]);
+    let slow = query(json!({
+        "filter": {"op": "and", "filters": [
+            {"op": "gt", "field": "latency_ms", "value": 150},
+            {"op": "eq", "field": "run_type", "value": "llm"},
+        ]},
+        "sort": {"field": "latency_ms", "direction": "asc"},
+    }));
+    assert_eq!(
+        run_ids(&post(slow).await.body),
+        [ids[1].1.to_string(), ids[2].1.to_string()]
+    );
+    let tagged = post(query(json!({"filter": {"op": "has_tag", "tag": "tag0"}}))).await;
+    assert_eq!(run_ids(&tagged.body), [ids[0].0.to_string()]);
+    let by_user = post(query(
+        json!({"filter": {"op": "metadata", "key": "user", "value": "u2"}}),
+    ))
+    .await;
+    assert_eq!(run_ids(&by_user.body), [ids[2].0.to_string()]);
+    let by_id = post(query(
+        json!({"filter": {"op": "in", "field": "id", "values": [ids[0].1.to_string()]}}),
+    ))
+    .await;
+    assert_eq!(run_ids(&by_id.body), [ids[0].1.to_string()]);
+    let searched = post(query(json!({"search": "REFUND"}))).await;
+    assert_eq!(run_ids(&searched.body), [ids[2].0.to_string()]);
+    let by_name = post(query(
+        json!({"sort": {"field": "name", "direction": "asc"}, "root_only": true}),
+    ))
+    .await;
+    assert_eq!(
+        run_ids(&by_name.body),
+        ids.iter()
+            .map(|(root, _)| root.to_string())
+            .collect::<Vec<_>>()
+    );
+
+    // Cursor pages cover every run once, in order.
+    let mut seen = Vec::new();
+    let mut cursor = serde_json::Value::Null;
+    loop {
+        let answer = post(query(
+            json!({"limit": 4, "cursor": cursor, "include_feedback_stats": false}),
+        ))
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        assert!(answer.body["items"][0].get("feedback_stats").is_none());
+        seen.extend(run_ids(&answer.body));
+        cursor = answer.body["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(seen, run_ids(&post(query(json!({}))).await.body));
+
+    // Invalid queries are 400 naming the field; other workspaces see nothing.
+    for (bad, field) in [
+        (
+            json!({"project_ids": [], "time_range": range}),
+            "project_ids",
+        ),
+        (
+            query(json!({"time_range": {"from": range["to"], "to": range["from"]}})),
+            "time_range.to",
+        ),
+        (query(json!({"limit": 0})), "limit"),
+        (query(json!({"cursor": "bogus"})), "cursor"),
+        (
+            query(json!({"filter": {"op": "gt", "field": "latency_ms", "value": "slow"}})),
+            "filter",
+        ),
+        (query(json!({"sort": {"field": "inputs"}})), "sort.field"),
+        (json!({"time_range": range}), "body"),
+    ] {
+        let answer = post(bad.clone()).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(
+            answer.body["error"]["details"]["field"], field,
+            "{bad}: {}",
+            answer.body
+        );
+    }
+    let stranger =
+        f.pg.meta
+            .workspaces()
+            .create(f.organization, "stranger")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let stranger_key =
+        f.pg.meta
+            .api_keys()
+            .create(&stranger.scope(), "k", None)
+            .await
+            .unwrap()
+            .key
+            .expose()
+            .clone();
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/runs/query",
+            Some(&stranger_key),
+            Some(&query(json!({}))),
+        ),
+    )
+    .await;
+    assert_eq!(answer.body["items"], json!([]));
+    f.drop().await;
+}
