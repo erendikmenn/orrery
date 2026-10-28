@@ -278,7 +278,8 @@ where
                 let bytes = read_json_part(&mut field, reservation, &mut held).await?;
                 let main = match json::parse(&bytes) {
                     Ok(Value::Object(map)) => Ok(map),
-                    Ok(_) | Err(_) => Err(RejectReason::InvalidJson),
+                    Ok(_) => Err(RejectReason::InvalidJson),
+                    Err(err) => Err(RejectReason::of_json(&err)),
                 };
                 let index = u32::try_from(request.ops.len())
                     .map_err(|_| IngestError::Invalid("too many operations"))?;

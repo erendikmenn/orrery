@@ -62,7 +62,7 @@ pub async fn stored_run(
 fn payload_json(payload: &Payload) -> Value {
     match &payload.pointer {
         None => json!({
-            "value": serde_json::from_str::<Value>(&payload.text)
+            "value": orrery_core::json::parse(&payload.text)
                 .unwrap_or_else(|_| Value::String(payload.text.clone())),
             "offloaded": false,
         }),

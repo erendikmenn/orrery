@@ -22,22 +22,9 @@ use serde_json::Value;
 /// The escape that replaces an unpaired surrogate escape (same length).
 const REPLACEMENT_ESCAPE: &[u8; 6] = b"\\uFFFD";
 
-/// A JSON text that cannot be decoded even leniently.
-#[derive(Debug, thiserror::Error)]
-#[error("invalid JSON at line {line}, column {column}")]
-pub struct JsonError {
-    line: usize,
-    column: usize,
-}
-
-impl From<serde_json::Error> for JsonError {
-    fn from(err: serde_json::Error) -> Self {
-        Self {
-            line: err.line(),
-            column: err.column(),
-        }
-    }
-}
+/// A JSON text that cannot be decoded even leniently, or that nests
+/// deeper than [`orrery_core::json::MAX_DEPTH`] levels.
+pub use orrery_core::json::ParseError as JsonError;
 
 /// `bytes` as text: invalid UTF-8 sequences become U+FFFD, a leading
 /// byte-order mark is dropped, and unpaired surrogate escapes become
@@ -53,10 +40,10 @@ pub fn repair(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
-/// Parses one JSON value leniently ([`repair`], then a strict parse with
-/// `serde_json`'s nesting limit of 128 levels).
+/// Parses one JSON value leniently: [`repair`], then a strict parse of
+/// values nested up to [`orrery_core::json::MAX_DEPTH`] levels.
 pub fn parse(bytes: &[u8]) -> Result<Value, JsonError> {
-    Ok(serde_json::from_str(&repair(bytes))?)
+    orrery_core::json::parse(&repair(bytes))
 }
 
 /// The canonical text of a value: compact, UTF-8, keys sorted.
@@ -221,9 +208,13 @@ mod tests {
     }
 
     #[test]
-    fn nesting_is_bounded() {
-        let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
-        assert!(parse(deep.as_bytes()).is_err());
+    fn nesting_is_bounded_far_above_serde_jsons_limit() {
+        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(parse(nested(500).as_bytes()).is_ok());
+        assert!(matches!(
+            parse(nested(10_000).as_bytes()),
+            Err(JsonError::TooDeep)
+        ));
     }
 
     proptest! {

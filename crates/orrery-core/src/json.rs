@@ -1,0 +1,163 @@
+//! Parsing the JSON that producers send and orrery stores, at any nesting
+//! a producer can create (`docs/contracts/langsmith-compat.md` section
+//! 2.5).
+//!
+//! `serde_json` refuses values nested deeper than 128 levels, but the
+//! SDKs produce deeper ones (Python's `orjson` writes up to 254 levels, the
+//! JS SDK's `JSON.stringify` has no limit; agent and graph state, ASTs and
+//! nested JSON schemas get there). Values nested up to [`MAX_DEPTH`]
+//! levels are parsed; deeper ones are refused with
+//! [`ParseError::TooDeep`] before anything is built, so the recursion of
+//! parsing, walking, serializing and dropping a value is bounded and fits
+//! a thread's stack. LangSmith's own server parses with `orjson`, which
+//! refuses 1,024 levels.
+
+use serde::Deserialize as _;
+use serde_json::Value;
+
+/// The deepest nesting parsed: arrays and objects inside each other.
+pub const MAX_DEPTH: usize = 1_000;
+
+/// A JSON text that cannot be parsed.
+#[derive(Debug, thiserror::Error)]
+pub enum ParseError {
+    /// Not JSON; the position only, never the text.
+    #[error("invalid JSON at line {line}, column {column}")]
+    Invalid {
+        /// The line of the error (1-based).
+        line: usize,
+        /// The column of the error (1-based).
+        column: usize,
+    },
+    /// Arrays and objects nested deeper than [`MAX_DEPTH`].
+    #[error("JSON nested deeper than {MAX_DEPTH} levels")]
+    TooDeep,
+}
+
+impl From<serde_json::Error> for ParseError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Invalid {
+            line: err.line(),
+            column: err.column(),
+        }
+    }
+}
+
+/// The deepest nesting of arrays and objects in `text`, found without
+/// parsing (brackets inside strings do not count). Exact for valid JSON;
+/// for other text it is what a parse would meet before failing, at most.
+pub fn nesting_depth(text: &[u8]) -> usize {
+    let mut depth: usize = 0;
+    let mut deepest = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &byte in text {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// Parses one JSON value nested at most [`MAX_DEPTH`] levels deep.
+pub fn parse(text: &str) -> Result<Value, ParseError> {
+    if nesting_depth(text.as_bytes()) > MAX_DEPTH {
+        return Err(ParseError::TooDeep);
+    }
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    // The depth was bounded above, so the recursion is too.
+    deserializer.disable_recursion_limit();
+    let value = Value::deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn nested(depth: usize) -> String {
+        format!(
+            "{}1{}",
+            "{\"k\":[".repeat(depth / 2),
+            "]}".repeat(depth / 2)
+        )
+    }
+
+    #[test]
+    fn depth_counts_arrays_and_objects_outside_strings() {
+        assert_eq!(nesting_depth(b"1"), 0);
+        assert_eq!(nesting_depth(br#"{"a": [1, {"b": []}]}"#), 4);
+        assert_eq!(nesting_depth(br#"{"a": "[[[{{{", "b": "\"[["}"#), 1);
+        assert_eq!(nesting_depth(br#"["\\", [[]]]"#), 3);
+        assert_eq!(nesting_depth(nested(MAX_DEPTH).as_bytes()), MAX_DEPTH);
+        // Unbalanced text never underflows.
+        assert_eq!(nesting_depth(b"]]]["), 1);
+    }
+
+    #[test]
+    fn values_parse_up_to_the_limit_and_round_trip() {
+        // Deeper than serde_json's own limit of 128.
+        let text = nested(MAX_DEPTH);
+        let value = parse(&text).unwrap();
+        assert_eq!(serde_json::to_string(&value).unwrap(), text);
+        let clone = value.clone();
+        assert_eq!(clone, value);
+        drop(value);
+        assert!(matches!(
+            parse(&nested(MAX_DEPTH + 2)),
+            Err(ParseError::TooDeep)
+        ));
+        let arrays = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        assert!(parse(&arrays).unwrap().is_array());
+        assert!(matches!(
+            parse(&format!("[{arrays}]")),
+            Err(ParseError::TooDeep)
+        ));
+    }
+
+    #[test]
+    fn errors_name_the_position_only() {
+        let message = parse("{\"secret\": nope}").unwrap_err().to_string();
+        assert!(message.starts_with("invalid JSON at line 1"), "{message}");
+        assert!(!message.contains("secret"));
+        assert!(parse("").is_err());
+        assert!(parse("[1] [2]").is_err());
+        assert!(parse("[1").is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn depth_never_undercounts_what_parses(text in "[\\[\\]{}\":a1, \\\\]{0,64}") {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                prop_assert!(depth_of(&value) <= nesting_depth(text.as_bytes()));
+            }
+        }
+    }
+
+    fn depth_of(value: &Value) -> usize {
+        match value {
+            Value::Array(items) => 1 + items.iter().map(depth_of).max().unwrap_or(0),
+            Value::Object(map) => 1 + map.values().map(depth_of).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+}

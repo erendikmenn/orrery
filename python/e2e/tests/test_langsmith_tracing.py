@@ -438,3 +438,25 @@ def test_list_runs_pages_up_to_a_limit_over_the_page_size(orrery_endpoint: str) 
     assert {run.id for run in client.list_runs(project_name=project, limit=500)} == {
         run["id"] for run in runs
     }
+
+
+@traceable(name="deep")
+def deep(payload: dict[str, Any]) -> int:
+    return 1
+
+
+def test_deeply_nested_inputs_read_back_intact(orrery_endpoint: str) -> None:
+    """Inputs nested deeper than serde_json's limit of 128 levels (the
+    SDK's orjson writes up to 254) are stored and read back whole."""
+    client = ls.client(orrery_endpoint)
+    project = ls.unique_project("deep")
+    payload: dict[str, Any] = {"k": 1}
+    for _ in range(200):
+        payload = {"k": payload}
+    run_id = uuid.uuid4()
+    with tracing_context(enabled=True, client=client, project_name=project):
+        deep(payload, langsmith_extra={"run_id": run_id})
+    client.flush()
+    run = client.read_run(run_id)
+    assert run.status == "success"
+    assert run.inputs == {"payload": payload}

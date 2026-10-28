@@ -119,7 +119,11 @@ async fn send(
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    // Payloads may nest deeper than serde_json's own limit.
+    let body = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| orrery_core::json::parse(text).ok())
+        .unwrap_or(Value::Null);
     (status, body, headers)
 }
 
@@ -497,5 +501,99 @@ async fn incomplete_runs_never_read_with_null_required_fields() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(send(&router, request).await.0, StatusCode::UNAUTHORIZED);
+    f.drop().await;
+}
+
+/// `{"k": {"k": ... 1}}`, `depth` objects deep, as text.
+fn deep_text(depth: usize) -> String {
+    format!("{}1{}", "{\"k\":".repeat(depth), "}".repeat(depth))
+}
+
+/// The same as a value.
+fn deep_object(depth: usize) -> Value {
+    orrery_core::json::parse(&deep_text(depth)).unwrap()
+}
+
+/// The text of `run` with `inputs` set to the JSON text `raw`.
+fn with_raw_inputs(run: &Value, raw: &str) -> String {
+    let mut text = serde_json::to_string(run).unwrap();
+    text.pop();
+    format!("{text},\"inputs\":{raw}}}")
+}
+
+/// How many objects deep `value` nests under `"k"`.
+fn object_depth(mut value: &Value) -> usize {
+    let mut depth = 0;
+    while let Some(inner) = value.get("k") {
+        depth += 1;
+        value = inner;
+    }
+    depth
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deeply_nested_payloads_are_stored_and_read_back() {
+    let f = Fixture::new().await;
+    let router = f.router(true);
+    let key = f.key.as_str();
+    // Deeper than serde_json's limit of 128, as orjson (254 levels) and
+    // JSON.stringify (any) write them.
+    let deep = deep_object(300);
+    let (batched, single, part) = (RunId::new_v7(), RunId::new_v7(), RunId::new_v7());
+    let mut run_batched = run(batched, now_minus(5));
+    run_batched["inputs"] = json!({"payload": deep});
+    let run_too_deep = with_raw_inputs(&run(RunId::new_v7(), now_minus(5)), &deep_text(5_000));
+    let body = format!("{{\"post\": [{run_batched}, {run_too_deep}]}}");
+    let request = Request::post("/langsmith/runs/batch")
+        .header("x-api-key", key)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let (status, _, _) = send(&router, request).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        f.ingest
+            .counters()
+            .rejected(orrery_ingest::RejectReason::TooDeep),
+        1
+    );
+
+    let mut run_single = run(single, now_minus(4));
+    run_single["outputs"] = json!({"payload": deep});
+    let request = |body: String| {
+        Request::post("/langsmith/runs")
+            .header("x-api-key", key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let (status, _, _) = send(&router, request(run_single.to_string())).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let too_deep = with_raw_inputs(&run(RunId::new_v7(), now_minus(4)), &deep_text(5_000));
+    let (status, body, _) = send(&router, request(too_deep)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["detail"].as_str().unwrap().contains("1,000 levels"),
+        "{body}"
+    );
+
+    let multipart = Multipart::new()
+        .json(&format!("post.{part}"), &run(part, now_minus(3)))
+        .json(&format!("post.{part}.inputs"), &json!({"payload": deep}));
+    let content_type = multipart.content_type();
+    let request = Request::post("/langsmith/runs/multipart")
+        .header("x-api-key", key)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(multipart.finish()))
+        .unwrap();
+    let (status, _, _) = send(&router, request).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    for (id, field) in [(batched, "inputs"), (single, "outputs"), (part, "inputs")] {
+        let (status, body) = get_run(&router, key, &id.to_string()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(object_depth(&body[field]["payload"]), 300, "{id} {field}");
+    }
     f.drop().await;
 }

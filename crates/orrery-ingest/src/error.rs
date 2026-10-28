@@ -13,6 +13,7 @@ use orrery_core::error::{ErrorCode, HasErrorCode};
 use orrery_meta::MetaError;
 use orrery_storage::StorageError;
 
+use crate::json::JsonError;
 use crate::langsmith::op::OpError;
 
 /// Why a request failed as a whole.
@@ -160,11 +161,14 @@ pub enum RejectReason {
     InvalidFeedback,
     /// An OTLP span whose trace, span or parent span id is invalid.
     InvalidId,
+    /// A part or operation whose JSON nests deeper than
+    /// [`orrery_core::json::MAX_DEPTH`] levels.
+    TooDeep,
 }
 
 impl RejectReason {
     /// Every reason.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::InvalidJson,
         Self::InvalidField,
         Self::InvalidDottedOrder,
@@ -175,6 +179,7 @@ impl RejectReason {
         Self::InvalidPart,
         Self::InvalidFeedback,
         Self::InvalidId,
+        Self::TooDeep,
     ];
 
     /// The metric label.
@@ -190,6 +195,15 @@ impl RejectReason {
             Self::InvalidPart => "invalid_part",
             Self::InvalidFeedback => "invalid_feedback",
             Self::InvalidId => "invalid_id",
+            Self::TooDeep => "json_too_deep",
+        }
+    }
+
+    /// The reason a part that does not parse is dropped for.
+    pub const fn of_json(err: &JsonError) -> Self {
+        match err {
+            JsonError::Invalid { .. } => Self::InvalidJson,
+            JsonError::TooDeep => Self::TooDeep,
         }
     }
 

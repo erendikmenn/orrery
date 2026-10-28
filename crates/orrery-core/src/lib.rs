@@ -12,6 +12,7 @@ pub mod error;
 pub mod feedback;
 pub mod filter;
 pub mod ids;
+pub mod json;
 pub mod langsmith_filter;
 pub mod page;
 pub mod patch;

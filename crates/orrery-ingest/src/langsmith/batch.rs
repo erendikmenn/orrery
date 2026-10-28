@@ -49,9 +49,10 @@ pub fn parse_batch(decoded: &[u8]) -> Result<Vec<BatchOp>, IngestError> {
         let items: Vec<&RawValue> = serde_json::from_str(list.get())
             .map_err(|_| IngestError::Invalid("post and patch must be arrays of runs"))?;
         for item in items {
-            let op = match serde_json::from_str::<Value>(item.get()) {
+            let op = match orrery_core::json::parse(item.get()) {
                 Ok(Value::Object(map)) => Ok(map),
-                Ok(_) | Err(_) => Err(RejectReason::InvalidJson),
+                Ok(_) => Err(RejectReason::InvalidJson),
+                Err(err) => Err(RejectReason::of_json(&err)),
             };
             ops.push((kind, op));
         }
@@ -70,9 +71,18 @@ pub fn parse_single(decoded: &[u8]) -> Result<Map<String, Value>, IngestError> {
         Ok(_) => Err(IngestError::InvalidOperation(
             crate::langsmith::op::OpError::new("body", "must be a JSON object"),
         )),
-        Err(_) => Err(IngestError::Unreadable("the body is not JSON")),
+        Err(json::JsonError::TooDeep) => Err(IngestError::InvalidOperation(
+            crate::langsmith::op::OpError::new("body", TOO_DEEP),
+        )),
+        Err(json::JsonError::Invalid { .. }) => {
+            Err(IngestError::Unreadable("the body is not JSON"))
+        }
     }
 }
+
+/// What is wrong with a body nested deeper than
+/// [`orrery_core::json::MAX_DEPTH`] levels.
+const TOO_DEEP: &str = "nests arrays and objects deeper than 1,000 levels";
 
 #[cfg(test)]
 mod tests {
@@ -110,6 +120,33 @@ mod tests {
             Err(IngestError::Invalid("the batch is empty"))
         ));
         assert!(matches!(parse_batch(b"{}"), Err(IngestError::Invalid(_))));
+    }
+
+    fn nested(depth: usize) -> String {
+        format!(
+            "{{\"id\": \"x\", \"inputs\": {}1{}}}",
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    }
+
+    #[test]
+    fn deep_operations_parse_and_too_deep_ones_say_so() {
+        // Deeper than serde_json's own limit of 128, as orjson and
+        // JSON.stringify write them.
+        let body = format!("{{\"post\": [{}, {}]}}", nested(300), nested(5_000));
+        let ops = parse_batch(body.as_bytes()).unwrap();
+        assert!(ops[0].1.as_ref().unwrap()["inputs"].is_array());
+        assert_eq!(ops[1].1, Err(RejectReason::TooDeep));
+        assert!(parse_single(nested(300).as_bytes()).is_ok());
+        match parse_single(nested(5_000).as_bytes()) {
+            Err(IngestError::InvalidOperation(err)) => {
+                assert_eq!(err.field, "body");
+                assert!(err.problem.contains("1,000 levels"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(orrery_core::json::MAX_DEPTH, 1_000, "update TOO_DEEP");
     }
 
     #[test]

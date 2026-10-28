@@ -99,13 +99,13 @@ fn candidate(
 }
 
 /// Merges an operation's field parts into its main part. A field part
-/// that is not JSON drops the operation.
+/// that is not JSON, or nests too deep, drops the operation.
 fn with_fields(
     mut main: Map<String, Value>,
     fields: Vec<(&'static str, bytes::Bytes)>,
 ) -> Result<Map<String, Value>, RejectReason> {
     for (field, bytes) in fields {
-        let value = json::parse(&bytes).map_err(|_| RejectReason::InvalidJson)?;
+        let value = json::parse(&bytes).map_err(|err| RejectReason::of_json(&err))?;
         main.insert(field.to_owned(), value);
     }
     Ok(main)

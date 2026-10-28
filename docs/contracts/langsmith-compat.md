@@ -168,6 +168,13 @@ single-operation endpoints (`POST /runs`, `PATCH /runs/{id}`, `POST
   ([data-model.md 12](data-model.md#12-postgres-schema)).
 - Invalid UTF-8 bytes in a JSON part are decoded as U+FFFD as well; a part
   that is not JSON at all invalidates its operation (dropped as above).
+- **Nesting.** Values nest up to 1,000 levels of arrays and objects
+  (serde_json's own limit of 128 is too low: Python's `orjson` writes up to
+  254 levels, JS's `JSON.stringify` any number, and agent state, ASTs and
+  JSON schemas get deep). A part or operation nested deeper invalidates its
+  operation (dropped and counted as `json_too_deep`; 422 naming the limit
+  on the single-operation endpoints). LangSmith's own server parses with
+  `orjson`, which refuses 1,024 levels. Reads return stored values whole.
 
 ## 3. Server info: `GET /info`
 

@@ -154,10 +154,10 @@ async fn payload_value(
             std::borrow::Cow::Owned(full)
         }
     };
-    // Stored payloads are canonical JSON; anything else is returned as
-    // the text it is.
+    // Stored payloads are canonical JSON (nested up to the depth ingest
+    // accepts); anything else is returned as the text it is.
     Ok(Some(
-        serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.into_owned())),
+        orrery_core::json::parse(&text).unwrap_or_else(|_| Value::String(text.into_owned())),
     ))
 }
 
