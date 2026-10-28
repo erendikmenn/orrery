@@ -37,7 +37,7 @@ use orrery_core::time::Timestamp;
 use orrery_meta::{KeyRejection, MetaError, MetaStore};
 
 use crate::auth::cache::KeyCache;
-pub use crate::auth::surface::{AuthSurface, LangSmithApi, OrreryApi};
+pub use crate::auth::surface::{AuthSurface, LangSmithApi, LangSmithOtlpApi, OrreryApi, OtlpApi};
 
 /// How requests without a key are treated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

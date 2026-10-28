@@ -5,7 +5,8 @@
 //! - [`ingest`]: `POST /runs`, `PATCH /runs/{id}`, `POST /runs/batch` and
 //!   `POST /runs/multipart`, in the processes that run ingest, which also
 //!   serve [`runs`]: `GET /runs/{id}` (the `/langsmith/runs` prefix is
-//!   routed to them as a whole).
+//!   routed to them as a whole), and `POST /otel/v1/traces`, OTLP ingest
+//!   for the SDK's OpenTelemetry mode ([`crate::otlp::http`]).
 //!
 //! Every other path under `/langsmith` is answered **501** with a JSON
 //! `detail`, never 404: the SDKs read a 404 from `/runs/multipart` as
@@ -43,6 +44,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             .route(
                 "/langsmith/runs/{run_id}",
                 get(runs::read_run).patch(ingest::update_run),
+            )
+            .route(
+                crate::otlp::http::LANGSMITH_TRACES_PATH,
+                post(crate::otlp::http::langsmith_traces),
             );
     }
     router

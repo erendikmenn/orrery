@@ -1553,6 +1553,7 @@ dependencies = [
  "orrery-ingest",
  "orrery-meta",
  "orrery-storage",
+ "prost",
  "serde_json",
  "tempfile",
  "thiserror",

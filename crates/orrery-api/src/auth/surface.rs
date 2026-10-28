@@ -5,6 +5,8 @@
 //! | --- | --- | --- | --- |
 //! | [`OrreryApi`] (`/api/v1`) | `x-api-key` or `Authorization: Bearer` | `X-Workspace-Id` | `{"error": {...}}` |
 //! | [`LangSmithApi`] (`/langsmith`) | `x-api-key` only; `Authorization`, `X-Service-Key` and `Cookie` are LangSmith's OAuth and service auth, answered with 401; an `x-api-key` of `undefined`, `null` or nothing is no key (the JS SDK sends `undefined` when none is configured) | `X-Tenant-Id` | `{"detail": ...}` |
+//! | [`OtlpApi`] (`/v1/traces`, OTLP/gRPC) | `x-api-key` or `Authorization: Bearer`; an empty, `undefined` or `null` value is no key | `X-Workspace-Id` | `google.rpc.Status` (gRPC: status and trailers) |
+//! | [`LangSmithOtlpApi`] (`/langsmith/otel/v1/traces`) | like [`OtlpApi`] (the LangSmith OpenTelemetry exporter sends `x-api-key`, empty without a key) | `X-Tenant-Id` | `google.rpc.Status` |
 //!
 //! (`docs/architecture.md` section 7, `docs/contracts/langsmith-compat.md`
 //! sections 2.1 and 2.2.)
@@ -108,8 +110,76 @@ impl AuthSurface for OrreryApi {
 }
 
 /// `x-api-key` values that mean "no key": the JS SDK (0.11.2) sends the
-/// string `undefined` from its batch path when no key is configured.
+/// string `undefined` from its batch path when no key is configured, the
+/// LangSmith OpenTelemetry exporter an empty value.
 const NO_KEY_VALUES: [&str; 3] = ["", "undefined", "null"];
+
+/// OTLP ingest (`/v1/traces` and OTLP/gRPC).
+#[derive(Clone, Copy, Debug)]
+pub struct OtlpApi;
+
+/// OTLP ingest under the LangSmith prefix (`/langsmith/otel/v1/traces`),
+/// where the LangSmith SDK's OpenTelemetry exporter sends.
+#[derive(Clone, Copy, Debug)]
+pub struct LangSmithOtlpApi;
+
+/// An OTLP request's credential: `x-api-key` (what the LangSmith exporter
+/// sends) or `Authorization: Bearer` (common for OpenTelemetry exporters and
+/// Collectors); both at once must agree.
+pub fn otlp_credential(headers: &HeaderMap) -> Result<Option<PresentedKey>, AuthError> {
+    let api_key = api_key_header(headers)?.filter(|key| !NO_KEY_VALUES.contains(&key.0.as_str()));
+    let bearer = match single(headers, AUTHORIZATION.as_str())? {
+        None => None,
+        Some(value) => {
+            let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
+            if !scheme.eq_ignore_ascii_case("bearer") {
+                return Err(AuthError::UnsupportedScheme);
+            }
+            Some(PresentedKey(token.trim().to_owned()))
+                .filter(|token| !NO_KEY_VALUES.contains(&token.0.as_str()))
+        }
+    };
+    match (api_key, bearer) {
+        (Some(key), Some(token)) if key.0 != token.0 => Err(AuthError::MalformedCredential),
+        (Some(key), _) => Ok(Some(key)),
+        (None, token) => Ok(token),
+    }
+}
+
+/// An OTLP rejection without the request's encoding at hand: protobuf,
+/// the default of OTLP/HTTP (handlers that know the encoding render it
+/// themselves, [`crate::otlp::error_response`]).
+fn otlp_reject(error: AuthError) -> Response {
+    crate::otlp::error_response(
+        error.error_code(),
+        &error.to_string(),
+        orrery_ingest::otlp::OtlpFormat::Protobuf,
+    )
+}
+
+impl AuthSurface for OtlpApi {
+    const WORKSPACE_HEADER: &'static str = WORKSPACE_HEADER;
+
+    fn credential(headers: &HeaderMap) -> Result<Option<PresentedKey>, AuthError> {
+        otlp_credential(headers)
+    }
+
+    fn reject(error: &AuthError) -> Response {
+        otlp_reject(*error)
+    }
+}
+
+impl AuthSurface for LangSmithOtlpApi {
+    const WORKSPACE_HEADER: &'static str = TENANT_HEADER;
+
+    fn credential(headers: &HeaderMap) -> Result<Option<PresentedKey>, AuthError> {
+        otlp_credential(headers)
+    }
+
+    fn reject(error: &AuthError) -> Response {
+        otlp_reject(*error)
+    }
+}
 
 impl AuthSurface for LangSmithApi {
     const WORKSPACE_HEADER: &'static str = TENANT_HEADER;
@@ -227,6 +297,37 @@ mod tests {
             langsmith(&[("x-api-key", "undefined"), ("authorization", "Bearer x")]),
             Err(AuthError::UnsupportedScheme)
         );
+    }
+
+    fn otlp(pairs: &[(&'static str, &str)]) -> Result<Option<String>, AuthError> {
+        otlp_credential(&headers(pairs)).map(|k| k.map(|k| k.0))
+    }
+
+    #[test]
+    fn otlp_takes_an_api_key_or_a_bearer_token() {
+        assert_eq!(otlp(&[]), Ok(None));
+        assert_eq!(otlp(&[("x-api-key", "orr_k")]), Ok(Some("orr_k".into())));
+        assert_eq!(
+            otlp(&[("authorization", "Bearer orr_k")]),
+            Ok(Some("orr_k".into()))
+        );
+        // The LangSmith exporter sends an empty key when it has none.
+        for nothing in ["", "undefined"] {
+            assert_eq!(otlp(&[("x-api-key", nothing)]), Ok(None), "{nothing:?}");
+        }
+        assert_eq!(
+            otlp(&[("x-api-key", ""), ("authorization", "Bearer orr_k")]),
+            Ok(Some("orr_k".into()))
+        );
+        assert_eq!(
+            otlp(&[("x-api-key", "orr_a"), ("authorization", "Bearer orr_b")]),
+            Err(AuthError::MalformedCredential)
+        );
+        assert_eq!(
+            otlp(&[("authorization", "Basic x")]),
+            Err(AuthError::UnsupportedScheme)
+        );
+        assert_eq!(otlp(&[("cookie", "a=b")]), Ok(None));
     }
 
     #[test]
