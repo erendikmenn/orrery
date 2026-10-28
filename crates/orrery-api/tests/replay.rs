@@ -1,6 +1,7 @@
 //! Replay equivalence (`docs/architecture.md` section 13): requests
-//! ingested through the HTTP paths of both protocols, then the raw archive
-//! replayed into a fresh ClickHouse database, give the same merged runs,
+//! ingested through the HTTP paths of both protocols, and feedback created,
+//! changed and deleted through both APIs, then the raw archive replayed
+//! into a fresh ClickHouse database, give the same merged runs,
 //! attachments and feedback.
 
 // Test code: failures panic.
@@ -193,6 +194,104 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
     .await;
     assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.bytes);
 
+    // 4. Feedback changes through both APIs: creates (also before the
+    // run arrives, and on the project), updates and deletes.
+    let langsmith = |method: Method, path: String, body: Option<serde_json::Value>| {
+        let router = router.clone();
+        let key = f.key.clone();
+        async move {
+            let answer = send(&router, request(method, &path, Some(&key), body.as_ref())).await;
+            assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+            answer.body
+        }
+    };
+    let replay_project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "replay")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let scored = uuid::Uuid::now_v7();
+    langsmith(
+        Method::POST,
+        "/langsmith/feedback".to_owned(),
+        Some(
+            json!({"id": scored.to_string(), "run_id": batched.to_string(),
+                    "key": "helpfulness", "score": 1}),
+        ),
+    )
+    .await;
+    langsmith(
+        Method::PATCH,
+        format!("/langsmith/feedback/{scored}"),
+        Some(json!({"comment": "revised", "value": "high"})),
+    )
+    .await;
+    let early = uuid::Uuid::now_v7();
+    langsmith(
+        Method::POST,
+        "/langsmith/feedback".to_owned(),
+        Some(
+            json!({"id": early.to_string(), "run_id": RunId::new_v7().to_string(),
+                    "key": "helpfulness", "score": 0}),
+        ),
+    )
+    .await;
+    langsmith(
+        Method::POST,
+        "/langsmith/feedback".to_owned(),
+        Some(
+            json!({"id": uuid::Uuid::now_v7().to_string(), "key": "f1", "score": 0.5,
+                    "session_id": replay_project.to_string()}),
+        ),
+    )
+    .await;
+    let dropped = uuid::Uuid::now_v7();
+    langsmith(
+        Method::POST,
+        "/langsmith/feedback".to_owned(),
+        Some(json!({"id": dropped.to_string(), "run_id": single.to_string(), "key": "x"})),
+    )
+    .await;
+    langsmith(
+        Method::DELETE,
+        format!("/langsmith/feedback/{dropped}"),
+        None,
+    )
+    .await;
+    let orrery = |method: Method, path: String, body: Option<serde_json::Value>| {
+        let router = router.clone();
+        let key = f.key.clone();
+        async move {
+            let answer = send(&router, request(method, &path, Some(&key), body.as_ref())).await;
+            assert!(answer.status.is_success(), "{path}: {}", answer.body);
+            answer.body
+        }
+    };
+    let accuracy = orrery(
+        Method::POST,
+        "/api/v1/feedback".to_owned(),
+        Some(json!({"run_id": single, "key": "accuracy", "score": true, "source_type": "app"})),
+    )
+    .await;
+    let accuracy = accuracy["id"].as_str().unwrap().to_owned();
+    orrery(
+        Method::PATCH,
+        format!("/api/v1/feedback/{accuracy}"),
+        Some(json!({"score": false, "correction": {"answer": "x"}})),
+    )
+    .await;
+    let removed = orrery(
+        Method::POST,
+        "/api/v1/feedback".to_owned(),
+        Some(json!({"project_id": replay_project, "thread_id": "t", "key": "thread"})),
+    )
+    .await;
+    let removed = removed["id"].as_str().unwrap().to_owned();
+    orrery(Method::DELETE, format!("/api/v1/feedback/{removed}"), None).await;
+
     // What the live store holds.
     let projects: Vec<_> = ["replay", "replay-otel"]
         .iter()
@@ -221,12 +320,16 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
     let llm_detail = live.iter().find(|d| d.summary.id == llm).unwrap();
     assert!(llm_detail.summary.cost.total_cost.is_some());
     assert_eq!(llm_detail.attachments.len(), 1);
+    let every_entry = FeedbackQuery {
+        limit: 100,
+        ..FeedbackQuery::for_runs(Vec::new())
+    };
     let live_feedback =
         f.ch.storage
-            .list_feedback(&f.scope, &FeedbackQuery::for_runs(vec![root]))
+            .list_feedback(&f.scope, &every_entry)
             .await
             .unwrap();
-    assert_eq!(live_feedback.items.len(), 1);
+    assert_eq!(live_feedback.items.len(), 5, "{:?}", live_feedback.items);
 
     // Replay the archive into a fresh database.
     let fresh = TestClickHouse::create().await;
@@ -245,8 +348,8 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
         .await
         .unwrap();
     replayer.shutdown().await;
-    assert_eq!(report.records, 7, "{report:?}");
-    assert_eq!(report.written, 6, "{report:?}");
+    assert_eq!(report.records, 17, "{report:?}");
+    assert_eq!(report.written, 16, "{report:?}");
     assert_eq!(report.duplicates, 1, "{report:?}");
     assert!(report.failed.is_empty(), "{report:?}");
 
@@ -262,10 +365,37 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
     assert_eq!(rebuilt, live);
     let replayed_feedback = fresh
         .storage
-        .list_feedback(&f.scope, &FeedbackQuery::for_runs(vec![root]))
+        .list_feedback(&f.scope, &every_entry)
         .await
         .unwrap();
     assert_eq!(replayed_feedback.items, live_feedback.items);
+    let versions = |items: &[orrery_core::feedback::Feedback]| {
+        items.iter().map(|f| (f.id, f.version)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        versions(&replayed_feedback.items),
+        versions(&live_feedback.items)
+    );
+    for deleted in [dropped.to_string(), removed] {
+        let id = deleted.parse().unwrap();
+        assert!(
+            fresh
+                .storage
+                .get_feedback(&f.scope, id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let entry = |id: uuid::Uuid| {
+        replayed_feedback
+            .items
+            .iter()
+            .find(|f| f.id.as_uuid() == id)
+            .unwrap()
+    };
+    assert_eq!(entry(scored).comment.as_deref(), Some("revised"));
+    assert_eq!(entry(early).project_id, None, "its run never arrived");
     let otel = run_id(otel_trace, otel_chat);
     assert!(rebuilt.iter().any(|d| d.summary.id == otel));
 
