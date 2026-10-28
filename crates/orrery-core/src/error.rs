@@ -37,11 +37,15 @@ pub enum ErrorCode {
     /// An endpoint of a compatible API that orrery does not implement
     /// (HTTP 501).
     NotImplemented,
+    /// The path exists but not with this method (HTTP 405).
+    MethodNotAllowed,
+    /// The body's `Content-Type` is not one the endpoint reads (HTTP 415).
+    UnsupportedMediaType,
 }
 
 impl ErrorCode {
     /// Every variant, in declaration order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::InvalidRequest,
         Self::Unauthorized,
         Self::Forbidden,
@@ -53,6 +57,8 @@ impl ErrorCode {
         Self::Unavailable,
         Self::Internal,
         Self::NotImplemented,
+        Self::MethodNotAllowed,
+        Self::UnsupportedMediaType,
     ];
 
     /// The stable string used as the `code` of API error bodies.
@@ -69,6 +75,8 @@ impl ErrorCode {
             Self::Unavailable => "unavailable",
             Self::Internal => "internal",
             Self::NotImplemented => "not_implemented",
+            Self::MethodNotAllowed => "method_not_allowed",
+            Self::UnsupportedMediaType => "unsupported_media_type",
         }
     }
 
@@ -86,6 +94,8 @@ impl ErrorCode {
             Self::Unavailable => 503,
             Self::Internal => 500,
             Self::NotImplemented => 501,
+            Self::MethodNotAllowed => 405,
+            Self::UnsupportedMediaType => 415,
         }
     }
 
@@ -166,6 +176,12 @@ mod tests {
         assert_eq!(ErrorCode::Overloaded.http_status(), 429);
         assert_eq!(ErrorCode::NotImplemented.http_status(), 501);
         assert!(!ErrorCode::NotImplemented.is_retryable());
+        assert_eq!(ErrorCode::MethodNotAllowed.http_status(), 405);
+        assert_eq!(ErrorCode::UnsupportedMediaType.http_status(), 415);
+        assert_eq!(
+            ErrorCode::UnsupportedMediaType.as_str(),
+            "unsupported_media_type"
+        );
         assert_eq!(ErrorCode::Unavailable.to_string(), "unavailable");
         assert!(ErrorCode::Unavailable.is_retryable());
         assert!(!ErrorCode::InvalidRequest.is_retryable());

@@ -61,6 +61,16 @@ pub const fn otlp_status(code: ErrorCode) -> (StatusCode, GrpcCode, bool) {
             (StatusCode::SERVICE_UNAVAILABLE, GrpcCode::Unavailable, true)
         }
         ErrorCode::NotImplemented => (StatusCode::NOT_IMPLEMENTED, GrpcCode::Unimplemented, false),
+        ErrorCode::MethodNotAllowed => (
+            StatusCode::METHOD_NOT_ALLOWED,
+            GrpcCode::Unimplemented,
+            false,
+        ),
+        ErrorCode::UnsupportedMediaType => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            GrpcCode::InvalidArgument,
+            false,
+        ),
         ErrorCode::InvalidRequest
         | ErrorCode::NotFound
         | ErrorCode::Conflict
