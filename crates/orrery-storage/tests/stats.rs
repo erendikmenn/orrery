@@ -5,6 +5,7 @@ mod common;
 
 use common::{TestDb, at, event, identity, project, scope};
 use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope};
+use orrery_core::query::TimeRange;
 use orrery_core::run::{EventKind, Payload, RunEvent, RunFields, RunType};
 use orrery_core::stats::{StatsInterval, StatsQuery};
 use orrery_core::usage::{CostUsage, TokenUsage, Usd};
@@ -194,5 +195,106 @@ async fn stats_bucket_counts_latencies_and_model_usage() {
         .unwrap();
     assert_eq!(empty.totals.run_count, 0);
     assert!(empty.buckets.iter().all(|b| b.run_count == 0));
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn totals_span_long_ranges_and_last_starts_are_per_project() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let other_project = ProjectId::new_v7();
+    let mut events = Vec::new();
+    events.extend(root_with_llm(scope, 0, Some(100), false, None));
+    events.extend(root_with_llm(scope, 60, Some(300), true, None));
+    events.extend(root_with_llm(scope, 30 * 86_400, None, false, None));
+    let mut elsewhere = root_with_llm(scope, 90, Some(5), false, None);
+    for event in &mut elsewhere {
+        event.identity.project_id = other_project;
+    }
+    events.extend(elsewhere);
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let intruder = WorkspaceScope::new(WorkspaceId::new_v7());
+    db.storage
+        .write(WriteBatch::of_events(
+            intruder,
+            root_with_llm(intruder, 999, Some(9), true, None),
+        ))
+        .await
+        .unwrap();
+
+    // The totals of a range equal those of the bucketed stats.
+    let query = StatsQuery {
+        from: at(0),
+        to: at(3_600),
+        interval: StatsInterval::OneMinute,
+        root_only: true,
+    };
+    let stats = db
+        .storage
+        .project_stats(&scope, project(), &query)
+        .await
+        .unwrap();
+    let range = TimeRange {
+        from: query.from,
+        to: query.to,
+    };
+    let totals = db
+        .storage
+        .project_totals(&scope, project(), &range, true)
+        .await
+        .unwrap();
+    assert_eq!(totals, stats.totals);
+    assert_eq!((totals.run_count, totals.error_count), (2, 1));
+
+    // A range far too long for buckets.
+    let history = TimeRange {
+        from: at(-400 * 86_400),
+        to: at(400 * 86_400),
+    };
+    let everything = db
+        .storage
+        .project_totals(&scope, project(), &history, false)
+        .await
+        .unwrap();
+    assert_eq!(everything.run_count, 6);
+    assert_eq!(everything.total_tokens, 30);
+    let empty = TimeRange {
+        from: at(1),
+        to: at(1),
+    };
+    assert!(
+        db.storage
+            .project_totals(&scope, project(), &empty, true)
+            .await
+            .is_err()
+    );
+
+    // The latest run start of each project, never another workspace's.
+    let last = db
+        .storage
+        .last_run_starts(&scope, &[project(), other_project, ProjectId::new_v7()])
+        .await
+        .unwrap();
+    assert_eq!(last.len(), 2);
+    assert_eq!(last[&project()], at(30 * 86_400));
+    assert_eq!(last[&other_project], at(90));
+    assert!(
+        db.storage
+            .last_run_starts(&intruder, &[other_project])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        db.storage
+            .last_run_starts(&scope, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     db.drop().await;
 }

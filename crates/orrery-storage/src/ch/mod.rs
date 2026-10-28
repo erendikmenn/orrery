@@ -27,12 +27,13 @@ use std::collections::HashMap;
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
-use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
+use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
 use orrery_core::run::{RunDetail, RunSummary};
 use orrery_core::secret::SecretString;
 use orrery_core::seq::SeqClock;
-use orrery_core::stats::{ProjectStats, StatsQuery};
+use orrery_core::stats::{ProjectStats, StatsBucket, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
+use orrery_core::time::Timestamp;
 use orrery_core::trace::TraceTree;
 
 use self::writer::EventWriter;
@@ -243,6 +244,25 @@ impl Storage for ClickHouseStorage {
         query: &StatsQuery,
     ) -> Result<ProjectStats, StorageError> {
         self.read_project_stats(scope, project_id, query).await
+    }
+
+    async fn project_totals(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        range: &TimeRange,
+        root_only: bool,
+    ) -> Result<StatsBucket, StorageError> {
+        self.read_project_totals(scope, project_id, range, root_only)
+            .await
+    }
+
+    async fn last_run_starts(
+        &self,
+        scope: &WorkspaceScope,
+        project_ids: &[ProjectId],
+    ) -> Result<HashMap<ProjectId, Timestamp>, StorageError> {
+        self.read_last_run_starts(scope, project_ids).await
     }
 
     async fn get_trace(

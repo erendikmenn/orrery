@@ -3,14 +3,24 @@
 use std::collections::HashMap;
 
 use orrery_core::ids::{ProjectId, WorkspaceScope};
-use orrery_core::stats::{ProjectStats, StatsBucket, StatsQuery};
+use orrery_core::query::TimeRange;
+use orrery_core::stats::{ProjectStats, StatsBucket, StatsInterval, StatsQuery};
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
 use serde::Deserialize;
+use uuid::Uuid;
 
 use super::sql::{Params, Value};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
+use crate::storage::MAX_PROJECT_LOOKUP;
+
+#[derive(Debug, clickhouse::Row, Deserialize)]
+struct LastStartRow {
+    #[serde(with = "clickhouse::serde::uuid")]
+    project_id: Uuid,
+    last_start: i64,
+}
 
 /// The aggregates of one bucket. `counted` selects the runs that are
 /// counted (roots only, or all), `is_model` the runs whose usage counts.
@@ -114,6 +124,71 @@ impl ClickHouseStorage {
             totals,
             buckets,
         })
+    }
+
+    /// The totals of a project over a range of start time.
+    pub(crate) async fn read_project_totals(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        range: &TimeRange,
+        root_only: bool,
+    ) -> Result<StatsBucket, StorageError> {
+        range.validate()?;
+        let query = StatsQuery {
+            from: range.from,
+            to: range.to,
+            interval: StatsInterval::default(),
+            root_only,
+        };
+        let rows = self.stats_rows(scope, project_id, &query, false).await?;
+        Ok(rows.into_iter().next().map_or_else(
+            || StatsBucket::empty(range.from),
+            |row| row.into_bucket(range.from),
+        ))
+    }
+
+    /// The latest run start time of each project. `start_time` is part of
+    /// the sort key and the same in every row of a run, so the raw rows
+    /// of `runs` answer without merging.
+    pub(crate) async fn read_last_run_starts(
+        &self,
+        scope: &WorkspaceScope,
+        project_ids: &[ProjectId],
+    ) -> Result<HashMap<ProjectId, Timestamp>, StorageError> {
+        if project_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        if project_ids.len() > MAX_PROJECT_LOOKUP {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new(
+                    "project_ids",
+                    format!("at most {MAX_PROJECT_LOOKUP} projects per lookup"),
+                ),
+            ));
+        }
+        let ids: Vec<String> = project_ids.iter().map(ToString::to_string).collect();
+        let rows = self
+            .client
+            .query_raw(
+                "SELECT project_id, max(start_time) AS last_start FROM runs \
+                 WHERE workspace_id = {ws:UUID} AND project_id IN {ids:Array(UUID)} \
+                 GROUP BY project_id",
+            )
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param("ids", ids)
+            .fetch_all::<LastStartRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    ProjectId::from_uuid(row.project_id),
+                    Timestamp::from_micros(row.last_start),
+                )
+            })
+            .collect())
     }
 
     /// The aggregates per bucket (`by_bucket`) or over the whole range.

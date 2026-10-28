@@ -12,11 +12,12 @@ use async_trait::async_trait;
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::Page;
-use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery};
+use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
-use orrery_core::stats::{ProjectStats, StatsQuery};
+use orrery_core::stats::{ProjectStats, StatsBucket, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
+use orrery_core::time::Timestamp;
 use orrery_core::trace::TraceTree;
 
 use crate::error::StorageError;
@@ -111,6 +112,9 @@ pub const MAX_RUN_LOOKUP: usize = 1_000;
 
 /// The most traces one [`Storage::get_traces`] call may name.
 pub const MAX_TRACE_LOOKUP: usize = 1_000;
+
+/// The most projects one [`Storage::last_run_starts`] call may name.
+pub const MAX_PROJECT_LOOKUP: usize = 1_000;
 
 /// A run named together with its trace, which makes its lookup a
 /// primary-key read.
@@ -229,6 +233,24 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         project_id: ProjectId,
         query: &StatsQuery,
     ) -> Result<ProjectStats, StorageError>;
+
+    /// The totals of [`Storage::project_stats`] over `range`, without
+    /// buckets, so the range may be as long as the project's history.
+    async fn project_totals(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        range: &TimeRange,
+        root_only: bool,
+    ) -> Result<StatsBucket, StorageError>;
+
+    /// The latest start time of a run in each of `project_ids` (at most
+    /// [`MAX_PROJECT_LOOKUP`]); projects without runs are absent.
+    async fn last_run_starts(
+        &self,
+        scope: &WorkspaceScope,
+        project_ids: &[ProjectId],
+    ) -> Result<HashMap<ProjectId, Timestamp>, StorageError>;
 
     /// The tree of a trace, or `None` when no run of it is stored: every
     /// run as a payload-free skeleton in `dotted_order` order, with
