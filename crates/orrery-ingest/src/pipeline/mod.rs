@@ -42,6 +42,7 @@ use orrery_meta::MetaStore;
 use orrery_storage::Storage;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tracing::Instrument as _;
 
 use self::decode::{Candidate, Decoded, decode_batch, decode_multipart, decode_single};
 use self::place::Placed;
@@ -157,6 +158,9 @@ struct InFlight {
     /// A single operation, sent from the caller's own code path: its group
     /// commits do not wait for others to group with.
     urgent: bool,
+    /// The request's span: its id, workspace and protocol on every log
+    /// line of its placement and commit.
+    span: tracing::Span,
 }
 
 /// LangSmith ingest. Cheap to clone; clones share caches, counters and
@@ -355,9 +359,17 @@ impl Inner {
             &mut reservation,
         )
         .await?;
+        let request_id = RequestId::new_v7();
+        let span = tracing::info_span!(
+            "langsmith_request",
+            %request_id,
+            workspace = %info.scope.workspace_id(),
+            protocol = ?protocol,
+        );
         Ok(InFlight {
+            span,
             scope: info.scope,
-            request_id: RequestId::new_v7(),
+            request_id,
             received_at: Timestamp::now(),
             protocol,
             path: info.path.to_owned(),
@@ -419,26 +431,40 @@ impl Inner {
         request: InFlight,
         decoded: Decoded,
     ) -> Result<IngestOutcome, IngestError> {
-        let workspace = request.scope.workspace_id();
-        let seq = self.reserve(decoded.operations);
-        let mut placed = self.place(&request, seq, decoded.candidates).await?;
-        placed.extend(decoded.dropped.into_iter().map(Placed::Dropped));
-        let outcome = self.commit(request, seq, placed, decoded.feedback).await?;
-        tracing::debug!(
-            %workspace,
-            accepted = outcome.accepted,
-            rejected = outcome.rejected,
-            duplicates = outcome.duplicates,
-            deferred = outcome.deferred,
-            feedback = outcome.feedback,
-            "LangSmith batch ingested"
-        );
-        Ok(outcome)
+        let span = request.span.clone();
+        async move {
+            let seq = self.reserve(decoded.operations);
+            let mut placed = self.place(&request, seq, decoded.candidates).await?;
+            placed.extend(decoded.dropped.into_iter().map(Placed::Dropped));
+            let outcome = self.commit(request, seq, placed, decoded.feedback).await?;
+            tracing::debug!(
+                accepted = outcome.accepted,
+                rejected = outcome.rejected,
+                duplicates = outcome.duplicates,
+                deferred = outcome.deferred,
+                feedback = outcome.feedback,
+                "LangSmith batch ingested"
+            );
+            Ok(outcome)
+        }
+        .instrument(span)
+        .await
     }
 
     /// Places, commits and acknowledges a single-operation request,
     /// answering an operation that cannot be stored with an error.
     async fn ingest_single(
+        &self,
+        request: InFlight,
+        candidate: Candidate,
+    ) -> Result<(), IngestError> {
+        let span = request.span.clone();
+        async move { self.ingest_single_in_span(request, candidate).await }
+            .instrument(span)
+            .await
+    }
+
+    async fn ingest_single_in_span(
         &self,
         request: InFlight,
         candidate: Candidate,
