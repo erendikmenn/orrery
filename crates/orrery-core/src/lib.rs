@@ -14,6 +14,7 @@ pub mod filter;
 pub mod ids;
 pub mod json;
 pub mod langsmith_filter;
+pub mod metrics;
 pub mod page;
 pub mod patch;
 pub mod query;

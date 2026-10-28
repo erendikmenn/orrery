@@ -9,6 +9,7 @@ doc-valid-idents = [
     "DataFusion",
     "LangSmith",
     "OpenInference",
+    "OpenMetrics",
     "OpenRouter",
     "OpenTelemetry",
     "PostgreSQL",
