@@ -93,6 +93,25 @@ fn grpc_message(mut frame: Bytes) -> Result<(Bytes, bool), IngestError> {
     Ok((frame, compressed))
 }
 
+/// Bytes a decoded body of `decoded` bytes takes while it is decoded and
+/// normalized, on top of the raw body: the decoded text, the decoded
+/// messages (protobuf slices the text; a JSON tree takes several times
+/// it) and the normalized events (about twice the text: payloads and raw
+/// attributes). Capped at twice the decoded limit, which the memory
+/// budget always holds on top of the largest body (configuration
+/// invariant), so a request within the limits is never refused for its
+/// estimate; at least the two copies already reserved while decoding.
+fn decoding_bytes(decoded: usize, format: OtlpFormat, max_decoded: usize) -> usize {
+    let factor = match format {
+        OtlpFormat::Protobuf => 4,
+        OtlpFormat::Json => 6,
+    };
+    decoded
+        .saturating_mul(factor)
+        .min(max_decoded.saturating_mul(2))
+        .max(decoded.saturating_mul(2))
+}
+
 /// A decoded request: its spans, normalized, in order, and the spans its
 /// JSON body could not express.
 struct Decoded {
@@ -211,14 +230,14 @@ impl Inner {
             held,
         )
         .await?;
-        if format == OtlpFormat::Json {
-            // The JSON tree takes several times its text while it is
-            // converted.
-            request
-                .reservation
-                .ensure(held.saturating_add(body.len().saturating_mul(4)))
-                .await?;
-        }
+        request
+            .reservation
+            .ensure(held.saturating_add(decoding_bytes(
+                body.len(),
+                format,
+                self.config.body.max_decoded_bytes,
+            )))
+            .await?;
         let decoded = blocking(move || decode(&body, format)).await?;
         let json_rejected: usize = decoded.json_rejected.iter().map(|r| r.count).sum();
         let total = decoded.spans.len() + json_rejected;
@@ -428,6 +447,25 @@ mod tests {
         ] {
             assert!(matches!(grpc_message(bad), Err(IngestError::Unreadable(_))));
         }
+    }
+
+    #[test]
+    fn decoding_reservations_stay_within_the_configured_bound() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(
+            decoding_bytes(MIB, OtlpFormat::Protobuf, 256 * MIB),
+            4 * MIB
+        );
+        assert_eq!(decoding_bytes(MIB, OtlpFormat::Json, 256 * MIB), 6 * MIB);
+        // A body near the decoded limit reserves at most twice the limit.
+        assert_eq!(
+            decoding_bytes(200 * MIB, OtlpFormat::Json, 256 * MIB),
+            512 * MIB
+        );
+        assert_eq!(
+            decoding_bytes(256 * MIB, OtlpFormat::Protobuf, 256 * MIB),
+            512 * MIB
+        );
     }
 
     #[test]
