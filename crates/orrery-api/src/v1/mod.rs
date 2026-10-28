@@ -1,15 +1,16 @@
 //! orrery's own API, mounted at `/api/v1` (`api/openapi.yaml`).
 //!
 //! Every operation of the contract is routed: implemented ones by their
-//! handlers, the others (the next milestones' feedback, datasets,
-//! experiments, evaluators, rules, annotation queues, credentials and the
-//! worker API) by [`not_implemented`], which answers 501 with an `Error`
+//! handlers, the others (the next milestones' datasets, experiments,
+//! evaluators, rules, annotation queues, credentials and the worker API)
+//! by [`not_implemented`], which answers 501 with an `Error`
 //! body. [`operations`] lists them all, so a test can hold the router to
 //! the contract. Unknown paths under the prefix are 404, known paths with
 //! another method 405, both with an `Error` body.
 
 pub mod api_keys;
 pub mod extract;
+pub mod feedback;
 pub mod model_prices;
 pub mod projects;
 pub mod runs;
@@ -123,11 +124,11 @@ fn table() -> Routes {
             threads::get,
         )
         .serve(get, "/projects/{project_id}/stats", projects::stats)
-        .later(get, "/feedback")
-        .later(post, "/feedback")
-        .later(get, "/feedback/{feedback_id}")
-        .later(patch, "/feedback/{feedback_id}")
-        .later(delete, "/feedback/{feedback_id}")
+        .serve(get, "/feedback", feedback::list)
+        .serve(post, "/feedback", feedback::create)
+        .serve(get, "/feedback/{feedback_id}", feedback::get)
+        .serve(patch, "/feedback/{feedback_id}", feedback::update)
+        .serve(delete, "/feedback/{feedback_id}", feedback::delete)
         .later(get, "/feedback-configs")
         .later(put, "/feedback-configs/{feedback_key}")
         .later(delete, "/feedback-configs/{feedback_key}")

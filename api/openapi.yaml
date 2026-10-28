@@ -631,7 +631,17 @@ paths:
       tags: [Feedback]
       operationId: createFeedback
       summary: Create feedback
-      description: Idempotent by `id` when the client supplies one.
+      description: >-
+        Idempotent by `id` when the client supplies one: re-sending an id
+        rewrites the entry, keeping its target and creation time. A run
+        need not be stored yet (its feedback is found through it once it
+        is); every project the body names must exist. Feedback on a key
+        with a feedback config must fit it (a continuous score within
+        `min` and `max`, a categorical score equal to a category's value
+        and a value equal to a category's label or value) and carry
+        exactly that config if it carries one; else 400. The first
+        feedback of a key without a config that carries one sets the
+        key's config.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -651,6 +661,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /feedback/{feedback_id}:
     parameters:
       - name: feedback_id
@@ -679,6 +691,7 @@ paths:
       tags: [Feedback]
       operationId: updateFeedback
       summary: Update feedback
+      description: The result must fit the key's feedback config, if any (else 400).
       requestBody:
         required: true
         content:

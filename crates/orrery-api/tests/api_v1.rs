@@ -1224,3 +1224,88 @@ async fn api_keys_are_shown_once_listed_and_revoked_at_once() {
     }
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_of_another_workspace_is_not_found() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let run = orrery_core::ids::RunId::new_v7();
+    let created = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/feedback",
+            key,
+            Some(&json!({"run_id": run, "key": "correctness", "score": 1})),
+        ),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_owned();
+    assert_eq!(created.body["target"], "run");
+    assert_eq!(created.body["source_type"], "api");
+
+    let org = f.pg.meta.organizations().create("other").await.unwrap();
+    let workspace =
+        f.pg.meta
+            .workspaces()
+            .create(org.id, "other")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let other =
+        f.pg.meta
+            .api_keys()
+            .create(&workspace.scope(), "other", None)
+            .await
+            .unwrap()
+            .key
+            .expose()
+            .clone();
+    let other = Some(other.as_str());
+    let uri = format!("/api/v1/feedback/{id}");
+    for (method, body) in [
+        (Method::GET, None),
+        (Method::PATCH, Some(json!({"score": 0}))),
+        (Method::DELETE, None),
+    ] {
+        let answer = send(&router, request(method.clone(), &uri, other, body.as_ref())).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method}");
+    }
+    let listed = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/feedback?run_id={run}"),
+            other,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(listed.body["items"], json!([]));
+    // Its project ids name nothing here either.
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "default")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/feedback",
+            other,
+            Some(&json!({"project_id": project, "key": "summary"})),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.body["score"], 1.0);
+    f.drop().await;
+}

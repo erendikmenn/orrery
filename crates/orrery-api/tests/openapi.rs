@@ -785,6 +785,150 @@ async fn every_response_matches_the_contract() {
         );
     }
 
+    // Feedback: on a run (setting its key's config), a thread, the
+    // project; then reads, lists, a change and a delete.
+    let created = r
+        .ok(
+            post.clone(),
+            "/feedback",
+            "/feedback",
+            Some(&json!({
+                "run_id": root, "trace_id": root, "key": "correctness", "score": 0.5,
+                "value": "ok", "comment": "c", "correction": {"answer": 1},
+                "source_type": "model", "source_run_id": child,
+                "feedback_config": {"type": "continuous", "min": 0, "max": 1},
+                "extra": {"error": false},
+            })),
+        )
+        .await;
+    assert_eq!(created["project_id"], project.as_str());
+    assert_eq!(created["feedback_config"]["max"], 1.0);
+    let feedback = created["id"].as_str().unwrap().to_owned();
+    r.ok(
+        post.clone(),
+        "/feedback",
+        "/feedback",
+        Some(&json!({"project_id": project, "thread_id": "t-1", "key": "thread", "score": true})),
+    )
+    .await;
+    r.ok(
+        post.clone(),
+        "/feedback",
+        "/feedback",
+        Some(&json!({"project_id": project, "key": "summary", "score": 1})),
+    )
+    .await;
+    for (body, status) in [
+        (
+            json!({"run_id": root, "key": "correctness", "score": 2}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({"key": "orphan"}), StatusCode::BAD_REQUEST),
+        (
+            json!({"project_id": missing, "key": "summary"}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), "/feedback", "/feedback", Some(&body))
+                .await,
+            status,
+            "{body}"
+        );
+    }
+    let page = r
+        .ok(
+            get.clone(),
+            "/feedback",
+            &format!("/feedback?project_id={project}&limit=2"),
+            None,
+        )
+        .await;
+    let next = page["next_cursor"].as_str().unwrap();
+    let rest = r
+        .ok(
+            get.clone(),
+            "/feedback",
+            &format!("/feedback?project_id={project}&limit=2&cursor={next}"),
+            None,
+        )
+        .await;
+    assert_eq!(rest["items"].as_array().unwrap().len(), 1);
+    for query in [
+        format!("run_id={root}&key=correctness&source_type=model"),
+        format!("trace_id={root}"),
+        format!("project_id={project}&thread_id=t-1"),
+    ] {
+        let found = r
+            .ok(
+                get.clone(),
+                "/feedback",
+                &format!("/feedback?{query}"),
+                None,
+            )
+            .await;
+        assert_eq!(found["items"].as_array().unwrap().len(), 1, "{query}");
+    }
+    assert_eq!(
+        r.status(get.clone(), "/feedback", "/feedback?key=correctness", None)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let route = "/feedback/{feedback_id}";
+    r.ok(get.clone(), route, &format!("/feedback/{feedback}"), None)
+        .await;
+    assert_eq!(
+        r.status(get.clone(), route, &format!("/feedback/{missing}"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    let changed = r
+        .ok(
+            patch.clone(),
+            route,
+            &format!("/feedback/{feedback}"),
+            Some(&json!({"score": 1, "comment": null})),
+        )
+        .await;
+    assert_eq!(changed["comment"], Value::Null);
+    for (uri, body, status) in [
+        (
+            format!("/feedback/{feedback}"),
+            json!({"score": 3}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/feedback/{missing}"),
+            json!({"score": 1}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(
+            r.status(patch.clone(), route, &uri, Some(&body)).await,
+            status
+        );
+    }
+    assert_eq!(
+        r.status(
+            delete.clone(),
+            route,
+            &format!("/feedback/{feedback}"),
+            None
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(
+            delete.clone(),
+            route,
+            &format!("/feedback/{feedback}"),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+
     // Every operation of a later milestone answers 501.
     for operation in orrery_api::v1::operations() {
         if operation.implemented {
