@@ -346,6 +346,14 @@ macro_rules! revision_columns {
 /// `example_revisions_order_idx` as of an older one), then the page's rows
 /// by primary key.
 ///
+/// The second step joins on the example id and version only: an example
+/// never moves to another dataset, so they name one revision, and without
+/// a condition on the dataset no index that starts with it can serve the
+/// join. With one, a dataset written since `example_revisions` was last
+/// analyzed (whose rows the planner then estimates at one) was joined
+/// through such an index, reading all of the dataset's revisions for
+/// every row of the page.
+///
 /// `$1` is the workspace, `$2` the dataset, `$3` the ids, `$4` the splits,
 /// `$5` the metadata, `$6` the version; `$versions` selects the revisions
 /// valid at `$6`, `$metadata` filters by `$5` (or only names it, so an
@@ -363,7 +371,7 @@ macro_rules! example_page {
             ") SELECT ",
             revision_columns!(),
             " FROM page p JOIN example_revisions r ON r.example_id = p.example_id \
-             AND r.dataset_id = $2 AND r.version_from = p.version_from \
+             AND r.version_from = p.version_from \
              WHERE r.workspace_id = $1 \
              ORDER BY p.example_created_at DESC, p.example_id DESC"
         )
@@ -802,5 +810,107 @@ mod tests {
         );
         let stored = column.0.into_iter().next().unwrap();
         assert_eq!(stored.1.named(stored.0), attachment);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn pages_of_a_dataset_written_since_the_last_analyze_read_rows_by_key() {
+        let db = crate::testing::TestDatabase::create().await;
+        let meta = &db.meta;
+        let organization = meta.organizations().create("org").await.unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let scope = meta
+            .workspaces()
+            .create(organization.id, "ws")
+            .await
+            .unwrap()
+            .scope();
+        let mut datasets = Vec::new();
+        for name in ["analyzed", "fresh"] {
+            let dataset = meta
+                .datasets()
+                .create(
+                    &scope,
+                    crate::NewDataset {
+                        name: name.to_owned(),
+                        ..crate::NewDataset::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .id;
+            let changes = (0..2_000)
+                .map(|_| {
+                    ExampleChange::Create(NewExample {
+                        id: ExampleId::new_v7(),
+                        created_at: None,
+                        inputs: ExampleValue::Inline("{}".to_owned()),
+                        outputs: None,
+                        metadata: Map::new(),
+                        splits: vec!["base".to_owned()],
+                        source_run_id: None,
+                        attachments: BTreeMap::new(),
+                    })
+                })
+                .collect();
+            meta.examples()
+                .write(
+                    &scope,
+                    vec![DatasetWrite {
+                        dataset_id: dataset,
+                        changes,
+                    }],
+                )
+                .await
+                .unwrap();
+            if name == "analyzed" {
+                sqlx::query("ANALYZE example_revisions")
+                    .execute(meta.pool())
+                    .await
+                    .unwrap();
+            }
+            datasets.push(dataset);
+        }
+        // The statistics know nothing of the fresh dataset: the planner
+        // estimates its rows at one.
+        let plan: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN {}",
+            page_sql(true, false, PageKind::Offset)
+        )))
+        .bind(scope.workspace_id().as_uuid())
+        .bind(datasets[1].as_uuid())
+        .bind(None::<Vec<Uuid>>)
+        .bind(None::<Vec<String>>)
+        .bind(None::<Json<Map<String, Value>>>)
+        .bind(1_i64)
+        .bind(0_i64)
+        .bind(1_000_i64)
+        .fetch_all(meta.pool())
+        .await
+        .unwrap();
+        let plan: Vec<String> = plan.into_iter().map(|(line,)| line).collect();
+        let text = plan.join("\n");
+        assert!(
+            text.contains("example_revisions_pkey")
+                && !text.contains("example_revisions_dataset_idx"),
+            "{text}"
+        );
+        let page = meta
+            .examples()
+            .list(
+                &scope,
+                datasets[1],
+                (1, true),
+                &ExampleFilter::default(),
+                ExamplePaging::Offset {
+                    offset: 0,
+                    limit: 1_000,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1_000);
+        assert!(page.items.iter().all(|e| e.dataset_id == datasets[1]));
+        db.drop().await;
     }
 }

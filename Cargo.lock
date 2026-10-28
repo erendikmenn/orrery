@@ -1890,6 +1890,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "orrery-core",
+ "orrery-meta",
  "serde",
  "serde_json",
  "sqlx",

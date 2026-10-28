@@ -22,6 +22,9 @@ uuid.workspace = true
 testing = []
 
 [dev-dependencies]
+# The crate's own tests that need Postgres use its test databases
+# (`testing`).
+orrery-meta = { path = ".", features = ["testing"] }
 tokio.workspace = true
 
 [lints]

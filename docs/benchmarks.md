@@ -750,6 +750,19 @@ run before took 37 s on a busy machine).
   rows by primary key, so neither a sort nor skipped rows touch the table
   (`EXPLAIN`: `Index Only Scan`, `Heap Fetches: 0`). A split filter is
   checked in the index; a metadata filter reads the rows it tests.
+- **Fresh datasets.** The benchmark measures after a `VACUUM ANALYZE`.
+  Until autovacuum analyzes `example_revisions` again (after 10 % of the
+  table changed), the planner estimates a dataset written since at one
+  row. The rows of a page were first joined back with a condition on the
+  dataset too, which let the planner serve that join from
+  `example_revisions_dataset_idx` and read all of the dataset's revisions
+  for every row of the page: 681 ms instead of 3.5 ms for a page of
+  1,000 of a fresh 20,000-example dataset next to 300,000 analyzed
+  revisions, so reading the whole dataset grew quadratically (a review
+  measured 14.8 s instead of 0.6 s for 20,000 examples in offset pages
+  of 100). The join now names the example and version only (an example
+  never changes dataset), which only the primary key serves; a test of
+  `orrery-meta` checks the plan of a fresh dataset.
 - **What is left.** An offset still walks the index entries before it
   (10 ms at 99,900, linear), so a LangSmith `list_examples` over all of a
   100,000-example dataset in pages of 100 costs about 5 s of queries in
