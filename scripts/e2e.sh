@@ -6,6 +6,11 @@
 # waits for /healthz, runs the pytest tests marked `e2e` (extra arguments are
 # passed to pytest), then the JS SDK tests in js/e2e.
 #
+# A second orrery on the same stores requires API keys (`--auth api-key`),
+# for the tests that need authentication on: it gets a fresh workspace and
+# key from `orrery admin`, and a URL signing key generated here, which the
+# tests use to mint an expired attachment URL.
+#
 # Tests that call an LLM read OPENROUTER_API_KEY from the environment and skip
 # cleanly when it is not set.
 set -euo pipefail
@@ -16,8 +21,12 @@ port="${ORRERY_E2E_PORT:-18484}"
 grpc_port="${ORRERY_E2E_GRPC_PORT:-14317}"
 endpoint="http://127.0.0.1:${port}"
 grpc_endpoint="127.0.0.1:${grpc_port}"
+auth_port="${ORRERY_E2E_AUTH_PORT:-18485}"
+auth_grpc_port="${ORRERY_E2E_AUTH_GRPC_PORT:-14318}"
+auth_endpoint="http://127.0.0.1:${auth_port}"
 log_dir="target/e2e"
 log_file="${log_dir}/orrery.log"
+auth_log_file="${log_dir}/orrery-auth.log"
 
 docker compose -f deploy/docker-compose.yml up -d --wait
 cargo build --locked -p orrery-server
@@ -26,24 +35,53 @@ mkdir -p "${log_dir}"
 ./target/debug/orrery --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "${grpc_endpoint}" >"${log_file}" 2>&1 &
 orrery_pid=$!
-trap 'kill "${orrery_pid}" 2>/dev/null || true; wait "${orrery_pid}" 2>/dev/null || true' EXIT
+auth_pid=""
+stop() {
+  for pid in "${orrery_pid}" "${auth_pid}"; do
+    if [[ -n "${pid}" ]]; then
+      kill "${pid}" 2>/dev/null || true
+      wait "${pid}" 2>/dev/null || true
+    fi
+  done
+}
+trap stop EXIT
 
-healthy=false
-for _ in $(seq 1 100); do
-  if curl -fsS "${endpoint}/healthz" >/dev/null 2>&1; then
-    healthy=true
-    break
-  fi
-  if ! kill -0 "${orrery_pid}" 2>/dev/null; then
-    break
-  fi
-  sleep 0.1
-done
-if [[ "${healthy}" != true ]]; then
-  echo "orrery did not become healthy at ${endpoint}; log follows:" >&2
-  cat "${log_file}" >&2
+# Waits for /healthz of the process `pid` at `url`, else prints `log`.
+wait_healthy() {
+  local url="$1" pid="$2" log="$3"
+  for _ in $(seq 1 100); do
+    if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
+      return 0
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  echo "orrery did not become healthy at ${url}; log follows:" >&2
+  cat "${log}" >&2
   exit 1
-fi
+}
+wait_healthy "${endpoint}" "${orrery_pid}" "${log_file}"
+
+# The authenticated process: a fresh workspace of the default organization
+# (which the first process created) and a key of it.
+json_field() {
+  python3 -c "import json, sys; print(json.load(sys.stdin)['$1'])"
+}
+workspace_id="$(./target/debug/orrery admin create-workspace \
+  --name "e2e-auth-$(date +%s)-$$" 2>>"${auth_log_file}" | json_field id)"
+api_key="$(./target/debug/orrery admin create-api-key --workspace "${workspace_id}" \
+  --name e2e 2>>"${auth_log_file}" | json_field key)"
+signing_key="$(head -c 32 /dev/urandom | base64)"
+ORRERY_URL_SIGNING_KEY="${signing_key}" ./target/debug/orrery --role all --auth api-key \
+  --migrate false --listen "127.0.0.1:${auth_port}" \
+  --otlp-grpc-listen "127.0.0.1:${auth_grpc_port}" >>"${auth_log_file}" 2>&1 &
+auth_pid=$!
+wait_healthy "${auth_endpoint}" "${auth_pid}" "${auth_log_file}"
+export ORRERY_E2E_AUTH_ENDPOINT="${auth_endpoint}"
+export ORRERY_E2E_API_KEY="${api_key}"
+export ORRERY_E2E_URL_SIGNING_KEY="${signing_key}"
 
 ORRERY_E2E_ENDPOINT="${endpoint}" ORRERY_E2E_OTLP_GRPC_ENDPOINT="${grpc_endpoint}" \
   uv run --directory python --locked pytest -m e2e "$@"
