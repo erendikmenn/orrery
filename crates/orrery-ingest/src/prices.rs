@@ -7,13 +7,38 @@
 //! count and newest `created_at`) changes, checked every
 //! [`crate::IngestConfig::price_refresh_interval`], and at once when this
 //! process adds a price ([`crate::Ingest::reload_prices`]).
+//!
+//! A reload reads the rows created since shortly before the newest one
+//! loaded and compiles only those it does not hold ([`PriceBook::with`]);
+//! when the book then holds fewer rows than the table, it reads and
+//! compiles every row. Patterns compile on the blocking pool, never on a
+//! runtime worker.
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use orrery_core::pricing::PriceBook;
+use orrery_core::pricing::{ModelPrice, PriceBook};
 use orrery_meta::{MetaError, MetaStore, PriceTableVersion};
 use tokio::sync::{Mutex, Notify};
+
+/// How long before the newest loaded row a reload looks for rows it does
+/// not hold: a row's `created_at` is its transaction's start, so rows
+/// may commit out of that order, but not minutes apart.
+const RELOAD_OVERLAP_MICROS: i64 = 10 * 60 * 1_000_000;
+
+/// Builds `book` with `rows` added (`None`: a book of `rows` alone) on
+/// the blocking pool: compiling patterns takes CPU time.
+async fn build(
+    book: Option<Arc<PriceBook>>,
+    rows: Vec<ModelPrice>,
+) -> Result<PriceBook, MetaError> {
+    tokio::task::spawn_blocking(move || match book {
+        Some(book) => book.with(rows),
+        None => PriceBook::new(rows),
+    })
+    .await
+    .map_err(|_| MetaError::Corrupt("compiling the model prices failed"))
+}
 
 /// The cached price book and the fingerprint it was loaded at.
 #[derive(Debug)]
@@ -64,8 +89,23 @@ impl PriceCache {
         // The fingerprint is read first: a row added during the load makes
         // the next refresh load again.
         let current = self.meta.model_prices().version().await?;
-        let rows = self.meta.model_prices().all().await?;
-        let book = Arc::new(PriceBook::new(rows));
+        let prices = self.meta.model_prices();
+        let mut book = None;
+        if let Some(newest) = version.and_then(|loaded| loaded.newest) {
+            let since = newest.saturating_add_micros(-RELOAD_OVERLAP_MICROS);
+            let added = prices.created_since(since).await?;
+            let grown = build(Some(self.book()), added).await?;
+            // A row committed late, outside the overlap, is missed:
+            // then every row is read.
+            if i64::try_from(grown.built_from()).unwrap_or(i64::MAX) >= current.rows {
+                book = Some(grown);
+            }
+        }
+        let book = match book {
+            Some(book) => book,
+            None => build(None, prices.all().await?).await?,
+        };
+        let book = Arc::new(book);
         let loaded = book.len();
         if let Ok(mut held) = self.book.write() {
             *held = book;

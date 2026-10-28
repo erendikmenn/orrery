@@ -159,6 +159,21 @@ impl<'a> ModelPrices<'a> {
         rows.into_iter().map(ModelPrice::try_from).collect()
     }
 
+    /// The rows created at or after `since`, of every workspace and the
+    /// global ones: what a reload of the price cache adds to the rows it
+    /// holds.
+    pub async fn created_since(&self, since: Timestamp) -> Result<Vec<ModelPrice>, MetaError> {
+        let rows: Vec<PriceRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            price_columns!(),
+            " FROM model_prices WHERE created_at >= $1 ORDER BY created_at, id"
+        ))
+        .bind(since.to_datetime())
+        .fetch_all(self.pool)
+        .await?;
+        rows.into_iter().map(ModelPrice::try_from).collect()
+    }
+
     /// The table's fingerprint, read without the rows.
     pub async fn version(&self) -> Result<PriceTableVersion, MetaError> {
         let (rows, newest): (i64, Option<DateTime<Utc>>) =

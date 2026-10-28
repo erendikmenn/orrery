@@ -8,7 +8,7 @@
 //! are added, never changed, so a [`PriceBook`] built from every row
 //! prices an event exactly as of its receive time, live or replayed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, RwLock};
 
@@ -22,8 +22,12 @@ use crate::usage::{CostUsage, TokenUsage, Usd, counts_toward_totals};
 
 /// The longest model pattern accepted.
 pub const MAX_PATTERN_LEN: usize = 512;
-/// The most compiled memory one pattern may take.
-const PATTERN_SIZE_LIMIT: usize = 1 << 20;
+/// The most memory one pattern may take compiled, and again for the cache
+/// its matching builds: every ingest process holds every row of every
+/// workspace, so a row must stay small. Literal patterns of model names
+/// take a few KiB; Unicode classes take more (`^\w+-\d+$` 64 KiB); 1 MiB
+/// allowed a pattern of `\w` repetitions that took 1.1 MB per row.
+const PATTERN_SIZE_LIMIT: usize = 128 * 1024;
 /// The largest price accepted, in USD per million tokens.
 pub const MAX_USD_PER_MILLION: i128 = 1_000_000;
 /// The most token types one breakdown may price.
@@ -282,11 +286,26 @@ const MAX_MEMO_ENTRIES: usize = 16_384;
 
 type MemoKey = (WorkspaceId, Option<String>, String);
 
+/// `prices` with their compiled patterns; a row whose pattern does not
+/// compile is left out.
+fn compiled(prices: Vec<ModelPrice>) -> Vec<(ModelPrice, Regex)> {
+    prices
+        .into_iter()
+        .filter_map(|price| {
+            let regex = compile_pattern(&price.model_pattern).ok()?;
+            Some((price, regex))
+        })
+        .collect()
+}
+
 /// Every price row, compiled and ordered for lookups.
 pub struct PriceBook {
     /// The rows, best first within a scope: highest priority, newest
     /// `valid_from`, newest `created_at`, greatest id.
     rows: Vec<(ModelPrice, Regex)>,
+    /// The ids of the rows it was built from, also of those whose
+    /// pattern did not compile.
+    ids: HashSet<ModelPriceId>,
     /// Positions of the global rows, in order.
     global: Vec<u32>,
     /// Positions of each workspace's rows, in order.
@@ -313,15 +332,43 @@ impl Default for PriceBook {
 
 impl PriceBook {
     /// A book of `prices`. A row whose pattern does not compile (only
-    /// possible for rows written around orrery's validation) is left out.
+    /// possible for rows written around orrery's validation, or under an
+    /// earlier, larger size limit) is left out.
     pub fn new(prices: Vec<ModelPrice>) -> Self {
-        let mut rows: Vec<(ModelPrice, Regex)> = prices
+        let ids = prices.iter().map(|price| price.id).collect();
+        Self::of_rows(compiled(prices), ids)
+    }
+
+    /// This book with `prices` added, compiling only those (rows the
+    /// book holds already are skipped): rows are only ever added, so a
+    /// reload compiles the new ones alone.
+    #[must_use]
+    pub fn with(&self, prices: Vec<ModelPrice>) -> Self {
+        let new: Vec<ModelPrice> = prices
             .into_iter()
-            .filter_map(|price| {
-                let regex = compile_pattern(&price.model_pattern).ok()?;
-                Some((price, regex))
-            })
+            .filter(|price| !self.ids.contains(&price.id))
             .collect();
+        let mut ids = self.ids.clone();
+        ids.extend(new.iter().map(|price| price.id));
+        // A compiled pattern is shared by its clones.
+        let mut rows = self.rows.clone();
+        rows.extend(compiled(new));
+        Self::of_rows(rows, ids)
+    }
+
+    /// Number of rows the book was built from, also those whose pattern
+    /// did not compile (which [`Self::len`] does not count).
+    pub fn built_from(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Whether the book holds the row `id` (also when its pattern did
+    /// not compile).
+    pub fn contains(&self, id: ModelPriceId) -> bool {
+        self.ids.contains(&id)
+    }
+
+    fn of_rows(mut rows: Vec<(ModelPrice, Regex)>, ids: HashSet<ModelPriceId>) -> Self {
         rows.sort_by(|(a, _), (b, _)| {
             b.priority
                 .cmp(&a.priority)
@@ -342,6 +389,7 @@ impl PriceBook {
         }
         Self {
             rows,
+            ids,
             global,
             by_workspace,
             memo: RwLock::new(HashMap::new()),
@@ -626,6 +674,37 @@ mod tests {
         // Look-around is not supported; a huge repetition is too large.
         assert_eq!(error("a(?=b)"), Some(PatternError::Invalid));
         assert_eq!(error("(\\w{1000}){1000}"), Some(PatternError::Invalid));
+        // Patterns of model names stay far below the size limit; a
+        // repetition of Unicode classes does not.
+        for pattern in [r"^\w+-\d+(-\d{4}-\d{2}-\d{2})?$", "(?i)^claude-.*sonnet"] {
+            assert!(compile_pattern(pattern).is_ok(), "{pattern}");
+        }
+        assert_eq!(error(r"(\w+){20}yzN"), Some(PatternError::Invalid));
+    }
+
+    #[test]
+    fn books_grow_by_compiling_only_new_rows() {
+        let workspace = WorkspaceId::new_v7();
+        let first = price("^gpt-4o$");
+        let mut second = price("^gpt-4o$");
+        second.priority = 5;
+        second.input = UsdPerMillion::parse("9").unwrap();
+        let book = PriceBook::new(vec![first.clone()]);
+        let grown = book.with(vec![first.clone(), second.clone()]);
+        assert_eq!((book.len(), grown.len(), grown.built_from()), (1, 2, 2));
+        let broken = grown.with(vec![price("(unclosed")]);
+        assert_eq!((broken.len(), broken.built_from()), (2, 3));
+        assert!(grown.contains(first.id) && grown.contains(second.id));
+        let query = PriceQuery {
+            workspace_id: workspace,
+            model: "gpt-4o",
+            provider: None,
+            start_time: Timestamp::now(),
+            received_at: Timestamp::now(),
+        };
+        let whole = PriceBook::new(vec![second.clone(), first]);
+        assert_eq!(grown.find(&query), whole.find(&query));
+        assert_eq!(grown.find(&query).map(|p| p.id), Some(second.id));
     }
 
     #[test]

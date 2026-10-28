@@ -691,7 +691,10 @@ appends changed events next to the originals.
     matches only NULL), and whose `model_pattern` matches the model: a
     regular expression in the syntax of Rust's `regex` crate (RE2-like: no
     look-around or backreferences, linear-time matching), searched anywhere
-    in the name, so `^…$` anchors it.
+    in the name, so `^…$` anchors it. A pattern may take at most 128 KiB
+    compiled (literal names take a few KiB, `^\w+-\d+$` 64 KiB; Unicode
+    classes repeated many times exceed it), since every ingest process
+    holds every row.
   - **Choice:** any workspace row wins over every global row; then the
     highest `priority`, the newest `valid_from`, the newest `created_at`,
     the greatest id.
@@ -719,7 +722,10 @@ appends changed events next to the originals.
     it), reloads it at once when it adds a row itself, and checks every
     30 s whether the table changed (row count and newest `created_at`),
     so a row added through another process applies there within about
-    30 s; events received meanwhile are priced without it.
+    30 s; events received meanwhile are priced without it. A reload reads
+    the rows created since ten minutes before the newest one it holds and
+    compiles only the new ones (all rows when it then holds fewer than
+    the table), on the blocking pool.
   - Price changes never rewrite stored costs; a repricing replay into
     fresh tables does ([8.4](#84-raw-event-archive)).
 - **Default prices:** global rows of `source` `seed` (migration
