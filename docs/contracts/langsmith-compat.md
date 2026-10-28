@@ -913,7 +913,11 @@ fields (a run whose end arrived before its start; every OTLP run stores no
   `eq(metadata_value, "v")` and with comparisons of `feedback_score`
   (booleans as 1 and 0). Literal values are never repeated in errors.
 - **Order and pages.** By start time, newest first (`order: "asc"` for the
-  reverse), `limit` 1 to 100 (default 100), `cursors.next` until `null`.
+  reverse), `cursors.next` until `null`. `limit` is the page size, at most
+  100 (the default): a larger one, or 0, gives pages of 100. Both SDKs send
+  the caller's own limit unchanged (`client.py › list_runs` puts
+  `limit=500` in the body; JS `listRuns` likewise) and stop iterating at it
+  themselves, so it must not be refused.
 - **Rows.** `select` picks the `Run` fields; `id`, `name`, `run_type`,
   `start_time`, `trace_id` and `dotted_order` always come, and without
   `select` every field does. Payloads are complete (offloaded ones fetched
