@@ -2,18 +2,27 @@
 // section 12, tests 1 and 11 from JS): gzip-streamed multipart batches,
 // end_time sent as epoch milliseconds, and a lone UTF-16 surrogate.
 //
-// Runs are read back with the SDK's own readRun (GET /runs/{id}).
+// Runs are read back with the SDK's own readRun (GET /runs/{id}) and
+// listRuns (POST /runs/query), and through orrery's own API (/api/v1).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { getCurrentRunTree, traceable } from "langsmith/traceable";
 
 import {
+  endpoint,
   makeClient,
   recordMultipartRequests,
   skip,
   uniqueProject,
 } from "./helpers.mjs";
+
+/** GET /api/v1{path} of the orrery under test (local mode). */
+async function api(path) {
+  const response = await fetch(`${endpoint}/api/v1${path}`);
+  assert.equal(response.status, 200, `GET ${path}`);
+  return response.json();
+}
 
 const USAGE = { input_tokens: 7, output_tokens: 3, total_tokens: 10 };
 
@@ -76,6 +85,29 @@ test("nested runs stream as gzip multipart and read back", { skip }, async () =>
     assert.ok(run.end_time, `${run.name} has an end time`);
     assert.ok(Date.parse(run.end_time) >= Date.parse(run.start_time) - 1);
   }
+
+  // listRuns returns both, the child under its parent.
+  const listed = [];
+  for await (const run of client.listRuns({ projectName: project })) {
+    listed.push(run);
+  }
+  assert.deepEqual(listed.map((run) => run.id).sort(), [ids.root, ids.llm].sort());
+  const listedChild = listed.find((run) => run.id === ids.llm);
+  assert.equal(listedChild.dotted_order, child.dotted_order);
+  assert.equal(listedChild.total_tokens, 10);
+
+  // orrery's own API: the run detail and the trace tree.
+  const detail = await api(`/runs/${ids.llm}`);
+  assert.equal(detail.name, "fake-llm");
+  assert.deepEqual(detail.outputs.value.usage_metadata, USAGE);
+  const tree = await api(`/traces/${ids.root}`);
+  assert.deepEqual(
+    tree.runs.map((run) => [run.id, run.depth]),
+    [
+      [ids.root, 0],
+      [ids.llm, 1],
+    ],
+  );
 });
 
 test("a lone surrogate reads back as U+FFFD and streaming continues", { skip }, async () => {
@@ -118,4 +150,7 @@ test("a lone surrogate reads back as U+FFFD and streaming continues", { skip }, 
   const other = await client.readRun(ids.plain);
   assert.equal(other.name, "plain");
   assert.equal(other.status, "success");
+  const detail = await api(`/runs/${ids.cut}`);
+  assert.equal(detail.name, "cut\uFFFD");
+  assert.deepEqual(detail.inputs.value, { text: "\uFFFDtail" });
 });
