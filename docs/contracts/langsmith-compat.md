@@ -614,9 +614,22 @@ As implemented (served by the processes that serve the API, `all` and
   containment on `extra.metadata.dataset_version`, which `evaluate()`'s
   final PATCH writes). Pages are newest first; `limit` above 100 is 422.
 - A malformed session id or query value is 422, an unknown id 404 with a
-  `detail`. Creating with `reference_dataset_id` needs the dataset in the
-  workspace (404 otherwise). `extra.__progress` from a client is ignored on
-  create and on PATCH.
+  `detail`. Creating with `reference_dataset_id` needs a live dataset of
+  the workspace (404 otherwise, also for a deleted one) and makes the
+  project an experiment that records the dataset's latest version as its
+  `reference_dataset_version` (none while the dataset has no version).
+  `extra.__progress` from a client is ignored on create and on PATCH.
+- A PATCH whose `extra.metadata.dataset_version` is a time
+  (`evaluate()`'s final PATCH: the newest `modified_at` of the examples it
+  ran on, ISO 8601 or Python's `str(datetime)`) re-resolves an
+  experiment's `reference_dataset_version` to the newest version of its
+  dataset created at or before that time (unchanged when there is none,
+  or when the value is no time), and records the PATCH's time as
+  `extra.__progress.ended_at`: the SDK has ended the experiment, which
+  the derived experiment status uses
+  ([data-model.md 11](data-model.md#11-datasets-examples-and-experiments)).
+  An orrery API update of the metadata re-resolves the version too, but
+  marks no end.
 
 ## 6. Feedback (P1)
 
@@ -1021,8 +1034,9 @@ noted):
    <max example modified_at>, dataset_splits: ["base", …]}}}`. The SDKs do
    **not** set `end_time`; orrery derives "finished" from run activity and
    this PATCH ([data-model.md 11](data-model.md#11-datasets-examples-and-experiments)).
-   `extra.__progress` survives this PATCH (section 5). The PATCH can
-   arrive before the last batches of runs (the SDKs send runs from a
+   `extra.__progress` survives this PATCH (section 5), which re-resolves
+   the experiment's dataset version and records `__progress.ended_at`.
+   The PATCH can arrive before the last batches of runs (the SDKs send runs from a
    background queue), so the status rule does not trust it while a root
    run is open.
 9. Results stay client side (`ExperimentResults`); `client.flush()` /

@@ -3,10 +3,15 @@
 //! `GET /sessions/{id}`, `PATCH /sessions/{id}`, `DELETE /sessions/{id}`.
 //!
 //! A session is a project; `tenant_id` is its workspace. Creates answer
-//! 409 for a taken name unless `upsert=true`. A patch ignores the fields
-//! it sends as `null`, and replacing `extra` keeps orrery's `__progress`
-//! key, where creates store the SDK's experiment progress hints
-//! (`num_examples`, `num_repetitions`, `evaluator_keys`). Lists use
+//! 409 for a taken name unless `upsert=true`; one with a
+//! `reference_dataset_id` is an experiment on that live dataset, at its
+//! latest version. A patch ignores the fields it sends as `null`, and
+//! replacing `extra` keeps orrery's `__progress` key, where creates store
+//! the SDK's experiment progress hints (`num_examples`,
+//! `num_repetitions`, `evaluator_keys`). A patch that sets
+//! `extra.metadata.dataset_version` to a time (`evaluate()`'s last
+//! request) re-resolves an experiment's dataset version and marks it
+//! ended (`__progress.ended_at`). Lists use
 //! LangSmith's offset pagination (at most 100 per page) and answer an
 //! empty array, never 404. `include_stats` adds the project's totals over
 //! its whole history.
@@ -390,13 +395,16 @@ pub async fn update(
     if let Some(extra) = &mut extra {
         extra.remove(PROGRESS_KEY);
     }
-    let update = ProjectUpdate {
+    let mut update = ProjectUpdate {
         name: body.name,
         description: body.description.map_or(Patch::Unchanged, Patch::Set),
         extra,
         end_time: body.end_time.map_or(Patch::Unchanged, Patch::Set),
         ..ProjectUpdate::default()
     };
+    // `evaluate()`'s final PATCH sets the dataset version it ran on: the
+    // SDK has ended the experiment (the store marks experiments only).
+    update.mark_ended = update.dataset_version_time().is_some();
     let project = state
         .meta()
         .projects()

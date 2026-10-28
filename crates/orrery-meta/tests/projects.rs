@@ -627,3 +627,183 @@ async fn get_or_create_returns_one_project_under_concurrency() {
 
     db.drop().await;
 }
+
+/// A dataset whose versions were created at `times` (version 1 first).
+async fn dataset_at(db: &TestDb, scope: &WorkspaceScope, times: &[&str]) -> DatasetId {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name, latest_version) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(scope.workspace_id().as_uuid())
+    .bind(format!("ds-{}", Uuid::new_v4().simple()))
+    .bind(i64::try_from(times.len()).unwrap())
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    for (version, time) in (1_i64..).zip(times) {
+        sqlx::query(
+            "INSERT INTO dataset_versions (dataset_id, version, workspace_id, created_at) \
+             VALUES ($1, $2, $3, $4::timestamptz)",
+        )
+        .bind(id)
+        .bind(version)
+        .bind(scope.workspace_id().as_uuid())
+        .bind(*time)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    DatasetId::from_uuid(id)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn experiments_record_and_re_resolve_their_dataset_version() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let projects = db.meta.projects();
+    let dataset_id = dataset_at(
+        &db,
+        &scope,
+        &["2026-10-28T10:00:00.123Z", "2026-10-28T11:00:00.456Z"],
+    )
+    .await;
+    let experiment_on = |dataset_id, name: &str, extra: Value| NewProject {
+        experiment: Some(ExperimentDataset {
+            dataset_id,
+            version: None,
+        }),
+        extra: object(extra),
+        ..NewProject::named(name)
+    };
+
+    // Without a version, the dataset's latest one; none without versions.
+    let experiment = projects
+        .create(
+            &scope,
+            experiment_on(
+                dataset_id,
+                "e",
+                json!({"__progress": {"num_examples": 2, "num_repetitions": 3}}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(experiment.reference_dataset_version, Some(2));
+    assert_eq!(experiment.ended_at(), None);
+    let empty = dataset_at(&db, &scope, &[]).await;
+    let on_empty = projects
+        .create(&scope, experiment_on(empty, "on empty", json!({})))
+        .await
+        .unwrap();
+    assert_eq!(on_empty.reference_dataset_version, None);
+
+    // The SDK's final PATCH: metadata.dataset_version (Python's
+    // str(datetime) form) re-resolves the version and the end is marked,
+    // keeping the progress hints.
+    let ended = projects
+        .update(
+            &scope,
+            experiment.id,
+            ProjectUpdate {
+                extra: Some(object(json!({"metadata": {
+                    "dataset_version": "2026-10-28 10:30:00.000000+00:00",
+                    "revision_id": null,
+                }}))),
+                mark_ended: true,
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.reference_dataset_version, Some(1));
+    let ended_at = ended.ended_at().expect("the end is recorded");
+    assert!(ended_at >= experiment.created_at, "{ended_at:?}");
+    let progress = ended.progress().unwrap();
+    assert_eq!(progress["num_examples"], json!(2));
+    assert_eq!(progress["num_repetitions"], json!(3));
+    assert_eq!(ended.metadata().unwrap()["revision_id"], Value::Null);
+
+    // An exact version time (ISO 8601, as JS sends it) resolves to it; no
+    // time, or one before the first version, changes nothing.
+    for (version_text, expected) in [
+        ("2026-10-28T11:00:00.456Z", 2),
+        ("not a time", 2),
+        ("2026-10-28T09:00:00Z", 2),
+        ("2026-10-28T10:00:00.123Z", 1),
+    ] {
+        let updated = projects
+            .update(
+                &scope,
+                experiment.id,
+                ProjectUpdate {
+                    metadata: Some(object(json!({"dataset_version": version_text}))),
+                    ..ProjectUpdate::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            updated.reference_dataset_version,
+            Some(expected),
+            "{version_text}"
+        );
+        // The mark stays.
+        assert_eq!(updated.ended_at(), Some(ended_at));
+    }
+    // An explicit version wins over the re-resolution.
+    let explicit = projects
+        .update(
+            &scope,
+            experiment.id,
+            ProjectUpdate {
+                metadata: Some(object(
+                    json!({"dataset_version": "2026-10-28T10:00:00.123Z"}),
+                )),
+                reference_dataset_version: Some(2),
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(explicit.reference_dataset_version, Some(2));
+
+    // A tracing project gets no end mark and no version.
+    let tracing = projects
+        .create(&scope, NewProject::named("tracing"))
+        .await
+        .unwrap();
+    let updated = projects
+        .update(
+            &scope,
+            tracing.id,
+            ProjectUpdate {
+                extra: Some(object(
+                    json!({"metadata": {"dataset_version": "2026-10-28T11:00:00Z"}}),
+                )),
+                mark_ended: true,
+                ..ProjectUpdate::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.reference_dataset_version, None);
+    assert_eq!(updated.progress(), None);
+
+    // A deleted dataset takes no new experiment; its experiments stay.
+    sqlx::query("UPDATE datasets SET deleted_at = now() WHERE id = $1")
+        .bind(dataset_id.as_uuid())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = projects
+        .create(&scope, experiment_on(dataset_id, "late", json!({})))
+        .await
+        .unwrap_err();
+    assert!(err.violates(PROJECT_DATASET_CONSTRAINT), "{err}");
+    assert!(projects.get(&scope, experiment.id).await.unwrap().is_some());
+    db.drop().await;
+}

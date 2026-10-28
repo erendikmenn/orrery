@@ -61,9 +61,10 @@ pub use feedback_configs::{
 };
 pub use model_prices::{ModelPrices, NewModelPrice, PriceTableVersion};
 pub use projects::{
-    DEFAULT_PROJECT_NAME, ExperimentDataset, NewProject, PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT,
-    PROJECT_DATASET_VERSION_CONSTRAINT, PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project,
-    ProjectFilter, ProjectKind, ProjectUpdate, Projects,
+    DATASET_VERSION_KEY, DEFAULT_PROJECT_NAME, ENDED_AT_KEY, ExperimentDataset, NewProject,
+    PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,
+    PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project, ProjectFilter, ProjectKind,
+    ProjectUpdate, Projects,
 };
 pub use store::{MetaStore, PoolStats};
 pub use tenancy::{

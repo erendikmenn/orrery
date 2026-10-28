@@ -8,6 +8,7 @@
 //! live in the trace store.
 
 use chrono::{DateTime, Utc};
+use orrery_core::dataset::parse_time;
 use orrery_core::ids::{DatasetId, ProjectId, WorkspaceId, WorkspaceScope};
 use orrery_core::page::Page;
 use orrery_core::patch::Patch;
@@ -40,6 +41,13 @@ pub const PROJECT_DATASET_VERSION_CONSTRAINT: &str =
 /// (`docs/contracts/langsmith-compat.md` section 5). Replacing `extra`
 /// keeps the stored value and ignores one sent with the new `extra`.
 pub const PROGRESS_KEY: &str = "__progress";
+/// The key of [`PROGRESS_KEY`] where an update with
+/// [`ProjectUpdate::mark_ended`] records its time: the SDK has ended the
+/// experiment (`docs/contracts/data-model.md` section 11).
+pub const ENDED_AT_KEY: &str = "ended_at";
+/// The key of `extra.metadata` where the SDK records the dataset version
+/// an experiment ran on, as a time.
+pub const DATASET_VERSION_KEY: &str = "dataset_version";
 
 /// What a project holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,14 +113,34 @@ impl Project {
     pub const fn is_experiment(&self) -> bool {
         matches!(self.kind, ProjectKind::Experiment)
     }
+
+    /// The `metadata` object of `extra`, if it is one.
+    pub fn metadata(&self) -> Option<&Map<String, Value>> {
+        self.extra.get("metadata").and_then(Value::as_object)
+    }
+
+    /// The progress hints orrery keeps in `extra` ([`PROGRESS_KEY`]), if
+    /// it is an object.
+    pub fn progress(&self) -> Option<&Map<String, Value>> {
+        self.extra.get(PROGRESS_KEY).and_then(Value::as_object)
+    }
+
+    /// When the SDK ended the experiment ([`ENDED_AT_KEY`]).
+    pub fn ended_at(&self) -> Option<Timestamp> {
+        self.progress()
+            .and_then(|progress| progress.get(ENDED_AT_KEY))
+            .and_then(Value::as_str)
+            .and_then(parse_time)
+    }
 }
 
 /// The dataset an experiment runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExperimentDataset {
-    /// The dataset.
+    /// The dataset: a live dataset of the workspace.
     pub dataset_id: DatasetId,
-    /// The version it runs on, if known.
+    /// The version it runs on; the dataset's latest version when `None`
+    /// (none while the dataset has no version).
     pub version: Option<i64>,
 }
 
@@ -164,8 +192,35 @@ pub struct ProjectUpdate {
     pub end_time: Patch<Timestamp>,
     /// A new heartbeat TTL, or clear it.
     pub heartbeat_ttl_seconds: Patch<u32>,
-    /// The dataset version an experiment ran on (experiments only).
+    /// The dataset version an experiment ran on (experiments only). When
+    /// `None` and the update sets `extra.metadata.dataset_version` to a
+    /// time ([`ProjectUpdate::dataset_version_time`]), an experiment's
+    /// version becomes the newest one of its dataset created at or before
+    /// that time (unchanged when there is none).
     pub reference_dataset_version: Option<i64>,
+    /// Records the update's time as `extra.__progress.ended_at`
+    /// ([`ENDED_AT_KEY`]; experiments only): the SDK's final PATCH.
+    pub mark_ended: bool,
+}
+
+impl ProjectUpdate {
+    /// The time the update sets `extra.metadata.dataset_version` to: from
+    /// `metadata`, which applies last, else from `extra`. `None` when the
+    /// update does not set it or it is no time.
+    pub fn dataset_version_time(&self) -> Option<Timestamp> {
+        let metadata = match &self.metadata {
+            Some(metadata) => Some(metadata),
+            None => self
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.get("metadata"))
+                .and_then(Value::as_object),
+        };
+        metadata
+            .and_then(|metadata| metadata.get(DATASET_VERSION_KEY))
+            .and_then(Value::as_str)
+            .and_then(parse_time)
+    }
 }
 
 /// Which projects to list.
@@ -307,8 +362,11 @@ impl<'a> Projects<'a> {
     /// Creates a project. Fails with [`MetaError::Conflict`] on
     /// [`PROJECT_NAME_CONSTRAINT`] (a live project has the name) or
     /// [`PROJECT_ID_CONSTRAINT`] (the id is taken in the workspace), and
-    /// with [`MetaError::MissingReference`] when an experiment's dataset or
-    /// version does not exist in the workspace.
+    /// with [`MetaError::MissingReference`] when an experiment's dataset is
+    /// not a live dataset of the workspace
+    /// ([`PROJECT_DATASET_CONSTRAINT`]) or its version does not exist
+    /// ([`PROJECT_DATASET_VERSION_CONSTRAINT`]). An experiment without a
+    /// version records the dataset's latest one.
     pub async fn create(
         &self,
         scope: &WorkspaceScope,
@@ -324,11 +382,19 @@ impl<'a> Projects<'a> {
             ),
             None => (ProjectKind::Tracing, None, None),
         };
-        let row: ProjectRow = sqlx::query_as(concat!(
+        // The dataset is read in the statement: a deleted one (whose row
+        // the foreign key would accept) inserts nothing.
+        let row: Option<ProjectRow> = sqlx::query_as(concat!(
             "INSERT INTO projects (id, workspace_id, name, description, kind, extra, \
              reference_dataset_id, reference_dataset_version, start_time, end_time, \
              heartbeat_ttl_seconds) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now()), $10, $11) \
+             SELECT $1, $2, $3, $4, $5, $6, $7, \
+               CASE WHEN $7::uuid IS NOT NULL THEN coalesce($8::bigint, \
+                 (SELECT nullif(d.latest_version, 0) FROM datasets d \
+                  WHERE d.id = $7 AND d.workspace_id = $2)) END, \
+               coalesce($9, now()), $10, $11 \
+             WHERE $7::uuid IS NULL OR EXISTS (SELECT 1 FROM datasets d \
+               WHERE d.id = $7 AND d.workspace_id = $2 AND d.deleted_at IS NULL) \
              RETURNING ",
             project_columns!()
         ))
@@ -343,9 +409,12 @@ impl<'a> Projects<'a> {
         .bind(project.start_time.map(Timestamp::to_datetime))
         .bind(project.end_time.map(Timestamp::to_datetime))
         .bind(ttl)
-        .fetch_one(self.pool)
+        .fetch_optional(self.pool)
         .await?;
-        row.try_into()
+        row.ok_or_else(|| MetaError::MissingReference {
+            constraint: Some(PROJECT_DATASET_CONSTRAINT.to_owned()),
+        })?
+        .try_into()
     }
 
     /// The live project `id`.
@@ -487,24 +556,37 @@ impl<'a> Projects<'a> {
         id: ProjectId,
         update: ProjectUpdate,
     ) -> Result<Option<Project>, MetaError> {
+        let version_time = update.dataset_version_time();
         let (set_description, description) = patch_columns(update.description);
         let (set_end_time, end_time) = patch_columns(update.end_time);
         let (set_ttl, ttl) = patch_columns(update.heartbeat_ttl_seconds);
         let ttl = ttl.map(ttl_column).transpose()?;
+        // The new extra is computed once (`n`), then gets the end mark.
         let row: Option<ProjectRow> = sqlx::query_as(concat!(
-            "UPDATE projects SET \
-             name = coalesce($3, name), \
-             description = CASE WHEN $4 THEN $5 ELSE description END, \
-             extra = CASE WHEN $12::jsonb IS NULL THEN (",
+            "WITH n AS (SELECT id AS n_id, workspace_id AS n_workspace_id, \
+               CASE WHEN $12::jsonb IS NULL THEN (",
             replaced_extra!(),
             ") ELSE jsonb_set((",
             replaced_extra!(),
-            "), '{metadata}', $12::jsonb) END, \
+            "), '{metadata}', $12::jsonb) END AS n_extra \
+             FROM projects WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL \
+             FOR UPDATE) \
+             UPDATE projects SET \
+             name = coalesce($3, name), \
+             description = CASE WHEN $4 THEN $5 ELSE description END, \
+             extra = CASE WHEN $14 AND kind = 'experiment' THEN n_extra || \
+               jsonb_build_object('__progress', coalesce(n_extra -> '__progress', '{}'::jsonb) \
+                 || jsonb_build_object('ended_at', to_jsonb(now()))) \
+               ELSE n_extra END, \
              end_time = CASE WHEN $7 THEN $8 ELSE end_time END, \
              heartbeat_ttl_seconds = CASE WHEN $9 THEN $10 ELSE heartbeat_ttl_seconds END, \
-             reference_dataset_version = coalesce($11, reference_dataset_version), \
+             reference_dataset_version = coalesce($11, \
+               CASE WHEN $13::timestamptz IS NOT NULL AND reference_dataset_id IS NOT NULL THEN \
+                 (SELECT max(v.version) FROM dataset_versions v \
+                  WHERE v.dataset_id = reference_dataset_id AND v.created_at <= $13) END, \
+               reference_dataset_version), \
              updated_at = now() \
-             WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL \
+             FROM n WHERE workspace_id = n_workspace_id AND id = n_id \
              RETURNING ",
             project_columns!()
         ))
@@ -524,6 +606,8 @@ impl<'a> Projects<'a> {
                 .metadata
                 .map(|metadata| Json(object_without_nul(metadata))),
         )
+        .bind(version_time.map(Timestamp::to_datetime))
+        .bind(update.mark_ended)
         .fetch_optional(self.pool)
         .await?;
         row.map(TryInto::try_into).transpose()
@@ -579,6 +663,75 @@ mod tests {
             ProjectKind::parse("other"),
             Err(MetaError::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn updates_name_the_dataset_version_time_they_set() {
+        let object = |value: Value| match value {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let at = Timestamp::parse("2026-10-28T10:30:00Z").unwrap();
+        let in_extra = ProjectUpdate {
+            extra: Some(object(serde_json::json!({
+                "metadata": {"dataset_version": "2026-10-28 10:30:00+00:00"}
+            }))),
+            ..ProjectUpdate::default()
+        };
+        assert_eq!(in_extra.dataset_version_time(), Some(at));
+        // metadata applies after extra, so it decides.
+        let both = ProjectUpdate {
+            metadata: Some(object(serde_json::json!({"dataset_version": "v1"}))),
+            ..in_extra.clone()
+        };
+        assert_eq!(both.dataset_version_time(), None);
+        for extra in [
+            serde_json::json!({}),
+            serde_json::json!({"metadata": []}),
+            serde_json::json!({"metadata": {"dataset_version": 5}}),
+            serde_json::json!({"metadata": {"dataset_version": null}}),
+        ] {
+            let update = ProjectUpdate {
+                extra: Some(object(extra.clone())),
+                ..ProjectUpdate::default()
+            };
+            assert_eq!(update.dataset_version_time(), None, "{extra}");
+        }
+        assert_eq!(ProjectUpdate::default().dataset_version_time(), None);
+    }
+
+    #[test]
+    fn projects_read_their_progress_and_end_mark() {
+        let mut project = Project {
+            id: ProjectId::new_v7(),
+            workspace_id: WorkspaceId::new_v7(),
+            name: "e".to_owned(),
+            description: None,
+            kind: ProjectKind::Experiment,
+            extra: Map::new(),
+            reference_dataset_id: None,
+            reference_dataset_version: None,
+            start_time: Timestamp::UNIX_EPOCH,
+            end_time: None,
+            heartbeat_ttl_seconds: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
+        };
+        assert_eq!(project.progress(), None);
+        assert_eq!(project.ended_at(), None);
+        assert_eq!(project.metadata(), None);
+        project.extra.insert(
+            PROGRESS_KEY.to_owned(),
+            serde_json::json!({"ended_at": "2026-10-28T10:30:00.5+00:00"}),
+        );
+        project
+            .extra
+            .insert("metadata".to_owned(), serde_json::json!({"a": 1}));
+        assert_eq!(
+            project.ended_at(),
+            Some(Timestamp::parse("2026-10-28T10:30:00.5Z").unwrap())
+        );
+        assert_eq!(project.metadata().map(Map::len), Some(1));
     }
 
     #[test]
