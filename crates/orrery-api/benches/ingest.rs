@@ -217,13 +217,21 @@ fn body(rng: &mut Rng, scenario: Scenario) -> Body {
                     &json!({"metadata": {"user": "u-1", "ls_model_name": "m"}, "runtime": {"sdk": "bench"}}),
                 );
             main["end_time"] = json!(now.to_rfc3339());
-            multipart = multipart.json(&format!("patch.{id}"), &main).json(
-                &format!("patch.{id}.outputs"),
-                &json!({
-                    "content": rng.text(scenario.payload),
-                    "usage_metadata": {"input_tokens": 120, "output_tokens": 40, "total_tokens": 160},
-                }),
-            );
+            // Like the SDKs, the patch repeats `extra` (with the model
+            // name) next to the outputs and their usage.
+            multipart = multipart
+                .json(&format!("patch.{id}"), &main)
+                .json(
+                    &format!("patch.{id}.outputs"),
+                    &json!({
+                        "content": rng.text(scenario.payload),
+                        "usage_metadata": {"input_tokens": 120, "output_tokens": 40, "total_tokens": 160},
+                    }),
+                )
+                .json(
+                    &format!("patch.{id}.extra"),
+                    &json!({"metadata": {"user": "u-1", "ls_model_name": "m"}, "runtime": {"sdk": "bench"}}),
+                );
         }
     }
     let content_type = multipart.content_type();
