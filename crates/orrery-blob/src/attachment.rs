@@ -19,6 +19,7 @@ use object_store::buffered::BufWriter;
 use orrery_core::ids::{DatasetId, EventId, ExampleId, WorkspaceScope};
 use orrery_core::run::{Attachment, RunIdentity};
 use tokio::io::AsyncWriteExt as _;
+use uuid::Uuid;
 
 use crate::error::BlobError;
 use crate::keys;
@@ -114,6 +115,19 @@ impl AttachmentWriter {
     }
 }
 
+/// Where [`BlobStore::copy_to_example_attachment`] puts a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExampleAttachmentTarget {
+    /// The example's dataset.
+    pub dataset_id: DatasetId,
+    /// The example.
+    pub example_id: ExampleId,
+    /// The write request.
+    pub upload: Uuid,
+    /// The attachment's position among the request's attachments.
+    pub part_index: u32,
+}
+
 /// A blob being read: its size and its bytes.
 pub struct BlobStream {
     /// Size in bytes.
@@ -144,19 +158,68 @@ impl BlobStore {
         self.attachment_writer(keys::attachment_key(identity, event_id, part_index), limit)
     }
 
-    /// A writer for attachment part `part_index` of an example revision,
-    /// at `examples/{workspace}/{dataset}/{example}/{version}/attachments/{part_index}`.
+    /// A writer for attachment part `part_index` of an example write
+    /// request `upload`, at
+    /// `examples/{workspace}/{dataset}/{example}/{upload}/attachments/{part_index}`.
     pub fn example_attachment_writer(
         &self,
         scope: &WorkspaceScope,
         dataset_id: DatasetId,
         example_id: ExampleId,
-        version: u64,
+        upload: Uuid,
         part_index: u32,
         limit: u64,
     ) -> Result<AttachmentWriter, BlobError> {
-        let key = keys::example_attachment_key(scope, dataset_id, example_id, version, part_index);
+        let key = keys::example_attachment_key(scope, dataset_id, example_id, upload, part_index);
         self.attachment_writer(key, limit)
+    }
+
+    /// Copies the attachment `source` (a run's or an example's, of the
+    /// workspace of `scope`) to attachment part `part_index` of an example
+    /// write request `upload`, inside the store (S3 copies server side).
+    /// The copy keeps the name, content type, size and hash.
+    pub async fn copy_to_example_attachment(
+        &self,
+        scope: &WorkspaceScope,
+        source: &Attachment,
+        target: ExampleAttachmentTarget,
+    ) -> Result<Attachment, BlobError> {
+        if !keys::is_attachment(&source.blob_key) || !keys::belongs_to(&source.blob_key, scope) {
+            return Err(BlobError::ForeignKey);
+        }
+        let key = keys::example_attachment_key(
+            scope,
+            target.dataset_id,
+            target.example_id,
+            target.upload,
+            target.part_index,
+        );
+        self.copy(&source.blob_key, &key).await?;
+        Ok(Attachment {
+            blob_key: key,
+            ..source.clone()
+        })
+    }
+
+    /// Deletes example payloads and attachments of the workspace of
+    /// `scope`, such as those a write request uploaded before it failed.
+    /// Keys of another kind or workspace are refused before anything is
+    /// deleted; a key that is already gone is not an error.
+    pub async fn delete_example_blobs(
+        &self,
+        scope: &WorkspaceScope,
+        keys: &[String],
+    ) -> Result<(), BlobError> {
+        if keys.iter().any(|key| !keys::is_example_blob(key, scope)) {
+            return Err(BlobError::ForeignKey);
+        }
+        for key in keys {
+            match self.delete(key).await {
+                Ok(()) | Err(BlobError::NotFound) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
     }
 
     fn attachment_writer(&self, key: String, limit: u64) -> Result<AttachmentWriter, BlobError> {
@@ -258,12 +321,13 @@ mod tests {
         let (_dir, store) = local_store().await;
         let scope = WorkspaceScope::new(WorkspaceId::new_v7());
         let (dataset, example) = (DatasetId::new_v7(), ExampleId::new_v7());
+        let upload = Uuid::now_v7();
         let mut writer = store
-            .example_attachment_writer(&scope, dataset, example, 3, 0, u64::MAX)
+            .example_attachment_writer(&scope, dataset, example, upload, 0, u64::MAX)
             .unwrap();
         assert_eq!(
             writer.key(),
-            keys::example_attachment_key(&scope, dataset, example, 3, 0)
+            keys::example_attachment_key(&scope, dataset, example, upload, 0)
         );
         let mut expected = blake3::Hasher::new();
         let chunk: Vec<u8> = (0..1_048_576_u32).map(|i| (i % 251) as u8).collect();
@@ -346,5 +410,71 @@ mod tests {
             )
             .contains("size")
         );
+    }
+
+    #[tokio::test]
+    async fn run_attachments_copy_to_examples_and_example_blobs_delete() {
+        let (dir, store) = local_store().await;
+        let workspace = WorkspaceId::new_v7();
+        let scope = WorkspaceScope::new(workspace);
+        let mut writer = store
+            .run_attachment_writer(&identity(workspace), EventId::new_v7(), 0, 100)
+            .unwrap();
+        writer.write(Bytes::from_static(b"page")).await.unwrap();
+        let source = writer.finish("doc", "application/pdf").await.unwrap();
+        let target = ExampleAttachmentTarget {
+            dataset_id: DatasetId::new_v7(),
+            example_id: ExampleId::new_v7(),
+            upload: Uuid::now_v7(),
+            part_index: 4,
+        };
+        let copy = store
+            .copy_to_example_attachment(&scope, &source, target)
+            .await
+            .unwrap();
+        assert_eq!(
+            copy.blob_key,
+            keys::example_attachment_key(
+                &scope,
+                target.dataset_id,
+                target.example_id,
+                target.upload,
+                4
+            )
+        );
+        assert_eq!(
+            (copy.name.as_str(), copy.size_bytes, &copy.blake3),
+            ("doc", 4, &source.blake3)
+        );
+        let read = store.open_attachment(&scope, &copy.blob_key).await.unwrap();
+        assert_eq!(collect(read).await.unwrap(), b"page");
+
+        // Another workspace's attachment is not copied.
+        let other = WorkspaceScope::new(WorkspaceId::new_v7());
+        assert!(matches!(
+            store
+                .copy_to_example_attachment(&other, &source, target)
+                .await,
+            Err(BlobError::ForeignKey)
+        ));
+
+        // Only example blobs of the workspace are deleted; gone ones are
+        // fine.
+        assert!(matches!(
+            store
+                .delete_example_blobs(&scope, std::slice::from_ref(&source.blob_key))
+                .await,
+            Err(BlobError::ForeignKey)
+        ));
+        assert!(matches!(
+            store
+                .delete_example_blobs(&other, std::slice::from_ref(&copy.blob_key))
+                .await,
+            Err(BlobError::ForeignKey)
+        ));
+        let keys = [copy.blob_key.clone(), copy.blob_key.clone()];
+        store.delete_example_blobs(&scope, &keys).await.unwrap();
+        assert!(!dir.path().join(&copy.blob_key).exists());
+        assert!(dir.path().join(&source.blob_key).exists());
     }
 }

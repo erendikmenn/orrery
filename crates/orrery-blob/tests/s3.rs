@@ -1,4 +1,6 @@
-//! The blob store against an S3-compatible server.
+//! The blob store against an S3-compatible server: offloaded payloads,
+//! attachments (and their server-side copies to examples), archive
+//! segments.
 //!
 //! `ORRERY_TEST_S3_URL` names a bucket (`s3://bucket`) of a server
 //! configured through the standard variables (`AWS_ENDPOINT_URL`,
@@ -20,9 +22,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use orrery_blob::archive::{ArchiveConfig, ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
-use orrery_blob::{ArchiveWriter, BlobStore, collect};
+use orrery_blob::{ArchiveWriter, BlobError, BlobStore, ExampleAttachmentTarget, collect};
 use orrery_core::ids::{
-    EventId, ProjectId, RequestId, RunId, TraceId, WorkspaceId, WorkspaceScope,
+    DatasetId, EventId, ExampleId, ProjectId, RequestId, RunId, TraceId, WorkspaceId,
+    WorkspaceScope,
 };
 use orrery_core::run::{PayloadField, RunIdentity};
 use orrery_core::time::Timestamp;
@@ -30,6 +33,7 @@ use url::Url;
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+#[allow(clippy::too_many_lines)]
 async fn s3_stores_payloads_attachments_and_archive_segments() {
     let Ok(bucket) = std::env::var("ORRERY_TEST_S3_URL") else {
         panic!(
@@ -98,6 +102,30 @@ async fn s3_stores_payloads_attachments_and_archive_segments() {
         .unwrap();
         assert_eq!(bytes.len(), size);
         assert_eq!(blake3::hash(&bytes).to_hex().as_str(), attachment.blake3);
+
+        // Copied to an example server side, then deleted.
+        let target = ExampleAttachmentTarget {
+            dataset_id: DatasetId::new_v7(),
+            example_id: ExampleId::new_v7(),
+            upload: uuid::Uuid::now_v7(),
+            part_index: 0,
+        };
+        let copy = store
+            .copy_to_example_attachment(&scope, &attachment, target)
+            .await
+            .unwrap();
+        let copied = collect(store.open_attachment(&scope, &copy.blob_key).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(blake3::hash(&copied).to_hex().as_str(), attachment.blake3);
+        store
+            .delete_example_blobs(&scope, std::slice::from_ref(&copy.blob_key))
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.open_attachment(&scope, &copy.blob_key).await,
+            Err(BlobError::NotFound)
+        ));
     }
 
     // Archive segments.

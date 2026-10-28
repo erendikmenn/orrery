@@ -527,13 +527,17 @@ Readers must reject other prefixes or versions.
 
 Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity
 `start_time`, so a run's blobs share its ClickHouse partition month.
+`{upload_id}` is a fresh UUIDv7 of an example write request: its blobs are
+written before the request commits and is given its dataset version, so
+they cannot be keyed by the version; a request that fails deletes what it
+uploaded (best effort).
 
 | Kind | Key |
 | --- | --- |
 | Run payload field | `payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst` |
 | Run attachment | `attachments/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{part_index}` (name, content type, size and hash in `run_attachments`) |
-| Example payload field | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/{field}.json.zst` |
-| Example attachment | `examples/{workspace_id}/{dataset_id}/{example_id}/{version}/attachments/{part_index}` |
+| Example payload field | `examples/{workspace_id}/{dataset_id}/{example_id}/{upload_id}/{field}.json.zst` |
+| Example attachment | `examples/{workspace_id}/{dataset_id}/{example_id}/{upload_id}/attachments/{part_index}` (also a run attachment copied to the example, inside the store) |
 | Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time; `{node}` is the writing process's node id, `[a-z0-9-]{1,63}`, and `{segment_uuid}` a fresh UUIDv7, so keys sort by hour, then node, then time) |
 | Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store |
 

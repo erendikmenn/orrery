@@ -187,6 +187,29 @@ impl BlobStore {
         .await
     }
 
+    /// Deletes the blob at `key`.
+    pub(crate) async fn delete(&self, key: &str) -> Result<(), BlobError> {
+        observed("delete", async {
+            self.store
+                .delete(&path(key)?)
+                .await
+                .map_err(|err| BlobError::store("delete", err))
+        })
+        .await
+    }
+
+    /// Copies the blob at `from` to `to` inside the store, replacing what
+    /// is there.
+    pub(crate) async fn copy(&self, from: &str, to: &str) -> Result<(), BlobError> {
+        observed("copy", async {
+            self.store
+                .copy(&path(from)?, &path(to)?)
+                .await
+                .map_err(|err| BlobError::store("copy", err))
+        })
+        .await
+    }
+
     /// Streams the blob at `key`: its size and its bytes.
     pub(crate) async fn get_stream(
         &self,

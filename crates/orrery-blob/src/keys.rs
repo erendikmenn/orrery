@@ -72,32 +72,38 @@ pub fn attachment_key(identity: &RunIdentity, event_id: EventId, part_index: u32
     )
 }
 
-/// `examples/{workspace}/{dataset}/{example}/{version}/{field}.json.zst`
+/// `examples/{workspace}/{dataset}/{example}/{upload}/{field}.json.zst`.
+///
+/// `upload` is a fresh id of the write request: its blobs are written
+/// before the request is assigned its dataset version (when it commits),
+/// so they cannot be keyed by the version.
 pub fn example_payload_key(
     scope: &WorkspaceScope,
     dataset_id: DatasetId,
     example_id: ExampleId,
-    version: u64,
+    upload: Uuid,
     field: ExampleField,
 ) -> String {
     format!(
-        "{EXAMPLES}/{}/{dataset_id}/{example_id}/{version}/{}.json.zst",
+        "{EXAMPLES}/{}/{dataset_id}/{example_id}/{}/{}.json.zst",
         scope.workspace_id(),
+        upload.as_hyphenated(),
         field.as_str()
     )
 }
 
-/// `examples/{workspace}/{dataset}/{example}/{version}/attachments/{part_index}`
+/// `examples/{workspace}/{dataset}/{example}/{upload}/attachments/{part_index}`
 pub fn example_attachment_key(
     scope: &WorkspaceScope,
     dataset_id: DatasetId,
     example_id: ExampleId,
-    version: u64,
+    upload: Uuid,
     part_index: u32,
 ) -> String {
     format!(
-        "{EXAMPLES}/{}/{dataset_id}/{example_id}/{version}/attachments/{part_index}",
-        scope.workspace_id()
+        "{EXAMPLES}/{}/{dataset_id}/{example_id}/{}/attachments/{part_index}",
+        scope.workspace_id(),
+        upload.as_hyphenated()
     )
 }
 
@@ -149,6 +155,12 @@ pub fn belongs_to(key: &str, scope: &WorkspaceScope) -> bool {
     workspace_of(key) == Some(scope.workspace_id())
 }
 
+/// Whether `key` is the key of an example payload or attachment of the
+/// workspace of `scope`.
+pub fn is_example_blob(key: &str, scope: &WorkspaceScope) -> bool {
+    key.split('/').next() == Some(EXAMPLES) && belongs_to(key, scope)
+}
+
 #[cfg(test)]
 mod tests {
     use orrery_core::ids::{ProjectId, TraceId};
@@ -186,16 +198,31 @@ mod tests {
         let scope = WorkspaceScope::new(identity().workspace_id);
         let dataset: DatasetId = "01a17e76-0000-7000-8000-00000000000d".parse().unwrap();
         let example: ExampleId = "01a17e76-0000-7000-8000-00000000000e".parse().unwrap();
+        let upload = Uuid::parse_str("01a17e76-0000-7000-8000-00000000000f").unwrap();
         assert_eq!(
-            example_payload_key(&scope, dataset, example, 7, ExampleField::Inputs),
+            example_payload_key(&scope, dataset, example, upload, ExampleField::Inputs),
             "examples/01a17e76-9c64-738e-9cc4-e33934b7a2de/01a17e76-0000-7000-8000-00000000000d/\
-             01a17e76-0000-7000-8000-00000000000e/7/inputs.json.zst"
+             01a17e76-0000-7000-8000-00000000000e/01a17e76-0000-7000-8000-00000000000f/\
+             inputs.json.zst"
         );
         assert_eq!(
-            example_attachment_key(&scope, dataset, example, 7, 0),
+            example_attachment_key(&scope, dataset, example, upload, 0),
             "examples/01a17e76-9c64-738e-9cc4-e33934b7a2de/01a17e76-0000-7000-8000-00000000000d/\
-             01a17e76-0000-7000-8000-00000000000e/7/attachments/0"
+             01a17e76-0000-7000-8000-00000000000e/01a17e76-0000-7000-8000-00000000000f/\
+             attachments/0"
         );
+        assert!(is_example_blob(
+            &example_payload_key(&scope, dataset, example, upload, ExampleField::Outputs),
+            &scope
+        ));
+        assert!(!is_example_blob(
+            &example_payload_key(&scope, dataset, example, upload, ExampleField::Outputs),
+            &WorkspaceScope::new(WorkspaceId::new_v7())
+        ));
+        assert!(!is_example_blob(
+            &attachment_key(&identity(), EventId::new_v7(), 0),
+            &scope
+        ));
         let segment = Uuid::parse_str("01a17e76-0000-7000-8000-0000000000ff").unwrap();
         assert_eq!(
             archive_segment_key(
@@ -222,7 +249,7 @@ mod tests {
                 &scope,
                 DatasetId::new_v7(),
                 ExampleId::new_v7(),
-                1,
+                Uuid::now_v7(),
                 ExampleField::Outputs,
             ),
             archive_segment_key(id.workspace_id, Timestamp::now(), "n", Uuid::now_v7()),
@@ -232,7 +259,7 @@ mod tests {
             &scope,
             DatasetId::new_v7(),
             ExampleId::new_v7(),
-            1,
+            Uuid::now_v7(),
             0
         )));
         for (key, attachment) in keys.iter().zip(attachments) {

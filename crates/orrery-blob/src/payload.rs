@@ -105,20 +105,21 @@ impl BlobStore {
 
     /// The stored form of an example's `inputs` or `outputs`, offloaded
     /// like run payloads under
-    /// `examples/{workspace}/{dataset}/{example}/{version}/{field}.json.zst`.
+    /// `examples/{workspace}/{dataset}/{example}/{upload}/{field}.json.zst`
+    /// (`upload` is the write request's id).
     pub async fn store_example_payload(
         &self,
         scope: &WorkspaceScope,
         dataset_id: DatasetId,
         example_id: ExampleId,
-        version: u64,
+        upload: uuid::Uuid,
         field: ExampleField,
         canonical_json: String,
     ) -> Result<Payload, BlobError> {
         if !Payload::must_offload(canonical_json.len()) {
             return Ok(Payload::inline(canonical_json));
         }
-        let key = keys::example_payload_key(scope, dataset_id, example_id, version, field);
+        let key = keys::example_payload_key(scope, dataset_id, example_id, upload, field);
         self.offload(canonical_json, key).await
     }
 
@@ -248,13 +249,14 @@ mod tests {
         let scope = WorkspaceScope::new(WorkspaceId::new_v7());
         let dataset = DatasetId::new_v7();
         let example = ExampleId::new_v7();
+        let upload = uuid::Uuid::now_v7();
         let text = json_of_len(100_000);
         let payload = store
             .store_example_payload(
                 &scope,
                 dataset,
                 example,
-                4,
+                upload,
                 ExampleField::Inputs,
                 text.clone(),
             )
@@ -263,7 +265,7 @@ mod tests {
         let pointer = payload.pointer.unwrap();
         assert_eq!(
             pointer.key(),
-            keys::example_payload_key(&scope, dataset, example, 4, ExampleField::Inputs)
+            keys::example_payload_key(&scope, dataset, example, upload, ExampleField::Inputs)
         );
         assert_eq!(store.fetch_payload(&scope, &pointer).await.unwrap(), text);
     }

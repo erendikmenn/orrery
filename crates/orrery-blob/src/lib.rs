@@ -22,7 +22,9 @@ mod store;
 pub use archive::{
     ArchiveConfig, ArchiveEnvelope, ArchiveProtocol, ArchiveRecord, ArchiveWriter, ArchivedRecord,
 };
-pub use attachment::{ATTACHMENT_BUFFER_BYTES, AttachmentWriter, BlobStream, collect};
+pub use attachment::{
+    ATTACHMENT_BUFFER_BYTES, AttachmentWriter, BlobStream, ExampleAttachmentTarget, collect,
+};
 pub use error::BlobError;
 pub use payload::MAX_FETCH_BYTES;
 pub use signed_url::{SignedAttachment, UrlSigner};
