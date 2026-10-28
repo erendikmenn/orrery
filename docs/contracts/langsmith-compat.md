@@ -598,15 +598,17 @@ As implemented (served by the processes that serve the API, `all` and
 - `include_stats` counts the project's **root runs** (traces) for
   `run_count`, `error_rate` and the latency and first-token percentiles
   (seconds as numbers), and its model runs (`llm`, `embedding`) for tokens
-  and `total_cost`, over every start time a run of the project can have
+  and costs, over every start time a run of the project can have
   (from its creation minus `ORRERY_INGEST_MAX_START_AGE_DAYS` to now plus
-  `ORRERY_INGEST_MAX_START_AHEAD_HOURS`). `last_run_start_time` is the
-  latest run start. `feedback_stats` aggregates the feedback on the
-  project's runs (root or not) and `session_feedback_stats` the feedback
-  on the project itself (summary evaluators' scores), per key as in
+  `ORRERY_INGEST_MAX_START_AHEAD_HOURS`). `prompt_cost`,
+  `completion_cost` and `total_cost` are each the sum of the known costs
+  of those model runs (`null` when none of them has one).
+  `last_run_start_time` is the latest run start. `feedback_stats`
+  aggregates the feedback on the project's runs (root or not) and
+  `session_feedback_stats` the feedback on the project itself (summary
+  evaluators' scores), per key as in
   [data-model.md 10](data-model.md#10-feedback) (`{}` without any).
-  `prompt_cost`, `completion_cost` and `first_token_p99` are `null` for
-  now.
+  `first_token_p99` is `null` for now.
 - List filters: `id` (repeated), `name` (exact), `name_contains` (case
   insensitive), `reference_dataset`, `reference_free` (`true`: no dataset,
   `false`: experiments only), `metadata` (a JSON object every key of which
