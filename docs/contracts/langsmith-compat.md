@@ -141,7 +141,10 @@ contradicts `id`/`trace_id`/`parent_run_id` (4.3), an unknown `session_id`
 accepted window ([data-model.md 3.1](data-model.md#31-run-identity)), a field
 of the wrong JSON type) is **dropped, logged with its run id and counted**
 (`orrery_ingest_rejected_operations_total{reason}`); every other operation and
-feedback part of the request is accepted and the response is 202. One bad
+feedback part of the request is accepted and the response is 202. A request
+logs one warning for all its drops (their number per reason and the first
+10, with run id, reason and invalid field), so the client cannot choose how
+many lines it writes; each drop is logged at `debug` level. One bad
 string must not drop up to `size_limit` runs of unrelated traces, and a 422
 would also switch JS to buffered uploads for good (2.4). The request fails as
 a whole only for an unreadable body (422) or a server error (5xx). The

@@ -16,7 +16,7 @@ use orrery_core::run::{EventKind, Payload, PayloadField, RunEvent, RunFields};
 use orrery_core::seq::SeqBlock;
 use orrery_storage::WriteBatch;
 
-use super::decode::Dropped;
+use super::drops::DropSummary;
 use super::place::Placed;
 use super::{InFlight, IngestOutcome, Inner};
 use crate::error::IngestError;
@@ -50,15 +50,6 @@ pub(super) fn cache_entry(event: &RunEvent) -> (RunId, CachedIdentity) {
             has_start: event.kind == EventKind::Start,
         },
     )
-}
-
-fn log_dropped(dropped: &Dropped) {
-    tracing::warn!(
-        run_id = dropped.run_id.map(|r| r.to_string()),
-        reason = dropped.reason.as_str(),
-        detail = dropped.detail.map(|d| d.to_string()),
-        "dropped an operation"
-    );
 }
 
 impl Inner {
@@ -145,6 +136,7 @@ impl Inner {
         let mut batch = WriteBatch::new(scope);
         batch.urgent = request.urgent;
         let mut deferred = Vec::new();
+        let mut drops = DropSummary::default();
         for placed in placed {
             match placed {
                 Placed::Event(event, attachments) => {
@@ -157,12 +149,13 @@ impl Inner {
                     outcome.duplicates += 1;
                 }
                 Placed::Dropped(dropped) => {
-                    log_dropped(&dropped);
+                    drops.add(&dropped);
                     self.counters.rejected(dropped.reason);
-                    outcome.rejected += 1;
                 }
             }
         }
+        outcome.rejected = drops.total();
+        drops.log();
         let mut events: Vec<&mut RunEvent> = batch
             .events
             .iter_mut()

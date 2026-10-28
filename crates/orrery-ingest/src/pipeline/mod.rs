@@ -29,6 +29,7 @@
 mod commit;
 mod decode;
 mod deferral;
+mod drops;
 mod langsmith;
 mod otlp;
 mod place;

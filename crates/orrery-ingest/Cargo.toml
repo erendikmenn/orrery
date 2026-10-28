@@ -46,6 +46,8 @@ opentelemetry-proto.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+# Capturing log lines in tests of what ingest logs.
+tracing-subscriber.workspace = true
 url.workspace = true
 zstd.workspace = true
 
