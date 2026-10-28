@@ -1,0 +1,577 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "langsmith"
+            }
+          },
+          {
+            "key": "langsmith.internal_provider",
+            "value": {
+              "boolValue": true
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "langsmith"
+          },
+          "spans": [
+            {
+              "traceId": "3ce7c7346dd3f9ba1f888274506c3d9b",
+              "spanId": "5f326e4f6f0933ee",
+              "parentSpanId": "80ad98e1e30f2791",
+              "name": "lookup",
+              "kind": 1,
+              "startTimeUnixNano": "1793148275701564928",
+              "endTimeUnixNano": "1793148275701796096",
+              "attributes": [
+                {
+                  "key": "langsmith.span.kind",
+                  "value": {
+                    "stringValue": "tool"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.name",
+                  "value": {
+                    "stringValue": "lookup"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.session_name",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_tool"
+                  }
+                },
+                {
+                  "key": "gen_ai.system",
+                  "value": {
+                    "stringValue": "langchain"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.name",
+                  "value": {
+                    "stringValue": "lookup"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.thread_id",
+                  "value": {
+                    "stringValue": "thread-ls-1"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.team",
+                  "value": {
+                    "stringValue": "evals"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_method",
+                  "value": {
+                    "stringValue": "traceable"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_ENDPOINT",
+                  "value": {
+                    "stringValue": "http://127.0.0.1:19915/langsmith"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING",
+                  "value": {
+                    "stringValue": "true"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING_MODE",
+                  "value": {
+                    "stringValue": "otel"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_PROJECT",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "langsmith.span.tags",
+                  "value": {
+                    "stringValue": "fixture, otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.prompt",
+                  "value": {
+                    "stringValue": "{\"term\":\"ok\"}"
+                  }
+                },
+                {
+                  "key": "gen_ai.completion",
+                  "value": {
+                    "stringValue": "{\"found\":\"ok\"}"
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "6e637605b4fc5f6d97f435bc5afd0810",
+              "spanId": "80573e1a7ac52e2a",
+              "name": "failing",
+              "kind": 1,
+              "startTimeUnixNano": "1793148277248460032",
+              "endTimeUnixNano": "1793148277249048832",
+              "attributes": [
+                {
+                  "key": "langsmith.span.kind",
+                  "value": {
+                    "stringValue": "chain"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.name",
+                  "value": {
+                    "stringValue": "failing"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.session_name",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chain"
+                  }
+                },
+                {
+                  "key": "gen_ai.system",
+                  "value": {
+                    "stringValue": "langchain"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_method",
+                  "value": {
+                    "stringValue": "traceable"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_ENDPOINT",
+                  "value": {
+                    "stringValue": "http://127.0.0.1:19915/langsmith"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING",
+                  "value": {
+                    "stringValue": "true"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING_MODE",
+                  "value": {
+                    "stringValue": "otel"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_PROJECT",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.prompt",
+                  "value": {
+                    "stringValue": "{}"
+                  }
+                },
+                {
+                  "key": "gen_ai.completion",
+                  "value": {
+                    "stringValue": "{\"output\":null}"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1793148277309535000",
+                  "name": "exception",
+                  "attributes": [
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "Exception"
+                      }
+                    },
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "ValueError('boom')\n\nTraceback (most recent call last):\n  File \"/capture/run_langsmith_otel.py\", line 52, in failing\n    raise ValueError(\"boom\")\nValueError: boom\n"
+                      }
+                    },
+                    {
+                      "key": "exception.stacktrace",
+                      "value": {
+                        "stringValue": "Exception: ValueError('boom')\n\nTraceback (most recent call last):\n  File \"/capture/run_langsmith_otel.py\", line 52, in failing\n    raise ValueError(\"boom\")\nValueError: boom\n\n"
+                      }
+                    },
+                    {
+                      "key": "exception.escaped",
+                      "value": {
+                        "stringValue": "False"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "code": 2
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "3ce7c7346dd3f9ba1f888274506c3d9b",
+              "spanId": "80ad98e1e30f2791",
+              "name": "pipeline",
+              "kind": 1,
+              "startTimeUnixNano": "1793148275683949056",
+              "endTimeUnixNano": "1793148277248321024",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chain"
+                  }
+                },
+                {
+                  "key": "gen_ai.prompt",
+                  "value": {
+                    "stringValue": "{\"question\":\"Say ok\"}"
+                  }
+                },
+                {
+                  "key": "langsmith.span.kind",
+                  "value": {
+                    "stringValue": "chain"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.name",
+                  "value": {
+                    "stringValue": "pipeline"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.session_name",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.system",
+                  "value": {
+                    "stringValue": "langchain"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.thread_id",
+                  "value": {
+                    "stringValue": "thread-ls-1"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.team",
+                  "value": {
+                    "stringValue": "evals"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_method",
+                  "value": {
+                    "stringValue": "traceable"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_ENDPOINT",
+                  "value": {
+                    "stringValue": "http://127.0.0.1:19915/langsmith"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING",
+                  "value": {
+                    "stringValue": "true"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING_MODE",
+                  "value": {
+                    "stringValue": "otel"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_PROJECT",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "langsmith.span.tags",
+                  "value": {
+                    "stringValue": "fixture, otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.completion",
+                  "value": {
+                    "stringValue": "{\"output\":\"ok\"}"
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "3ce7c7346dd3f9ba1f888274506c3d9b",
+              "spanId": "1c1e0ca5baae5e05",
+              "parentSpanId": "80ad98e1e30f2791",
+              "name": "ChatOpenAI",
+              "kind": 1,
+              "startTimeUnixNano": "1793148275740531968",
+              "endTimeUnixNano": "1793148277248166144",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.serialized.name",
+                  "value": {
+                    "stringValue": "ChatOpenAI"
+                  }
+                },
+                {
+                  "key": "gen_ai.prompt",
+                  "value": {
+                    "stringValue": "{\"messages\":[{\"role\":\"system\",\"content\":\"Answer in one word.\"},{\"role\":\"user\",\"content\":\"Say ok\"}],\"model\":\"anthropic/claude-haiku-5.5\",\"max_tokens\":5}"
+                  }
+                },
+                {
+                  "key": "langsmith.span.kind",
+                  "value": {
+                    "stringValue": "llm"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.name",
+                  "value": {
+                    "stringValue": "ChatOpenAI"
+                  }
+                },
+                {
+                  "key": "langsmith.trace.session_name",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.system",
+                  "value": {
+                    "stringValue": "anthropic"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "anthropic/claude-haiku-5.5"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.thread_id",
+                  "value": {
+                    "stringValue": "thread-ls-1"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.team",
+                  "value": {
+                    "stringValue": "evals"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_method",
+                  "value": {
+                    "stringValue": "traceable"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_provider",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_model_type",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_model_name",
+                  "value": {
+                    "stringValue": "anthropic/claude-haiku-5.5"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_max_tokens",
+                  "value": {
+                    "intValue": "5"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.ls_invocation_params",
+                  "value": {
+                    "stringValue": "{}"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.usage_metadata",
+                  "value": {
+                    "stringValue": "{\"input_tokens\":20,\"output_tokens\":4,\"total_tokens\":24,\"input_token_details\":{\"audio\":0,\"cache_read\":0},\"output_token_details\":{\"audio\":0,\"reasoning\":0}}"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_ENDPOINT",
+                  "value": {
+                    "stringValue": "http://127.0.0.1:19915/langsmith"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING",
+                  "value": {
+                    "stringValue": "true"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_TRACING_MODE",
+                  "value": {
+                    "stringValue": "otel"
+                  }
+                },
+                {
+                  "key": "langsmith.metadata.LANGSMITH_PROJECT",
+                  "value": {
+                    "stringValue": "fixture-langsmith-otel"
+                  }
+                },
+                {
+                  "key": "langsmith.span.tags",
+                  "value": {
+                    "stringValue": "fixture, otel"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "20"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "4"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.total_tokens",
+                  "value": {
+                    "intValue": "24"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.model",
+                  "value": {
+                    "stringValue": "anthropic/claude-haiku-5.5"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.id",
+                  "value": {
+                    "stringValue": "gen-1793148275-Cgg3RtqSjJMu6vHcG6bq"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.response.service_tier",
+                  "value": {
+                    "stringValue": "default"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_token_details",
+                  "value": {
+                    "stringValue": "{'audio': 0, 'cache_read': 0}"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_token_details",
+                  "value": {
+                    "stringValue": "{'audio': 0, 'reasoning': 0}"
+                  }
+                },
+                {
+                  "key": "gen_ai.completion",
+                  "value": {
+                    "stringValue": "{\"id\":\"gen-1793148275-Cgg3RtqSjJMu6vHcG6bq\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\"ok\",\"refusal\":null,\"role\":\"assistant\",\"annotations\":null,\"audio\":null,\"function_call\":null,\"tool_calls\":null,\"reasoning\":null},\"native_finish_reason\":\"end_turn\"}],\"created\":1793148275,\"model\":\"anthropic/claude-haiku-5.5\",\"object\":\"chat.completion\",\"metadata\":null,\"moderation\":null,\"service_tier\":\"default\",\"system_fingerprint\":null,\"provider\":\"Claude Platform on AWS\",\"usage_metadata\":{\"input_tokens\":20,\"output_tokens\":4,\"total_tokens\":24,\"input_token_details\":{\"audio\":0,\"cache_read\":0},\"output_token_details\":{\"audio\":0,\"reasoning\":0}}}"
+                  }
+                }
+              ],
+              "status": {
+                "code": 1
+              },
+              "flags": 256
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

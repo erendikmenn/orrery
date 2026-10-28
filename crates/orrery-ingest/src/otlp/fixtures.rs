@@ -1,0 +1,357 @@
+//! The mapping rules against OTLP requests captured from real
+//! instrumentations (`fixtures/otlp/README.md`): one test per convention.
+
+use orrery_core::run::{EventKind, Payload};
+use serde_json::{Value as Json, json};
+
+use super::json;
+use super::normalize::{NormalizedSpan, normalize};
+
+/// Decodes and normalizes a fixture; every span must be accepted.
+fn spans(name: &str) -> Vec<NormalizedSpan> {
+    let path = format!("{}/fixtures/otlp/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let body = std::fs::read(path).unwrap();
+    let decoded = json::decode(&body).unwrap();
+    assert_eq!(decoded.rejected, [], "{name}");
+    normalize(&decoded.request)
+        .into_iter()
+        .map(|span| span.unwrap())
+        .collect()
+}
+
+fn named<'a>(spans: &'a [NormalizedSpan], name: &str) -> &'a NormalizedSpan {
+    spans
+        .iter()
+        .find(|span| span.fields.name.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no span named {name}"))
+}
+
+fn payload(payload: Option<&Payload>) -> Json {
+    serde_json::from_str(&payload.expect("payload").text).unwrap()
+}
+
+fn run_type(span: &NormalizedSpan) -> &str {
+    span.fields.run_type.as_ref().unwrap().as_str()
+}
+
+fn usage(span: &NormalizedSpan) -> Json {
+    serde_json::from_str(span.fields.usage_details.as_ref().unwrap()).unwrap()
+}
+
+fn attributes(span: &NormalizedSpan) -> Json {
+    serde_json::from_str(span.fields.attributes.as_ref().unwrap()).unwrap()
+}
+
+/// The parent of `child` is `parent`, in the same trace.
+fn assert_child(child: &NormalizedSpan, parent: &NormalizedSpan) {
+    assert_eq!(child.trace_id, parent.trace_id);
+    assert_eq!(child.fields.parent_run_id, Some(parent.run_id));
+}
+
+#[test]
+fn gen_ai_semantic_conventions() {
+    let spans = spans("gen-ai");
+    let agent = named(&spans, "invoke_agent assistant");
+    let chat = named(&spans, "chat anthropic/claude-haiku-5.5");
+    assert_child(chat, agent);
+    assert_eq!(agent.fields.parent_run_id, None);
+    assert_eq!(run_type(agent), "chain");
+    assert_eq!(agent.fields.metadata.as_ref().unwrap()["ls_agent"], "true");
+    assert_eq!(agent.fields.thread_id.as_deref(), Some("conv-fixture-1"));
+
+    assert_eq!(run_type(chat), "llm");
+    assert_eq!(chat.kind, EventKind::End);
+    assert!(chat.fields.end_time.unwrap() > chat.start_time);
+    assert_eq!(
+        chat.fields.model.as_deref(),
+        Some("anthropic/claude-haiku-5.5")
+    );
+    assert_eq!(chat.fields.provider.as_deref(), Some("openai"));
+    assert_eq!(
+        payload(chat.fields.inputs.as_ref()),
+        json!({"messages": [
+            {"role": "system", "parts": [{"type": "text", "content": "Answer in one word."}]},
+            {"role": "user", "parts": [{"type": "text", "content": "Say ok"}]},
+        ]})
+    );
+    let outputs = payload(chat.fields.outputs.as_ref());
+    assert_eq!(outputs["messages"][0]["role"], "assistant");
+    assert_eq!(outputs["messages"][0]["finish_reason"], "stop");
+    assert_eq!(outputs["messages"][0]["parts"][0]["content"], "Ok");
+    assert_eq!(
+        (
+            chat.fields.tokens.prompt_tokens,
+            chat.fields.tokens.completion_tokens,
+            chat.fields.tokens.total_tokens
+        ),
+        (Some(20), Some(5), Some(25))
+    );
+    let extra = payload(chat.fields.extra.as_ref());
+    assert_eq!(
+        extra["metadata"]["ls_model_name"],
+        "anthropic/claude-haiku-5.5"
+    );
+    assert_eq!(extra["invocation_params"], json!({"max_tokens": 5}));
+    let raw = attributes(chat);
+    assert_eq!(raw["kind"], "client");
+    assert_eq!(raw["scope"]["name"], "opentelemetry.util.genai.handler");
+    assert_eq!(raw["resource"]["service.name"], "fixture-openai-v2");
+    assert_eq!(raw["span"]["openai.response.service_tier"], "default");
+    assert_eq!(chat.fields.error, None);
+}
+
+#[test]
+fn openinference() {
+    let spans = spans("openinference");
+    let agent = named(&spans, "agent");
+    let tool = named(&spans, "lookup");
+    let llm = named(&spans, "ChatCompletion");
+    assert_child(tool, agent);
+    assert_child(llm, agent);
+
+    assert_eq!(run_type(agent), "chain");
+    assert_eq!(agent.fields.metadata.as_ref().unwrap()["ls_agent"], "true");
+    assert_eq!(
+        payload(agent.fields.inputs.as_ref()),
+        json!({"question": "Say ok"})
+    );
+    assert_eq!(
+        payload(agent.fields.outputs.as_ref()),
+        json!({"output": "Ok"})
+    );
+
+    assert_eq!(run_type(tool), "tool");
+    assert_eq!(payload(tool.fields.inputs.as_ref()), json!({"input": "ok"}));
+    assert_eq!(
+        payload(tool.fields.outputs.as_ref()),
+        json!({"output": "found"})
+    );
+
+    assert_eq!(run_type(llm), "llm");
+    assert_eq!(
+        llm.fields.model.as_deref(),
+        Some("anthropic/claude-haiku-5.5")
+    );
+    assert_eq!(llm.fields.provider.as_deref(), Some("openai"));
+    // input.value (the request) wins over the flattened messages.
+    let inputs = payload(llm.fields.inputs.as_ref());
+    assert_eq!(
+        inputs["messages"][1],
+        json!({"role": "user", "content": "Say ok"})
+    );
+    assert_eq!(inputs["max_tokens"], 5);
+    let outputs = payload(llm.fields.outputs.as_ref());
+    assert_eq!(outputs["choices"][0]["message"]["content"], "Ok");
+    assert_eq!(llm.fields.tokens.total_tokens, Some(25));
+    assert_eq!(
+        usage(llm)["input_token_details"],
+        json!({"audio": 0, "cache_creation": 0, "cache_read": 0})
+    );
+    assert_eq!(
+        usage(llm)["output_token_details"],
+        json!({"audio": 0, "reasoning": 0})
+    );
+    assert_eq!(llm.fields.thread_id.as_deref(), Some("session-oi-1"));
+    assert_eq!(
+        llm.fields.tags,
+        Some(vec!["fixture".to_owned(), "openinference".to_owned()])
+    );
+    let metadata = llm.fields.metadata.as_ref().unwrap();
+    assert_eq!(
+        (metadata["team"].as_str(), metadata["attempt"].as_str()),
+        ("evals", "2")
+    );
+    assert_eq!(
+        payload(llm.fields.extra.as_ref())["invocation_params"],
+        json!({"model": "anthropic/claude-haiku-5.5", "max_tokens": 5})
+    );
+}
+
+#[test]
+fn langfuse() {
+    let spans = spans("langfuse");
+    let root = named(&spans, "answer");
+    let tool = named(&spans, "lookup");
+    let generation = named(&spans, "OpenAI-generation");
+    assert_child(tool, root);
+    assert_child(generation, root);
+
+    assert_eq!(run_type(root), "chain");
+    assert_eq!(
+        payload(root.fields.inputs.as_ref()),
+        json!({"args": ["Say ok"], "kwargs": {}})
+    );
+    assert_eq!(
+        payload(root.fields.outputs.as_ref()),
+        json!({"output": "ok"})
+    );
+    assert_eq!(run_type(tool), "tool");
+    assert_eq!(
+        payload(tool.fields.outputs.as_ref()),
+        json!({"found": "ok"})
+    );
+
+    assert_eq!(run_type(generation), "llm");
+    assert_eq!(
+        generation.fields.model.as_deref(),
+        Some("anthropic/claude-haiku-5.5")
+    );
+    assert_eq!(
+        payload(generation.fields.inputs.as_ref()),
+        json!({"messages": [
+            {"role": "system", "content": "Answer in one word."},
+            {"role": "user", "content": "Say ok"},
+        ]})
+    );
+    assert_eq!(
+        payload(generation.fields.outputs.as_ref()),
+        json!({"role": "assistant", "content": "ok"})
+    );
+    // The usage is the OpenAI usage object the wrapper reported.
+    assert_eq!(generation.fields.tokens.prompt_tokens, Some(20));
+    assert_eq!(generation.fields.tokens.total_tokens, Some(24));
+    assert_eq!(
+        generation.fields.cost.total_cost,
+        orrery_core::usage::Usd::from_dollars(4e-6)
+    );
+    assert_eq!(
+        payload(generation.fields.extra.as_ref())["invocation_params"]["max_tokens"],
+        5
+    );
+    for span in [root, tool, generation] {
+        assert_eq!(span.fields.thread_id.as_deref(), Some("session-lf-1"));
+        assert_eq!(
+            span.fields.tags,
+            Some(vec!["fixture".to_owned(), "langfuse".to_owned()])
+        );
+        // Langfuse sends metadata values as JSON text.
+        assert_eq!(span.fields.metadata.as_ref().unwrap()["team"], "evals");
+    }
+}
+
+#[test]
+fn traceloop() {
+    let spans = spans("traceloop");
+    let workflow = named(&spans, "answer_workflow");
+    let task = named(&spans, "ask_model");
+    let chat = named(&spans, "openai.chat");
+    assert_child(task, workflow);
+    assert_child(chat, task);
+
+    assert_eq!(run_type(workflow), "chain");
+    assert_eq!(run_type(task), "chain");
+    assert_eq!(
+        payload(workflow.fields.inputs.as_ref()),
+        json!({"args": ["Say ok"], "kwargs": {}})
+    );
+    assert_eq!(
+        payload(workflow.fields.outputs.as_ref()),
+        json!({"answer": "Ok"})
+    );
+    assert_eq!(
+        payload(task.fields.outputs.as_ref()),
+        json!({"output": "Ok"})
+    );
+
+    assert_eq!(run_type(chat), "llm");
+    assert_eq!(chat.fields.model.as_deref(), Some("claude-haiku-5.5"));
+    assert_eq!(chat.fields.provider.as_deref(), Some("openrouter"));
+    assert_eq!(
+        payload(chat.fields.inputs.as_ref())["messages"][1]["parts"][0]["content"],
+        "Say ok"
+    );
+    assert_eq!(chat.fields.tokens.total_tokens, Some(25));
+    assert_eq!(usage(chat)["input_token_details"], json!({"cache_read": 0}));
+    assert_eq!(usage(chat)["output_token_details"], json!({"reasoning": 0}));
+    for span in [workflow, task, chat] {
+        let metadata = span.fields.metadata.as_ref().unwrap();
+        assert_eq!(metadata["user_id"], "user-7");
+        assert_eq!(metadata["conversation"], "conv-traceloop-1");
+    }
+}
+
+#[test]
+fn langsmith_otel_exporter() {
+    let spans = spans("langsmith");
+    let pipeline = named(&spans, "pipeline");
+    let tool = named(&spans, "lookup");
+    let llm = named(&spans, "ChatOpenAI");
+    let failing = named(&spans, "failing");
+    assert_child(tool, pipeline);
+    assert_child(llm, pipeline);
+    // langsmith 0.14.13 starts a root span in the current OTel context
+    // (none here), so its ids are fresh OTel ids, not the run's UUID.
+    assert_eq!(pipeline.fields.parent_run_id, None);
+    assert_ne!(pipeline.run_id.as_uuid(), pipeline.trace_id.as_uuid());
+    assert_eq!(failing.fields.parent_run_id, None);
+
+    for span in [pipeline, tool, llm, failing] {
+        assert_eq!(
+            span.project.session_name.as_deref(),
+            Some("fixture-langsmith-otel")
+        );
+    }
+    assert_eq!(run_type(pipeline), "chain");
+    assert_eq!(run_type(tool), "tool");
+    assert_eq!(run_type(llm), "llm");
+    assert_eq!(
+        payload(pipeline.fields.inputs.as_ref()),
+        json!({"question": "Say ok"})
+    );
+    assert_eq!(
+        payload(pipeline.fields.outputs.as_ref()),
+        json!({"output": "ok"})
+    );
+    assert_eq!(payload(tool.fields.inputs.as_ref()), json!({"term": "ok"}));
+    assert_eq!(
+        pipeline.fields.tags,
+        Some(vec!["fixture".to_owned(), "otel".to_owned()])
+    );
+    assert_eq!(pipeline.fields.thread_id.as_deref(), Some("thread-ls-1"));
+    assert_eq!(pipeline.fields.metadata.as_ref().unwrap()["team"], "evals");
+    // gen_ai.system's placeholder does not become ls_provider of a chain.
+    assert_eq!(
+        pipeline
+            .fields
+            .metadata
+            .as_ref()
+            .unwrap()
+            .get("ls_provider"),
+        None
+    );
+
+    assert_eq!(
+        llm.fields.model.as_deref(),
+        Some("anthropic/claude-haiku-5.5")
+    );
+    assert_eq!(llm.fields.provider.as_deref(), Some("openai"));
+    assert_eq!(
+        (
+            llm.fields.tokens.prompt_tokens,
+            llm.fields.tokens.completion_tokens
+        ),
+        (Some(20), Some(4))
+    );
+    let inputs = payload(llm.fields.inputs.as_ref());
+    assert_eq!(
+        inputs["messages"][0],
+        json!({"role": "system", "content": "Answer in one word."})
+    );
+    assert_eq!(
+        payload(llm.fields.outputs.as_ref())["choices"][0]["message"]["content"],
+        "ok"
+    );
+
+    let error = payload(failing.fields.error.as_ref());
+    assert!(
+        error
+            .as_str()
+            .unwrap()
+            .starts_with("Exception: ValueError('boom')"),
+        "{error}"
+    );
+    assert_eq!(
+        payload(failing.fields.events.as_ref())[0]["name"],
+        "exception"
+    );
+}

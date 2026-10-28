@@ -1,0 +1,303 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "python"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.version",
+            "value": {
+              "stringValue": "1.45.1"
+            }
+          },
+          {
+            "key": "service.instance.id",
+            "value": {
+              "stringValue": "abc89f64-6c45-4a49-af1a-e739ace12890"
+            }
+          },
+          {
+            "key": "langfuse.environment",
+            "value": {
+              "stringValue": "fixture"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "unknown_service:python"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "langfuse-sdk",
+            "version": "5.0.4",
+            "attributes": [
+              {
+                "key": "public_key",
+                "value": {
+                  "stringValue": "pk-lf-fixture"
+                }
+              }
+            ]
+          },
+          "spans": [
+            {
+              "traceId": "5ef55b695851d803221d29ed2ff69b3c",
+              "spanId": "f1aca9e13c2e61d2",
+              "parentSpanId": "d26c49e4f62479ff",
+              "name": "lookup",
+              "kind": 1,
+              "startTimeUnixNano": "1793148239100961000",
+              "endTimeUnixNano": "1793148239101045000",
+              "attributes": [
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-lf"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "session-lf-1"
+                  }
+                },
+                {
+                  "key": "langfuse.trace.metadata.team",
+                  "value": {
+                    "stringValue": "\"evals\""
+                  }
+                },
+                {
+                  "key": "langfuse.trace.tags",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "fixture"
+                        },
+                        {
+                          "stringValue": "langfuse"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "langfuse.environment",
+                  "value": {
+                    "stringValue": "fixture"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.input",
+                  "value": {
+                    "stringValue": "{\"args\": [\"ok\"], \"kwargs\": {}}"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.type",
+                  "value": {
+                    "stringValue": "tool"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.output",
+                  "value": {
+                    "stringValue": "{\"found\": \"ok\"}"
+                  }
+                }
+              ],
+              "status": {},
+              "flags": 256
+            },
+            {
+              "traceId": "5ef55b695851d803221d29ed2ff69b3c",
+              "spanId": "b201bf5c9589b094",
+              "parentSpanId": "d26c49e4f62479ff",
+              "name": "OpenAI-generation",
+              "kind": 1,
+              "startTimeUnixNano": "1793148239101650000",
+              "endTimeUnixNano": "1793148240036011000",
+              "attributes": [
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-lf"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "session-lf-1"
+                  }
+                },
+                {
+                  "key": "langfuse.trace.metadata.team",
+                  "value": {
+                    "stringValue": "\"evals\""
+                  }
+                },
+                {
+                  "key": "langfuse.trace.tags",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "fixture"
+                        },
+                        {
+                          "stringValue": "langfuse"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "langfuse.environment",
+                  "value": {
+                    "stringValue": "fixture"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.input",
+                  "value": {
+                    "stringValue": "[{\"role\": \"system\", \"content\": \"Answer in one word.\"}, {\"role\": \"user\", \"content\": \"Say ok\"}]"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.type",
+                  "value": {
+                    "stringValue": "generation"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.output",
+                  "value": {
+                    "stringValue": "{\"role\": \"assistant\", \"content\": \"ok\"}"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.model.name",
+                  "value": {
+                    "stringValue": "anthropic/claude-haiku-5.5"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.usage_details",
+                  "value": {
+                    "stringValue": "{\"completion_tokens\": 4, \"prompt_tokens\": 20, \"total_tokens\": 24, \"completion_tokens_details\": {\"audio_tokens\": 0, \"reasoning_tokens\": 0}, \"prompt_tokens_details\": {\"audio_tokens\": 0, \"cache_write_tokens\": 0, \"cached_tokens\": 0}}"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.cost_details",
+                  "value": {
+                    "stringValue": "{\"total\": 4e-06}"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.model.parameters",
+                  "value": {
+                    "stringValue": "{\"temperature\": 1, \"max_tokens\": 5, \"top_p\": 1, \"frequency_penalty\": 0, \"presence_penalty\": 0, \"service_tier\": \"default\"}"
+                  }
+                }
+              ],
+              "status": {},
+              "flags": 256
+            },
+            {
+              "traceId": "5ef55b695851d803221d29ed2ff69b3c",
+              "spanId": "d26c49e4f62479ff",
+              "name": "answer",
+              "kind": 1,
+              "startTimeUnixNano": "1793148239100725000",
+              "endTimeUnixNano": "1793148240036128000",
+              "attributes": [
+                {
+                  "key": "langfuse.internal.is_app_root",
+                  "value": {
+                    "boolValue": true
+                  }
+                },
+                {
+                  "key": "langfuse.environment",
+                  "value": {
+                    "stringValue": "fixture"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.input",
+                  "value": {
+                    "stringValue": "{\"args\": [\"Say ok\"], \"kwargs\": {}}"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-lf"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "session-lf-1"
+                  }
+                },
+                {
+                  "key": "langfuse.trace.tags",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "fixture"
+                        },
+                        {
+                          "stringValue": "langfuse"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "langfuse.trace.metadata.team",
+                  "value": {
+                    "stringValue": "\"evals\""
+                  }
+                },
+                {
+                  "key": "langfuse.observation.type",
+                  "value": {
+                    "stringValue": "span"
+                  }
+                },
+                {
+                  "key": "langfuse.observation.output",
+                  "value": {
+                    "stringValue": "ok"
+                  }
+                }
+              ],
+              "status": {},
+              "flags": 256
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -10,6 +10,8 @@
 //!   OpenInference, `gen_ai`, Langfuse and Traceloop conventions:
 //!   [`messages`], [`metadata`]).
 
+#[cfg(test)]
+mod fixtures;
 pub mod json;
 pub mod messages;
 pub mod metadata;
