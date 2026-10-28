@@ -19,6 +19,7 @@ pub mod page;
 pub mod patch;
 pub mod pricing;
 pub mod query;
+pub mod rollup;
 pub mod run;
 pub mod secret;
 pub mod seq;

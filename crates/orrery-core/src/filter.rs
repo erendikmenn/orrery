@@ -93,6 +93,21 @@ pub enum FieldKind {
 }
 
 impl RunField {
+    /// Whether the field is a token count or a cost, which run reads roll
+    /// up over the run's subtree (`docs/contracts/langsmith-compat.md`
+    /// section 9.1).
+    pub const fn is_usage(self) -> bool {
+        matches!(
+            self,
+            Self::PromptTokens
+                | Self::CompletionTokens
+                | Self::TotalTokens
+                | Self::PromptCost
+                | Self::CompletionCost
+                | Self::TotalCost
+        )
+    }
+
     /// Every field.
     pub const ALL: [Self; 22] = [
         Self::Id,
@@ -694,6 +709,16 @@ impl RunFilter {
             }
         }
         Ok(())
+    }
+
+    /// The field a comparison node compares, if it is one.
+    pub const fn field(&self) -> Option<RunField> {
+        match self {
+            Self::Compare { field, .. } | Self::IsNull { field, .. } | Self::In { field, .. } => {
+                Some(*field)
+            }
+            _ => None,
+        }
     }
 
     /// Whether any node of the tree satisfies `predicate`.

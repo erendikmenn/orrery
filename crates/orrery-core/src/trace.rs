@@ -14,9 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::dotted_order::{DottedOrder, SEGMENT_LEN, segment_text};
 use crate::ids::{ProjectId, RunId, TraceId};
+use crate::rollup::{UsageNode, rollups};
 use crate::run::{RunStatus, RunType};
 use crate::time::Timestamp;
-use crate::usage::{Usd, counts_toward_totals};
+use crate::usage::{CostUsage, TokenUsage, Usd, counts_toward_totals};
 
 /// The most bytes of derived `dotted_order` text one tree may hold. A
 /// degenerate trace (a chain thousands of runs deep) would otherwise need
@@ -146,11 +147,37 @@ fn placeholder(
     }
 }
 
+/// The rollups of a trace's skeletons: each shows its subtree's usage (a
+/// root its trace's totals), like every run read
+/// (`docs/contracts/langsmith-compat.md` section 9.1).
+fn skeleton_rollups(rows: &[SkeletonRow]) -> HashMap<RunId, crate::rollup::Rollup> {
+    rollups(
+        &rows
+            .iter()
+            .map(|row| UsageNode {
+                run_id: row.id,
+                parent_run_id: row.parent_run_id,
+                dotted_order: row.dotted_order.clone(),
+                run_type: row.run_type.as_ref().map(|t| t.as_str().to_owned()),
+                tokens: TokenUsage {
+                    total_tokens: row.total_tokens,
+                    ..TokenUsage::default()
+                },
+                cost: CostUsage {
+                    total_cost: row.total_cost,
+                    ..CostUsage::default()
+                },
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
 /// Builds the tree of a trace from the skeletons of its stored runs.
 /// `run_count` is the number of stored runs (at least `rows.len()`).
 pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u64) -> TraceTree {
     let totals = Totals::of(&rows);
     let real_count = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+    let rolled = skeleton_rollups(&rows);
 
     let mut nodes: HashMap<RunId, Node> = HashMap::with_capacity(rows.len());
     let mut order: Vec<RunId> = Vec::with_capacity(rows.len());
@@ -186,8 +213,8 @@ pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u6
                     latency_ms: row.latency_ms,
                     dotted_order: String::new(),
                     depth: 0,
-                    total_tokens: row.total_tokens,
-                    total_cost: row.total_cost,
+                    total_tokens: rolled.get(&row.id).and_then(|r| r.tokens.total_tokens),
+                    total_cost: rolled.get(&row.id).and_then(|r| r.cost.total_cost),
                     model: row.model,
                     placeholder: false,
                 },
