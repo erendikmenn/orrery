@@ -1,5 +1,6 @@
 //! `orrery admin`: tenancy bootstrap outside local mode
-//! (`docs/architecture.md` section 7).
+//! (`docs/architecture.md` section 7), and the import of global model
+//! prices (`sync-prices`, `docs/contracts/data-model.md` section 9).
 //!
 //! The commands write to Postgres directly, so they run where the
 //! deployment's `ORRERY_DATABASE_URL` is (inside the deployment, against
@@ -8,16 +9,19 @@
 //! shown.
 
 use std::io::Write;
+use std::path::PathBuf;
 
 use anyhow::{Context as _, anyhow, bail};
 use clap::Subcommand;
 use orrery_core::ids::{OrganizationId, WorkspaceId};
+use orrery_core::pricing::PriceSource;
 use orrery_core::time::Timestamp;
 use orrery_meta::{
     DEFAULT_PROJECT_NAME, MetaError, MetaStore, WORKSPACE_NAME_CONSTRAINT,
     WORKSPACE_ORGANIZATION_CONSTRAINT,
 };
 use serde_json::json;
+use url::Url;
 
 use crate::config::Config;
 
@@ -50,6 +54,17 @@ pub enum AdminCommand {
         /// When the key stops working (RFC 3339); never by default.
         #[arg(long)]
         expires_at: Option<Timestamp>,
+    },
+    /// Import global model prices from OpenRouter's public models API: a
+    /// row for each model that has none yet or whose price changed.
+    SyncPrices {
+        /// The models API to read.
+        #[arg(long, default_value = crate::openrouter::MODELS_URL)]
+        url: Url,
+        /// Read a saved response of the models API instead of downloading
+        /// it (air-gapped installs).
+        #[arg(long)]
+        from_file: Option<PathBuf>,
     },
 }
 
@@ -176,7 +191,44 @@ async fn execute(meta: &MetaStore, command: AdminCommand) -> anyhow::Result<serd
                 "key": created.key.expose(),
             }))
         }
+        AdminCommand::SyncPrices { url, from_file } => {
+            sync_prices(meta, &url, from_file.as_deref()).await
+        }
     }
+}
+
+/// `sync-prices`: imports OpenRouter's model prices from `url`, or from a
+/// saved response at `from_file`.
+async fn sync_prices(
+    meta: &MetaStore,
+    url: &Url,
+    from_file: Option<&std::path::Path>,
+) -> anyhow::Result<serde_json::Value> {
+    let body = match from_file {
+        Some(path) => tokio::fs::read(path)
+            .await
+            .with_context(|| format!("cannot read {}", path.display()))?
+            .into(),
+        None => crate::openrouter::download(url).await?,
+    };
+    let imported = crate::openrouter::prices_from_models(&body)?;
+    let added = meta
+        .model_prices()
+        .import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())
+        .await
+        .map_err(schema_hint)?;
+    tracing::info!(
+        models = imported.prices.len(),
+        added = added.len(),
+        skipped = imported.skipped,
+        "model prices imported"
+    );
+    Ok(json!({
+        "source": PriceSource::Openrouter.as_str(),
+        "models": imported.prices.len(),
+        "skipped": imported.skipped,
+        "added": added.len(),
+    }))
 }
 
 #[cfg(test)]
@@ -226,7 +278,16 @@ mod tests {
                 expires_at: Some(Timestamp::parse("2030-01-01T00:00:00Z").unwrap()),
             }
         );
+        let (_, command) = parse(&["orrery", "admin", "sync-prices"]);
+        assert_eq!(
+            command,
+            AdminCommand::SyncPrices {
+                url: Url::parse(crate::openrouter::MODELS_URL).unwrap(),
+                from_file: None,
+            }
+        );
         for bad in [
+            &["orrery", "admin", "sync-prices", "--url", "not a url"][..],
             &["orrery", "admin", "create-organization", "--name", "  "][..],
             &[
                 "orrery",
@@ -251,6 +312,57 @@ mod tests {
         let mut out = Vec::new();
         run(&config, command, &mut out).await?;
         Ok(serde_json::from_slice(&out)?)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn sync_prices_imports_new_and_changed_prices_once() {
+        let db = TestDatabase::create().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("models.json");
+        let models = |completion: &str| {
+            format!(
+                r#"{{"data": [
+                    {{"id": "acme/one", "canonical_slug": "acme/one-20261001",
+                      "pricing": {{"prompt": "0.000001", "completion": "{completion}"}}}},
+                    {{"id": "acme/two", "pricing": {{"prompt": "0.0000005", "completion": "0.000001"}}}},
+                    {{"id": "openrouter/auto", "pricing": {{"prompt": "-1", "completion": "-1"}}}}
+                ]}}"#
+            )
+        };
+        let file = path.to_str().unwrap();
+        std::fs::write(&path, models("0.000002")).unwrap();
+        let first = run_json(&db, &["sync-prices", "--from-file", file])
+            .await
+            .unwrap();
+        assert_eq!(first["models"], 2);
+        assert_eq!(first["skipped"], 1);
+        assert_eq!(first["added"], 2);
+        let again = run_json(&db, &["sync-prices", "--from-file", file])
+            .await
+            .unwrap();
+        assert_eq!(again["added"], 0);
+        std::fs::write(&path, models("0.000003")).unwrap();
+        let changed = run_json(&db, &["sync-prices", "--from-file", file])
+            .await
+            .unwrap();
+        assert_eq!(changed["added"], 1);
+        let imported: Vec<_> = db
+            .meta
+            .model_prices()
+            .all()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.source == PriceSource::Openrouter)
+            .collect();
+        assert_eq!(imported.len(), 3);
+        assert!(imported.iter().all(|p| p.workspace_id.is_none()));
+        let err = run_json(&db, &["sync-prices", "--from-file", "/no/such/file"])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot read"), "{err}");
+        db.drop().await;
     }
 
     #[tokio::test]

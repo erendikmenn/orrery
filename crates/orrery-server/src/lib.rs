@@ -9,6 +9,7 @@
 pub mod admin;
 mod app;
 pub mod config;
+pub mod openrouter;
 pub mod serve;
 
 use std::fmt;
