@@ -943,7 +943,11 @@ fields (a run whose end arrived before its start; every OTLP run stores no
   `select` every field does. Payloads are complete (offloaded ones fetched
   from the blob store); a page stops before the run whose offloaded
   payloads would take it over 64 MiB (at least one run per page), and its
-  cursor continues after the last run returned. `dotted_order` is derived
+  cursor continues after the last run returned. The payloads a page or a
+  `GET /runs/{id}` holds are reserved from a process-wide read budget
+  before they are read (`ORRERY_API_READ_BUFFER_BYTES`); a read that finds
+  no room within 5 s is answered **429** with `Retry-After` (both SDKs
+  retry it). `dotted_order` is derived
   per page from the page's traces, read at once.
 
 `GET /runs/{run_id}` also returns `parent_run_ids` (the ancestors named by

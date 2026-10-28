@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::extract::FromRef;
 use orrery_blob::{ArchiveWriter, BlobStore, UrlSigner};
 use orrery_ingest::Ingest;
+use orrery_ingest::budget::{MemoryBudget, Reservation};
 use orrery_meta::MetaStore;
 use orrery_storage::Storage;
 use url::Url;
@@ -15,6 +16,13 @@ use crate::auth::Authenticator;
 /// Settings of the query and management API (`all` and `api` roles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApiConfig {
+    /// Memory the reads in flight may hold together for run payloads
+    /// (`ORRERY_API_READ_BUFFER_BYTES`): offloaded payloads fetched from
+    /// the blob store, and the JSON they become.
+    pub read_buffer_bytes: usize,
+    /// How long a read waits for room in that budget before it is
+    /// answered 429.
+    pub read_buffer_wait: Duration,
     /// How long before it was received a run may have started
     /// (`ORRERY_INGEST_MAX_START_AGE_DAYS`): with the project's creation
     /// time it bounds the start times of the project's runs, the time
@@ -28,6 +36,8 @@ pub struct ApiConfig {
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
+            read_buffer_bytes: 1024 * 1024 * 1024,
+            read_buffer_wait: Duration::from_secs(5),
             max_start_age: Duration::from_secs(400 * 24 * 3600),
             max_start_ahead: Duration::from_secs(24 * 3600),
         }
@@ -44,6 +54,7 @@ pub struct AppState {
 }
 
 struct Inner {
+    read_budget: MemoryBudget,
     storage: Arc<dyn Storage>,
     meta: MetaStore,
     blob: BlobStore,
@@ -83,8 +94,12 @@ pub struct AppParts {
 impl AppState {
     /// The state made of `parts`.
     pub fn new(parts: AppParts) -> Self {
+        // The ingest role serves LangSmith run reads too, with the
+        // default read budget.
+        let reads = parts.api.unwrap_or_default();
         Self {
             inner: Arc::new(Inner {
+                read_budget: MemoryBudget::new(reads.read_buffer_bytes, reads.read_buffer_wait),
                 storage: parts.storage,
                 meta: parts.meta,
                 blob: parts.blob,
@@ -96,6 +111,25 @@ impl AppState {
                 public_url: parts.public_url,
             }),
         }
+    }
+
+    /// The memory budget of the run payloads reads hold
+    /// ([`ApiConfig::read_buffer_bytes`]): a read reserves what it will
+    /// fetch and build before it does, waits up to a few seconds for room
+    /// and is answered 429 otherwise, so concurrent reads of large
+    /// payloads cannot exhaust the process (and the ingest it may share).
+    pub fn read_budget(&self) -> &MemoryBudget {
+        &self.inner.read_budget
+    }
+
+    /// Reserves `bytes` more of the read budget in `reservation` (at most
+    /// the whole budget), waiting for room; `None` when there is none in
+    /// time (answer 429).
+    pub async fn reserve_read(&self, reservation: &mut Reservation, bytes: u64) -> Option<()> {
+        let budget = self.inner.read_budget.bytes();
+        let more = usize::try_from(bytes).unwrap_or(usize::MAX);
+        let total = reservation.reserved().saturating_add(more).min(budget);
+        reservation.ensure(total).await.ok()
     }
 
     /// The trace store.

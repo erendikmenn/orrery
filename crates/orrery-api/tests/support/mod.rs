@@ -113,17 +113,22 @@ impl Fixture {
 
     /// The router of an `all` process.
     pub fn router(&self) -> Router {
-        orrery_api::router(AppState::new(AppParts {
+        orrery_api::router(self.state(ApiConfig::default()))
+    }
+
+    /// The state of an `all` process with `api` settings.
+    pub fn state(&self, api: ApiConfig) -> AppState {
+        AppState::new(AppParts {
             storage: Arc::new(self.ch.storage.clone()),
             meta: self.pg.meta.clone(),
             blob: self.blob.clone(),
             archive: Arc::clone(&self.archive),
             auth: Arc::clone(&self.auth),
-            api: Some(ApiConfig::default()),
+            api: Some(api),
             ingest: Some(self.ingest.clone()),
             url_signer: Some(UrlSigner::new(&SecretBytes::new(vec![7; 32])).unwrap()),
             public_url: None,
-        }))
+        })
     }
 
     /// Stops the services and drops the databases.

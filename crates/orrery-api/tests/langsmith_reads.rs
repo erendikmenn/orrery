@@ -808,3 +808,60 @@ async fn runs_sent_after_a_project_is_deleted_or_renamed_never_reach_it() {
     assert_ne!(project_of(fifth).await, fourth_project);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn payload_reads_wait_for_room_in_the_read_budget() {
+    let f = Fixture::new().await;
+    let state = f.state(orrery_api::ApiConfig {
+        read_buffer_bytes: 1 << 20,
+        read_buffer_wait: std::time::Duration::from_millis(50),
+        ..orrery_api::ApiConfig::default()
+    });
+    let router = orrery_api::router(state.clone());
+    let key = Some(f.key.as_str());
+    // A run whose inputs are offloaded (over 64 KiB).
+    let (id, mut run) = root_run("read-budget", 10);
+    run["inputs"] = json!({"text": "x".repeat(100_000)});
+    f.ingest_batch(&router, &json!({"post": [run]})).await;
+    let reads = || {
+        [
+            request(Method::GET, &format!("/langsmith/runs/{id}"), key, None),
+            request(
+                Method::POST,
+                "/langsmith/runs/query",
+                key,
+                Some(&json!({"id": [id.to_string()]})),
+            ),
+            request(
+                Method::GET,
+                &format!("/api/v1/runs/{id}/payloads/inputs"),
+                key,
+                None,
+            ),
+        ]
+    };
+
+    // Other reads hold the whole budget: these are answered 429 with
+    // Retry-After once the wait runs out.
+    let mut held = state.read_budget().reservation();
+    held.ensure(1 << 20).await.unwrap();
+    for read in reads() {
+        let answer = send(&router, read).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{}",
+            answer.body
+        );
+        assert!(answer.headers.contains_key("retry-after"));
+    }
+    // With room, they are served (the inputs whole) and release it.
+    drop(held);
+    for read in reads() {
+        let answer = send(&router, read).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    }
+    assert_eq!(state.read_budget().available(), 1 << 20);
+    f.drop().await;
+}

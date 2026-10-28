@@ -57,6 +57,22 @@ pub const PAGE_PAYLOAD_BYTES: u64 = 64 << 20;
 /// How many runs of a page are assembled at once (blob fetches).
 const ASSEMBLY_CONCURRENCY: usize = 8;
 
+/// Memory a payload takes per byte while a read assembles it: its text,
+/// the JSON value parsed from it and its share of the serialized
+/// response.
+pub const PAYLOAD_EXPANSION: u64 = 3;
+
+/// The most bytes an inline payload holds (larger ones are offloaded).
+const INLINE_PAYLOAD_BYTES: u64 = 64 * 1024;
+
+/// The answer to a read that finds no room in the read budget.
+pub fn read_busy() -> LangSmithError {
+    LangSmithError::new(
+        ErrorCode::Overloaded,
+        "orrery is busy reading other runs' payloads; retry later",
+    )
+}
+
 /// One value or a list (the SDKs send lists; other clients one value).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -480,7 +496,19 @@ pub async fn query(
         .map_err(|e| store_error(&e))?;
 
     let mut details: HashMap<RunId, RunDetail> = HashMap::new();
+    // What the page's payloads take while it is assembled, reserved
+    // before they are read: inline ones at their largest, offloaded ones
+    // at their stored size.
+    let mut reservation = state.read_budget().reservation();
     if selection.needs_detail() && !page.items.is_empty() {
+        let fields = selection.payloads().count() as u64;
+        let inline = (page.items.len() as u64)
+            .saturating_mul(fields)
+            .saturating_mul(INLINE_PAYLOAD_BYTES * PAYLOAD_EXPANSION);
+        state
+            .reserve_read(&mut reservation, inline)
+            .await
+            .ok_or_else(read_busy)?;
         let keys: Vec<RunKey> = page
             .items
             .iter()
@@ -508,6 +536,14 @@ pub async fn query(
             })
             .collect();
         let kept = within_budget(&costs, PAGE_PAYLOAD_BYTES);
+        let offloaded: u64 = costs.iter().take(kept).sum();
+        state
+            .reserve_read(
+                &mut reservation,
+                offloaded.saturating_mul(PAYLOAD_EXPANSION),
+            )
+            .await
+            .ok_or_else(read_busy)?;
         if kept < page.items.len() {
             query.limit = u32::try_from(kept).unwrap_or(MAX_PAGE);
             page = storage
@@ -548,7 +584,9 @@ pub async fn query(
         .collect()
         .await;
     let runs = runs.into_iter().collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(json!({"runs": runs, "cursors": {"next": next}})).into_response())
+    let response = Json(json!({"runs": runs, "cursors": {"next": next}})).into_response();
+    drop(reservation);
+    Ok(response)
 }
 
 #[cfg(test)]

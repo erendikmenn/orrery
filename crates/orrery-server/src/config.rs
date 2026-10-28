@@ -324,6 +324,17 @@ pub struct Settings {
     )]
     pub ingest_max_start_ahead_hours: u64,
 
+    /// Memory the API's reads in flight may hold together for run
+    /// payloads (offloaded payloads fetched and the JSON they become);
+    /// a read that finds no room within 5 s is answered 429.
+    #[arg(
+        long,
+        default_value_t = 1024 * 1024 * 1024,
+        env = "ORRERY_API_READ_BUFFER_BYTES",
+        global = true
+    )]
+    pub api_read_buffer_bytes: usize,
+
     /// Milliseconds a graceful shutdown may take: the requests in flight
     /// get half of it to finish, the buffers the rest to be stored.
     #[arg(
@@ -378,6 +389,8 @@ pub struct Config {
     pub ingest: IngestConfig,
     /// How long a graceful shutdown may take.
     pub shutdown_timeout: Duration,
+    /// Memory of the API's payload reads (`ORRERY_API_READ_BUFFER_BYTES`).
+    pub api_read_buffer_bytes: usize,
 }
 
 /// Every problem found in the settings. Messages name the setting, never
@@ -464,9 +477,7 @@ impl Settings {
         }
         let writer = self.writer_config(&mut problems);
         let ingest = self.ingest_config(&mut problems);
-        if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {
-            problems.add("ORRERY_SHUTDOWN_TIMEOUT_MS must be between 1000 and 600000");
-        }
+        self.check_process_limits(&mut problems);
         let blob_url = problems.check(
             parse_blob_url(&self.blob_url),
             "ORRERY_BLOB_URL must be file://<path> or s3://<bucket>[/<prefix>]",
@@ -538,11 +549,23 @@ impl Settings {
             migrate_on_startup: self.migrate.unwrap_or(self.role == Role::All),
             ingest,
             shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms),
+            api_read_buffer_bytes: self.api_read_buffer_bytes,
         })
     }
 }
 
 impl Settings {
+    /// The limits of the process as a whole: its API reads' memory and
+    /// its shutdown time.
+    fn check_process_limits(&self, problems: &mut Problems) {
+        if self.api_read_buffer_bytes < 64 * 1024 * 1024 {
+            problems.add("ORRERY_API_READ_BUFFER_BYTES must be at least 67108864");
+        }
+        if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {
+            problems.add("ORRERY_SHUTDOWN_TIMEOUT_MS must be between 1000 and 600000");
+        }
+    }
+
     /// The limits of ClickHouse reads.
     fn read_limits(&self, problems: &mut Problems) -> ReadLimits {
         if self.clickhouse_max_query_memory_bytes < 64 * 1024 * 1024 {

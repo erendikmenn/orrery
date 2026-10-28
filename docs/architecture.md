@@ -253,6 +253,7 @@ milestones add.
 | `ORRERY_INGEST_MAX_OPERATIONS` | The most operations (LangSmith runs and feedback entries, OTLP spans) one request may hold, and an eighth of the parts a multipart request may hold (413 beyond) | `100000` |
 | `ORRERY_INGEST_MAX_START_AGE_DAYS`, `ORRERY_INGEST_MAX_START_AHEAD_HOURS` | The accepted window of run start times around the receive time ([data model 3.1](contracts/data-model.md#31-run-identity)) | `400`, `24` |
 | `ORRERY_INGEST_IDENTITY_CACHE_RUNS` | Run identities cached per process (duplicate creates, updates without project) | `262144` |
+| `ORRERY_API_READ_BUFFER_BYTES` | Memory the reads in flight may hold together for run payloads (LangSmith run reads and queries, payload downloads): a read reserves its payloads (offloaded ones at their stored size, inline ones at their largest, three times over for the text, the parsed value and the response) before it reads them, and is answered 429 with `Retry-After` when there is no room within 5 s. The `ingest` role, which serves the LangSmith run reads too, uses the default | 1 GiB |
 | `ORRERY_SHUTDOWN_TIMEOUT_MS` | How long a graceful shutdown may take: the requests in flight get half of it, storing the buffers the rest | `25000` |
 
 Commands are subcommands next to the server flags, which are global and may

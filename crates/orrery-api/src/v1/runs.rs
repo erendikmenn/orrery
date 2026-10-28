@@ -169,19 +169,32 @@ pub async fn payload(
         PayloadField::Serialized => detail.serialized,
     }
     .ok_or_else(|| ApiError::not_found(&format!("{field} of the run")))?;
+    // An offloaded payload is held while it is sent: reserved first.
+    let mut reservation = state.read_budget().reservation();
     let text = match &payload.pointer {
         None => payload.text,
-        Some(pointer) => state
-            .blob()
-            .fetch_payload(tenant.scope(), pointer)
-            .await
-            .map_err(|err| {
-                tracing::warn!(error = %err, "reading an offloaded payload failed");
-                ApiError::new(
-                    orrery_core::error::HasErrorCode::error_code(&err),
-                    "reading the offloaded payload failed",
-                )
-            })?,
+        Some(pointer) => {
+            state
+                .reserve_read(&mut reservation, pointer.size_bytes())
+                .await
+                .ok_or_else(|| {
+                    ApiError::new(
+                        orrery_core::error::ErrorCode::Overloaded,
+                        "orrery is busy reading other runs' payloads; retry later",
+                    )
+                })?;
+            state
+                .blob()
+                .fetch_payload(tenant.scope(), pointer)
+                .await
+                .map_err(|err| {
+                    tracing::warn!(error = %err, "reading an offloaded payload failed");
+                    ApiError::new(
+                        orrery_core::error::HasErrorCode::error_code(&err),
+                        "reading the offloaded payload failed",
+                    )
+                })?
+        }
     };
     let mut response = text.into_response();
     response.headers_mut().insert(

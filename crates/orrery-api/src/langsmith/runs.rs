@@ -382,6 +382,24 @@ pub async fn read_run(
         }
     };
     let base = request_base(&headers, &uri);
+    // The run's offloaded payloads, fetched and parsed: reserved first.
+    let offloaded: u64 = PayloadField::ALL
+        .into_iter()
+        .filter_map(|field| payload_of(&detail, field))
+        .filter_map(|payload| payload.pointer.as_ref())
+        .map(orrery_core::run::BlobPointer::size_bytes)
+        .sum();
+    let mut reservation = state.read_budget().reservation();
+    if state
+        .reserve_read(
+            &mut reservation,
+            offloaded.saturating_mul(crate::langsmith::query::PAYLOAD_EXPANSION),
+        )
+        .await
+        .is_none()
+    {
+        return crate::langsmith::query::read_busy().into_response();
+    }
     let run = async {
         let dotted = dotted_order(&state, &scope, &detail.summary).await?;
         let source = RunSource {

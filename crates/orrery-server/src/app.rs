@@ -92,6 +92,8 @@ impl App {
         let api = matches!(config.role, Role::All | Role::Api).then(|| ApiConfig {
             max_start_age: config.ingest.max_start_age,
             max_start_ahead: config.ingest.max_start_ahead,
+            read_buffer_bytes: config.api_read_buffer_bytes,
+            ..ApiConfig::default()
         });
         let state = AppState::new(AppParts {
             storage: storage_handle,
