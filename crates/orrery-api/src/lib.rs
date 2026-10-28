@@ -9,6 +9,7 @@ pub mod auth;
 pub mod error;
 pub mod health;
 pub mod langsmith;
+pub mod observe;
 pub mod otlp;
 mod state;
 pub mod v1;
@@ -23,7 +24,8 @@ pub use state::{ApiConfig, AppParts, AppState};
 /// Every HTTP route of the process. The orrery API is served only by
 /// processes that serve the API, the LangSmith and OTLP ingest routes only
 /// by processes that run ingest, and signed attachment downloads only by
-/// processes that hold the URL signing key.
+/// processes that hold the URL signing key. Every request gets a request
+/// id, a log span and metrics ([`observe`]).
 pub fn router(state: AppState) -> Router {
     let mut router = Router::new()
         .route("/healthz", get(health::healthz))
@@ -36,5 +38,7 @@ pub fn router(state: AppState) -> Router {
     if state.url_signer().is_some() {
         router = router.route(attachments::ATTACHMENT_ROUTE, get(attachments::download));
     }
-    router.with_state(state)
+    router
+        .layer(axum::middleware::from_fn(observe::observe))
+        .with_state(state)
 }

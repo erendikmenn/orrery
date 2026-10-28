@@ -37,6 +37,7 @@ use tonic::body::Body;
 use tonic::server::NamedService;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Code, Status};
+use tracing::Instrument as _;
 
 use super::{RETRY_AFTER, otlp_status};
 use crate::auth::{AuthError, AuthSurface as _, OtlpApi};
@@ -196,15 +197,29 @@ impl tower::Service<http::Request<Body>> for TraceService {
 
     fn call(&mut self, request: http::Request<Body>) -> Self::Future {
         let state = self.state.clone();
-        Box::pin(async move {
-            if request.uri().path() != EXPORT_PATH {
-                return Ok(Status::unimplemented("unknown method").into_http());
+        let id = crate::observe::request_id(request.headers());
+        let span = tracing::info_span!(
+            "grpc_request",
+            request_id = %id.to_str().unwrap_or_default(),
+            path = %request.uri().path(),
+        );
+        Box::pin(
+            async move {
+                let mut response = if request.uri().path() == EXPORT_PATH {
+                    match export(state, request).await {
+                        Ok(message) => ok_response(&message),
+                        Err(status) => status.into_http(),
+                    }
+                } else {
+                    Status::unimplemented("unknown method").into_http()
+                };
+                response
+                    .headers_mut()
+                    .insert(crate::observe::REQUEST_ID, id);
+                Ok(response)
             }
-            Ok(match export(state, request).await {
-                Ok(message) => ok_response(&message),
-                Err(status) => status.into_http(),
-            })
-        })
+            .instrument(span),
+        )
     }
 }
 

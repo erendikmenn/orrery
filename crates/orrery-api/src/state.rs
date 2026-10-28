@@ -99,7 +99,8 @@ impl AppState {
         let reads = parts.api.unwrap_or_default();
         Self {
             inner: Arc::new(Inner {
-                read_budget: MemoryBudget::new(reads.read_buffer_bytes, reads.read_buffer_wait),
+                read_budget: MemoryBudget::new(reads.read_buffer_bytes, reads.read_buffer_wait)
+                    .named("read"),
                 storage: parts.storage,
                 meta: parts.meta,
                 blob: parts.blob,

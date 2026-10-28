@@ -51,6 +51,10 @@ info:
       creation).
     - **Bounded queries.** Run, thread and stats queries take a time range; the
       server rejects unbounded scans.
+    - **Request ids.** Every response carries `x-request-id`: the request's
+      own when it is 1 to 128 characters of letters, digits and `-_.:/+=`,
+      else one the server generated. Quote it when reporting a problem; the
+      server's log lines of the request carry it.
   license:
     # Private for now; see ADR 0009 and the open question on the repository license.
     name: Proprietary

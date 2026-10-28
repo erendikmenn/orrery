@@ -30,6 +30,7 @@ tonic = { workspace = true, features = ["server", "router"] }
 tower.workspace = true
 tracing.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
