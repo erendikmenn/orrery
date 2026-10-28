@@ -1172,12 +1172,15 @@ async fn api_keys_are_shown_once_listed_and_revoked_at_once() {
     let items = answer.body["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
     assert!(items.iter().all(|k| k.get("key").is_none()));
-    assert!(
-        !answer
-            .body
-            .to_string()
-            .contains(new_key.rsplit('_').next().unwrap())
-    );
+    // The whole secret (after `<prefix>_`); it is URL-safe base64, which
+    // holds `_` too, so its last `_`-separated segment can be a few
+    // characters that a listing holds by chance.
+    let secret = new_key
+        .strip_prefix(created["prefix"].as_str().unwrap())
+        .and_then(|rest| rest.strip_prefix('_'))
+        .unwrap();
+    assert!(secret.len() >= 32, "{}", secret.len());
+    assert!(!answer.body.to_string().contains(secret));
 
     // Revoked: refused at once by this process.
     let uri = format!("/api/v1/api-keys/{}", created["id"].as_str().unwrap());
