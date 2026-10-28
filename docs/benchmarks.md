@@ -663,10 +663,12 @@ rows rewritten, 3 to 13 parts):
   key but slowed the stats of a page of runs, which read every key of the
   page's runs; pages are read far more often than week-long filters.
 - **What is left.** A filter over a week still reads every entry of the
-  week (about 2 million here) through `FINAL`; the 7-day filters cost 95
-  to 125 ms over HTTP, most of it the merge of the runs they select, not
-  the feedback. The threads page pays about 19 ms for the feedback of
-  its turns. Moving unfiled feedback under its run once the run arrives
+  week (about 2 million here) through `FINAL`: in the 7-day filters (95
+  to 125 ms over HTTP), the ClickHouse query that selects the page takes
+  about 73 ms and reads 3.3 million rows (`system.query_log`), feedback
+  and the runs it merges together; a filter on the key alone over a week
+  took 53-73 ms in the comparison above. The threads page pays about
+  19 ms for the feedback of its turns. Moving unfiled feedback under its run once the run arrives
   (a background rewrite) is not built; such entries are found through
   their runs on every read until then.
 
