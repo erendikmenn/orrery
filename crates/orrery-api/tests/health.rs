@@ -106,6 +106,49 @@ async fn ready_when_every_dependency_answers() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn paths_a_role_does_not_serve_answer_501() {
+    // A process that serves neither the API nor ingest (the worker role).
+    let db = TestDatabase::create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let blob = BlobStore::open(&Url::from_directory_path(dir.path()).unwrap())
+        .await
+        .unwrap();
+    let storage = clickhouse(&env_or("ORRERY_CLICKHOUSE_URL", "http://127.0.0.1:18123"));
+    let state = state(&db, storage.clone(), blob);
+
+    for path in ["/api/v1", "/api/v1/workspaces", "/api/v1/runs/query"] {
+        let (status, body) = get(&state, path).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], "not_implemented", "{path}");
+    }
+    for path in ["/langsmith/runs/multipart", "/langsmith/sessions"] {
+        let (status, body) = get(&state, path).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert!(body["detail"].is_string(), "{path}");
+    }
+    let response = orrery_api::router(state.clone())
+        .oneshot(
+            Request::post("/v1/traces")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    // Paths no role serves stay 404.
+    assert_eq!(get(&state, "/nowhere").await.0, StatusCode::NOT_FOUND);
+
+    state.archive().shutdown().await;
+    storage.shutdown().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn not_ready_when_a_dependency_is_down() {
     let db = TestDatabase::create().await;
     let dir = tempfile::tempdir().unwrap();

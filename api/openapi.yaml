@@ -44,7 +44,8 @@ info:
       JSON, `application/json` or another `+json` type), 429 and 503 (the
       server is overloaded or a store is unavailable; retry after
       `Retry-After` seconds), 500, and 501 with code `not_implemented` (an
-      operation this server version does not implement yet). An id in the
+      operation this server version does not implement yet, or a process
+      whose role does not serve the API: `ingest`, `worker`). An id in the
       path that is not a UUID names no resource: 404. Messages name what is
       wrong, never a submitted value. Secrets never appear in responses
       (provider secrets are write-only; an API key is returned once, at

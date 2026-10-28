@@ -32,9 +32,11 @@ pub fn router(state: AppState) -> Router {
         .route("/readyz", get(health::readyz))
         .merge(langsmith::routes(&state))
         .merge(otlp::routes(&state));
-    if state.api().is_some() {
-        router = router.merge(v1::routes());
-    }
+    router = if state.api().is_some() {
+        router.merge(v1::routes())
+    } else {
+        router.merge(v1::not_served_routes())
+    };
     if state.url_signer().is_some() {
         router = router.route(attachments::ATTACHMENT_ROUTE, get(attachments::download));
     }

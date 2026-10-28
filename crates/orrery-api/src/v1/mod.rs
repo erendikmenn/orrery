@@ -21,7 +21,7 @@ use axum::Router;
 use axum::handler::Handler;
 use axum::http::Method;
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{MethodFilter, on};
+use axum::routing::{MethodFilter, any, on};
 use orrery_core::error::ErrorCode;
 
 use crate::error::ApiError;
@@ -189,6 +189,25 @@ fn table() -> Routes {
 /// Every operation of the API, implemented or not.
 pub fn operations() -> Vec<Operation> {
     table().operations
+}
+
+/// `/api/v1` in a process that does not serve the API (the `ingest` and
+/// `worker` roles): every path answers 501 with an `Error` body, as
+/// `/langsmith` paths a role does not serve do, so a misrouted request
+/// says why instead of looking like an unknown path.
+pub fn not_served_routes() -> Router<AppState> {
+    Router::new()
+        .route(PREFIX, any(not_served))
+        .route(&format!("{PREFIX}/{{*path}}"), any(not_served))
+}
+
+/// The answer of [`not_served_routes`].
+pub async fn not_served() -> Response {
+    ApiError::new(
+        ErrorCode::NotImplemented,
+        "this orrery process does not serve the orrery API (its role is ingest or worker)",
+    )
+    .into_response()
 }
 
 /// The `/api/v1` routes.

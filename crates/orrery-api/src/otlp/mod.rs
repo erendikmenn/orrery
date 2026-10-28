@@ -21,7 +21,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::post;
+use axum::routing::{any, post};
 use orrery_core::error::ErrorCode;
 use orrery_ingest::IngestError;
 use orrery_ingest::otlp::OtlpFormat;
@@ -38,7 +38,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     if state.ingest().is_some() {
         router.route(http::TRACES_PATH, post(http::traces))
     } else {
-        router
+        // Off-role, as `/langsmith/otel/v1/traces` and `/api/v1` are.
+        router.route(http::TRACES_PATH, any(not_served))
     }
 }
 
@@ -76,6 +77,23 @@ pub const fn otlp_status(code: ErrorCode) -> (StatusCode, GrpcCode, bool) {
         | ErrorCode::Conflict
         | ErrorCode::Unprocessable => (StatusCode::BAD_REQUEST, GrpcCode::InvalidArgument, false),
     }
+}
+
+/// `POST /v1/traces` in a process that does not run ingest: 501
+/// (`UNIMPLEMENTED`) as a `google.rpc.Status` in the request's format
+/// (protobuf unless it was JSON).
+async fn not_served(headers: axum::http::HeaderMap) -> Response {
+    let format = OtlpFormat::from_content_type(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+    )
+    .unwrap_or(OtlpFormat::Protobuf);
+    error_response(
+        ErrorCode::NotImplemented,
+        "this orrery process does not run ingest (its role is api or worker)",
+        format,
+    )
 }
 
 /// An OTLP/HTTP error response for an error category.
