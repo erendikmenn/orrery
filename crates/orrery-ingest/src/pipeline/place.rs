@@ -4,12 +4,18 @@
 //! Projects are resolved first. Then the stored identities the request
 //! needs and does not have are fetched in one lookup: the parents of
 //! creates that name only their parent, updates without `dotted_order`,
-//! and updates without project whose create is neither in the request
-//! nor in the identity cache. Each operation then becomes a run event:
-//! its identity, `event_id` and `seq` from the request, its kind and
-//! event time. A create of a run that this request or this process
-//! already stored is a duplicate; an update whose project is still
-//! unknown is deferred.
+//! and updates without project, unless the request itself creates the
+//! run (or the parent), or the identity cache knows it. Each operation
+//! then becomes a run event: its identity, `event_id` and `seq` from the
+//! request, its kind and event time. A create of a run that this request
+//! or this process already stored is a duplicate; an update whose project
+//! is still unknown is deferred.
+//!
+//! Creates are placed before updates, and a create that names only its
+//! parent after its parent's create when the request has it, so an
+//! operation that lacks its identity takes it from the same request
+//! first, then from the identity cache, then from the trace store
+//! (`docs/contracts/data-model.md` section 3.1).
 
 use std::collections::{HashMap, HashSet};
 
@@ -83,6 +89,10 @@ struct Known<'a> {
     stored: HashMap<RunId, StoredIdentity>,
     /// The cached identities of the request's runs.
     cached: HashMap<RunId, CachedIdentity>,
+    /// Where the request's creates placed their runs, as they are placed.
+    placed_creates: HashMap<RunId, Placement>,
+    /// The runs this request created so far, to drop a second create.
+    created: HashSet<RunId>,
     /// The accepted range of start times.
     window: (Timestamp, Timestamp),
     request: &'a InFlight,
@@ -181,11 +191,15 @@ impl Inner {
         let projects = self.resolve_projects(&scope, &candidates).await?;
 
         let mut created_in = HashMap::new();
+        let mut created_ids = HashSet::new();
         let mut cached = HashMap::new();
         for (candidate, project) in candidates.iter().zip(&projects) {
             let run_id = candidate.head.id;
-            if let (OpKind::Post, Some(Ok(project))) = (candidate.head.kind, project) {
-                created_in.entry(run_id).or_insert(*project);
+            if candidate.head.kind == OpKind::Post {
+                created_ids.insert(run_id);
+                if let Some(Ok(project)) = project {
+                    created_in.entry(run_id).or_insert(*project);
+                }
             }
             if let Some(identity) = self.identities.get(workspace, run_id) {
                 cached.insert(run_id, identity);
@@ -196,21 +210,22 @@ impl Inner {
             .zip(&projects)
             .filter_map(|(candidate, project)| {
                 let run_id = candidate.head.id;
-                let known = cached.contains_key(&run_id);
+                let known = cached.contains_key(&run_id) || created_ids.contains(&run_id);
                 match &candidate.draft {
-                    Draft::UnderParent { parent, .. } => Some(*parent),
-                    Draft::Stored { .. } => (!known).then_some(run_id),
-                    Draft::Placed(_) => {
-                        (project.is_none() && !known && !created_in.contains_key(&run_id))
-                            .then_some(run_id)
+                    Draft::UnderParent { parent, .. } => {
+                        (!created_ids.contains(parent)).then_some(*parent)
                     }
+                    Draft::Stored { .. } => (!known).then_some(run_id),
+                    Draft::Placed(_) => (project.is_none() && !known).then_some(run_id),
                 }
             })
             .collect();
-        let known = Known {
+        let mut known = Known {
             stored: self.stored_identities(&scope, wanted).await?,
             created_in,
             cached,
+            placed_creates: HashMap::new(),
+            created: HashSet::new(),
             window: (
                 request
                     .received_at
@@ -222,24 +237,82 @@ impl Inner {
             request,
             seq,
         };
-        let mut created = HashSet::new();
-        Ok(candidates
-            .into_iter()
-            .zip(projects)
-            .map(|(candidate, project)| known.place(candidate, project, &mut created))
-            .collect())
+        Ok(known.place_all(candidates, projects, &created_ids))
     }
 }
 
 impl Known<'_> {
-    /// Places one candidate. `created` collects the runs this request
-    /// creates, to drop a second create of one.
-    fn place(
-        &self,
-        candidate: Candidate,
-        project: ResolvedProject,
-        created: &mut HashSet<RunId>,
-    ) -> Placed {
+    /// Places every candidate, and returns what each became in operation
+    /// order. Creates are placed first, each create that names only its
+    /// parent after the parent's create when this request has one (in as
+    /// many rounds as the request nests them; a create whose parent's
+    /// create never places is placed with what is known), then updates.
+    fn place_all(
+        &mut self,
+        candidates: Vec<Candidate>,
+        projects: Vec<ResolvedProject>,
+        created_ids: &HashSet<RunId>,
+    ) -> Vec<Placed> {
+        let mut placed: Vec<Option<Placed>> = Vec::with_capacity(candidates.len());
+        let mut creates = Vec::new();
+        let mut updates = Vec::new();
+        for (position, (candidate, project)) in candidates.into_iter().zip(projects).enumerate() {
+            placed.push(None);
+            match candidate.head.kind {
+                OpKind::Post => creates.push((position, candidate, project)),
+                OpKind::Patch => updates.push((position, candidate, project)),
+            }
+        }
+        let mut stuck = false;
+        while !creates.is_empty() {
+            let before = creates.len();
+            let mut waiting = Vec::new();
+            for (position, candidate, project) in creates {
+                let ready = stuck
+                    || match &candidate.draft {
+                        Draft::UnderParent { parent, .. } => {
+                            !created_ids.contains(parent)
+                                || self.placed_creates.contains_key(parent)
+                        }
+                        Draft::Placed(_) | Draft::Stored { .. } => true,
+                    };
+                if ready {
+                    placed[position] = Some(self.place(candidate, project));
+                } else {
+                    waiting.push((position, candidate, project));
+                }
+            }
+            // No create placed this round: the parents left are never
+            // placed (dropped, or a cycle).
+            stuck = waiting.len() == before;
+            creates = waiting;
+        }
+        for (position, candidate, project) in updates {
+            placed[position] = Some(self.place(candidate, project));
+        }
+        placed.into_iter().flatten().collect()
+    }
+
+    /// The identity of `parent` as this request's create placed it, in
+    /// the shape of a stored one.
+    fn created_parent(&self, parent: RunId) -> Option<StoredIdentity> {
+        self.placed_creates
+            .get(&parent)
+            .map(|placement| StoredIdentity {
+                identity: RunIdentity {
+                    workspace_id: self.request.scope.workspace_id(),
+                    project_id: unknown_project(),
+                    trace_id: placement.trace_id,
+                    run_id: parent,
+                    start_time: placement.start_time,
+                },
+                has_start: true,
+                dotted_order: placement.dotted_order.clone(),
+            })
+    }
+
+    /// Places one candidate.
+    fn place(&mut self, candidate: Candidate, project: ResolvedProject) -> Placed {
         let run_id = candidate.head.id;
         let mut project = match project {
             Some(Ok(project)) => Some(project),
@@ -253,15 +326,26 @@ impl Known<'_> {
                 parent,
                 trace_hint,
                 start_time,
-            } => identity::under_parent(
-                run_id,
-                *parent,
-                *trace_hint,
-                *start_time,
-                self.stored.get(parent),
-            ),
+            } => {
+                let created = self.created_parent(*parent);
+                identity::under_parent(
+                    run_id,
+                    *parent,
+                    *trace_hint,
+                    *start_time,
+                    created.as_ref().or_else(|| self.stored.get(parent)),
+                )
+            }
             &Draft::Stored { parent_run_id } => {
-                if let Some(cached) = cached {
+                if let Some(create) = self.placed_creates.get(&run_id) {
+                    project = project.or_else(|| self.created_in.get(&run_id).copied());
+                    Placement {
+                        trace_id: create.trace_id,
+                        start_time: create.start_time,
+                        dotted_order: None,
+                        parent_run_id,
+                    }
+                } else if let Some(cached) = cached {
                     project = project.or(Some(cached.project_id));
                     Placement {
                         trace_id: cached.trace_id,
@@ -286,7 +370,10 @@ impl Known<'_> {
         }
         let kind = match candidate.head.kind {
             OpKind::Post => {
-                if !created.insert(run_id) || cached.is_some_and(|c| c.has_start) {
+                self.placed_creates
+                    .entry(run_id)
+                    .or_insert_with(|| placement.clone());
+                if !self.created.insert(run_id) || cached.is_some_and(|c| c.has_start) {
                     return Placed::Duplicate(run_id);
                 }
                 EventKind::Start

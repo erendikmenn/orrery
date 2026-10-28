@@ -396,6 +396,125 @@ async fn duplicate_creates_are_dropped_in_batches_and_conflict_alone() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn batched_operations_without_identity_take_it_from_the_same_request() {
+    let h = Harness::new().await;
+    let start = now_minus(30);
+    let batch = |body: Value| {
+        let h = &h;
+        async move {
+            h.ingest
+                .batch(
+                    h.info("/langsmith/runs/batch", Some("application/json"), None),
+                    chunked(&bytes(&body)),
+                )
+                .await
+                .unwrap()
+        }
+    };
+
+    // An update without dotted_order whose create (with one) is in the
+    // same request.
+    let a = RunId::new_v7();
+    let outcome = batch(json!({
+        "post": [{
+            "id": a.to_string(), "trace_id": a.to_string(), "name": "a",
+            "dotted_order": dotted_order(None, start, a), "start_time": rfc(start),
+            "session_name": "same-request",
+        }],
+        "patch": [{"id": a.to_string(), "outputs": {"done": true}, "end_time": rfc(now_minus(29))}],
+    }))
+    .await;
+    assert_eq!((outcome.accepted, outcome.rejected), (2, 0));
+    let stored = h.run(a).await.unwrap();
+    assert_eq!(stored.summary.status, RunStatus::Success);
+    assert_eq!(json(&stored.outputs.unwrap().text), json!({"done": true}));
+    assert_eq!(
+        stored.summary.project_id,
+        h.project("same-request").await.unwrap()
+    );
+
+    // A root create without dotted_order, its update, and children that
+    // name only their parent, listed before the parent and each other.
+    let (root, child, grandchild) = (RunId::new_v7(), RunId::new_v7(), RunId::new_v7());
+    let (child_start, grandchild_start) = (now_minus(28), now_minus(27));
+    let outcome = batch(json!({
+        "post": [
+            {"id": grandchild.to_string(), "parent_run_id": child.to_string(),
+             "name": "grandchild", "start_time": rfc(grandchild_start)},
+            {"id": child.to_string(), "parent_run_id": root.to_string(), "name": "child",
+             "start_time": rfc(child_start)},
+            {"id": root.to_string(), "name": "root", "start_time": rfc(start)},
+        ],
+        "patch": [{"id": root.to_string(), "outputs": {"ok": 1}, "end_time": rfc(now_minus(26))}],
+    }))
+    .await;
+    assert_eq!((outcome.accepted, outcome.rejected), (4, 0));
+    let root_order = dotted_order(None, start, root);
+    let child_order = dotted_order(Some(&root_order), child_start, child);
+    let stored_root = h.run(root).await.unwrap();
+    assert_eq!(stored_root.summary.status, RunStatus::Success);
+    assert_eq!(
+        stored_root.summary.dotted_order.as_deref(),
+        Some(root_order.as_str())
+    );
+    let stored_child = h.run(child).await.unwrap();
+    assert_eq!(stored_child.summary.trace_id.as_uuid(), root.as_uuid());
+    assert_eq!(
+        stored_child.summary.dotted_order.as_deref(),
+        Some(child_order.as_str())
+    );
+    let stored_grandchild = h.run(grandchild).await.unwrap();
+    assert_eq!(stored_grandchild.summary.trace_id.as_uuid(), root.as_uuid());
+    assert_eq!(
+        stored_grandchild.summary.dotted_order,
+        Some(dotted_order(
+            Some(&child_order),
+            grandchild_start,
+            grandchild
+        ))
+    );
+    let trace =
+        h.ch.storage
+            .get_trace(
+                &h.scope,
+                orrery_core::ids::TraceId::from_uuid(root.as_uuid()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(trace.runs.len(), 3);
+
+    // Multipart: a create without dotted_order, its update and the
+    // update's field part.
+    let m = RunId::new_v7();
+    let multipart = Multipart::new()
+        .json(
+            &format!("post.{m}"),
+            &json!({"name": "m", "start_time": rfc(start)}),
+        )
+        .json(
+            &format!("patch.{m}"),
+            &json!({"end_time": rfc(now_minus(25))}),
+        )
+        .json(&format!("patch.{m}.outputs"), &json!({"answer": 42}));
+    let content_type = multipart.content_type();
+    let outcome = h
+        .ingest
+        .multipart(
+            h.info("/langsmith/runs/multipart", Some(&content_type), None),
+            chunked(&multipart.finish()),
+        )
+        .await
+        .unwrap();
+    assert_eq!((outcome.accepted, outcome.rejected), (2, 0));
+    let stored = h.run(m).await.unwrap();
+    assert_eq!(stored.summary.status, RunStatus::Success);
+    assert_eq!(json(&stored.outputs.unwrap().text), json!({"answer": 42}));
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn single_operations_complete_their_identity() {
     let h = Harness::new().await;
     let (parent, child, orphan) = (RunId::new_v7(), RunId::new_v7(), RunId::new_v7());

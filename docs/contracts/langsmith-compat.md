@@ -424,9 +424,11 @@ rules as multipart. Operations are numbered posts first, then patches.
 
 A batched operation without `dotted_order` (the SDKs never batch one; a
 hand-written client might) is completed like a single operation (4.6): a
-`post` is a root or goes under its stored parent, a `patch` takes its
-run's stored identity, and a `patch` whose run is not stored is dropped
-and counted (`unknown_run`), not answered 404.
+`post` is a root or goes under its parent, a `patch` takes its run's
+identity, each from the same request's `post` first (in any order within
+the request), then the in-process identity cache, then the trace store;
+a `patch` whose run is in none of them is dropped and counted
+(`unknown_run`), not answered 404. The same holds for multipart.
 
 ### 4.6 `POST /runs` and `PATCH /runs/{run_id}`
 
