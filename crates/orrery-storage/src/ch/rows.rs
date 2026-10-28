@@ -206,21 +206,22 @@ impl<'a> From<&'a RunAttachment> for AttachmentRow<'a> {
     }
 }
 
-/// One `feedback` row (written and read).
+/// One `feedback_v2` row (written and read). The project and start time
+/// it is filed under are the nil UUID and the Unix epoch when not known.
 #[derive(Clone, Debug, PartialEq, clickhouse::Row, Serialize, Deserialize)]
 pub(crate) struct FeedbackRow {
     #[serde(with = "clickhouse::serde::uuid")]
     pub workspace_id: Uuid,
     #[serde(with = "clickhouse::serde::uuid")]
+    pub project_id: Uuid,
+    pub run_start_time: i64,
+    #[serde(with = "clickhouse::serde::uuid")]
     pub run_id: Uuid,
     #[serde(with = "clickhouse::serde::uuid")]
     pub id: Uuid,
-    #[serde(with = "clickhouse::serde::uuid::option")]
-    pub project_id: Option<Uuid>,
     pub target: i8,
     #[serde(with = "clickhouse::serde::uuid::option")]
     pub trace_id: Option<Uuid>,
-    pub run_start_time: Option<i64>,
     pub thread_id: Option<String>,
     pub key: String,
     pub score: Option<f64>,
@@ -264,12 +265,12 @@ impl FeedbackRow {
     pub(crate) fn new(workspace: WorkspaceId, feedback: &Feedback, is_deleted: bool) -> Self {
         Self {
             workspace_id: workspace.as_uuid(),
+            project_id: feedback.project_id.map_or(Uuid::nil(), |p| p.as_uuid()),
+            run_start_time: feedback.run_start_time.map_or(0, Timestamp::as_micros),
             run_id: feedback.run_id.map_or(Uuid::nil(), |run| run.as_uuid()),
             id: feedback.id.as_uuid(),
-            project_id: feedback.project_id.map(|p| p.as_uuid()),
             target: feedback.target.code().cast_signed(),
             trace_id: feedback.trace_id.map(|t| t.as_uuid()),
-            run_start_time: feedback.run_start_time.map(Timestamp::as_micros),
             thread_id: feedback.thread_id.clone(),
             key: feedback.key.clone(),
             score: feedback.score.map(Score::as_f64),
@@ -309,8 +310,9 @@ impl FeedbackRow {
             target,
             run_id: (!self.run_id.is_nil()).then(|| RunId::from_uuid(self.run_id)),
             trace_id: self.trace_id.map(TraceId::from_uuid),
-            run_start_time: self.run_start_time.map(Timestamp::from_micros),
-            project_id: self.project_id.map(ProjectId::from_uuid),
+            run_start_time: (self.run_start_time != 0)
+                .then(|| Timestamp::from_micros(self.run_start_time)),
+            project_id: (!self.project_id.is_nil()).then(|| ProjectId::from_uuid(self.project_id)),
             thread_id: self.thread_id,
             key: self.key,
             score: self
@@ -335,9 +337,9 @@ impl FeedbackRow {
         })
     }
 
-    /// Month partition of the row (`toYYYYMM(created_at)`).
+    /// Month partition of the row (`toYYYYMM(run_start_time)`).
     pub(crate) fn partition(&self) -> u32 {
-        month_partition(Timestamp::from_micros(self.created_at))
+        month_partition(Timestamp::from_micros(self.run_start_time))
     }
 }
 
@@ -360,6 +362,7 @@ mod tests {
     fn feedback_rows_store_every_field() {
         let mut new = NewFeedback::new(FeedbackId::from_uuid(Uuid::from_u128(1)), "quality");
         new.run_id = Some(RunId::from_uuid(Uuid::from_u128(2)));
+        new.run_start_time = Some(Timestamp::from_micros(1_793_123_064_000_000));
         new.score = Some(Score::Bool(true));
         new.value = Some(json!({"label": "good"}));
         new.source_type = FeedbackSourceType::Model;
@@ -379,6 +382,26 @@ mod tests {
         assert_eq!(row.target, 1);
         assert_eq!(FeedbackRow::new(workspace, &feedback, true).is_deleted, 1);
         assert_eq!(row.into_feedback().unwrap(), feedback);
+
+        // Feedback filed nowhere yet: the nil project, the epoch.
+        let mut unfiled = feedback.clone();
+        unfiled.run_start_time = None;
+        unfiled.project_id = None;
+        let unfiled_row = FeedbackRow::new(workspace, &unfiled, false);
+        assert_eq!(
+            (unfiled_row.project_id, unfiled_row.run_start_time),
+            (Uuid::nil(), 0)
+        );
+        assert_eq!(unfiled_row.partition(), 197_001);
+        assert_eq!(unfiled_row.into_feedback().unwrap(), unfiled);
+        let mut filed = feedback.clone();
+        filed.project_id = Some(ProjectId::from_uuid(Uuid::from_u128(4)));
+        assert_eq!(
+            FeedbackRow::new(workspace, &filed, false)
+                .into_feedback()
+                .unwrap(),
+            filed
+        );
 
         let mut project_level = FeedbackRow::new(workspace, &feedback, false);
         project_level.run_id = Uuid::nil();

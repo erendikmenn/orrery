@@ -231,7 +231,7 @@ async fn migrations_apply_once_and_reject_edited_history() {
     assert_eq!(
         names,
         [
-            "feedback",
+            "feedback_v2",
             "orrery_schema_migrations",
             "run_attachments",
             "run_events",
@@ -1305,6 +1305,91 @@ async fn search_in_a_time_range_reads_only_the_candidate_traces() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn migration_8_files_the_current_feedback_of_the_old_table() {
+    let db = TestDb::new().await;
+    let execute = |statement: String| {
+        let client = db.client.clone();
+        async move { client.query_raw(&statement).execute().await.unwrap() }
+    };
+    // A database migrated before 0008: 0004's table with feedback in it.
+    for statement in MIGRATIONS[3].statements() {
+        execute(statement).await;
+    }
+    let ws = Uuid::new_v4();
+    let (kept, deleted, unfiled) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let row = |id: Uuid, project: Value, start: Value, score: f64, version: u64, is_deleted: u8| {
+        json!({
+            // The run is the id's: rows of one id share 0004's sort key.
+            "workspace_id": ws, "run_id": id, "id": id,
+            "project_id": project, "target": "run", "run_start_time": start,
+            "key": "q", "score": score, "source_type": "api",
+            "created_at": "2026-10-27 10:00:00.000000",
+            "modified_at": "2026-10-27 10:00:00.000000",
+            "version": version, "is_deleted": is_deleted,
+        })
+    };
+    db.insert(
+        "feedback",
+        &[row(kept, Value::Null, Value::Null, 0.0, 1, 0)],
+    )
+    .await;
+    db.insert(
+        "feedback",
+        &[row(kept, json!(PROJECT), json!(START), 1.0, 2, 0)],
+    )
+    .await;
+    db.insert(
+        "feedback",
+        &[row(deleted, json!(PROJECT), json!(START), 0.5, 1, 0)],
+    )
+    .await;
+    db.insert(
+        "feedback",
+        &[row(deleted, json!(PROJECT), json!(START), 0.5, 2, 1)],
+    )
+    .await;
+    db.insert(
+        "feedback",
+        &[row(unfiled, Value::Null, Value::Null, 0.25, 1, 0)],
+    )
+    .await;
+    // Running the copy twice (a migration retried after a failure) writes
+    // the same rows.
+    for _ in 0..2 {
+        for statement in MIGRATIONS[7].statements() {
+            execute(statement).await;
+        }
+    }
+    let rows = db
+        .rows(
+            "SELECT id, project_id, toString(run_start_time) AS start, score, version \
+             FROM feedback_v2 FINAL WHERE workspace_id = {ws:UUID} ORDER BY score",
+            &[("ws", ws.to_string())],
+        )
+        .await;
+    assert_eq!(
+        rows,
+        [
+            json!({"id": unfiled.to_string(), "project_id": "00000000-0000-0000-0000-000000000000",
+                   "start": "1970-01-01 00:00:00.000000", "score": 0.25, "version": 1}),
+            json!({"id": kept.to_string(), "project_id": PROJECT, "start": START,
+                   "score": 1, "version": 2}),
+        ]
+    );
+    assert_eq!(
+        db.rows(
+            "SELECT count() AS n FROM feedback_v2 WHERE workspace_id = {ws:UUID}",
+            &[("ws", ws.to_string())],
+        )
+        .await,
+        [json!({"n": 4})],
+        "the two copies wrote the same two rows"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn feedback_and_attachments_replace_by_key() {
     let db = TestDb::new().await;
     let ws = Uuid::new_v4();
@@ -1315,6 +1400,7 @@ async fn feedback_and_attachments_replace_by_key() {
         json!({
             "workspace_id": ws,
             "project_id": PROJECT,
+            "run_start_time": START,
             "run_id": run,
             "id": id,
             "target": "run",
@@ -1328,20 +1414,22 @@ async fn feedback_and_attachments_replace_by_key() {
             "is_deleted": is_deleted,
         })
     };
-    db.insert("feedback", &[feedback(kept, 0.0, 1, 0)]).await;
-    db.insert("feedback", &[feedback(kept, 1.0, 2, 0)]).await;
+    db.insert("feedback_v2", &[feedback(kept, 0.0, 1, 0)]).await;
+    db.insert("feedback_v2", &[feedback(kept, 1.0, 2, 0)]).await;
     // Re-sending the same version is a no-op.
-    db.insert("feedback", &[feedback(kept, 1.0, 2, 0)]).await;
-    db.insert("feedback", &[feedback(deleted, 0.5, 1, 0)]).await;
-    db.insert("feedback", &[feedback(deleted, 0.5, 2, 1)]).await;
+    db.insert("feedback_v2", &[feedback(kept, 1.0, 2, 0)]).await;
+    db.insert("feedback_v2", &[feedback(deleted, 0.5, 1, 0)])
+        .await;
+    db.insert("feedback_v2", &[feedback(deleted, 0.5, 2, 1)])
+        .await;
     // Another workspace's feedback on the same run id stays invisible.
     let mut other = feedback(Uuid::new_v4(), 0.25, 1, 0);
     other["workspace_id"] = json!(Uuid::new_v4());
-    db.insert("feedback", &[other]).await;
+    db.insert("feedback_v2", &[other]).await;
 
     let rows = db
         .rows(
-            "SELECT id, score FROM feedback FINAL \
+            "SELECT id, score FROM feedback_v2 FINAL \
              WHERE workspace_id = {ws:UUID} AND run_id = {run:UUID} ORDER BY id",
             &[("ws", ws.to_string()), ("run", run.to_string())],
         )

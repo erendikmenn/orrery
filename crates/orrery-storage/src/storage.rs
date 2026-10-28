@@ -126,6 +126,29 @@ pub struct RunKey {
     pub run_id: RunId,
 }
 
+/// A stored run's project, start time and id: where its feedback is
+/// filed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RunLocation {
+    /// The run's project.
+    pub project_id: ProjectId,
+    /// The run's identity start time.
+    pub start_time: Timestamp,
+    /// The run.
+    pub run_id: RunId,
+}
+
+impl RunLocation {
+    /// The location of a run read from the store.
+    pub fn of(run: &RunSummary) -> Self {
+        Self {
+            project_id: run.project_id,
+            start_time: run.start_time,
+            run_id: run.id,
+        }
+    }
+}
+
 /// The stored identity of a run, for completing updates that omit it,
 /// placing children that name only their parent, and detecting duplicate
 /// creates.
@@ -286,9 +309,11 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
 
     /// Creates feedback (at most 1,000 entries), idempotently by id: an
     /// entry whose id exists rewrites it with the new content, keeping its
-    /// target and creation time. A run entry without a project gets the
-    /// run's project when the run is stored (else it is resolved at read
-    /// time). Returns the stored rows.
+    /// target, the project and start time it is filed under, and its
+    /// creation time. A new run entry is filed under its run's project and
+    /// start time when the run is stored, else under the project and start
+    /// time the entry names (unknown ones are resolved through the run at
+    /// read time). Returns the stored rows.
     async fn create_feedback(
         &self,
         scope: &WorkspaceScope,
@@ -324,12 +349,12 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &FeedbackQuery,
     ) -> Result<Page<Feedback>, StorageError>;
 
-    /// Feedback statistics per key of each run of `run_ids` (runs without
-    /// feedback are absent).
+    /// Feedback statistics per key of each run of `runs` (at most
+    /// [`MAX_RUN_LOOKUP`]; runs without feedback are absent).
     async fn feedback_stats(
         &self,
         scope: &WorkspaceScope,
-        run_ids: &[RunId],
+        runs: &[RunLocation],
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError>;
 
     /// Checks that the engine answers.

@@ -1,17 +1,29 @@
-//! Feedback writes and reads.
+//! Feedback writes and reads (`feedback_v2`, migration 0008).
 //!
 //! Every write is a complete row with a new version (a `seq`): a create
-//! keeps an existing row's target and creation time, an update rewrites
-//! the current row with the patch applied, a delete writes a tombstone.
-//! Reads use `FINAL`, which keeps the newest version of each id and drops
-//! tombstones.
+//! keeps an existing row's target, filing and creation time, an update
+//! rewrites the current row with the patch applied, a delete writes a
+//! tombstone. Reads use `FINAL`, which keeps the newest version of each id
+//! and drops tombstones.
+//!
+//! **Filing.** A row is filed (sorted) under a project and a run start
+//! time, like the run it is about, so the feedback of a project's runs in
+//! a start-time range is one range of the primary key. A new run entry is
+//! filed under its run's stored identity, else under the project and start
+//! time it names; one with neither is *unfiled* (the nil project, or its
+//! project with the Unix epoch) and found through the run at read time.
+//! Reads by project or run therefore look at the filed range and at the
+//! unfiled rows, which are few: the SDKs name the project and start time
+//! of the runs they score, and the runs of feedback written later are
+//! usually stored.
 
 use std::collections::{BTreeMap, HashMap};
 
 use orrery_core::feedback::{
-    Feedback, FeedbackQuery, FeedbackStats, FeedbackUpdate, NewFeedback, StatsAccumulator,
-    StatsGroup, value_label,
+    Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackTarget,
+    NewFeedback, StatsAccumulator, StatsGroup, value_label,
 };
+use orrery_core::filter::ScoreCondition;
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, WorkspaceScope};
 use orrery_core::page::Page;
 use orrery_core::time::Timestamp;
@@ -19,18 +31,34 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::rows::FeedbackRow;
+use super::sql::{Params, SearchScope, Value, operator};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
-use crate::storage::{FeedbackWrite, Storage as _, WriteBatch};
+use crate::storage::{FeedbackWrite, RunLocation, Storage as _, WriteBatch};
 
 /// The most entries one create may hold.
 pub(crate) const MAX_FEEDBACK_PER_CREATE: usize = 1_000;
 
-const COLUMNS: &str = "workspace_id, run_id, id, project_id, target, trace_id, run_start_time, \
+/// The table.
+pub(crate) const TABLE: &str = "feedback_v2";
+
+/// How far from its run's identity start time feedback may be filed: the
+/// start time a client sends may differ from the identity's (the JS SDK
+/// builds identity microseconds from a counter), so reads of runs look a
+/// day around their start times.
+const START_SLACK_MICROS: i64 = 86_400_000_000;
+
+/// The columns of [`FeedbackRow`], in its order.
+const COLUMNS: &str = "workspace_id, project_id, run_start_time, run_id, id, target, trace_id, \
     thread_id, key, score, score_is_bool, value, comment, correction, source_type, \
     source_user_id, source_user_name, source_metadata, source_run_id, \
     comparative_experiment_id, feedback_group_id, feedback_config, extra, is_error, \
     created_at, modified_at, version, is_deleted";
+
+/// The project of unfiled feedback.
+const NIL_PROJECT: &str = "toUUID('00000000-0000-0000-0000-000000000000')";
+/// The start time of feedback filed at no time.
+const NO_TIME: &str = "toDateTime64(0, 6, 'UTC')";
 
 const CURSOR_KIND: &str = "fb1";
 
@@ -39,6 +67,87 @@ const CURSOR_KIND: &str = "fb1";
 struct Position {
     created_at: i64,
     id: Uuid,
+}
+
+/// Run feedback of `projects` (an `IN` list) not filed at a known time:
+/// filed under no project, or under one of them at the epoch.
+fn unfiled(projects: &str) -> String {
+    format!(
+        "(target = 'run' AND (project_id = {NIL_PROJECT} \
+           OR (project_id IN {projects} AND run_start_time = {NO_TIME})))"
+    )
+}
+
+/// Feedback of the projects of `projects` (an `IN` list): filed under one
+/// of them (when `range` is set, run feedback filed in that start-time
+/// range only), or unfiled run feedback whose run is stored in one of them
+/// (and started in `range`).
+fn of_projects(
+    params: &mut Params,
+    projects: &str,
+    range: Option<(Timestamp, Timestamp)>,
+) -> String {
+    let unfiled_rows = unfiled(projects);
+    let (filed, run_range) = match range {
+        Some((from, to)) => {
+            let from = params.time(from);
+            let to = params.time(to);
+            (
+                format!(
+                    "(project_id IN {projects} AND target = 'run' \
+                       AND run_start_time >= {from} AND run_start_time < {to})"
+                ),
+                format!(" AND start_time >= {from} AND start_time < {to}"),
+            )
+        }
+        None => (format!("project_id IN {projects}"), String::new()),
+    };
+    format!(
+        "({filed} OR ({unfiled_rows} AND run_id IN ( \
+           SELECT run_id FROM runs \
+           WHERE workspace_id = {{ws:UUID}} AND project_id IN {projects}{run_range} \
+             AND run_id IN ( \
+               SELECT run_id FROM {TABLE} \
+               WHERE workspace_id = {{ws:UUID}} AND {unfiled_rows}))))"
+    )
+}
+
+/// The runs with feedback on `key` (with a score that meets `score`), as
+/// a run filter condition. `within` a query's scope, only feedback filed in its
+/// projects around its start-time range, and unfiled feedback, is read;
+/// the run query keeps the runs of its projects and range.
+pub(crate) fn filter_sql(
+    params: &mut Params,
+    within: Option<&SearchScope>,
+    key: &str,
+    score: Option<ScoreCondition>,
+) -> String {
+    let key = params.bind("String", Value::Text(key.to_owned()));
+    let condition = match score {
+        Some(condition) => {
+            let s = params.bind("Float64", Value::Float(condition.score));
+            format!(" AND ifNull(score {} {s}, 0)", operator(condition.op))
+        }
+        None => String::new(),
+    };
+    let filing = match within {
+        Some(query) => {
+            let from = params.time(query.range.from.saturating_add_micros(-START_SLACK_MICROS));
+            let to = params.time(query.range.to.saturating_add_micros(START_SLACK_MICROS));
+            format!(
+                " AND ((project_id IN {projects} AND run_start_time >= {from} \
+                   AND run_start_time < {to}) OR {unfiled})",
+                projects = query.projects,
+                unfiled = unfiled(&query.projects),
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        "run_id IN (SELECT run_id FROM {TABLE} FINAL \
+         WHERE workspace_id = {{ws:UUID}} AND target = 'run'{filing} \
+           AND key = {key}{condition})"
+    )
 }
 
 /// Feedback entries of one target (`group`: a run id or a thread id), key
@@ -84,8 +193,29 @@ fn stored_label(value: Option<&str>) -> Option<String> {
         .and_then(|value| value_label(&value))
 }
 
+/// Where each stored run of `identities` is, preferring an identity with
+/// a start (a run id stored under conflicting identities is a producer
+/// error).
+fn locations(
+    identities: Vec<crate::storage::StoredIdentity>,
+) -> HashMap<RunId, (ProjectId, Timestamp, bool)> {
+    let mut found: HashMap<RunId, (ProjectId, Timestamp, bool)> = HashMap::new();
+    for stored in identities {
+        let identity = stored.identity;
+        let entry = (identity.project_id, identity.start_time, stored.has_start);
+        match found.get(&identity.run_id) {
+            Some((_, _, true)) => {}
+            _ => {
+                found.insert(identity.run_id, entry);
+            }
+        }
+    }
+    found
+}
+
 impl ClickHouseStorage {
-    /// The current rows with these ids (tombstoned ones excluded).
+    /// The current rows with these ids (tombstoned ones excluded), as
+    /// stored: unfiled rows have no project.
     async fn current_feedback(
         &self,
         scope: &WorkspaceScope,
@@ -98,7 +228,7 @@ impl ClickHouseStorage {
         let rows = self
             .client
             .query_raw(&format!(
-                "SELECT {COLUMNS} FROM feedback FINAL \
+                "SELECT {COLUMNS} FROM {TABLE} FINAL \
                  WHERE workspace_id = {{ws:UUID}} AND id IN {{ids:Array(UUID)}}"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())
@@ -109,7 +239,8 @@ impl ClickHouseStorage {
         rows.into_iter().map(FeedbackRow::into_feedback).collect()
     }
 
-    /// Fills `project_id` of run feedback from the run's stored identity.
+    /// Fills `project_id` of unfiled run feedback from the run's stored
+    /// identity, for display.
     async fn resolve_projects(
         &self,
         scope: &WorkspaceScope,
@@ -123,19 +254,18 @@ impl ClickHouseStorage {
         if runs.is_empty() {
             return Ok(());
         }
-        let projects: HashMap<RunId, ProjectId> = self
-            .run_identities(scope, &runs)
-            .await?
-            .into_iter()
-            .map(|stored| (stored.identity.run_id, stored.identity.project_id))
-            .collect();
+        let found = locations(self.run_identities(scope, &runs).await?);
         for entry in feedback.iter_mut().filter(|f| f.project_id.is_none()) {
-            entry.project_id = entry.run_id.and_then(|run| projects.get(&run).copied());
+            entry.project_id = entry
+                .run_id
+                .and_then(|run| found.get(&run))
+                .map(|(project, _, _)| *project);
         }
         Ok(())
     }
 
-    async fn write_feedback(
+    /// Stores complete rows, at once.
+    pub(crate) async fn write_feedback(
         &self,
         scope: &WorkspaceScope,
         writes: Vec<FeedbackWrite>,
@@ -146,8 +276,10 @@ impl ClickHouseStorage {
         self.write(batch).await
     }
 
-    /// Creates feedback, idempotently by id.
-    pub(crate) async fn create_feedback_rows(
+    /// The rows a create of `entries` writes: stamped, filed, and keeping
+    /// the target, filing and creation time of rows that exist (also of an
+    /// entry repeated within `entries`).
+    pub(crate) async fn prepare_feedback_rows(
         &self,
         scope: &WorkspaceScope,
         entries: Vec<NewFeedback>,
@@ -166,12 +298,18 @@ impl ClickHouseStorage {
                 .map_err(|e| StorageError::Invalid(e.within(&format!("[{index}]"))))?;
         }
         let ids: Vec<FeedbackId> = entries.iter().map(|e| e.id).collect();
-        let existing: HashMap<FeedbackId, Feedback> = self
+        let mut filed: HashMap<FeedbackId, Feedback> = self
             .current_feedback(scope, &ids)
             .await?
             .into_iter()
             .map(|f| (f.id, f))
             .collect();
+        let runs: Vec<RunId> = entries
+            .iter()
+            .filter(|e| !filed.contains_key(&e.id))
+            .filter_map(|e| e.run_id)
+            .collect();
+        let found = locations(self.run_identities(scope, &runs).await?);
         let now = Timestamp::now();
         let block = self
             .seq_clock()
@@ -188,19 +326,36 @@ impl ClickHouseStorage {
                 |stamp| (stamp.at, stamp.version),
             );
             let mut row = entry.into_feedback(at, version)?;
-            if let Some(current) = existing.get(&row.id) {
+            if let Some(current) = filed.get(&row.id) {
                 // The row is rewritten under the same sort key and
-                // partition: its target and creation time are kept.
+                // partition: its target, filing and creation are kept.
                 row.run_id = current.run_id;
                 row.target = current.target;
+                row.project_id = current.project_id;
+                row.run_start_time = current.run_start_time;
                 row.created_at = current.created_at;
-                if row.project_id.is_none() {
-                    row.project_id = current.project_id;
+                row.modified_at = row.modified_at.max(current.created_at);
+            } else if row.target == FeedbackTarget::Run {
+                if let Some((project, start, _)) = row.run_id.and_then(|run| found.get(&run)) {
+                    row.project_id = Some(*project);
+                    row.run_start_time = Some(*start);
                 }
+            } else {
+                row.run_start_time = None;
             }
+            filed.insert(row.id, row.clone());
             rows.push(row);
         }
-        self.resolve_projects(scope, &mut rows).await?;
+        Ok(rows)
+    }
+
+    /// Creates feedback, idempotently by id.
+    pub(crate) async fn create_feedback_rows(
+        &self,
+        scope: &WorkspaceScope,
+        entries: Vec<NewFeedback>,
+    ) -> Result<Vec<Feedback>, StorageError> {
+        let rows = self.prepare_feedback_rows(scope, entries).await?;
         let writes = rows
             .iter()
             .map(|feedback| FeedbackWrite {
@@ -210,6 +365,34 @@ impl ClickHouseStorage {
             .collect();
         self.write_feedback(scope, writes).await?;
         Ok(rows)
+    }
+
+    /// The row that applies `change` to the stored entry `id`, stamped
+    /// with `stamp` (else a fresh version and now); `None` when the entry
+    /// does not exist.
+    pub(crate) async fn prepare_feedback_change(
+        &self,
+        scope: &WorkspaceScope,
+        id: FeedbackId,
+        change: &FeedbackChange,
+        stamp: Option<FeedbackStamp>,
+    ) -> Result<Option<FeedbackWrite>, StorageError> {
+        let Some(mut feedback) = self.current_feedback(scope, &[id]).await?.pop() else {
+            return Ok(None);
+        };
+        if let FeedbackChange::Update(update) = change {
+            update.apply(&mut feedback);
+        }
+        let stamp = stamp.unwrap_or_else(|| FeedbackStamp {
+            at: Timestamp::now(),
+            version: self.seq_clock().next(),
+        });
+        feedback.version = stamp.version;
+        feedback.modified_at = stamp.at.max(feedback.created_at);
+        Ok(Some(FeedbackWrite {
+            feedback,
+            deleted: matches!(change, FeedbackChange::Delete),
+        }))
     }
 
     /// One feedback entry.
@@ -228,23 +411,17 @@ impl ClickHouseStorage {
         &self,
         scope: &WorkspaceScope,
         id: FeedbackId,
-        update: &FeedbackUpdate,
+        update: &orrery_core::feedback::FeedbackUpdate,
     ) -> Result<Option<Feedback>, StorageError> {
-        let Some(mut feedback) = self.current_feedback(scope, &[id]).await?.pop() else {
+        let change = FeedbackChange::Update(update.clone());
+        let Some(write) = self
+            .prepare_feedback_change(scope, id, &change, None)
+            .await?
+        else {
             return Ok(None);
         };
-        update.apply(&mut feedback);
-        feedback.version = self.seq_clock().next();
-        feedback.modified_at = Timestamp::now().max(feedback.created_at);
-        self.write_feedback(
-            scope,
-            vec![FeedbackWrite {
-                feedback: feedback.clone(),
-                deleted: false,
-            }],
-        )
-        .await?;
-        let mut rows = vec![feedback];
+        let mut rows = vec![write.feedback.clone()];
+        self.write_feedback(scope, vec![write]).await?;
         self.resolve_projects(scope, &mut rows).await?;
         Ok(rows.pop())
     }
@@ -255,19 +432,13 @@ impl ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<bool, StorageError> {
-        let Some(mut feedback) = self.current_feedback(scope, &[id]).await?.pop() else {
+        let Some(write) = self
+            .prepare_feedback_change(scope, id, &FeedbackChange::Delete, None)
+            .await?
+        else {
             return Ok(false);
         };
-        feedback.version = self.seq_clock().next();
-        feedback.modified_at = Timestamp::now().max(feedback.created_at);
-        self.write_feedback(
-            scope,
-            vec![FeedbackWrite {
-                feedback,
-                deleted: true,
-            }],
-        )
-        .await?;
+        self.write_feedback(scope, vec![write]).await?;
         Ok(true)
     }
 
@@ -278,80 +449,58 @@ impl ClickHouseStorage {
         query: &FeedbackQuery,
     ) -> Result<Page<Feedback>, StorageError> {
         query.validate()?;
+        let mut params = Params::default();
         let mut conditions = vec!["workspace_id = {ws:UUID}".to_owned()];
         if !query.run_ids.is_empty() {
-            conditions.push("run_id IN {run_ids:Array(UUID)}".to_owned());
+            let ids: Vec<String> = query.run_ids.iter().map(ToString::to_string).collect();
+            let ids = params.bind("Array(UUID)", Value::TextList(ids));
+            conditions.push(format!("run_id IN {ids}"));
         }
-        if query.trace_id.is_some() {
-            conditions.push("trace_id = {trace:UUID}".to_owned());
+        if let Some(trace) = query.trace_id {
+            let trace = params.bind("UUID", Value::Text(trace.to_string()));
+            conditions.push(format!("trace_id = {trace}"));
         }
-        if query.project_id.is_some() {
-            // Feedback whose project was not known at write time belongs
-            // to the project of its run.
-            conditions.push(
-                "(project_id = {project:UUID} OR (project_id IS NULL AND run_id IN ( \
-                   SELECT run_id FROM runs \
-                   WHERE workspace_id = {ws:UUID} AND project_id = {project:UUID})))"
-                    .to_owned(),
-            );
+        if let Some(project) = query.project_id {
+            let projects = params.projects(&[project]);
+            conditions.push(of_projects(&mut params, &projects, None));
         }
-        if query.thread_id.is_some() {
-            conditions.push("target = 'thread' AND thread_id = {thread:String}".to_owned());
+        if let Some(thread) = &query.thread_id {
+            let thread = params.bind("String", Value::Text(thread.clone()));
+            conditions.push(format!("target = 'thread' AND thread_id = {thread}"));
         }
         if !query.keys.is_empty() {
-            conditions.push("key IN {keys:Array(String)}".to_owned());
+            let keys = params.bind("Array(String)", Value::TextList(query.keys.clone()));
+            conditions.push(format!("key IN {keys}"));
         }
         if !query.source_types.is_empty() {
-            conditions.push("source_type IN {sources:Array(String)}".to_owned());
+            let sources = query
+                .source_types
+                .iter()
+                .map(|s| s.as_str().to_owned())
+                .collect();
+            let sources = params.bind("Array(String)", Value::TextList(sources));
+            conditions.push(format!("source_type IN {sources}"));
         }
         let after: Option<Position> = query
             .cursor
             .as_deref()
             .map(|c| cursor::decode(CURSOR_KIND, c))
             .transpose()?;
-        if after.is_some() {
-            conditions.push(
-                "(created_at, id) < (fromUnixTimestamp64Micro({after_created:Int64}, 'UTC'), \
-                 {after_id:UUID})"
-                    .to_owned(),
-            );
+        if let Some(after) = &after {
+            let created = params.time(Timestamp::from_micros(after.created_at));
+            let id = params.bind("UUID", Value::Text(after.id.to_string()));
+            conditions.push(format!("(created_at, id) < ({created}, {id})"));
         }
+        let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit) + 1));
+        let offset = params.bind("UInt32", Value::UInt(u64::from(query.offset)));
         let sql = format!(
-            "SELECT {COLUMNS} FROM feedback FINAL WHERE {} \
-             ORDER BY created_at DESC, id DESC LIMIT {{limit:UInt32}}",
+            "SELECT {COLUMNS} FROM {TABLE} FINAL WHERE {} \
+             ORDER BY created_at DESC, id DESC LIMIT {limit} OFFSET {offset}",
             conditions.join(" AND ")
         );
-        let mut select = self
-            .client
-            .query_raw(&sql)
+        let rows = params
+            .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
-            .param("limit", query.limit + 1);
-        if !query.run_ids.is_empty() {
-            let ids: Vec<String> = query.run_ids.iter().map(ToString::to_string).collect();
-            select = select.param("run_ids", ids);
-        }
-        if let Some(trace) = query.trace_id {
-            select = select.param("trace", trace.to_string());
-        }
-        if let Some(project) = query.project_id {
-            select = select.param("project", project.to_string());
-        }
-        if let Some(thread) = &query.thread_id {
-            select = select.param("thread", thread);
-        }
-        if !query.keys.is_empty() {
-            select = select.param("keys", &query.keys);
-        }
-        if !query.source_types.is_empty() {
-            let sources: Vec<&str> = query.source_types.iter().map(|s| s.as_str()).collect();
-            select = select.param("sources", sources);
-        }
-        if let Some(after) = &after {
-            select = select
-                .param("after_created", after.created_at)
-                .param("after_id", after.id.to_string());
-        }
-        let rows = select
             .fetch_all::<FeedbackRow>()
             .await
             .map_err(|e| classify(&e))?;
@@ -380,25 +529,40 @@ impl ClickHouseStorage {
     }
 
     /// Feedback on the given runs, grouped by run (`group` is the run id),
-    /// key and value.
+    /// key and value: the feedback filed around the runs' projects and
+    /// start times, and unfiled feedback.
     pub(crate) async fn run_feedback_groups(
         &self,
         scope: &WorkspaceScope,
-        run_ids: &[RunId],
+        runs: &[RunLocation],
     ) -> Result<Vec<FeedbackGroup>, StorageError> {
-        if run_ids.is_empty() {
+        let (Some(earliest), Some(latest)) = (
+            runs.iter().map(|r| r.start_time).min(),
+            runs.iter().map(|r| r.start_time).max(),
+        ) else {
             return Ok(Vec::new());
-        }
-        let ids: Vec<String> = run_ids.iter().map(ToString::to_string).collect();
-        self.client
-            .query_raw(&format!(
-                "SELECT toString(run_id) AS group, {GROUP_AGGREGATES} \
-                 FROM feedback FINAL \
-                 WHERE workspace_id = {{ws:UUID}} AND run_id IN {{ids:Array(UUID)}} \
-                 GROUP BY run_id, key, value"
-            ))
+        };
+        let mut projects: Vec<ProjectId> = runs.iter().map(|r| r.project_id).collect();
+        projects.sort_unstable();
+        projects.dedup();
+        let mut params = Params::default();
+        let projects = params.projects(&projects);
+        let from = params.time(earliest.saturating_add_micros(-START_SLACK_MICROS));
+        let to = params.time(latest.saturating_add_micros(START_SLACK_MICROS));
+        let ids: Vec<String> = runs.iter().map(|r| r.run_id.to_string()).collect();
+        let ids = params.bind("Array(UUID)", Value::TextList(ids));
+        let sql = format!(
+            "SELECT toString(run_id) AS group, {GROUP_AGGREGATES} \
+             FROM {TABLE} FINAL \
+             WHERE workspace_id = {{ws:UUID}} AND target = 'run' AND run_id IN {ids} \
+               AND ((project_id IN {projects} AND run_start_time >= {from} \
+                     AND run_start_time <= {to}) OR {unfiled}) \
+             GROUP BY run_id, key, value",
+            unfiled = unfiled(&projects),
+        );
+        params
+            .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
-            .param("ids", ids)
             .fetch_all::<FeedbackGroup>()
             .await
             .map_err(|e| classify(&e))
@@ -418,9 +582,10 @@ impl ClickHouseStorage {
         self.client
             .query_raw(&format!(
                 "SELECT assumeNotNull(thread_id) AS group, {GROUP_AGGREGATES} \
-                 FROM feedback FINAL \
-                 WHERE workspace_id = {{ws:UUID}} AND target = 'thread' \
-                   AND project_id = {{project:UUID}} AND thread_id IN {{threads:Array(String)}} \
+                 FROM {TABLE} FINAL \
+                 WHERE workspace_id = {{ws:UUID}} AND project_id = {{project:UUID}} \
+                   AND run_start_time = {NO_TIME} AND target = 'thread' \
+                   AND thread_id IN {{threads:Array(String)}} \
                  GROUP BY thread_id, key, value"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())
@@ -435,10 +600,10 @@ impl ClickHouseStorage {
     pub(crate) async fn run_feedback_stats(
         &self,
         scope: &WorkspaceScope,
-        run_ids: &[RunId],
+        runs: &[RunLocation],
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError> {
         let mut per_run: BTreeMap<String, StatsAccumulator> = BTreeMap::new();
-        for group in self.run_feedback_groups(scope, run_ids).await? {
+        for group in self.run_feedback_groups(scope, runs).await? {
             group.add_to(per_run.entry(group.group.clone()).or_default());
         }
         per_run
@@ -455,6 +620,9 @@ impl ClickHouseStorage {
 
 #[cfg(test)]
 mod tests {
+    use orrery_core::filter::CompareOp;
+    use orrery_core::query::TimeRange;
+
     use super::*;
 
     #[test]
@@ -466,6 +634,46 @@ mod tests {
         assert_eq!(
             stored_label(Some(r#"{"a":1}"#)).as_deref(),
             Some(r#"{"a":1}"#)
+        );
+    }
+
+    #[test]
+    fn filters_read_the_filed_range_and_unfiled_feedback() {
+        let mut params = Params::default();
+        let projects = params.projects(&[ProjectId::from_uuid(Uuid::from_u128(1))]);
+        let scope = SearchScope {
+            from: params.time(Timestamp::from_micros(10)),
+            to: params.time(Timestamp::from_micros(20)),
+            projects,
+            range: TimeRange {
+                from: Timestamp::from_micros(10),
+                to: Timestamp::from_micros(20),
+            },
+        };
+        let sql = filter_sql(
+            &mut params,
+            Some(&scope),
+            "q",
+            Some(ScoreCondition {
+                op: CompareOp::Lt,
+                score: 0.5,
+            }),
+        );
+        for fragment in [
+            "FROM feedback_v2 FINAL",
+            "project_id IN ({p0:UUID}) AND run_start_time >= ",
+            "project_id = toUUID('00000000-0000-0000-0000-000000000000')",
+            "run_start_time = toDateTime64(0, 6, 'UTC')",
+            "ifNull(score < {p",
+        ] {
+            assert!(sql.contains(fragment), "{fragment} missing in {sql}");
+        }
+        let unscoped = filter_sql(&mut Params::default(), None, "q", None);
+        assert!(!unscoped.contains("project_id"), "{unscoped}");
+        let projects = of_projects(&mut Params::default(), "({p0:UUID})", None);
+        assert!(
+            projects.starts_with("(project_id IN ({p0:UUID}) OR"),
+            "{projects}"
         );
     }
 }

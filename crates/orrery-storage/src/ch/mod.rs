@@ -42,7 +42,7 @@ use self::writer::EventWriter;
 pub use self::writer::WriterConfig;
 use crate::error::StorageError;
 use crate::migrations::{self, MigrationError, MigrationReport};
-use crate::storage::{RunKey, Storage, StoredIdentity, WriteBatch};
+use crate::storage::{MAX_RUN_LOOKUP, RunKey, RunLocation, Storage, StoredIdentity, WriteBatch};
 
 /// How to reach ClickHouse.
 #[derive(Clone, Debug)]
@@ -454,9 +454,17 @@ impl Storage for ClickHouseStorage {
     async fn feedback_stats(
         &self,
         scope: &WorkspaceScope,
-        run_ids: &[RunId],
+        runs: &[RunLocation],
     ) -> Result<HashMap<RunId, FeedbackStats>, StorageError> {
-        self.bounded("feedback_stats", self.run_feedback_stats(scope, run_ids))
+        if runs.len() > MAX_RUN_LOOKUP {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new(
+                    "runs",
+                    format!("at most {MAX_RUN_LOOKUP} runs per lookup"),
+                ),
+            ));
+        }
+        self.bounded("feedback_stats", self.run_feedback_stats(scope, runs))
             .await
     }
 

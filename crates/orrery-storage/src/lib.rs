@@ -19,5 +19,5 @@ pub use ch::{ClickHouseConfig, ClickHouseStorage, ReadLimits, WriterConfig};
 pub use error::StorageError;
 pub use storage::{
     FeedbackWrite, MAX_PROJECT_LOOKUP, MAX_RUN_LOOKUP, MAX_TRACE_LOOKUP, MAX_TRACE_RUNS, RunKey,
-    Storage, StoredIdentity, WriteBatch,
+    RunLocation, Storage, StoredIdentity, WriteBatch,
 };

@@ -737,16 +737,42 @@ appends changed events next to the originals.
 
 ## 10. Feedback
 
-Stored in ClickHouse `feedback` (`ReplacingMergeTree(version, is_deleted)`,
-sort key `(workspace_id, run_id, id)`).
+Stored in ClickHouse `feedback_v2` (`ReplacingMergeTree(version,
+is_deleted)`, sort key `(workspace_id, project_id, run_start_time, run_id,
+id)`, partitioned by the month of `run_start_time`; migration 0008, which
+replaced 0004's `feedback` table sorted by run id).
+
+**Filing.** A row is filed (sorted) like the run it is about, so the
+feedback of a project's runs in a start-time range is one range of the
+primary key, aligned with `runs`:
+
+- run feedback: under the run's project and identity start time when the
+  run is stored at the first write of the id; else under the project and
+  start time the client names (LangSmith's `session_id` and
+  `start_time`); else **unfiled**: the nil UUID as project and the Unix
+  epoch as start time (or the named project at the epoch when only a
+  project is named);
+- thread and project feedback: under the project, at the epoch.
+
+The filing of an id never changes (it is the sort key): rewrites keep it.
+Reads of a project's or a run's feedback look at the filed range (a day
+around the runs' start times, since a client's start time may differ
+slightly from the identity's) and at the unfiled feedback, whose runs
+are looked up in `runs`; reads by run id, trace id or feedback id use
+skip indexes. Unfiled feedback is rare: the SDKs name the project and
+start time of the runs they score, and the runs of feedback written later
+are usually stored. Feedback filed under a project the client named
+wrongly is found by run id and trace id, not by that run's project or
+time range (as in LangSmith, which locates runs by the same fields).
 
 | Field | Type | Source |
 | --- | --- | --- |
 | `id` | UUID | Client id (LangSmith) or [3.2](#32-other-identifiers) for jobs. |
 | `target` | `run` \| `thread` \| `project` | `run_id` set → run; `thread_id` set → thread; else project-level (requires `project_id`). |
 | `run_id` | UUID (nil UUID when not a run) | LangSmith `run_id` (defaults to `trace_id`). |
-| `trace_id`, `run_start_time` | nullable | LangSmith `trace_id`, `start_time`. |
-| `project_id` | `Nullable(UUID)` | LangSmith `session_id`, else the run's identity if stored, else NULL and resolved through the run at read time (feedback may arrive before its run). |
+| `trace_id` | nullable | LangSmith `trace_id`. |
+| `run_start_time` | DateTime64(6) | Filing (above): the run's identity start time if stored, else LangSmith `start_time`, else the Unix epoch. |
+| `project_id` | UUID | Filing (above): the run's project if stored, else LangSmith `session_id`, else the nil UUID, resolved through the run at read time (feedback may arrive before its run). |
 | `thread_id` | nullable | thread feedback (annotation queues). |
 | `key` | string | metric name |
 | `score`, `score_is_bool` | `Nullable(Float64)`, `UInt8` | numbers as is; booleans as 1/0 with `score_is_bool = 1` (returned as booleans) |
@@ -763,9 +789,9 @@ sort key `(workspace_id, run_id, id)`).
 - Writes are idempotent by `id`: create, update (read the current row by
   `id`, write it back with changes and a new version), delete (tombstone).
   A create of an id that exists rewrites the row with the new content but
-  keeps its `run_id`, `target` and `created_at`, so it stays under the same
-  sort key and partition. `FINAL` reads drop superseded and deleted rows
-  (tested).
+  keeps its `run_id`, `target`, filing (`project_id`, `run_start_time`)
+  and `created_at`, so it stays under the same sort key and partition.
+  `FINAL` reads drop superseded and deleted rows (tested).
 - Annotation-queue submissions put `queue_id` and `item_id` in
   `source_metadata`.
 - **Feedback stats** (per run, thread, project or experiment), per key:

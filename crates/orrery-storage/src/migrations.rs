@@ -10,7 +10,8 @@
 //! ClickHouse has no transactional DDL, so a migration that fails halfway is
 //! not rolled back. Every statement must therefore be idempotent
 //! (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE VIEW`, `ALTER TABLE ...
-//! ADD COLUMN IF NOT EXISTS`, `ALTER TABLE ... MATERIALIZE COLUMN`), so that
+//! ADD COLUMN IF NOT EXISTS`, `ALTER TABLE ... MATERIALIZE COLUMN`, `DROP
+//! TABLE IF EXISTS`, and the copies of [`IDEMPOTENT_COPIES`]), so that
 //! re-running a failed migration completes it. An applied migration must never be edited: [`migrate`]
 //! refuses to run when the checksum of an applied migration changed.
 
@@ -59,7 +60,15 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(5, "run_attachments", "0005_run_attachments.sql"),
     migration!(6, "traces_runs", "0006_traces_runs.sql"),
     migration!(7, "run_flags", "0007_run_flags.sql"),
+    migration!(8, "feedback_v2", "0008_feedback_v2.sql"),
+    migration!(9, "drop_feedback", "0009_drop_feedback.sql"),
 ];
+
+/// Statements that copy rows into a `ReplacingMergeTree` table: running
+/// one again writes rows with the same sort key and version, which
+/// collapse, so they are idempotent although they are inserts. Each is
+/// listed by its first line.
+pub const IDEMPOTENT_COPIES: &[&str] = &["INSERT INTO feedback_v2"];
 
 /// The table that records applied migrations, created by [`migrate`].
 pub const MIGRATIONS_TABLE: &str = "orrery_schema_migrations";
@@ -396,11 +405,14 @@ mod tests {
                 let alter = statement.starts_with("ALTER TABLE ")
                     && (statement.contains(" ADD COLUMN IF NOT EXISTS ")
                         || statement.contains(" MATERIALIZE COLUMN "));
+                let first_line = statement.lines().next().unwrap_or_default();
                 assert!(
                     statement.starts_with("CREATE TABLE IF NOT EXISTS ")
                         || statement.starts_with("CREATE VIEW IF NOT EXISTS ")
                         || statement.starts_with("CREATE OR REPLACE VIEW ")
                         || statement.starts_with("CREATE MATERIALIZED VIEW IF NOT EXISTS ")
+                        || statement.starts_with("DROP TABLE IF EXISTS ")
+                        || IDEMPOTENT_COPIES.contains(&first_line)
                         || alter,
                     "migration {} has a statement that is not idempotent: {}",
                     migration.version,

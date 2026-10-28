@@ -510,7 +510,7 @@ async fn insert_batches(
         .collect();
     for chunk in by_partition(feedback.iter().collect(), |row| row.partition()) {
         let mut insert = client
-            .insert::<FeedbackRow>("feedback")
+            .insert::<FeedbackRow>(super::feedback::TABLE)
             .await
             .map_err(|e| classify(&e))?
             .with_timeouts(Some(config.insert_timeout), Some(config.insert_timeout));

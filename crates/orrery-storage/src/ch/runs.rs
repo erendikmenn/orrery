@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::read_rows::{AttachmentReadRow, DETAIL_COLUMNS, DetailRow};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
-use crate::storage::{MAX_RUN_LOOKUP, RunKey, StoredIdentity};
+use crate::storage::{MAX_RUN_LOOKUP, RunKey, RunLocation, StoredIdentity};
 
 /// The most run ids one identity lookup may name.
 pub(crate) const MAX_IDENTITY_LOOKUP: usize = 10_000;
@@ -118,7 +118,7 @@ impl ClickHouseStorage {
             .attachments(scope, detail.summary.trace_id, run_id)
             .await?;
         detail.summary.feedback_stats = Some(
-            self.run_feedback_stats(scope, &[run_id])
+            self.run_feedback_stats(scope, &[RunLocation::of(&detail.summary)])
                 .await?
                 .remove(&run_id)
                 .unwrap_or_default(),
@@ -198,8 +198,11 @@ impl ClickHouseStorage {
         )
         .await?;
         let mut attachments = self.attachments_of(&workspace, &traces, &runs).await?;
-        let ids: Vec<RunId> = details.iter().map(|d| d.summary.id).collect();
-        let mut stats = self.run_feedback_stats(scope, &ids).await?;
+        let locations: Vec<RunLocation> = details
+            .iter()
+            .map(|d| RunLocation::of(&d.summary))
+            .collect();
+        let mut stats = self.run_feedback_stats(scope, &locations).await?;
         for detail in &mut details {
             let key = RunKey {
                 trace_id: detail.summary.trace_id,

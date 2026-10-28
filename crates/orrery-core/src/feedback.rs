@@ -25,6 +25,8 @@ pub const MAX_KEY_LEN: usize = 256;
 pub const MAX_QUERY_RUN_IDS: usize = 1_000;
 /// The most keys a feedback list query may name.
 pub const MAX_QUERY_KEYS: usize = 100;
+/// The largest offset of a feedback list query (LangSmith's offset pages).
+pub const MAX_QUERY_OFFSET: u32 = 1_000_000;
 
 /// What a feedback entry is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -162,10 +164,15 @@ pub struct Feedback {
     pub run_id: Option<RunId>,
     /// The target run's trace.
     pub trace_id: Option<TraceId>,
-    /// The target run's start time, if the client sent it.
+    /// The start time the feedback is filed under: the target run's
+    /// identity start time when the run was stored at the first write,
+    /// else the start time the client sent; `None` when not known (and for
+    /// thread and project feedback).
     pub run_start_time: Option<Timestamp>,
-    /// The project of the target (resolved through the run when the
-    /// client did not send it).
+    /// The project of the target. As stored, the project the feedback is
+    /// filed under (the run's when it was stored at the first write, else
+    /// the client's); reads fill it from the run when it was not known.
+    /// Rewrites keep the stored value.
     pub project_id: Option<ProjectId>,
     /// The target thread (thread feedback only).
     pub thread_id: Option<String>,
@@ -365,6 +372,15 @@ impl NewFeedback {
     }
 }
 
+/// A change of a stored feedback entry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeedbackChange {
+    /// Apply a merge patch.
+    Update(FeedbackUpdate),
+    /// Delete the entry.
+    Delete,
+}
+
 /// A JSON Merge Patch of a feedback entry (`PATCH /feedback/{id}`).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct FeedbackUpdate {
@@ -535,6 +551,10 @@ pub struct FeedbackQuery {
     pub source_types: Vec<FeedbackSourceType>,
     /// The previous page's `next_cursor`.
     pub cursor: Option<String>,
+    /// How many entries to skip (LangSmith's offset pages; not with a
+    /// cursor).
+    #[serde(default)]
+    pub offset: u32,
     /// Page size.
     #[serde(default = "default_page_size")]
     pub limit: u32,
@@ -551,14 +571,15 @@ impl FeedbackQuery {
             keys: Vec::new(),
             source_types: Vec::new(),
             cursor: None,
+            offset: 0,
             limit: default_page_size(),
         }
     }
 
-    /// Checks the query: at least one of `run_ids`, `trace_id`,
-    /// `project_id` or `thread_id`; `thread_id` needs `project_id`; bounded
-    /// lists, limit and cursor.
-    pub fn validate(&self) -> Result<(), ValidationError> {
+    /// Checks that the query names what the feedback is about: at least
+    /// one of `run_ids`, `trace_id`, `project_id` or `thread_id` (the
+    /// orrery API's lists; LangSmith's may list a whole workspace).
+    pub fn require_target(&self) -> Result<(), ValidationError> {
         if self.run_ids.is_empty()
             && self.trace_id.is_none()
             && self.project_id.is_none()
@@ -567,6 +588,24 @@ impl FeedbackQuery {
             return Err(ValidationError::new(
                 "run_id",
                 "one of run_id, trace_id, project_id or thread_id is required",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks the query: `thread_id` needs `project_id`; bounded lists,
+    /// limit, offset and cursor, and not both an offset and a cursor.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.offset > MAX_QUERY_OFFSET {
+            return Err(ValidationError::new(
+                "offset",
+                format!("must be at most {MAX_QUERY_OFFSET}"),
+            ));
+        }
+        if self.offset > 0 && self.cursor.is_some() {
+            return Err(ValidationError::new(
+                "offset",
+                "cannot be combined with a cursor",
             ));
         }
         if self.thread_id.is_some() && self.project_id.is_none() {
@@ -750,11 +789,20 @@ mod tests {
     #[test]
     fn list_queries_are_validated() {
         let mut query = FeedbackQuery::for_runs(Vec::new());
-        assert_eq!(query.validate().unwrap_err().field, "run_id");
+        assert!(query.validate().is_ok(), "a workspace's feedback");
+        assert_eq!(query.require_target().unwrap_err().field, "run_id");
+        query.offset = MAX_QUERY_OFFSET + 1;
+        assert_eq!(query.validate().unwrap_err().field, "offset");
+        query.offset = 100;
+        query.cursor = Some("fb1.e30".to_owned());
+        assert_eq!(query.validate().unwrap_err().field, "offset");
+        query.offset = 0;
+        query.cursor = None;
         query.thread_id = Some("t".to_owned());
         assert_eq!(query.validate().unwrap_err().field, "project_id");
         query.project_id = Some(ProjectId::from_uuid(Uuid::from_u128(1)));
         assert!(query.validate().is_ok());
+        assert!(query.require_target().is_ok());
         query.limit = 0;
         assert_eq!(query.validate().unwrap_err().field, "limit");
         let query: FeedbackQuery = serde_json::from_value(json!({

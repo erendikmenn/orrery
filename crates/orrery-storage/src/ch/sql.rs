@@ -8,6 +8,7 @@
 use clickhouse::query::Query;
 use orrery_core::filter::{CompareOp, FieldKind, FilterValue, RunField, RunFilter};
 use orrery_core::ids::ProjectId;
+use orrery_core::query::TimeRange;
 use orrery_core::time::Timestamp;
 use serde::Serialize;
 
@@ -95,9 +96,10 @@ pub(crate) fn search_match(params: &mut Params, text: &str) -> String {
     format!("({})", columns.join(" OR "))
 }
 
-/// Where full-text search looks: the projects and start-time range of the
-/// query, whose candidate traces bound the `run_events` read
-/// (data-model 4.3, "Access path").
+/// The projects and start-time range of a run query: where full-text
+/// search looks (their candidate traces bound the `run_events` read,
+/// data-model 4.3, "Access path") and which filed feedback feedback
+/// filters read.
 pub(crate) struct SearchScope {
     /// The `IN` list of project placeholders.
     pub projects: String,
@@ -105,6 +107,8 @@ pub(crate) struct SearchScope {
     pub from: String,
     /// Start-time upper bound expression.
     pub to: String,
+    /// The range itself.
+    pub range: TimeRange,
 }
 
 /// The run ids of the scope that match `text`.
@@ -154,7 +158,7 @@ fn column(field: RunField) -> &'static str {
     }
 }
 
-fn operator(op: CompareOp) -> &'static str {
+pub(crate) fn operator(op: CompareOp) -> &'static str {
     match op {
         CompareOp::Eq => "=",
         CompareOp::Neq => "!=",
@@ -307,18 +311,7 @@ pub(crate) fn compile_filter(
             }
         }
         RunFilter::Feedback { key, score } => {
-            let key = params.bind("String", Value::Text(key.clone()));
-            let condition = match score {
-                Some(condition) => {
-                    let s = params.bind("Float64", Value::Float(condition.score));
-                    format!(" AND ifNull(score {} {s}, 0)", operator(condition.op))
-                }
-                None => String::new(),
-            };
-            format!(
-                "run_id IN (SELECT run_id FROM feedback FINAL \
-                 WHERE workspace_id = {{ws:UUID}} AND key = {key}{condition})"
-            )
+            super::feedback::filter_sql(params, search, key, *score)
         }
         RunFilter::Search(text) => match search {
             Some(scope) => search_runs(params, scope, text),
@@ -345,6 +338,10 @@ mod tests {
             projects: "({p:UUID})".to_owned(),
             from: "f".to_owned(),
             to: "t".to_owned(),
+            range: TimeRange {
+                from: Timestamp::from_micros(0),
+                to: Timestamp::from_micros(1),
+            },
         };
         let sql = compile_filter(&mut params, &filter, Some(&scope)).unwrap();
         (sql, params.values)
@@ -398,7 +395,7 @@ mod tests {
             "Array(UUID)",
             "isNotNull(error_preview)",
             "mapContains(metadata",
-            "feedback FINAL",
+            "feedback_v2 FINAL",
             "hasAllTokens(lowerUTF8(replaceAll(replaceAll(ifNull(inputs, ''), 'İ', 'I'), 'ı', 'i'))",
             "trace_id IN ( SELECT trace_id FROM runs",
         ] {

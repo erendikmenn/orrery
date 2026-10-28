@@ -256,7 +256,7 @@ async fn feedback_and_attachments_are_written_with_events() {
     let run = run_identity.run_id.as_uuid();
     assert_eq!(
         db.count(
-            "feedback FINAL WHERE workspace_id = {ws:UUID} AND run_id = {run:UUID} AND key = 'quality'",
+            "feedback_v2 FINAL WHERE workspace_id = {ws:UUID} AND run_id = {run:UUID} AND key = 'quality'",
             &[("ws", ws), ("run", run)]
         )
         .await,

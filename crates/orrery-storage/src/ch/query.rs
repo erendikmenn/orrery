@@ -16,6 +16,7 @@ use super::rollup::{rolled_cte, roots_cte};
 use super::sql::{Params, SearchScope, Value, compile_filter, search_runs};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
+use crate::storage::RunLocation;
 
 const CURSOR_KIND: &str = "runs1";
 
@@ -299,7 +300,12 @@ impl ClickHouseStorage {
             format!("start_time < {to}"),
         ];
         let mut conditions = range.clone();
-        let search_scope = SearchScope { projects, from, to };
+        let search_scope = SearchScope {
+            projects,
+            from,
+            to,
+            range: query.time_range,
+        };
         if query.root_only {
             conditions.push("is_root = 1".to_owned());
         }
@@ -385,8 +391,8 @@ impl ClickHouseStorage {
         scope: &WorkspaceScope,
         runs: &mut [RunSummary],
     ) -> Result<(), StorageError> {
-        let ids: Vec<_> = runs.iter().map(|r| r.id).collect();
-        let mut stats = self.run_feedback_stats(scope, &ids).await?;
+        let locations: Vec<RunLocation> = runs.iter().map(RunLocation::of).collect();
+        let mut stats = self.run_feedback_stats(scope, &locations).await?;
         for run in runs {
             run.feedback_stats = Some(stats.remove(&run.id).unwrap_or_default());
         }

@@ -19,10 +19,13 @@ use common::{TestDb, at, event, identity, project, root, scope};
 use orrery_core::feedback::{
     FeedbackQuery, FeedbackSourceType, FeedbackTarget, FeedbackUpdate, KeyStats, NewFeedback, Score,
 };
+use orrery_core::filter::RunFilter;
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope};
 use orrery_core::patch::Patch;
+use orrery_core::query::{RunQuery, TimeRange};
 use orrery_core::run::{EventKind, RunFields};
-use orrery_storage::{Storage, StorageError, WriteBatch};
+use orrery_core::time::Timestamp;
+use orrery_storage::{RunLocation, Storage, StorageError, WriteBatch};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -34,8 +37,18 @@ fn on_run(run: RunId, trace: TraceId, key: &str) -> NewFeedback {
 }
 
 async fn store_run(db: &TestDb, scope: WorkspaceScope, trace: TraceId, run: RunId) {
+    store_run_at(db, scope, trace, run, at(0)).await;
+}
+
+async fn store_run_at(
+    db: &TestDb,
+    scope: WorkspaceScope,
+    trace: TraceId,
+    run: RunId,
+    start: Timestamp,
+) {
     let start = event(
-        identity(scope, trace, run, at(0)),
+        identity(scope, trace, run, start),
         EventKind::Start,
         1,
         at(0),
@@ -340,8 +353,27 @@ async fn lists_filter_and_page_newest_first() {
         db.storage.list_feedback(&scope, &bad_cursor).await,
         Err(StorageError::InvalidCursor)
     ));
+    // Without a target, the workspace's feedback (LangSmith's lists).
+    assert_eq!(count(base.clone()).await, 10);
+    assert_eq!(
+        count(FeedbackQuery {
+            offset: 8,
+            ..base.clone()
+        })
+        .await,
+        2
+    );
     assert!(matches!(
-        db.storage.list_feedback(&scope, &base).await,
+        db.storage
+            .list_feedback(
+                &scope,
+                &FeedbackQuery {
+                    offset: 1,
+                    cursor: Some("fb1.e30".into()),
+                    ..base.clone()
+                }
+            )
+            .await,
         Err(StorageError::Invalid(_))
     ));
     db.drop().await;
@@ -377,9 +409,14 @@ async fn stats_aggregate_per_run_and_key() {
         entry(Some(Score::Number(0.5)), None, None, false),
     ];
     db.storage.create_feedback(&scope, entries).await.unwrap();
+    let located = |run: RunId| RunLocation {
+        project_id: project(),
+        start_time: at(0),
+        run_id: run,
+    };
     let stats = db
         .storage
-        .feedback_stats(&scope, &[run, quiet_run])
+        .feedback_stats(&scope, &[located(run), located(quiet_run)])
         .await
         .unwrap();
     assert_eq!(stats.len(), 1);
@@ -396,5 +433,163 @@ async fn stats_aggregate_per_run_and_key() {
     let detail = db.storage.get_run(&scope, run, None).await.unwrap();
     assert!(detail.is_none(), "the run itself is not stored");
     let _ = Uuid::nil();
+    db.drop().await;
+}
+
+/// Where a feedback row is filed: its stored project and run start time.
+async fn filing(db: &TestDb, id: FeedbackId) -> (Uuid, i64) {
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Filing {
+        #[serde(with = "clickhouse::serde::uuid")]
+        project_id: Uuid,
+        run_start_time: i64,
+    }
+    let row = db
+        .raw
+        .query(
+            "SELECT project_id, toUnixTimestamp64Micro(run_start_time) AS run_start_time \
+             FROM feedback_v2 FINAL WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_one::<Filing>()
+        .await
+        .unwrap();
+    (row.project_id, row.run_start_time)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_is_filed_under_its_run_and_found_filed_or_not() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let elsewhere = ProjectId::new_v7();
+    let key = "verdict";
+    let stored_run = root();
+    store_run_at(&db, scope, stored_run.0, stored_run.1, at(10)).await;
+    let (hinted, unhinted, project_only) = (root(), root(), root());
+
+    // A stored run files its feedback under its identity, whatever the
+    // entry names.
+    let mut on_stored = on_run(stored_run.1, stored_run.0, key);
+    on_stored.project_id = Some(elsewhere);
+    on_stored.run_start_time = Some(at(999));
+    // A run not stored yet: the project and start time the entry names.
+    let mut on_hinted = on_run(hinted.1, hinted.0, key);
+    on_hinted.project_id = Some(elsewhere);
+    on_hinted.run_start_time = Some(at(20));
+    // Neither: unfiled, or filed under the project at no known time.
+    let on_unhinted = on_run(unhinted.1, unhinted.0, key);
+    let mut on_project_only = on_run(project_only.1, project_only.0, key);
+    on_project_only.project_id = Some(project());
+    let mut summary = NewFeedback::new(FeedbackId::new_v7(), "summary");
+    summary.project_id = Some(project());
+    summary.run_start_time = Some(at(5));
+    let entries = vec![
+        on_stored.clone(),
+        on_hinted.clone(),
+        on_unhinted.clone(),
+        on_project_only.clone(),
+        summary.clone(),
+    ];
+    let created = db.storage.create_feedback(&scope, entries).await.unwrap();
+    assert_eq!(created[0].project_id, Some(project()));
+    assert_eq!(created[0].run_start_time, Some(at(10)));
+    let micros = |t: Timestamp| t.as_micros();
+    assert_eq!(
+        filing(&db, on_stored.id).await,
+        (project().as_uuid(), micros(at(10)))
+    );
+    assert_eq!(
+        filing(&db, on_hinted.id).await,
+        (elsewhere.as_uuid(), micros(at(20)))
+    );
+    assert_eq!(filing(&db, on_unhinted.id).await, (Uuid::nil(), 0));
+    assert_eq!(
+        filing(&db, on_project_only.id).await,
+        (project().as_uuid(), 0)
+    );
+    assert_eq!(
+        filing(&db, summary.id).await,
+        (project().as_uuid(), 0),
+        "project feedback is filed at no time"
+    );
+
+    // The runs arrive; their unfiled feedback is found through them.
+    store_run_at(&db, scope, unhinted.0, unhinted.1, at(30)).await;
+    store_run_at(&db, scope, project_only.0, project_only.1, at(40)).await;
+    // Re-sending keeps the filing (the sort key), reads resolve it.
+    let again = db
+        .storage
+        .create_feedback(&scope, vec![on_unhinted.clone()])
+        .await
+        .unwrap();
+    assert_eq!(again[0].project_id, None);
+    assert_eq!(filing(&db, on_unhinted.id).await, (Uuid::nil(), 0));
+    let read = db
+        .storage
+        .get_feedback(&scope, on_unhinted.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.project_id, Some(project()));
+
+    let location = |run: RunId, start: Timestamp| RunLocation {
+        project_id: project(),
+        start_time: start,
+        run_id: run,
+    };
+    let stats = db
+        .storage
+        .feedback_stats(
+            &scope,
+            &[
+                location(stored_run.1, at(10)),
+                location(unhinted.1, at(30)),
+                location(project_only.1, at(40)),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats.len(), 3);
+    assert!(stats.values().all(|s| s[key].n == 1));
+
+    let mut query = RunQuery::new(
+        vec![project()],
+        TimeRange {
+            from: at(0),
+            to: at(3_600),
+        },
+    );
+    query.filter = Some(RunFilter::Feedback {
+        key: key.to_owned(),
+        score: None,
+    });
+    let page = db.storage.query_runs(&scope, &query).await.unwrap();
+    let mut found: Vec<RunId> = page.items.iter().map(|r| r.id).collect();
+    found.sort_unstable();
+    let mut expected = vec![stored_run.1, unhinted.1, project_only.1];
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+    for run in &page.items {
+        assert_eq!(run.feedback_stats.as_ref().unwrap()[key].n, 1);
+    }
+
+    // A project's feedback: filed under it, and resolved through its runs.
+    let listed = db
+        .storage
+        .list_feedback(
+            &scope,
+            &FeedbackQuery {
+                project_id: Some(project()),
+                ..FeedbackQuery::for_runs(Vec::new())
+            },
+        )
+        .await
+        .unwrap();
+    let mut ids: Vec<FeedbackId> = listed.items.iter().map(|f| f.id).collect();
+    ids.sort_unstable();
+    let mut expected = vec![on_stored.id, on_unhinted.id, on_project_only.id, summary.id];
+    expected.sort_unstable();
+    assert_eq!(ids, expected);
     db.drop().await;
 }

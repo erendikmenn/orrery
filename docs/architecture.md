@@ -790,10 +790,16 @@ schema is called stable.
   `has_end` and `has_parent` flags (`max` simple aggregates) rather than
   from merged values, which keeps stats, root-only lists and status
   filters cheap ([benchmarks](benchmarks.md#query-api-over-http)).
-- **`feedback`** (`ReplacingMergeTree(version, is_deleted)`, sort key
-  `(workspace_id, run_id, id)`): feedback targets a run, a thread or a
-  project; `project_id` is nullable because feedback can arrive before its
-  run.
+- **`feedback_v2`** (`ReplacingMergeTree(version, is_deleted)`, sort key
+  `(workspace_id, project_id, run_start_time, run_id, id)`, partitioned by
+  the month of `run_start_time`): feedback targets a run, a thread or a
+  project, and is filed like the run it is about, so a project's feedback
+  in a start-time range is one range of the primary key. Feedback that
+  arrives before its run, naming neither project nor start time, is filed
+  under the nil project and resolved through the run at read time
+  ([data model 10](contracts/data-model.md#10-feedback)). Migration 0008
+  replaced 0004's `feedback` table, sorted by run id, whose every feedback
+  filter read the whole workspace's feedback.
 - **`run_attachments`** (`ReplacingMergeTree`): one row per run and attachment
   name; the bytes are in the blob store.
 

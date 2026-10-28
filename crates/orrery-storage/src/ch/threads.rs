@@ -16,6 +16,7 @@ use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
 use super::sql::{Params, SearchScope, Value, search_runs};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
+use crate::storage::RunLocation;
 
 const THREADS_CURSOR: &str = "threads1";
 const TURNS_CURSOR: &str = "turns1";
@@ -33,7 +34,8 @@ const THREAD_AGGREGATES: &str = "assumeNotNull(thread_id) AS thread, \
     max(end_time) AS last_end_time, \
     argMin(run_id, (start_time, run_id)) AS first_run, \
     argMax(run_id, (start_time, run_id)) AS last_run, \
-    groupArray(toString(run_id)) AS turn_runs, groupArray(toString(trace_id)) AS turn_traces";
+    groupArray(toString(run_id)) AS turn_runs, groupArray(toString(trace_id)) AS turn_traces, \
+    groupArray(toUnixTimestamp64Micro(start_time)) AS turn_starts";
 
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct ThreadRow {
@@ -47,9 +49,11 @@ struct ThreadRow {
     first_run: Uuid,
     #[serde(with = "clickhouse::serde::uuid")]
     last_run: Uuid,
-    /// The run ids of the turns, aligned with `turn_traces`.
+    /// The run ids of the turns, aligned with `turn_traces` and
+    /// `turn_starts`.
     turn_runs: Vec<String>,
     turn_traces: Vec<String>,
+    turn_starts: Vec<i64>,
 }
 
 /// A turn of a thread.
@@ -57,6 +61,7 @@ struct Turn {
     thread: String,
     run_id: Uuid,
     trace_id: Uuid,
+    start_time: Timestamp,
 }
 
 /// How many ids one follow-up query sends as a parameter (parameters
@@ -116,9 +121,11 @@ impl ThreadRow {
             .turn_runs
             .iter()
             .zip(&self.turn_traces)
-            .map(|(run, trace)| {
+            .zip(&self.turn_starts)
+            .map(|((run, trace), start)| {
                 Ok(Turn {
                     thread: self.thread.clone(),
+                    start_time: Timestamp::from_micros(*start),
                     run_id: run
                         .parse()
                         .map_err(|_| StorageError::Corrupt("turn run id".to_owned()))?,
@@ -167,7 +174,12 @@ fn turn_conditions(params: &mut Params, project_id: ProjectId, query: &ThreadQue
         "isNotNull(thread_id)".to_owned(),
     ];
     if let Some(text) = &query.search {
-        let scope = SearchScope { projects, from, to };
+        let scope = SearchScope {
+            projects,
+            from,
+            to,
+            range: query.time_range,
+        };
         turns.push(search_runs(params, &scope, text));
     }
     turns.join(" AND ")
@@ -329,8 +341,15 @@ impl ClickHouseStorage {
         let names: Vec<String> = threads.iter().map(|t| t.thread_id.clone()).collect();
         let mut stats: HashMap<String, StatsAccumulator> = HashMap::new();
         for chunk in turns.chunks(IDS_PER_QUERY) {
-            let run_ids: Vec<RunId> = chunk.iter().map(|t| RunId::from_uuid(t.run_id)).collect();
-            for group in self.run_feedback_groups(scope, &run_ids).await? {
+            let runs: Vec<RunLocation> = chunk
+                .iter()
+                .map(|t| RunLocation {
+                    project_id,
+                    start_time: t.start_time,
+                    run_id: RunId::from_uuid(t.run_id),
+                })
+                .collect();
+            for group in self.run_feedback_groups(scope, &runs).await? {
                 if let Some(thread) = thread_of_run.get(&group.group) {
                     group.add_to(stats.entry((*thread).to_owned()).or_default());
                 }
