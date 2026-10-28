@@ -305,7 +305,11 @@ paths:
       tags: [Projects]
       operationId: deleteProject
       summary: Delete a project
-      description: Deletes the project; its runs, payloads and feedback are deleted asynchronously.
+      description: |
+        Deletes the project: it disappears from lists and reads at once and
+        its name is free again. Its runs, payloads and feedback are not
+        deleted yet (the trace store has no run deletion in v1): they stay
+        readable by run and trace id, outside every project query.
       responses:
         '204':
           description: Deleted.
