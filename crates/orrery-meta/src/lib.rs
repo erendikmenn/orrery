@@ -27,6 +27,7 @@ mod bootstrap;
 mod cursor;
 mod error;
 mod json;
+mod model_prices;
 mod projects;
 mod rows;
 mod store;
@@ -41,6 +42,7 @@ pub use bootstrap::{
     BOOTSTRAP_KEY_NAME, BOOTSTRAP_TENANT_NAME, BootstrappedTenant, KeyBootstrap, LocalTenant,
 };
 pub use error::MetaError;
+pub use model_prices::{ModelPrices, NewModelPrice, PriceTableVersion};
 pub use projects::{
     DEFAULT_PROJECT_NAME, ExperimentDataset, NewProject, PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT,
     PROJECT_DATASET_VERSION_CONSTRAINT, PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project,
@@ -104,7 +106,7 @@ mod tests {
     #[test]
     fn migrations_are_embedded_in_order() {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3, 4, 5]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7]);
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());
         }
