@@ -4,7 +4,7 @@
 //! | Surface | Credentials | Workspace header | Error body |
 //! | --- | --- | --- | --- |
 //! | [`OrreryApi`] (`/api/v1`) | `x-api-key` or `Authorization: Bearer` | `X-Workspace-Id` | `{"error": {...}}` |
-//! | [`LangSmithApi`] (`/langsmith`) | `x-api-key` only; `Authorization`, `X-Service-Key` and `Cookie` are LangSmith's OAuth and service auth, answered with 401 | `X-Tenant-Id` | `{"detail": ...}` |
+//! | [`LangSmithApi`] (`/langsmith`) | `x-api-key` only; `Authorization`, `X-Service-Key` and `Cookie` are LangSmith's OAuth and service auth, answered with 401; an `x-api-key` of `undefined`, `null` or nothing is no key (the JS SDK sends `undefined` when none is configured) | `X-Tenant-Id` | `{"detail": ...}` |
 //!
 //! (`docs/architecture.md` section 7, `docs/contracts/langsmith-compat.md`
 //! sections 2.1 and 2.2.)
@@ -107,11 +107,16 @@ impl AuthSurface for OrreryApi {
     }
 }
 
+/// `x-api-key` values that mean "no key": the JS SDK (0.11.2) sends the
+/// string `undefined` from its batch path when no key is configured.
+const NO_KEY_VALUES: [&str; 3] = ["", "undefined", "null"];
+
 impl AuthSurface for LangSmithApi {
     const WORKSPACE_HEADER: &'static str = TENANT_HEADER;
 
     fn credential(headers: &HeaderMap) -> Result<Option<PresentedKey>, AuthError> {
-        let api_key = api_key_header(headers)?;
+        let api_key =
+            api_key_header(headers)?.filter(|key| !NO_KEY_VALUES.contains(&key.0.as_str()));
         if api_key.is_none()
             && [AUTHORIZATION.as_str(), SERVICE_KEY_HEADER, COOKIE.as_str()]
                 .iter()
@@ -209,6 +214,18 @@ mod tests {
         assert_eq!(
             langsmith(&[("x-api-key", "orr_k"), ("cookie", "a=b")]),
             Ok(Some("orr_k".into()))
+        );
+        // What the JS SDK sends without a key is no key.
+        for nothing in ["undefined", "null", " "] {
+            assert_eq!(
+                langsmith(&[("x-api-key", nothing)]),
+                Ok(None),
+                "{nothing:?}"
+            );
+        }
+        assert_eq!(
+            langsmith(&[("x-api-key", "undefined"), ("authorization", "Bearer x")]),
+            Err(AuthError::UnsupportedScheme)
         );
     }
 

@@ -87,7 +87,7 @@ the UI, and document `LANGSMITH_WEB_URL`.
 
 | Header | Sent by | Meaning for orrery |
 | --- | --- | --- |
-| `x-api-key` | both (`client.py › _compute_headers`, `client.js` default headers) | Workspace-scoped orrery API key. Required unless local mode allows anonymous access ([architecture section 7](../architecture.md#7-tenancy-and-auth)). |
+| `x-api-key` | both (`client.py › _compute_headers`, `client.js` default headers) | Workspace-scoped orrery API key. Required unless local mode allows anonymous access ([architecture section 7](../architecture.md#7-tenancy-and-auth)). The values `undefined`, `null` and empty mean no key: JS 0.11.2 sends the literal string `undefined` on its batch requests when no key is configured (`client.js › drainAutoBatchQueue` rebuilds the destination from a `url|key|workspace` string), observed against local mode. |
 | `X-Tenant-Id` / `x-tenant-id` | both, when `LANGSMITH_WORKSPACE_ID` (or `workspace_id`) is set | Workspace id. If present it must equal the key's workspace, else **403**. In local mode it selects the workspace. |
 | `Authorization: Bearer …`, `X-Service-Key`, `Cookie` | Python only for OAuth profiles and service auth (`_apply_auth_overrides`) | Not supported in v1: a request that carries one of them and no `x-api-key` is answered with **401** (with an `x-api-key`, they are ignored). Exception: `/langsmith/otel/v1/traces` is OTLP ingest and accepts `Authorization: Bearer <orrery key>` like `/v1/traces`. |
 | `User-Agent` | `langsmith-py/<version>-httpx2`, `langsmith-js/<version>` | Logged; never used for behavior. |
