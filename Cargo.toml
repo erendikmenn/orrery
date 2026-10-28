@@ -80,6 +80,11 @@ subtle = "2.6"
 # Testing
 tempfile = "3.23"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+# The OpenAPI conformance test reads api/openapi.yaml and validates
+# responses against its schemas (JSON Schema 2020-12). No HTTP or file
+# resolution: every $ref is local to the document.
+jsonschema = { version = "0.60", default-features = false }
+serde_norway = "0.9.42"
 
 # Errors, CLI, observability, configuration
 anyhow = "1.0.100"
