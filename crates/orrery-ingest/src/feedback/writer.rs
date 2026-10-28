@@ -159,6 +159,14 @@ fn update_of(body: &[u8]) -> Result<FeedbackUpdate, FeedbackError> {
     })
 }
 
+/// An archived `orrery-feedback` record, parsed at any nesting its row
+/// can hold ([`orrery_core::json::MAX_DEPTH`], not `serde_json`'s 128).
+fn normalized_write(body: &[u8]) -> Result<NormalizedWrite, FeedbackError> {
+    let invalid = || IngestError::Invalid("an archived feedback row does not decode");
+    let value = json::parse(body).map_err(|_| invalid())?;
+    Ok(serde_json::from_value(value).map_err(|_| invalid())?)
+}
+
 /// The feedback id of a `/feedback/{id}` path.
 fn path_id(path: &str) -> Option<FeedbackId> {
     path.rsplit('/').next()?.parse().ok()
@@ -580,9 +588,7 @@ impl FeedbackWriter {
                 write
             }
             ArchiveProtocol::OrreryFeedback => {
-                let normalized: NormalizedWrite = serde_json::from_slice(body).map_err(|_| {
-                    IngestError::Invalid("an archived feedback row does not decode")
-                })?;
+                let normalized = normalized_write(body)?;
                 let mut feedback = normalized.feedback;
                 feedback.version = normalized.version;
                 FeedbackWrite {
@@ -662,11 +668,32 @@ mod tests {
             feedback: feedback.clone(),
         })
         .unwrap();
-        let back: NormalizedWrite = serde_json::from_str(&text).unwrap();
+        let back = normalized_write(text.as_bytes()).unwrap();
         assert!(back.op == WriteOp::Delete);
         assert_eq!(back.version, 42);
         let mut restored = back.feedback;
         restored.version = back.version;
         assert_eq!(restored, feedback);
+
+        // Rows hold values nested deeper than serde_json's own limit.
+        let mut deep = json!(1);
+        for _ in 0..300 {
+            deep = json!([deep]);
+        }
+        let mut entry = NewFeedback::new(FeedbackId::new_v7(), "k");
+        entry.run_id = Some(orrery_core::ids::RunId::new_v7());
+        entry.value = Some(deep.clone());
+        entry.correction = Some(deep.clone());
+        let feedback = entry.into_feedback(Timestamp::now(), 7).unwrap();
+        let text = serde_json::to_vec(&NormalizedWrite {
+            op: WriteOp::Create,
+            version: feedback.version,
+            feedback,
+        })
+        .unwrap();
+        let back = normalized_write(&text).unwrap();
+        assert_eq!(back.feedback.value, Some(deep.clone()));
+        assert_eq!(back.feedback.correction, Some(deep));
+        assert!(normalized_write(b"{}").is_err());
     }
 }
