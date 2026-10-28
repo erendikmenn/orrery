@@ -694,7 +694,10 @@ schema is called stable.
   previews only. The parameterized view `runs_merged(workspace_id)` finalizes
   with `argMaxIfMerge(...) ... GROUP BY` the run key, so parts that the
   background merge has not combined yet are merged on read; open runs are
-  always visible.
+  always visible. Status and `is_root` come from exact `has_error`,
+  `has_end` and `has_parent` flags (`max` simple aggregates) rather than
+  from merged values, which keeps stats, root-only lists and status
+  filters cheap ([benchmarks](benchmarks.md#query-api-over-http)).
 - **`feedback`** (`ReplacingMergeTree(version, is_deleted)`, sort key
   `(workspace_id, run_id, id)`): feedback targets a run, a thread or a
   project; `project_id` is nullable because feedback can arrive before its

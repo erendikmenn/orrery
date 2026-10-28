@@ -422,6 +422,14 @@ API in `orrery-core` from the trace's runs.
   `argMaxIf(field, merge_key, <provided>)` state ([5.3](#53-the-rule)); event
   bookkeeping uses `min`/`max`/`sum` simple aggregates. Payloads are kept only
   as previews (the first 2,048 code points) to keep list queries narrow.
+  `has_error`, `has_end` and `has_parent` (`max` of a per-row flag, migration
+  0007) record whether any event provided `error`, `end_time` or
+  `parent_run_id`; since nulls never overwrite values this is exactly
+  whether the merged field is set, so `runs_merged` derives `status` and
+  `is_root` from them without merging those states (tested against
+  `trace_runs` and the reference merge, and across the upgrade from
+  migration 6). Their DEFAULT expressions fill inserted rows and older
+  parts from the row's own states.
 - Reads always finalize with `argMaxIfMerge(...) ... GROUP BY` the run key
   (merge on read): `runs_merged(workspace_id = …)` for lists, filters and
   stats, `trace_runs(workspace_id = …, trace_id = …)` for traces and run
