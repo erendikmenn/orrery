@@ -350,10 +350,13 @@ macro_rules! example_page {
     };
 }
 
-/// The current revisions (all are valid at the newest version `$6`).
+/// The current revisions, as the statement sees them. A write that
+/// commits after the version `$6` was resolved as the newest replaces some
+/// of them; its revisions are read rather than none, so a page at the
+/// latest version never misses an example a concurrent write updated.
 macro_rules! current {
     () => {
-        "r.version_to IS NULL AND r.version_from <= $6"
+        "r.version_to IS NULL AND $6::bigint IS NOT NULL"
     };
 }
 
@@ -585,7 +588,9 @@ impl<'a> Examples<'a> {
 
     /// The examples of dataset `dataset_id` valid at `version` (resolved
     /// by [`crate::Datasets::resolve`]; `latest` when it is the newest)
-    /// that `filter` selects, newest first by creation time and id.
+    /// that `filter` selects, newest first by creation time and id. At the
+    /// latest version, the current revisions when the statement runs (a
+    /// write committed since `version` was resolved shows).
     pub async fn list(
         &self,
         scope: &WorkspaceScope,

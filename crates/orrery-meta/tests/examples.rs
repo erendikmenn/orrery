@@ -485,6 +485,47 @@ async fn updates_make_revisions_and_reads_select_versions() {
     .await;
     assert_eq!(rejection(refused), WriteRejection::UnknownAttachment(a));
 
+    // A read of the latest version that a write overtakes between
+    // resolving the version and listing still finds every example, with
+    // the write's revisions.
+    let resolved = meta
+        .datasets()
+        .resolve(&scope, qa, &VersionRef::Latest)
+        .await
+        .unwrap()
+        .unwrap();
+    write(
+        meta,
+        &scope,
+        qa,
+        vec![ExampleChange::Update(ExampleUpdate {
+            metadata: Some(object(&json!({"stage": "raced"}))),
+            ..ExampleUpdate::of(a)
+        })],
+    )
+    .await
+    .unwrap();
+    let raced = meta
+        .examples()
+        .list(
+            &scope,
+            qa,
+            (resolved.version, resolved.latest),
+            &ExampleFilter::default(),
+            ExamplePaging::Offset {
+                offset: 0,
+                limit: 100,
+            },
+        )
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(raced.len(), 2);
+    assert_eq!(
+        raced.iter().find(|e| e.id == a).unwrap().metadata,
+        object(&json!({"stage": "raced"}))
+    );
+
     // A delete closes the revision; reads as of earlier versions still
     // see every revision as it was.
     write(meta, &scope, qa, vec![ExampleChange::Delete(b)])

@@ -3532,7 +3532,7 @@ components:
             $ref: '#/components/schemas/Example'
         version:
           type: integer
-          description: The dataset version the page was read at (0 for an empty dataset).
+          description: The dataset version the page was read at (0 for an empty dataset). A page of the latest version also shows a write that commits while it is read.
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
 
