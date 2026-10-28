@@ -110,7 +110,7 @@ fn table() -> Routes {
         .serve(post, "/runs/query", runs::query)
         .serve(get, "/runs/{run_id}", runs::get)
         .serve(get, "/runs/{run_id}/payloads/{field}", runs::payload)
-        .later(get, "/runs/{run_id}/attachments/{name}")
+        .serve(get, "/runs/{run_id}/attachments/{name}", runs::attachment)
         .later(get, "/traces/{trace_id}")
         .later(post, "/projects/{project_id}/threads/query")
         .later(get, "/projects/{project_id}/threads/{thread_id}")

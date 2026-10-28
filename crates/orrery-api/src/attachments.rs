@@ -1,5 +1,6 @@
 //! Attachment downloads by signed URL (`docs/contracts/langsmith-compat.md`
-//! section 7.3).
+//! section 7.3), and the hardened download response the orrery API's
+//! authenticated attachment download shares.
 //!
 //! The LangSmith SDKs fetch `attachment_urls` / `s3_urls` with a bare GET
 //! and no API key, so `GET /langsmith/attachments/{token}` is authorized
@@ -14,8 +15,8 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse as _, Response};
-use orrery_blob::BlobError;
 use orrery_blob::signed_url::SIGNED_URL_TTL_SECONDS;
+use orrery_blob::{BlobError, BlobStream};
 use orrery_core::error::{ErrorCode, HasErrorCode as _};
 use orrery_core::ids::WorkspaceScope;
 use orrery_core::time::Timestamp;
@@ -79,17 +80,28 @@ pub async fn download(State(state): State<AppState>, Path(token): Path<String>) 
                 .into_response();
         }
     };
-    let content_type = HeaderValue::from_str(&authorized.content_type)
-        .unwrap_or(HeaderValue::from_static("application/octet-stream"));
     let remaining = (authorized.expires_at - now).max(0);
+    download_response(
+        blob,
+        &authorized.content_type,
+        &format!("private, max-age={remaining}"),
+    )
+}
+
+/// The response streaming an attachment: its stored content type and
+/// size, as a download (`Content-Disposition: attachment`) that browsers
+/// neither sniff nor run (`nosniff`, a sandboxing CSP), since the content
+/// type comes from whoever uploaded it.
+pub fn download_response(blob: BlobStream, content_type: &str, cache_control: &str) -> Response {
+    let content_type = HeaderValue::from_str(content_type)
+        .unwrap_or(HeaderValue::from_static("application/octet-stream"));
     let mut response = Body::from_stream(blob.stream).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, content_type);
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(blob.size));
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_str(&format!("private, max-age={remaining}"))
-            .unwrap_or(HeaderValue::from_static("private, no-cache")),
+        HeaderValue::from_str(cache_control).unwrap_or(HeaderValue::from_static("no-store")),
     );
     headers.insert(
         header::CONTENT_DISPOSITION,

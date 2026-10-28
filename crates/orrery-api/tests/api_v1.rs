@@ -827,3 +827,65 @@ async fn run_detail_inlines_small_payloads_and_fetches_offloaded_ones() {
     );
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn attachments_download_as_hardened_attachments() {
+    use orrery_ingest::testing::Multipart;
+
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let run = orrery_core::ids::RunId::new_v7();
+    let create = support::root_run(run, support::ago(20), "files", "with file", "tool");
+    let multipart = Multipart::new().json(&format!("post.{run}"), &create).part(
+        &format!("attachment.{run}.page"),
+        "text/html; length=24",
+        b"<script>alert(1)</script>",
+    );
+    let ingest = axum::http::Request::post("/langsmith/runs/multipart")
+        .header("x-api-key", &f.key)
+        .header("content-type", multipart.content_type())
+        .body(axum::body::Body::from(multipart.finish()))
+        .unwrap();
+    assert_eq!(send(&router, ingest).await.status, StatusCode::ACCEPTED);
+
+    let detail = send(
+        &router,
+        request(Method::GET, &format!("/api/v1/runs/{run}"), key, None),
+    )
+    .await;
+    assert_eq!(
+        detail.body["attachments"],
+        json!([{
+            "name": "page", "content_type": "text/html", "size_bytes": 25,
+            "blake3": detail.body["attachments"][0]["blake3"],
+        }])
+    );
+    let uri = format!("/api/v1/runs/{run}/attachments/page?trace_id={run}");
+    let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.bytes, b"<script>alert(1)</script>");
+    assert_eq!(answer.headers["content-type"], "text/html");
+    assert_eq!(answer.headers["content-disposition"], "attachment");
+    assert_eq!(answer.headers["x-content-type-options"], "nosniff");
+    assert_eq!(
+        answer.headers["content-security-policy"],
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(answer.headers["cache-control"], "private, no-store");
+    for missing in [
+        format!("/api/v1/runs/{run}/attachments/other"),
+        format!(
+            "/api/v1/runs/{}/attachments/page",
+            orrery_core::ids::RunId::new_v7()
+        ),
+    ] {
+        let answer = send(&router, request(Method::GET, &missing, key, None)).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(answer.body["error"]["code"], "not_found");
+    }
+    let answer = send(&router, request(Method::GET, &uri, None, None)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    f.drop().await;
+}

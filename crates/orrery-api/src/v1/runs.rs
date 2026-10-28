@@ -4,7 +4,8 @@
 //! Run detail returns inline payloads (up to 64 KiB each) complete and
 //! offloaded ones as previews with their size; `GET
 //! /runs/{id}/payloads/{field}` returns any one of them complete, fetching
-//! offloaded values from the blob store.
+//! offloaded values from the blob store, and `GET
+//! /runs/{id}/attachments/{name}` streams an attachment as a download.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -188,4 +189,39 @@ pub async fn payload(
         HeaderValue::from_static("application/json"),
     );
     Ok(response)
+}
+
+/// `GET /runs/{run_id}/attachments/{name}`: the bytes, streamed from the
+/// blob store as a download that browsers do not render.
+pub async fn attachment(
+    State(state): State<AppState>,
+    tenant: Tenant,
+    Path((run_id, name)): Path<(String, String)>,
+    ApiQuery(hint): ApiQuery<TraceHint>,
+) -> Result<Response, ApiError> {
+    let detail = stored_run(&state, tenant.scope(), &run_id, hint.trace_id).await?;
+    let attachment = detail
+        .attachments
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| ApiError::not_found("attachment"))?;
+    let blob = state
+        .blob()
+        .open_attachment(tenant.scope(), &attachment.blob_key)
+        .await
+        .map_err(|err| match err {
+            orrery_blob::BlobError::NotFound => ApiError::not_found("attachment"),
+            err => {
+                tracing::warn!(error = %err, "reading an attachment failed");
+                ApiError::new(
+                    orrery_core::error::HasErrorCode::error_code(&err),
+                    "reading the attachment failed",
+                )
+            }
+        })?;
+    Ok(crate::attachments::download_response(
+        blob,
+        &attachment.content_type,
+        "private, no-store",
+    ))
 }
