@@ -425,6 +425,18 @@ async fn runs_read_back_in_the_langsmith_shape() {
         .await
         .unwrap();
     assert_eq!(&bytes[..], b"hello");
+    // Over HTTP/2 the host comes as the request target's authority, with
+    // no Host header: the attachments are listed the same way.
+    let request = Request::get(format!("http://orrery.test/langsmith/runs/{child}"))
+        .header("x-api-key", &f.key)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body, _) = send(&router, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let url = body["s3_urls"]["attachment.notes"]["presigned_url"]
+        .as_str()
+        .unwrap();
+    assert!(url.starts_with("http://orrery.test/"), "{url}");
     f.drop().await;
 }
 

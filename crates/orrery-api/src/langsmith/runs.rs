@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, Uri, header};
 use axum::response::{IntoResponse as _, Response};
 use orrery_core::dotted_order::DottedOrder;
 use orrery_core::error::{ErrorCode, HasErrorCode as _};
@@ -92,19 +92,31 @@ impl Selection {
 }
 
 /// The scheme and host the request reached, for attachment URLs when
-/// `ORRERY_PUBLIC_URL` is not set.
-pub fn request_base(headers: &HeaderMap) -> Option<Url> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let scheme = match headers
+/// `ORRERY_PUBLIC_URL` is not set: the `Host` header, else the request
+/// target's authority (HTTP/2 sends `:authority`, which hyper keeps in
+/// the URI instead of a `Host` header). The scheme is `https` when
+/// `X-Forwarded-Proto` or the request target says so.
+pub fn request_base(headers: &HeaderMap, uri: &Uri) -> Option<Url> {
+    let host = match headers.get(header::HOST) {
+        Some(value) => value.to_str().ok()?,
+        None => uri.authority()?.as_str(),
+    };
+    let forwarded = headers
         .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-    {
-        Some("https") => "https",
-        _ => "http",
+        .and_then(|value| value.to_str().ok());
+    let scheme = if forwarded == Some("https") || uri.scheme_str() == Some("https") {
+        "https"
+    } else {
+        "http"
     };
     Url::parse(&format!("{scheme}://{host}"))
         .ok()
-        .filter(|url| url.path() == "/" && url.query().is_none())
+        .filter(|url| {
+            url.path() == "/"
+                && url.query().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
 }
 
 /// The payload of `field` in `detail`.
@@ -351,6 +363,7 @@ pub async fn read_run(
     State(state): State<AppState>,
     tenant: Tenant<LangSmithApi>,
     Path(run_id): Path<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let Ok(run_id) = run_id.parse::<RunId>() else {
@@ -368,7 +381,7 @@ pub async fn read_run(
             return LangSmithError::new(err.error_code(), "reading the run failed").into_response();
         }
     };
-    let base = request_base(&headers);
+    let base = request_base(&headers, &uri);
     let run = async {
         let dotted = dotted_order(&state, &scope, &detail.summary).await?;
         let source = RunSource {
@@ -392,20 +405,47 @@ mod tests {
 
     #[test]
     fn the_request_base_is_the_host_reached() {
+        let origin_form = Uri::from_static("/langsmith/runs/x");
         let mut headers = HeaderMap::new();
-        assert_eq!(request_base(&headers), None);
+        assert_eq!(request_base(&headers, &origin_form), None);
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8484"));
         assert_eq!(
-            request_base(&headers).unwrap().as_str(),
+            request_base(&headers, &origin_form).unwrap().as_str(),
             "http://127.0.0.1:8484/"
         );
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         assert_eq!(
-            request_base(&headers).unwrap().as_str(),
+            request_base(&headers, &origin_form).unwrap().as_str(),
             "https://127.0.0.1:8484/"
         );
         headers.insert(header::HOST, HeaderValue::from_static("evil/path?x"));
-        assert_eq!(request_base(&headers), None);
+        assert_eq!(request_base(&headers, &origin_form), None);
+        headers.insert(header::HOST, HeaderValue::from_static("user:pw@host"));
+        assert_eq!(request_base(&headers, &origin_form), None);
+    }
+
+    #[test]
+    fn http2_requests_name_their_host_in_the_authority() {
+        // What hyper hands over for an HTTP/2 request: `:scheme` and
+        // `:authority` in the URI, no Host header.
+        let headers = HeaderMap::new();
+        let h2 = Uri::from_static("http://127.0.0.1:8484/langsmith/runs/x");
+        assert_eq!(
+            request_base(&headers, &h2).unwrap().as_str(),
+            "http://127.0.0.1:8484/"
+        );
+        let tls = Uri::from_static("https://orrery.example/langsmith/runs/x");
+        assert_eq!(
+            request_base(&headers, &tls).unwrap().as_str(),
+            "https://orrery.example/"
+        );
+        // The Host header wins when both are present.
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("proxy.example"));
+        assert_eq!(
+            request_base(&headers, &h2).unwrap().as_str(),
+            "http://proxy.example/"
+        );
     }
 
     #[test]

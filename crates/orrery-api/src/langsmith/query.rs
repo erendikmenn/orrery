@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use axum::response::{IntoResponse as _, Response};
 use futures_util::StreamExt as _;
 use orrery_core::error::{ErrorCode, HasErrorCode as _, ValidationError};
@@ -461,6 +461,7 @@ fn within_budget(costs: &[u64], budget: u64) -> usize {
 pub async fn query(
     State(state): State<AppState>,
     tenant: Tenant<LangSmithApi>,
+    uri: Uri,
     headers: HeaderMap,
     LangSmithJson(body): LangSmithJson<RunsQueryBody>,
 ) -> Result<Response, LangSmithError> {
@@ -520,7 +521,7 @@ pub async fn query(
     } else {
         HashMap::new()
     };
-    let base = request_base(&headers);
+    let base = request_base(&headers, &uri);
     let selection = std::sync::Arc::new(selection);
     let next = page.next_cursor;
     // Each run is assembled from owned parts, so the futures borrow
