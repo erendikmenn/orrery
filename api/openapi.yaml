@@ -2573,7 +2573,14 @@ components:
     FilterFeedback:
       type: object
       required: [op, key]
-      description: Matches runs with feedback on `key`, optionally comparing its score.
+      description: >-
+        Matches runs with a feedback entry on `key`, optionally with a score
+        that compares with `score` by `score_op` and a value that equals (or
+        does not equal) `value`, both in the same entry. Values compare by
+        type: a string equals a string value with the same text and any
+        other value whose compact JSON text it is, a number equals a
+        numeric value of the same magnitude, a boolean the same boolean;
+        an entry without a value equals nothing.
       properties:
         op:
           const: feedback
@@ -2584,6 +2591,11 @@ components:
           enum: [eq, neq, gt, gte, lt, lte]
         score:
           type: number
+        value_op:
+          type: string
+          enum: [eq, neq]
+        value:
+          type: [string, number, boolean]
     FilterSearch:
       type: object
       required: [op, query]

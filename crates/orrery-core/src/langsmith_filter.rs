@@ -27,17 +27,19 @@
 //! `reference_example_id`, `is_root`, `error` (`null` or a boolean tests
 //! whether the run failed, a string compares the message), and the paired
 //! pseudo-fields `metadata_key`/`metadata_value` and
-//! `feedback_key`/`feedback_score`: within one `and(...)`,
+//! `feedback_key`/`feedback_score`/`feedback_value`: within one `and(...)`,
 //! `eq(metadata_key, "k")` with `eq(metadata_value, "v")` means "metadata
-//! `k` is `v`", and `eq(feedback_key, "k")` with a comparison of
-//! `feedback_score` means "feedback on `k` with such a score". Anything else
+//! `k` is `v`", `eq(feedback_key, "k")` with a comparison of
+//! `feedback_score` means "feedback on `k` with such a score", and with
+//! `eq` or `neq` of `feedback_value` (a string, number or boolean)
+//! "feedback on `k` with (or without) such a value". Anything else
 //! is refused with a [`ValidationError`] that names the unsupported part
 //! (an identifier, never a literal value).
 
 use crate::error::ValidationError;
 use crate::filter::{
-    CompareOp, MAX_FILTER_DEPTH, RunField, RunFilter, ScalarValue, ScoreCondition, check_string,
-    compare, membership, validate_search,
+    CompareOp, MAX_FILTER_DEPTH, RunField, RunFilter, ScalarValue, ScoreCondition, ValueCondition,
+    check_string, compare, membership, validate_search,
 };
 
 /// The longest filter text accepted.
@@ -369,7 +371,7 @@ fn comparison(
             _ => Err(invalid("metadata_key takes eq with a string")),
         },
         "feedback_key" => match (op, value) {
-            (CompareOp::Eq, ScalarValue::String(key)) => feedback(key, None),
+            (CompareOp::Eq, ScalarValue::String(key)) => feedback(key, None, None),
             _ => Err(invalid("feedback_key takes eq with a string")),
         },
         "metadata_value" => Err(invalid(
@@ -377,6 +379,9 @@ fn comparison(
         )),
         "feedback_score" => Err(invalid(
             "feedback_score needs eq(feedback_key, ...) in the same and(...)",
+        )),
+        "feedback_value" => Err(invalid(
+            "feedback_value needs eq(feedback_key, ...) in the same and(...)",
         )),
         "tags" => Err(invalid("tags are matched with has(tags, \"...\")")),
         other => Err(invalid(format!("unsupported field {}", quoted(other)))),
@@ -398,7 +403,11 @@ fn metadata(key: &str, value: Option<String>) -> Result<RunFilter, ValidationErr
     })
 }
 
-fn feedback(key: &str, score: Option<ScoreCondition>) -> Result<RunFilter, ValidationError> {
+fn feedback(
+    key: &str,
+    score: Option<ScoreCondition>,
+    value: Option<ValueCondition>,
+) -> Result<RunFilter, ValidationError> {
     if key.is_empty() {
         return Err(invalid("feedback_key must not be empty"));
     }
@@ -406,6 +415,7 @@ fn feedback(key: &str, score: Option<ScoreCondition>) -> Result<RunFilter, Valid
     Ok(RunFilter::Feedback {
         key: key.to_owned(),
         score,
+        value,
     })
 }
 
@@ -483,20 +493,26 @@ fn translate(expr: &Expr) -> Result<RunFilter, ValidationError> {
 }
 
 /// `and(...)`, pairing `metadata_key` with `metadata_value` and
-/// `feedback_key` with `feedback_score` comparisons.
+/// `feedback_key` with `feedback_score` and `feedback_value` comparisons
+/// (each comparison is met by some feedback entry of the key).
 fn translate_and(args: &[Expr]) -> Result<RunFilter, ValidationError> {
     let mut nodes = Vec::new();
     let mut metadata_keys = Vec::new();
     let mut metadata_values = Vec::new();
     let mut feedback_keys = Vec::new();
     let mut feedback_scores = Vec::new();
+    let mut feedback_values = Vec::new();
     for arg in args {
         let pseudo = match arg {
             Expr::Call { name, args } => comparison_op(name).and_then(|op| match args.as_slice() {
                 [Expr::Ident(field), Expr::Literal(value)]
                     if matches!(
                         field.as_str(),
-                        "metadata_key" | "metadata_value" | "feedback_key" | "feedback_score"
+                        "metadata_key"
+                            | "metadata_value"
+                            | "feedback_key"
+                            | "feedback_score"
+                            | "feedback_value"
                     ) =>
                 {
                     Some((op, field.as_str(), value))
@@ -523,6 +539,12 @@ fn translate_and(args: &[Expr]) -> Result<RunFilter, ValidationError> {
                 };
                 feedback_scores.push(ScoreCondition { op, score });
             }
+            Some((op, "feedback_value", value)) => {
+                let condition = ValueCondition::new(op, value.clone()).map_err(|_| {
+                    invalid("feedback_value takes eq or neq with a string, a number or a boolean")
+                })?;
+                feedback_values.push(condition);
+            }
             Some((_, field, _)) => {
                 return Err(invalid(format!("{} takes eq with a string", quoted(field))));
             }
@@ -542,20 +564,25 @@ fn translate_and(args: &[Expr]) -> Result<RunFilter, ValidationError> {
             ));
         }
     }
-    match (feedback_keys.as_slice(), feedback_scores.is_empty()) {
-        (_, true) => {
+    let conditions = feedback_scores.len() + feedback_values.len();
+    match (feedback_keys.as_slice(), conditions) {
+        (_, 0) => {
             for key in &feedback_keys {
-                nodes.push(feedback(key, None)?);
+                nodes.push(feedback(key, None, None)?);
             }
         }
-        ([key], false) => {
+        ([key], _) => {
             for score in feedback_scores {
-                nodes.push(feedback(key, Some(score))?);
+                nodes.push(feedback(key, Some(score), None)?);
+            }
+            for value in feedback_values {
+                nodes.push(feedback(key, None, Some(value))?);
             }
         }
         _ => {
             return Err(invalid(
-                "feedback_score needs exactly one eq(feedback_key, ...) in the same and(...)",
+                "feedback_score and feedback_value need exactly one eq(feedback_key, ...) \
+                 in the same and(...)",
             ));
         }
     }
@@ -681,7 +708,23 @@ mod tests {
             parse(r#"eq(feedback_key, "q")"#).unwrap(),
             ast(json!({"op": "feedback", "key": "q"}))
         );
+        assert_eq!(
+            parse(r#"and(eq(feedback_key, "verdict"), eq(feedback_value, "pass"))"#).unwrap(),
+            ast(json!({"op": "feedback", "key": "verdict", "value_op": "eq", "value": "pass"}))
+        );
+        assert_eq!(
+            parse(r#"and(eq(feedback_key, "v"), lt(feedback_score, 1), neq(feedback_value, 2))"#)
+                .unwrap(),
+            ast(json!({"op": "and", "filters": [
+                {"op": "feedback", "key": "v", "score_op": "lt", "score": 1.0},
+                {"op": "feedback", "key": "v", "value_op": "neq", "value": 2.0},
+            ]}))
+        );
         for bad in [
+            r#"eq(feedback_value, "pass")"#,
+            r#"and(eq(feedback_key, "v"), gt(feedback_value, "a"))"#,
+            r#"and(eq(feedback_key, "v"), eq(feedback_value, null))"#,
+            r#"and(eq(feedback_key, "a"), eq(feedback_key, "b"), eq(feedback_value, "x"))"#,
             r#"eq(metadata_value, "v")"#,
             "gt(feedback_score, 1)",
             r#"and(eq(metadata_key, "a"), eq(metadata_key, "b"), eq(metadata_value, "v"))"#,

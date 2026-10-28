@@ -325,6 +325,87 @@ pub struct ScoreCondition {
     pub score: f64,
 }
 
+/// A condition on the value of a feedback entry: whether it equals (or
+/// does not equal) a string, number or boolean. A string equals a string
+/// value with the same text and any other value whose compact JSON text it
+/// is; a number equals a numeric value of the same magnitude (`1` equals
+/// `1.0`); a boolean equals the same boolean. An entry without a value
+/// equals nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValueCondition {
+    /// [`CompareOp::Eq`] or [`CompareOp::Neq`].
+    pub op: CompareOp,
+    /// The value compared with (never null; numbers finite).
+    pub value: ScalarValue,
+}
+
+impl ValueCondition {
+    /// A condition, checked: `eq` or `neq` with a string of at most
+    /// [`MAX_FILTER_STRING_LEN`] bytes, a finite number or a boolean.
+    pub fn new(op: CompareOp, value: ScalarValue) -> Result<Self, ValidationError> {
+        if !matches!(op, CompareOp::Eq | CompareOp::Neq) {
+            return Err(ValidationError::new("value_op", "must be eq or neq"));
+        }
+        match &value {
+            ScalarValue::Null => {
+                return Err(ValidationError::new(
+                    "value",
+                    "must be a string, a number or a boolean",
+                ));
+            }
+            ScalarValue::Number(n) if !n.is_finite() => {
+                return Err(ValidationError::new("value", "must be a finite number"));
+            }
+            ScalarValue::String(text) => check_string("value", text)?,
+            _ => {}
+        }
+        Ok(Self { op, value })
+    }
+
+    /// Whether `value` equals the condition's value.
+    fn equals(&self, value: &serde_json::Value) -> bool {
+        use serde_json::Value as Json;
+        match (&self.value, value) {
+            (ScalarValue::String(wanted), Json::String(text)) => wanted == text,
+            (ScalarValue::String(_), Json::Null) => false,
+            (ScalarValue::String(wanted), other) => wanted.as_str() == other.to_string().as_str(),
+            (ScalarValue::Number(wanted), Json::Number(n)) => n
+                .as_f64()
+                // -0 is 0.
+                .is_some_and(|n| (n + 0.0).total_cmp(&(wanted + 0.0)).is_eq()),
+            (ScalarValue::Bool(wanted), Json::Bool(b)) => wanted == b,
+            _ => false,
+        }
+    }
+
+    /// Whether an entry with `value` meets the condition.
+    pub fn holds(&self, value: Option<&serde_json::Value>) -> bool {
+        let equal = value.is_some_and(|v| self.equals(v));
+        if self.op == CompareOp::Neq {
+            !equal
+        } else {
+            equal
+        }
+    }
+
+    /// The stored JSON texts of the string or boolean values equal to the
+    /// condition's (numbers are compared as numbers instead).
+    pub fn stored_texts(&self) -> Vec<String> {
+        match &self.value {
+            ScalarValue::String(text) => {
+                let mut texts = vec![serde_json::Value::String(text.clone()).to_string()];
+                // A non-string value whose compact JSON text this is.
+                if !text.starts_with('"') {
+                    texts.push(text.clone());
+                }
+                texts
+            }
+            ScalarValue::Bool(b) => vec![b.to_string()],
+            ScalarValue::Number(_) | ScalarValue::Null => Vec::new(),
+        }
+    }
+}
+
 /// A run filter.
 ///
 /// Atomic predicates are two-valued: a comparison with a field that is
@@ -375,12 +456,15 @@ pub enum RunFilter {
         /// The value, if it must match too.
         value: Option<String>,
     },
-    /// The run has feedback on `key` (optionally with a score condition).
+    /// The run has feedback on `key` (optionally with a score and a
+    /// value condition, which the same entry meets).
     Feedback {
         /// The feedback key.
         key: String,
         /// A condition on its score.
         score: Option<ScoreCondition>,
+        /// A condition on its value.
+        value: Option<ValueCondition>,
     },
     /// Full-text match of all tokens in inputs, outputs or error.
     Search(String),
@@ -447,6 +531,10 @@ enum RawFilter {
         score_op: Option<CompareOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         score: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_op: Option<CompareOp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<ScalarValue>,
     },
     Search {
         query: String,
@@ -600,6 +688,8 @@ impl TryFrom<RawFilter> for RunFilter {
                 key,
                 score_op,
                 score,
+                value_op,
+                value,
             } => {
                 if key.is_empty() {
                     return Err(ValidationError::new("key", "must not be empty"));
@@ -620,7 +710,17 @@ impl TryFrom<RawFilter> for RunFilter {
                         ));
                     }
                 };
-                Ok(Self::Feedback { key, score })
+                let value = match (value_op, value) {
+                    (None, None) => None,
+                    (Some(op), Some(value)) => Some(ValueCondition::new(op, value)?),
+                    _ => {
+                        return Err(ValidationError::new(
+                            "value_op",
+                            "value_op and value must be given together",
+                        ));
+                    }
+                };
+                Ok(Self::Feedback { key, score, value })
             }
             RawFilter::Search { query } => {
                 validate_search("query", &query)?;
@@ -669,10 +769,12 @@ impl From<RunFilter> for RawFilter {
             }
             RunFilter::HasTag(tag) => Self::HasTag { tag },
             RunFilter::Metadata { key, value } => Self::Metadata { key, value },
-            RunFilter::Feedback { key, score } => Self::Feedback {
+            RunFilter::Feedback { key, score, value } => Self::Feedback {
                 key,
                 score_op: score.map(|s| s.op),
                 score: score.map(|s| s.score),
+                value_op: value.as_ref().map(|v| v.op),
+                value: value.map(|v| v.value),
             },
             RunFilter::Search(query) => Self::Search { query },
         }
@@ -793,12 +895,60 @@ mod tests {
                 score: Some(ScoreCondition {
                     op: CompareOp::Lt,
                     score: 0.5
-                })
+                }),
+                value: None,
             }
         );
         assert!(filter.check_limits().is_ok());
         assert!(filter.any(&|f| matches!(f, RunFilter::Search(_))));
         assert!(!filter.any(&|f| matches!(f, RunFilter::Or(_))));
+    }
+
+    #[test]
+    fn feedback_values_compare_by_type() {
+        let filter = parse(json!({"op": "feedback", "key": "verdict",
+            "value_op": "eq", "value": "pass"}))
+        .unwrap();
+        let RunFilter::Feedback {
+            value: Some(condition),
+            ..
+        } = &filter
+        else {
+            panic!("a feedback filter: {filter:?}")
+        };
+        assert!(condition.holds(Some(&json!("pass"))));
+        assert!(!condition.holds(Some(&json!("fail"))));
+        assert!(!condition.holds(None));
+        assert_eq!(condition.stored_texts(), [r#""pass""#, "pass"]);
+        let back = serde_json::to_value(&filter).unwrap();
+        assert_eq!(back["value_op"], "eq");
+        assert_eq!(parse(back).unwrap(), filter);
+
+        let number = ValueCondition::new(CompareOp::Eq, ScalarValue::Number(1.0)).unwrap();
+        assert!(number.holds(Some(&json!(1))));
+        assert!(number.holds(Some(&json!(1.0))));
+        assert!(!number.holds(Some(&json!("1"))));
+        assert!(number.stored_texts().is_empty());
+        let text_one = ValueCondition::new(CompareOp::Eq, ScalarValue::String("1".into())).unwrap();
+        assert!(text_one.holds(Some(&json!("1"))));
+        assert!(text_one.holds(Some(&json!(1))), "the compact JSON text");
+        let quoted =
+            ValueCondition::new(CompareOp::Eq, ScalarValue::String("\"x\"".into())).unwrap();
+        assert_eq!(quoted.stored_texts(), [r#""\"x\"""#]);
+        let not_true = ValueCondition::new(CompareOp::Neq, ScalarValue::Bool(true)).unwrap();
+        assert!(not_true.holds(Some(&json!(false))));
+        assert!(not_true.holds(None), "neq holds for a missing value");
+        assert!(!not_true.holds(Some(&json!(true))));
+        assert_eq!(not_true.stored_texts(), ["true"]);
+
+        for bad in [
+            json!({"op": "feedback", "key": "k", "value": "x"}),
+            json!({"op": "feedback", "key": "k", "value_op": "gt", "value": "x"}),
+            json!({"op": "feedback", "key": "k", "value_op": "eq", "value": null}),
+            json!({"op": "feedback", "key": "k", "value_op": "eq"}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

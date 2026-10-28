@@ -563,6 +563,7 @@ async fn feedback_is_filed_under_its_run_and_found_filed_or_not() {
     query.filter = Some(RunFilter::Feedback {
         key: key.to_owned(),
         score: None,
+        value: None,
     });
     let page = db.storage.query_runs(&scope, &query).await.unwrap();
     let mut found: Vec<RunId> = page.items.iter().map(|r| r.id).collect();

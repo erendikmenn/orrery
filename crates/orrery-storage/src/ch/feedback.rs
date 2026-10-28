@@ -23,7 +23,7 @@ use orrery_core::feedback::{
     Feedback, FeedbackChange, FeedbackQuery, FeedbackStamp, FeedbackStats, FeedbackTarget,
     NewFeedback, StatsAccumulator, StatsGroup, value_label,
 };
-use orrery_core::filter::ScoreCondition;
+use orrery_core::filter::{CompareOp, ScalarValue, ScoreCondition, ValueCondition};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, WorkspaceScope};
 use orrery_core::page::Page;
 use orrery_core::time::Timestamp;
@@ -112,8 +112,8 @@ fn of_projects(
     )
 }
 
-/// The runs with feedback on `key` (with a score that meets `score`), as
-/// a run filter condition. `within` a query's scope, only feedback filed in its
+/// The runs with feedback on `key` (with a score that meets `score` and a
+/// value that meets `value`, in one entry), as a run filter condition. `within` a query's scope, only feedback filed in its
 /// projects around its start-time range, and unfiled feedback, is read;
 /// the run query keeps the runs of its projects and range.
 pub(crate) fn filter_sql(
@@ -121,15 +121,36 @@ pub(crate) fn filter_sql(
     within: Option<&SearchScope>,
     key: &str,
     score: Option<ScoreCondition>,
+    value: Option<&ValueCondition>,
 ) -> String {
     let key = params.bind("String", Value::Text(key.to_owned()));
-    let condition = match score {
+    let mut condition = match score {
         Some(condition) => {
             let s = params.bind("Float64", Value::Float(condition.score));
             format!(" AND ifNull(score {} {s}, 0)", operator(condition.op))
         }
         None => String::new(),
     };
+    if let Some(wanted) = value {
+        // Values are stored as JSON text: numbers compare as numbers,
+        // strings and booleans as their JSON texts.
+        let equal = match &wanted.value {
+            ScalarValue::Number(n) => format!(
+                "ifNull(toFloat64OrNull(value) = {}, 0)",
+                params.bind("Float64", Value::Float(*n))
+            ),
+            _ => format!(
+                "ifNull(value IN {}, 0)",
+                params.bind("Array(String)", Value::TextList(wanted.stored_texts()))
+            ),
+        };
+        let negation = if wanted.op == CompareOp::Neq {
+            "NOT "
+        } else {
+            ""
+        };
+        condition = format!("{condition} AND {negation}{equal}");
+    }
     let filing = match within {
         Some(query) => {
             let from = params.time(query.range.from.saturating_add_micros(-START_SLACK_MICROS));
@@ -620,7 +641,6 @@ impl ClickHouseStorage {
 
 #[cfg(test)]
 mod tests {
-    use orrery_core::filter::CompareOp;
     use orrery_core::query::TimeRange;
 
     use super::*;
@@ -658,6 +678,7 @@ mod tests {
                 op: CompareOp::Lt,
                 score: 0.5,
             }),
+            None,
         );
         for fragment in [
             "FROM feedback_v2 FINAL",
@@ -668,7 +689,7 @@ mod tests {
         ] {
             assert!(sql.contains(fragment), "{fragment} missing in {sql}");
         }
-        let unscoped = filter_sql(&mut Params::default(), None, "q", None);
+        let unscoped = filter_sql(&mut Params::default(), None, "q", None, None);
         assert!(!unscoped.contains("project_id"), "{unscoped}");
         let projects = of_projects(&mut Params::default(), "({p0:UUID})", None);
         assert!(

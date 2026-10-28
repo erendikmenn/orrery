@@ -310,8 +310,8 @@ pub(crate) fn compile_filter(
                 None => format!("mapContains(metadata, {key})"),
             }
         }
-        RunFilter::Feedback { key, score } => {
-            super::feedback::filter_sql(params, search, key, *score)
+        RunFilter::Feedback { key, score, value } => {
+            super::feedback::filter_sql(params, search, key, *score, value.as_ref())
         }
         RunFilter::Search(text) => match search {
             Some(scope) => search_runs(params, scope, text),
@@ -384,6 +384,8 @@ mod tests {
                 {"op": "metadata", "key": "k", "value": "v"},
                 {"op": "metadata", "key": "k"},
                 {"op": "feedback", "key": "q", "score_op": "gte", "score": 0.5},
+                {"op": "feedback", "key": "q", "value_op": "neq", "value": "x"},
+                {"op": "feedback", "key": "q", "value_op": "eq", "value": 2},
                 {"op": "search", "query": "refund"}
             ]
         }));
@@ -396,6 +398,8 @@ mod tests {
             "isNotNull(error_preview)",
             "mapContains(metadata",
             "feedback_v2 FINAL",
+            "NOT ifNull(value IN {p",
+            "ifNull(toFloat64OrNull(value) = {p",
             "hasAllTokens(lowerUTF8(replaceAll(replaceAll(ifNull(inputs, ''), 'İ', 'I'), 'ı', 'i'))",
             "trace_id IN ( SELECT trace_id FROM runs",
         ] {

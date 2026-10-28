@@ -204,12 +204,11 @@ fn search_matches(run: &MergedRun, text: &str) -> bool {
         })
 }
 
+/// A feedback entry of the fixture: key, score and value.
+type Entry = (String, Option<f64>, Option<serde_json::Value>);
+
 /// The reference evaluation of a filter (two-valued atoms).
-fn matches(
-    filter: &RunFilter,
-    run: &MergedRun,
-    feedback: &HashMap<RunId, Vec<(String, Option<f64>)>>,
-) -> bool {
+fn matches(filter: &RunFilter, run: &MergedRun, feedback: &HashMap<RunId, Vec<Entry>>) -> bool {
     let summary = run.summary();
     match filter {
         RunFilter::And(children) => children.iter().all(|c| matches(c, run, feedback)),
@@ -242,14 +241,19 @@ fn matches(
             .metadata
             .get(key)
             .is_some_and(|v| value.as_ref().is_none_or(|expected| v == expected)),
-        RunFilter::Feedback { key, score } => feedback.get(&summary.id).is_some_and(|entries| {
-            entries.iter().any(|(k, s)| {
-                k == key
-                    && score.is_none_or(|condition| {
-                        s.is_some_and(|s| condition.op.holds(&s, &condition.score))
-                    })
+        RunFilter::Feedback { key, score, value } => {
+            feedback.get(&summary.id).is_some_and(|entries| {
+                entries.iter().any(|(k, s, v)| {
+                    k == key
+                        && score.is_none_or(|condition| {
+                            s.is_some_and(|s| condition.op.holds(&s, &condition.score))
+                        })
+                        && value
+                            .as_ref()
+                            .is_none_or(|condition| condition.holds(v.as_ref()))
+                })
             })
-        }),
+        }
         RunFilter::Search(text) => search_matches(run, text),
     }
 }
@@ -258,7 +262,7 @@ struct Fixture {
     db: TestDb,
     scope: WorkspaceScope,
     runs: Vec<MergedRun>,
-    feedback: HashMap<RunId, Vec<(String, Option<f64>)>>,
+    feedback: HashMap<RunId, Vec<Entry>>,
 }
 
 impl Fixture {
@@ -279,19 +283,26 @@ impl Fixture {
             .await
             .unwrap();
         let runs = MergedRun::merge(&events);
-        let mut feedback: HashMap<RunId, Vec<(String, Option<f64>)>> = HashMap::new();
+        let mut feedback: HashMap<RunId, Vec<Entry>> = HashMap::new();
         let mut entries = Vec::new();
         for (index, run) in runs.iter().enumerate().filter(|(i, _)| i % 4 == 0) {
             #[allow(clippy::cast_precision_loss)]
-            let value = (index % 3) as f64 / 2.0;
+            let rating = (index % 3) as f64 / 2.0;
+            let label = if index % 8 == 0 {
+                json!(1)
+            } else {
+                json!(["good", "bad", "ugly"][index % 3])
+            };
             let mut entry = NewFeedback::new(FeedbackId::new_v7(), "quality");
             entry.run_id = Some(run.identity.run_id);
-            entry.score = Some(Score::Number(value));
+            entry.score = Some(Score::Number(rating));
+            entry.value = Some(label.clone());
             entries.push(entry);
-            feedback
-                .entry(run.identity.run_id)
-                .or_default()
-                .push(("quality".to_owned(), Some(value)));
+            feedback.entry(run.identity.run_id).or_default().push((
+                "quality".to_owned(),
+                Some(rating),
+                Some(label),
+            ));
         }
         db.storage.create_feedback(&scope, entries).await.unwrap();
         Self {
@@ -426,6 +437,12 @@ async fn filters_match_the_reference_evaluation() {
         json!({"op": "metadata", "key": "user", "value": "u1"}),
         json!({"op": "feedback", "key": "quality"}),
         json!({"op": "feedback", "key": "quality", "score_op": "gte", "score": 0.5}),
+        json!({"op": "feedback", "key": "quality", "value_op": "eq", "value": "good"}),
+        json!({"op": "feedback", "key": "quality", "value_op": "neq", "value": "bad"}),
+        json!({"op": "feedback", "key": "quality", "value_op": "eq", "value": 1}),
+        json!({"op": "feedback", "key": "quality", "value_op": "eq", "value": "1"}),
+        json!({"op": "feedback", "key": "quality", "score_op": "lt", "score": 1,
+               "value_op": "eq", "value": "bad"}),
         json!({"op": "search", "query": "refunds"}),
         json!({"op": "search", "query": "QUESTION refunds"}),
         json!({"op": "search", "query": "istanbul MÜŞTERİ"}),

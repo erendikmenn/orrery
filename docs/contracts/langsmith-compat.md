@@ -887,7 +887,7 @@ deprecated), `POST /sessions/{id}/insights`.
 | Endpoint | Source | Contract |
 | --- | --- | --- |
 | `GET /runs/{run_id}` | `client.py › read_run`; JS `readRun` | **200** `Run`: `id`, `name`, `run_type`, `start_time`, `end_time`, `inputs`, `outputs`, `error`, `extra`, `events`, `tags`, `trace_id`, `dotted_order`, `parent_run_id`, `parent_run_ids`, `session_id`, `reference_example_id`, `status`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_token_details`, `completion_token_details`, `prompt_cost`, `completion_cost`, `total_cost`, `first_token_time`, `feedback_stats`, `app_path`, `s3_urls` (attachments, [7.3](#73-attachment-urls)). Full payload values (offloaded ones fetched from the blob store). |
-| `POST /runs/query` | `client.py › list_runs, _get_cursor_paginated_list`; JS `listRuns` | Body: any of `session` (list), `id`, `trace`, `parent_run`, `run_type`, `reference_example`, `is_root`, `error`, `start_time`, `query`, `filter`, `trace_filter`, `tree_filter`, `select`, `limit`, `cursor`. Response `{"runs": [Run…], "cursors": {"next": <opaque string or null>}}`; the SDK repeats the body with `cursor` until `next` is null or `runs` is empty. `filter` is LangSmith's comparator DSL (`and(eq(run_type, "llm"), gt(latency, 2))`): v1 supports `and`, `or`, `not`, `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `has` (tags), `search`, `in` on `id`, `name`, `run_type`, `status`, `error`, `start_time`, `end_time`, `latency`, `total_tokens`, `total_cost`, `tags`, `metadata_key`/`metadata_value`, `feedback_key`/`feedback_score`, `thread_id`; anything else is **400** naming the unsupported part. `trace_filter`/`tree_filter` are P2 (400). |
+| `POST /runs/query` | `client.py › list_runs, _get_cursor_paginated_list`; JS `listRuns` | Body: any of `session` (list), `id`, `trace`, `parent_run`, `run_type`, `reference_example`, `is_root`, `error`, `start_time`, `query`, `filter`, `trace_filter`, `tree_filter`, `select`, `limit`, `cursor`. Response `{"runs": [Run…], "cursors": {"next": <opaque string or null>}}`; the SDK repeats the body with `cursor` until `next` is null or `runs` is empty. `filter` is LangSmith's comparator DSL (`and(eq(run_type, "llm"), gt(latency, 2))`): v1 supports `and`, `or`, `not`, `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `has` (tags), `search`, `in` on `id`, `name`, `run_type`, `status`, `error`, `start_time`, `end_time`, `latency`, `total_tokens`, `total_cost`, `tags`, `metadata_key`/`metadata_value`, `feedback_key`/`feedback_score`/`feedback_value`, `thread_id`; anything else is **400** naming the unsupported part. `trace_filter`/`tree_filter` are P2 (400). |
 | `POST /runs/stats` | `get_run_stats` | P2. |
 
 **Never `null` in a `Run`.** Python validates every row with pydantic
@@ -933,7 +933,12 @@ fields (a run whose end arrived before its start; every OTLP run stores no
   message. `eq(metadata_key, "k")` and `eq(feedback_key, "k")` alone test
   that the key exists; within one `and(...)` they pair with
   `eq(metadata_value, "v")` and with comparisons of `feedback_score`
-  (booleans as 1 and 0). Literal values are never repeated in errors.
+  (booleans as 1 and 0) and `eq` or `neq` of `feedback_value` (a string,
+  number or boolean, compared as `FilterFeedback` in `api/openapi.yaml`
+  says; LangSmith's documentation lists only `feedback_key` and
+  `feedback_score`, its UI also filters on feedback values). Each paired
+  comparison is met by some entry of the key. Literal values are never
+  repeated in errors.
 - **Order and pages.** By start time, newest first (`order: "asc"` for the
   reverse), `cursors.next` until `null`. `limit` is the page size, at most
   100 (the default): a larger one, or 0, gives pages of 100. Both SDKs send
