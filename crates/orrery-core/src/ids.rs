@@ -127,6 +127,10 @@ uuid_id!(
     ApiKeyId
 );
 uuid_id!(
+    /// A model price row.
+    ModelPriceId
+);
+uuid_id!(
     /// One ingest request; recorded in the raw archive so replay
     /// reproduces the same event ids.
     RequestId

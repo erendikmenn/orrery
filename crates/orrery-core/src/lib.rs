@@ -17,6 +17,7 @@ pub mod langsmith_filter;
 pub mod metrics;
 pub mod page;
 pub mod patch;
+pub mod pricing;
 pub mod query;
 pub mod run;
 pub mod secret;

@@ -69,6 +69,9 @@ serde_urlencoded = "0.7.1"
 serde_path_to_error = "0.1.20"
 # Byte search (lenient JSON repair in ingest).
 memchr = "2.8"
+# Model price patterns (linear-time matching, no look-around; already
+# used by tracing-subscriber).
+regex = "1.13"
 chrono = { version = "0.4.45", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 # `unbounded_depth` only adds `Deserializer::disable_recursion_limit`, for

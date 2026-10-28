@@ -161,6 +161,8 @@ pub struct Metrics {
     pub ingest_feedback: Counter,
     /// Updates waiting for their run's project.
     pub ingest_deferred_updates: Gauge,
+    /// Run events whose cost ingest computed from model prices.
+    pub ingest_priced_events: Counter,
     /// The size of each memory budget.
     pub budget_bytes: Family<BudgetLabels, Gauge>,
     /// Bytes reserved from each memory budget.
@@ -225,6 +227,7 @@ impl Metrics {
             ingest_rejected_operations: Family::default(),
             ingest_feedback: Counter::default(),
             ingest_deferred_updates: Gauge::default(),
+            ingest_priced_events: Counter::default(),
             budget_bytes: Family::default(),
             budget_reserved_bytes: Family::default(),
             budget_rejections: Family::default(),
@@ -294,6 +297,11 @@ impl Metrics {
             "ingest_deferred_updates",
             "Updates waiting for their run's project",
             metrics.ingest_deferred_updates.clone(),
+        );
+        registry.register(
+            "ingest_priced_events",
+            "Run events whose cost ingest computed from model prices",
+            metrics.ingest_priced_events.clone(),
         );
         registry.register_with_unit(
             "memory_budget",
