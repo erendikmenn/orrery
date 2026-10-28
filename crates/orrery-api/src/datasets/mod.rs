@@ -165,7 +165,8 @@ impl From<WriteError> for Failure {
                     | WriteRejection::TooManyExamples
                     | WriteRejection::DuplicateExample(_)
                     | WriteRejection::UnknownAttachment(_)
-                    | WriteRejection::AttachmentNameClash(_) => ErrorCode::InvalidRequest,
+                    | WriteRejection::AttachmentNameClash(_)
+                    | WriteRejection::TooManyAttachments(_) => ErrorCode::InvalidRequest,
                 };
                 let field = (code == ErrorCode::InvalidRequest).then(|| "examples".to_owned());
                 Self {

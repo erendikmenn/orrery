@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use orrery_core::dataset::MAX_ATTACHMENTS_PER_EXAMPLE;
 use orrery_core::ids::{DatasetId, ExampleId, WorkspaceScope};
 use orrery_core::patch::Patch;
 use orrery_core::run::Attachment;
@@ -95,6 +96,10 @@ pub enum WriteRejection {
     /// An update would leave two kept attachments with one name.
     #[error("example {0}: attachments_operations keeps two attachments under one name")]
     AttachmentNameClash(ExampleId),
+    /// A create or update would leave an example more attachments than
+    /// [`MAX_ATTACHMENTS_PER_EXAMPLE`].
+    #[error("example {0}: an example has at most {MAX_ATTACHMENTS_PER_EXAMPLE} attachments")]
+    TooManyAttachments(ExampleId),
 }
 
 /// A failed write.
@@ -257,6 +262,9 @@ fn merged_attachments(
     for (name, attachment) in &update.added_attachments {
         result.insert(name.clone(), attachment.clone());
     }
+    if result.len() > MAX_ATTACHMENTS_PER_EXAMPLE {
+        return rejected(WriteRejection::TooManyAttachments(id));
+    }
     Ok(result)
 }
 
@@ -282,6 +290,9 @@ fn plan(
             ExampleChange::Create(example) => {
                 if current.is_some() {
                     return rejected(WriteRejection::ExampleExists(id));
+                }
+                if example.attachments.len() > MAX_ATTACHMENTS_PER_EXAMPLE {
+                    return rejected(WriteRejection::TooManyAttachments(id));
                 }
                 plan.count(&example.splits, 1);
                 // A deleted example of this dataset is reopened: its row
@@ -677,6 +688,25 @@ mod tests {
                 .collect(),
             ..ExampleUpdate::of(ExampleId::new_v7())
         }
+    }
+
+    #[test]
+    fn updates_leave_at_most_the_attachment_limit() {
+        // Three kept and the rest added: exactly the limit passes.
+        let names: Vec<String> = (3..MAX_ATTACHMENTS_PER_EXAMPLE)
+            .map(|i| format!("n{i}"))
+            .collect();
+        let added: Vec<&str> = names.iter().map(String::as_str).collect();
+        let up = update(None, &added);
+        let merged = merged_attachments(up.id, current(), &up).unwrap();
+        assert_eq!(merged.len(), MAX_ATTACHMENTS_PER_EXAMPLE);
+        let mut more = added.clone();
+        more.push("one-too-many");
+        let up = update(None, &more);
+        assert!(matches!(
+            merged_attachments(up.id, current(), &up),
+            Err(WriteError::Rejected(WriteRejection::TooManyAttachments(id))) if id == up.id
+        ));
     }
 
     fn keys(map: &BTreeMap<String, Attachment>) -> Vec<(String, String)> {

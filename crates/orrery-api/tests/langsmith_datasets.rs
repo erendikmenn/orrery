@@ -899,6 +899,26 @@ async fn malformed_bodies_and_runs_as_sources() {
     )
     .await;
     assert_eq!(no_boundary.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // An example has at most 100 attachments.
+    let mut many = Body64::new().json(&b.to_string(), &json!({}));
+    for i in 0..=orrery_core::dataset::MAX_ATTACHMENTS_PER_EXAMPLE {
+        many = many.part(&format!("{b}.attachment.a{i}"), "text/plain", b"x", false);
+    }
+    let many = c.examples(Method::POST, &dataset, many).await;
+    assert_eq!(
+        many.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        many.body
+    );
+    assert!(
+        many.body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("at most 100"),
+        "{}",
+        many.body
+    );
     // An attachment's content type travels in its signed URLs: at most
     // 255 bytes.
     let long_type = c

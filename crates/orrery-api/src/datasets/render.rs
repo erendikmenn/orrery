@@ -41,6 +41,10 @@ impl Values {
     };
 }
 
+/// What an attachment's entry in `attachment_urls` takes, at most (its
+/// name, a signed URL and the content type).
+const ATTACHMENT_URL_BYTES: u64 = 8 * 1024;
+
 /// An example with its values loaded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
@@ -98,7 +102,11 @@ pub async fn load(
                 (Some(outputs), true) => size(outputs),
                 _ => 0,
             };
-            inputs.saturating_add(outputs)
+            // Its attachments' signed URLs, when they are returned.
+            let urls = u64::try_from(example.attachments.len())
+                .unwrap_or(u64::MAX)
+                .saturating_mul(ATTACHMENT_URL_BYTES);
+            inputs.saturating_add(outputs).saturating_add(urls)
         })
         .fold(0_u64, u64::saturating_add);
     state

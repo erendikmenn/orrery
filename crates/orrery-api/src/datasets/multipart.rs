@@ -22,7 +22,9 @@ use axum::http::{HeaderMap, header};
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt as _};
 use http_body_util::BodyExt as _;
-use orrery_core::dataset::{check_attachment_name, parse_time};
+use orrery_core::dataset::{
+    MAX_ATTACHMENTS_PER_EXAMPLE, MAX_ATTACHMENTS_PER_WRITE, check_attachment_name, parse_time,
+};
 use orrery_core::ids::{DatasetId, ExampleId, RunId};
 use orrery_core::patch::Patch;
 use orrery_core::run::Attachment;
@@ -241,9 +243,17 @@ pub async fn read(
     reservation: &mut Reservation,
 ) -> Result<Vec<Draft>, Failure> {
     let read = read_parts(state, upload, dataset_id, kind, headers, body, reservation);
+    // The time covers the attachments' blob writes too, so the body may
+    // have arrived in full.
     let parts = tokio::time::timeout(READ_TIMEOUT, read)
         .await
-        .map_err(|_| Failure::from(IngestError::BodyStalled))??;
+        .map_err(|_| {
+            Failure::new(
+                orrery_core::error::ErrorCode::InvalidRequest,
+                "the body was not read and its attachments stored within 300 seconds; \
+             send fewer attachments per request",
+            )
+        })??;
     parts
         .into_iter()
         .map(|(id, parts)| draft(kind, id, parts))
@@ -256,6 +266,8 @@ struct Examples {
     positions: HashMap<ExampleId, usize>,
     /// Bytes the request holds (charged to its reservation).
     held: usize,
+    /// Attachments stored so far.
+    attachments: usize,
 }
 
 impl Examples {
@@ -341,6 +353,25 @@ impl Examples {
                 if parts.attachments.contains_key(attachment) {
                     return Err(twice());
                 }
+                if parts.attachments.len() == MAX_ATTACHMENTS_PER_EXAMPLE {
+                    return Err(Failure::invalid(
+                        "attachment",
+                        format!(
+                            "example {id}: an example has at most \
+                             {MAX_ATTACHMENTS_PER_EXAMPLE} attachments"
+                        ),
+                    ));
+                }
+                if self.attachments == MAX_ATTACHMENTS_PER_WRITE {
+                    return Err(Failure::new(
+                        orrery_core::error::ErrorCode::PayloadTooLarge,
+                        format!(
+                            "a write uploads at most {MAX_ATTACHMENTS_PER_WRITE} attachments; \
+                             send them in several requests"
+                        ),
+                    ));
+                }
+                self.attachments += 1;
                 let stored =
                     store_attachment(state, upload, field, (dataset_id, id), attachment).await?;
                 parts.attachments.insert(attachment.to_owned(), stored);
@@ -371,6 +402,7 @@ async fn read_parts(
         read: Vec::new(),
         positions: HashMap::new(),
         held: reservation.reserved(),
+        attachments: 0,
     };
     let mut count = 0_usize;
     while let Some(mut field) = multipart.next_part().await.map_err(multipart_error)? {

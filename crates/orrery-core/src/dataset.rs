@@ -105,6 +105,11 @@ pub fn normalize_splits(
     Ok(out)
 }
 
+/// The most attachments one example may have.
+pub const MAX_ATTACHMENTS_PER_EXAMPLE: usize = 100;
+/// The most attachments one write may upload (each is one blob write).
+pub const MAX_ATTACHMENTS_PER_WRITE: usize = 1_000;
+
 /// Checks an attachment name: 1 to [`MAX_ATTACHMENT_NAME_BYTES`] bytes
 /// without control characters (periods are allowed: an example
 /// attachment's part name `{id}.attachment.{name}` is read up to the

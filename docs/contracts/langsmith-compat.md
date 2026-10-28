@@ -874,7 +874,10 @@ API):
   most 256 MiB decoded (**413**), at most 20,000 examples (**413**
   beyond); a preamble, boundary or part headers over 64 KiB make the
   body unreadable (**422**), as for `/runs/multipart` (4.4); an
-  attachment's content type over 255 bytes is **422**. Part names are
+  attachment's content type over 255 bytes, or more than 100 attachments
+  for one example, is **422**, more than 1,000 attachments in one request
+  **413**. The body must be read and its attachments stored within 300
+  seconds (**400** otherwise). Part names are
   exactly the forms above (the attachment name runs to the end of the
   part name, so it may hold periods); any other part, a field or
   attachment part before its example's main part, a JSON part that is not

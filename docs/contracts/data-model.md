@@ -896,7 +896,9 @@ time range (as in LangSmith, which locates runs by the same fields).
   splits when the write names no `split`, and is never stored as
   metadata.
 - **Attachments:** name (1 to 1,024 bytes without control characters,
-  periods allowed) → content type, size, BLAKE3 and blob key. An update
+  periods allowed) → content type (at most 255 bytes), size, BLAKE3 and
+  blob key; at most 100 per example (a write that would leave more is
+  refused) and 1,000 uploaded per write. An update
   without `attachments_operations` keeps every attachment and adds its
   new ones (a new one replaces one of the same name); with it, only the
   attachments it `retain`s or `rename`s survive, plus the new ones, which
