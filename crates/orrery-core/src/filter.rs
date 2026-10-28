@@ -438,7 +438,7 @@ enum RawFilter {
     },
 }
 
-fn check_string(field: &str, text: &str) -> Result<(), ValidationError> {
+pub(crate) fn check_string(field: &str, text: &str) -> Result<(), ValidationError> {
     if text.len() > MAX_FILTER_STRING_LEN {
         return Err(ValidationError::new(
             field,
@@ -461,7 +461,9 @@ pub fn validate_search(field: &str, text: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-fn compare(
+/// The node of `field op value`, typed (`eq`/`neq` with `null` test
+/// whether the field is set).
+pub(crate) fn compare(
     op: CompareOp,
     field: RunField,
     value: &ScalarValue,
@@ -500,6 +502,45 @@ fn compare(
     })
 }
 
+/// The node of `field in values` (`null` among the values matches a field
+/// that is not set).
+pub(crate) fn membership(
+    field: RunField,
+    values: &[ScalarValue],
+) -> Result<RunFilter, ValidationError> {
+    if values.is_empty() {
+        return Err(ValidationError::new("values", "must not be empty"));
+    }
+    if values.len() > MAX_IN_VALUES {
+        return Err(ValidationError::new(
+            "values",
+            format!("at most {MAX_IN_VALUES} values"),
+        ));
+    }
+    let includes_null = values.iter().any(|v| matches!(v, ScalarValue::Null));
+    let values = values
+        .iter()
+        .filter(|v| !matches!(v, ScalarValue::Null))
+        .enumerate()
+        .map(|(i, v)| {
+            FilterValue::typed(field, v)
+                .map_err(|e| ValidationError::new(format!("values[{i}]"), e.message))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if values.is_empty() {
+        Ok(RunFilter::IsNull {
+            field,
+            is_null: true,
+        })
+    } else {
+        Ok(RunFilter::In {
+            field,
+            values,
+            includes_null,
+        })
+    }
+}
+
 impl TryFrom<RawFilter> for RunFilter {
     type Error = ValidationError;
 
@@ -517,39 +558,7 @@ impl TryFrom<RawFilter> for RunFilter {
             RawFilter::Gte { field, value } => compare(CompareOp::Gte, field, &value),
             RawFilter::Lt { field, value } => compare(CompareOp::Lt, field, &value),
             RawFilter::Lte { field, value } => compare(CompareOp::Lte, field, &value),
-            RawFilter::In { field, values } => {
-                if values.is_empty() {
-                    return Err(ValidationError::new("values", "must not be empty"));
-                }
-                if values.len() > MAX_IN_VALUES {
-                    return Err(ValidationError::new(
-                        "values",
-                        format!("at most {MAX_IN_VALUES} values"),
-                    ));
-                }
-                let includes_null = values.iter().any(|v| matches!(v, ScalarValue::Null));
-                let values = values
-                    .iter()
-                    .filter(|v| !matches!(v, ScalarValue::Null))
-                    .enumerate()
-                    .map(|(i, v)| {
-                        FilterValue::typed(field, v)
-                            .map_err(|e| ValidationError::new(format!("values[{i}]"), e.message))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                if values.is_empty() {
-                    Ok(Self::IsNull {
-                        field,
-                        is_null: true,
-                    })
-                } else {
-                    Ok(Self::In {
-                        field,
-                        values,
-                        includes_null,
-                    })
-                }
-            }
+            RawFilter::In { field, values } => membership(field, &values),
             RawFilter::Exists { field } => Ok(Self::IsNull {
                 field,
                 is_null: false,
