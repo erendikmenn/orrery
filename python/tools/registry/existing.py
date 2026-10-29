@@ -39,7 +39,7 @@ def test_source_files(root: Path) -> set[str]:
     }
     paths.update(
         path
-        for path in (root / "python").glob("*/tests/test_*.py")
+        for path in (root / "python").glob("*/tests/**/test_*.py")
         if re.search(r"(?:async )?def test_", path.read_text())
     )
     paths.update((root / "js/e2e/tests").glob("*.test.mjs"))

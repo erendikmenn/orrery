@@ -149,13 +149,15 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,038** runner-discovered cases in
-the root test suites: 746 Rust, 279 pytest (including 45 e2e), 12 Node e2e and
-one UI test. The body review maps 812 tests and retains 226 with empty mappings.
-The milestone 2b and harness tooling additions have checked discovery identities
+[existing-tests/](existing-tests/) records **1,173** runner-discovered cases in
+the root test suites: 746 Rust, 414 pytest (including 45 e2e), 12 Node e2e and
+one UI test. The body review maps 812 tests and retains 361 with empty mappings.
+The milestone 2b, harness tooling and oracle additions have checked discovery identities
 and source anchors but no new criterion mappings; they do not increase claimed
 assertion coverage. The independent Rust harness is checked separately by
-`just check` and is outside this root-workspace inventory. Each link has its
+`just check` and is outside this root-workspace inventory. Nested package tests,
+including `oracle/tests/unit`, are included; the separately locked oracle live
+runner has its own test suite outside this inventory. Each link has its
 actual layer, polarity, source anchor and an explicit inferred-confidence
 note. Shared SDK assertion helpers were read; parameterized template cases
 retain their individual successful/error branches. Source-file hashes and a
