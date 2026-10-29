@@ -250,7 +250,12 @@ only: `/langsmith/runs`, `/langsmith/otel`, `/v1/traces` and gRPC go to
 `ingest`, everything else to `api`.
 
 **Off-role requests.** Every role serves `/healthz`, `/readyz`,
-`/metrics` and `GET /langsmith/info`. A path that another role serves
+`GET /langsmith/info`, and `/metrics` on its selected listener. With
+`ORRERY_METRICS_LISTEN` configured, `/metrics` exists only on that dedicated
+listener and the main listener answers 404. Signed attachment downloads exist
+on `all`, `api` and `ingest` with a signing key; `worker` never mounts them,
+even with a configured signing key (LangSmith fallback 501).
+A path that another role serves
 answers **501** in its surface's error shape, so a misrouted request says
 why instead of looking unknown: `/api/v1/*` with an `Error` body (`code`
 `not_implemented`) in the `ingest` and `worker` roles; `/langsmith/*`
@@ -1760,11 +1765,15 @@ plus blob lifecycle rules).
   process reports only its own work and a deployment scrapes every pod.
   Every role serves it, unauthenticated (it holds no tenant data), on the
   HTTP listener, or on `ORRERY_METRICS_LISTEN` when set, which keeps it off
-  a public load balancer (the recommended setting outside local mode). The
+  a public load balancer (the recommended setting outside local mode). In that
+  case the main listener returns 404 for `/metrics`. The
   series, all prefixed `orrery_`:
   - HTTP: `http_requests_total{method, route, status}`,
     `http_request_duration_seconds{method, route}`,
     `http_requests_in_flight` (`route` is the route template, never a path);
+  - `ingest_unresolved_project_total`: deferred updates committed to the
+    default project after failed resolution, including shutdown fallback.
+    This is a process-local cumulative counter, exported by `/metrics`.
   - ingest: `ingest_requests_total{protocol, result}` (`ok` or the error
     kind), `ingest_body_bytes_total{protocol}`,
     `ingest_operations_total{protocol, result}` (accepted, rejected,

@@ -74,6 +74,12 @@ LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith
 Nothing orrery-specific is added under `/langsmith` except the download
 route of the attachment URLs it returns ([7.3](#73-attachment-urls));
 orrery's own API is `/api/v1` ([api/openapi.yaml](../../api/openapi.yaml)).
+Signed attachment downloads are mounted by `all`, `api` and `ingest` only
+when the process has a signing key. The `worker` role never mounts the route,
+even with an explicitly configured key; its LangSmith fallback returns 501.
+Native feedback creation is 201; LangSmith feedback creation is 200 with the
+stored feedback. The LangSmith feedback DELETE response is exactly 200 `{}`,
+and dataset DELETE is exactly 204 with no body.
 
 **Links printed by the SDK.** `utils.get_host_url` turns a localhost
 endpoint into `http://localhost` and builds UI links such as
@@ -699,7 +705,7 @@ Other endpoints:
 | `GET /feedback/{id}` | | **200** `Feedback` (`run_id`, `trace_id` keys required, may be `null`; `created_at`, `modified_at` required). |
 | `GET /feedback?run=&key=&source=&limit=&offset=` | `run`, `key`, `source` repeated; extra filters passed through `**kwargs` (`session`, `has_comment`, `has_score`, `level`, …) are P2 | **200** JSON array. |
 | `PATCH /feedback/{id}` | subset of `{score, value, correction, comment}` | **200**; omitted keys unchanged. |
-| `DELETE /feedback/{id}` | | **200**/**204**. |
+| `DELETE /feedback/{id}` | | **200** `{}`. |
 
 P2: `POST /feedback/tokens`, `GET /feedback/tokens`,
 `POST|GET /feedback/tokens/{token}` (presigned feedback).
@@ -799,7 +805,7 @@ methods and `_uploadExamplesMultipart`.
 | `GET /datasets/{id}` | Python adds `limit=1` | **200** `Dataset`; **404**. |
 | `GET /datasets?name=&limit=1` | read by name, `has_dataset` | **200** array (empty when absent). |
 | `GET /datasets?…` | `id` (repeated), `data_type`, `name`, `name_contains`, `metadata` (JSON string), `limit`, `offset` | **200** array. |
-| `DELETE /datasets/{id}` | | **200**/**204** (soft delete; experiments keep their link). |
+| `DELETE /datasets/{id}` | | **204**, empty body (soft delete; experiments keep their link). |
 | `PUT /datasets/{id}/tags` | `{as_of, tag}` | **200**; `as_of` resolves like a read: the tag points at the newest version created at or before `as_of` (**400** if there is none). The pytest plugin tags `dataset.modified_at` or an example's `modified_at`, which need not equal a version timestamp. |
 | `GET /datasets/{id}/versions?search=&limit=&offset=` | | **200** `[{tags, as_of}]`, newest first. |
 | `GET /datasets/{id}/version?as_of=` or `?tag=` | exactly one | **200** `{tags, as_of}`: the newest version at or before `as_of`, or the tagged one. |
