@@ -534,3 +534,39 @@ validate the evidence change.
 `uv run --directory python ruff check`,
 `uv run --directory python ruff format --check`, and
 `uv run --directory python mypy`: passed.
+
+## Batch 18: SDK exceptions and compatibility evidence
+
+Four new real-SDK cases check a failing synchronous parent with a successful
+LLM child over multipart and batch fallback, and an async generator ending
+normally or failing after two chunks. Flush preserves both traces and rolled
+usage; streaming preserves the complete reduced output, error/success status
+and first-token time. The installed SDK emits only one first-token event and
+strips its token kwargs before upload; tests verify the event timestamp and
+full output rather than assuming an event per chunk.
+
+Reviewed existing SDK assertions also lacked CMP aliases. This batch maps
+manual duplicate creates, project-less updates, a child arriving from another
+process before its parent, end-before-start defaults, and NUL input beside a
+malformed neighbor. Existing helper bodies and readbacks were inspected. CMP-006
+and CMP-025 gain positive coverage only; no unsupported negative is invented.
+
+Newly both-polarity P0 criteria (12; cumulative 122): CMP-001, CMP-002,
+CMP-005, CMP-007, CMP-008, CMP-011, CMP-013, CMP-028, CMP-030,
+ING-054, QRY-020, QRY-031.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 18 (+122 cumulative) | P0 | 80 | 28 | 234 | 66 |
+| Batch 18 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh -k 'acceptance_sync_trace_failure or acceptance_async_generator'`:
+4 passed, followed by 12 JavaScript passes.
+`uv run --directory python ruff check`,
+`uv run --directory python ruff format --check`,
+`uv run --directory python mypy`: passed.
+`uv run --directory python pytest`: 400 passed, 1 platform skip,
+113 e2e deselected, 3 strict F-008 expected failures.
+Registry tests: 27 passed; importlib collection: 517 cases;
+`just registry`: passed.
+No product finding in this batch.
