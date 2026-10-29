@@ -1,0 +1,463 @@
+"""Disposable split-topology load/fault experiment with an auditable manifest."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import json
+import math
+import os
+import platform
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from .common import PORT_NAMES, ROLES, ROOT, Stack, now_us, request, write_json
+from .conservation import check_runs, ledger_summary
+from .probes import canaries, sampler
+
+
+def options() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", choices=("C-CH-01", "proxy-cut", "soak"))
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--rate", type=float, default=5)
+    parser.add_argument("--duration", type=int, default=45)
+    parser.add_argument("--concurrency", type=int, default=32)
+    parser.add_argument("--fault-after", type=float, default=5)
+    parser.add_argument("--fault-seconds", type=float, default=20)
+    parser.add_argument(
+        "--fault-store", choices=("clickhouse", "postgres", "s3"), default="clickhouse"
+    )
+    parser.add_argument("--sample-every", type=float, default=5)
+    parser.add_argument("--canary-every", type=float, default=5)
+    parser.add_argument("--recovery-timeout", type=float, default=60)
+    args = parser.parse_args()
+    if not (
+        0 <= args.seed < 2**64
+        and 0 < args.rate <= 1000
+        and 1 <= args.concurrency <= 256
+        and args.duration >= 1
+        and args.duration * args.rate <= 100000
+        and args.fault_after >= 0
+        and 0 < args.fault_seconds <= 300
+        and args.sample_every >= 1
+        and args.canary_every >= 1
+        and 1 <= args.recovery_timeout <= 300
+    ):
+        parser.error("parameters exceed bounded campaign limits")
+    if args.scenario != "soak" and args.duration <= args.fault_after + args.fault_seconds + 5:
+        parser.error("load must continue at least five seconds beyond the fault")
+    if args.scenario == "C-CH-01" and (
+        args.fault_seconds != 20 or args.fault_store != "clickhouse"
+    ):
+        parser.error("C-CH-01 is the exact 20-second ClickHouse pause smoke")
+    return args
+
+
+def environment(run_id: str) -> dict[str, str]:
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT")
+        if key in os.environ
+    }
+    for key in (*PORT_NAMES, "COMPOSE_PROJECT_NAME"):
+        env[key] = os.environ[key]
+    env.update(
+        {
+            "ORRERY_TEST_DATABASE": "orrery_it_" + uuid.uuid4().hex,
+            "ORRERY_TEST_IMAGE": f"orrery-campaign-backend:{run_id}",
+            "ORRERY_FAULTPROXY_IMAGE": f"orrery-campaign-proxy:{run_id}",
+            "ORRERY_URL_SIGNING_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "AWS_ACCESS_KEY_ID": "orrery",
+            "AWS_SECRET_ACCESS_KEY": "orrery-dev-secret",
+        }
+    )
+    return env
+
+
+def wait_ready(ports: dict[str, int], timeout: float) -> float:
+    started = time.monotonic()
+    while time.monotonic() - started < timeout:
+        try:
+            if all(
+                request(ports[name], "/readyz", timeout=3)[0] == 200
+                for name in (
+                    "ORRERY_HTTP_PORT",
+                    "ORRERY_INGEST_PORT",
+                    "ORRERY_WORKER_PORT",
+                )
+            ):
+                return time.monotonic() - started
+        except Exception:
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("readiness deadline exceeded")
+
+
+def source_fingerprint(stack: Stack) -> str:
+    names = stack.command(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+    digest = hashlib.sha256()
+    for name in sorted(set(names.split("\0")) - {""}):
+        path = ROOT / name
+        if path.is_file() and not path.is_symlink():
+            digest.update(name.encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def experiment(args: argparse.Namespace) -> int:
+    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+    output = ROOT / "target" / "robustness" / run_id
+    output.mkdir(parents=True)
+    (output / "metrics").mkdir()
+    stack = Stack(environment(run_id))
+    ports = {name: int(stack.env[name]) for name in PORT_NAMES}
+    manifest: dict[str, Any] = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "scenario": args.scenario,
+        "seed": args.seed,
+        "project": stack.project,
+        "ports": ports,
+        "parameters": vars(args),
+        "started_at_us": now_us(),
+        "ledger": "ledger.jsonl",
+        "samples": "samples.jsonl",
+        "canaries": "canaries.jsonl",
+        "findings": [],
+        "result": "incomplete",
+        "timings": {},
+        "repro": [
+            "scripts/robustness.sh",
+            args.scenario,
+            *[
+                item
+                for name, value in vars(args).items()
+                if name != "scenario"
+                for item in ("--" + name.replace("_", "-"), str(value))
+            ],
+        ],
+    }
+    print(f"robustness: {output.relative_to(ROOT)}", flush=True)
+    stopped = threading.Event()
+    probe_failed = threading.Event()
+    threads: list[threading.Thread] = []
+    load: subprocess.Popen[str] | None = None
+    paused: str | None = None
+    owns_project = False
+    phase = "preflight"
+
+    def progress(name: str) -> None:
+        nonlocal phase
+        phase = name
+        manifest["phase"] = name
+        write_json(output / "manifest.json", manifest)
+        print(f"robustness: {name}", flush=True)
+
+    def abort(_signum: int, _frame: object) -> None:
+        raise KeyboardInterrupt
+
+    previous = {sig: signal.signal(sig, abort) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        stack.command(["bash", "scripts/lib/campaign-guard.sh"])
+        stack.assert_empty()
+        manifest["git_sha"] = stack.command(["git", "rev-parse", "HEAD"]).strip()
+        manifest["source_sha256"] = source_fingerprint(stack)
+        manifest["dirty_paths"] = stack.command(["git", "status", "--porcelain"]).splitlines()
+        manifest["versions"] = {
+            "python": platform.python_version(),
+            "rustc": stack.command(["rustc", "--version"]).strip(),
+            "docker": stack.command(
+                ["docker", "version", "--format", "{{.Server.Version}}"]
+            ).strip(),
+            "compose": stack.command(["docker", "compose", "version", "--short"]).strip(),
+        }
+        progress("build")
+        for dockerfile, name in (
+            ("orrery", "ORRERY_TEST_IMAGE"),
+            ("faultproxy", "ORRERY_FAULTPROXY_IMAGE"),
+        ):
+            stack.command(
+                [
+                    "docker",
+                    "build",
+                    "-f",
+                    f"deploy/test/{dockerfile}.Dockerfile",
+                    "-t",
+                    stack.env[name],
+                    ".",
+                ],
+                timeout=1800,
+            )
+        stack.command(
+            [
+                "cargo",
+                "build",
+                "--manifest-path",
+                "harness/Cargo.toml",
+                "--locked",
+                "-p",
+                "orrery-loadgen",
+                "--target-dir",
+                "target",
+            ],
+            timeout=600,
+        )
+        manifest["loadgen_sha256"] = hashlib.sha256(
+            (ROOT / "target/debug/orrery-loadgen").read_bytes()
+        ).hexdigest()
+        progress("start-stores")
+        owns_project = True
+        stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3", timeout=180)
+        stack.call("up", "-d", "clickhouse-proxy", "postgres-proxy", "s3-proxy")
+        for service in ("clickhouse-proxy", "postgres-proxy", "s3-proxy"):
+            for attempt in range(30):
+                try:
+                    stack.fault(service, {})
+                    break
+                except RuntimeError:
+                    if attempt == 29:
+                        raise
+                    time.sleep(0.2)
+        progress("migrate-and-bootstrap")
+        stack.call("run", "--rm", "--no-deps", "api", "migrate", timeout=180)
+        organization = json.loads(
+            stack.call(
+                "run", "--rm", "--no-deps", "api", "admin", "create-organization", "--name", run_id
+            )
+        )["id"]
+        workspace = json.loads(
+            stack.call(
+                "run",
+                "--rm",
+                "--no-deps",
+                "api",
+                "admin",
+                "create-workspace",
+                "--organization",
+                organization,
+                "--name",
+                run_id,
+            )
+        )["id"]
+        os.environ["ORRERY_API_KEY"] = json.loads(
+            stack.call(
+                "run",
+                "--rm",
+                "--no-deps",
+                "api",
+                "admin",
+                "create-api-key",
+                "--workspace",
+                workspace,
+                "--name",
+                "campaign",
+            )
+        )["key"]
+        stack.env["ORRERY_API_KEY"] = os.environ["ORRERY_API_KEY"]
+        # Only fake local S3 credentials reach the inventory prober.
+        for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+            os.environ[name] = stack.env[name]
+        manifest["workspace"] = workspace
+        stack.call("up", "-d", *ROLES)
+        wait_ready(ports, 90)
+        manifest["containers"] = {
+            service: json.loads(
+                stack.command(
+                    [
+                        "docker",
+                        "inspect",
+                        "--format",
+                        '{"id":{{json .Id}},"image":{{json .Image}}}',
+                        stack.container(service),
+                    ]
+                )
+            )
+            for service in (
+                *ROLES,
+                "clickhouse",
+                "postgres",
+                "s3",
+                "clickhouse-proxy",
+                "postgres-proxy",
+                "s3-proxy",
+            )
+        }
+        progress("load-and-sample")
+        for target, parameters in (
+            (sampler, (stack, ports, output, stopped, args.sample_every, probe_failed)),
+            (canaries, (ports, run_id, output, stopped, args.canary_every, probe_failed)),
+        ):
+            thread = threading.Thread(target=target, args=parameters, daemon=True)
+            threads.append(thread)
+            thread.start()
+        load = subprocess.Popen(
+            [
+                str(ROOT / "target/debug/orrery-loadgen"),
+                "--endpoint",
+                f"http://127.0.0.1:{ports['ORRERY_INGEST_PORT']}",
+                "--kind",
+                "single",
+                "--seed",
+                str(args.seed),
+                "--requests",
+                str(math.ceil(args.rate * args.duration)),
+                "--rate",
+                str(args.rate),
+                "--concurrency",
+                str(args.concurrency),
+                "--timeout-ms",
+                "45000",
+                "--project",
+                "default",
+                "--ledger",
+                str(output / "ledger.jsonl"),
+            ],
+            cwd=ROOT,
+            env=stack.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        started = time.monotonic()
+        manifest["timings"]["load_started_at_us"] = now_us()
+        while args.scenario != "soak" and time.monotonic() - started < args.fault_after:
+            time.sleep(0.1)
+        if (args.scenario != "soak" and load.poll() is not None) or probe_failed.is_set():
+            raise RuntimeError("load or sampler ended before the fault")
+        fault_start = 0
+        fault_end = 0
+        if args.scenario != "soak":
+            progress("fault")
+            if args.scenario == "C-CH-01":
+                paused = stack.container("clickhouse")
+                stack.command(["docker", "pause", paused])
+            else:
+                stack.fault(args.fault_store + "-proxy", {"mode": "cut"})
+            fault_start = now_us()
+            manifest["timings"]["fault_applied_at_us"] = fault_start
+            write_json(output / "manifest.json", manifest)
+            if probe_failed.wait(args.fault_seconds):
+                raise RuntimeError("sampler failed during fault")
+            if paused:
+                stack.command(["docker", "unpause", paused])
+                paused = None
+            else:
+                stack.fault(args.fault_store + "-proxy", {})
+            fault_end = now_us()
+            manifest["timings"]["fault_released_at_us"] = fault_end
+            manifest["timings"]["fault_duration_seconds"] = (fault_end - fault_start) / 1e6
+        progress("recovery")
+        manifest["timings"]["readiness_recovery_seconds"] = wait_ready(ports, args.recovery_timeout)
+        while load.poll() is None or time.monotonic() - started < args.duration:
+            if probe_failed.is_set() or time.monotonic() - started > args.duration + 90:
+                raise RuntimeError("load deadline, probe lifecycle or disk floor failed")
+            time.sleep(0.2)
+        load_stdout, _ = load.communicate()
+        if load.returncode:
+            raise RuntimeError("load generator failed")
+        manifest["load_summary"] = json.loads(load_stdout)
+        stopped.set()
+        for thread in threads:
+            thread.join(50)
+        if any(thread.is_alive() for thread in threads) or probe_failed.is_set():
+            raise RuntimeError("probe lifecycle or disk floor failed")
+        progress("conservation")
+        summary = ledger_summary(output / "ledger.jsonl", fault_start, fault_end)
+        manifest["ledger_summary"] = summary
+        manifest["conservation"] = check_runs(
+            summary["acknowledged_runs"], ports["ORRERY_HTTP_PORT"], args.recovery_timeout
+        )
+        if summary["requests"] != math.ceil(args.rate * args.duration):
+            raise RuntimeError("ledger count differs from scheduled load")
+        canary_rows = [
+            json.loads(line) for line in (output / "canaries.jsonl").read_text().splitlines()
+        ]
+        manifest["canary_summary"] = {
+            "attempts": len(canary_rows),
+            "failures": sum(
+                not row["contract_ok"] or row.get("readback_ok") is False for row in canary_rows
+            ),
+        }
+        manifest["canary_summary"]["ingest_contract_failures"] = sum(
+            not row["contract_ok"] for row in canary_rows
+        )
+        manifest["canary_summary"]["immediate_readback_failures"] = sum(
+            row.get("readback_ok") is False for row in canary_rows
+        )
+        manifest["canary_conservation"] = check_runs(
+            [row["run"] for row in canary_rows if row["write_status"] == 202],
+            ports["ORRERY_HTTP_PORT"],
+            args.recovery_timeout,
+        )
+        samples = [json.loads(line) for line in (output / "samples.jsonl").read_text().splitlines()]
+        manifest["telemetry_summary"] = {
+            name: sum(name in row and name not in row["errors"] for row in samples)
+            for name in (*ROLES, "clickhouse", "postgres", "blobs")
+        }
+        if not all(manifest["telemetry_summary"].values()):
+            raise RuntimeError("a required telemetry source never succeeded")
+        recovered_canaries = [
+            row for row in canary_rows if row["at_us"] >= fault_end and row.get("readback_ok")
+        ]
+        manifest["timings"]["first_post_fault_canary_seconds"] = (
+            (recovered_canaries[0]["completed_at_us"] - fault_end) / 1e6
+            if fault_end and recovered_canaries
+            else None
+        )
+        if summary["contract_violations"]:
+            manifest["findings"].append("ingest_status_contract")
+        if manifest["conservation"]["lost_acknowledged_runs"]:
+            manifest["findings"].append("acknowledged_runs_not_readable_by_deadline")
+        if manifest["canary_summary"]["ingest_contract_failures"]:
+            manifest["findings"].append("canary_ingest_status_contract")
+        if manifest["canary_summary"]["immediate_readback_failures"]:
+            manifest["findings"].append("canary_immediate_readback_availability")
+        if manifest["canary_conservation"]["lost_acknowledged_runs"]:
+            manifest["findings"].append("acknowledged_canaries_not_readable_by_deadline")
+        manifest["result"] = "finding" if manifest["findings"] else "passed"
+    except (Exception, KeyboardInterrupt) as error:
+        manifest["result"] = "infrastructure_error"
+        manifest["error"] = {"phase": phase, "category": type(error).__name__}
+    finally:
+        for sig in previous:
+            signal.signal(sig, signal.SIG_IGN)
+        stopped.set()
+        if load is not None and load.poll() is None:
+            load.send_signal(signal.SIGINT)
+            try:
+                load.communicate(timeout=50)
+            except subprocess.TimeoutExpired:
+                load.kill()
+                load.communicate()
+        if paused:
+            with contextlib.suppress(Exception):
+                stack.command(["docker", "unpause", paused])
+        for thread in threads:
+            thread.join(50)
+        manifest["cleanup"] = "not-started"
+        if owns_project:
+            try:
+                stack.call("down", "--volumes", "--remove-orphans", timeout=120)
+                stack.assert_empty()
+                manifest["cleanup"] = "complete"
+            except Exception:
+                manifest["cleanup"] = "failed"
+                manifest["result"] = "infrastructure_error"
+        os.environ.pop("ORRERY_API_KEY", None)
+        manifest["finished_at_us"] = now_us()
+        write_json(output / "manifest.json", manifest)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    print(f"robustness: {manifest['result']}; cleanup={manifest['cleanup']}", flush=True)
+    return 0 if manifest["result"] == "passed" else 1
+
+
+def main() -> int:
+    return experiment(options())

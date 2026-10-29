@@ -63,6 +63,10 @@ secrets:
 audit:
     uv run --directory python --locked python tools/audit_dependencies.py
 
+# Run an isolated split-stack robustness scenario and preserve its manifest
+robustness *args:
+    scripts/robustness.sh {{ args }}
+
 # Start the UI dev server
 ui-dev:
     pnpm --dir ui dev

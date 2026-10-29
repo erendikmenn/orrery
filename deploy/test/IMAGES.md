@@ -19,6 +19,14 @@ PostgreSQL License, but their OS packages may include GPL/LGPL components too.
 Those containers are test-only. SeaweedFS (Apache-2.0) is not started by the smoke.
 Record the resolved dependency-image digests alongside a campaign run's manifest.
 
+The robustness split stack also uses `chrislusf/seaweedfs:4.48` (Apache-2.0;
+test-only OS components), alongside `clickhouse/clickhouse-server:26.8` and
+`postgres:18-alpine` from the base Compose file. Every run records the actual
+immutable image IDs. `faultproxy.Dockerfile` uses the same pinned Rust and
+Debian bases listed above, builds only the independent harness proxy and runs
+as UID/GID 10001. Its Bash control client and `getent` come from Debian; no new
+application dependency or third-party fault-injection image is added.
+
 Authoritative licensing references: [Rust copyright and third-party notices](https://github.com/rust-lang/rust/blob/main/COPYRIGHT),
 [Rust image build scripts](https://github.com/rust-lang/docker-rust/blob/master/LICENSE-MIT),
 [Debian package licensing](https://www.debian.org/legal/licenses/), and

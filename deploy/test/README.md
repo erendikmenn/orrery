@@ -50,6 +50,8 @@ with a fresh environment. They are not persistent port reservations.
 | `ORRERY_CLICKHOUSE_NATIVE_PORT` | Compose native ClickHouse port |
 | `ORRERY_POSTGRES_PORT` | `ORRERY_DATABASE_URL` |
 | `ORRERY_S3_PORT` | `AWS_ENDPOINT_URL`, `ORRERY_TEST_S3_URL` |
+| `ORRERY_INGEST_PORT` | Split-topology ingest HTTP listener |
+| `ORRERY_WORKER_PORT` | Split-topology Rust worker metrics/health listener |
 
 Derived endpoints use `127.0.0.1`; the generated Postgres URL uses only the
 existing fake local-dev `orrery:orrery-dev` credentials and `orrery` database.
@@ -111,3 +113,90 @@ allocation, real occupied sockets, malformed/duplicate ports and stale URLs.
 On machines without ShellCheck, run the pinned lint image listed in IMAGES.md
 with `scripts/lib` mounted read-only at `/scripts` and pass
 `/scripts/campaign-guard.sh`. It needs no ports or host credentials.
+
+## Split topology and robustness runner
+
+```bash
+just robustness C-CH-01 --seed 42002
+just robustness proxy-cut --fault-store postgres --fault-seconds 2 --fault-after 2 --duration 12
+just robustness soak --duration 3600 --rate 1 --sample-every 30 --canary-every 10
+```
+
+`split.yml` overlays the existing stores with one ingest, API and Rust worker
+container built from the H8 Dockerfile in this worktree. `chaos.yml` routes all
+three application store links through separate `orrery-faultproxy` containers.
+Their control endpoints stay on container loopback; the runner uses a small
+Bash HTTP client through `docker exec`, selected by exact project/service
+labels. No proxy ports are published. Store DNS is resolved when each proxy
+starts; recreating a store with a new IP requires restarting its proxy. This
+does not implement the campaign's later DNS-rebinding scenarios.
+
+The runner always builds both local test images, builds the locked loadgen,
+rejects existing resources under its project label, starts fresh project-owned
+volumes and `orrery_it_*` databases, migrates and creates a workspace/API key.
+Credentials are kept in process environments and captured memory only, never
+written to artifacts or printed. Provider credentials are not inherited. No
+LLM or Python evaluation worker is started; this scope exercises the three
+Rust roles, ingestion and persistence. The shared `orrery` project and
+`deploy/.env` are never used or changed.
+
+Each run writes `target/robustness/<UTC-id>/manifest.json`, `ledger.jsonl`,
+`samples.jsonl`, `canaries.jsonl` and per-role `metrics/*.prom`. The manifest
+contains source Git SHA, source-tree digest and dirty paths, tool versions,
+actual image/container IDs, ports, seed, schedule timestamps, load summary,
+observed statuses, recovery timings and conservation results. Its repro argv
+repeats the workload with a new isolated stack. Wall-clock timestamps, UUIDs
+and ports intentionally differ between runs; load identities are seed-derived.
+Raw application logs and subprocess stderr are not retained, since bootstrap
+commands and future failures could contain credentials. Errors record only
+the phase and category. The worktree's source digest records uncommitted inputs;
+use a clean commit for authoritative campaign runs. No additional worktree is
+created because this branch is already the coordinator-assigned isolated tree.
+
+`C-CH-01` pauses the labelled ClickHouse container for exactly 20 seconds after
+five seconds of load, then unpauses it. The defaults send 225 valid single
+creates at 5 requests/s with concurrency 32 and 45-second client timeouts.
+There are no client retries: 202s may wait for server-side retries/recovery.
+Only 202, or 429/503 with a positive integer Retry-After, pass. The manifest
+separately counts exchanges overlapping the pause. Fault injection and load
+deadlines are monotonic; request and fault correlation uses epoch microseconds.
+
+Conservation reads every 202/409 single-create run through `/api/v1/runs/{id}`
+with up to eight concurrent reads. A 409 still counts as acknowledged for this
+check but is an unexpected status in this unique-ID workload. Empty, torn,
+duplicate-request or non-single ledgers fail instead of producing a false
+success. Unresolved IDs after the read deadline are listed explicitly; that
+means unreadable by the deadline, not proof of permanent storage loss. This is
+identity conservation, not the later canonical field/archive oracle audit.
+Recovery records all-role readiness latency and the first successful canary
+started after release; it does not claim p99 has returned to baseline.
+
+The stdlib sampler records process RSS from `/proc/1/status`, Docker CPU percent,
+all three `/metrics` snapshots, ClickHouse active parts/bytes and merges,
+Postgres connections, waiting locks, queue depth and per-table live/dead tuples,
+relation sizes and autovacuum time. Dead-tuple ratio is a **bloat estimate**,
+not an exact `pgstattuple` measurement. CH uses readonly=1 with HTTP POST
+(GET itself forbids changing that setting); PG uses READ ONLY transactions.
+The signed S3 inventory counts objects/bytes by prefix and marks inventories
+over 10,000 objects incomplete. Probe failures are recorded independently so a
+paused ClickHouse cannot stop the other samples. A run requires at least one
+successful sample from every source; expected samples failing during a fault
+remain visible. Slow sampling skips missed ticks, with actual timestamps.
+
+The canary sends a deterministic known run to `/langsmith/runs` and immediately
+checks its identity, name and inline output through the API after a 202. It
+records status, write/round-trip latency and readback failures. An immediate
+read timeout is an availability observation, separately classified from an
+ingest status contract violation; both make the run report a finding. All
+acknowledged canaries also undergo post-fault identity conservation. Its interval is
+a minimum cadence with one in-flight probe; a slow write does not spawn an
+unbounded backlog. SDK, OTLP/gRPC, costs, stats and rule-feedback canaries and
+long-soak RSS slope gates remain later H7 extensions.
+
+The load generator caps each run at 100,000 requests (fractional rates permit
+long low-rate soaks). During load, the sampler enforces the 80 GiB free-disk
+floor. SIGINT/SIGTERM drains/stops the loadgen, resumes a paused store, joins
+probes and removes only this project's containers, network and volumes. Proxy
+cuts disappear with that project. Cleanup failure makes the manifest fail;
+SIGKILL/host loss cannot run cleanup, so use the recorded project label for
+manual recovery. Completed manifests persist even on test findings (exit 1).

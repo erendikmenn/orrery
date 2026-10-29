@@ -1,0 +1,29 @@
+# All application store traffic traverses one proxy per store. No proxy host ports.
+x-proxy: &proxy
+  image: ${ORRERY_FAULTPROXY_IMAGE:?runner must choose the proxy image}
+  read_only: true
+  mem_limit: 256m
+  cpus: 1
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 5s
+x-links: &links
+  ORRERY_CLICKHOUSE_URL: http://clickhouse-proxy:39001
+  ORRERY_DATABASE_URL: postgres://orrery:orrery-dev@postgres-proxy:39001/${ORRERY_TEST_DATABASE}
+  AWS_ENDPOINT_URL: http://s3-proxy:39001
+services:
+  clickhouse-proxy:
+    <<: *proxy
+    environment: {ORRERY_PROXY_UPSTREAM: clickhouse, ORRERY_PROXY_PORT: "8123"}
+  postgres-proxy:
+    <<: *proxy
+    environment: {ORRERY_PROXY_UPSTREAM: postgres, ORRERY_PROXY_PORT: "5432"}
+  s3-proxy:
+    <<: *proxy
+    environment: {ORRERY_PROXY_UPSTREAM: s3, ORRERY_PROXY_PORT: "8333"}
+  ingest:
+    environment: *links
+  api:
+    environment: *links
+  worker:
+    environment: *links

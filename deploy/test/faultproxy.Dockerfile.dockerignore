@@ -1,0 +1,10 @@
+**
+!harness/
+!harness/**
+!deploy/
+!deploy/test/
+!deploy/test/proxy.sh
+!deploy/test/faultproxy.Dockerfile
+!deploy/test/faultproxy.Dockerfile.dockerignore
+**/.env*
+**/target/
