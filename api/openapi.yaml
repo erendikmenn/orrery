@@ -2701,8 +2701,13 @@ paths:
         orrery decrypts the credential the job's grants name, sends the
         request to the credential's base URL (with its extra headers) after
         checking the egress policy, and answers with the provider's JSON
-        response as is. `model` defaults to the job's model and must equal
-        it; `stream` must be absent or false. The provider's token usage is
+        response as is. Authenticate before request validation. `stream`
+        accepts absent, null or false; all other values return 400 before
+        model validation. `messages` must then be a nonempty array (400).
+        Absent/null `model` defaults to the job's model; a different model
+        or non-string non-null value is 403. When stream and model are both
+        invalid, 400 wins. These failures make no provider call and consume
+        no call reservation. The provider's token usage is
         added to the job's `usage` and corrects the credential's
         token bucket.
 
@@ -5733,14 +5738,15 @@ components:
       description: An OpenAI chat completion request; fields other than `model` and `stream` are sent to the provider as they are.
       properties:
         model:
-          type: string
-          description: Must be the job's model; defaults to it.
+          type: [string, 'null']
+          description: Must be the job's model; absent/null defaults to it. A different model or non-string non-null value is 403 after stream/message validation.
         messages:
           type: array
           minItems: 1
           items:
             $ref: '#/components/schemas/JsonObject'
         stream:
-          type: boolean
-          enum: [false]
+          type: [boolean, 'null']
+          enum: [false, null]
+          description: Absent/null/false accepts a non-streaming call; every other value is 400 before model validation.
       additionalProperties: true
