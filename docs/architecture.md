@@ -1341,6 +1341,11 @@ the blocking pool, serializes reads across clients and caches only success.
 Failures reject the connection and can be retried; certificate verification
 remains mandatory ([ADR 0019](adr/0019-lazy-system-trust-for-outbound-http.md)).
 
+Canonical payload representation follows
+[ADR 0024](adr/0024-lossless-json-number-tokens.md): structural JSON normalization
+preserves every valid numeric token. Mapping version 2 uses this policy;
+historical version 1 replay retains its original number conversion.
+
 ## 9. Job queue, rate limiting and fairness
 
 Terminal-job detail is retained for 30 days by default. Thereafter a bounded

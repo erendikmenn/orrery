@@ -36,6 +36,8 @@ current design as a whole is described in
 
 | [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted |
 
+| [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next

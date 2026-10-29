@@ -197,8 +197,14 @@ queries), **D** = `trace_runs` (trace and run detail).
 | `links` | `Nullable(String)` (JSON) | D | none | `[{"trace_id", "run_id", "attributes"}]` (ids mapped as in [3.3](#33-otel-ids-and-langsmith-ids); links with invalid ids are left out; long attribute strings cut as in `attributes`) |
 | attachments | `run_attachments` rows | | multipart `attachment.{run_id}.{name}` | none |
 
-- JSON text is canonical: re-serialized as compact UTF-8 JSON (no `\uXXXX`
-  escapes for non-ASCII), so full-text search sees the characters.
+- Canonical payload JSON is compact UTF-8 (no `\uXXXX` escapes for non-ASCII),
+  with object keys sorted in Unicode scalar order and the last duplicate key
+  winning. Valid JSON number tokens are preserved exactly: `-0`, `1.0`, `1E+0`,
+  extreme exponents and integers beyond UInt64 retain their spelling. NaN and
+  Infinity tokens are rejected. This is structural canonicalization, not
+  numeric equivalence. Schema-typed timestamps, counts, prices and OTLP numeric
+  attributes retain their own conversion rules. Postgres jsonb metadata is
+  structural JSON, not a lexical payload store. See [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
 - The raw OTel attribute map is always kept in `attributes`, whatever the
   mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
@@ -611,7 +617,10 @@ receive time, or a project that did not exist
 the configs are by then; the refused entries keep their `seq` values, so
 the others get the same versions.
 `mapping_rules` is the version of the rules of the record's protocol
-family (LangSmith and OTLP each count their own versions from 1). An OTLP
+family (LangSmith and OTLP each count their own versions from 1). Version 2
+preserves payload number tokens; version 1 replay retains its original numeric
+conversion and overflow rejection. Raw archive bytes are never rewritten.
+An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected
 while decoding (OTLP/JSON spans with a field of the wrong type) take no
 `seq`, rejected decoded spans do. An export without spans is not archived.
