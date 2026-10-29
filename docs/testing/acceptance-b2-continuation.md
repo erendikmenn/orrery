@@ -832,3 +832,25 @@ workspace unit suite. Python ruff check, ruff format --check and mypy: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 125 e2e deselected, 3 strict F-008 expected failures.
 `just registry`: passed. No product finding.
+
+## Batch 30: readiness deadline against an accepted blackhole
+
+A new fault test first checks the exact healthy response against real stores,
+then connects ClickHouse readiness to a local TCP listener that accepts and
+holds sockets without answering. A connection counter proves the failure is
+not connection refusal. Readiness returns 503 in 1.8–3.5 seconds, identifies
+only the trace store as unavailable and leaves liveness operational.
+
+Design choice: a bounded local TCP blackhole implements the requested network
+fault directly, without adding a toxiproxy dependency. Postgres and blob checks
+still execute against real storage. The listener/task and store writer are
+stopped at test completion.
+
+Newly both-polarity P0 criterion (1; cumulative 158): OPS-003.
+P0: 63 positive-only, 24 negative-only, 270 both, 51 none.
+P1 remains 100/22/61/106.
+`scripts/test-integration.sh acceptance_readiness_deadline --test-threads=2`:
+1 passed. Cargo fmt --all --check, workspace clippy --all-targets --locked
+with -D warnings, and cargo test --workspace --locked: passed.
+`just registry`: passed; registry tests: 27 passed.
+No product finding.
