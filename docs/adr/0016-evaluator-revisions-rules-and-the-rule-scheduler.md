@@ -86,7 +86,11 @@ the evaluator, so feedback statistics count them, and the job ends
 them. Transient failures (provider 429 and 5xx, timeouts, orrery being
 unavailable) are retried; on the job's last attempt they are written as
 error feedback too. A dry run reports evaluator errors in its result
-instead.
+instead. On success, the worker removes its deterministic feedback entries
+for declared keys absent from the new result before completing the job.
+The removal is retryable and idempotent; it never deletes another job's
+feedback. Thus a manual retry returning fewer keys cannot leave stale
+error feedback in aggregates.
 
 **Retry traces.** The deterministic evaluator root represents orchestration,
 with its latest `outputs.outcome` (`success` or `error`) and results/error

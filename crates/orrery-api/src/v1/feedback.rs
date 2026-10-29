@@ -268,13 +268,32 @@ pub async fn update(
 /// `DELETE /feedback/{feedback_id}`.
 pub async fn delete(
     State(state): State<AppState>,
-    tenant: Tenant,
+    actor: Actor,
     Path(id): Path<String>,
+    params: QueryParams,
 ) -> Result<Response, ApiError> {
     let id: FeedbackId = path_id(&id, "feedback")?;
+    if let Some(job) = actor.job() {
+        let forbidden = || ApiError::new(ErrorCode::Forbidden, "the job key does not allow this");
+        let key = params.get("key").ok_or_else(forbidden)?;
+        // Check ownership before looking anything up: no existence oracle
+        // for other jobs' feedback, even within the same workspace.
+        if job.grants.feedback_runs.is_empty()
+            || id != FeedbackId::for_job(&job.idempotency_key, key)
+        {
+            return Err(forbidden());
+        }
+        if let Some(feedback) = state.storage().get_feedback(actor.scope(), id).await?
+            && !feedback
+                .run_id
+                .is_some_and(|run| job.grants.allows_feedback_on(run))
+        {
+            return Err(forbidden());
+        }
+    }
     state
         .feedback()
-        .delete(tenant.scope(), id)
+        .delete(actor.scope(), id)
         .await
         .map_err(failed)?;
     Ok(StatusCode::NO_CONTENT.into_response())

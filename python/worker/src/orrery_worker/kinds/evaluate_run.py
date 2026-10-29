@@ -240,4 +240,8 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
             extra={"job_id": job.id, "error": error.public, "feedback": len(ids)},
         )
         raise FatalError(f"evaluator error: {error.public}")
+    returned = {result.key for result in results}
+    for key in evaluator.feedback_keys:
+        if key not in returned:
+            await api.remove_feedback(job.idempotency_key, key)
     return {"feedback_ids": ids, "evaluator_run_id": evaluator_run}

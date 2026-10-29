@@ -66,6 +66,13 @@ lease it belongs to ended.
   before reading or writing anything, so a job key cannot learn whether
   something outside its grants exists. A job key acts only in its job's
   workspace; another workspace's ids are 404 like for any key.
+- **Feedback reconciliation.** A job key may also delete its own deterministic
+  feedback through `DELETE /api/v1/feedback/{id}?key=<feedback key>`. The
+  server checks the id derived from that key and the job's idempotency key
+  before any lookup, then checks that stored feedback targets a granted
+  run. A missing or mismatched key is 403; a missing owned entry is 404.
+  This lets a successful retry remove stale entries without granting
+  general feedback reads or deletes.
 - **Local mode** provisions the supervised worker's token itself
   ([ADR 0015](0015-local-mode-supervises-the-python-worker.md)): an
   ephemeral token that exists only in the memory of the `all` process

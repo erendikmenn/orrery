@@ -21,6 +21,7 @@ use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
 use orrery_core::job::{ExampleGrant, JobGrants, JobKind, ProjectGrant, TraceGrant};
 use orrery_ingest::testing::{Multipart, dotted_order};
 use orrery_queue::{JobQueue, NewJob, QueueConfig};
+use orrery_storage::Storage as _;
 use serde_json::{Value, json};
 use support::{Answer, Fixture, ago, ended, request, root_run, send};
 
@@ -323,6 +324,30 @@ async fn job_keys_act_only_within_their_grants_and_lease() {
             "{body}"
         );
     }
+
+    // Reconciliation deletes only this job's deterministic output. Check
+    // ownership before lookup, including ids which do not exist.
+    let feedback_id = FeedbackId::for_job(idempotency, "correct");
+    for uri in [
+        format!("/api/v1/feedback/{feedback_id}"),
+        format!("/api/v1/feedback/{feedback_id}?key=wrong"),
+        format!("/api/v1/feedback/{}?key=correct", FeedbackId::new_v7()),
+    ] {
+        let response = send(&router, request(Method::DELETE, &uri, Some(&key), None)).await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+    let uri = format!("/api/v1/feedback/{feedback_id}?key=correct");
+    for expected in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+        let response = send(&router, request(Method::DELETE, &uri, Some(&key), None)).await;
+        assert_eq!(response.status, expected, "{}", response.body);
+    }
+    assert!(
+        f.ch.storage
+            .get_feedback(&f.scope, feedback_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Its own trace, into its project.
     let root = RunId::for_job(idempotency);

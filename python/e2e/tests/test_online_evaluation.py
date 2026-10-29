@@ -459,8 +459,10 @@ def test_a_worker_killed_mid_job_is_requeued_and_its_feedback_written_once(
     api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
 
 
+@pytest.mark.parametrize("keys", [["recovered"], ["recovered", "absent"]])
 def test_manual_evaluator_retry_replaces_the_logical_outcome(
     auth_orrery: tuple[str, str, str],
+    keys: list[str],
 ) -> None:
     endpoint, key, _ = auth_orrery
     client = _client(endpoint, key)
@@ -472,7 +474,7 @@ def test_manual_evaluator_retry_replaces_the_logical_outcome(
         "    if run['outputs']['answer'] == 'fail':\n"
         "        raise ValueError('attempt failed')\n"
         "    return {'key': 'recovered', 'score': 1}\n",
-        ["recovered"],
+        keys,
     )
     rule = _rule(endpoint, key, evaluator, target_kind="project", project_id=project["id"])
     [target] = _trace(client, project["name"], {"retry": "fail"})
@@ -503,4 +505,5 @@ def test_manual_evaluator_retry_replaces_the_logical_outcome(
     [feedback] = _feedback(endpoint, key, target, "recovered")
     assert feedback["score"] == 1
     assert not feedback["is_error"]
+    assert _feedback(endpoint, key, target, "absent") == []
     api.delete(endpoint, f"/evaluators/{evaluator}", key=key)

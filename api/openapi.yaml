@@ -738,11 +738,25 @@ paths:
       tags: [Feedback]
       operationId: deleteFeedback
       summary: Delete feedback
+      description: >-
+        A job key may delete only its own deterministic feedback on a granted
+        run. It must supply the feedback key as the key query parameter;
+        the derived id is checked before lookup. Missing owned feedback is
+        404, so worker reconciliation can treat retries as idempotent.
+      parameters:
+        - name: key
+          in: query
+          required: false
+          description: Required for job keys; the key used to derive the feedback id.
+          schema:
+            type: string
       responses:
         '204':
           description: Deleted.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
