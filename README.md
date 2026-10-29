@@ -85,6 +85,31 @@ curl -s http://127.0.0.1:8484/api/v1/runs/query -H 'Content-Type: application/js
 curl -s http://127.0.0.1:8484/api/v1/traces/<trace id>
 ```
 
+### Provider credentials and the eval worker
+
+Evaluation jobs run in the Python worker (`python/worker`), which
+`just run` starts and supervises with a worker token only that process
+accepts. Provider keys stay in orrery: they are stored encrypted under
+`ORRERY_MASTER_KEY` (a base64 256-bit key) and every LLM call of a job goes
+through orrery's proxy.
+
+```sh
+export ORRERY_MASTER_KEY="$(head -c 32 /dev/urandom | base64)"  # keep it: it decrypts the stored keys
+just run
+curl -s http://127.0.0.1:8484/api/v1/provider-credentials -H 'Content-Type: application/json' -d '{
+  "name": "openrouter", "base_url": "https://openrouter.ai/api/v1",
+  "api_key": "<your key>", "default_model": "anthropic/claude-haiku-5.5"
+}'
+# A connection test that runs as a job of the worker, through the proxy
+curl -s http://127.0.0.1:8484/api/v1/provider-credentials/<id>/test \
+  -H 'Content-Type: application/json' -d '{"through_worker": true}'
+curl -s http://127.0.0.1:8484/api/v1/jobs/<job id>
+```
+
+A worker on another machine or in a deployment needs a token from
+`orrery admin create-worker-token --name <name>` (`ORRERY_WORKER_URL`,
+`ORRERY_WORKER_TOKEN`; see [python/worker](python/worker/README.md)).
+
 Contributor and agent conventions (commit rules, checks, secrets policy) are in
 [AGENTS.md](AGENTS.md). Read it before changing anything.
 
