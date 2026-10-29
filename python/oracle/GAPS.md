@@ -7,7 +7,7 @@ can count as exact behavior evidence. No production sources were consulted.
 | ID | Contract section | Choice and configuration |
 | --- | --- | --- |
 | G1 | data-model 4.1, 8.1; langsmith-compat 2.5 | Key order, number spelling/range, negative zero and duplicate keys are unspecified. `CanonicalPolicy` defaults to sorted keys, exact arbitrary-size integers and Decimal decimal numbers, preserved decimal representation, last duplicate key wins. Set `sort_keys=False`, `numbers="normalize"`, or `duplicate_keys="reject"` explicitly. Nonfinite Python numbers are rejected; JSON `1e400` stays exact. Number/key-sensitive byte comparisons are policy evidence; use string-only cases for threshold guarantees. |
-| G2 | data-model 5.1, 5.5 | `has_start` says a LangSmith create; OTLP open-span starts are ambiguous. The merge policy will default to LangSmith-only, with an explicit all-starts option. |
+| G2 | data-model 5.1, 5.5 | `has_start` says a LangSmith create; OTLP open-span starts are ambiguous. The merge policy defaults to LangSmith-only, with an explicit all-starts option. |
 | O1 | langsmith-compat 4.2; data-model 3.1 | Naive timestamps and fractional microseconds have no specified interpretation. This core requires offsets and truncates sub-microsecond timestamp fractions. Callers can normalize explicitly before supplying integer microseconds. |
 
 The core accepts **resolved identity and normalized snapshots**. It does not yet
@@ -16,3 +16,11 @@ duplicate-create rejection, or live transport behavior. Those belong to later B-
 models and drivers. Server-assigned values are observed from the archive; live
 callers must invoke `Envelope.validate_observation` with their measured interval
 and the previous block's inclusive end for the same process/node, before adoption.
+
+| ID | Contract section | Choice and configuration |
+| --- | --- | --- |
+| G3 | data-model 4.1 | Metadata index truncation unit is unspecified. `metadata_index(unit="bytes")` defaults to 1,024 UTF-8 bytes cut at a character boundary; `unit="codepoints"` is available. |
+| G8 | data-model 5.6 vs OpenAPI preview descriptions | `list_preview` defaults to 2,048 code points; `unit="utf16"` supports reporting the alternate interpretation. The blob preview is unambiguously 8,192 UTF-8 bytes. |
+| O2 | data-model 5.3–5.5, 8.4; IO I5 | `event_count` includes duplicates, but replay is also said to change no read. `MergePolicy(event_count="rows")` counts physical rows (default); `"distinct_ids"` counts immutable event IDs. Field winners are idempotent under both policies. |
+| O3 | data-model 8.1 and 4.1 | The offload rule calls every field canonical JSON, but `error` is a string. `offload(error_encoding="json")` uses quoted JSON (default); `"raw"` measures the string's UTF-8 bytes. This is not an ingest assertion until settled. |
+| O4 | data-model 5.5, 6 | Cycles and multiple conflicting identities in a parent chain have no specified tree behavior. `depth` rejects cycles as a spec gap; callers must resolve conflicting identities before trace calculations. Merge itself groups by the full immutable identity. |
