@@ -46,7 +46,10 @@ revisions are pinned), repetitions (1 to 10) and `max_concurrency` (1 to
 `experiment`, the resolved `reference_dataset_version`), its runner row
 (`experiment_runners`: the configuration, the planned run count, the
 enumeration cursor, the state) and the first window of target jobs. The
-response is the experiment (202).
+response is the experiment (202). The resolved version must exist (at
+least 1); a never-written dataset or an `as_of` before its first version
+is 400. A real version with no examples matching the selected splits
+creates an immediately finished, zero-item experiment.
 
 **Items and the window.** An item is an (example, repetition) pair of
 the pinned version, enumerated in the dataset's list order (newest first
@@ -118,15 +121,34 @@ makes it `running`: refills then queue its target jobs that failed before
 that time again, within the window, before they take new items. Both
 are 409 for an experiment of the SDK.
 
-**Rules.** The runner's experiments are experiments like the SDK's:
-dataset rules scan them and their target runs.
+**Rules and evaluator origins.** The runner's experiments are experiments
+like the SDK's: dataset rules scan them and their target runs. A directly
+attached evaluator and a dataset rule using the same evaluator are
+independent requests: both run and both write feedback, with their own
+idempotency keys and origin metadata. Direct attachments pin a revision;
+rules retain their own revision, filter, sampling and timing policy.
+Silently deduplicating them would discard one of those policies. Only
+direct evaluations count toward the runner's progress and completion.
+
+Runner ownership is explicit on jobs (`runner_owned`), not inferred from
+`rule_id IS NULL`: deleting a rule clears that foreign key on historical
+jobs and must not transfer their ownership. The progress index selects
+owned jobs. A generic `/jobs/{id}/retry` refuses runner-owned jobs (409);
+the experiment retry endpoint owns their concurrency window.
+
+**Transaction lock order.** Completion locks the runner, then the fenced
+job, then the union of its old rate-limit buckets and the target and
+pinned evaluators' current buckets in global key order. Enqueue and
+refund reuse these locks. Bulk cancellation and reaping lock their jobs
+before locking the union of their buckets. This avoids inverted bucket
+locks when two experiments use the same credentials in different roles.
 
 ## Consequences
 
 - The queue holds at most `max_concurrency` target jobs per running
   experiment, whatever the dataset's size; the runner row is a hot row
   per experiment (its completions serialize on it), which bounds one
-  experiment's completion rate (measured in [benchmarks](../benchmarks.md)).
+  experiment's completion rate.
 - A target error is a result, not a failure: retrying failed items never
   meets a sticky error, and a run that errored for a deterministic reason
   is not retried in vain. A provider refusal that was in fact transient is
