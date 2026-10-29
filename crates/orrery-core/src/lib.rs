@@ -29,6 +29,7 @@ pub mod query;
 pub mod rollup;
 pub mod rule;
 pub mod run;
+pub mod runner;
 pub mod secret;
 pub mod seq;
 pub mod stats;
