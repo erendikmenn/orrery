@@ -1140,3 +1140,27 @@ Python ruff check, ruff format --check, mypy, and `just registry`: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 160 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 572.
 No product finding.
+
+## Batch 41: multipart length hints and attachment namespace
+
+Two black-box/blob cases use a private real server. Deliberately false zero
+length hints on main/output/attachment parts cannot truncate payloads; attachment
+MIME readback removes the SDK length parameter. Normal, slash, nested-slash,
+Unicode and 1024-byte names download exact bytes with attachment, nosniff and
+sandbox headers. Actual blob paths use numeric part indices under the run/event
+namespace. Traversal and 1025-byte names are dropped without extra files.
+A NUL header is a whole-request 422 with no readable run, archive or attachment.
+
+The initial fixture mixed a NUL header with otherwise valid parts and expected
+202. That was an invalid test expectation: malformed multipart headers reject
+the envelope. Splitting the refusal case preserves the documented boundary;
+no product finding is reported.
+
+Newly both-polarity P0 criteria (2; cumulative 179): ING-007, SEC-008.
+P0: 53 positive-only, 18 negative-only, 291 both, 46 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k 'acceptance_multipart_names or acceptance_nul_attachment'`:
+2 passed, then 14 JavaScript passes.
+Python ruff check, ruff format --check, mypy, and `just registry`: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+162 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 574.
