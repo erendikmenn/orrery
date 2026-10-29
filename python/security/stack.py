@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -53,8 +54,13 @@ class Tenant:
 
 
 class Stack:
-    def __init__(self, port_offset: int = 0) -> None:
+    def __init__(
+        self, port_offset: int = 0, *, settings: dict[str, str] | None = None, binary: str = "debug"
+    ) -> None:
         validate(os.environ)
+        if binary not in ("debug", "release"):
+            raise ValueError("security binary must be debug or release")
+        self.binary = ROOT / "target" / binary / "orrery"
         project = os.environ.get("COMPOSE_PROJECT_NAME", "")
         if not re.fullmatch(r"orrery-(?:w[0-9]+|campaign-[a-z0-9-]+)", project):
             raise RuntimeError(
@@ -100,13 +106,29 @@ class Stack:
                 "ORRERY_INGEST_MAX_OPERATIONS": "16",
             }
         )
+        self.env.update(settings or {})
         self.processes: list[subprocess.Popen[bytes]] = []
         self.http = httpx.Client(timeout=30, trust_env=False)
         self.tenants: list[Tenant] = []
+        self.database = "orrery_it_" + uid().replace("-", "")
+        self.owns_pg = False
+        self.owns_ch = False
         self.endpoint = "http://127.0.0.1:" + self.env["ORRERY_E2E_AUTH_PORT"]
         self.local_endpoint = "http://127.0.0.1:" + self.env["ORRERY_E2E_PORT"]
 
     def start(self) -> None:
+        # Apply migrations only to fresh databases, as the integration-test
+        # contract requires. No previous fixture's rows enter this oracle.
+        self.env["ORRERY_POSTGRES_DB"] = "postgres"
+        self.sql(f"CREATE DATABASE {self.database}")
+        self.owns_pg = True
+        self.env["ORRERY_POSTGRES_DB"] = self.database
+        parsed = urlsplit(self.env["ORRERY_DATABASE_URL"])
+        self.env["ORRERY_DATABASE_URL"] = urlunsplit(parsed._replace(path="/" + self.database))
+        self.ch(f"CREATE DATABASE {self.database}")
+        self.owns_ch = True
+        self.env["ORRERY_CLICKHOUSE_DB"] = self.database
+        self.env["ORRERY_CLICKHOUSE_DATABASE"] = self.database
         self._server("local", self.env["ORRERY_E2E_PORT"], self.env["ORRERY_E2E_GRPC_PORT"])
         self._server(
             "api-key", self.env["ORRERY_E2E_AUTH_PORT"], self.env["ORRERY_E2E_AUTH_GRPC_PORT"]
@@ -133,7 +155,7 @@ class Stack:
         with (self.directory / f"{mode}.jsonl").open("ab") as log:
             process = subprocess.Popen(
                 [
-                    str(ROOT / "target/debug/orrery"),
+                    str(self.binary),
                     "--role",
                     "all",
                     "--auth",
@@ -169,11 +191,18 @@ class Stack:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        if self.owns_pg:
+            self.env["ORRERY_POSTGRES_DB"] = "postgres"
+            self.sql(f"DROP DATABASE {self.database} WITH (FORCE)")
+            self.owns_pg = False
+        if self.owns_ch:
+            self.ch(f"DROP DATABASE {self.database}")
+            self.owns_ch = False
         self.http.close()
 
     def admin(self, *args: str) -> dict[str, Any]:
         result = subprocess.run(
-            [str(ROOT / "target/debug/orrery"), "admin", *args],
+            [str(self.binary), "admin", *args],
             env=self.env,
             cwd=ROOT,
             capture_output=True,

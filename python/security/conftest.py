@@ -8,6 +8,7 @@ from security.stack import Stack
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--security-heavy", action="store_true", help="full-size and timed LIM cases")
     parser.addoption("--security-timing", action="store_true", help="idle-machine timing probes")
     parser.addoption(
         "--security-live", action="store_true", help="run against isolated real stores"
