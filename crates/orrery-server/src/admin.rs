@@ -1,19 +1,21 @@
 //! `orrery admin`: tenancy bootstrap outside local mode
-//! (`docs/architecture.md` section 7), and the import of global model
-//! prices (`sync-prices`, `docs/contracts/data-model.md` section 9).
+//! (`docs/architecture.md` section 7), worker tokens
+//! (`docs/adr/0014-worker-tokens-and-lease-bound-job-keys.md`), and the
+//! import of global model prices (`sync-prices`,
+//! `docs/contracts/data-model.md` section 9).
 //!
 //! The commands write to Postgres directly, so they run where the
 //! deployment's `ORRERY_DATABASE_URL` is (inside the deployment, against
 //! a migrated schema), and print one JSON object on stdout; logs go to
-//! stderr. `create-api-key` prints the new key: the only time it is ever
-//! shown.
+//! stderr. `create-api-key` and `create-worker-token` print the new key or
+//! token: the only time it is ever shown.
 
 use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, anyhow, bail};
 use clap::Subcommand;
-use orrery_core::ids::{OrganizationId, WorkspaceId};
+use orrery_core::ids::{OrganizationId, WorkerTokenId, WorkspaceId};
 use orrery_core::pricing::PriceSource;
 use orrery_core::time::Timestamp;
 use orrery_meta::{
@@ -54,6 +56,22 @@ pub enum AdminCommand {
         /// When the key stops working (RFC 3339); never by default.
         #[arg(long)]
         expires_at: Option<Timestamp>,
+    },
+    /// Create a worker token for a fleet of eval workers and print it
+    /// (shown only once).
+    CreateWorkerToken {
+        /// Display name (the fleet).
+        #[arg(long, value_parser = non_empty)]
+        name: String,
+    },
+    /// List the worker tokens (prefixes and metadata, never secrets).
+    ListWorkerTokens,
+    /// Revoke a worker token: its workers can no longer lease or report
+    /// jobs (within 10 s in other processes).
+    RevokeWorkerToken {
+        /// The token's id.
+        #[arg(long)]
+        id: WorkerTokenId,
     },
     /// Import global model prices from OpenRouter's public models API: a
     /// row for each model that has none yet or whose price changed.
@@ -191,10 +209,63 @@ async fn execute(meta: &MetaStore, command: AdminCommand) -> anyhow::Result<serd
                 "key": created.key.expose(),
             }))
         }
+        AdminCommand::CreateWorkerToken { .. }
+        | AdminCommand::ListWorkerTokens
+        | AdminCommand::RevokeWorkerToken { .. } => worker_tokens(meta, command).await,
         AdminCommand::SyncPrices { url, from_file } => {
             sync_prices(meta, &url, from_file.as_deref()).await
         }
     }
+}
+
+/// The worker token commands.
+async fn worker_tokens(
+    meta: &MetaStore,
+    command: AdminCommand,
+) -> anyhow::Result<serde_json::Value> {
+    match command {
+        AdminCommand::CreateWorkerToken { name } => {
+            let created = meta
+                .worker_tokens()
+                .create(&name)
+                .await
+                .map_err(schema_hint)?;
+            tracing::info!(token_prefix = created.record.prefix, "worker token created");
+            let mut record = worker_token_json(&created.record);
+            if let Some(fields) = record.as_object_mut() {
+                fields.insert("token".to_owned(), json!(created.token.expose()));
+            }
+            Ok(record)
+        }
+        AdminCommand::ListWorkerTokens => {
+            let tokens = meta.worker_tokens().list().await.map_err(schema_hint)?;
+            let items: Vec<serde_json::Value> = tokens.iter().map(worker_token_json).collect();
+            Ok(json!({ "items": items }))
+        }
+        AdminCommand::RevokeWorkerToken { id } => {
+            let revoked = meta
+                .worker_tokens()
+                .revoke(id)
+                .await
+                .map_err(schema_hint)?
+                .ok_or_else(|| anyhow!("no worker token {id}"))?;
+            tracing::info!(token_prefix = revoked.prefix, "worker token revoked");
+            Ok(worker_token_json(&revoked))
+        }
+        _ => bail!("not a worker token command"),
+    }
+}
+
+/// A worker token's record (never its secret).
+fn worker_token_json(record: &orrery_meta::WorkerTokenRecord) -> serde_json::Value {
+    json!({
+        "id": record.id,
+        "name": record.name,
+        "prefix": record.prefix,
+        "created_at": record.created_at,
+        "last_used_at": record.last_used_at,
+        "revoked_at": record.revoked_at,
+    })
 }
 
 /// `sync-prices`: imports OpenRouter's model prices from `url`, or from a
@@ -472,6 +543,44 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("in the past"), "{err}");
 
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn worker_token_commands_create_list_and_revoke() {
+        let db = TestDatabase::create().await;
+        let created = run_json(&db, &["create-worker-token", "--name", "fleet"])
+            .await
+            .unwrap();
+        let text = created["token"].as_str().unwrap();
+        let token = orrery_core::worker_token::WorkerToken::parse_str(text).unwrap();
+        assert_eq!(created["prefix"], token.prefix());
+        assert_eq!(created["name"], "fleet");
+        let listed = run_json(&db, &["list-worker-tokens"]).await.unwrap();
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        // A list never shows a token, only its prefix.
+        assert!(items[0].get("token").is_none());
+        assert!(!listed.to_string().contains(text));
+        let id = created["id"].as_str().unwrap();
+        let revoked = run_json(&db, &["revoke-worker-token", "--id", id])
+            .await
+            .unwrap();
+        assert!(revoked["revoked_at"].is_string());
+        let stored = db
+            .meta
+            .worker_tokens()
+            .lookup(token.prefix())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stored.check(&token, Timestamp::now()));
+        let missing = WorkerTokenId::new_v7().to_string();
+        let err = run_json(&db, &["revoke-worker-token", "--id", &missing])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no worker token"), "{err}");
         db.drop().await;
     }
 }

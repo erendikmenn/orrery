@@ -10,6 +10,7 @@ use crate::feedback_configs::FeedbackConfigs;
 use crate::model_prices::ModelPrices;
 use crate::projects::Projects;
 use crate::tenancy::{Organizations, Workspaces};
+use crate::worker_tokens::WorkerTokens;
 
 /// The connections of the metadata store's pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +79,11 @@ impl MetaStore {
     /// API keys.
     pub const fn api_keys(&self) -> ApiKeys<'_> {
         ApiKeys::new(&self.pool)
+    }
+
+    /// Worker tokens.
+    pub const fn worker_tokens(&self) -> WorkerTokens<'_> {
+        WorkerTokens::new(&self.pool)
     }
 
     /// Feedback configs.

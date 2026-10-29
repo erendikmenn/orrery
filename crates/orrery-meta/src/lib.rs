@@ -39,6 +39,7 @@ mod store;
 mod tenancy;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod worker_tokens;
 
 pub use api_keys::{
     API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeys, CreatedApiKey, KeyRejection, StoredApiKey,
@@ -74,6 +75,10 @@ pub use store::{MetaStore, PoolStats};
 pub use tenancy::{
     Organization, Organizations, WORKSPACE_NAME_CONSTRAINT, WORKSPACE_ORGANIZATION_CONSTRAINT,
     Workspace, Workspaces,
+};
+pub use worker_tokens::{
+    CreatedWorkerToken, StoredWorkerToken, WORKER_TOKEN_PREFIX_CONSTRAINT, WorkerTokenRecord,
+    WorkerTokens,
 };
 
 use std::str::FromStr as _;
@@ -128,7 +133,7 @@ mod tests {
     #[test]
     fn migrations_are_embedded_in_order() {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());
         }

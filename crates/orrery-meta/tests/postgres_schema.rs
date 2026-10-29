@@ -169,16 +169,19 @@ async fn migrations_apply_to_a_fresh_database() {
             "projects",
             "provider_credentials",
             "rate_limit_buckets",
+            "worker_tokens",
             "workspace_keys",
             "workspaces",
         ]
     );
 
-    // Every tenant-owned table carries workspace_id.
+    // Every tenant-owned table carries workspace_id (worker tokens belong
+    // to worker fleets, which serve every workspace).
     let without_tenant: Vec<String> = sqlx::query_scalar(
         "SELECT t.table_name::text FROM information_schema.tables t \
          WHERE t.table_schema = 'public' \
-           AND t.table_name NOT IN ('_sqlx_migrations', 'organizations', 'workspaces') \
+           AND t.table_name NOT IN ('_sqlx_migrations', 'organizations', 'workspaces', \
+                                    'worker_tokens') \
            AND NOT EXISTS (SELECT 1 FROM information_schema.columns c \
                            WHERE c.table_schema = 'public' AND c.table_name = t.table_name \
                              AND c.column_name = 'workspace_id') \

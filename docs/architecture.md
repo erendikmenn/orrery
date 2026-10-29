@@ -316,6 +316,11 @@ come before or after them:
   write to Postgres directly (a migrated schema is required) and print one
   JSON object on stdout; `create-api-key` prints the new key there, once.
   Logs always go to stderr.
+- `orrery admin create-worker-token --name <name>`, `list-worker-tokens`
+  and `revoke-worker-token --id <id>` manage the worker tokens of eval
+  worker fleets ([ADR 0014](adr/0014-worker-tokens-and-lease-bound-job-keys.md)):
+  only a prefix and a SHA-256 of each are stored, and `create-worker-token`
+  prints the token once.
 - `orrery admin sync-prices [--url <models API>] [--from-file <path>]`
   imports global model prices from OpenRouter's public models API (or a
   saved response of it): a row for each model with fixed prices that has
@@ -1026,6 +1031,7 @@ archives and stores them; the processes that serve the API serve both.
 | `organizations`, `workspaces` | Tenancy hierarchy; the first organization and the first workspace of each organization are the defaults (`is_default`) |
 | `projects` | Tracing projects and experiments (`kind`, `reference_dataset_id`, heartbeat TTL later) |
 | `api_keys` | Workspace-scoped keys: id, prefix, SHA-256 of the secret, created/last used/revoked |
+| `worker_tokens` | Worker fleets' tokens for the worker API: id, name, prefix, SHA-256 of the secret, created/last used/revoked; no workspace |
 | `workspace_keys` | Wrapped per-workspace data-encryption keys |
 | `provider_credentials` | BYOK provider config and encrypted secret |
 | `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions` | Versioned datasets |

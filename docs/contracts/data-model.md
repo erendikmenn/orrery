@@ -1011,6 +1011,7 @@ queue).
 | --- | --- |
 | `organizations`, `workspaces` | Tenancy. Workspace names unique per organization. Inserting a workspace also creates its `default` tracing project (trigger; tested). The first organization ever created is the instance's default organization and the first workspace of an organization is its default workspace (`is_default`, set by triggers that serialize concurrent first inserts; tested): local mode acts in them. |
 | `api_keys` | `prefix` (`orr_` + 12 base32 chars, unique) and `secret_sha256` (32 bytes); the key is `<prefix>_<secret>`. Never the secret. |
+| `worker_tokens` | Like `api_keys` with prefix `orrw_` and no workspace: the credentials of eval worker fleets for the worker API (migration 0011). Never the secret (tested). |
 | `workspace_keys` | Per-workspace data keys wrapped with the master key (`master_key_id`, 48-byte `wrapped_key`, 12-byte `nonce`); one active per workspace. |
 | `provider_credentials` | BYOK endpoint (`base_url`, `default_model`, non-secret `extra_headers`) and `secret_ciphertext` + `secret_nonce` under `workspace_key_id`. No plaintext column (tested). |
 | `projects` | Tracing projects and experiments, keyed by `(id, workspace_id)`; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. |
