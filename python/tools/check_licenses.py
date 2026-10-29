@@ -3,7 +3,7 @@
 Usage: python tools/check_licenses.py <repository root>
 
 The policy is ADR 0009 (an allowlist of permissive licenses) plus the
-exceptions recorded in ADR 0011 and ADR 0018. Four package sets are checked:
+exceptions recorded in ADR 0011 and ADR 0020. Four package sets are checked:
 
 - Rust: every package with a source in `cargo metadata --locked` (its SPDX
   `license` field; a crate with only a license file fails).
@@ -57,7 +57,7 @@ PACKAGE_EXCEPTIONS = {
     ("python", "typing-extensions"): "PSF-2.0",
 }
 
-# ADR 0018: these are never global or shipped-code exceptions.
+# ADR 0020: these are never global or shipped-code exceptions.
 TEST_PACKAGE_EXCEPTIONS = {"numpy": "0BSD", "pillow": "MIT-CMU"}
 TEST_ONLY_GROUPS = frozenset({"test", "e2e"})
 
@@ -368,7 +368,7 @@ def main(argv: list[str]) -> int:
         for ecosystem in ("rust", "python", *(label for label, _ in PNPM_PROJECTS))
     }
     summary = ", ".join(f"{count} {ecosystem}" for ecosystem, count in counts.items())
-    print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011, ADR 0018)")
+    print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011, ADR 0020)")
     return 0
 
 

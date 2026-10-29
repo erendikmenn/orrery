@@ -50,7 +50,7 @@ lint() {
   uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
   step "tests: campaign registry"
   uv run --directory python --locked python -m tools.registry report
-  step "deps: license policy (ADR 0009, ADR 0011, ADR 0018)"
+  step "deps: license policy (ADR 0009, ADR 0011, ADR 0020)"
   uv run --directory python --locked python tools/check_licenses.py ..
 }
 

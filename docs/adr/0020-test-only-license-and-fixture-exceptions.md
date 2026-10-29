@@ -1,4 +1,4 @@
-# 0018. Test-only dependency and fixture license exceptions
+# 0020. Test-only dependency and fixture license exceptions
 
 - **Status:** Accepted; amends ADR 0011
 - **Date:** 2026-10-29
