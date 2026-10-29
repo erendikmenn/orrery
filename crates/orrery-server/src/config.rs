@@ -135,8 +135,8 @@ pub struct Settings {
     )]
     pub clickhouse_max_query_memory_bytes: u64,
 
-    /// Heavy ClickHouse reads (project statistics and totals, threads)
-    /// one process runs at once.
+    /// Heavy ClickHouse reads (run queries, changed runs, statistics,
+    /// totals, threads, experiment reads) one process runs at once.
     #[arg(
         long,
         default_value_t = 4,

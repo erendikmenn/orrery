@@ -84,8 +84,12 @@ pub struct ReadLimits {
     /// spills to disk past half of it (`max_bytes_before_external_group_by`)
     /// before the query fails.
     pub max_query_memory: u64,
-    /// Heavy reads (project statistics and totals, threads) running at
-    /// once; more wait for a turn.
+    /// Heavy reads running at once; more wait for a turn: run queries
+    /// (the runs table, full-text search, LangSmith's `/runs/query`),
+    /// changed runs (rule ticks), project statistics, totals and feedback
+    /// statistics, threads, and experiment aggregates and comparisons:
+    /// every read that merges or scans a time range rather than a few
+    /// runs by id.
     pub heavy_concurrency: usize,
     /// The most stored rows of runs that an experiment read merges with
     /// `FINAL`, which is two to three times faster than grouping but
@@ -181,6 +185,13 @@ impl ClickHouseStorage {
     /// The configuration this handle was built from.
     pub fn config(&self) -> &ClickHouseConfig {
         &self.config
+    }
+
+    /// Takes a turn of the heavy reads and holds it until the permit is
+    /// dropped, so a test can show which reads wait for one.
+    #[doc(hidden)]
+    pub async fn hold_heavy_turn(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.heavy).acquire_owned().await.ok()
     }
 
     /// Runs a heavy read when it gets a turn, within the read deadline
@@ -315,7 +326,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &RunQuery,
     ) -> Result<RunPage, StorageError> {
-        self.bounded("query_runs", self.query_runs_page(scope, query))
+        self.heavy("query_runs", self.query_runs_page(scope, query))
             .await
     }
 
@@ -324,7 +335,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError> {
-        self.bounded("changed_runs", self.query_changed_runs(scope, query))
+        self.heavy("changed_runs", self.query_changed_runs(scope, query))
             .await
     }
 
@@ -516,7 +527,7 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         range: Option<&TimeRange>,
     ) -> Result<ProjectFeedbackStats, StorageError> {
-        self.bounded(
+        self.heavy(
             "project_feedback_stats",
             self.read_project_feedback_stats(scope, project_id, range),
         )

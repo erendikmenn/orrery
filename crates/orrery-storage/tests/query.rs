@@ -699,3 +699,65 @@ async fn changed_runs_follow_the_receive_watermark() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn run_queries_wait_for_a_turn_of_the_heavy_reads() {
+    let db = TestDb::new().await;
+    let scope = common::scope();
+    // A second handle on the same database: one heavy read at a time, and
+    // a short deadline (a read gets 20 % more), so a wait for a turn ends.
+    let mut config = common::config(&db.name);
+    config.reads.heavy_concurrency = 1;
+    config.query_timeout = std::time::Duration::from_secs(1);
+    let storage = orrery_storage::ClickHouseStorage::new(config).unwrap();
+    let range = TimeRange {
+        from: at(0),
+        to: at(3_600),
+    };
+    let runs = RunQuery::new(vec![project()], range);
+    let changed = ChangedRunsQuery::new(project(), at(0), 10);
+    assert!(
+        storage
+            .query_runs(&scope, &runs)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+
+    let turn = storage.hold_heavy_turn().await.unwrap();
+    // Every heavy read waits for the turn and gives up at the deadline...
+    assert!(matches!(
+        storage.query_runs(&scope, &runs).await,
+        Err(StorageError::Unavailable { .. })
+    ));
+    assert!(matches!(
+        storage.changed_runs(&scope, &changed).await,
+        Err(StorageError::Unavailable { .. })
+    ));
+    assert!(matches!(
+        storage
+            .project_feedback_stats(&scope, project(), Some(&range))
+            .await,
+        Err(StorageError::Unavailable { .. })
+    ));
+    // ...while reads of a few runs by id do not wait.
+    assert_eq!(
+        storage
+            .get_run(&scope, RunId::new_v7(), None)
+            .await
+            .unwrap(),
+        None
+    );
+    drop(turn);
+    assert!(
+        storage
+            .changed_runs(&scope, &changed)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    storage.shutdown().await;
+    db.drop().await;
+}

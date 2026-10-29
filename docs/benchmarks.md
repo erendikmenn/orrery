@@ -173,7 +173,8 @@ On the 1,000,000-event data, 50 iterations each after one warm-up, no
   Every query of orrery is also capped at
   `ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES` (grouping spills to disk past
   half of it), and a process runs at most `ORRERY_CLICKHOUSE_HEAVY_READS`
-  statistics and thread reads at once. Rollups
+  heavy reads at once (run queries, changed runs, statistics, totals,
+  feedback statistics, threads and experiment reads). Rollups
   ([architecture open question 7](architecture.md#17-open-questions))
   remain the long-term fix.
 - **Stats and status merge `error_preview`.** The derived status needs the
