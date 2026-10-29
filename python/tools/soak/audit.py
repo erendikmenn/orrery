@@ -24,7 +24,7 @@ from orrery_oracle.merge import merge
 from orrery_oracle.model.archive import ArchiveRecord, read_segment
 from orrery_oracle.model.events import Identity, make_event, timestamp_us
 
-from .common import request
+from .common import acknowledged, request
 
 
 def s3_get(
@@ -142,12 +142,12 @@ def audit_single(ledger: Path, records: list[ArchiveRecord], port: int) -> dict[
             by_hash.setdefault(blake3(record.body).hexdigest(), []).append(record)
     violations = []
     rows = [json.loads(line) for line in ledger.read_text().splitlines()]
-    acknowledged = sum(row["status"] in (202, 409) for row in rows)
+    acknowledged_count = sum(acknowledged(row["status"]) for row in rows)
 
     def check(row: dict[str, Any]) -> None:
         if row["protocol"] != "single" or len(row["ops"]) != 1:
             raise ValueError("audit requires unique single-create operations")
-        if row["status"] not in (202, 409):
+        if not acknowledged(row["status"]):
             return
         run = row["ops"][0]["run"]
 
@@ -184,10 +184,10 @@ def audit_single(ledger: Path, records: list[ArchiveRecord], port: int) -> dict[
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(check, rows))
-    if not acknowledged:
+    if not acknowledged_count:
         violations.append({"invariant": "nonvacuity", "reason": "no acknowledged operations"})
     return {
-        "acknowledged_operations": acknowledged,
+        "acknowledged_operations": acknowledged_count,
         "archive_records": len(records),
         "violations": violations,
         "oracle": "orrery_oracle.merge",

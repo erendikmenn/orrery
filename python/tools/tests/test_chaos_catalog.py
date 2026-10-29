@@ -100,6 +100,15 @@ def test_audit_joins_body_and_compares_fields(
     result = audit.audit_single(ledger, [] if damage == "missing_archive" else [record], 45001)
     assert result["acknowledged_operations"] == 1
     assert bool(result["violations"]) == (damage != "none")
+    row = json.loads(ledger.read_text())
+    row["status"] = 200  # Wrong success status still acknowledges an operation.
+    ledger.write_text(json.dumps(row) + "\n")
+    assert (
+        audit.audit_single(ledger, [] if damage == "missing_archive" else [record], 45001)[
+            "acknowledged_operations"
+        ]
+        == 1
+    )
 
 
 def test_zero_acknowledgements_is_not_a_durability_pass(tmp_path: Path) -> None:

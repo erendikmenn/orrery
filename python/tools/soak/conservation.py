@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from .common import acknowledged as is_acknowledged
 from .common import request
 
 
@@ -39,7 +40,7 @@ def ledger_summary(
                 and not (status is None and transport_errors_allowed)
             ) or (status in (429, 503) and (type(retry) is not int or retry <= 0)):
                 violations.append({"req": row["req"], "status": status, "retry_after_s": retry})
-            if status in (202, 409):
+            if is_acknowledged(status):
                 acknowledged.add(str(uuid.UUID(row["ops"][0]["run"])))
     if not requests:
         raise ValueError("empty load ledger")

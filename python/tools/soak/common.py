@@ -25,6 +25,11 @@ PORT_NAMES = (
 )
 
 
+def acknowledged(status: object) -> bool:
+    """Every 2xx acknowledges data, even an unexpected success status."""
+    return isinstance(status, int) and (200 <= status < 300 or status == 409)
+
+
 def now_us() -> int:
     return time.time_ns() // 1000
 

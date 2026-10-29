@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .audit import archives, audit_single, s3_get
-from .common import ROLES, ROOT, Stack, request, write_json
+from .common import ROLES, ROOT, Stack, acknowledged, request, write_json
 
 
 def snapshot(port: int, runs: list[str]) -> dict[str, Any]:
@@ -193,7 +193,9 @@ def run_drill(
             rows = [
                 json.loads(line) for line in (output / "new-ledger.jsonl").read_text().splitlines()
             ]
-            accepted = [op["run"] for row in rows if row["status"] == 202 for op in row["ops"]]
+            accepted = [
+                op["run"] for row in rows if acknowledged(row["status"]) for op in row["ops"]
+            ]
             result["new_audit"] = audit_single(
                 output / "new-ledger.jsonl",
                 archives(ports["ORRERY_S3_PORT"], stack.env["ORRERY_WORKSPACE"]),
@@ -288,7 +290,7 @@ def run_drill(
         rows = [
             json.loads(line) for line in (output / "rolling-ledger.jsonl").read_text().splitlines()
         ]
-        accepted = [op["run"] for row in rows if row["status"] == 202 for op in row["ops"]]
+        accepted = [op["run"] for row in rows if acknowledged(row["status"]) for op in row["ops"]]
         result["rolling_read_count"] = len(snapshot(ports["ORRERY_HTTP_PORT"], accepted))
         result["rolling_audit"] = audit_single(
             output / "rolling-ledger.jsonl",
