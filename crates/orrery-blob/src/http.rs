@@ -4,16 +4,15 @@
 //! in aws-lc-rs and a platform verifier with bundled root certificates
 //! (CDLA-Permissive-2.0, outside the license policy of ADR 0009). This
 //! connector is hyper with rustls on ring and the operating system's root
-//! certificates, the same TLS stack as the Postgres driver. Retries,
+//! certificates, loaded lazily and shared with the LLM client by
+//! `orrery-tls`. HTTP-only stores never access the trust store. Retries,
 //! signing and credentials stay with `object_store`; errors are classified
 //! so that it retries connection failures and timeouts.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use http_body_util::BodyExt as _;
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector as TcpConnector;
 use hyper_util::rt::TokioExecutor;
@@ -22,8 +21,10 @@ use object_store::client::{
     HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpRequestBody,
     HttpResponse, HttpResponseBody, HttpService,
 };
+use orrery_tls::{LazyHttpsConnector, Roots};
 
-/// How long to wait for a TCP (and TLS) connection.
+/// How long to wait for TCP. The response deadline also bounds TLS and
+/// lazy trust loading.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait for a response's headers. Bodies stream without a
 /// deadline, so large downloads are not cut off.
@@ -37,21 +38,11 @@ pub(crate) struct HyperConnector;
 
 impl HttpConnector for HyperConnector {
     fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut tcp = TcpConnector::new();
         tcp.enforce_http(false);
         tcp.set_connect_timeout(Some(CONNECT_TIMEOUT));
         tcp.set_nodelay(true);
-        let https = HttpsConnectorBuilder::new()
-            .with_provider_and_native_roots(provider)
-            .map_err(|source| object_store::Error::Generic {
-                store: "S3",
-                source: Box::new(source),
-            })?
-            .https_or_http()
-            .enable_http1()
-            .enable_http2()
-            .wrap_connector(tcp);
+        let https = LazyHttpsConnector::new(tcp, Roots::Native, true);
         let client = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build(https);
@@ -61,7 +52,7 @@ impl HttpConnector for HyperConnector {
 
 #[derive(Debug)]
 struct HyperService {
-    client: Client<HttpsConnector<TcpConnector>, HttpRequestBody>,
+    client: Client<LazyHttpsConnector<TcpConnector>, HttpRequestBody>,
 }
 
 #[async_trait]

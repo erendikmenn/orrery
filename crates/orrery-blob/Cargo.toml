@@ -16,11 +16,10 @@ futures-util.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-rustls.workspace = true
 hyper-util.workspace = true
 object_store = { workspace = true, features = ["aws-base", "fs", "ring"] }
 orrery-core.workspace = true
-rustls.workspace = true
+orrery-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

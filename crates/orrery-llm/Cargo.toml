@@ -13,11 +13,10 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 # The client: hyper with rustls on ring and the system's root
 # certificates, like the blob store's S3 client.
-hyper-rustls.workspace = true
 hyper-util.workspace = true
 orrery-core.workspace = true
+orrery-tls.workspace = true
 rustls.workspace = true
-rustls-native-certs.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }

@@ -1,0 +1,19 @@
+[package]
+name = "orrery-tls"
+description = "Lazy system trust for orrery's outbound HTTP clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tower-service.workspace = true
+
+[lints]
+workspace = true

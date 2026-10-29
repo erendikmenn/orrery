@@ -21,6 +21,7 @@ orrery-llm = { path = "crates/orrery-llm" }
 orrery-meta = { path = "crates/orrery-meta" }
 orrery-queue = { path = "crates/orrery-queue" }
 orrery-storage = { path = "crates/orrery-storage" }
+orrery-tls = { path = "crates/orrery-tls" }
 
 # Async runtime and HTTP / gRPC
 async-compression = { version = "0.4.51", default-features = false, features = ["tokio", "gzip", "zstd"] }
@@ -39,7 +40,7 @@ hyper-rustls = { version = "0.27.10", default-features = false, features = ["htt
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "tokio"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # The system's root certificates (already used through hyper-rustls),
-# loaded once per process by the LLM client.
+# loaded lazily and shared by outbound HTTP clients.
 rustls-native-certs = "0.8.5"
 prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal"] }

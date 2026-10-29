@@ -10,7 +10,7 @@
 //! logs a body, a header or a key.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -19,10 +19,10 @@ use hyper::header::{
     ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT,
 };
 use hyper::{Method, Request};
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use orrery_core::secret::SecretString;
+use orrery_tls::LazyHttpsConnector;
 use rustls::RootCertStore;
 use url::Url;
 
@@ -110,7 +110,8 @@ impl CallError {
     }
 }
 
-/// The TLS stack could not be set up (no root certificates).
+/// A client configuration error. Native trust loading is deferred to
+/// HTTPS connections and reports [`CallError::Connect`] on failure.
 #[derive(Debug, thiserror::Error)]
 #[error("the LLM client's TLS setup failed: {0}")]
 pub struct TlsSetupError(String);
@@ -118,33 +119,11 @@ pub struct TlsSetupError(String);
 /// The certificates a client trusts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Roots {
-    /// The operating system's root certificates, loaded once per process.
+    /// The operating system's root certificates, loaded on the first HTTPS connection.
     Native,
     /// None: only plain `http://` calls work (tests against a local fake
     /// provider).
     Empty,
-}
-
-/// The system's roots, loaded once per process (loading them is slow,
-/// and the platform calls are not reliable when made concurrently).
-fn native_roots() -> Result<RootCertStore, TlsSetupError> {
-    static NATIVE: OnceLock<Result<RootCertStore, String>> = OnceLock::new();
-    NATIVE
-        .get_or_init(|| {
-            let loaded = rustls_native_certs::load_native_certs();
-            let mut store = RootCertStore::empty();
-            let (added, _) = store.add_parsable_certificates(loaded.certs);
-            if added == 0 {
-                Err(format!(
-                    "no native root CA certificates found ({} errors)",
-                    loaded.errors.len()
-                ))
-            } else {
-                Ok(store)
-            }
-        })
-        .clone()
-        .map_err(TlsSetupError)
 }
 
 /// A call's request.
@@ -163,7 +142,7 @@ pub struct ChatCall<'a> {
 /// The client. Cheap to clone; clones share the connection pool.
 #[derive(Clone, Debug)]
 pub struct LlmClient {
-    client: Client<HttpsConnector<SafeConnector>, Full<Bytes>>,
+    client: Client<LazyHttpsConnector<SafeConnector>, Full<Bytes>>,
     policy: Arc<EgressPolicy>,
     config: LlmConfig,
 }
@@ -186,21 +165,10 @@ impl LlmClient {
         let policy = Arc::new(policy);
         let connector = SafeConnector::new(Arc::clone(&policy), resolver, config.connect_timeout);
         let roots = match roots {
-            Roots::Native => native_roots()?,
-            Roots::Empty => RootCertStore::empty(),
+            Roots::Native => orrery_tls::Roots::Native,
+            Roots::Empty => orrery_tls::Roots::Custom(Arc::new(RootCertStore::empty())),
         };
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|err| TlsSetupError(err.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let https = HttpsConnectorBuilder::new()
-            .with_tls_config(tls)
-            .https_or_http()
-            .enable_http1()
-            .wrap_connector(connector);
+        let https = LazyHttpsConnector::new(connector, roots, false);
         let client = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(32)

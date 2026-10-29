@@ -24,7 +24,7 @@ use bytes::Bytes;
 use orrery_core::secret::SecretString;
 use orrery_llm::{
     CallError, ChatCall, EgressError, EgressPolicy, LlmClient, LlmConfig, Roots, StaticResolver,
-    SystemResolver, reported_usage,
+    reported_usage,
 };
 use url::Url;
 
@@ -91,7 +91,7 @@ async fn provider(seen: Seen) -> SocketAddr {
 /// roots needed).
 fn local_client(config: LlmConfig) -> LlmClient {
     let policy = EgressPolicy::new(&["127.0.0.1".to_owned()], true).unwrap();
-    LlmClient::with_resolver(policy, config, Arc::new(SystemResolver), Roots::Empty).unwrap()
+    LlmClient::new(policy, config).unwrap()
 }
 
 fn call<'a>(
