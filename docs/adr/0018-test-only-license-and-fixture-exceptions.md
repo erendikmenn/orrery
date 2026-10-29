@@ -1,0 +1,51 @@
+# 0018. Test-only dependency and fixture license exceptions
+
+- **Status:** Accepted; amends ADR 0011
+- **Date:** 2026-10-29
+
+## Context
+
+The user approved campaign decision D14 on 2026-10-29. The campaign needs
+numpy and Pillow for test applications and data conversion, plus licensed
+third-party test data. ADR 0009's shipped-code allowlist remains unchanged.
+
+## Decision
+
+- Extend ADR 0011 with package-specific Python exceptions: **numpy / 0BSD**
+  and **Pillow / MIT-CMU**, exclusively in test-only dependency groups.
+  Neither package may enter shipped code through this exception.
+- Recognize dependency groups named `test` and `e2e` as test-only. Determine
+  scope from the locked dependency graph, including transitive dependencies.
+  A dependency reachable from a project's runtime dependencies, optional
+  runtime dependencies, build requirements, or any other group is not
+  test-only. Unknown scope fails closed. Test apps that need the exceptions
+  must put their dependencies in one of these groups; naming a project
+  `test` or placing it in a test directory is insufficient.
+- Allow **CDLA-Permissive-2.0** for downloaded test data only, never as a
+  code-dependency exception or permission to commit that data.
+- Allow **CC-BY-4.0** and **ODC-BY** for committed test fixtures with an
+  accompanying `NOTICE` recording the source URL, author/attribution,
+  license and any modifications. Preserve upstream notices and terms.
+- Keep downloaded datasets out of git. Record their source, revision/hash,
+  license and acquisition instructions in a fixture manifest. Other
+  licenses still require an explicit decision. These permissions do not
+  replace the campaign's PII screening and synthetic-data requirements.
+
+## Consequences
+
+The campaign can exercise data conversion and the admitted agent apps
+without expanding the shipped dependency allowlist. License enforcement
+must distinguish test-only transitive dependencies from dependencies shared
+with production or general development tooling. The implementation follows
+this decision in a separate tooling commit; this ADR does not claim it is
+already enforced. Fixture notices and manifests accompany future fixtures;
+this change adds no third-party data or dependency.
+
+## Alternatives considered
+
+- **Globally allow 0BSD and MIT-CMU.** Rejected: the approval is restricted
+  to two named test dependencies, not all packages or shipped code.
+- **Allow every package in a test directory.** Rejected: directory names do
+  not prove a dependency is absent from the shipped dependency graph.
+- **Keep the previous policy unchanged.** Rejected by the user's decision:
+  it would exclude the approved test applications and converters.

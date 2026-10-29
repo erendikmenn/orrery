@@ -27,6 +27,8 @@ current design as a whole is described in
 | [0016](0016-evaluator-revisions-rules-and-the-rule-scheduler.md) | Evaluator revisions, rules and the rule scheduler | Accepted |
 | [0017](0017-orrery-s-experiment-runner.md) | orrery's experiment runner | Accepted |
 
+| [0018](0018-test-only-license-and-fixture-exceptions.md) | Test-only dependency and fixture license exceptions | Accepted; amends 0011 |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next
