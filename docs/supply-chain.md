@@ -60,3 +60,21 @@ isolated temporary repository, then requires detection in history alone. It
 also checks that diagnostic output contains no token. Scanner integrity and
 environment tests run in ordinary pytest. Initial tree/history scanning took
 3.16 seconds locally, including the gitleaks download.
+
+## Forbidden dependency
+
+`just lint` runs `python/tools/check_dependencies.py` over every tracked or
+untracked, non-ignored dependency declaration in the repository, not a fixed
+workspace list. It rejects case-insensitive `litellm` anywhere on a non-comment
+line, including transitive lock entries, aliases and dependency URLs. Whole
+lines beginning with `#` are policy comments, not declarations. Dependency-file
+symlinks fail rather than redirecting the scan outside the repository.
+
+Covered names include Cargo and Python manifests, `package.json`, all `.lock`
+and `.lockb` files, `*-lock.json/yaml/yml`, requirements/constraints `.txt` and
+`.in` lists, setup files and conda environment manifests. This includes root,
+harness, Python, UI and JS e2e projects and automatically covers future compat
+projects using these formats. Build outputs and installed dependency trees
+remain outside the source scan. A new dependency format must extend the guard
+and its tests before adoption. Image dependency inspection remains a later
+campaign step; this source guard does not claim to inspect container contents.
