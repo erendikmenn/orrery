@@ -164,6 +164,8 @@ pub struct StoredIdentity {
     pub identity: RunIdentity,
     /// A start (LangSmith create) was received for it.
     pub has_start: bool,
+    /// Latest receive time of this immutable identity.
+    pub last_received_at: Timestamp,
     /// The merged `dotted_order`, when one is stored (LangSmith runs).
     pub dotted_order: Option<String>,
 }

@@ -311,6 +311,7 @@ impl Known<'_> {
                     start_time: placement.start_time,
                 },
                 has_start: true,
+                last_received_at: self.request.received_at,
                 dotted_order: placement.dotted_order.clone(),
             })
     }

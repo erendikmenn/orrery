@@ -285,6 +285,7 @@ mod tests {
                 start_time: at("2026-10-27T17:44:24.932511Z"),
             },
             has_start: true,
+            last_received_at: at("2026-10-27T17:44:24.932511Z"),
             dotted_order: dotted,
         }
     }

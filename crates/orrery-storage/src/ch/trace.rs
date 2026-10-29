@@ -9,7 +9,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::read_rows::parse_status;
-use super::runs::unique;
+use super::runs::{IDENTITY_ORDER, unique};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::{MAX_TRACE_LOOKUP, MAX_TRACE_RUNS};
@@ -37,13 +37,16 @@ struct SkeletonReadRow {
     total_cost: Option<i64>,
     model: Option<String>,
     run_count: u64,
+    has_start: u8,
+    last_received_at: i64,
+    identity_conflict: u8,
 }
 
 /// The skeleton columns of `trace_runs` and `traces_runs`, with the
 /// trace's run count.
 const SKELETON_COLUMNS: &str = "trace_id, run_id, parent_run_id, project_id, name, run_type, \
     status, start_time, end_time, latency_ms, dotted_order, total_tokens, total_cost, model, \
-    count() OVER (PARTITION BY trace_id) AS run_count";
+    count() OVER (PARTITION BY trace_id) AS run_count, has_start, last_received_at, identity_conflict";
 
 impl SkeletonReadRow {
     fn into_skeleton(self) -> Result<SkeletonRow, StorageError> {
@@ -61,6 +64,9 @@ impl SkeletonReadRow {
             total_tokens: self.total_tokens,
             total_cost: self.total_cost.map(Usd::from_nanos),
             model: self.model,
+            has_start: self.has_start == 1,
+            last_received_at: Timestamp::from_micros(self.last_received_at),
+            identity_conflict: self.identity_conflict == 1,
         })
     }
 }
@@ -78,8 +84,10 @@ impl ClickHouseStorage {
             .client
             .query_raw(&format!(
                 "SELECT {SKELETON_COLUMNS} \
-                 FROM trace_runs(workspace_id = {{ws:UUID}}, trace_id = {{trace:UUID}}) \
-                 ORDER BY start_time, run_id, has_start DESC, last_received_at DESC \
+                 FROM (SELECT *, count() OVER (PARTITION BY run_id) > 1 AS identity_conflict \
+                   FROM trace_runs(workspace_id = {{ws:UUID}}, trace_id = {{trace:UUID}}) \
+                   ORDER BY {IDENTITY_ORDER} LIMIT 1 BY run_id) \
+                 ORDER BY start_time, run_id \
                  LIMIT {{limit:UInt64}}"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())
@@ -157,8 +165,10 @@ impl ClickHouseStorage {
             .client
             .query_raw(&format!(
                 "SELECT {SKELETON_COLUMNS} \
-                 FROM traces_runs(workspace_id = {{ws:UUID}}, trace_ids = {{traces:Array(UUID)}}) \
-                 ORDER BY trace_id, start_time, run_id, has_start DESC, last_received_at DESC \
+                 FROM (SELECT *, count() OVER (PARTITION BY trace_id, run_id) > 1 AS identity_conflict \
+                   FROM traces_runs(workspace_id = {{ws:UUID}}, trace_ids = {{traces:Array(UUID)}}) \
+                   ORDER BY {IDENTITY_ORDER} LIMIT 1 BY trace_id, run_id) \
+                 ORDER BY trace_id, start_time, run_id \
                  LIMIT {{limit:UInt64}}"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::dotted_order::{DottedOrder, SEGMENT_LEN, segment_text};
 use crate::ids::{ProjectId, RunId, TraceId};
 use crate::rollup::{UsageNode, rollups};
-use crate::run::{RunStatus, RunType};
+use crate::run::{RunStatus, RunType, identity_preference};
 use crate::time::Timestamp;
 use crate::usage::{CostUsage, TokenUsage, Usd, counts_toward_totals};
 
@@ -54,6 +54,12 @@ pub struct SkeletonRow {
     pub total_cost: Option<Usd>,
     /// Model.
     pub model: Option<String>,
+    /// Whether this identity has a normalized start.
+    pub has_start: bool,
+    /// Latest receive time for stable conflicting-identity selection.
+    pub last_received_at: Timestamp,
+    /// Storage may already have selected a winner from conflicting identities.
+    pub identity_conflict: bool,
 }
 
 /// A payload-free run of a trace tree.
@@ -89,6 +95,15 @@ pub struct RunSkeleton {
     pub model: Option<String>,
     /// A parent that is referenced but has not arrived.
     pub placeholder: bool,
+    /// Parent in the rendered spanning forest; stored parent remains separate.
+    #[serde(default)]
+    pub rendered_parent_run_id: Option<RunId>,
+    /// This run is a member of a stored parent cycle.
+    #[serde(default)]
+    pub cycle: bool,
+    /// Multiple immutable identities competed for this run in this trace.
+    #[serde(default)]
+    pub identity_conflict: bool,
 }
 
 /// A trace as a tree of skeletons.
@@ -141,6 +156,9 @@ fn placeholder(
             total_cost: None,
             model: None,
             placeholder: true,
+            rendered_parent_run_id: parent,
+            cycle: false,
+            identity_conflict: false,
         },
         parent,
         stored: None,
@@ -172,9 +190,40 @@ fn skeleton_rollups(rows: &[SkeletonRow]) -> HashMap<RunId, crate::rollup::Rollu
     )
 }
 
+fn selected_rows(trace: TraceId, rows: Vec<SkeletonRow>) -> Vec<SkeletonRow> {
+    let rank = |r: &SkeletonRow| {
+        identity_preference(
+            r.project_id,
+            trace,
+            r.id,
+            r.start_time,
+            r.has_start,
+            r.last_received_at,
+        )
+    };
+    let mut selected: HashMap<RunId, SkeletonRow> = HashMap::new();
+    for mut row in rows {
+        if let Some(kept) = selected.get_mut(&row.id) {
+            let conflict = kept.identity_conflict
+                || row.identity_conflict
+                || (kept.project_id, kept.start_time) != (row.project_id, row.start_time);
+            if rank(&row) > rank(kept) {
+                row.identity_conflict = conflict;
+                *kept = row;
+            } else {
+                kept.identity_conflict = conflict;
+            }
+        } else {
+            selected.insert(row.id, row);
+        }
+    }
+    selected.into_values().collect()
+}
+
 /// Builds the tree of a trace from the skeletons of its stored runs.
 /// `run_count` is the number of stored runs (at least `rows.len()`).
 pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u64) -> TraceTree {
+    let rows = selected_rows(trace_id, rows);
     let totals = Totals::of(&rows);
     let real_count = u64::try_from(rows.len()).unwrap_or(u64::MAX);
     let rolled = skeleton_rollups(&rows);
@@ -217,6 +266,9 @@ pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u6
                     total_cost: rolled.get(&row.id).and_then(|r| r.cost.total_cost),
                     model: row.model,
                     placeholder: false,
+                    rendered_parent_run_id: parent,
+                    cycle: false,
+                    identity_conflict: row.identity_conflict,
                 },
                 parent,
                 stored: stored.map(|s| s.to_text()),
@@ -256,7 +308,10 @@ pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u6
         nodes
             .entry(parent)
             .and_modify(|node| {
-                node.skeleton.start_time = node.skeleton.start_time.min(start_time);
+                if (start_time, project_id) < (node.skeleton.start_time, node.skeleton.project_id) {
+                    node.skeleton.start_time = start_time;
+                    node.skeleton.project_id = project_id;
+                }
             })
             .or_insert_with(|| placeholder(parent, None, project_id, start_time));
     }
@@ -273,8 +328,45 @@ pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u6
     }
 }
 
+/// Find cycles in the parent functional graph in O(nodes + edges), then cut
+/// only the displayed incoming edge of each cycle's smallest member.
+fn break_cycles(nodes: &mut HashMap<RunId, Node>) {
+    let mut done = HashSet::with_capacity(nodes.len());
+    let starts: Vec<_> = nodes.keys().copied().collect();
+    for start in starts {
+        let mut path = Vec::new();
+        let mut positions = HashMap::new();
+        let mut current = Some(start);
+        while let Some(id) = current.filter(|id| nodes.contains_key(id) && !done.contains(id)) {
+            if let Some(&begin) = positions.get(&id) {
+                let Some(cycle) = path.get(begin..) else {
+                    break;
+                };
+                let root = cycle
+                    .iter()
+                    .min_by_key(|id| (nodes[id].skeleton.start_time, **id))
+                    .copied();
+                for member in cycle {
+                    if let Some(node) = nodes.get_mut(member) {
+                        node.skeleton.cycle = true;
+                    }
+                }
+                if let Some(node) = root.and_then(|id| nodes.get_mut(&id)) {
+                    node.parent = None;
+                }
+                break;
+            }
+            positions.insert(id, path.len());
+            path.push(id);
+            current = nodes.get(&id).and_then(|node| node.parent);
+        }
+        done.extend(path);
+    }
+}
+
 /// Orders the nodes depth first and fills depth and `dotted_order`.
 fn flatten(mut nodes: HashMap<RunId, Node>) -> Vec<RunSkeleton> {
+    break_cycles(&mut nodes);
     let sort_key = |nodes: &HashMap<RunId, Node>, id: &RunId| (nodes[id].skeleton.start_time, *id);
     let mut children: HashMap<RunId, Vec<RunId>> = HashMap::new();
     let mut roots: Vec<RunId> = Vec::new();
@@ -289,24 +381,6 @@ fn flatten(mut nodes: HashMap<RunId, Node>) -> Vec<RunSkeleton> {
     }
     for list in children.values_mut() {
         list.sort_by_key(|id| sort_key(&nodes, id));
-    }
-    roots.sort_by_key(|id| sort_key(&nodes, id));
-
-    // Nodes on a parent cycle are not reachable from a root: the earliest
-    // unreachable node of each cycle becomes a root too.
-    let mut visited: HashSet<RunId> = HashSet::with_capacity(nodes.len());
-    walk(&roots, &children, &mut visited, |_, _| {});
-    while visited.len() < nodes.len() {
-        let Some(next) = nodes
-            .keys()
-            .filter(|id| !visited.contains(*id))
-            .min_by_key(|id| sort_key(&nodes, id))
-            .copied()
-        else {
-            break;
-        };
-        walk(&[next], &children, &mut visited, |_, _| {});
-        roots.push(next);
     }
     roots.sort_by_key(|id| sort_key(&nodes, id));
 
@@ -363,6 +437,7 @@ fn flatten(mut nodes: HashMap<RunId, Node>) -> Vec<RunSkeleton> {
         }
         node.skeleton.dotted_order = path;
         node.skeleton.depth = depth;
+        node.skeleton.rendered_parent_run_id = parents_in_tree.get(&id).copied().flatten();
         runs.push(node.skeleton);
     }
     runs
@@ -456,6 +531,9 @@ mod tests {
             total_tokens: None,
             total_cost: None,
             model: None,
+            has_start: true,
+            last_received_at: Timestamp::from_micros(0),
+            identity_conflict: false,
         }
     }
 
@@ -561,6 +639,66 @@ mod tests {
         );
         assert_eq!(tree.runs.len(), 3);
         assert_eq!(ids(&tree), [(2, 0, false), (1, 1, false), (3, 0, false)]);
+    }
+
+    #[test]
+    fn cycle_repair_keeps_early_tails_under_the_smallest_cycle_member() {
+        let rows = vec![
+            row(1, Some(2), 20),
+            row(2, Some(1), 10),
+            row(3, Some(1), 0),
+            row(4, Some(4), 30),
+        ];
+        for mut order in [rows.clone(), rows.into_iter().rev().collect()] {
+            for _ in 0..order.len() {
+                let tree = build_trace_tree(trace(), order.clone(), 4);
+                assert_eq!(
+                    ids(&tree),
+                    [(2, 0, false), (1, 1, false), (3, 2, false), (4, 0, false)]
+                );
+                assert_eq!(
+                    tree.runs.iter().map(|r| r.cycle).collect::<Vec<_>>(),
+                    [true, true, false, true]
+                );
+                assert_eq!(tree.runs[0].parent_run_id, Some(id(1)));
+                assert_eq!(tree.runs[0].rendered_parent_run_id, None);
+                assert_eq!(tree.runs[2].rendered_parent_run_id, Some(id(1)));
+                assert_eq!(tree.runs[3].parent_run_id, Some(id(4)));
+                assert_eq!(tree.runs[3].rendered_parent_run_id, None);
+                order.rotate_left(1);
+            }
+        }
+    }
+
+    #[test]
+    fn identity_selection_precedes_totals_and_is_independent_of_row_order() {
+        let mut winner = row(2, Some(1), 20);
+        winner.run_type = Some(RunType::from("llm"));
+        winner.total_tokens = Some(3);
+        let mut tied = winner.clone();
+        tied.project_id = ProjectId::from_uuid(Uuid::from_u128(100));
+        tied.start_time = tied.start_time.saturating_add_micros(-10);
+        tied.total_tokens = Some(50);
+        let mut late = winner.clone();
+        late.project_id = ProjectId::from_uuid(Uuid::from_u128(101));
+        late.has_start = false;
+        late.last_received_at = Timestamp::from_micros(100);
+        late.total_tokens = Some(90);
+        let rows = vec![late, tied, row(1, None, 0), winner];
+        let expected = build_trace_tree(trace(), rows.clone(), 2);
+        assert_eq!(expected.total_tokens, Some(3));
+        assert_eq!(expected.runs[0].total_tokens, Some(3));
+        assert!(expected.runs[1].identity_conflict);
+        assert_eq!(
+            expected.runs[1].project_id,
+            ProjectId::from_uuid(Uuid::from_u128(99))
+        );
+        for mut order in [rows.clone(), rows.into_iter().rev().collect()] {
+            for _ in 0..order.len() {
+                assert_eq!(build_trace_tree(trace(), order.clone(), 2), expected);
+                order.rotate_left(1);
+            }
+        }
     }
 
     #[test]
