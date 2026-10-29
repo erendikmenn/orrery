@@ -327,19 +327,16 @@ pub async fn delete_tag(
     Path((dataset_id, tag)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let id: DatasetId = path_id(&dataset_id, "dataset")?;
+    let datasets = state.meta().datasets();
     // A name no tag can have (a control character, NUL among them) names
     // no tag.
-    if check_tag("tag", &tag).is_err() {
-        return Err(ApiError::not_found("tag"));
+    if check_tag("tag", &tag).is_ok() && datasets.delete_tag(tenant.scope(), id, &tag).await? {
+        return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    if state
-        .meta()
-        .datasets()
-        .delete_tag(tenant.scope(), id, &tag)
+    // Only on the failure path: name what is missing.
+    datasets
+        .get(tenant.scope(), id)
         .await?
-    {
-        Ok(StatusCode::NO_CONTENT.into_response())
-    } else {
-        Err(ApiError::not_found("tag"))
-    }
+        .ok_or_else(|| ApiError::not_found("dataset"))?;
+    Err(ApiError::not_found("tag"))
 }

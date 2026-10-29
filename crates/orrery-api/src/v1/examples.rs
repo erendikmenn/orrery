@@ -68,19 +68,24 @@ fn version_ref(params: &QueryParams) -> Result<VersionRef, ApiError> {
     Ok(at)
 }
 
-/// The version `at` names in `dataset`: 404 for an unknown version or tag.
+/// The version `at` names in `dataset`: 404 for an unknown version or
+/// tag, and "dataset not found" when the dataset itself is not a live
+/// dataset of the workspace (as every other dataset route says).
 async fn resolve(
     state: &AppState,
     scope: &WorkspaceScope,
     dataset: DatasetId,
     at: &VersionRef,
 ) -> Result<ResolvedVersion, ApiError> {
-    state
-        .meta()
-        .datasets()
-        .resolve(scope, dataset, at)
-        .await?
-        .ok_or_else(|| ApiError::not_found("dataset version"))
+    let datasets = state.meta().datasets();
+    if let Some(version) = datasets.resolve(scope, dataset, at).await? {
+        return Ok(version);
+    }
+    // Only on the failure path: name what is missing.
+    if datasets.get(scope, dataset).await?.is_none() {
+        return Err(ApiError::not_found("dataset"));
+    }
+    Err(ApiError::not_found("dataset version"))
 }
 
 /// `Example`s with their values.

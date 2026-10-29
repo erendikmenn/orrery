@@ -1395,6 +1395,29 @@ async fn datasets_of_another_workspace_are_not_found() {
     ] {
         let answer = send(&router, request(method.clone(), &uri, other, body.as_ref())).await;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {uri}");
+        // Every dataset route names the dataset, never a version or an
+        // example of it, so another workspace's ids say nothing more.
+        assert_eq!(
+            answer.body["error"]["message"], "dataset not found",
+            "{method} {uri}"
+        );
+    }
+    // An unknown dataset reads the same in the dataset's own workspace.
+    let unknown = format!("/api/v1/datasets/{}", uuid::Uuid::now_v7());
+    for (method, uri) in [
+        (Method::GET, format!("{unknown}/examples/{example}")),
+        (Method::DELETE, format!("{unknown}/examples/{example}")),
+        (
+            Method::GET,
+            format!("{unknown}/examples/{example}/attachments/a"),
+        ),
+    ] {
+        let answer = send(&router, request(method.clone(), &uri, key, None)).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(
+            answer.body["error"]["message"], "dataset not found",
+            "{method} {uri}"
+        );
     }
     let listed = send(
         &router,
