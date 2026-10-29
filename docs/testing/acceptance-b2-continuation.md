@@ -1353,3 +1353,19 @@ Python ruff check, ruff format --check, mypy; Rust fmt check, workspace clippy
 with -D warnings, workspace tests; and `just registry`: passed.
 `uv run --directory python pytest`: 411 passed, 1 platform skip,
 177 e2e deselected, 5 strict expected failures. Importlib collection: 594.
+
+## Batch 50: local workspace selection
+
+A real-store API test creates the same project name in the default workspace
+and a selected workspace of the default organization, checking each persisted
+workspace ID. Foreign, unknown and malformed workspace headers refuse a write
+with shaped errors; default project readback is unchanged and excludes the
+refused name.
+
+Newly both-polarity P0 criterion (1; cumulative 192): API-016.
+P0: 50 positive-only, 17 negative-only, 304 both, 37 none.
+P1 remains 100/22/61/106.
+Rust fmt check, workspace clippy with -D warnings, workspace tests and
+`just registry`: passed.
+`scripts/test-integration.sh acceptance_local_workspace`: 1 passed.
+No product finding.
