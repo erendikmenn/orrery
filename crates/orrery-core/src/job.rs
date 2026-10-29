@@ -237,6 +237,11 @@ pub struct TraceGrant {
     pub trace_id: TraceId,
     /// The project every run of it names.
     pub project: ProjectGrant,
+    /// The only reference example its runs may name (an experiment's
+    /// target job, `docs/adr/0017-orrery-s-experiment-runner.md`); none
+    /// may name one when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_example_id: Option<ExampleId>,
 }
 
 /// The LLM a job may call through the proxy.
@@ -727,6 +732,7 @@ mod tests {
             trace: Some(TraceGrant {
                 trace_id: TraceId::new_v7(),
                 project: ProjectGrant::Name("evaluators".to_owned()),
+                reference_example_id: None,
             }),
             ..JobGrants::default()
         };
@@ -757,6 +763,8 @@ mod tests {
             serde_json::json!({"name": "evaluators"})
         );
         assert!(json.get("llm").is_none());
+        // A grant without a reference example reads as it did before.
+        assert!(json["trace"].get("reference_example_id").is_none());
         let back: JobGrants = serde_json::from_value(json).unwrap();
         assert_eq!(back, grants);
         assert!(serde_json::from_str::<JobGrants>(r#"{"anything": 1}"#).is_err());

@@ -210,6 +210,7 @@ async fn job_keys_act_only_within_their_grants_and_lease() {
         trace: Some(TraceGrant {
             trace_id: evaluator_trace,
             project: ProjectGrant::Name("evaluators".to_owned()),
+            reference_example_id: None,
         }),
         feedback_runs: vec![run],
         llm: None,
@@ -341,7 +342,10 @@ async fn job_keys_act_only_within_their_grants_and_lease() {
     let foreign = root_run(RunId::new_v7(), start, "evaluators", "x", "chain");
     let mut elsewhere = own.clone();
     elsewhere["session_name"] = json!("app");
-    for posts in [vec![foreign], vec![elsewhere]] {
+    // Its grant names no reference example: its runs may name none.
+    let mut referencing = own.clone();
+    referencing["reference_example_id"] = json!(example);
+    for posts in [vec![foreign], vec![elsewhere], vec![referencing]] {
         let answer = batch(&router, &key, posts).await;
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
     }
@@ -440,5 +444,70 @@ async fn a_job_key_of_another_workspace_finds_nothing() {
     )
     .await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn an_experiment_targets_key_writes_runs_of_its_reference_example_only() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (_, _, _, example) = setup(&f, &router).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "default")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let idempotency = "experiment:e:example:x:rep:1";
+    let root = RunId::for_job(idempotency);
+    let mut job = NewJob::new(JobKind::new("run_experiment_target").unwrap(), idempotency);
+    job.grants = JobGrants {
+        trace: Some(TraceGrant {
+            trace_id: TraceId::from_uuid(root.as_uuid()),
+            project: ProjectGrant::Id(project),
+            reference_example_id: Some(example.parse().unwrap()),
+        }),
+        ..JobGrants::default()
+    };
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+    let token = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let body = json!({"worker_id": "w", "kinds": ["run_experiment_target"], "wait_seconds": 0});
+    let leased = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/worker/jobs/lease",
+            Some(token.token.expose()),
+            Some(&body),
+        ),
+    )
+    .await;
+    let key = leased.body["jobs"][0]["job_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut own = root_run(root, ago(5), "default", "target", "chain");
+    own["session_id"] = json!(project);
+    own.as_object_mut().unwrap().remove("session_name");
+    let mut foreign = own.clone();
+    foreign["reference_example_id"] = json!(uuid::Uuid::now_v7());
+    let answer = batch(&router, &key, vec![foreign]).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    own["reference_example_id"] = json!(example);
+    let answer = batch(&router, &key, vec![own]).await;
+    assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+    let stored = f.ch.storage.clone();
+    let detail = orrery_storage::Storage::get_run(&stored, &f.scope, root, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        detail.summary.reference_example_id.map(|e| e.to_string()),
+        Some(example)
+    );
     f.drop().await;
 }

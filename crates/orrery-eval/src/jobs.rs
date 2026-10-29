@@ -247,6 +247,7 @@ pub fn evaluate_run(
         trace: Some(TraceGrant {
             trace_id: TraceId::from_uuid(evaluator_run.as_uuid()),
             project: ProjectGrant::Name(EVALUATORS_PROJECT.to_owned()),
+            reference_example_id: None,
         }),
         feedback_runs: if origin.dry_run {
             Vec::new()

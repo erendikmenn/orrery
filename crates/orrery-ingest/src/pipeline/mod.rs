@@ -375,7 +375,8 @@ impl Ingest {
 }
 
 /// Whether a job key may write `candidate`: an operation of the granted
-/// trace naming the granted project, without attachments.
+/// trace naming the granted project, no reference example other than the
+/// granted one, without attachments.
 fn check_job_trace(grant: &TraceGrant, candidate: &Candidate) -> Result<(), IngestError> {
     let head = &candidate.head;
     let in_trace = head.trace_id == Some(grant.trace_id)
@@ -395,6 +396,15 @@ fn check_job_trace(grant: &TraceGrant, candidate: &Candidate) -> Result<(), Inge
     if !in_project {
         return Err(IngestError::Forbidden(
             "a run that does not name the job's project",
+        ));
+    }
+    if candidate
+        .fields
+        .reference_example_id
+        .is_some_and(|example| grant.reference_example_id != Some(example))
+    {
+        return Err(IngestError::Forbidden(
+            "a run that names another reference example",
         ));
     }
     if !candidate.attachments.is_empty() {
