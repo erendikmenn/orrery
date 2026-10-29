@@ -435,6 +435,79 @@ impl<'a> Projects<'a> {
         row.map(TryInto::try_into).transpose()
     }
 
+    /// The live experiments of dataset `dataset_id`, at most `limit`, the
+    /// most recently created first (what a dataset rule follows).
+    pub async fn experiments_of(
+        &self,
+        scope: &WorkspaceScope,
+        dataset_id: DatasetId,
+        limit: usize,
+    ) -> Result<Vec<ProjectId>, MetaError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM projects \
+             WHERE workspace_id = $1 AND reference_dataset_id = $2 AND deleted_at IS NULL \
+             ORDER BY created_at DESC, id DESC LIMIT $3",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(dataset_id.as_uuid())
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(self.pool)
+        .await?;
+        Ok(ids.into_iter().map(ProjectId::from_uuid).collect())
+    }
+
+    /// The live experiment of dataset `dataset_id` with the smallest id
+    /// after `after` (a backfill walks them in id order).
+    pub async fn next_experiment(
+        &self,
+        scope: &WorkspaceScope,
+        dataset_id: DatasetId,
+        after: Option<ProjectId>,
+    ) -> Result<Option<ProjectId>, MetaError> {
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM projects \
+             WHERE workspace_id = $1 AND reference_dataset_id = $2 AND deleted_at IS NULL \
+               AND ($3::uuid IS NULL OR id > $3) \
+             ORDER BY id LIMIT 1",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(dataset_id.as_uuid())
+        .bind(after.map(|id| id.as_uuid()))
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(id.map(ProjectId::from_uuid))
+    }
+
+    /// The dataset and version of each experiment among `ids` (at most
+    /// 10,000); other projects are absent.
+    pub async fn experiment_datasets(
+        &self,
+        scope: &WorkspaceScope,
+        ids: &[ProjectId],
+    ) -> Result<std::collections::HashMap<ProjectId, (DatasetId, Option<i64>)>, MetaError> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let ids: Vec<Uuid> = ids.iter().take(10_000).map(ProjectId::as_uuid).collect();
+        let rows: Vec<(Uuid, Uuid, Option<i64>)> = sqlx::query_as(
+            "SELECT id, reference_dataset_id, reference_dataset_version FROM projects \
+             WHERE workspace_id = $1 AND id = ANY($2) AND reference_dataset_id IS NOT NULL",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&ids)
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, dataset, version)| {
+                (
+                    ProjectId::from_uuid(id),
+                    (DatasetId::from_uuid(dataset), version),
+                )
+            })
+            .collect())
+    }
+
     /// The live project named `name`.
     pub async fn get_by_name(
         &self,

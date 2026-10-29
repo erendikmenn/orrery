@@ -1,7 +1,8 @@
 //! Metadata store.
 //!
 //! Organizations, workspaces, projects, API keys, feedback configs,
-//! datasets and their versioned examples, evaluators, rules, annotation
+//! datasets and their versioned examples, evaluators and their revisions,
+//! evaluator rules (and the scheduler's leadership lock), annotation
 //! queues and provider credentials, stored in Postgres with versioned
 //! migrations. The job queue's tables live in the
 //! same migration sequence (`orrery-queue` owns the queue logic, not its
@@ -29,13 +30,16 @@ mod credentials;
 pub mod cursor;
 mod datasets;
 mod error;
+mod evaluators;
 mod examples;
 mod feedback_configs;
 mod json;
+mod leader;
 mod model_prices;
 pub mod notify;
 mod projects;
 mod rows;
+mod rules;
 mod store;
 mod tenancy;
 #[cfg(feature = "testing")]
@@ -57,6 +61,10 @@ pub use datasets::{
     Datasets, NewDataset, ResolvedVersion,
 };
 pub use error::MetaError;
+pub use evaluators::{
+    EVALUATOR_CREDENTIAL_CONSTRAINT, EVALUATOR_NAME_CONSTRAINT, Evaluator, EvaluatorRevision,
+    EvaluatorWrite, Evaluators,
+};
 pub use examples::{
     DatasetWrite, Example, ExampleChange, ExampleFilter, ExamplePaging, ExamplePreview,
     ExampleUpdate, ExampleValue, Examples, KeptAttachments, MAX_EXAMPLE_LOOKUP,
@@ -66,6 +74,7 @@ pub use feedback_configs::{
     FEEDBACK_CONFIG_IN_USE_CONSTRAINT, FeedbackConfigFilter, FeedbackConfigs,
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
 };
+pub use leader::{LeaderLock, RULE_SCHEDULER_LOCK};
 pub use model_prices::{
     MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,
 };
@@ -75,6 +84,10 @@ pub use projects::{
     PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,
     PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project, ProjectFilter, ProjectKind,
     ProjectUpdate, Projects,
+};
+pub use rules::{
+    Backfill, BackfillStatus, EvaluatorRules, RULE_DATASET_CONSTRAINT, RULE_EVALUATOR_CONSTRAINT,
+    RULE_PROJECT_CONSTRAINT, Rule, RuleFilter, RuleWrite, ScanPass,
 };
 pub use store::{MetaStore, PoolStats};
 pub use tenancy::{
@@ -138,7 +151,7 @@ mod tests {
     #[test]
     fn migrations_are_embedded_in_order() {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());
         }

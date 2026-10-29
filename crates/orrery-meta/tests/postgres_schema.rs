@@ -157,6 +157,7 @@ async fn migrations_apply_to_a_fresh_database() {
             "dataset_version_tags",
             "dataset_versions",
             "datasets",
+            "evaluator_revisions",
             "evaluator_rules",
             "evaluators",
             "example_revisions",

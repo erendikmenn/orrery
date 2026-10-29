@@ -6,10 +6,12 @@ use crate::api_keys::ApiKeys;
 use crate::credentials::ProviderCredentials;
 use crate::datasets::Datasets;
 use crate::error::MetaError;
+use crate::evaluators::Evaluators;
 use crate::examples::Examples;
 use crate::feedback_configs::FeedbackConfigs;
 use crate::model_prices::ModelPrices;
 use crate::projects::Projects;
+use crate::rules::EvaluatorRules;
 use crate::tenancy::{Organizations, Workspaces};
 use crate::worker_tokens::WorkerTokens;
 
@@ -110,5 +112,15 @@ impl MetaStore {
     /// Dataset examples.
     pub const fn examples(&self) -> Examples<'_> {
         Examples::new(&self.pool)
+    }
+
+    /// Evaluators and their revisions.
+    pub const fn evaluators(&self) -> Evaluators<'_> {
+        Evaluators::new(&self.pool)
+    }
+
+    /// Evaluator rules.
+    pub const fn evaluator_rules(&self) -> EvaluatorRules<'_> {
+        EvaluatorRules::new(&self.pool)
     }
 }
