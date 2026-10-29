@@ -9,8 +9,11 @@ import subprocess
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import httpx
+
+from orrery_oracle.model.canonical import Json
 from orrery_oracle.report.render_html import render as render_html
 from orrery_oracle.report.trace_report import TraceReport, compare
 
@@ -33,6 +36,28 @@ MACHINES: dict[str, Any] = {
 }
 
 
+def exception_chain(exc: BaseException) -> list[dict[str, Any]]:
+    """Retain types and OS error numbers, never credential-bearing exception text."""
+    pending = [exc]
+    seen: set[int] = set()
+    result: list[dict[str, Any]] = []
+    while pending and len(result) < 16:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        item: dict[str, Any] = {"type": type(error).__name__}
+        if isinstance(error, OSError) and type(error.errno) is int:
+            item["errno"] = error.errno
+        result.append(item)
+        for related in (error.__cause__, error.__context__):
+            if related is not None:
+                pending.append(related)
+        if isinstance(error, BaseExceptionGroup):
+            pending.extend(error.exceptions)
+    return result
+
+
 def execute(
     endpoint: str, name: str, seed: int, plan: list[dict[str, Any]]
 ) -> tuple[Context, str | None]:
@@ -49,8 +74,14 @@ def execute(
         failure = re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "<id>", str(exc))
     except Exception as exc:
         # Retain model/driver failures too, without exception text that might hold credentials.
-        failure = "model/driver exception: " + type(exc).__name__
-        c.checks.append(compare(0, "sequence completes", type(exc).__name__, note=failure))
+        transport = isinstance(exc, httpx.HTTPError)
+        failure = ("transport exception: " if transport else "model/driver exception: ") + type(
+            exc
+        ).__name__
+        c.error_info = exception_chain(exc)
+        c.checks.append(
+            compare(1 if transport else 0, "sequence completes", type(exc).__name__, note=failure)
+        )
     finally:
         try:
             if hasattr(machine, "cleanup"):
@@ -98,9 +129,10 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=STATE / "domains")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--minimize", action="store_true")
+    parser.add_argument("--max-failures", type=int, default=10)
     args = parser.parse_args()
-    if args.sequences < 1 or args.workers < 1:
-        parser.error("sequences and workers must be positive")
+    if args.sequences < 1 or args.workers < 1 or args.max_failures < 1:
+        parser.error("sequences, workers and max-failures must be positive")
     dirty = subprocess.run(
         ["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True
     ).stdout.strip()
@@ -116,6 +148,7 @@ def main() -> None:
     coverage: Counter[str] = Counter()
     signatures: dict[str, Any] = {}
     records: list[Any] = []
+    aborted = False
 
     def run(index: int) -> tuple[Context, str | None, list[dict[str, Any]]]:
         seed = args.seed + index
@@ -139,19 +172,22 @@ def main() -> None:
             )
             future = finished.pop()
             pending.update(finished)
-            if (index := next(indices, None)) is not None:
+            if not aborted and (index := next(indices, None)) is not None:
                 pending.add(pool.submit(run, index))
             c, failure, plan = future.result()
             totals["sequences"] += 1
             totals["requests"] += len(c.log)
             totals["checks"] += len(c.checks)
             totals["failed" if failure else "known_divergence" if c.known else "passed"] += 1
+            if totals["failed"] >= args.max_failures:
+                aborted = True
             coverage.update(c.coverage)
             record = {
                 "seed": c.seed,
                 "workspace": c.workspace,
                 "failure": failure,
                 "known_findings": sorted(c.known),
+                "exception_chain": c.error_info,
                 "requests": len(c.log),
                 "checks": len(c.checks),
             }
@@ -180,6 +216,7 @@ def main() -> None:
                     lane="local-w3",
                     commit=commit,
                     spec_refs=(MACHINES[args.machine].spec,),
+                    policies={"exception_chain": cast(Json, c.error_info)},
                 )
                 (directory / "trace-report.json").write_text(
                     json.dumps(report.to_json(), indent=2) + "\n"
@@ -193,7 +230,7 @@ def main() -> None:
                     )
                     signatures[failure] = {
                         "seed": c.seed,
-                        "classification": "model bug" if "exception:" in failure else "untriaged",
+                        "classification": "untriaged",
                         "actions": shortest,
                         "minimized": args.minimize,
                     }
@@ -201,6 +238,8 @@ def main() -> None:
                 print(json.dumps(dict(totals)), flush=True)
             summary = {
                 "machine": args.machine,
+                "requested_sequences": args.sequences,
+                "stopped_after_failure_limit": aborted,
                 "commit": commit,
                 "provenance": {
                     "clean_tree_at_start": True,

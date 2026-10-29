@@ -210,3 +210,80 @@ def test_retry_clock_crossing_deadline_never_sleeps_negative(monkeypatch):
         assert delays == [0]
     finally:
         context.close()
+
+
+def test_exception_chain_retains_errno_without_messages():
+    import errno
+    import json
+
+    import httpx
+
+    try:
+        try:
+            raise OSError(errno.EMFILE, "must-not-appear")
+        except OSError as cause:
+            raise httpx.ConnectError("must-not-appear") from cause
+    except httpx.ConnectError as exc:
+        chain = runner.exception_chain(exc)
+    assert {"type": "OSError", "errno": errno.EMFILE} in chain
+    assert "must-not-appear" not in json.dumps(chain)
+
+
+def test_failure_budget_drains_inflight_work_without_scheduling_the_whole_run(
+    tmp_path, monkeypatch
+):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    import pytest
+
+    class Unavailable:
+        spec = "data-model.md#2-tenancy-keys"
+
+        def __init__(self, context):
+            self.c = context
+
+        @staticmethod
+        def plan(context, steps):
+            return []
+
+        def setup(self):
+            self.c.check("unavailable", True, False)
+
+    monkeypatch.setitem(runner.MACHINES, "unavailable", Unavailable)
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    binary = tmp_path / "target/debug/orrery"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"unit fixture")
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda args, **kwargs: SimpleNamespace(
+            stdout="fixture-commit" if args[1] == "rev-parse" else ""
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "runner",
+            "unavailable",
+            "--sequences",
+            "100",
+            "--workers",
+            "2",
+            "--max-failures",
+            "1",
+            "--output",
+            str(tmp_path / "output"),
+        ],
+    )
+    with pytest.raises(SystemExit) as result:
+        runner.main()
+    assert result.value.code == 1
+    summary = json.loads((tmp_path / "output/summary.json").read_text())
+    assert summary["stopped_after_failure_limit"]
+    assert summary["requested_sequences"] == 100
+    assert 1 <= summary["counts"]["sequences"] <= 5
+    assert summary["counts"]["failed"] == summary["counts"]["sequences"]

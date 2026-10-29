@@ -32,6 +32,7 @@ class Context:
         self.checks: list[LayerCheck] = []
         self.coverage: dict[str, int] = {}
         self.known: set[str] = set()
+        self.error_info: list[dict[str, Any]] = []
         self.secrets: set[str] = set()
         self.project = ""
         self.run_id = str(UUID(int=self.random.getrandbits(128), version=4))
@@ -83,7 +84,24 @@ class Context:
         )
         request.read()
         sent = time.time_ns() // 1000
-        response = self.client.send(request)
+        record: dict[str, Any] = {
+            "method": method,
+            "path": path,
+            "workspace": scope,
+            "role": role,
+            "body_base64": base64.b64encode(request.content).decode(),
+            "content_type": request.headers.get("content-type"),
+            "sent_us": sent,
+            "acked_us": None,
+            "status": None,
+            "response": None,
+        }
+        self.log.append(record)
+        try:
+            response = self.client.send(request)
+        except httpx.HTTPError as exc:
+            record.update(failed_us=time.time_ns() // 1000, transport_error=type(exc).__name__)
+            raise
         acked = time.time_ns() // 1000
         answer: Any
         try:
@@ -102,20 +120,7 @@ class Context:
                 os.environ[secret_name] = job.pop("job_key")
                 self.secrets.add(secret_name)
                 job["secret_role"] = secret_name
-        self.log.append(
-            {
-                "method": method,
-                "path": path,
-                "workspace": scope,
-                "role": role,
-                "body_base64": base64.b64encode(request.content).decode(),
-                "content_type": request.headers.get("content-type"),
-                "sent_us": sent,
-                "acked_us": acked,
-                "status": response.status_code,
-                "response": answer,
-            }
-        )
+        record.update(acked_us=acked, status=response.status_code, response=answer)
         self.check(method + " " + path.split("?")[0] + " status", status, response.status_code, 1)
         return answer
 

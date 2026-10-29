@@ -49,3 +49,36 @@ def test_key_response_is_redacted_before_recording(monkeypatch):
         assert answer["secret_role"] == "ORACLE_KEY_synthetic"
     finally:
         context.close()
+
+
+def test_failed_transport_keeps_attempt_without_authentication(monkeypatch):
+    import json
+
+    import httpx
+    import pytest
+    from orrery_oracle_live.domains.common import Context
+
+    def unavailable(request):
+        raise httpx.ConnectError("synthetic outage", request=request)
+
+    context = Context("http://oracle.invalid", 1)
+    context.client.close()
+    context.client = httpx.Client(
+        base_url="http://oracle.invalid",
+        trust_env=False,
+        transport=httpx.MockTransport(unavailable),
+    )
+    monkeypatch.setenv("ORACLE_TEST_ROLE", "not-a-real-key")
+    try:
+        with pytest.raises(httpx.ConnectError, match="synthetic outage"):
+            context.request(
+                "POST", "/api/v1/workspaces", {"name": "attempt"}, role="ORACLE_TEST_ROLE"
+            )
+        assert len(context.log) == 1
+        assert context.log[0]["path"] == "/api/v1/workspaces"
+        assert context.log[0]["status"] is None
+        assert context.log[0]["failed_us"] >= context.log[0]["sent_us"]
+        assert "not-a-real-key" not in json.dumps(context.log)
+        assert "Authorization" not in json.dumps(context.log)
+    finally:
+        context.close()
