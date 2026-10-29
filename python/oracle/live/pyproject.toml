@@ -1,0 +1,43 @@
+[project]
+name = "orrery-oracle-live"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "orrery-oracle",
+    "httpx==0.28.1",
+    "hypothesis>=6.170",
+    "asyncpg>=0.32",
+    "opentelemetry-proto==1.45.1",
+]
+
+[project.scripts]
+orrery-oracle-live = "orrery_oracle_live.cli:main"
+
+[tool.uv.workspace]
+members = []
+
+[tool.uv.sources]
+orrery-oracle = { path = "..", editable = true }
+
+[dependency-groups]
+dev = ["pytest>=9.1.1", "mypy>=2.4.0", "ruff>=0.17.3", "types-protobuf>=7"]
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orrery_oracle_live"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*", "opentelemetry.proto.*", "hypothesis.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-markers"]
