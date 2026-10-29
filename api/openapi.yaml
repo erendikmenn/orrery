@@ -3696,6 +3696,14 @@ components:
           $ref: '#/components/schemas/NextCursor'
 
     StatsBucket:
+      description: >-
+        Dense UTC Unix-epoch-aligned buckets for each interval intersecting
+        [from,to), including before the epoch. The first/last bucket start
+        names the full aligned interval; measurements are clipped to the
+        requested half-open range. Empty buckets have zero run/error/token
+        counts and null error rate, latency/first-token quantiles and costs.
+        Totals aggregate the selected runs directly: additive fields sum;
+        rates and percentiles are recomputed, never summed from buckets.
       type: object
       required: [start, run_count, error_count]
       properties:

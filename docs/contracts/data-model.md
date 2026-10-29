@@ -1241,3 +1241,13 @@ sample across the selected range, not an aggregate of bucket percentiles.
 This accepted change replaces the prior ClickHouse-specific deterministic
 reservoir at rollout; existing events and archive mappings do not change.
 See [ADR 0027](../adr/0027-portable-quantile-sampling.md).
+
+### Statistics bucket boundaries
+
+Stats return every UTC Unix-epoch-aligned interval intersecting `[from,to)`,
+including pre-epoch intervals. Bucket `start` is its true aligned boundary;
+partial first/last buckets include only runs in the requested range. Empty
+buckets have zero run, error and token counts, with null error rate, quantiles
+and costs. Totals sum additive fields but recompute rates and quantiles over
+all selected runs. An open-only bucket has null latency quantiles; usage still
+counts model runs under the usual root/count policy.
