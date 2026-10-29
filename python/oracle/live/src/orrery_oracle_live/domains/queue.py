@@ -90,7 +90,7 @@ class QueueMachine:
                 c.hit("job-grant-check")
             else:
                 operation = mode if mode in ("heartbeat", "complete") else "fail"
-                retryable = mode == "retryable"
+                retryable = mode == "retryable" and model.attempts <= 2
                 model.transition(
                     operation, worker="oracle-script", attempt=model.attempts, retryable=retryable
                 )

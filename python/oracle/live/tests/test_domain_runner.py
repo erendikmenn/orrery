@@ -1,0 +1,49 @@
+"""Failure preservation and shrinking are tested independently of the service."""
+
+from orrery_oracle_live.domains import runner
+from orrery_oracle_live.domains.common import Context
+
+
+def test_numeric_score_comparison_uses_json_arrays():
+    context = Context("http://oracle.invalid", 1)
+    try:
+        context.check("score", [["id", 1]], [["id", 1.0]])
+        assert context.checks[-1].status == "pass"
+    finally:
+        context.close()
+
+
+def test_driver_exception_is_reported_without_exception_payload(monkeypatch):
+    class BrokenMachine:
+        def __init__(self, context):
+            pass
+
+        def setup(self):
+            raise ValueError("must never be copied into reports")
+
+    monkeypatch.setitem(runner.MACHINES, "broken", BrokenMachine)
+    context, failure = runner.execute("http://oracle.invalid", "broken", 1, [])
+    assert failure == "model/driver exception: ValueError"
+    assert context.checks[0].status == "fail"
+    assert "must never" not in str(context.checks)
+
+
+def test_minimization_reexecutes_fresh_contexts(monkeypatch):
+    class SequenceMachine:
+        def __init__(self, context):
+            self.c = context
+            self.ready = False
+
+        def setup(self):
+            pass
+
+        def step(self, action):
+            if action["mode"] == "setup":
+                self.ready = True
+            elif action["mode"] == "fail" and self.ready:
+                self.c.check("invariant", True, False)
+
+    monkeypatch.setitem(runner.MACHINES, "sequence", SequenceMachine)
+    plan = [{"mode": "noise"}, {"mode": "setup"}, {"mode": "noise"}, {"mode": "fail"}]
+    minimal = runner.minimize("http://oracle.invalid", "sequence", 1, plan, "invariant")
+    assert minimal == [{"mode": "setup"}, {"mode": "fail"}]
