@@ -9,7 +9,8 @@ experiments read back through orrery's ``/api/v1/experiments`` and
 
 The target and the LLM judge call OpenRouter with a few tokens each; those
 tests skip without ``OPENROUTER_API_KEY``. The orrery-side judge of
-contract test 6 needs the eval worker of the next milestone.
+contract test 6 (a dataset rule scoring an ``evaluate()`` experiment) is
+in ``test_online_evaluation.py``.
 """
 
 from __future__ import annotations
