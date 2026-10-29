@@ -3418,11 +3418,13 @@ components:
             type: string
         inputs_preview:
           type: [string, 'null']
-          description: The first 2,048 characters of the inputs JSON.
+          description: The first 2,048 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the inputs JSON.
         outputs_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         error_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         prompt_tokens:
           type: [integer, 'null']
           description: |
@@ -3666,8 +3668,10 @@ components:
           type: [number, 'null']
         first_inputs_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         last_outputs_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         feedback_stats:
           description: Feedback on the thread and on its turns, per key.
           allOf:
@@ -4534,9 +4538,10 @@ components:
           $ref: '#/components/schemas/Timestamp'
         outputs_preview:
           type: [string, 'null']
-          description: The first 2,048 characters of the outputs' JSON text.
+          description: The first 2,048 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the outputs' JSON text.
         error_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         latency_ms:
           type: [number, 'null']
         total_tokens:
@@ -4559,7 +4564,7 @@ components:
           $ref: '#/components/schemas/Uuid'
         inputs_preview:
           type: [string, 'null']
-          description: The first 2,048 characters of the example's inputs (JSON text) at the comparison's dataset version; null when the example is not in the dataset (or the dataset is deleted) and when the inputs are offloaded (over 64 KiB).
+          description: The first 2,048 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the example's inputs (JSON text) at the comparison's dataset version; null when the example is not in the dataset (or the dataset is deleted) and when the inputs are offloaded (over 64 KiB).
         reference_outputs_preview:
           type: [string, 'null']
           description: Likewise for its reference outputs; also null without them.

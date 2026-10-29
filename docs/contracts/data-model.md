@@ -482,7 +482,7 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
   start_time, run_id)`, same partitioning), fed by `runs_mv`: each field is an
   `argMaxIf(field, merge_key, <provided>)` state ([5.3](#53-the-rule)); event
   bookkeeping uses `min`/`max`/`sum` simple aggregates. Payloads are kept only
-  as previews (the first 2,048 code points) to keep list queries narrow.
+  as previews (the first 2,048 Unicode scalar values) to keep list queries narrow.
   `has_error`, `has_end` and `has_parent` (`max` of a per-row flag, migration
   0007) record whether any event provided `error`, `end_time` or
   `parent_run_id`; since nulls never overwrite values this is exactly
@@ -1157,7 +1157,7 @@ experiment (as in LangSmith, which locates runs by the same fields).
     it past them, and an example that alone has more is a page of its own
     with its first 10,000 (`feedback_truncated`).
   - **Example previews:** the example's inputs and reference outputs (the
-    first 2,048 characters of their JSON text) at the comparison's
+    first 2,048 Unicode scalar values of their JSON text) at the comparison's
     version, the newest `reference_dataset_version` of the compared
     experiments (the dataset's latest when none has one): the revision
     valid at that version, else the example's newest revision before it,
@@ -1280,3 +1280,13 @@ buckets have zero run, error and token counts, with null error rate, quantiles
 and costs. Totals sum additive fields but recompute rates and quantiles over
 all selected runs. An open-only bucket has null latency quantiles; usage still
 counts model runs under the usual root/count policy.
+
+### Preview length units
+
+The 2,048-scalar list, thread and comparison preview limit counts Unicode
+scalar values of the serialized JSON text, including quotes and escape
+characters. It does not count UTF-16 units or grapheme clusters: an astral
+character counts once, while combining marks and each scalar of a ZWJ emoji
+sequence count separately and may be cut apart. Offloaded run payload previews
+remain limited to 8,192 UTF-8 bytes, cut before an incomplete scalar. Full-value
+reads retain their complete payloads.
