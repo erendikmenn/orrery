@@ -247,12 +247,18 @@ outside `ingest`, sessions outside `api`); `POST /v1/traces` with a
 serves are 404.
 
 The Python eval worker (`orrery-worker`) is a separate process in every mode.
-It talks to orrery only over HTTP (the worker API and the normal ingest/feedback
-APIs), never directly to Postgres or ClickHouse.
+It talks to orrery only over HTTP (the worker API, the LLM proxy and the
+normal ingest/feedback APIs), never directly to Postgres or ClickHouse.
 
-**Open question:** whether `orrery --role all` should supervise a local
-`orrery-worker` subprocess so local mode is truly one command, or whether
-`just run` starts both.
+**Local mode supervises the worker** ([ADR 0015](adr/0015-local-mode-supervises-the-python-worker.md)):
+with `ORRERY_WORKER_COMMAND` set, `orrery --role all` runs that command
+(`/bin/sh -c`, its own process group) with an ephemeral worker token and
+its own URL in `ORRERY_WORKER_TOKEN` and `ORRERY_WORKER_URL`, an
+environment without orrery's secrets or provider keys, restarts it with
+backoff (1 s doubling to 60 s) when it exits, and on shutdown stops it
+first (SIGTERM, then SIGKILL after a third of the shutdown timeout) while
+the HTTP server still serves its last calls. `just run` and
+`scripts/e2e.sh` set it; split roles never spawn workers.
 
 ### Configuration
 
@@ -605,11 +611,13 @@ sequenceDiagram
     A->>P: fair, rate-limited lease with FOR UPDATE SKIP LOCKED
     A-->>E: job with run reference, evaluator config and a job key
     E->>A: fetch run inputs, outputs and reference outputs (job key)
-    E->>A: fetch the provider credential for the leased job (worker token, lease attempt)
-    E->>L: chat completion with structured output
+    E->>A: chat completion through the LLM proxy (job key)
+    A->>L: decrypted key, egress-checked address, bounded call
+    A->>P: correct the token bucket with the actual usage, add it to the job
+    A-->>E: provider response
     E->>A: ingest the evaluator run tree into the evaluators project (job key)
     E->>A: write feedback: source model, source_run_id, deterministic id (job key)
-    E->>A: complete job with feedback ids and token usage
+    E->>A: complete job with feedback ids (worker token)
 ```
 
 - Rules are evaluated on **merged state after a grace period**, so late
@@ -669,9 +677,15 @@ sequenceDiagram
 - orrery's runner (`POST /api/v1/experiments`) needs the job queue and the
   eval worker; it answers 501 until they exist (next milestone), and
   experiments come from the SDK's `evaluate()` meanwhile.
-- **Open question:** which target kinds orrery's own runner supports in v1.
-  Proposed: an OpenAI-compatible chat target (message template + model +
-  provider credential); an HTTP endpoint target later.
+- **Target kinds (decided).** v1's runner has one target kind: an
+  OpenAI-compatible chat target (a message template whose variables come
+  from the example's inputs, a model, a provider credential and call
+  parameters), executed by the worker through the LLM proxy
+  ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)),
+  so a target run never sees a provider key either. The target's `kind`
+  field is an open enumeration: an HTTP endpoint target (orrery calls the
+  customer's agent) comes later without changing the experiment's
+  shape.
 
 ## 6. Data model
 
@@ -1105,14 +1119,22 @@ CDLA-Permissive-2.0 `webpki-roots`.
   key of that workspace. `POST /api/v1/workspaces` is local-mode only in v1:
   API keys are workspace-scoped and there is no organization-level principal
   until users and SSO arrive.
-- **Worker API:** the Python worker authenticates to `/api/v1/worker/...` with
-  `ORRERY_WORKER_TOKEN`, which is accepted nowhere else. Each leased job comes
-  with a **job key**: a signed, short-lived key valid as `x-api-key` on the
-  normal APIs, only in the job's workspace, only while that lease (job and
-  attempt) is current, and only for a job's reads and writes (runs, datasets
-  and examples; feedback; ingesting the evaluator's trace). So the worker acts
-  for one workspace at a time and never holds a cross-tenant credential
-  ([api/openapi.yaml](../api/openapi.yaml), "Job keys").
+- **Worker API** ([ADR 0014](adr/0014-worker-tokens-and-lease-bound-job-keys.md)):
+  the Python worker authenticates to `/api/v1/worker/jobs/...` with a
+  **worker token** (`orrw_<12 base32>_<secret>`, stored as a prefix and a
+  SHA-256 like API keys, created, listed and revoked with `orrery admin`;
+  local mode mints an ephemeral one for its supervised worker), which is
+  accepted nowhere else. Each leased job comes with a **job key**
+  (`orrj_<job id>_<attempt>_<secret>`): its secret's SHA-256 is stored on
+  the job row by the lease and checked there on every use, so it works
+  only in the job's workspace, only while that lease (job and attempt) is
+  current, and only for what the job's stored **grants** allow (reading
+  its run and example, writing its own trace into its project, its
+  deterministic feedback, the LLM proxy with its credential and model);
+  every other endpoint refuses job keys with 403 before reading anything.
+  So the worker acts for one workspace at a time and never holds a
+  cross-tenant credential ([api/openapi.yaml](../api/openapi.yaml), "Job
+  keys").
 - **UI:** local mode needs no login. **Open question:** UI authentication
   outside local mode before SSO. Proposed for v1: an API-key login exchanged for
   an HttpOnly session cookie; a real user model arrives with SSO.
@@ -1134,11 +1156,24 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
    `orrery/provider-credential/v1 ‖ workspace_id ‖ credential_id`), so a
    ciphertext cannot be moved to another row or workspace.
 
-- Decryption happens only in the `api` role, only for a worker that holds the
-  lease of a job referencing that credential (or for an explicit "test
-  connection" action). Plaintext is held in zeroized buffers and is never
-  logged, returned by read endpoints, archived or traced. Read endpoints show
-  only name, provider, base URL, model and timestamps.
+- Decryption happens only in the `api` role, only in the **LLM proxy**
+  ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md))
+  for a job whose lease is current and whose grants name that credential
+  (or for an explicit "test connection" action). The plaintext key never
+  leaves the Rust process: the worker calls
+  `POST /api/v1/worker/llm/chat/completions` with its job key, and orrery
+  adds the provider's `Authorization` header itself. Plaintext is held in
+  zeroized buffers and is never logged, returned by read endpoints,
+  archived or traced. Read endpoints show only name, provider, base URL,
+  model, extra headers, rate limits and timestamps.
+- **Egress policy:** a base URL is `https://` (`http://` only in local
+  mode, for a host of the operator allowlist `ORRERY_LLM_ALLOWED_HOSTS`);
+  every address its host resolves to is checked before connecting
+  (loopback, private, link-local, carrier-grade NAT, metadata,
+  documentation, multicast and reserved ranges are refused unless the
+  host is allowlisted), the connection goes to the checked address, and
+  redirects are never followed. Calls have connect and total timeouts and
+  a response size cap; `stream` is refused.
 - Deleting a workspace's wrapped DEK makes all its credentials unreadable
   (crypto-shredding).
 - **KMS later:** the wrapping step sits behind a `KeyWrapper` trait. An AWS KMS
@@ -1146,9 +1181,9 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
   `workspace_id` (per-workspace or customer-managed CMKs as a premium option).
   Rotation rewraps DEKs; secrets need no re-encryption.
 
-**Open question:** route evaluator LLM calls through an orrery-side proxy so
-plaintext keys never leave the Rust process (preferred for hosted SaaS), instead
-of handing the key to the Python worker for the duration of a leased job.
+Resolved: evaluator and runner LLM calls go through the orrery-side proxy
+above, so plaintext keys never leave the Rust process
+([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)).
 
 ## 9. Job queue, rate limiting and fairness
 
@@ -1202,13 +1237,16 @@ the worker; a non-retryable error or exhausted `max_attempts` marks the job
 Hot bucket rows serialize leases per provider key. This is acceptable at v1
 volumes and is the first thing to revisit at SaaS scale.
 
-**Open question:** priority starvation within one workspace. Priority
-classes are strict inside a group, so a steady stream of online-rule jobs
-that keeps the workers busy delays that workspace's experiment and backfill
-jobs indefinitely. Aging (ordering by `run_after` plus an offset per class)
-bounds that wait but lets a large experiment burst, once aged, delay new
-online jobs; weighted shares per class avoid both but complicate the lease.
-v1 keeps strict classes; the policy is to be chosen with measured workloads.
+**Priority classes stay strict (decided).** Priority classes are strict
+inside a group, so a steady stream of online-rule jobs that keeps the
+workers busy delays that workspace's experiment and backfill jobs for as
+long as it lasts (other workspaces are unaffected: fairness is between
+groups). Aging (ordering by `run_after` plus an offset per class) bounds
+that wait but lets a large experiment burst, once aged, delay new online
+jobs; weighted shares per class avoid both but complicate the lease. v1
+keeps strict classes, and the starvation is measured rather than
+designed away ([benchmarks](benchmarks.md)); a policy change is a new
+ADR backed by such measurements.
 
 ## 10. Evaluators
 
@@ -1249,8 +1287,10 @@ v1 keeps strict classes; the policy is to be chosen with measured workloads.
   examples (including "create from runs"), experiments and comparison,
   evaluators, rules, annotation queues and review, API keys, provider
   credentials.
-- The worker API lives under `/api/v1/worker` (lease, heartbeat, complete,
-  credential for a leased job).
+- The worker API lives under `/api/v1/worker`: lease, heartbeat, complete
+  and fail with a worker token, and the LLM proxy
+  (`/worker/llm/chat/completions`) with a job key. Jobs are listed, read,
+  retried and cancelled by users under `/api/v1/jobs`.
 - The OpenAPI document [`api/openapi.yaml`](../api/openapi.yaml) is written
   first and checked in ([ADR 0010](adr/0010-checked-in-contracts.md));
   `just lint` validates it. The Rust handlers implement it (`orrery-api`'s
@@ -1530,12 +1570,14 @@ plus blob lifecycle rules).
 
 Collected from the sections above:
 
-1. Whether `--role all` supervises a local `orrery-worker` subprocess
-   ([section 4](#4-the-orrery-binary-and-its-roles)).
+1. Resolved: `--role all` supervises a local `orrery-worker` subprocess
+   when `ORRERY_WORKER_COMMAND` is set
+   ([ADR 0015](adr/0015-local-mode-supervises-the-python-worker.md)).
 2. Resolved: commands are subcommands next to the global server flags
    (`orrery migrate`, `orrery admin create-organization|create-workspace|create-api-key`,
    which print JSON on stdout; [section 4](#configuration)).
-3. Target kinds for orrery's own experiment runner
+3. Resolved: orrery's own experiment runner starts with an
+   OpenAI-compatible chat target executed through the LLM proxy
    ([section 5.5](#55-offline-experiment)).
 4. Resolved: the OTel-to-run id mapping follows the LangSmith SDK's hybrid
    mode ([section 6.1](#61-identifiers)).
@@ -1551,8 +1593,8 @@ Collected from the sections above:
 9. Archive segment layout for multi-tenant S3
    ([section 6.6](#66-raw-event-archive-and-replay)).
 10. UI authentication outside local mode ([section 7](#7-tenancy-and-auth)).
-11. An orrery-side LLM proxy so keys never leave Rust
-    ([section 8](#8-byok-credential-encryption)).
+11. Resolved: an orrery-side LLM proxy keeps keys in Rust
+    ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)).
 12. Network isolation and the stronger code sandbox
     ([section 10](#10-evaluators)).
 13. Resolved: newer LangSmith SDK paths and the run filter DSL subset are
@@ -1563,7 +1605,8 @@ Collected from the sections above:
 15. Per-workspace retention ([section 14](#14-deployment-local-now-aws-later)).
 16. Resolved: metrics use `prometheus-client`, served at `/metrics`
     ([section 15](#15-self-observability)).
-17. Priority starvation between job classes within a workspace
+17. Resolved for v1: priority classes stay strict within a workspace,
+    and the starvation is measured
     ([section 9](#9-job-queue-rate-limiting-and-fairness)).
 18. The repository license if orrery is open-sourced ([ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)).
 

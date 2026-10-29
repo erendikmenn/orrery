@@ -1,6 +1,7 @@
 # 0007. BYOK credentials and a thin OpenAI-compatible LLM adapter
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0013](0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)
+  (LLM calls go through an orrery-side proxy; the key never reaches the worker)
 - **Date:** 2026-10-27
 
 ## Context

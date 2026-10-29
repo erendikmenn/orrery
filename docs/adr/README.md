@@ -15,12 +15,15 @@ current design as a whole is described in
 | [0004](0004-postgres-for-metadata-and-the-job-queue.md) | Postgres for metadata and the job queue | Accepted |
 | [0005](0005-langsmith-sdk-compatibility-and-otlp-ingest.md) | LangSmith SDK wire compatibility and OTLP as the ingest protocols | Accepted; partially superseded by [0010](0010-checked-in-contracts.md) |
 | [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted |
-| [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted |
+| [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted; amended by [0013](0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md) |
 | [0008](0008-testing-with-real-containers-and-openrouter.md) | Testing with real containers, real SDKs and OpenRouter | Accepted |
 | [0009](0009-dependency-license-policy-and-private-first-repo.md) | Dependency license policy and a private-first repository | Accepted; open question decided by [0011](0011-license-exceptions-and-automated-license-checks.md) |
 | [0010](0010-checked-in-contracts.md) | Checked-in contracts for the LangSmith surface, the data model and the API | Accepted |
 | [0011](0011-license-exceptions-and-automated-license-checks.md) | License exceptions for isbot and typing_extensions, and automated license checks | Accepted |
 | [0012](0012-dataset-schemas-are-stored-not-enforced-yet.md) | Dataset schemas and transformations are stored, not enforced, for now | Accepted |
+| [0013](0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md) | An orrery-side LLM proxy keeps provider keys in Rust | Accepted |
+| [0014](0014-worker-tokens-and-lease-bound-job-keys.md) | Worker tokens and lease-bound job keys | Accepted |
+| [0015](0015-local-mode-supervises-the-python-worker.md) | Local mode supervises the Python worker | Accepted |
 
 ## Writing a new ADR
 
