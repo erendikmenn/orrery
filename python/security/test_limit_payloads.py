@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import zstandard
 
-from security.stack import Stack, uid
+from security.stack import Stack, timestamp, uid
 from security.test_limits import run_body
 
 
@@ -116,22 +116,35 @@ def test_lim017_metadata_index_and_thread_fallback_leave_full_payload(stack: Sta
         assert len(stored["metadata"]["value"].encode()) == 1024
 
 
-def test_lim018_otlp_attribute_truncation_preserves_raw_archive(stack: Stack) -> None:
+@pytest.mark.parametrize("level", ["span", "resource", "scope"])
+def test_lim018_otlp_attribute_truncation_preserves_raw_archive(stack: Stack, level: str) -> None:
     tenant = stack.tenants[0]
     for size in (8192, 8193):
         text = uid() + "a" * (size - 36)
         body = otlp({"security.raw": text})
+        if level != "span":
+            resource = body["resourceSpans"][0]
+            scope = resource["scopeSpans"][0]
+            attributes = scope["spans"][0].pop("attributes")
+            if level == "resource":
+                resource["resource"] = {"attributes": attributes}
+            else:
+                scope["scope"] = {"attributes": attributes}
         before = set(stack.blobs.rglob("*"))
         response = stack.request(tenant, "POST", "/v1/traces", body=body)
         assert response.status_code == 200
         assert not response.json().get("partialSuccess", {}).get("rejectedSpans", 0)
+        extraction = f"'{level}', " + ("'attributes', " if level == "scope" else "")
         [row] = stack.ch(
             "SELECT run_id, attributes FROM run_events WHERE "
-            f"JSONExtractString(attributes, 'span', 'security.raw')='{text[:8192]}' "
+            f"JSONExtractString(attributes, {extraction}'security.raw')='{text[:8192]}' "
             "FORMAT JSONEachRow"
         )
         attributes = json.loads(row["attributes"])
-        assert attributes["span"]["security.raw"] == text[:8192]
+        stored_attributes = attributes[level]
+        if level == "scope":
+            stored_attributes = stored_attributes["attributes"]
+        assert stored_attributes["security.raw"] == text[:8192]
         assert ("security.raw" in canonical(attributes.get("truncated", []))) is (size == 8193)
         raw = []
         for path in set(stack.blobs.rglob("*")) - before:
@@ -192,3 +205,165 @@ def test_lim012_project_name_boundaries(stack: Stack, surface: str) -> None:
         )
         if before is not None and expected >= 400:
             assert before == stack.snapshot()
+
+
+@pytest.mark.parametrize("field", ["inputs", "outputs", "error", "events", "extra"])
+def test_lim014_otlp_normalized_payload_thresholds(stack: Stack, field: str) -> None:
+    tenant = stack.tenants[0]
+    for size in (65536, 65537):
+        value: Any = (
+            ""
+            if field == "error"
+            else [
+                {"name": "fixture", "time": "1970-01-01T00:00:00.000000Z", "kwargs": {"text": ""}}
+            ]
+            if field == "events"
+            else {"metadata": {"text": ""}}
+            if field == "extra"
+            else {"text": ""}
+        )
+        text = "a" * (size - len(canonical(value)))
+        if field == "error":
+            value = text
+        elif field == "events":
+            value[0]["kwargs"]["text"] = text
+        elif field == "extra":
+            value["metadata"]["text"] = text
+        else:
+            value["text"] = text
+        assert len(canonical(value).encode()) == size
+        attributes = {}
+        if field in ("inputs", "outputs"):
+            direction = field.removesuffix("s")
+            attributes = {
+                direction + ".value": canonical(value),
+                direction + ".mime_type": "application/json",
+            }
+        elif field == "extra":
+            attributes = {"langsmith.metadata.text": text}
+        body = otlp(attributes)
+        span = body["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+        marker = uid()
+        span["name"] = marker
+        if field == "error":
+            span["status"] = {"code": 2, "message": text}
+        elif field == "events":
+            span["events"] = [
+                {
+                    "name": "fixture",
+                    "timeUnixNano": "0",
+                    "attributes": [{"key": "text", "value": {"stringValue": text}}],
+                }
+            ]
+        response = stack.request(tenant, "POST", "/v1/traces", body=body)
+        assert response.status_code == 200
+        assert not response.json().get("partialSuccess", {}).get("rejectedSpans", 0)
+        [row] = stack.ch(f"SELECT run_id FROM run_events WHERE name='{marker}' FORMAT JSONEachRow")
+        read = stack.request(tenant, "GET", "/api/v1/runs/" + row["run_id"])
+        assert read.status_code == 200
+        payload = read.json()[field]
+        assert payload["offloaded"] is (size == 65537)
+        full = stack.request(tenant, "GET", f"/api/v1/runs/{row['run_id']}/payloads/{field}")
+        assert full.status_code == 200
+        assert full.json() == value
+        # OTLP has no serialized-object mapping in the published field contract.
+        assert read.json().get("serialized") is None
+
+
+def test_lim019_run_attachment_content_type_bytes(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    for size in (255, 256):
+        body = run_body()
+        identifier = body["id"]
+        before = set(stack.blobs.rglob("*"))
+        response = stack.multipart(
+            tenant,
+            "/langsmith/runs/multipart",
+            [
+                ("post." + identifier, canonical(body).encode(), "application/json"),
+                (
+                    "attachment." + identifier + ".boundary",
+                    b"fixture",
+                    "application/" + "a" * (size - 12),
+                ),
+            ],
+        )
+        assert response.status_code == 202
+        read = stack.request(tenant, "GET", "/api/v1/runs/" + identifier)
+        assert read.status_code == 200
+        rows = stack.ch(
+            f"SELECT * FROM run_attachments WHERE run_id='{identifier}' FORMAT JSONEachRow"
+        )
+        assert len(rows) == (1 if size == 255 else 0)
+        if size == 256:
+            created = [path for path in set(stack.blobs.rglob("*")) - before if path.is_file()]
+            assert created
+            assert all(
+                str(path.relative_to(stack.blobs)).startswith("archive/") for path in created
+            )
+
+
+@pytest.mark.parametrize("field", ["inputs", "outputs", "error"])
+def test_lim016_native_list_codepoint_preview(stack: Stack, field: str) -> None:
+    tenant = stack.tenants[0]
+    for size in (2048, 2049):
+        body = run_body()
+        body[field] = "ü" * (size - 2) if field == "error" else {"text": "ü" * (size - 11)}
+        text = canonical(body[field])
+        assert len(text) == size
+        assert stack.request(tenant, "POST", "/langsmith/runs", body=body).status_code == 202
+        run = stack.request(tenant, "GET", "/langsmith/runs/" + body["id"]).json()
+        before = stack.snapshot()
+        query = stack.request(
+            tenant,
+            "POST",
+            "/api/v1/runs/query",
+            body={
+                "project_ids": [run["session_id"]],
+                "limit": 200,
+                "time_range": {"from": timestamp(-3600), "to": timestamp(60)},
+            },
+        )
+        assert query.status_code == 200
+        [found] = [item for item in query.json()["items"] if item["id"] == body["id"]]
+        assert found[field + "_preview"] == text[:2048]
+        assert before == stack.snapshot()
+
+
+@pytest.mark.parametrize("size", [2048, 2049])
+def test_lim016_comparison_run_and_example_previews(stack: Stack, size: int) -> None:
+    tenant = stack.tenants[0]
+    value = {"text": "ü" * (size - 11)}
+    text = canonical(value)
+    assert len(text) == size
+    example_id = uid()
+    stack.create(
+        tenant,
+        f"/api/v1/datasets/{tenant.ids['dataset_id']}/examples",
+        {"examples": [{"id": example_id, "inputs": value, "outputs": value}]},
+    )
+    body = run_body()
+    body.update(
+        {
+            "session_id": tenant.ids["experiment_id"],
+            "reference_example_id": example_id,
+            "outputs": value,
+            "error": "ü" * (size - 2),
+        }
+    )
+    assert stack.request(tenant, "POST", "/langsmith/runs", body=body).status_code == 202
+    before = stack.snapshot()
+    response = stack.request(
+        tenant,
+        "POST",
+        "/api/v1/experiments/compare",
+        body={"experiment_ids": [tenant.ids["experiment_id"]], "limit": 200},
+    )
+    assert response.status_code == 200
+    [row] = [row for row in response.json()["rows"] if row["example_id"] == example_id]
+    assert row["inputs_preview"] == text[:2048]
+    assert row["reference_outputs_preview"] == text[:2048]
+    [run] = row["results"][tenant.ids["experiment_id"]]
+    assert run["outputs_preview"] == text[:2048]
+    assert run["error_preview"] == canonical(body["error"])[:2048]
+    assert before == stack.snapshot()

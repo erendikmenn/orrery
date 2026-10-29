@@ -197,14 +197,25 @@ def test_lim004_005_cardinality_before_decoding(ingest_limits: Stack, surface: s
             assert before == stack.snapshot()
 
 
-@pytest.mark.parametrize("path", ["/langsmith/runs/batch", "/v1/traces"])
+@pytest.mark.parametrize("path", ["/langsmith/runs/batch", "/v1/traces", "examples"])
 def test_lim008_zstd_window_at_eight_mib_and_next_encodable_value(
     ingest_limits: Stack, path: str
 ) -> None:
     stack = ingest_limits
     params = zstandard.ZstdCompressionParameters.from_level(3, window_log=23, write_content_size=0)
     encoder = zstandard.ZstdCompressor(compression_params=params).compressobj()
+    media = "application/json"
     plain = b'{"resourceSpans":[]}' if "traces" in path else b'{"post":[{}]}'
+    if path == "examples":
+        identifier = uid()
+        path = f"/langsmith/v1/platform/datasets/{stack.tenants[0].ids['dataset_id']}/examples"
+        media = "multipart/form-data; boundary=window"
+        plain = (
+            f'--window\r\nContent-Disposition: form-data; name="{identifier}"\r\n'
+            "Content-Type: application/json\r\n\r\n{}\r\n"
+            f'--window\r\nContent-Disposition: form-data; name="{identifier}.inputs"\r\n'
+            "Content-Type: application/json\r\n\r\n{}\r\n--window--\r\n"
+        ).encode()
     wire = encoder.compress(plain) + encoder.flush()
     assert zstandard.get_frame_parameters(wire).window_size == 8 << 20
     assert not wire[4] & 32  # Multi-segment frame has a window descriptor.
@@ -212,7 +223,7 @@ def test_lim008_zstd_window_at_eight_mib_and_next_encodable_value(
     larger = wire[:5] + bytes([wire[5] + 1]) + wire[6:]
     assert zstandard.get_frame_parameters(larger).window_size == 9 << 20
     for body, expected in (
-        (wire, 200 if "traces" in path else 202),
+        (wire, 200 if "traces" in path or path.endswith("/examples") else 202),
         (larger, 400 if "traces" in path else 422),
     ):
         before = stack.snapshot() if body == larger else None
@@ -221,7 +232,7 @@ def test_lim008_zstd_window_at_eight_mib_and_next_encodable_value(
             "POST",
             path,
             content=body,
-            headers={"content-type": "application/json", "content-encoding": "zstd"},
+            headers={"content-type": media, "content-encoding": "zstd"},
         )
         assert response.status_code == expected
         if before is not None:
