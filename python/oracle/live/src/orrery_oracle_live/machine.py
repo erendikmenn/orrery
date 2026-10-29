@@ -70,7 +70,7 @@ class Campaign:
         self.operations = 0
         self.coverage: Counter[str] = Counter()
         self.findings: dict[str, list[Json]] = {}
-        for index in range(2):
+        for index in range(3):
             workspace = self.driver.api(
                 "POST", "/api/v1/workspaces", body={"name": "oracle-" + uuid4().hex}
             )
@@ -290,7 +290,7 @@ class TracingMachine(RuleBasedStateMachine):
 
     @rule(
         slot=st.integers(0, 2),
-        workspace=st.integers(0, 1),
+        workspace=st.integers(0, 2),
         kind=st.sampled_from(("post", "update", "end")),
         transport=st.sampled_from(TRANSPORTS),
         variant=st.integers(0, 9),

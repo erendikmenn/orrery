@@ -3,7 +3,7 @@
 The live machine's oracle input is decoded wire bytes, not product rows. The only
 adopted server values are validated archive request IDs, sequence blocks and
 receive times (O9). Every generated sequence has an independent event history.
-The campaign uses two API-created workspaces with separate projects; client run
+The campaign uses three API-created workspaces with separate projects; client run
 and trace IDs deliberately repeat across those workspaces (T3).
 
 Generated rules cover start/update/end in arbitrary order, duplicate exact-byte
