@@ -816,14 +816,14 @@ Reviewed existing supervisor assertions supply valid all-role worker-command
 resolution and both predicate-level and actual-child environment exclusion
 controls. They do not establish the entire process background-loop matrix.
 
-Newly both-polarity P0 criteria (5; cumulative 157): CFG-002, CFG-003,
-FAM-005, WRK-011, WRK-014. FAM-005 coverage is explicitly limited to the
-representative surfaces exercised; worker/proxy endpoints, gRPC and background
-loop clauses remain outside this new evidence.
+Newly both-polarity P0 criteria (3; cumulative 155, corrected after the D7
+exclusion review): CFG-003, WRK-011, WRK-014. CFG-002 and FAM-005 mappings
+were withdrawn: D7 references the role matrix by AC section 28.5. Tests remain
+for stable representative surfaces, without claiming decision-affected criteria.
 
 | Checkpoint | Priority | Positive only | Negative only | Both | None |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Batch 29 (+157 cumulative) | P0 | 63 | 24 | 269 | 52 |
+| Batch 29 (+155 cumulative; corrected) | P0 | 63 | 24 | 267 | 54 |
 | Batch 29 | P1 | 100 | 22 | 61 | 106 |
 
 `scripts/e2e.sh -k acceptance_info_is_served_by_every_role`: 4 passed,
@@ -846,8 +846,8 @@ fault directly, without adding a toxiproxy dependency. Postgres and blob checks
 still execute against real storage. The listener/task and store writer are
 stopped at test completion.
 
-Newly both-polarity P0 criterion (1; cumulative 158): OPS-003.
-P0: 63 positive-only, 24 negative-only, 270 both, 51 none.
+Newly both-polarity P0 criterion (1; cumulative 156, corrected): OPS-003.
+P0: 63 positive-only, 24 negative-only, 268 both, 53 none.
 P1 remains 100/22/61/106.
 `scripts/test-integration.sh acceptance_readiness_deadline --test-threads=2`:
 1 passed. Cargo fmt --all --check, workspace clippy --all-targets --locked
@@ -873,8 +873,8 @@ The unmarked joint run produced 1 pass and this failure (header None instead of
 fallback-control). This finding does not change OPS-004's preexisting
 both-polarity assertion presence; it remains a confirmed missing behavior.
 
-Newly both-polarity P0 criterion (1; cumulative 159): OPS-009.
-P0: 62 positive-only, 24 negative-only, 271 both, 51 none.
+Newly both-polarity P0 criterion (1; cumulative 157, corrected): OPS-009.
+P0: 62 positive-only, 24 negative-only, 269 both, 53 none.
 P1 remains 100/22/61/106.
 `scripts/e2e.sh -k 'acceptance_ten_thousand_paths or acceptance_root_fallback'`:
 1 passed, 1 xfailed, followed by 14 JavaScript passes.
@@ -895,8 +895,8 @@ model with a nonexistent model; max_tokens is 1 and the prompt is `OK`.
 The existing valid-model test remains the success control. No provider secret
 is assigned to a local variable or included in assertions.
 
-Newly both-polarity P0 criteria (2; cumulative 161): LLM-019, WRK-021.
-P0: 60 positive-only, 24 negative-only, 273 both, 51 none.
+Newly both-polarity P0 criteria (2; cumulative 159, corrected): LLM-019, WRK-021.
+P0: 60 positive-only, 24 negative-only, 271 both, 53 none.
 P1 remains 100/22/61/106.
 `scripts/e2e.sh -k acceptance_provider_refusal_cannot`: 1 passed, followed
 by 14 JavaScript passes. Python ruff check, ruff format --check and mypy: passed.
@@ -925,3 +925,23 @@ passed after the adjustment: 123 passed, 1 opt-in benchmark skip, 4 strict
 expected failures (B2-LIM-001, two B2-API-001 cases, B2-OPS-001), followed by
 all 14 JavaScript passes. Log:
 `target/acceptance/continuation-full-e2e-isolated.log`.
+
+## Decision-exclusion correction
+
+D7 in `docs/testing/spec-gap-proposals.md` names AC section 28.5 (F-ROLE),
+not just individual IDs. Treat CFG-002 and FAM-005 as decision-affected and
+withdraw this continuation's new mappings for them. Their stable representative
+route tests remain useful, but do not count toward those criteria. F-GRANT and
+F-DEL exclusions also explicitly expand to FAM-004 and FAM-006 in the remaining
+list; these were already excluded as families in the original report.
+
+The earlier batch 29–32 tables and closure counts above are corrected to this
+policy. The requested +25/+50/+75/+100/+125/+150 checkpoints are unaffected.
+Current continuation closures: **159 P0**, no P1 closures yet.
+Current P0 presence: 60 positive-only, 24 negative-only, 271 both, 53 none.
+P1 remains 100/22/61/106. This is a conservative interpretation of D7's family
+reference, not a new product decision.
+
+`just registry` and `uv run --directory python pytest tools/tests/test_registry.py`:
+passed (27 registry tests). The unchanged tests passed the full checks and e2e
+suite recorded immediately above.
