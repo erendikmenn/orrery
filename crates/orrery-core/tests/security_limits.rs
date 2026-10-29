@@ -135,3 +135,67 @@ fn lim051_status_changes_at_exact_microsecond_boundaries() {
         }
     }
 }
+
+#[test]
+fn lim033_parent_rollup_512_and_513_edges() {
+    use orrery_core::ids::RunId;
+    use orrery_core::rollup::{UsageNode, rollups};
+    use orrery_core::usage::TokenUsage;
+    for edges in [512, 513] {
+        let ids: Vec<_> = (0..edges + 2).map(|_| RunId::new_v7()).collect();
+        let nodes: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| UsageNode {
+                run_id: *id,
+                parent_run_id: i.checked_sub(1).map(|index| ids[index]),
+                dotted_order: None,
+                run_type: Some(if i == edges + 1 { "llm" } else { "chain" }.to_owned()),
+                tokens: TokenUsage {
+                    total_tokens: (i == edges + 1).then_some(1),
+                    ..TokenUsage::default()
+                },
+                cost: orrery_core::usage::CostUsage::default(),
+            })
+            .collect();
+        let rolled = rollups(&nodes);
+        assert_eq!(
+            rolled[&ids[1]].tokens.total_tokens,
+            (edges == 512).then_some(1)
+        );
+        assert_eq!(
+            rolled[&ids[0]].tokens.total_tokens,
+            Some(1),
+            "root totals still include the whole trace"
+        );
+    }
+}
+
+#[test]
+fn lim037_compiled_regex_128_kib_boundary() {
+    use orrery_core::pricing::compile_pattern;
+    let expression = |n| format!("(a|b){{{n}}}");
+    // regex bytecode uses whole instructions, so an arbitrary exact byte is
+    // not expressible. Independently bracket the adjacent repeat counts at
+    // the documented 128 KiB program budget, then verify the product gate.
+    let fits = |n| {
+        regex::RegexBuilder::new(&expression(n))
+            .size_limit(128 * 1024)
+            .dfa_size_limit(128 * 1024)
+            .build()
+            .is_ok()
+    };
+    let (mut low, mut high) = (1, 100_000);
+    assert!(fits(low));
+    assert!(!fits(high));
+    while high - low > 1 {
+        let mid = i32::midpoint(low, high);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    assert!(compile_pattern(&expression(low)).is_ok());
+    assert!(compile_pattern(&expression(high)).is_err());
+}
