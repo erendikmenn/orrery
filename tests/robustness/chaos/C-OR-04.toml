@@ -9,8 +9,8 @@ recovery_deadline_s = 30
 # Those use a provisional 30 s harness bound, not a new product contract.
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
-transport_errors_allowed = false
-blocked_reason = "Requires a dedicated workload, instrumentation or topology; generic ingest cannot establish this scenario oracle."
+transport_errors_allowed = true
+blocked_reason = ""
 
 [load]
 kind = "single"
@@ -19,9 +19,9 @@ concurrency = 32
 
 [schedule]
 after_s = 5
-fault_s = 20
+fault_s = 5
 recovery_load_s = 35
 
 [fault]
-action = "blocked"
-service = "none"
+action = "shutdown_store_outage"
+service = "ingest"

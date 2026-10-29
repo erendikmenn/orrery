@@ -15,8 +15,8 @@ scripts/robustness.sh C-CH-01 --seed 3
 ```
 
 The 63 [chaos specifications](chaos/) record fault, schedule, single-create load,
-client statuses, recovery deadline and coverage. Ten currently have executable
-fault schedules: C-CH-01/02/03/11, C-PG-01/02, C-S3-01/02, C-OR-03/09. Other IDs
+client statuses, recovery deadline and coverage. Fourteen currently have executable
+fault schedules: C-CH-01/02/03/04/09/10/11, C-PG-01/02, C-S3-01/02, C-OR-03/04/09. Other IDs
 exit 2 with their missing prerequisite, before starting containers. These are
 bounded **single-create variants**, not full coverage of each RB row's mixed
 load, queue, auth-cache, retry and resource assertions. Catalog parameters are

@@ -22,7 +22,7 @@ from .audit import archives, audit_single
 from .catalog import CATALOG, Fault, read_scenario
 from .common import PORT_NAMES, ROLES, ROOT, Stack, now_us, request, write_json
 from .conservation import check_runs, ledger_summary
-from .probes import canaries, sampler
+from .probes import canaries, info_probe, sampler
 
 
 def options() -> argparse.Namespace:
@@ -327,6 +327,7 @@ def experiment(args: argparse.Namespace) -> int:
         progress("load-and-sample")
         for target, parameters in (
             (sampler, (stack, ports, output, stopped, args.sample_every, probe_failed)),
+            (info_probe, (ports, output, stopped, 1, probe_failed)),
             (canaries, (ports, run_id, output, stopped, args.canary_every, probe_failed)),
         ):
             thread = threading.Thread(target=target, args=parameters, daemon=True)
@@ -370,16 +371,21 @@ def experiment(args: argparse.Namespace) -> int:
         fault_end = 0
         if args.do_fault:
             progress("fault")
+            fault_start = now_us()
             if args.catalog:
                 fault = Fault(stack, args.catalog["fault"])
                 fault.apply()
             else:
                 stack.fault(args.fault_store + "-proxy", {"mode": "cut"})
-            fault_start = now_us()
+            manifest["timings"]["fault_action_seconds"] = (now_us() - fault_start) / 1e6
             manifest["timings"]["fault_applied_at_us"] = fault_start
             write_json(output / "manifest.json", manifest)
-            if probe_failed.wait(args.fault_seconds):
-                raise RuntimeError("sampler failed during fault")
+            fault_clock = time.monotonic()
+            while time.monotonic() - fault_clock < args.fault_seconds:
+                if fault:
+                    fault.tick(time.monotonic() - fault_clock)
+                if probe_failed.wait(min(0.25, args.fault_seconds)):
+                    raise RuntimeError("sampler failed during fault")
             if fault:
                 fault.restore()
             else:
@@ -420,6 +426,23 @@ def experiment(args: argparse.Namespace) -> int:
         canary_rows = [
             json.loads(line) for line in (output / "canaries.jsonl").read_text().splitlines()
         ]
+        info_rows = [json.loads(line) for line in (output / "info.jsonl").read_text().splitlines()]
+        manifest["info_probe"] = {
+            "attempts": len(info_rows),
+            "violations": [
+                row
+                for row in info_rows
+                if row["status"] != 200
+                and not (
+                    row["status"] is None
+                    and args.catalog
+                    and args.catalog["transport_errors_allowed"]
+                    and fault_start <= row["at_us"] <= fault_end + args.recovery_timeout * 1e6
+                )
+            ],
+        }
+        if not info_rows or manifest["info_probe"]["violations"]:
+            manifest["findings"].append("info_capability_route_contract")
         manifest["canary_summary"] = {
             "attempts": len(canary_rows),
             "failures": sum(

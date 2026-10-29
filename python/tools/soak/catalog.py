@@ -10,7 +10,17 @@ from typing import Any
 from .common import ROOT, Stack
 
 CATALOG = ROOT / "tests/robustness/chaos"
-ACTIONS = {"stop", "pause", "kill", "proxy", "terminate", "cpu", "blocked"}
+ACTIONS = {
+    "stop",
+    "pause",
+    "kill",
+    "proxy",
+    "terminate",
+    "cpu",
+    "restart_loop",
+    "shutdown_store_outage",
+    "blocked",
+}
 
 
 def read_scenario(name: str, directory: Path = CATALOG) -> dict[str, Any]:
@@ -39,11 +49,22 @@ class Fault:
         self.stack = stack
         self.spec = spec
         self.applied = False
+        self.restarts = 0
 
     def apply(self) -> None:
         action, service = self.spec["action"], self.spec["service"]
         self.applied = True  # Restore even when an apply command times out.
-        if action == "proxy":
+        if action == "restart_loop":
+            self.stack.command(["docker", "restart", "--time", "1", self.stack.container(service)])
+            self.restarts = 1
+        elif action == "shutdown_store_outage":
+            self.stack.command(
+                ["docker", "stop", "--time", "1", self.stack.container("clickhouse")]
+            )
+            self.stack.command(
+                ["docker", "stop", "--time", "25", self.stack.container(service)], timeout=40
+            )
+        elif action == "proxy":
             self.stack.fault(
                 service + "-proxy",
                 {k: v for k, v in self.spec.items() if k not in ("action", "service")},
@@ -59,11 +80,27 @@ class Fault:
             }[action]
             self.stack.command(["docker", *command, identity], timeout=40)
 
+    def tick(self, elapsed: float) -> None:
+        if (
+            self.spec["action"] == "restart_loop"
+            and self.restarts < 3
+            and elapsed >= self.restarts * 40
+        ):
+            self.stack.command(
+                ["docker", "restart", "--time", "1", self.stack.container(self.spec["service"])]
+            )
+            self.restarts += 1
+
     def restore(self) -> None:
         if not self.applied:
             return
         action, service = self.spec["action"], self.spec["service"]
-        if action == "proxy":
+        if action == "restart_loop":
+            self.stack.command(["docker", "start", self.stack.container(service)])
+        elif action == "shutdown_store_outage":
+            self.stack.command(["docker", "start", self.stack.container("clickhouse")])
+            self.stack.command(["docker", "start", self.stack.container(service)])
+        elif action == "proxy":
             self.stack.fault(service + "-proxy", {})
         else:
             command = {

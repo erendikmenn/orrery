@@ -262,3 +262,24 @@ def canaries(
             stop.wait(max(0, interval - (time.monotonic() - started)))
     except Exception:
         failed.set()
+
+
+def info_probe(
+    ports: dict[str, int],
+    output: Path,
+    stop: threading.Event,
+    interval: float,
+    failed: threading.Event,
+) -> None:
+    """Exercise the store-independent capability route throughout each outage."""
+    try:
+        while not stop.is_set():
+            row: dict[str, Any] = {"at_us": now_us(), "status": None}
+            try:
+                row["status"] = request(ports["ORRERY_INGEST_PORT"], "/langsmith/info")[0]
+            except Exception as error:
+                row["transport_error"] = type(error).__name__
+            append_json(output / "info.jsonl", row)
+            stop.wait(interval)
+    except Exception:
+        failed.set()
