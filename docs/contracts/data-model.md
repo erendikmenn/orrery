@@ -700,8 +700,19 @@ does not require storage-level physical deduplication.
       `output_token_details` with `reasoning`, `audio`, and `input_cost`,
       `output_cost`, `total_cost`), so runs of both protocols read back the
       same.
-  - `total_tokens` missing but both parts present: their sum. Negative or
-    non-integer counts are dropped.
+  - Counts in both protocols, including priced detail counts, accept finite
+    mathematical integers in `[0, 2^64-1]`: `3`, `3.0` and `3e0` mean the same
+    count. Conversion uses exact decimal arithmetic, without rounding a fraction
+    or coercing a string. Signed zero is zero. Negative, fractional, nonfinite
+    and out-of-range counts are dropped.
+  - `total_tokens` missing but both parts present: their checked sum. On overflow
+    the derived total stays absent and the valid parts remain; a valid producer
+    total is retained even when it differs from or cannot be derived from parts.
+  - Mapping version 3 adopts this count policy. Replay of versions 1 and 2 keeps
+    their original lexical-integer LangSmith counts, OTLP integral-float limit
+    of 2^53, and lexical-integer priced details. New numeric payload spelling
+    remains lossless as introduced in version 2. A current-policy remapping of
+    old records requires a fresh target under §8.4.
 - **Cost:** a cost reported by the producer (any of `prompt_cost`,
   `completion_cost`, `total_cost`) is stored as is, and nothing is
   computed for that event. Otherwise ingest computes the costs of an event
