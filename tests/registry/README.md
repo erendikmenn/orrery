@@ -149,9 +149,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,220** runner-discovered cases in
-the root test suites: 769 Rust, 438 pytest (including 49 e2e), 12 Node e2e and
+[existing-tests/](existing-tests/) records **1,238** runner-discovered cases in
+the root test suites: 769 Rust, 456 pytest (including 49 e2e), 12 Node e2e and
 one UI test. The body review maps 847 tests and retains 373 with empty mappings.
+The lab adds twelve usage/cap cases and six scoped-license cases.
 D16 adds eleven provider-policy cases and removes the obsolete OpenRouter-only
 key-presence case. Pricing clause links removed from the migrated wrapped-call
 test are still exercised elsewhere. The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
