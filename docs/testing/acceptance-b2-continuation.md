@@ -137,3 +137,26 @@ and URL slash were corrected before the passing run; neither is a product bug.
 `uv run --directory python --locked mypy`: passed.
 `uv run --directory python --locked pytest`: 390 passed, 1 existing Linux-only
 skip, 85 e2e deselected, 3 F-008 expected failures. `just registry`: passed.
+
+## Batch 5: worker success and isolation controls
+
+Seven Python cases verify the concurrency limit with three jobs and two slots,
+heartbeat activity before release, exactly one successful report per job, valid
+proxy usage variants, log-extra omission in both formats, and successful sandbox
+jobs before and after a failing job. The sandbox's temporary directories are
+removed and parent inputs remain unchanged. The existing F-008 strict failures
+are preserved and do not receive passing evidence.
+
+Newly both-polarity P0 criteria (4; cumulative 38): WRK-017, WRK-018,
+WRK-019, WRK-024. These are PU cases; no Linux-only memory/fork containment
+or full worker black-box result is inferred. WRK-018 still has finding F-008.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 5 (+38 cumulative) | P0 | 123 | 44 | 150 | 91 |
+| Batch 5 | P1 | 100 | 22 | 61 | 106 |
+
+`uv run --directory python --locked pytest worker/tests/test_acceptance_runtime.py`:
+7 passed. `uv run --directory python --locked pytest worker tools/tests/test_registry.py`:
+150 passed, 1 existing skip, 3 F-008 expected failures. Ruff check/format,
+mypy and `just registry` passed. No new product finding in this batch.
