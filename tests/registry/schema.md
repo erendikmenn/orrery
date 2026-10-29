@@ -126,3 +126,39 @@ Evidence is supplied by the test runner/adapter, not inferred from a test name.
 `criterion_id`, `priority`, `required_layers`, linked `row_ids`, explicit
 `tests`, Boolean `covered`, missing layer/polarity pairs, and
 `independent_oracle_missing`. `summary.md` is a concise view of this same data.
+
+## Time sources (Wave 0g)
+
+`time-sources.toml` has `schema_version = 1` and `[[source]]` tables sorted
+by `id` (the repository-relative source file). Each table contains:
+
+- `id`, `file`: unique identity and repository-relative implementation file.
+- `criterion_ids`: nonempty list of affected acceptance criteria. These links
+  describe dependencies; they provide **no test coverage**.
+- `controls`: what these clock reads, deadlines, thresholds or durations control.
+- `test_control`: the existing test seam or an explicit limitation. Configuring
+  a shorter duration or moving stored timestamps does not virtualize a clock.
+- `sites`: increasing, unique source lines, each with `function`, `line`, and
+  `code` (the exact stripped source line). Read each as `file:function:line`.
+  `<module>` names constants, struct fields, macros or migration DDL outside
+  an ordinary function. Multiple sites within a function remain individually
+  visible. SQL strings retain the Rust function that executes them; migration
+  defaults and predicates retain the migration file.
+
+When present beside the registry, `report` validates all fields, criterion
+references, source paths, function names and exact source-line anchors and
+includes the inventory under `matrix.time_sources`. A moved/changed anchor
+requires review rather than silently resolving to a different clock. Synthetic
+registries may omit this extension. Missing files, unknown criteria, duplicated
+sites and stale anchors fail the command.
+
+The inventory covers first-party Rust product sources, SQL migrations, and the
+Python worker. It includes library-owned timers where product configuration
+sets their deadline, UUIDv7's implicit clock, metrics timers and caller-supplied
+elapsed-time calculations. It excludes test helpers and dependency internals.
+ClickHouse's partitions use explicit row times; no checked-in migration currently
+has `now()` or automatic retention TTL. Stored heartbeat TTL is a future hook,
+not a deployed zombie timer. OS CPU time and blob modification time are distinct
+from wall and monotonic process time. There is no unified test clock, and Tokio's
+`test-util` feature is not enabled. A new time source needs a reviewed entry;
+anchor validation detects drift in recorded sites, not arbitrary new clock APIs.

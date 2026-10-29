@@ -185,4 +185,16 @@ def markdown(matrix: dict[str, Any]) -> str:
             "",
         ]
     )
+    if "time_sources" in matrix:
+        time = matrix["time_sources"]
+        lines.extend(
+            [
+                "## Time sources",
+                "",
+                f"{time['sites']} validated source anchors across {time['files']} product files.",
+                "Dependencies and current test controls are in `matrix.json` and "
+                "`tests/registry/time-sources.toml`; these are not coverage evidence.",
+                "",
+            ]
+        )
     return "\n".join(lines)

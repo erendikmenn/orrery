@@ -10,6 +10,7 @@ from .importer import deduplicate, import_catalogs
 from .matrix import build_matrix, markdown
 from .model import read_json, write_json
 from .storage import read_dedup, read_registry, write_registry
+from .time_sources import validate_time_sources
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -65,7 +66,13 @@ def main(argv: list[str] | None = None) -> int:
             evidence = read_json(args.evidence) if args.evidence else []
             if not isinstance(evidence, list):
                 raise ValueError("evidence must be an array")
-            matrix = build_matrix(read_registry(args.registry), evidence)
+            data = read_registry(args.registry)
+            matrix = build_matrix(data, evidence)
+            time_path = args.registry / "time-sources.toml"
+            if time_path.exists():
+                matrix["time_sources"] = validate_time_sources(
+                    time_path, {c["id"] for c in data["criteria"]}, REPO
+                )
             write_json(args.output / "matrix.json", matrix)
             (args.output / "summary.md").write_text(markdown(matrix))
             print(

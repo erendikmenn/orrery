@@ -127,3 +127,20 @@ Source changes, equivalence changes, criterion links and oracle provenance
 must be reviewed together. Confirmed findings should retain their minimized
 reproducer and criterion/invariant/CWE references before becoming active rows;
 this registry does not execute findings or treat them as verified bugs.
+
+## Time control inventory
+
+[time-sources.toml](time-sources.toml) records 492 temporal source anchors across
+105 product files, including SQL timestamp defaults, queue leases and refill,
+scheduler fresh/settle scans, experiment status thresholds, ingest deferral,
+network deadlines, shutdown, and worker CPU/wall limits. Each source names its
+functions, affected criteria and current test controls. `just registry` checks
+the anchors against the checkout and exports them in the matrix. This is an
+implementation inventory, not a new clock abstraction or a coverage claim.
+
+Notable controls already available are `SeqClock::with_time_source`, explicit
+`now` in token buckets/experiment status/signed-token verification, the worker's
+injected heartbeat/report sleep, configurable component durations and isolated
+DB timestamp helpers. Process wall time, PostgreSQL time, std monotonic time,
+object mtimes and child CPU time remain separate. See the inventory for each
+limitation; changing stored data is not equivalent to advancing a clock.
