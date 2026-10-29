@@ -678,3 +678,85 @@ async fn missing_master_key_is_unavailable_without_retry_or_side_effects() {
     );
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn proxy_validation_order_preserves_the_call_reservation() {
+    let f = Fixture::new().await;
+    let seen = Seen::default();
+    let addr = provider(seen.clone()).await;
+    let router = app(&f, true);
+    let stored = credential(&f, &router, addr, "ok", None).await;
+    let uri = format!(
+        "/api/v1/provider-credentials/{}/test",
+        stored["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(
+            &router,
+            Method::POST,
+            &uri,
+            &f.key,
+            Some(json!({"through_worker":true}))
+        )
+        .await
+        .status,
+        StatusCode::ACCEPTED
+    );
+    let (_, jobs) = lease_all(&f, &router).await;
+    let job = &jobs[0];
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let job_id = job["id"].as_str().unwrap().parse().unwrap();
+    let before = queue.get(&f.scope, job_id).await.unwrap().unwrap();
+    assert!(queue.holds_reservation(job_id).await);
+    for (body, status) in [
+        (
+            json!({"messages":[{}],"stream":true,"model":"wrong"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"messages":[{}],"stream":"false","model":7}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"messages":[],"model":"wrong"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"messages":[{}],"stream":false,"model":"wrong"}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            json!({"messages":[{}],"stream":null,"model":7}),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let answer = proxy(&router, job["job_key"].as_str().unwrap(), body).await;
+        assert_eq!(answer.status, status);
+        assert_eq!(queue.get(&f.scope, job_id).await.unwrap().unwrap(), before);
+        assert!(queue.holds_reservation(job_id).await);
+        assert!(seen.0.lock().unwrap().is_empty());
+    }
+    let answer = proxy(
+        &router,
+        job["job_key"].as_str().unwrap(),
+        json!({"messages":[{"role":"user","content":"OK"}],"model":null,"stream":null}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(seen.0.lock().unwrap().len(), 1);
+    queue.expire_lease(job_id).await;
+    let expired = proxy(
+        &router,
+        job["job_key"].as_str().unwrap(),
+        json!({"stream":true,"model":"wrong"}),
+    )
+    .await;
+    assert_eq!(
+        expired.status,
+        StatusCode::UNAUTHORIZED,
+        "authentication precedes body validation"
+    );
+    assert_eq!(seen.0.lock().unwrap().len(), 1);
+    f.drop().await;
+}

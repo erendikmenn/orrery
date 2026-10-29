@@ -421,6 +421,14 @@ mod tests {
                 r#"{"messages": [{}], "stream": true}"#,
                 ErrorCode::InvalidRequest,
             ),
+            (
+                r#"{"messages": [{}], "stream": true, "model": "other"}"#,
+                ErrorCode::InvalidRequest,
+            ),
+            (
+                r#"{"messages": [{}], "stream": null, "model": 7}"#,
+                ErrorCode::Forbidden,
+            ),
             (r#"{"messages": []}"#, ErrorCode::InvalidRequest),
             (r#"{"model": "m"}"#, ErrorCode::InvalidRequest),
             ("[1]", ErrorCode::InvalidRequest),
