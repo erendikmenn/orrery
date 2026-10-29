@@ -969,3 +969,21 @@ Python ruff check, ruff format --check and mypy: passed.
 131 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 543 cases; `just registry`: passed.
 No product finding.
+
+## Batch 34: LangSmith event classification
+
+A new unit test drives real decode, normalization and placement for all four
+create/patch × end-time-present/absent combinations. It verifies exact event
+kind, identity, fields and sequence. Unknown wire heartbeat hints cannot create
+reserved heartbeat events, and an ended create remains a start event.
+The helper is a test-only child module so private production placement is
+exercised directly without changing its visibility or adding database fixtures.
+
+Newly both-polarity P0 criterion (1; cumulative 165): MRG-001.
+P0: 57 positive-only, 24 negative-only, 277 both, 50 none.
+P1 remains 100/22/61/106.
+`cargo test -p orrery-ingest --lib acceptance_langsmith_event_kinds`: 1 passed.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, `just registry`, and
+`uv run --directory python pytest tools/tests/test_registry.py`: passed.
+No product finding.
