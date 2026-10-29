@@ -802,3 +802,33 @@ P1 remains 100/22/61/106.
 with -D warnings, and cargo test --workspace --locked: passed.
 `just registry`: passed; registry tests: 27 passed.
 No product finding.
+
+## Batch 29: real process role surfaces and supervisor evidence
+
+The four existing real-binary role cases now check readiness, OpenMetrics,
+native projects, LangSmith sessions, OTLP HTTP and batch writes. Accepted writes
+read back through the shared all-role API; refused off-role writes leave no run.
+All error shapes are checked. Initial fixture assumptions were corrected:
+project lists paginate (the default lookup now filters by name), and an empty
+batch is documented as invalid (the control now ingests an actual run).
+
+Reviewed existing supervisor assertions supply valid all-role worker-command
+resolution and both predicate-level and actual-child environment exclusion
+controls. They do not establish the entire process background-loop matrix.
+
+Newly both-polarity P0 criteria (5; cumulative 157): CFG-002, CFG-003,
+FAM-005, WRK-011, WRK-014. FAM-005 coverage is explicitly limited to the
+representative surfaces exercised; worker/proxy endpoints, gRPC and background
+loop clauses remain outside this new evidence.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 29 (+157 cumulative) | P0 | 63 | 24 | 269 | 52 |
+| Batch 29 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh -k acceptance_info_is_served_by_every_role`: 4 passed,
+followed by 14 JavaScript passes. Reviewed Rust supervisor cases passed in the
+workspace unit suite. Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+125 e2e deselected, 3 strict F-008 expected failures.
+`just registry`: passed. No product finding.

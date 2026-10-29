@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 import httpx
@@ -64,6 +66,63 @@ def test_acceptance_info_is_served_by_every_role(orrery_endpoint: str, role: str
                 public = http.get("/langsmith/info", headers=rejected_auth)
                 assert public.status_code == 200
                 assert public.json() == response.json()
+            readiness = http.get("/readyz")
+            assert readiness.status_code == 200
+            assert readiness.json()["status"] == "ready"
+            metrics = http.get("/metrics")
+            assert metrics.status_code == 200
+            assert metrics.headers["content-type"].startswith("application/openmetrics-text")
+            assert metrics.text.endswith("# EOF\n")
+            for path in ["/api/v1/projects", "/langsmith/sessions"]:
+                managed = http.get(
+                    path,
+                    params={"name_contains" if path.startswith("/api/") else "name": "default"},
+                )
+                if role in {"all", "api"}:
+                    assert managed.status_code == 200
+                    items = managed.json()["items"] if path.startswith("/api/") else managed.json()
+                    assert any(item["name"] == "default" for item in items)
+                else:
+                    assert managed.status_code == 501
+                    if path.startswith("/api/"):
+                        assert managed.json()["error"]["code"] == "not_implemented"
+                    else:
+                        assert isinstance(managed.json()["detail"], str)
+            run_id = str(uuid.uuid4())
+            start = dt.datetime.now(dt.UTC)
+            batch = {
+                "post": [
+                    {
+                        "id": run_id,
+                        "trace_id": run_id,
+                        "name": "role-surface",
+                        "run_type": "chain",
+                        "start_time": start.isoformat(),
+                        "dotted_order": start.strftime("%Y%m%dT%H%M%S%fZ") + run_id,
+                        "inputs": {"role": role},
+                    }
+                ]
+            }
+            for path, body in [("/v1/traces", {}), ("/langsmith/runs/batch", batch)]:
+                ingested = http.post(path, json=body)
+                if role in {"all", "ingest"}:
+                    assert ingested.status_code == (200 if path == "/v1/traces" else 202)
+                    assert ingested.json() == {}
+                else:
+                    assert ingested.status_code == 501
+                    if path == "/v1/traces":
+                        assert ingested.json()["code"] == 12
+                    else:
+                        assert isinstance(ingested.json()["detail"], str)
+            stored = httpx.get(f"{orrery_endpoint}/api/v1/runs/{run_id}", timeout=5)
+            if role in {"all", "ingest"}:
+                assert stored.status_code == 200
+                assert stored.json()["inputs"]["value"] == {"role": role}
+                assert stored.json()["name"] == "role-surface"
+            else:
+                assert stored.status_code == 404
+                assert stored.json()["error"]["code"] == "not_found"
+            assert http.get("/no-role-serves-this").status_code == 404
             # Unsupported role routes must still use the LangSmith error shape.
             missing = http.get("/langsmith/runs/00000000-0000-4000-8000-000000000001")
             assert missing.status_code == (404 if role in {"all", "ingest"} else 501)
