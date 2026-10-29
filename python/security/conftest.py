@@ -1,4 +1,6 @@
+import re
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import pytest
 
@@ -42,3 +44,12 @@ def depth_stack(request: pytest.FixtureRequest) -> Iterator[Stack]:
         yield service
     finally:
         service.close()
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        for mark in item.iter_markers("xfail"):
+            reason = str(mark.kwargs.get("reason", ""))
+            expiry = re.search(r"expires (\d{4}-\d{2}-\d{2})", reason)
+            if expiry and datetime.now(UTC).date().isoformat() > expiry[1]:
+                raise pytest.UsageError(f"expired security finding: {item.nodeid}: {reason}")
