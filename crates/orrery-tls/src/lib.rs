@@ -7,6 +7,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use hyper::Uri;
 use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
@@ -72,21 +73,24 @@ fn load_native() -> io::Result<RootCertStore> {
 }
 
 /// A hyper connector that defers root loading until an HTTPS connection.
-/// The inner connector retains DNS, egress policy and TCP timeout control.
+/// The connect deadline covers root loading, DNS/TCP and the TLS handshake.
+/// The inner connector retains DNS and egress policy control.
 #[derive(Clone, Debug)]
 pub struct LazyHttpsConnector<T> {
     inner: T,
     roots: Roots,
     http2: bool,
+    connect_timeout: Duration,
 }
 
 impl<T> LazyHttpsConnector<T> {
     /// Wraps a TCP connector without loading roots or opening a connection.
-    pub const fn new(inner: T, roots: Roots, http2: bool) -> Self {
+    pub const fn new(inner: T, roots: Roots, http2: bool, connect_timeout: Duration) -> Self {
         Self {
             inner,
             roots,
             http2,
+            connect_timeout,
         }
     }
 }
@@ -124,31 +128,36 @@ where
         let inner = std::mem::replace(&mut self.inner, replacement);
         let roots = self.roots.clone();
         let http2 = self.http2;
+        let timeout = self.connect_timeout;
         Box::pin(async move {
-            let roots = match roots {
-                Roots::Native => {
-                    let permit = NATIVE_LOADING.acquire().await?;
-                    tokio::task::spawn_blocking(move || {
-                        let _permit = permit;
-                        NATIVE.load(load_native)
-                    })
-                    .await??
+            tokio::time::timeout(timeout, async move {
+                let roots = match roots {
+                    Roots::Native => {
+                        let permit = NATIVE_LOADING.acquire().await?;
+                        tokio::task::spawn_blocking(move || {
+                            let _permit = permit;
+                            NATIVE.load(load_native)
+                        })
+                        .await??
+                    }
+                    Roots::Custom(roots) => roots,
+                };
+                let mut config = ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+                if http2 {
+                    config.alpn_protocols.push(b"h2".to_vec());
                 }
-                Roots::Custom(roots) => roots,
-            };
-            let mut config = ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-            if http2 {
-                config.alpn_protocols.push(b"h2".to_vec());
-            }
-            config.alpn_protocols.push(b"http/1.1".to_vec());
-            HttpsConnector::from((inner, Arc::new(config)))
-                .call(uri)
-                .await
+                config.alpn_protocols.push(b"http/1.1".to_vec());
+                HttpsConnector::from((inner, Arc::new(config)))
+                    .call(uri)
+                    .await
+            })
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "HTTPS connection timed out"))?
         })
     }
 }
@@ -197,7 +206,12 @@ mod tests {
         let uri = format!("http://{}/", listener.local_addr().unwrap())
             .parse()
             .unwrap();
-        let mut connector = LazyHttpsConnector::new(HttpConnector::new(), Roots::Native, false);
+        let mut connector = LazyHttpsConnector::new(
+            HttpConnector::new(),
+            Roots::Native,
+            false,
+            Duration::from_secs(10),
+        );
         let connection =
             tokio::time::timeout(std::time::Duration::from_secs(1), connector.call(uri))
                 .await
@@ -239,7 +253,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let mut tcp = HttpConnector::new();
         tcp.enforce_http(false);
-        let mut connector = LazyHttpsConnector::new(tcp, Roots::Native, false);
+        let mut connector =
+            LazyHttpsConnector::new(tcp, Roots::Native, false, Duration::from_secs(10));
         for _ in 0..2 {
             let error = connector
                 .call(format!("https://{address}/").parse().unwrap())

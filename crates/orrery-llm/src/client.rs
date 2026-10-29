@@ -168,7 +168,7 @@ impl LlmClient {
             Roots::Native => orrery_tls::Roots::Native,
             Roots::Empty => orrery_tls::Roots::Custom(Arc::new(RootCertStore::empty())),
         };
-        let https = LazyHttpsConnector::new(connector, roots, false);
+        let https = LazyHttpsConnector::new(connector, roots, false, config.connect_timeout);
         let client = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(32)

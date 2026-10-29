@@ -42,7 +42,7 @@ impl HttpConnector for HyperConnector {
         tcp.enforce_http(false);
         tcp.set_connect_timeout(Some(CONNECT_TIMEOUT));
         tcp.set_nodelay(true);
-        let https = LazyHttpsConnector::new(tcp, Roots::Native, true);
+        let https = LazyHttpsConnector::new(tcp, Roots::Native, true, CONNECT_TIMEOUT);
         let client = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build(https);

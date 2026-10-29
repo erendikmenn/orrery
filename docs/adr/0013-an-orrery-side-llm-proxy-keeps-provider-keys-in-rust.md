@@ -72,7 +72,8 @@ see actual token usage per call instead of trusting a worker's report.
 - **Bounded calls.** Connect and total timeouts
   (`ORRERY_LLM_CONNECT_TIMEOUT_MS`, `ORRERY_LLM_TIMEOUT_MS`), a request
   body limit and a response size cap (`ORRERY_LLM_MAX_RESPONSE_BYTES`);
-  streaming (`stream: true`) is refused in v1, so every response is one
+  the connect deadline covers trust loading, DNS, TCP and the entire TLS
+  handshake. Streaming (`stream: true`) is refused in v1, so every response is one
   bounded JSON document whose usage the proxy can read.
 - **Rate limits and usage.** A lease reserves one request and the job's
   estimated tokens in its credential's buckets
