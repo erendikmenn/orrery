@@ -214,6 +214,30 @@ mod tests {
     }
 
     #[test]
+    fn submicrosecond_timestamps_use_the_containing_microsecond() {
+        for (text, micros) in [
+            ("1969-12-31T23:59:59.9999999", -1),
+            ("1969-12-31T23:59:59.99999999Z", -1),
+            ("1970-01-01T02:59:59.999999999+03:00", -1),
+            ("1969-12-31T23:59:59.000000001Z", -1_000_000),
+            ("1970-01-01T00:00:00.000000999", 0),
+            ("1970-01-01T00:00:00.000001999Z", 1),
+            ("1900-01-01T00:00:00.000000999Z", Timestamp::MIN.as_micros()),
+            ("2299-12-31T23:59:59.999999999Z", Timestamp::MAX.as_micros()),
+        ] {
+            let parsed = Timestamp::parse(text).unwrap();
+            assert_eq!(parsed.as_micros(), micros, "{text}");
+            let emitted = serde_json::to_string(&parsed).unwrap();
+            assert!(emitted.ends_with("Z\""));
+            assert_eq!(serde_json::from_str::<Timestamp>(&emitted).unwrap(), parsed);
+        }
+        assert_eq!(
+            Timestamp::parse("1899-12-31T23:59:59.999999999Z"),
+            Err(TimestampError::OutOfRange)
+        );
+    }
+
+    #[test]
     fn rejects_invalid_and_unstorable_timestamps() {
         for text in ["", "yesterday", "2026-13-01T00:00:00Z", "2026-10-27"] {
             assert_eq!(
