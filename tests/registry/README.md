@@ -28,7 +28,7 @@ and `tests/registry/dedup`. All family files are required, including empty
 ones. Each file is sorted lexicographically by record ID; duplicate IDs,
 blank/multiline records and rows in the wrong family fail validation.
 Changing an owner or another row field changes only that record's line.
-Matrix JSON, Markdown summary and evidence JSON retain their existing formats.
+Matrix extensions are additive; explicit execution evidence retains its format.
 Generation is deterministic: no timestamps, absolute source paths, network,
 containers or running orrery are needed. The importer reads exactly the five
 named catalog files; it never reads secrets, gitignored logs or other reports.
@@ -113,10 +113,10 @@ P0 merge/ingest/read criteria using REF additionally require an independent
 model, spec, SDK, calculation or external oracle. Conformance, volume,
 skipped/xfail results and `establishes` rows never satisfy acceptance coverage.
 
-No existing tests are tagged by this change. Automatic Python/Rust/JS tag
-collection and JUnit adapters are a later traceability step; this CLI's input
-boundary is explicit evidence JSON. With no evidence, all 408 P0 and 289 P1
-criteria are uncovered. X16 dimension-pair coverage remains `null`, not zero
+No existing tests are tagged or edited. The separate existing-test inventory
+below measures reviewed assertion presence. JUnit/result adapters remain a
+later step. Without explicit passing campaign results, the stricter acceptance
+gate still lacks evidence for all 408 P0 and 289 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
 or an invented percentage; imported prose cannot establish executed pairs.
 The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
@@ -144,3 +144,53 @@ injected heartbeat/report sleep, configurable component durations and isolated
 DB timestamp helpers. Process wall time, PostgreSQL time, std monotonic time,
 object mtimes and child CPU time remain separate. See the inventory for each
 limitation; changing stored data is not equivalent to advancing a clock.
+
+## Existing assertion coverage
+
+[existing-tests/](existing-tests/) records all **944** runner-discovered cases:
+722 Rust, 211 pytest (including 40 e2e), 10 Node e2e and one UI test. The body
+review maps 812 tests and retains 132 with empty mappings. Each link has its
+actual layer, polarity, source anchor and an explicit inferred-confidence
+note. Shared SDK assertion helpers were read; parameterized template cases
+retain their individual successful/error branches. Source-file hashes and a
+runner identity audit make later changes require review.
+
+| Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| P0 | 408 | 235 | 152 | 143 | 60 | 92 | 113 |
+| P1 | 289 | 152 | 76 | 97 | 21 | 55 | 116 |
+
+These are assertion-presence counts at the reviewed revision, **not execution
+results or proof of every clause**. `just registry` regenerates them from the
+data and lists all P0 criteria with neither polarity, grouped by area. The
+matrix also gives each criterion's exact tests and layers. No plan row is
+activated and no pass result is invented. A lower-level unit assertion can
+support a clause while the required integration or black-box verification is
+still missing. This deliberately preserves the campaign's stronger gate.
+
+To repeat discovery without contacting a product server or provider, from the
+repository root (both cargo output streams must reach the file):
+
+```sh
+cargo test --workspace --locked -- --list > target/registry-cargo-list.txt 2>&1
+uv run --directory python --locked pytest --collect-only -q \
+  -o addopts='--import-mode=importlib --strict-markers' > target/registry-pytest-list.txt 2>&1
+node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --test --test-name-pattern='^$' \
+  --test-reporter=tap js/e2e/tests/*.test.mjs > target/registry-node-list.txt 2>&1
+pnpm --dir ui exec vitest list --json > target/registry-vitest-list.json
+uv run --directory python --locked python -m tools.registry verify-discovery \
+  --cargo-list ../target/registry-cargo-list.txt \
+  --pytest-list ../target/registry-pytest-list.txt \
+  --node-list ../target/registry-node-list.txt \
+  --vitest-list ../target/registry-vitest-list.json
+```
+
+All four commands enumerate tests; Node's unmatched pattern skips its bodies.
+Discovery does not exercise ignored Rust integration tests or run e2e calls.
+For an update, run discovery, read changed/new assertions and their helpers,
+edit only the relevant JSON Lines records and metadata counts, then run the
+audit and `just registry`. Do not bulk refresh hashes without reviewing bodies,
+or infer an assertion from an endpoint merely used in setup. The standard
+checks exercise the CLI against this committed data and its existing tooling
+suite. Additional validator mutation checks for this change were run from
+ignored `target/` to honor the no-test-file-edit constraint.

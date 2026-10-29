@@ -48,7 +48,7 @@ sites = [
 [[source]]
 id = "crates/orrery-api/src/datasets/multipart.rs"
 file = "crates/orrery-api/src/datasets/multipart.rs"
-criterion_ids = ["DST-022"]
+criterion_ids = ["DST-021"]
 controls = "300 s deadline covers reading example multipart and storing its attachments."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. READ_TIMEOUT is a fixed constant; no per-request override."
 sites = [
@@ -671,7 +671,7 @@ sites = [
 [[source]]
 id = "crates/orrery-llm/src/client.rs"
 file = "crates/orrery-llm/src/client.rs"
-criterion_ids = ["LLM-011", "WRK-018"]
+criterion_ids = ["LLM-006", "WRK-018"]
 controls = "Default connect10s and whole exchange120s; pool idle60s; monotonic latency; HTTP-date Retry-After subtracts process UTC now."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. ClientConfig exposes deadlines; numeric Retry-After is deterministic, HTTP-date path has no injected now."
 sites = [
@@ -691,7 +691,7 @@ sites = [
 [[source]]
 id = "crates/orrery-llm/src/connector.rs"
 file = "crates/orrery-llm/src/connector.rs"
-criterion_ids = ["LLM-011"]
+criterion_ids = ["LLM-006"]
 controls = "One connect timeout bounds DNS and connection establishment."
 test_control = "Connector constructor accepts timeout; test resolver/endpoint can stall; real Tokio timer, no current paused-time support."
 sites = [

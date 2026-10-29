@@ -1,0 +1,23 @@
+{
+  "reviewed_revision": "f47b651",
+  "runners": {
+    "cargo": {
+      "command": "cargo test --workspace --locked -- --list",
+      "count": 722
+    },
+    "node": {
+      "command": "node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --test --test-name-pattern='^$' --test-reporter=tap js/e2e/tests/*.test.mjs",
+      "count": 10
+    },
+    "pytest": {
+      "command": "uv run --directory python --locked pytest --collect-only -q -o addopts='--import-mode=importlib --strict-markers'",
+      "count": 211
+    },
+    "vitest": {
+      "command": "pnpm --dir ui exec vitest list --json",
+      "count": 1
+    }
+  },
+  "schema_version": 1,
+  "status": "discovered-not-executed"
+}

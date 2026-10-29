@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from .existing import markdown as existing_markdown
 from .model import LAYERS, ORACLES, PROVENANCE, VERSION, strings, validate
 
 
@@ -169,7 +170,9 @@ def markdown(matrix: dict[str, Any]) -> str:
             f"| {area} | {values.get('behaviour', 0)} | "
             f"{values.get('conformance', 0)} | {values.get('volume', 0)} |"
         )
-    lines.extend(["", "## Uncovered acceptance criteria", ""])
+    if "existing_coverage" in matrix:
+        lines.extend(["", *existing_markdown(matrix["existing_coverage"])])
+    lines.extend(["", "## Campaign acceptance gate (execution evidence)", ""])
     for priority, ids in matrix["uncovered"].items():
         lines.append(
             f"- {priority}: **{len(ids)}** "

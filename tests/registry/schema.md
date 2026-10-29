@@ -162,3 +162,75 @@ not a deployed zombie timer. OS CPU time and blob modification time are distinct
 from wall and monotonic process time. There is no unified test clock, and Tokio's
 `test-util` feature is not enabled. A new time source needs a reviewed entry;
 anchor validation detects drift in recorded sites, not arbitrary new clock APIs.
+
+## Existing tests and assertion evidence
+
+`existing-tests/meta.json` has `schema_version: 1`, `reviewed_revision` (the
+product/test revision), `status: "discovered-not-executed"`, and a `runners`
+object. Each of `cargo`, `pytest`, `node`, `vitest` records its discovery
+`command` and `count`. Commands are documentation, never executed by `report`.
+Each runner has a sorted `<runner>.jsonl` file, one test case per line,
+including parameterized cases, ignored integration tests, skipped-platform
+cases, end-to-end tests and tests that assert no campaign criterion.
+
+A record has these required fields:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Stable runner identity: `rust:<crate>:<target>::<name>`, `pytest:<nodeid>`, or `<node|vitest>:<file>::<name>` |
+| `runner`, `name` | Runner and its exact discovered name; pytest includes parameter IDs |
+| `file`, `function`, `line`, `end_line` | Repository-relative definition and inclusive reviewed source range |
+| `source_sha256` | SHA-256 of the entire definition file, including its local helpers |
+| `assertion_lines` | Increasing source lines containing direct assertions/checks; may be empty for delegated assertions or no-panic properties |
+| `helpers` | Reviewed assertion helpers in the same file, including transitive helpers |
+| `layer` | Actual test layer; a test under `src` that needs databases is `I`, worker HTTP fakes are `U`, Rust proptest functions are `PROP`, SDK suites are `E2E-PY`/`E2E-JS` |
+| `review` | Body-review note; an empty assertion list explicitly explains that no criterion assertion was established |
+| `assertions` | Zero or more `{criterion_id, polarity, scope, confidence, note}` links |
+
+Each assertion has a known criterion, `positive` or `negative` polarity,
+`scope: "clause"`, `confidence: "inferred"` and a nonempty confidence note.
+Positive means an exercised valid/normal behavior; negative means an exercised
+rejection, injected failure, expired authority or adversarial input (including
+safe acceptance of repaired input). A negated assertion alone does not make a
+test negative. A test may have both polarities for a criterion when its body
+exercises both. Parameterized tests with alternative branches are classified
+per case, not by the union of every branch in the function.
+
+These are manual inferences from **assertions and their inputs**, not from
+names, AC `Cov` claims or product implementation. A link supports the clause
+actually checked at that layer; it does not claim every clause of a compound
+criterion. Internal helper/tooling tests without a demonstrated criterion
+assertion remain explicitly unmapped. No test file or existing test tag is
+changed. The review is allowed to read product code and is **not** independent
+clean-room oracle evidence.
+
+`report` validates the metadata, runner identities, family files, counts,
+source paths, SHA-256, function/range anchors, helper references, layers and
+links. Unknown criteria, missing notes, duplicate links or stale sources fail
+before output is written. It also compares the definition-file set with the
+current first-party Rust test attributes, Python `*/tests/test_*.py`, Node
+`js/e2e/tests/*.test.mjs`, and UI `*.test`/`*.spec` TypeScript files. This
+conservative check detects added/removed files under those conventions; it is
+not a replacement for runner collection. New test frameworks or generated
+tests require extending discovery and reviewing the resulting inventory.
+Imported fixture/helper dependencies outside a definition file are not sealed
+by its digest: review those changes and rerun discovery too.
+
+`verify-discovery` compares fresh runner outputs against **all** reviewed
+identities as multisets. Cargo target headers disambiguate identically named
+integration tests; pytest collection must include e2e; Node uses a no-match
+test name pattern and TAP subtest names (which must be globally unique in this
+inventory); Vitest supplies JSON names and source paths. An added, omitted or
+duplicated case fails. Raw runner outputs stay in ignored `target/`.
+
+The additive `matrix.existing_coverage` contains every reviewed test, links per
+criterion, counts by runner/layer, `priorities`, and `uncovered_p0_by_area`.
+Each priority has `total`, inclusive `has_positive`/`has_negative`, and the
+four mutually exclusive counts `positive_only`, `negative_only`, `both`,
+`none`. Multiple tests/parameter values never inflate criterion counts.
+"Uncovered P0" in this section means **no existing assertion link of either
+polarity**. The separate campaign `uncovered` field retains its stronger
+passing execution, both-polarity, required-layer and independent-oracle rules.
+Neither discovery nor assertion presence promotes rows to active or passes
+that gate. A skipped/ignored test can therefore establish *presence*, but
+never a passing result.
