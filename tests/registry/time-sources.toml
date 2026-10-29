@@ -476,22 +476,25 @@ id = "crates/orrery-eval/src/scheduler.rs"
 file = "crates/orrery-eval/src/scheduler.rs"
 criterion_ids = ["EVL-018", "EVL-019", "EVL-021", "EVL-028", "EVL-029"]
 controls = "2 s scheduler ticks, 5 s leader retries, 10 s tick budget; wall-time fresh now-grace and settle now-max(grace,120s), watermark lag, duration metrics."
-test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. SchedulerConfig exposes tick/retry/budget/settle durations; scan_rule receives now internally. Integration tests backdate receive timestamps; no public injected scheduler clock. No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits."
+test_control = "Scheduler::with_clock accepts independent wall and monotonic adapters. Real-store tests control microsecond eligibility, backward wall jumps and monotonic work budgets without sleeps. Database lease fencing stays on Postgres time; run-loop sleeps remain configured real Tokio waits."
 sites = [
-  { function = "default", line = 75, code = "tick_interval: Duration::from_secs(2)," },
-  { function = "default", line = 76, code = "leader_retry: Duration::from_secs(5)," },
-  { function = "default", line = 80, code = "tick_budget: Duration::from_secs(10)," },
-  { function = "run", line = 187, code = "_ = stop.wait_for(|stop| *stop) => None," },
-  { function = "run", line = 212, code = "_ = stop.wait_for(|stop| *stop) => break," },
-  { function = "run", line = 213, code = "() = tokio::time::sleep(wait) => {}" },
-  { function = "tick", line = 225, code = "let started = Instant::now();" },
-  { function = "tick", line = 229, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "tick_rules", line = 245, code = "let now = Timestamp::now();" },
-  { function = "tick_rules", line = 249, code = "if started.elapsed() >= self.config.tick_budget {" },
-  { function = "tick_rules", line = 276, code = "let rule_lag = now.micros_since(rule.fresh.received_at);" },
-  { function = "scan_rule", line = 334, code = "let grace = Duration::from_secs(u64::from(rule.grace_seconds));" },
-  { function = "scan_rule", line = 335, code = "let fresh_until = now.saturating_add_micros(-micros(grace));" },
-  { function = "scan_rule", line = 342, code = "let settle_until = now.saturating_add_micros(-micros(self.config.settle_horizon));" },
+  { function = "wall", line = 61, code = "Timestamp::now()" },
+  { function = "monotonic", line = 65, code = "self.origin.elapsed()" },
+  { function = "default", line = 99, code = "tick_interval: Duration::from_secs(2)," },
+  { function = "default", line = 100, code = "leader_retry: Duration::from_secs(5)," },
+  { function = "default", line = 104, code = "tick_budget: Duration::from_secs(10)," },
+  { function = "new", line = 175, code = "origin: Instant::now()," },
+  { function = "run", line = 223, code = "_ = stop.wait_for(|stop| *stop) => None," },
+  { function = "run", line = 248, code = "_ = stop.wait_for(|stop| *stop) => break," },
+  { function = "run", line = 249, code = "() = tokio::time::sleep(wait) => {}" },
+  { function = "tick", line = 261, code = "let started = self.clock.monotonic();" },
+  { function = "tick", line = 265, code = ".observe(self.clock.monotonic().saturating_sub(started).as_secs_f64());" },
+  { function = "tick_rules", line = 281, code = "let now = self.clock.wall();" },
+  { function = "tick_rules", line = 285, code = "if self.clock.monotonic().saturating_sub(started) >= self.config.tick_budget {" },
+  { function = "tick_rules", line = 312, code = "let rule_lag = now.micros_since(rule.fresh.received_at);" },
+  { function = "scan_rule", line = 370, code = "let grace = Duration::from_secs(u64::from(rule.grace_seconds));" },
+  { function = "scan_rule", line = 371, code = "let fresh_until = now.saturating_add_micros(-micros(grace));" },
+  { function = "scan_rule", line = 378, code = "let settle_until = now.saturating_add_micros(-micros(self.config.settle_horizon));" },
 ]
 
 [[source]]
