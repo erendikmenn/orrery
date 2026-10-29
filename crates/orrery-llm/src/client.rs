@@ -10,7 +10,7 @@
 //! logs a body, a header or a key.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -23,6 +23,7 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use orrery_core::secret::SecretString;
+use rustls::RootCertStore;
 use url::Url;
 
 use crate::connector::{ConnectError, Resolve, SafeConnector, SystemResolver};
@@ -114,6 +115,38 @@ impl CallError {
 #[error("the LLM client's TLS setup failed: {0}")]
 pub struct TlsSetupError(String);
 
+/// The certificates a client trusts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Roots {
+    /// The operating system's root certificates, loaded once per process.
+    Native,
+    /// None: only plain `http://` calls work (tests against a local fake
+    /// provider).
+    Empty,
+}
+
+/// The system's roots, loaded once per process (loading them is slow,
+/// and the platform calls are not reliable when made concurrently).
+fn native_roots() -> Result<RootCertStore, TlsSetupError> {
+    static NATIVE: OnceLock<Result<RootCertStore, String>> = OnceLock::new();
+    NATIVE
+        .get_or_init(|| {
+            let loaded = rustls_native_certs::load_native_certs();
+            let mut store = RootCertStore::empty();
+            let (added, _) = store.add_parsable_certificates(loaded.certs);
+            if added == 0 {
+                Err(format!(
+                    "no native root CA certificates found ({} errors)",
+                    loaded.errors.len()
+                ))
+            } else {
+                Ok(store)
+            }
+        })
+        .clone()
+        .map_err(TlsSetupError)
+}
+
 /// A call's request.
 #[derive(Debug)]
 pub struct ChatCall<'a> {
@@ -136,23 +169,35 @@ pub struct LlmClient {
 }
 
 impl LlmClient {
-    /// A client enforcing `policy`, resolving with the system resolver.
+    /// A client enforcing `policy`, trusting the system's roots and
+    /// resolving with the system resolver.
     pub fn new(policy: EgressPolicy, config: LlmConfig) -> Result<Self, TlsSetupError> {
-        Self::with_resolver(policy, config, Arc::new(SystemResolver))
+        Self::with_resolver(policy, config, Arc::new(SystemResolver), Roots::Native)
     }
 
-    /// A client resolving with `resolver` (tests use fixed answers).
+    /// A client resolving with `resolver` and trusting `roots` (tests use
+    /// fixed answers and a plain-http fake provider).
     pub fn with_resolver(
         policy: EgressPolicy,
         config: LlmConfig,
         resolver: Arc<dyn Resolve>,
+        roots: Roots,
     ) -> Result<Self, TlsSetupError> {
         let policy = Arc::new(policy);
         let connector = SafeConnector::new(Arc::clone(&policy), resolver, config.connect_timeout);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let roots = match roots {
+            Roots::Native => native_roots()?,
+            Roots::Empty => RootCertStore::empty(),
+        };
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|err| TlsSetupError(err.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let https = HttpsConnectorBuilder::new()
-            .with_provider_and_native_roots(provider)
-            .map_err(|err| TlsSetupError(err.to_string()))?
+            .with_tls_config(tls)
             .https_or_http()
             .enable_http1()
             .wrap_connector(connector);

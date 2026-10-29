@@ -22,8 +22,8 @@ mod headers;
 mod policy;
 
 pub use client::{
-    CallError, ChatCall, LlmClient, LlmConfig, ProviderAnswer, TlsSetupError, parse_retry_after,
-    reported_usage,
+    CallError, ChatCall, LlmClient, LlmConfig, ProviderAnswer, Roots, TlsSetupError,
+    parse_retry_after, reported_usage,
 };
 pub use connector::{ConnectError, Resolve, SafeConnector, StaticResolver, SystemResolver};
 pub use headers::{

@@ -1981,6 +1981,7 @@ dependencies = [
  "hyper-util",
  "orrery-core",
  "rustls",
+ "rustls-native-certs",
  "serde_json",
  "thiserror",
  "tokio",

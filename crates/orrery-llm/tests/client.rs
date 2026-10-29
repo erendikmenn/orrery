@@ -23,8 +23,8 @@ use axum::routing::post;
 use bytes::Bytes;
 use orrery_core::secret::SecretString;
 use orrery_llm::{
-    CallError, ChatCall, EgressError, EgressPolicy, LlmClient, LlmConfig, StaticResolver,
-    reported_usage,
+    CallError, ChatCall, EgressError, EgressPolicy, LlmClient, LlmConfig, Roots, StaticResolver,
+    SystemResolver, reported_usage,
 };
 use url::Url;
 
@@ -87,9 +87,11 @@ async fn provider(seen: Seen) -> SocketAddr {
     addr
 }
 
+/// A client of local mode reaching the fake provider over http (no
+/// roots needed).
 fn local_client(config: LlmConfig) -> LlmClient {
     let policy = EgressPolicy::new(&["127.0.0.1".to_owned()], true).unwrap();
-    LlmClient::new(policy, config).unwrap()
+    LlmClient::with_resolver(policy, config, Arc::new(SystemResolver), Roots::Empty).unwrap()
 }
 
 fn call<'a>(
@@ -202,6 +204,7 @@ async fn the_policy_refuses_what_resolves_to_private_addresses() {
         EgressPolicy::new(&[], false).unwrap(),
         LlmConfig::default(),
         Arc::new(StaticResolver(answers)),
+        Roots::Empty,
     )
     .unwrap();
     let key = SecretString::new(KEY.to_owned());
