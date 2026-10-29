@@ -873,3 +873,27 @@ async fn a_job_keeps_its_first_lease_and_a_rule_sees_its_jobs() {
     assert_eq!((stats.queued, stats.cancelled, stats.failed), (0, 2, 1));
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_large_estimate_does_not_defer_an_affordable_sibling() {
+    let db = TestDatabase::create().await;
+    let q = queue(&db);
+    let ws = workspace(&db.meta).await;
+    let limit = RateLimit::tokens(CredentialId::new_v7(), "m", 600);
+    let mut large = job("large");
+    large.estimated_units = 300;
+    large.rate_limits = vec![limit.clone()];
+    let mut small = job("small");
+    small.estimated_units = 10;
+    small.rate_limits = vec![limit.clone()];
+    let ids = q.enqueue(&ws, &[large, small]).await.unwrap();
+    q.set_bucket(&limit.key, 100.0).await;
+    assert!(q.lease(&lease("w", 1)).await.unwrap().is_empty());
+    let wait = q.seconds_until_eligible(ids[1].id).await;
+    let next = q.lease(&lease("w", 1)).await.unwrap();
+    db.drop().await;
+    assert!(wait <= 0.0, "affordable sibling deferred for {wait}s");
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].job.id, ids[1].id);
+}
