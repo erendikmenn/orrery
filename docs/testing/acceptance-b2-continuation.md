@@ -1321,3 +1321,35 @@ P1 remains 100/22/61/106.
 An initial fixture assumed numeric JSON for u128 latency; tracing emits a
 decimal string. The corrected assertion parses that string without changing
 the product or inventing a numeric-wire requirement. No product finding.
+
+## Batch 49: rule admission and a future-backfill finding
+
+Unit tests accept the positive finite sampling-rate endpoints and reject zero,
+negative, above-one and nonfinite values. Live HTTP cases persist name/rate/grace
+boundaries; adjacent invalid replacements leave the complete rule unchanged.
+An exact 400-day backfill persists its timestamps; one microsecond more, an
+empty interval and a two-minute future end return shaped 400 without replacing
+the original range or queuing jobs for the empty project. Internal scheduler
+pages, caps and tick timing are outside these assertions.
+
+Newly both-polarity P0 criterion (1; cumulative 191): LIM-043.
+P0: 51 positive-only, 17 negative-only, 303 both, 37 none.
+P1 remains 100/22/61/106. This is clause-level coverage; the finding below
+prevents full conformance for this criterion.
+
+**Finding B2-RULE-001 / LIM-043:** a backfill ending 30 seconds in the future
+returns 202 and persists the future timestamp, despite the OpenAPI requirement
+that the range may not end in the future. Readback confirms the side effect.
+The production handler allows a 60-second tolerance. A strict xfail preserves
+the documented refusal without product changes or passing mapping.
+Repro: `scripts/e2e.sh --runxfail -k acceptance_backfill_refuses_a_near_future`.
+The initial unmarked execution failed after confirming the persisted timestamp.
+An earlier overlapping test-server setup failed to connect; after both prior
+scripts exited, the isolated repro confirmed the product behavior.
+
+`scripts/e2e.sh -k 'acceptance_rule_write_boundaries or acceptance_backfill_'`:
+8 passed, 1 strict expected failure; JavaScript 14 passed.
+Python ruff check, ruff format --check, mypy; Rust fmt check, workspace clippy
+with -D warnings, workspace tests; and `just registry`: passed.
+`uv run --directory python pytest`: 411 passed, 1 platform skip,
+177 e2e deselected, 5 strict expected failures. Importlib collection: 594.
