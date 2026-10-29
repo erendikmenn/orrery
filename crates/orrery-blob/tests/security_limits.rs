@@ -293,3 +293,186 @@ async fn lim024_archive_group_bytes_and_timer_default_and_lowered() {
         writer.shutdown().await;
     }
 }
+
+mod attachment_concurrency {
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use futures_util::stream::BoxStream;
+    use object_store::{
+        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+        PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, UploadPart, path::Path,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::Semaphore;
+
+    #[derive(Debug)]
+    struct Counters {
+        started: AtomicUsize,
+        active: AtomicUsize,
+        maximum: AtomicUsize,
+        gate: Semaphore,
+    }
+    #[derive(Debug)]
+    struct Gated {
+        inner: Arc<dyn ObjectStore>,
+        counts: Arc<Counters>,
+    }
+    impl std::fmt::Display for Gated {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("gated real filesystem")
+        }
+    }
+    #[derive(Debug)]
+    struct Upload {
+        inner: Box<dyn MultipartUpload>,
+        counts: Arc<Counters>,
+    }
+    #[async_trait]
+    impl MultipartUpload for Upload {
+        #[allow(clippy::expect_used)] // Test-owned gate is never closed.
+        fn put_part(&mut self, data: PutPayload) -> UploadPart {
+            assert_eq!(data.content_length(), 8 * 1024 * 1024);
+            let pending = self.inner.put_part(data);
+            let counts = Arc::clone(&self.counts);
+            Box::pin(async move {
+                counts.started.fetch_add(1, Ordering::SeqCst);
+                let active = counts.active.fetch_add(1, Ordering::SeqCst) + 1;
+                counts.maximum.fetch_max(active, Ordering::SeqCst);
+                counts
+                    .gate
+                    .acquire()
+                    .await
+                    .expect("test gate remains open")
+                    .forget();
+                let result = pending.await;
+                counts.active.fetch_sub(1, Ordering::SeqCst);
+                result
+            })
+        }
+        async fn complete(&mut self) -> Result<PutResult> {
+            self.inner.complete().await
+        }
+        async fn abort(&mut self) -> Result<()> {
+            self.inner.abort().await
+        }
+    }
+    #[async_trait]
+    impl ObjectStore for Gated {
+        async fn put_opts(
+            &self,
+            path: &Path,
+            data: PutPayload,
+            opts: PutOptions,
+        ) -> Result<PutResult> {
+            self.inner.put_opts(path, data, opts).await
+        }
+        async fn put_multipart_opts(
+            &self,
+            path: &Path,
+            opts: PutMultipartOptions,
+        ) -> Result<Box<dyn MultipartUpload>> {
+            Ok(Box::new(Upload {
+                inner: self.inner.put_multipart_opts(path, opts).await?,
+                counts: Arc::clone(&self.counts),
+            }))
+        }
+        async fn get_opts(&self, path: &Path, opts: GetOptions) -> Result<GetResult> {
+            self.inner.get_opts(path, opts).await
+        }
+        fn delete_stream(
+            &self,
+            paths: BoxStream<'static, Result<Path>>,
+        ) -> BoxStream<'static, Result<Path>> {
+            self.inner.delete_stream(paths)
+        }
+        fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+            self.inner.list(prefix)
+        }
+        async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+        async fn copy_opts(&self, from: &Path, to: &Path, opts: CopyOptions) -> Result<()> {
+            self.inner.copy_opts(from, to, opts).await
+        }
+    }
+
+    #[tokio::test]
+    async fn lim020_four_parts_in_flight_and_fifth_waits_without_a_partial_object() {
+        use orrery_blob::{BlobError, BlobStore, collect};
+        use orrery_core::ids::{DatasetId, ExampleId, WorkspaceId, WorkspaceScope};
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let counts = Arc::new(Counters {
+            started: AtomicUsize::new(0),
+            active: AtomicUsize::new(0),
+            maximum: AtomicUsize::new(0),
+            gate: Semaphore::new(0),
+        });
+        let store = BlobStore::from_object_store(
+            Arc::new(Gated {
+                inner: Arc::new(
+                    object_store::local::LocalFileSystem::new_with_prefix(dir.path()).unwrap(),
+                ),
+                counts: Arc::clone(&counts),
+            }),
+            "gated local filesystem",
+        );
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let mut writer = store
+            .example_attachment_writer(
+                &scope,
+                DatasetId::new_v7(),
+                ExampleId::new_v7(),
+                uuid::Uuid::now_v7(),
+                0,
+                u64::MAX,
+            )
+            .unwrap();
+        let key = writer.key().to_owned();
+        let pending = tokio::spawn(async move {
+            for _ in 0..6 {
+                writer
+                    .write(Bytes::from(vec![7; 8 * 1024 * 1024]))
+                    .await
+                    .unwrap();
+            }
+            writer
+                .finish("parts", "application/octet-stream")
+                .await
+                .unwrap()
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        while counts.started.load(Ordering::SeqCst) < 4 {
+            assert!(Instant::now() < end);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(counts.started.load(Ordering::SeqCst), 4);
+        assert!(!pending.is_finished());
+        assert!(matches!(
+            store.open_attachment(&scope, &key).await,
+            Err(BlobError::NotFound)
+        ));
+        counts.gate.add_permits(1);
+        while counts.started.load(Ordering::SeqCst) < 5 {
+            assert!(Instant::now() < end);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(counts.active.load(Ordering::SeqCst), 4);
+        counts.gate.add_permits(6);
+        let attachment = pending.await.unwrap();
+        assert_eq!(counts.maximum.load(Ordering::SeqCst), 4);
+        assert_eq!(counts.started.load(Ordering::SeqCst), 6);
+        assert_eq!(counts.active.load(Ordering::SeqCst), 0);
+        let actual = collect(store.open_attachment(&scope, &key).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(actual.len(), 6 * 8 * 1024 * 1024);
+        assert!(actual.iter().all(|byte| *byte == 7));
+        assert_eq!(attachment.blake3, blake3::hash(&actual).to_hex().as_str());
+    }
+}
