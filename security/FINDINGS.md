@@ -133,3 +133,23 @@ in `target/security/run-29a871d1-00d1-40a0-9f7d-68462ec4b467/` (macOS) and
 - Confirmed in three separately started fixtures; stores remain unchanged.
   The strict exemption allows only this exact status/body discrepancy and
   expires on 2026-11-28. Other errors or any store mutation still fail.
+
+
+## B3-F007 — Multipart framing accepts 64 KiB + 1 with writes (LIM-009)
+
+Confirmed twice on macOS debug, 2026-10-29. A first multipart boundary and
+part headers totaling exactly 65,536 bytes are accepted. Increasing only
+an `X-Padding` part header by one byte is also accepted, contrary to the
+64 KiB framing ceiling in LangSmith compatibility §§4.4/7.2 and LIM-009.
+`POST /langsmith/runs/multipart` returns 202 and appends an archive segment;
+`POST /langsmith/v1/platform/datasets/{dataset_id}/examples` returns 200
+and changes datasets, dataset_versions, dataset_splits, examples and
+example_revisions. The service remains healthy. This is a bound discrepancy,
+not evidence of unlimited buffering: the parser permits the last chunk in
+addition to its framing budget.
+
+Repro: `just security live -q security/test_limit_envelopes.py`.
+The test constructs the framing independently, tests 65,536 then 65,537,
+and reads all stores. Its strict expected failure checks the exact statuses
+and observed mutation categories; extra mutations fail normally. It expires
+2026-11-28. Product code is unchanged; coordinator decision is pending.
