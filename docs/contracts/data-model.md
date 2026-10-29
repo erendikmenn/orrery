@@ -523,7 +523,13 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
   the LangSmith-compatible reads derive it at read time by walking the parent
   chain within the trace, building each segment from the run's `start_time`
   and `run_id`. A run whose parent is missing starts a new chain under a
-  placeholder. LangSmith-compatible reads never return it, `name` or
+  placeholder. A missing OTLP parent uses its earliest known direct child's
+  start solely for provisional ordering; ties choose the smallest project UUID.
+  The node is explicitly `placeholder: true`, with no observed end, latency,
+  tokens or cost. More children or the real parent may change derived dotted
+  order/depth. These synthetic times are never persisted as events or included
+  in latency/billing observations. The real parent replaces the placeholder.
+  LangSmith-compatible reads never return it, `name` or
   `run_type` as `null` ([langsmith-compat.md 9](langsmith-compat.md#9-reading-runs-p1)).
 - Sibling order everywhere: `(start_time, run_id)`.
 
