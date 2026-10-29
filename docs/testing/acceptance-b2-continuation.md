@@ -677,3 +677,26 @@ EVL-020, EVL-021, EVL-022, EVL-024.
 `cargo test --workspace --locked`: passed.
 `just registry`: passed; registry tests: 27 passed.
 No product finding.
+
+## Batch 23: JavaScript exception flush and anonymous-marker boundary
+
+Two new real-JavaScript-SDK cases preserve failed-parent/successful-child traces
+through streamed gzip multipart and explicit flush, and refuse anonymous SDK
+creation in required-key mode with an authenticated absent-run readback. The
+local-mode case observes the literal `x-api-key: undefined` marker without
+recording credentials. Existing surrogate repair/streaming and 105/150-limit
+pagination assertions gain their missing CMP aliases.
+
+Newly both-polarity P0 criteria (5; cumulative 144): CMP-040, CMP-041,
+CMP-042, CMP-049, CMP-050.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 23 (+144 cumulative) | P0 | 68 | 28 | 256 | 56 |
+| Batch 23 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh -k acceptance_unknown_parent`: 1 Python pass followed by all
+14 JavaScript passes. Node runner discovery: 14 cases.
+`pnpm --dir ui exec prettier --check ../js/e2e/tests/acceptance_tracing.test.mjs`:
+passed. `just registry`: passed; registry tests: 27 passed.
+No product finding.
