@@ -1183,3 +1183,14 @@ identity retroactively.
   correction is a new rule version, not a schema change.
 - Prices that depend on the prompt size (tiers) and per-request charges
   are not modeled; the base per-token price applies.
+
+### Time authority clarification (campaign C1)
+
+Server receive time determines activity and the SDK experiment heuristic;
+Postgres time fences leases and reservations; monotonic time measures elapsed
+deadlines. The one-hour open-root and five-minute idle thresholds retain strict
+"less than" comparisons and late-event reopening. Heuristic `finished` is not
+an agent-termination guarantee. Scheduler grace determines eligibility, while
+cadence, backlog and provider scheduling determine actual execution latency.
+[ADR 0026](../adr/0026-domain-time-authority.md) defines clock skew and explicit
+backfill recovery for writes delayed beyond both scheduler cursors.

@@ -38,6 +38,7 @@ current design as a whole is described in
 
 | [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted |
 | [0025](0025-run-identity-and-trace-forest.md) | Select conflicting identities and render deterministic trace forests | Accepted |
+| [0026](0026-domain-time-authority.md) | Separate time authority, eligibility and scheduling latency | Accepted |
 
 ## Writing a new ADR
 

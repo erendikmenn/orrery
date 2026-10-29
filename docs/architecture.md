@@ -665,7 +665,7 @@ sequenceDiagram
   than duplicates.
 - The watermark is based on the server receive time (`last_received_at`,
   read through the `runs_changed_in` view), not on client-reported end times, so
-  clock skew cannot hide runs, and each tick reads only the runs that changed
+  client clock skew does not change eligibility, and each tick reads only the runs that changed
   ([data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)).
 - **As built** (`orrery-eval`, [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)):
   a rule scans with two cursors over (`last_received_at`, start time,
@@ -690,6 +690,16 @@ sequenceDiagram
   experiment's dataset version) is the judge's `reference_outputs`.
   Project rules' jobs are interactive, dataset and experiment rules'
   experiment priority, backfills backfill priority.
+- Grace is an exact eligibility boundary (`last_received_at <= now - grace`).
+  The default 2 s tick is a cadence after a completed pass, not a per-run
+  latency bound under backlog. The monotonic work budget is checked between
+  rules; an in-progress rule may finish its bounded pages. Scheduler wall and
+  monotonic clocks are independently injectable for tests; lease fencing keeps
+  Postgres time. Ingest/scheduler clocks must be synchronized. A backward wall
+  clock does not rewind committed cursors. Rows made visible after both cursors
+  passed their receive time require explicit backfill; the settle horizon does
+  not guarantee discovery after arbitrary write delay. See
+  [ADR 0026](adr/0026-domain-time-authority.md).
 - The job names the evaluator revision it evaluates with; its key may
   read that revision, the run and its example, write its evaluator run
   tree into `evaluators` (the root starts at the job's first lease, so
@@ -1796,8 +1806,8 @@ plus blob lifecycle rules).
     `rule_tick_duration_seconds`,
     `rule_runs_scanned_total{pass}` and `rule_jobs_enqueued_total{pass}`
     (`fresh`, `settle`, `backfill`), and `rule_watermark_lag_seconds`
-    (the most lagging enabled rule's fresh cursor at the last tick: its
-    grace period and a tick when it keeps up);
+    (the largest fresh-cursor lag in the visited rules' pre-tick snapshot;
+    includes grace and scan backlog, and is not a global queue-latency SLO);
   - experiment runner: `experiment_runner_ticks_total{outcome}` (`ok`,
     `error`) and `experiment_runner_tick_duration_seconds`; ticks visit
     at most 100 runners, skipping row locks held by other processes;
