@@ -212,3 +212,84 @@ async fn lim050_orphan_cutoff_is_strict_and_listing_has_no_side_effect() {
     assert!(all[1].exists());
     assert!(!all[2].exists());
 }
+
+#[tokio::test]
+async fn lim024_archive_group_bytes_and_timer_default_and_lowered() {
+    for maximum in [8 << 20, 64 << 10] {
+        for delta in [-1_i64, 0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = BlobStore::open(&Url::from_directory_path(dir.path()).unwrap())
+                .await
+                .unwrap();
+            let writer = Arc::new(ArchiveWriter::start(
+                store.clone(),
+                ArchiveConfig {
+                    max_group_bytes: maximum,
+                    flush_interval: Duration::from_secs(60),
+                    ..ArchiveConfig::default()
+                },
+            ));
+            let envelope = envelope(WorkspaceId::new_v7());
+            // Group accounting includes the envelope and 64 bytes of record bookkeeping.
+            let payload = usize::try_from(
+                i64::try_from(maximum - envelope.to_json().unwrap().len() - 64).unwrap() + delta,
+            )
+            .unwrap();
+            let record = ArchiveRecord {
+                envelope,
+                body: Bytes::from(vec![b'a'; payload]),
+            };
+            let pending = tokio::spawn({
+                let writer = Arc::clone(&writer);
+                let record = record.clone();
+                async move { writer.append(record).await.unwrap() }
+            });
+            if delta < 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(!pending.is_finished());
+                writer.shutdown().await;
+            }
+            let stored = tokio::time::timeout(Duration::from_secs(5), pending)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                store
+                    .read_archive_segment(&stored.segment_key)
+                    .await
+                    .unwrap(),
+                vec![record]
+            );
+            writer.shutdown().await;
+        }
+    }
+    for interval in [Duration::from_millis(250), Duration::from_millis(20)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::open(&Url::from_directory_path(dir.path()).unwrap())
+            .await
+            .unwrap();
+        let writer = ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                flush_interval: interval,
+                ..ArchiveConfig::default()
+            },
+        );
+        let record = ArchiveRecord {
+            envelope: envelope(WorkspaceId::new_v7()),
+            body: Bytes::from_static(b"{}"),
+        };
+        let started = std::time::Instant::now();
+        let stored = writer.append(record.clone()).await.unwrap();
+        assert!(started.elapsed() >= interval);
+        assert!(started.elapsed() < interval + Duration::from_secs(2));
+        assert_eq!(
+            store
+                .read_archive_segment(&stored.segment_key)
+                .await
+                .unwrap(),
+            vec![record]
+        );
+        writer.shutdown().await;
+    }
+}
