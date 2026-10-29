@@ -55,12 +55,43 @@ fn render(tenant: &Tenant<LangSmithApi>, queue: &AnnotationQueue) -> Value {
     })
 }
 
+// SDK schemas make is_required nullable; the stored/native model is boolean.
+fn normalize_required_flags(items: &mut Value) {
+    if let Some(items) = items.as_array_mut() {
+        for item in items {
+            if let Some(required) = item.get_mut("is_required")
+                && required.is_null()
+            {
+                *required = Value::Bool(false);
+            }
+        }
+    }
+}
+
+fn sdk_settings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<QueueSettings, D::Error> {
+    let mut value = Value::deserialize(deserializer)?;
+    if let Some(items) = value.get_mut("rubric_items") {
+        normalize_required_flags(items);
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
+fn sdk_rubric_items<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<RubricItem>>, D::Error> {
+    let mut value = Value::deserialize(deserializer)?;
+    normalize_required_flags(&mut value);
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 /// SDK create shape (the SDK generates its id).
 #[derive(Deserialize)]
 pub struct Create {
     #[serde(default)]
     id: Option<AnnotationQueueId>,
-    #[serde(flatten)]
+    #[serde(flatten, deserialize_with = "sdk_settings")]
     settings: QueueSettings,
 }
 
@@ -164,7 +195,7 @@ pub struct Update {
     description: Patch<String>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     rubric_instructions: Patch<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "sdk_rubric_items")]
     rubric_items: Option<Vec<RubricItem>>,
 }
 
@@ -231,4 +262,40 @@ pub async fn size(
         .await
         .map_err(failed)?;
     Ok(Json(json!({"size":queue.item_counts.pending})).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdk_null_required_flags_default_to_false_on_create_and_update() {
+        let rubric = json!([
+            {"feedback_key":"nullable","is_required":null},
+            {"feedback_key":"omitted"},
+            {"feedback_key":"required","is_required":true}
+        ]);
+        let create: Create = serde_json::from_value(json!({
+            "name":"sdk", "rubric_items":rubric
+        }))
+        .expect("SDK create");
+        let update: Update =
+            serde_json::from_value(json!({"rubric_items":rubric})).expect("SDK update");
+        let items = update.rubric_items.expect("rubric");
+        assert_eq!(create.settings.rubric_items, items);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.is_required)
+                .collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        assert!(
+            serde_json::from_value::<QueueSettings>(json!({
+                "name":"native", "rubric_items":rubric
+            }))
+            .is_err(),
+            "native boolean contract remains strict"
+        );
+    }
 }

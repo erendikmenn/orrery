@@ -366,12 +366,24 @@ async fn sdk_adapters_and_filters_keep_foreign_ids_hidden() {
         &router,
         Method::POST,
         "/langsmith/annotation-queues",
-        Some(&json!({"name":"sdk","rubric_items":[{"feedback_key":"quality"}]})),
+        Some(&json!({"name":"sdk","rubric_items":[{"feedback_key":"quality","is_required":null}]})),
         StatusCode::OK,
     )
     .await;
     let id = queue["id"].as_str().unwrap();
     let base = format!("/langsmith/annotation-queues/{id}");
+    assert_eq!(queue["rubric_items"][0]["is_required"], false);
+    let updated = call(
+        &f,
+        &router,
+        Method::PATCH,
+        &base,
+        Some(&json!({"rubric_items":[{"feedback_key":"quality","is_required":null}]})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(updated["rubric_items"][0]["is_required"], false);
+
     call(&f,&router,Method::POST,&format!("{base}/runs/by-key"),Some(&json!([{"run_id":run["id"],"session_id":run["project_id"],"start_time":run["start_time"]}])),StatusCode::OK).await;
     call(
         &f,

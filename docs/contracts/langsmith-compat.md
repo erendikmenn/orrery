@@ -1280,7 +1280,9 @@ Sources: Python `client.py` annotation queue methods and JS `client.js`
 A queue is `AnnotationQueueWithDetails`: `id`, `name`, `description`,
 `created_at`, `updated_at`, `tenant_id` (workspace), `rubric_instructions`,
 `rubric_items`, `queue_type: "single"`, `reservation_minutes`. Rubric keys
-must already have workspace feedback configs. Settings and review
+must already have workspace feedback configs. On SDK create and update,
+`is_required: null` is accepted like an omitted flag and normalized to
+`false`; responses always return a boolean. Settings and review
 semantics are [ADR 0018](../adr/0018-annotation-queue-reservations-and-reviews.md).
 
 Queue runs have the ordinary run fields plus `queue_run_id` (membership
