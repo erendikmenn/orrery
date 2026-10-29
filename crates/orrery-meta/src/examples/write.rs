@@ -145,9 +145,20 @@ pub(super) async fn apply(
     scope: &WorkspaceScope,
     writes: Vec<DatasetWrite>,
 ) -> Result<Vec<WrittenVersion>, WriteError> {
+    let mut tx = pool.begin().await?;
+    let written = apply_with(&mut tx, scope, writes).await?;
+    tx.commit().await?;
+    Ok(written)
+}
+
+/// Applies within a caller-owned transaction; callers must roll it back on error.
+pub(super) async fn apply_with(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: &WorkspaceScope,
+    writes: Vec<DatasetWrite>,
+) -> Result<Vec<WrittenVersion>, WriteError> {
     let writes = merged(writes);
     check_shape(&writes)?;
-    let mut tx = pool.begin().await?;
     let mut dataset_ids: Vec<Uuid> = writes.iter().map(|w| w.dataset_id.as_uuid()).collect();
     dataset_ids.sort_unstable();
     let locked: Vec<(Uuid, i64)> = sqlx::query_as(
@@ -157,7 +168,7 @@ pub(super) async fn apply(
     )
     .bind(scope.workspace_id().as_uuid())
     .bind(&dataset_ids)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let latest: HashMap<Uuid, i64> = locked.into_iter().collect();
     let mut written = Vec::with_capacity(writes.len());
@@ -165,9 +176,8 @@ pub(super) async fn apply(
         let Some(&version) = latest.get(&write.dataset_id.as_uuid()) else {
             return rejected(WriteRejection::DatasetNotFound(write.dataset_id));
         };
-        written.push(apply_one(&mut tx, scope, write, version + 1).await?);
+        written.push(apply_one(tx, scope, write, version + 1).await?);
     }
-    tx.commit().await?;
     Ok(written)
 }
 

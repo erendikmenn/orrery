@@ -531,6 +531,17 @@ impl<'a> Examples<'a> {
         result
     }
 
+    /// Writes revisions using the caller's transaction without committing it.
+    /// The caller must roll back on any error. Dataset locks are acquired in ID
+    /// order and remain held through the caller's related metadata changes.
+    pub async fn write_with(
+        tx: &mut crate::Transaction<'_>,
+        scope: &WorkspaceScope,
+        writes: Vec<DatasetWrite>,
+    ) -> Result<Vec<WrittenVersion>, WriteError> {
+        write::apply_with(tx, scope, writes).await
+    }
+
     /// Which of `uploads` (an example and the write request that uploaded
     /// a blob of it, at most [`MAX_EXAMPLE_LOOKUP`]) a revision of the
     /// example in the workspace still points to, in any version: the

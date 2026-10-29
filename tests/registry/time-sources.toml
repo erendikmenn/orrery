@@ -840,8 +840,8 @@ controls = "Dataset modified/deleted and tag updated timestamps."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
   { function = "update", line = 510, code = "modified_at = now() \\" },
-  { function = "delete", line = 550, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
-  { function = "put_tag", line = 723, code = "SET version = excluded.version, updated_at = now() \\" },
+  { function = "delete", line = 562, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
+  { function = "put_tag", line = 735, code = "SET version = excluded.version, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -874,7 +874,7 @@ criterion_ids = ["DST-009", "DST-012"]
 controls = "Version commit clock_timestamp cut to milliseconds and at least previous+1ms; example revision times use this version."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "insert_version", line = 515, code = "SELECT $2, $3, $1, greatest(date_trunc('milliseconds', clock_timestamp()), \\" },
+  { function = "insert_version", line = 525, code = "SELECT $2, $3, $1, greatest(date_trunc('milliseconds', clock_timestamp()), \\" },
 ]
 
 [[source]]
