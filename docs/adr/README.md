@@ -32,6 +32,8 @@ current design as a whole is described in
 
 | [0021](0021-local-http-admission.md) | Admit local HTTP by authority and browser origin | Accepted |
 
+| [0022](0022-dependency-deletion-fences.md) | Fence work when dependencies are deleted | Accepted |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next

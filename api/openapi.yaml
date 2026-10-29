@@ -338,6 +338,7 @@ paths:
       operationId: deleteProject
       summary: Delete a project
       description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
         Deletes the project: it disappears from lists and reads at once and
         its name is free again. Its runs, payloads and feedback are not
         deleted yet (the trace store has no run deletion in v1): they stay
@@ -827,7 +828,9 @@ paths:
       tags: [Feedback configs]
       operationId: deleteFeedbackConfig
       summary: Delete a feedback config
-      description: 409 while an annotation queue's rubric uses it.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        409 while an annotation queue's rubric uses it.
       responses:
         '204':
           description: Deleted.
@@ -934,7 +937,9 @@ paths:
       tags: [Datasets]
       operationId: deleteDataset
       summary: Delete a dataset
-      description: Soft delete; experiments keep their link to it.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        Soft delete; experiments keep their link to it.
       responses:
         '204':
           description: Deleted.
@@ -1571,6 +1576,7 @@ paths:
       operationId: deleteEvaluator
       summary: Delete an evaluator
       description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
         Soft delete: the name is free again, its rules are deleted and
         their queued jobs cancelled (leased ones finish), and a judge lets
         go of its provider credential.
@@ -1734,7 +1740,9 @@ paths:
       tags: [Evaluator rules]
       operationId: deleteEvaluatorRule
       summary: Delete an evaluator rule
-      description: Deletes the rule and cancels its queued jobs; leased ones finish, and its jobs stay listed.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        Deletes the rule and cancels its queued jobs; leased ones finish, and its jobs stay listed.
       responses:
         '204':
           description: Deleted.
@@ -1889,7 +1897,9 @@ paths:
       tags: [Annotation queues]
       operationId: deleteAnnotationQueue
       summary: Delete an annotation queue
-      description: Feedback already submitted is kept.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        Feedback already submitted is kept.
       responses:
         '204':
           description: Deleted.
@@ -2177,6 +2187,7 @@ paths:
       operationId: deleteProviderCredential
       summary: Delete a provider credential
       description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
         Returns 409 while a live evaluator or running experiment configuration
         references the credential. Finished/cancelled runner configurations and
         historical job revisions alone do not prevent deletion. Deletion and

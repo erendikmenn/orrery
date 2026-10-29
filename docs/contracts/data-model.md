@@ -1057,6 +1057,41 @@ queue).
 | `model_prices` | Per model pattern and optional provider, in USD per million tokens, with optional per-token-type breakdowns (`input_price_details`, `output_price_details`: JSON objects of non-negative numbers); `source` `api` (workspace rows, at most 500 per workspace: 409 beyond; creates of a workspace are serialized by an advisory lock), `seed` or `openrouter` (global rows only); added, never changed, so costs are reproducible as of a receive time; workspace rows override global ones ([section 9](#9-tokens-and-cost)). |
 | `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, grants (what the job key allows), workspace, priority, fairness key, rate-limit (provider) keys, estimated units, attempts, `run_after`, `locked_by`/`locked_until`, the current lease's job key hash (`lease_key_sha256`, set exactly while leased) and unused reservation (`lease_reserved`), the usage of its LLM calls, its rule and experiment (cleared, not cascaded, when they are deleted; a deleted rule's queued jobs are cancelled first), when it was first leased (`first_leased_at`, kept across attempts; migration 0015), unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). A trigger notifies `orrery_jobs` with the kind when a job becomes eligible now. Buckets count `requests` or `tokens` (migration 0010). |
 
+### 12.1 Deletion fences and retained history
+
+Deletion is a business-work fence, not trace/blob erasure. Metadata tombstones
+must never be resurrected by deferred ingest or a worker. Deletion and admission
+of dependent work serialize in Postgres; cleanup after acknowledgement alone is
+insufficient. Immutable inputs and permitted output targets determine whether an
+already leased job may finish. Historical results remain inspectable where their
+normal read scopes survive. [ADR 0022](../adr/0022-dependency-deletion-fences.md)
+defines the transaction boundary; no atomic Postgres/ClickHouse commit is assumed.
+
+| F-DEL | Required outcome |
+| --- | --- |
+| 1 Project → online rule | Deleting a project disables its rules and fences new jobs before acknowledging deletion; queued jobs are cancelled. |
+| 2 Project → AQ item | Items targeting the deleted project are unavailable, `next` skips them, and submission returns 404. |
+| 3 Project → experiment | Deleting an experiment project cancels its runner and queued work; SDK writes naming that ID fail under normal ingest rules; comparison returns 404, never 5xx. |
+| 4 Project → deferred ingest | Deferred operations retain the LC §4.7 resolution deadline and name/default fallback, never resurrect the deleted ID; explicit deleted IDs follow the documented rejection policy. |
+| 5 Dataset → rule | Deleting a dataset disables its rules and fences further jobs against its examples. |
+| 6 Dataset → runner | Pending targets terminate with `dataset_deleted`; leased targets may finish only from already materialized input, and missing input is a non-retryable terminal error. |
+| 7 Dataset → AQ default | Queue metadata remains readable; a submit requesting the deleted default dataset returns 404 before feedback or item-state writes. |
+| 8 Dataset → from-runs write | Dataset deletion and example commit serialize: deletion first gives 404 with no example; commit first may succeed and is then hidden by deletion. |
+| 9 Evaluator → rule | Deleting an evaluator removes its rules and cancels queued jobs; leased jobs retain their pinned revision. |
+| 10 Evaluator → leased job | A leased job may read its pinned revision and produce its deterministic feedback once while its grant and target remain valid. |
+| 11 Credential → configuration | A credential referenced by a live evaluator or runner configuration cannot be deleted (409). |
+| 12 Credential → old job | After live references are released, deletion is allowed; a later proxy call returns 422 and the worker records non-retryable credential-unusable feedback. |
+| 13 Feedback config → feedback | Without a config, new feedback is untyped; deletion never retroactively invalidates feedback, but an active rubric reference blocks config deletion with 409. |
+| 14 AQ → reservation/items | Deleting a queue removes its items/reservations and makes later submissions 404; previously submitted feedback remains. |
+| 15 Rule/experiment → job | Deletion clears job `rule_id`/`experiment_id` associations without deleting job history, including soft deletion; keep immutable provenance separately. |
+| 16 Worker token → lease | Revocation rejects subsequent worker requests (401); abandoned leases expire and are reaped normally. |
+
+A database deadlock or serialization conflict is retryable service unavailability
+(503), with no partially committed metadata operation. Clients retry the same
+idempotent operation. Queue provenance survives clearing mutable associations;
+older history whose association was already cleared cannot recover that missing
+identity retroactively.
+
 ## 13. Open items
 
 - Whether to add a "settled runs" table and per-minute rollups for stats

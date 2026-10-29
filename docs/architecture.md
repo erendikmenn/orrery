@@ -1343,6 +1343,13 @@ remains mandatory ([ADR 0019](adr/0019-lazy-system-trust-for-outbound-http.md)).
 
 ## 9. Job queue, rate limiting and fairness
 
+Dependency deletion follows the sixteen outcomes in
+[data model 12.1](contracts/data-model.md#121-deletion-fences-and-retained-history)
+and [ADR 0022](adr/0022-dependency-deletion-fences.md). Postgres fences new
+admission and makes queued cancellation durable before deletion is acknowledged;
+metadata tombstones do not erase trace or blob history. Leases may finish only
+while their pinned input and permitted output target survive.
+
 The queue lives in Postgres and is implemented in Rust (`orrery-queue`); Python
 workers reach it only through the worker API ([ADR 0004](adr/0004-postgres-for-metadata-and-the-job-queue.md)). Semantics follow
 Hatchet: keyed rate limits with token-weighted units, round-robin fairness
