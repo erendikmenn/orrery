@@ -28,6 +28,7 @@ current design as a whole is described in
 | [0017](0017-orrery-s-experiment-runner.md) | orrery's experiment runner | Accepted |
 | [0018](0018-annotation-queue-reservations-and-reviews.md) | Annotation queue reservations and reviews | Accepted |
 | [0019](0019-lazy-system-trust-for-outbound-http.md) | Lazy system trust for outbound HTTP | Accepted |
+| [0020](0020-test-only-license-and-fixture-exceptions.md) | Test-only dependency and fixture license exceptions | Accepted; amends 0011 |
 
 ## Writing a new ADR
 

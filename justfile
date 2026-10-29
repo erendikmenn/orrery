@@ -35,6 +35,10 @@ fmt:
 lint:
     scripts/check.sh lint
 
+# Validate the campaign registry and generate target/registry coverage artifacts
+registry:
+    uv run --directory python --locked python -m tools.registry report
+
 # Run unit tests (no containers needed)
 test:
     scripts/check.sh test

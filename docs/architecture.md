@@ -1633,6 +1633,9 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 - `just lint` also checks the license of every Rust, Python and UI dependency
   against the policy of [ADR 0009](adr/0009-dependency-license-policy-and-private-first-repo.md)
   and the exceptions of [ADR 0011](adr/0011-license-exceptions-and-automated-license-checks.md).
+  [ADR 0020](adr/0020-test-only-license-and-fixture-exceptions.md) authorizes
+  test-only numpy/Pillow exceptions and licensed test-data use; the shipped
+  dependency allowlist is unchanged.
 
 ## 14. Deployment: local now, AWS later
 

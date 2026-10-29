@@ -152,9 +152,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Only permissive licenses are allowed: MIT, Apache-2.0, BSD, ISC, MPL-2.0,
 Unicode, Zlib, CC0. **No** AGPL, GPL, SSPL, BSL or ELv2 dependencies. Check
 the license before adding any dependency. `just lint` enforces this for Rust,
-Python and UI packages (`python/tools/check_licenses.py`); the only recorded
+Python and UI packages (`python/tools/check_licenses.py`); the general package
 exceptions are `isbot` (Unlicense) and `typing_extensions` (PSF-2.0), see
 [ADR 0011](docs/adr/0011-license-exceptions-and-automated-license-checks.md).
+[ADR 0020](docs/adr/0020-test-only-license-and-fixture-exceptions.md) additionally
+authorizes numpy (0BSD) and Pillow (MIT-CMU) in test-only dependency groups,
+CDLA-Permissive-2.0 downloaded test data, and CC-BY-4.0 / ODC-BY committed
+fixtures with a NOTICE. These exceptions never extend to shipped code.
 
 ### Language
 

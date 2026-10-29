@@ -1,0 +1,3 @@
+{"decision":"campaign-plan A.2 / D17","expected":"Restore automatically reapplies crypto-shredding from archived tombstones. A manual runbook step does not satisfy this case.","id":"RB:B-08"}
+{"decision":"campaign-plan A.2 / D17","expected":"Probe restore against the automatic archived-tombstone shredding requirement; restoring a DEK must not resurrect shredded secrets.","id":"RB:H-10"}
+{"decision":"campaign-plan A.2 / D15","expected":"Rolling upgrades are required: binary N-1 must work against schema N using expand/contract migrations. Stop-the-world is not an allowed alternative.","id":"RB:U-05"}
