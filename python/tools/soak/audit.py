@@ -75,21 +75,31 @@ def s3_get(
 
 def archives(port: int, workspace: str) -> list[ArchiveRecord]:
     uuid.UUID(workspace)
-    records: list[ArchiveRecord] = []
+    keys: list[str] = []
     params = {"list-type": "2", "prefix": f"archive/v1/{workspace}/", "max-keys": "1000"}
     ns = "{http://s3.amazonaws.com/doc/2006-03-01/}"
     for _ in range(20):
         tree = ET.fromstring(s3_get(port, "/orrery-test", params))
-        for item in tree.findall(ns + "Contents"):
-            key = item.findtext(ns + "Key") or ""
-            records.extend(read_segment(s3_get(port, "/orrery-test/" + key), key=key))
+        keys.extend(item.findtext(ns + "Key") or "" for item in tree.findall(ns + "Contents"))
         if tree.findtext(ns + "IsTruncated") != "true":
-            return records
+            break
         token = tree.findtext(ns + "NextContinuationToken")
         if not token:
             raise ValueError("truncated archive listing without continuation")
         params["continuation-token"] = token
-    raise ValueError("archive exceeds bounded scenario inventory")
+    else:
+        raise ValueError("archive exceeds bounded scenario inventory")
+
+    def fetch(key: str) -> list[ArchiveRecord]:
+        return list(read_segment(s3_get(port, "/orrery-test/" + key), key=key))
+
+    records: list[ArchiveRecord] = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for segment in pool.map(fetch, keys):
+            records.extend(segment)
+            if len(records) > 20000:
+                raise ValueError("chaos archive exceeds 20000 records")
+    return records
 
 
 def field_hash(value: Any) -> str:

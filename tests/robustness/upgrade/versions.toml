@@ -1,0 +1,5 @@
+# Build with git archive; never switch the implementer's branch.
+previous_commit = "82c9724"
+previous_image = "orrery-campaign-backend:82c9724"
+current_revision = "worktree recorded by each manifest source_sha256"
+rolling_migrations = "Run the current migrator once; start N-1 ingest with --migrate false."
