@@ -12,8 +12,10 @@ pub mod config;
 pub mod openrouter;
 pub mod replay;
 pub mod serve;
+pub mod supervisor;
 
 use std::fmt;
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -166,14 +168,39 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
         migrate(&config).await?;
     }
 
-    let app = App::start(&config).await?;
-    let queue = app.state().queue().clone();
-    let served = serve_all(&config, app.state(), move || queue.close()).await;
+    let worker = local_worker(&config)?;
+    let app = App::start(&config, worker.as_ref().map(|worker| &worker.token)).await?;
+    // A supervised worker's stop comes first and takes a third of the
+    // shutdown time; the servers share the rest as before.
+    let worker_stop = match worker {
+        Some(_) => config.shutdown_timeout / 3,
+        None => std::time::Duration::ZERO,
+    };
+    let budget = config.shutdown_timeout.saturating_sub(worker_stop);
+    let listeners = bind_all(&config).await?;
+    // Started once the listener is bound, so its first lease connects.
+    let worker_url = worker_url(listeners.http.local_addr()?);
+    let supervisor = Arc::new(tokio::sync::Mutex::new(
+        worker.map(|worker| worker.start(worker_url, worker_stop)),
+    ));
+    let on_shutdown = {
+        let supervisor = Arc::clone(&supervisor);
+        let queue = app.state().queue().clone();
+        // The worker stops while the servers still serve its last
+        // reports; then the queue's long polls end.
+        async move {
+            stop_worker(&supervisor).await;
+            queue.close();
+        }
+    };
+    let served = serve_all(listeners, app.state(), drain_time(budget), on_shutdown).await;
+    // A server that failed ends without the signal: stop the worker here.
+    stop_worker(&supervisor).await;
 
     // Graceful shutdown: the servers have stopped taking requests; store
     // every buffered write before exiting, within the rest of the
     // shutdown time (the requests in flight had the first half).
-    let flush = config.shutdown_timeout.saturating_sub(drain_time(&config));
+    let flush = budget.saturating_sub(drain_time(budget));
     match tokio::time::timeout(flush, app.shutdown()).await {
         Ok(0) => tracing::info!("buffers flushed; orrery stopped"),
         Ok(lost) => tracing::error!(
@@ -188,10 +215,68 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
     served
 }
 
-/// The part of `ORRERY_SHUTDOWN_TIMEOUT_MS` the requests in flight get to
+/// Local mode's supervised worker (ADR 0015): its command and its
+/// ephemeral token, which only this process accepts.
+struct LocalWorker {
+    command: String,
+    token: orrery_core::worker_token::WorkerToken,
+}
+
+impl LocalWorker {
+    /// Starts supervising the worker, which reaches orrery at `url`; a
+    /// stop waits `stop_timeout` for it.
+    fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {
+        supervisor::Supervisor::start(supervisor::SupervisorConfig::new(
+            self.command,
+            url,
+            self.token.to_token_string(),
+            stop_timeout,
+        ))
+    }
+}
+
+/// The worker the `all` role supervises, when `ORRERY_WORKER_COMMAND`
+/// is set.
+fn local_worker(config: &Config) -> anyhow::Result<Option<LocalWorker>> {
+    let Some(command) = config.worker_command.clone() else {
+        return Ok(None);
+    };
+    if config.role != Role::All {
+        return Ok(None);
+    }
+    let token = orrery_core::worker_token::WorkerToken::generate()
+        .map_err(|_| anyhow::anyhow!("the system random number generator failed"))?;
+    Ok(Some(LocalWorker { command, token }))
+}
+
+/// Stops the supervised worker, if it still runs.
+async fn stop_worker(supervisor: &tokio::sync::Mutex<Option<supervisor::Supervisor>>) {
+    let running = supervisor.lock().await.take();
+    if let Some(running) = running {
+        running.stop().await;
+    }
+}
+
+/// The URL the supervised worker reaches this process at: the HTTP
+/// listener, on loopback when it listens on every address.
+fn worker_url(listen: std::net::SocketAddr) -> String {
+    let ip = match listen.ip() {
+        std::net::IpAddr::V4(v4) if v4.is_unspecified() => {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        }
+        std::net::IpAddr::V6(v6) if v6.is_unspecified() => {
+            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+        }
+        ip => ip,
+    };
+    format!("http://{}", std::net::SocketAddr::new(ip, listen.port()))
+}
+
+/// The part of the servers' shutdown time (`ORRERY_SHUTDOWN_TIMEOUT_MS`,
+/// less a supervised worker's stop) the requests in flight get to
 /// finish; the rest is for flushing the buffers.
-fn drain_time(config: &Config) -> std::time::Duration {
-    config.shutdown_timeout / 2
+fn drain_time(budget: std::time::Duration) -> std::time::Duration {
+    budget / 2
 }
 
 /// Resolves once `stop` is set (or its sender is gone).
@@ -247,26 +332,26 @@ async fn bind_all(config: &Config) -> anyhow::Result<Listeners> {
 /// taking requests and finish the ones in flight. `/metrics` is served
 /// on its own listener when one is configured, else on the HTTP one.
 async fn serve_all(
-    config: &Config,
+    listeners: Listeners,
     state: orrery_api::AppState,
-    on_shutdown: impl FnOnce() + Send + 'static,
+    drain: std::time::Duration,
+    on_shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let Listeners {
         http: listener,
         grpc: grpc_listener,
         metrics: metrics_listener,
-    } = bind_all(config).await?;
+    } = listeners;
 
     let (stop, stop_rx) = watch::channel(false);
     let on_signal = {
         let stop = stop.clone();
         tokio::spawn(async move {
             shutdown_signal().await;
-            on_shutdown();
+            on_shutdown.await;
             let _ = stop.send(true);
         })
     };
-    let drain = drain_time(config);
     let metrics_router = orrery_api::observe::metrics_router(state.clone());
     let (main_router, metrics_router) = match metrics_listener {
         // /metrics on its own listener, off the public one.
@@ -418,6 +503,22 @@ mod tests {
             })
         );
         assert!(Cli::try_parse_from(["orrery", "replay", "--workspace", "x"]).is_err());
+    }
+
+    #[test]
+    fn the_worker_reaches_the_listener_on_loopback() {
+        assert_eq!(
+            worker_url("127.0.0.1:8484".parse().unwrap()),
+            "http://127.0.0.1:8484"
+        );
+        assert_eq!(
+            worker_url("0.0.0.0:9000".parse().unwrap()),
+            "http://127.0.0.1:9000"
+        );
+        assert_eq!(
+            worker_url("[::]:9000".parse().unwrap()),
+            "http://[::1]:9000"
+        );
     }
 
     #[test]

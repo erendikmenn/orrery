@@ -47,8 +47,13 @@ fn blob_error(err: &BlobError) -> anyhow::Error {
 
 impl App {
     /// Connects to every store, bootstraps the first tenant if configured
-    /// and resolves the authentication mode.
-    pub(crate) async fn start(config: &Config) -> anyhow::Result<Self> {
+    /// and resolves the authentication mode. `local_worker` is the
+    /// supervised worker's ephemeral token, which only this process
+    /// accepts.
+    pub(crate) async fn start(
+        config: &Config,
+        local_worker: Option<&orrery_core::worker_token::WorkerToken>,
+    ) -> anyhow::Result<Self> {
         let storage = Arc::new(
             ClickHouseStorage::new(config.clickhouse.clone())
                 .context("invalid ClickHouse settings")?,
@@ -66,11 +71,11 @@ impl App {
 
         bootstrap(&meta, config).await?;
         let mode = auth_mode(&meta, config).await?;
-        let auth = Arc::new(Authenticator::new(
-            meta.clone(),
-            mode,
-            AuthConfig::default(),
-        ));
+        let mut authenticator = Authenticator::new(meta.clone(), mode, AuthConfig::default());
+        if let Some(token) = local_worker {
+            authenticator = authenticator.with_local_worker_token(token);
+        }
+        let auth = Arc::new(authenticator);
         let archive = Arc::new(ArchiveWriter::start(blob.clone(), archive_config(config)));
         let url_signer = config
             .url_signing_key
@@ -280,7 +285,9 @@ mod tests {
 
         let mut args = api_key_mode.to_vec();
         args.push(text.expose());
-        let app = App::start(&config(&db, blobs.path(), &args)).await.unwrap();
+        let app = App::start(&config(&db, blobs.path(), &args), None)
+            .await
+            .unwrap();
         assert_eq!(app.state().auth().mode(), orrery_api::AuthMode::ApiKey);
         let stored = db
             .meta
@@ -312,7 +319,9 @@ mod tests {
         let other_text = other.to_key_string();
         let mut args = api_key_mode.to_vec();
         args.push(other_text.expose());
-        let app = App::start(&config(&db, blobs.path(), &args)).await.unwrap();
+        let app = App::start(&config(&db, blobs.path(), &args), None)
+            .await
+            .unwrap();
         app.shutdown().await;
         assert_eq!(
             db.meta.api_keys().lookup(other.prefix()).await.unwrap(),
@@ -333,7 +342,7 @@ mod tests {
             blobs.path(),
             &["--listen", "127.0.0.1:8484", "--auth", "local"],
         );
-        let app = App::start(&config).await.unwrap();
+        let app = App::start(&config, None).await.unwrap();
         let tenant = db.meta.ensure_local_tenant().await.unwrap();
         assert_eq!(
             app.state().auth().mode(),
@@ -356,7 +365,7 @@ mod tests {
         let db = TestDatabase::create().await;
         let blobs = tempfile::tempdir().unwrap();
         std::fs::set_permissions(blobs.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let result = App::start(&config(&db, blobs.path(), &[])).await;
+        let result = App::start(&config(&db, blobs.path(), &[]), None).await;
         std::fs::set_permissions(blobs.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let message = format!("{:#}", result.err().unwrap());
         assert!(message.contains("blob store"), "{message}");

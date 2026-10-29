@@ -59,6 +59,7 @@ check:
 ui-dev:
     pnpm --dir ui dev
 
-# Run orrery locally with every role in one process (args go to orrery)
+# Run orrery locally with every role in one process and a supervised eval worker (args go to orrery)
 run *args:
-    cargo run --locked -p orrery-server -- --role all {{ args }}
+    ORRERY_WORKER_COMMAND="${ORRERY_WORKER_COMMAND-exec uv run --directory python --locked --quiet orrery-worker}" \
+      cargo run --locked -p orrery-server -- --role all {{ args }}

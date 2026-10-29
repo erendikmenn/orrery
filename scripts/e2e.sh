@@ -2,9 +2,11 @@
 # Runs the end-to-end test suite against a freshly built orrery.
 #
 # Starts the local databases (deploy/docker-compose.yml, left running), builds
-# and starts `orrery --role all` on dedicated ports (HTTP and OTLP/gRPC),
-# waits for /healthz, runs the pytest tests marked `e2e` (extra arguments are
-# passed to pytest), then the JS SDK tests in js/e2e.
+# and starts `orrery --role all` on dedicated ports (HTTP and OTLP/gRPC) with
+# the eval worker of python/worker under its supervision (ADR 0015; the
+# worker logs into the same file), waits for /healthz, runs the pytest tests
+# marked `e2e` (extra arguments are passed to pytest), then the JS SDK tests
+# in js/e2e.
 #
 # A second orrery on the same stores requires API keys (`--auth api-key`),
 # for the tests that need authentication on: it gets a fresh workspace and
@@ -32,7 +34,8 @@ docker compose -f deploy/docker-compose.yml up -d --wait
 cargo build --locked -p orrery-server
 
 mkdir -p "${log_dir}"
-./target/debug/orrery --role all --listen "127.0.0.1:${port}" \
+ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
+  ./target/debug/orrery --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "${grpc_endpoint}" >"${log_file}" 2>&1 &
 orrery_pid=$!
 auth_pid=""

@@ -31,9 +31,10 @@ and passed by hand, and repeats the same logic in `just run`,
   as `ORRERY_WORKER_TOKEN` and `ORRERY_WORKER_URL`.
 - **A scrubbed environment.** The child does not inherit orrery's
   secrets or provider keys: every `ORRERY_*` variable except
-  `ORRERY_WORKER_*` settings, every `AWS_*` variable, `DATABASE_URL`, and
-  every variable whose name ends in `_API_KEY`, `_TOKEN`, `_SECRET`,
-  `_SECRET_KEY` or `_PASSWORD` is removed. The worker needs no provider
+  `ORRERY_WORKER_*` settings (`ORRERY_WORKER_COMMAND` itself is removed
+  too), every `AWS_*` variable, `DATABASE_URL`, and every variable whose
+  name ends in `_KEY` (`OPENROUTER_API_KEY`, `AWS_SECRET_ACCESS_KEY`),
+  `_TOKEN`, `_SECRET` or `_PASSWORD` is removed. The worker needs no provider
   key: its LLM calls go through orrery's proxy
   ([ADR 0013](0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)).
 - **Restart with backoff.** When the worker exits, it is started again
@@ -44,7 +45,10 @@ and passed by hand, and repeats the same logic in `just run`,
   SIGTERM to the worker's process group and waits for it (at most a third
   of `ORRERY_SHUTDOWN_TIMEOUT_MS`), while the HTTP server still serves, so
   the worker can finish or fail and release its jobs; then it kills what
-  is left and shuts its own servers down as before.
+  is left and shuts its own servers down as before, within the rest of
+  the timeout. Unless the environment sets it, the worker's
+  `ORRERY_WORKER_SHUTDOWN_GRACE_SECONDS` is half of that wait, so it
+  releases its unfinished jobs before it could be killed.
 - `just run` and `scripts/e2e.sh` set `ORRERY_WORKER_COMMAND` to the
   locked `orrery-worker` of `python/`.
 

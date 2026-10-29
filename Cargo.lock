@@ -2047,6 +2047,7 @@ dependencies = [
  "orrery-llm",
  "orrery-meta",
  "orrery-storage",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

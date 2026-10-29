@@ -44,7 +44,8 @@ and [just](https://github.com/casey/just).
 ```sh
 just check     # install deps, lint, unit tests, build (what CI runs)
 just dev-up    # start local ClickHouse + Postgres
-just run       # run orrery with every role in one process on 127.0.0.1:8484
+just run       # run orrery with every role in one process on 127.0.0.1:8484,
+               # supervising a local eval worker (python/worker)
 just ui-dev    # start the UI dev server
 ```
 

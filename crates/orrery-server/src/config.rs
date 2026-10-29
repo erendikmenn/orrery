@@ -410,6 +410,11 @@ pub struct Settings {
     )]
     pub llm_max_response_bytes: usize,
 
+    /// A shell command that runs an eval worker, which the `all` role
+    /// supervises (`docs/adr/0015-local-mode-supervises-the-python-worker.md`).
+    #[arg(long, env = "ORRERY_WORKER_COMMAND", global = true)]
+    pub worker_command: Option<String>,
+
     /// Ingest: runs whose identity is cached per process.
     #[arg(
         long,
@@ -462,6 +467,8 @@ pub struct Config {
     pub llm_allowed_hosts: Vec<String>,
     /// The LLM proxy's limits.
     pub llm: orrery_llm::LlmConfig,
+    /// The command of the supervised worker (the `all` role).
+    pub worker_command: Option<String>,
 }
 
 /// Every problem found in the settings. Messages name the setting, never
@@ -551,6 +558,7 @@ impl Settings {
             "ORRERY_BLOB_URL must be file://<path> or s3://<bucket>[/<prefix>]",
         );
         let (master_key, previous_master_keys) = self.master_keys(&mut problems);
+        let worker_command = self.worker_command(&mut problems);
         let llm = self.llm_config(&mut problems);
 
         let auth = self.auth_mode(&mut problems);
@@ -615,11 +623,27 @@ impl Settings {
             api_read_buffer_bytes: self.api_read_buffer_bytes,
             llm_allowed_hosts: self.llm_allowed_hosts,
             llm,
+            worker_command,
         })
     }
 }
 
 impl Settings {
+    /// The command of the worker the `all` role supervises (none when
+    /// blank); split roles never start workers.
+    fn worker_command(&self, problems: &mut Problems) -> Option<String> {
+        let command = self
+            .worker_command
+            .clone()
+            .filter(|command| !command.trim().is_empty())?;
+        if self.role != Role::All {
+            problems.add(
+                "ORRERY_WORKER_COMMAND is only used in the all role (split roles never start workers)",
+            );
+        }
+        Some(command)
+    }
+
     /// The LLM proxy's allowlist and limits.
     fn llm_config(&self, problems: &mut Problems) -> orrery_llm::LlmConfig {
         if orrery_llm::EgressPolicy::new(&self.llm_allowed_hosts, false).is_err() {
@@ -1151,6 +1175,18 @@ mod tests {
                 "{setting} missing from {message}"
             );
         }
+    }
+
+    #[test]
+    fn only_the_all_role_runs_a_worker() {
+        let config = resolve(&["--worker-command", "orrery-worker"]).unwrap();
+        assert_eq!(config.worker_command.as_deref(), Some("orrery-worker"));
+        assert_eq!(
+            resolve(&["--worker-command", " "]).unwrap().worker_command,
+            None
+        );
+        let err = resolve(&["--role", "worker", "--worker-command", "orrery-worker"]).unwrap_err();
+        assert!(err.to_string().contains("ORRERY_WORKER_COMMAND"), "{err}");
     }
 
     #[test]

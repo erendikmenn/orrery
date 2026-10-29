@@ -143,6 +143,7 @@ the SDKs reach it, end-to-end tests.
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
 | The `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
+| Local mode's supervised worker (`ORRERY_WORKER_COMMAND`: an ephemeral worker token, a scrubbed environment, restarts with backoff, the forwarded shutdown) | Built |
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check` | Built |
 | The evaluator and runner job kinds of the worker (`evaluate_run`, `run_experiment_target`) | Planned |
 | UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
@@ -261,10 +262,14 @@ with `ORRERY_WORKER_COMMAND` set, `orrery --role all` runs that command
 (`/bin/sh -c`, its own process group) with an ephemeral worker token and
 its own URL in `ORRERY_WORKER_TOKEN` and `ORRERY_WORKER_URL`, an
 environment without orrery's secrets or provider keys, restarts it with
-backoff (1 s doubling to 60 s) when it exits, and on shutdown stops it
-first (SIGTERM, then SIGKILL after a third of the shutdown timeout) while
-the HTTP server still serves its last calls. `just run` and
-`scripts/e2e.sh` set it; split roles never spawn workers.
+backoff (1 s doubling to 60 s, reset by a run of 60 s) when it exits,
+and on shutdown stops it first (SIGTERM to its process group, then
+SIGKILL after a third of the shutdown timeout; unless set, the worker's
+`ORRERY_WORKER_SHUTDOWN_GRACE_SECONDS` is half of that, so it releases
+its unfinished jobs before it could be killed) while the HTTP server
+still serves its last calls. The worker is started once the HTTP
+listener is bound. `just run` and `scripts/e2e.sh` set it; split roles
+never spawn workers.
 
 ### Configuration
 
@@ -307,7 +312,8 @@ milestones add.
 | `ORRERY_INGEST_MAX_START_AGE_DAYS`, `ORRERY_INGEST_MAX_START_AHEAD_HOURS` | The accepted window of run start times around the receive time ([data model 3.1](contracts/data-model.md#31-run-identity)) | `400`, `24` |
 | `ORRERY_INGEST_IDENTITY_CACHE_RUNS` | Run identities cached per process (duplicate creates, updates without project) | `262144` |
 | `ORRERY_API_READ_BUFFER_BYTES` | Memory the reads in flight may hold together for run payloads (LangSmith run reads and queries, payload downloads): a read reserves its payloads (offloaded ones at their stored size, inline ones at their largest, three times over for the text, the parsed value and the response) before it reads them, and is answered 429 with `Retry-After` when there is no room within 5 s. The `ingest` role, which serves the LangSmith run reads too, uses the default | 1 GiB |
-| `ORRERY_SHUTDOWN_TIMEOUT_MS` | How long a graceful shutdown may take: the requests in flight get half of it, storing the buffers the rest | `25000` |
+| `ORRERY_SHUTDOWN_TIMEOUT_MS` | How long a graceful shutdown may take: a supervised worker's stop gets a third of it first, then the requests in flight half of the rest, storing the buffers what remains | `25000` |
+| `ORRERY_WORKER_COMMAND` | A shell command (`/bin/sh -c`) that runs an eval worker, which the `all` role supervises ([ADR 0015](adr/0015-local-mode-supervises-the-python-worker.md)); set in another role it is refused. `just run` and `scripts/e2e.sh` set it to the locked `orrery-worker` of `python/` | unset |
 | `ORRERY_LOG_FORMAT` | Log lines on stderr: `text` (human-readable, coloured only when stderr is a terminal) or `json` (one object per line with the fields of every enclosing span, the request id among them); `RUST_LOG` sets the level filter | `text` |
 | `ORRERY_METRICS_LISTEN` | A listener of its own for `GET /metrics` ([section 15](#15-self-observability)); unset, `/metrics` is served on `ORRERY_LISTEN` | unset |
 
@@ -362,9 +368,11 @@ The HTTP server closes a connection whose client does not send a
 request's headers within 10 s (a half-sent request would otherwise hold
 it for ever) and serves at most 16,384 connections at once.
 
-On SIGTERM or Ctrl-C the HTTP server and the OTLP gRPC server stop taking
+On SIGTERM or Ctrl-C a supervised local worker is stopped first, within
+a third of `ORRERY_SHUTDOWN_TIMEOUT_MS`, while the servers still serve
+its last calls; then the HTTP server and the OTLP gRPC server stop taking
 requests and finish the ones in flight (either failing stops both), for
-at most half of `ORRERY_SHUTDOWN_TIMEOUT_MS` (connections still open then
+at most half of the rest of the timeout (connections still open then
 are dropped, and their clients retry), then the archive writer and the
 storage writer store every buffered write (each within its write
 deadline), and the Postgres pool closes, before the process exits: the
