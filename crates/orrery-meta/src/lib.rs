@@ -2,8 +2,8 @@
 //!
 //! Organizations, workspaces, projects, API keys, feedback configs,
 //! datasets and their versioned examples, evaluators and their revisions,
-//! evaluator rules (and the scheduler's leadership lock), annotation
-//! queues and provider credentials, stored in Postgres with versioned
+//! evaluator rules (and the scheduler's leadership lock), the experiments
+//! of orrery's runner, annotation queues and provider credentials, stored in Postgres with versioned
 //! migrations. The job queue's tables live in the
 //! same migration sequence (`orrery-queue` owns the queue logic, not its
 //! DDL), so one ordered history describes the whole Postgres schema.
@@ -40,6 +40,7 @@ pub mod notify;
 mod projects;
 mod rows;
 mod rules;
+mod runners;
 mod store;
 mod tenancy;
 #[cfg(feature = "testing")]
@@ -89,7 +90,13 @@ pub use rules::{
     Backfill, BackfillStatus, EvaluatorRules, RULE_DATASET_CONSTRAINT, RULE_EVALUATOR_CONSTRAINT,
     RULE_PROJECT_CONSTRAINT, Rule, RuleFilter, RuleWrite, ScanPass,
 };
+pub use runners::{DueRunner, ExperimentRunners, NewRunner, Runner};
 pub use store::{MetaStore, PoolStats};
+
+/// A transaction of the metadata store: the crates above open one on
+/// [`MetaStore::pool`] and pass it to the `_with` functions of this crate
+/// and `orrery-queue`, so their statements commit together.
+pub type Transaction<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 pub use tenancy::{
     Organization, Organizations, WORKSPACE_NAME_CONSTRAINT, WORKSPACE_ORGANIZATION_CONSTRAINT,
     Workspace, Workspaces,
@@ -153,7 +160,7 @@ mod tests {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
         assert_eq!(
             versions,
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         );
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());

@@ -163,6 +163,7 @@ async fn migrations_apply_to_a_fresh_database() {
             "evaluators",
             "example_revisions",
             "examples",
+            "experiment_runners",
             "feedback_configs",
             "job_groups",
             "jobs",

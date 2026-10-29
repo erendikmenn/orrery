@@ -12,6 +12,7 @@ use crate::feedback_configs::FeedbackConfigs;
 use crate::model_prices::ModelPrices;
 use crate::projects::Projects;
 use crate::rules::EvaluatorRules;
+use crate::runners::ExperimentRunners;
 use crate::tenancy::{Organizations, Workspaces};
 use crate::worker_tokens::WorkerTokens;
 
@@ -122,5 +123,10 @@ impl MetaStore {
     /// Evaluator rules.
     pub const fn evaluator_rules(&self) -> EvaluatorRules<'_> {
         EvaluatorRules::new(&self.pool)
+    }
+
+    /// The experiments of orrery's runner.
+    pub const fn experiment_runners(&self) -> ExperimentRunners<'_> {
+        ExperimentRunners::new(&self.pool)
     }
 }

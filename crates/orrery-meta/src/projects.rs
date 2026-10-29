@@ -14,10 +14,10 @@ use orrery_core::page::Page;
 use orrery_core::patch::Patch;
 use orrery_core::time::Timestamp;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
 use sqlx::postgres::{PgArguments, Postgres};
 use sqlx::query::QueryAs;
 use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::cursor::{Cursor, paginate};
@@ -372,6 +372,17 @@ impl<'a> Projects<'a> {
         scope: &WorkspaceScope,
         project: NewProject,
     ) -> Result<Project, MetaError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::create_with(&mut conn, scope, project).await
+    }
+
+    /// [`Projects::create`] within the caller's transaction (orrery's
+    /// runner creates an experiment with its runner row and first jobs).
+    pub async fn create_with(
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        project: NewProject,
+    ) -> Result<Project, MetaError> {
         let ttl = project.heartbeat_ttl_seconds.map(ttl_column).transpose()?;
         let id = project.id.unwrap_or_else(ProjectId::new_v7);
         let (kind, dataset, version) = match project.experiment {
@@ -409,7 +420,7 @@ impl<'a> Projects<'a> {
         .bind(project.start_time.map(Timestamp::to_datetime))
         .bind(project.end_time.map(Timestamp::to_datetime))
         .bind(ttl)
-        .fetch_optional(self.pool)
+        .fetch_optional(&mut *conn)
         .await?;
         row.ok_or_else(|| MetaError::MissingReference {
             constraint: Some(PROJECT_DATASET_CONSTRAINT.to_owned()),
