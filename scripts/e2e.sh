@@ -4,7 +4,9 @@
 # Starts the local databases (deploy/docker-compose.yml, left running), builds
 # and starts `orrery --role all` on dedicated ports (HTTP and OTLP/gRPC) with
 # the eval worker of python/worker under its supervision (ADR 0015; the
-# worker logs into the same file), waits for /healthz, runs the pytest tests
+# worker logs into the same file, and leases jobs for 10 s, so a job whose
+# worker was killed is requeued within seconds), waits for /healthz, runs
+# the pytest tests
 # marked `e2e` (extra arguments are passed to pytest), then the JS SDK tests
 # in js/e2e.
 #
@@ -53,6 +55,7 @@ mkdir -p "${log_dir}"
 master_key="$(head -c 32 /dev/urandom | base64)"
 ORRERY_MASTER_KEY="${master_key}" \
   ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
+  ORRERY_WORKER_LEASE_SECONDS=10 \
   ./target/debug/orrery --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "${grpc_endpoint}" >"${log_file}" 2>&1 &
 orrery_pid=$!
