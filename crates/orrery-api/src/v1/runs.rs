@@ -61,11 +61,17 @@ pub async fn stored_run(
 /// The `PayloadValue` schema.
 fn payload_json(payload: &Payload) -> Value {
     match &payload.pointer {
-        None => json!({
-            "value": orrery_core::json::parse(&payload.text)
-                .unwrap_or_else(|_| Value::String(payload.text.clone())),
-            "offloaded": false,
-        }),
+        None => {
+            let mut value = json!({"offloaded": false});
+            if let Some(fields) = value.as_object_mut() {
+                fields.insert(
+                    "value".into(),
+                    orrery_core::json::parse(&payload.text)
+                        .unwrap_or_else(|_| Value::String(payload.text.clone())),
+                );
+            }
+            value
+        }
         Some(pointer) => json!({
             "preview": payload.text,
             "offloaded": true,

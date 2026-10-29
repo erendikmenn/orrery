@@ -200,8 +200,8 @@ criterion_ids = ["DST-011"]
 controls = "Server-generated example UUIDv7 for create/from-runs."
 test_control = "UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create", line = 238, code = "let mut draft = DraftCreate::new(example.id.unwrap_or_else(ExampleId::new_v7));" },
-  { function = "from_runs", line = 288, code = "let mut draft = DraftCreate::new(ExampleId::new_v7());" },
+  { function = "create", line = 244, code = "let mut draft = DraftCreate::new(example.id.unwrap_or_else(ExampleId::new_v7));" },
+  { function = "from_runs", line = 294, code = "let mut draft = DraftCreate::new(ExampleId::new_v7());" },
 ]
 
 [[source]]
@@ -346,10 +346,10 @@ criterion_ids = ["EVL-004"]
 controls = "Code evaluator timeout field and range 1..300 seconds, default 30."
 test_control = "Definition config sets timeout_seconds; validation is pure. Actual wall/CPU enforcement is Python sandbox.run_code."
 sites = [
-  { function = "<module>", line = 234, code = "const fn default_timeout() -> u32 {" },
-  { function = "<module>", line = 250, code = "pub timeout_seconds: u32," },
-  { function = "validate", line = 273, code = "if !(TIMEOUT_SECONDS.0..=TIMEOUT_SECONDS.1).contains(&self.timeout_seconds) {" },
-  { function = "validate", line = 275, code = "\"timeout_seconds\"," },
+  { function = "<module>", line = 235, code = "const fn default_timeout() -> u32 {" },
+  { function = "<module>", line = 251, code = "pub timeout_seconds: u32," },
+  { function = "validate", line = 274, code = "if !(TIMEOUT_SECONDS.0..=TIMEOUT_SECONDS.1).contains(&self.timeout_seconds) {" },
+  { function = "validate", line = 276, code = "\"timeout_seconds\"," },
 ]
 
 [[source]]
@@ -619,8 +619,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place_spans", line = 416, code = ".saturating_sub(self.config.max_start_age);" },
-  { function = "place_spans", line = 419, code = ".saturating_add(self.config.max_start_ahead);" },
+  { function = "place_spans", line = 419, code = ".saturating_sub(self.config.max_start_age);" },
+  { function = "place_spans", line = 422, code = ".saturating_add(self.config.max_start_ahead);" },
 ]
 
 [[source]]

@@ -241,7 +241,7 @@ impl CompareOp {
 }
 
 /// A JSON scalar as it appears in a filter.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ScalarValue {
     /// `null`.
@@ -252,6 +252,22 @@ pub enum ScalarValue {
     Number(f64),
     /// A string.
     String(String),
+}
+
+impl<'de> Deserialize<'de> for ScalarValue {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        match serde_json::Value::deserialize(decoder)? {
+            serde_json::Value::Null => Ok(Self::Null),
+            serde_json::Value::Bool(value) => Ok(Self::Bool(value)),
+            serde_json::Value::String(value) => Ok(Self::String(value)),
+            serde_json::Value::Number(value) => value
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map(Self::Number)
+                .ok_or_else(|| serde::de::Error::custom("number must be finite")),
+            _ => Err(serde::de::Error::custom("must be a JSON scalar")),
+        }
+    }
 }
 
 /// A filter value checked against its field's type.
@@ -530,6 +546,7 @@ enum RawFilter {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         score_op: Option<CompareOp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::json::deserialize_optional_f64")]
         score: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value_op: Option<CompareOp>,

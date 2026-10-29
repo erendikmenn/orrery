@@ -76,7 +76,7 @@ pub const PARTS_PER_OPERATION: usize = 8;
 /// recorded in the archive envelope of every LangSmith request so a replay
 /// can tell which rules produced the stored events (OTLP has its own,
 /// [`crate::otlp::MAPPING_RULES`]).
-pub const MAPPING_RULES: u32 = 1;
+pub const MAPPING_RULES: u32 = 2;
 
 /// The stores ingest writes to.
 #[derive(Clone, Debug)]

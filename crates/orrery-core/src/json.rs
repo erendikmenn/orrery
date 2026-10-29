@@ -12,7 +12,7 @@
 //! a thread's stack. LangSmith's own server parses with `orjson`, which
 //! refuses 1,024 levels.
 
-use serde::Deserialize as _;
+mod parser;
 use serde_json::Value;
 
 /// The deepest nesting parsed: arrays and objects inside each other.
@@ -75,17 +75,79 @@ pub fn nesting_depth(text: &[u8]) -> usize {
     deepest
 }
 
-/// Parses one JSON value nested at most [`MAX_DEPTH`] levels deep.
+/// Numeric representation selected by a versioned ingest mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberPolicy {
+    /// Preserve validated source tokens exactly (mapping version 2).
+    Exact,
+    /// Historical integer/binary64 conversion (mapping version 1 replay).
+    Legacy,
+}
+
+/// Parses one JSON value nested at most [`MAX_DEPTH`] levels deep, preserving
+/// number tokens and ordinary object keys, including serde's internal names.
 pub fn parse(text: &str) -> Result<Value, ParseError> {
+    parse_with(text, NumberPolicy::Exact)
+}
+
+/// Parses with the numeric policy recorded in the archive mapping version.
+pub fn parse_with(text: &str, policy: NumberPolicy) -> Result<Value, ParseError> {
     if nesting_depth(text.as_bytes()) > MAX_DEPTH {
         return Err(ParseError::TooDeep);
     }
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    // The depth was bounded above, so the recursion is too.
-    deserializer.disable_recursion_limit();
-    let value = Value::deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(value)
+    parser::Parser::new(text, policy).document()
+}
+
+/// A schema-typed object payload, decoded from its original token stream.
+/// Using `RawValue` here also avoids interpreting customer keys as serde's
+/// private number representation during a second Value deserialization.
+pub fn deserialize_object<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<serde_json::Map<String, Value>, D::Error> {
+    use serde::Deserialize as _;
+    let raw = Box::<serde_json::value::RawValue>::deserialize(decoder)?;
+    object(raw.get()).map_err(serde::de::Error::custom)
+}
+
+fn object(text: &str) -> Result<serde_json::Map<String, Value>, &'static str> {
+    match parse(text) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err("must be a valid JSON object"),
+    }
+}
+
+/// An omitted/null or exact object payload.
+pub fn deserialize_optional_object<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
+    use serde::Deserialize as _;
+    Option::<Box<serde_json::value::RawValue>>::deserialize(decoder)?
+        .map(|raw| object(raw.get()).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+/// A merge-patch payload; combine with serde(default) for Unchanged.
+pub fn deserialize_patch_object<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<crate::patch::Patch<serde_json::Map<String, Value>>, D::Error> {
+    deserialize_optional_object(decoder)
+        .map(|value| value.map_or(crate::patch::Patch::Clear, crate::patch::Patch::Set))
+}
+
+/// Schema-typed finite floats nested in tagged serde enums need to recognize
+/// the arbitrary-precision number representation before converting to f64.
+pub fn deserialize_optional_f64<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<f64>, D::Error> {
+    use serde::Deserialize as _;
+    Option::<serde_json::Number>::deserialize(decoder)?
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| serde::de::Error::custom("number must be finite"))
+        })
+        .transpose()
 }
 
 #[cfg(test)]
@@ -132,6 +194,42 @@ mod tests {
             parse(&format!("[{arrays}]")),
             Err(ParseError::TooDeep)
         ));
+    }
+
+    #[test]
+    fn numeric_tokens_and_customer_keys_survive_structural_canonicalization() {
+        let text = r#"{ "z": 1E+003, "n": -0, "big": 18446744073709551617, "tiny": 1e-9999, "huge": 1e400, "fraction": 1.00, "z": 2E003 }"#;
+        assert_eq!(
+            parse(text).unwrap().to_string(),
+            r#"{"big":18446744073709551617,"fraction":1.00,"huge":1e400,"n":-0,"tiny":1e-9999,"z":2E003}"#
+        );
+        let private = r#"{"$serde_json::private::Number":"customer data"}"#;
+        assert_eq!(parse(private).unwrap().to_string(), private);
+        for invalid in [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "01",
+            "1.",
+            ".1",
+            "+1",
+            "1e",
+            "[1,]",
+            "{\"a\":1,}",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn legacy_numbers_reproduce_mapping_one_without_changing_exact_parsing() {
+        let input = "[-0,1e0,18446744073709551617,1E+003]";
+        assert_eq!(
+            parse_with(input, NumberPolicy::Legacy).unwrap().to_string(),
+            "[-0.0,1.0,1.8446744073709552e+19,1000.0]"
+        );
+        assert!(parse_with("1e400", NumberPolicy::Legacy).is_err());
+        assert_eq!(parse(input).unwrap().to_string(), input);
     }
 
     #[test]

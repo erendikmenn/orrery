@@ -153,7 +153,11 @@ impl Inner {
             held,
         )
         .await?;
-        let decoded = blocking(move || Ok(decode_multipart(parts))).await?;
+        let rules = request.mapping_rules;
+        let decoded = blocking(move || {
+            crate::json::with_mapping_rules(rules, || Ok(decode_multipart(parts)))
+        })
+        .await?;
         self.ingest(request, decoded).await
     }
 
@@ -168,7 +172,10 @@ impl Inner {
             blocking(move || Ok(batch_shape(&body))).await?
         };
         self.admit(&mut request, shape, JSON_VALUE_BYTES).await?;
-        let decoded = blocking(move || decode_batch(&body)).await?;
+        let rules = request.mapping_rules;
+        let decoded =
+            blocking(move || crate::json::with_mapping_rules(rules, || decode_batch(&body)))
+                .await?;
         self.ingest(request, decoded).await
     }
 
@@ -177,7 +184,11 @@ impl Inner {
         let body = self.decoded_body(&mut request).await?;
         self.admit(&mut request, single_shape(&body), JSON_VALUE_BYTES)
             .await?;
-        let candidate = blocking(move || decode_single(&body, OpKind::Post, None)).await?;
+        let rules = request.mapping_rules;
+        let candidate = blocking(move || {
+            crate::json::with_mapping_rules(rules, || decode_single(&body, OpKind::Post, None))
+        })
+        .await?;
         // Before the duplicate check, so a job key learns nothing about
         // runs outside its trace.
         if let Some(grant) = &request.job_trace {
@@ -196,7 +207,13 @@ impl Inner {
         let body = self.decoded_body(&mut request).await?;
         self.admit(&mut request, single_shape(&body), JSON_VALUE_BYTES)
             .await?;
-        let candidate = blocking(move || decode_single(&body, OpKind::Patch, Some(run_id))).await?;
+        let rules = request.mapping_rules;
+        let candidate = blocking(move || {
+            crate::json::with_mapping_rules(rules, || {
+                decode_single(&body, OpKind::Patch, Some(run_id))
+            })
+        })
+        .await?;
         self.ingest_single(request, candidate).await
     }
 }

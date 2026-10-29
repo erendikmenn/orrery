@@ -26,7 +26,7 @@ pub mod value;
 /// The version of the OTLP mapping rules, recorded in the archive
 /// envelope of every OTLP request: a change to what an attribute maps to
 /// is a new version (`docs/contracts/data-model.md` sections 4.1 and 8.4).
-pub const MAPPING_RULES: u32 = 1;
+pub const MAPPING_RULES: u32 = 2;
 
 /// How an OTLP/HTTP body is encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -299,11 +299,9 @@ pub fn api_example(loaded: &Loaded) -> Value {
             })
         })
         .collect();
-    json!({
+    let mut value = json!({
         "id": example.id,
         "dataset_id": example.dataset_id,
-        "inputs": loaded.inputs.clone().unwrap_or_else(|| json!({})),
-        "outputs": loaded.outputs,
         "metadata": example.metadata,
         "splits": example.splits,
         "source_run_id": example.source_run_id,
@@ -311,7 +309,18 @@ pub fn api_example(loaded: &Loaded) -> Value {
         "version": example.version,
         "created_at": example.created_at,
         "modified_at": example.modified_at,
-    })
+    });
+    if let Some(fields) = value.as_object_mut() {
+        fields.insert(
+            "inputs".into(),
+            loaded.inputs.clone().unwrap_or_else(|| json!({})),
+        );
+        fields.insert(
+            "outputs".into(),
+            loaded.outputs.clone().unwrap_or(Value::Null),
+        );
+    }
+    value
 }
 
 #[cfg(test)]

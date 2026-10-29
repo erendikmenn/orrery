@@ -105,6 +105,7 @@ fn with_fields(
     mut main: Map<String, Value>,
     fields: Vec<(&'static str, bytes::Bytes)>,
 ) -> Result<Map<String, Value>, RejectReason> {
+    main = json::recorded_object(main).map_err(|err| RejectReason::of_json(&err))?;
     for (field, bytes) in fields {
         let value = json::parse(&bytes).map_err(|err| RejectReason::of_json(&err))?;
         main.insert(field.to_owned(), value);

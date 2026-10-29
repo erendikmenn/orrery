@@ -149,16 +149,17 @@ impl Score {
 
 impl<'de> Deserialize<'de> for Score {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Raw {
-            Bool(bool),
-            Number(f64),
-        }
-        match Raw::deserialize(deserializer)? {
-            Raw::Bool(b) => Ok(Self::Bool(b)),
-            Raw::Number(n) if n.is_finite() => Ok(Self::Number(n)),
-            Raw::Number(_) => Err(serde::de::Error::custom("score must be finite")),
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        match crate::json::parse(raw.get()).map_err(serde::de::Error::custom)? {
+            Value::Bool(value) => Ok(Self::Bool(value)),
+            Value::Number(number) => number
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map(Self::Number)
+                .ok_or_else(|| serde::de::Error::custom("score must be finite")),
+            _ => Err(serde::de::Error::custom(
+                "score must be a boolean or finite number",
+            )),
         }
     }
 }
@@ -707,6 +708,10 @@ mod tests {
             Score::Number(1.0)
         );
         assert!(serde_json::from_str::<Score>("\"1\"").is_err());
+        assert!(serde_json::from_str::<Score>("1e400").is_err());
+        assert!(
+            serde_json::from_str::<Score>(r#"{"$serde_json::private::Number":"0.5"}"#).is_err()
+        );
         assert_eq!(serde_json::to_string(&Score::Bool(false)).unwrap(), "false");
         assert_eq!(serde_json::to_string(&Score::Number(0.25)).unwrap(), "0.25");
         assert_eq!(Score::from_stored(1.0, true), Score::Bool(true));

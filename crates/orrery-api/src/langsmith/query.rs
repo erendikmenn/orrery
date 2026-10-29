@@ -584,9 +584,18 @@ pub async fn query(
         .collect()
         .await;
     let runs = runs.into_iter().collect::<Result<Vec<_>, _>>()?;
-    let response = Json(json!({"runs": runs, "cursors": {"next": next}})).into_response();
+    let response = Json(query_json(runs, next.as_deref())).into_response();
     drop(reservation);
     Ok(response)
+}
+
+/// Insert payload values directly: `json!`'s `to_value` conversion reparses
+/// arbitrary-precision numbers and changes exponent spelling.
+fn query_json(runs: Vec<Value>, next: Option<&str>) -> Value {
+    Value::Object(serde_json::Map::from_iter([
+        ("runs".into(), Value::Array(runs)),
+        ("cursors".into(), json!({"next": next})),
+    ]))
 }
 
 #[cfg(test)]

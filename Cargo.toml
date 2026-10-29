@@ -84,7 +84,7 @@ chrono = { version = "0.4.45", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 # `unbounded_depth` only adds `Deserializer::disable_recursion_limit`, for
 # values nested deeper than 128 levels (orrery-core's `json`).
-serde_json = { version = "1.0.145", features = ["unbounded_depth"] }
+serde_json = { version = "1.0.145", features = ["unbounded_depth", "arbitrary_precision", "raw_value"] }
 uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
 zeroize = { version = "1.9", features = ["derive"] }
 zstd = "0.14"

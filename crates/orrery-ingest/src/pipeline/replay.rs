@@ -71,7 +71,7 @@ impl Ingest {
             | ArchiveProtocol::OtlpGrpc => otlp::MAPPING_RULES,
             _ => MAPPING_RULES,
         };
-        if envelope.mapping_rules != expected_rules {
+        if envelope.mapping_rules != 1 && envelope.mapping_rules != expected_rules {
             return Ok(Replayed::Skipped("recorded under other mapping rules"));
         }
         let inner = &self.inner;

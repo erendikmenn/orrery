@@ -719,7 +719,9 @@ impl FeedbackWriter {
         };
         let write = match envelope.protocol {
             ArchiveProtocol::LangsmithFeedback => {
-                let mut entry = langsmith_entry(body, envelope.request_id)?;
+                let mut entry = json::with_mapping_rules(envelope.mapping_rules, || {
+                    langsmith_entry(body, envelope.request_id)
+                })?;
                 match self.file(&scope, &mut entry, stamp.at, false).await {
                     Err(FeedbackError::UnknownProject) => {
                         return Ok(FeedbackReplay::Skipped("project deleted since"));
@@ -736,7 +738,10 @@ impl FeedbackWriter {
                 let id = path_id(&envelope.path)
                     .ok_or(IngestError::Invalid("the archived path names no feedback"))?;
                 let change = if envelope.protocol == ArchiveProtocol::LangsmithFeedbackUpdate {
-                    FeedbackChange::Update(update_of(body)?)
+                    FeedbackChange::Update(json::with_mapping_rules(
+                        envelope.mapping_rules,
+                        || update_of(body),
+                    )?)
                 } else {
                     FeedbackChange::Delete
                 };
@@ -750,7 +755,8 @@ impl FeedbackWriter {
                 writes
             }
             ArchiveProtocol::OrreryFeedback => {
-                let normalized = normalized_write(body)?;
+                let normalized =
+                    json::with_mapping_rules(envelope.mapping_rules, || normalized_write(body))?;
                 let mut feedback = normalized.feedback;
                 feedback.version = normalized.version;
                 vec![FeedbackWrite {
