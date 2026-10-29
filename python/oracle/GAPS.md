@@ -24,3 +24,14 @@ and the previous block's inclusive end for the same process/node, before adoptio
 | O2 | data-model 5.3–5.5, 8.4; IO I5 | `event_count` includes duplicates, but replay is also said to change no read. `MergePolicy(event_count="rows")` counts physical rows (default); `"distinct_ids"` counts immutable event IDs. Field winners are idempotent under both policies. |
 | O3 | data-model 8.1 and 4.1 | The offload rule calls every field canonical JSON, but `error` is a string. `offload(error_encoding="json")` uses quoted JSON (default); `"raw"` measures the string's UTF-8 bytes. This is not an ingest assertion until settled. |
 | O4 | data-model 5.5, 6 | Cycles and multiple conflicting identities in a parent chain have no specified tree behavior. `depth` rejects cycles as a spec gap; callers must resolve conflicting identities before trace calculations. Merge itself groups by the full immutable identity. |
+
+| ID | Contract section | Choice and configuration |
+| --- | --- | --- |
+| O5 | data-model 9, greedy detail pricing | Detail maps have no traversal order when counts overlap. `PricingPolicy(detail_order="sorted")` defaults to lexicographic price keys; `"insertion"` uses the supplied row order. Rounding is half-up in both modes, but the contract does not distinguish rounding each detail/base component from rounding each whole input/output part. `rounding="per_component"` defaults to rounding each amount; `"per_part"` sums exact components first. Tests with disjoint counts and exact nanodollar amounts are policy-independent. |
+| O6 | data-model 9, model_pattern | Python and Rust regex engines differ. The default matcher accepts only the explicitly documented portable subset in `pattern_matches`; unsupported patterns raise instead of guessing. `choose_price` and `price_event` accept a caller-provided independently verified matcher. Compiled-size validation and the full Rust regex language are out of this core's scope. |
+| O7 | data-model 9, token counts | OTLP explicitly accepts integral floats; LangSmith is silent. `langsmith_usage(integral_floats=False)` defaults to integers only and offers the alternate setting. Counts outside UInt64 are dropped; a derived total overflowing UInt64 raises a spec gap rather than silently wrapping. |
+
+Pricing is per-event and uses supplied price-row snapshots. Cache refresh timing,
+price administration, and repricing replay are not implemented by this pure core.
+Rollups require already resolved unique rows per run ID and include all root-trace
+contributors; non-root sums apply the documented UUID-order cap and parent limit.
