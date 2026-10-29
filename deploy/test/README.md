@@ -200,3 +200,6 @@ probes and removes only this project's containers, network and volumes. Proxy
 cuts disappear with that project. Cleanup failure makes the manifest fail;
 SIGKILL/host loss cannot run cleanup, so use the recorded project label for
 manual recovery. Completed manifests persist even on test findings (exit 1).
+
+See [VERIFICATION.md](VERIFICATION.md) for the clean-commit C-CH-01 results,
+reproduction command and observed read-availability finding.
