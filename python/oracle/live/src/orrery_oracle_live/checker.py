@@ -19,6 +19,7 @@ from orrery_oracle.model.rollup import rollup, totals
 from orrery_oracle.report.render_html import render
 from orrery_oracle.report.trace_report import LayerCheck, TraceReport, compare, diff
 
+from .aggregates import check_aggregates
 from .drivers import Answer, Driver, Request, object_json
 from .metrics import counts
 from .normalize import (
@@ -192,7 +193,8 @@ class Checker:
                 f"uv run --project python/oracle/live orrery-oracle-live replay {path}.plan.json "
                 f"--has-start {self.policy.has_start} "
                 f"--missing-parent-time {self.policy.missing_parent_time} "
-                f"--error-encoding {self.policy.error_encoding}",
+                f"--error-encoding {self.policy.error_encoding} "
+                f"--endpoint {str(self.driver.client.base_url).rstrip('/')}",
                 str(self.driver.ledger),
                 workspace_id=workspace,
                 seed=self.seed,
@@ -549,5 +551,17 @@ class Checker:
                         found,
                         "D3/D4/T1 native query " + mode,
                     )
+        for index, workspace in enumerate(workspaces):
+            runs = list(
+                merge_all(
+                    (
+                        p.event
+                        for p in self.predictions
+                        if str(p.event.identity.workspace_id) == workspace
+                    ),
+                    self.merge_policy,
+                ).values()
+            )
+            check_aggregates(self.driver, self.check, workspace, projects[index], runs, anchor)
         # Use the last answer as the observation join; report sweeps even at teardown.
         self.finish(answer, workspace, "-sweep")

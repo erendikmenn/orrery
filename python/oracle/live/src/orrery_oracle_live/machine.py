@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from pathlib import Path
 from typing import Literal, cast
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4, uuid5
 
 from hypothesis import HealthCheck, Phase, seed, settings
@@ -39,15 +40,24 @@ class Campaign:
         strict: bool = False,
         campaign_seed: int = 20261029,
         policy: Policy = DEFAULT_POLICY,
+        endpoint: str = "http://127.0.0.1:38484",
     ) -> None:
         if directory.exists() and any(directory.iterdir()):
             raise FileExistsError("campaign output is not empty; choose a fresh --output directory")
         directory.mkdir(parents=True, exist_ok=True)
         self.directory, self.strict, self.seed = directory, strict, campaign_seed
         self.policy = policy
+        parsed = urlsplit(endpoint)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname != "127.0.0.1"
+            or not 30000 <= (parsed.port or 0) < 40000
+        ):
+            raise ValueError("live campaign endpoint must be loopback HTTP on a 3xxxx port")
+        self.endpoint = endpoint
         self.probes = Probes(STATE / "blobs")
         self.probes.validate_schema()
-        self.driver = Driver("http://127.0.0.1:38484", directory / "setup.jsonl", "setup")
+        self.driver = Driver(endpoint, directory / "setup.jsonl", "setup")
         self.workspaces: list[str] = []
         self.projects: list[str] = []
         self.started = 0
@@ -102,7 +112,7 @@ class TracingMachine(RuleBasedStateMachine):
         self.otel_trace = uuid5(self.namespace, "otel")
         self.directory = campaign.directory / f"sequence-{self.number:04d}"
         self.driver = Driver(
-            "http://127.0.0.1:38484", self.directory / "ledger.jsonl", f"sequence-{self.number}"
+            campaign.endpoint, self.directory / "ledger.jsonl", f"sequence-{self.number}"
         )
         self.checker = Checker(
             self.driver, campaign.probes, self.directory, str(campaign.seed), campaign.policy
@@ -110,7 +120,7 @@ class TracingMachine(RuleBasedStateMachine):
         self.sent: list[tuple[Request, str]] = []
 
     def fields(
-        self, slot: int, workspace: int, kind: str, variant: int, skew: int
+        self, slot: int, workspace: int, kind: str, variant: int, skew: int, threaded: bool = False
     ) -> dict[str, Json]:
         rid = self.ids[slot]
         parts = [Segment(self.anchor, self.ids[0])]
@@ -143,6 +153,8 @@ class TracingMachine(RuleBasedStateMachine):
         ][variant]
         fields["inputs" if kind == "post" else "outputs"] = {"text": text}
         fields["tags"] = [] if variant % 2 else ["tag"]
+        if threaded:
+            fields["extra"] = {"metadata": {"thread_id": "thread-" + str(self.ids[0])}}
         if variant == 6:
             fields.update({"outputs": {}, "name": "", "extra": {"metadata": {}}})
         elif variant == 7:
@@ -171,7 +183,9 @@ class TracingMachine(RuleBasedStateMachine):
             int(str(action["skew"])),
         )
         transport = cast(Transport, str(action["transport"]))
-        fields = self.fields(slot, workspace, kind, variant, skew)
+        fields = self.fields(
+            slot, workspace, kind, variant, skew, threaded=bool(action.get("thread", False))
+        )
         if transport.startswith("otlp"):
             span: dict[str, Json] = {
                 "traceId": self.otel_trace.hex,
@@ -192,6 +206,10 @@ class TracingMachine(RuleBasedStateMachine):
                 span["endTimeUnixNano"] = str((self.anchor + slot + 100_000 + skew) * 1000)
             attrs = span["attributes"]
             assert isinstance(attrs, list)
+            if action.get("thread", False):
+                attrs.append(
+                    {"key": "session.id", "value": {"stringValue": "thread-" + str(self.ids[0])}}
+                )
             for field, attr in (("inputs", "input"), ("outputs", "output")):
                 if fields.get(field) is not None:
                     attrs.extend(
@@ -256,6 +274,7 @@ class TracingMachine(RuleBasedStateMachine):
         variant=st.integers(0, 9),
         skew=st.sampled_from((-200_000, 0, 600_000_000)),
         paired=st.booleans(),
+        threaded=st.booleans(),
     )
     def deliver(
         self,
@@ -266,6 +285,7 @@ class TracingMachine(RuleBasedStateMachine):
         variant: int,
         skew: int,
         paired: bool,
+        threaded: bool,
     ) -> None:
         self.perform(
             {
@@ -277,6 +297,7 @@ class TracingMachine(RuleBasedStateMachine):
                 "variant": variant,
                 "skew": skew,
                 "paired": paired,
+                "thread": threaded,
             }
         )
 

@@ -60,3 +60,12 @@ array's physical storage is `[]` with its `_set` flag zero, multipart numbering
 follows main-part arrival order (LangSmith 4.4), and native run detail may retain
 NULL OTLP dotted order (data-model 6 only promises derivation on trace and
 LangSmith reads).
+
+- **L2: aggregate empty/boundary choices (OpenAPI `StatsBucket`, `ThreadSummary`;
+  campaign G6).** Stats buckets use UTC epoch alignment and accept either omitted
+  or returned empty buckets. Empty error rates default to NULL (`stats` exposes
+  `empty_error_rate`). Thread `last_end_time` defaults to the maximum known end
+  over its turns; `threads(end_policy="last_turn")` exposes the other reading.
+  Neither the alignment/empty-bucket rule nor the last-end choice is completely
+  specified by those schemas. Exact R-7 quantiles above 8,192 values are refused,
+  since the contract promises a sample there and leaves the sampling hash open.

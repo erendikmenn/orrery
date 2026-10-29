@@ -34,8 +34,10 @@ After each request:
 
 Every ten requests and at teardown: LangSmith trace queries; native queries with
 limit=1 pagination, deterministic time ordering, root and status filters, and
-search of all events including overwritten payloads (D3/D4/T1). Postgres project
-ownership is checked at setup. Server acknowledgement promises immediate visibility;
+search of all events including overwritten payloads (D3/D4/T1). Project totals and UTC buckets at 1m/1h intervals, exact small-sample p50/p99,
+thread membership/turns and thread rollups are also checked (D5/D6/K3). Thread IDs
+are an explicit optional action field; old plans retain their original semantics.
+Postgres project ownership is checked at setup. Server acknowledgement promises immediate visibility;
 there is no retry or grace period that could hide an immediate-read failure (IO 7).
 
 ## Explicit exclusions from this first live increment
@@ -46,8 +48,8 @@ backpressure, archive replay, forced storage merges, attachments, feedback,
 datasets, queues, evaluators, or pricing-table edits. API-key authorization T4/T5
 is not exercised by local workspace selection. Deferred identity/project resolution
 and its 250 ms/60 s windows are excluded because every generated op carries its
-identity. No deep-tree/cap stress, random filter grammar, threads, statistics or
-quantile checks are implemented yet (D5/D6/K3). Logs and full metric-family/label
+identity. No deep-tree/cap stress, random filter grammar, session-wide stats, or quantile
+sampling above 8,192 runs are implemented yet. Logs and full metric-family/label
 conformance (M1-M3) remain separate work; C5 counters are checked here. V2 formal
 permutation pairs and exact equal-seq event-ID ties require the injector/twin lane.
 The generator does not cover invalid-operation partial-success or request size

@@ -169,6 +169,11 @@ def normalize(
                 values["metadata"] = metadata_index(metadata)
                 values["model"] = metadata.get("ls_model_name")
                 values["provider"] = metadata.get("ls_provider")
+                for key in ("thread_id", "session_id", "conversation_id"):
+                    candidate = metadata.get(key)
+                    if isinstance(candidate, str) and candidate and len(candidate.encode()) <= 1024:
+                        values["thread_id"] = candidate
+                        break
         values.update(langsmith_usage(fields.get("outputs"), extra))
     else:
         attributes: dict[str, Json] = {}
@@ -231,6 +236,8 @@ def normalize(
         if truncated:
             raw["truncated"] = {"span": sorted(truncated, key=str)}
         values["attributes"] = raw
+        if isinstance(attributes.get("session.id"), str):
+            values["thread_id"] = attributes["session.id"]
         values.update(otel_usage(attributes))
     kind = event_kind(source, create=op.kind == "post", has_end=values.get("end_time") is not None)
     # Construct identity/event id before deriving the offload key.

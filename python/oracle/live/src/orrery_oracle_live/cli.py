@@ -20,6 +20,7 @@ def main() -> None:
     )
     parser.add_argument("plan", nargs="?", type=Path)
     parser.add_argument("--output", type=Path, default=stack.STATE / ("run-" + uuid4().hex[:8]))
+    parser.add_argument("--endpoint", default="http://127.0.0.1:38484")
     parser.add_argument("--seed", type=int, default=20261029)
     parser.add_argument("--sequences", type=int, default=500)
     parser.add_argument("--steps", type=int, default=12)
@@ -52,6 +53,7 @@ def main() -> None:
         strict=args.strict,
         campaign_seed=args.seed,
         policy=Policy(args.has_start, args.missing_parent_time, args.error_encoding),
+        endpoint=args.endpoint,
     )
     try:
         if args.command == "run":
