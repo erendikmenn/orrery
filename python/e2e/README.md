@@ -14,3 +14,9 @@ SDKs against a running orrery and make real LLM calls through OpenRouter.
   sent anywhere.
 - Runs are read back through orrery's LangSmith-compatible API with the
   SDK's own `read_run`.
+- `scripts/e2e.sh` starts `orrery --role all` with the eval worker under
+  its supervision and a second orrery that requires API keys, both with a
+  master key generated for the run. `tests/test_worker_jobs.py` stores the
+  OpenRouter key as a provider credential of the second one's workspace
+  (only through the API; it is checked to appear in no answer and no log)
+  and runs a connection test as a job of the worker.

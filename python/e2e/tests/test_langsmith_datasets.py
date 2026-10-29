@@ -24,7 +24,6 @@ import datetime
 import hashlib
 import hmac
 import json
-import os
 import urllib.error
 import urllib.request
 import uuid
@@ -342,17 +341,6 @@ def test_racing_pytest_workers_create_one_example(orrery_endpoint: str) -> None:
     git = ls_env.get_git_info() or {}
     if git.get("branch"):
         assert any(f"git:branch:{git['branch']}" in v.tags for v in tagged), tagged
-
-
-@pytest.fixture
-def auth_orrery() -> tuple[str, str, str]:
-    """The orrery that requires API keys: endpoint, key, URL signing key."""
-    endpoint = os.environ.get("ORRERY_E2E_AUTH_ENDPOINT")
-    key = os.environ.get("ORRERY_E2E_API_KEY")
-    signing = os.environ.get("ORRERY_E2E_URL_SIGNING_KEY")
-    if not (endpoint and key and signing):
-        pytest.skip("the authenticated orrery is not configured; run the suite with `just e2e`")
-    return endpoint.rstrip("/"), key, signing
 
 
 def _resign(token: str, change: dict[str, Any], signing_key: str) -> str:

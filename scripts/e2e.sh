@@ -13,6 +13,11 @@
 # key from `orrery admin`, and a URL signing key generated here, which the
 # tests use to mint an expired attachment URL.
 #
+# Both processes get the same master key (ORRERY_MASTER_KEY), generated
+# here for this run, so the first one's proxy decrypts the provider
+# credentials stored through the second; the tests store them in the fresh
+# workspace only, whose data keys are shredded when the suite ends.
+#
 # Tests that call an LLM read OPENROUTER_API_KEY from the environment and skip
 # cleanly when it is not set.
 #
@@ -45,11 +50,14 @@ docker compose -f deploy/docker-compose.yml up -d --wait
 cargo build --locked -p orrery-server
 
 mkdir -p "${log_dir}"
-ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
+master_key="$(head -c 32 /dev/urandom | base64)"
+ORRERY_MASTER_KEY="${master_key}" \
+  ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
   ./target/debug/orrery --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "${grpc_endpoint}" >"${log_file}" 2>&1 &
 orrery_pid=$!
 auth_pid=""
+workspace_id=""
 stop() {
   for pid in "${orrery_pid}" "${auth_pid}"; do
     if [[ -n "${pid}" ]]; then
@@ -57,6 +65,11 @@ stop() {
       wait "${pid}" 2>/dev/null || true
     fi
   done
+  # The run's master key is gone with it: destroy the data keys it wrapped.
+  if [[ -n "${workspace_id}" ]]; then
+    ./target/debug/orrery admin shred-workspace-keys --workspace "${workspace_id}" \
+      >/dev/null 2>>"${auth_log_file}" || true
+  fi
 }
 trap stop EXIT
 
@@ -88,7 +101,8 @@ workspace_id="$(./target/debug/orrery admin create-workspace \
 api_key="$(./target/debug/orrery admin create-api-key --workspace "${workspace_id}" \
   --name e2e 2>>"${auth_log_file}" | json_field key)"
 signing_key="$(head -c 32 /dev/urandom | base64)"
-ORRERY_URL_SIGNING_KEY="${signing_key}" ./target/debug/orrery --role all --auth api-key \
+ORRERY_URL_SIGNING_KEY="${signing_key}" ORRERY_MASTER_KEY="${master_key}" \
+  ./target/debug/orrery --role all --auth api-key \
   --migrate false --listen "127.0.0.1:${auth_port}" \
   --otlp-grpc-listen "127.0.0.1:${auth_grpc_port}" >>"${auth_log_file}" 2>&1 &
 auth_pid=$!
@@ -96,6 +110,7 @@ wait_healthy "${auth_endpoint}" "${auth_pid}" "${auth_log_file}"
 export ORRERY_E2E_AUTH_ENDPOINT="${auth_endpoint}"
 export ORRERY_E2E_API_KEY="${api_key}"
 export ORRERY_E2E_URL_SIGNING_KEY="${signing_key}"
+export ORRERY_E2E_LOGS="${PWD}/${log_file}:${PWD}/${auth_log_file}"
 
 ORRERY_E2E_ENDPOINT="${endpoint}" ORRERY_E2E_OTLP_GRPC_ENDPOINT="${grpc_endpoint}" \
   uv run --directory python --locked pytest -m e2e "$@"

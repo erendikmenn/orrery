@@ -1,5 +1,6 @@
 """Reading runs back through orrery's own API (``/api/v1``,
-``api/openapi.yaml``), in local mode (no API key).
+``api/openapi.yaml``), in local mode (no API key) unless a call is given
+one.
 
 The end-to-end tests read what the SDKs sent both through the
 LangSmith-compatible API (the SDKs' own ``read_run`` / ``list_runs``) and
@@ -29,9 +30,13 @@ class ApiError(Exception):
         self.body = body
 
 
-def _request(endpoint: str, method: str, path: str, body: object | None = None) -> Any:
+def _request(
+    endpoint: str, method: str, path: str, body: object | None = None, key: str | None = None
+) -> Any:
     data = None if body is None else json.dumps(body).encode()
     headers = {"Accept": "application/json"}
+    if key is not None:
+        headers["x-api-key"] = key
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(
@@ -45,15 +50,21 @@ def _request(endpoint: str, method: str, path: str, body: object | None = None) 
     return json.loads(raw) if raw else None
 
 
-def get(endpoint: str, path: str, **params: str) -> Any:
-    """``GET /api/v1{path}?{params}``."""
+def get(endpoint: str, path: str, *, key: str | None = None, **params: str) -> Any:
+    """``GET /api/v1{path}?{params}`` (with the API key ``key``, if given)."""
     query = f"?{urllib.parse.urlencode(params)}" if params else ""
-    return _request(endpoint, "GET", f"{path}{query}")
+    return _request(endpoint, "GET", f"{path}{query}", key=key)
 
 
-def post(endpoint: str, path: str, body: object) -> Any:
-    """``POST /api/v1{path}`` with a JSON body."""
-    return _request(endpoint, "POST", path, body)
+def post(endpoint: str, path: str, body: object, *, key: str | None = None) -> Any:
+    """``POST /api/v1{path}`` with a JSON body (and the API key ``key``,
+    if given)."""
+    return _request(endpoint, "POST", path, body, key=key)
+
+
+def delete(endpoint: str, path: str, *, key: str | None = None) -> Any:
+    """``DELETE /api/v1{path}`` (with the API key ``key``, if given)."""
+    return _request(endpoint, "DELETE", path, key=key)
 
 
 def run(endpoint: str, run_id: uuid.UUID | str, trace_id: uuid.UUID | None = None) -> Any:
