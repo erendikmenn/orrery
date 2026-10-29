@@ -220,6 +220,7 @@ flowchart LR
 | `crates/orrery-ingest` | LangSmith-compatible and OTLP decoding, attribute normalization, offload, archive, group commit |
 | `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, the LLM proxy, UI assets |
 | `crates/orrery-llm` | Outbound LLM calls of the LLM proxy ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)): the egress policy, a connector that resolves, checks every address and connects to a checked one, and a bounded OpenAI-compatible client (hyper, rustls on ring, the system's roots) |
+| `crates/orrery-tls` (planned) | Shared lazy native trust for outbound HTTP; successful roots cached across blob and LLM clients ([ADR 0019](adr/0019-lazy-system-trust-for-outbound-http.md)) |
 | `crates/orrery-queue` | Postgres-backed job queue: enqueue, fair rate-limited lease, completion, retries, reaper, job keys, LLM call accounting; on `orrery-meta`'s pool and notifications |
 | `crates/orrery-eval` | Evaluation orchestration ([ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)): the `evaluate_run` jobs of rules, dry runs and experiments (payload, grants, rate limits) and the rule scheduler; it issues no SQL of its own |
 | `crates/orrery-server` | The `orrery` binary: CLI, configuration, role selection, wiring, shutdown |
@@ -1298,6 +1299,14 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
 Resolved: evaluator and runner LLM calls go through the orrery-side proxy
 above, so plaintext keys never leave the Rust process
 ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)).
+
+### Outbound TLS trust
+
+Blob and LLM HTTP clients will share lazy system trust: constructing a client or
+using plain HTTP must not read platform certificates. HTTPS loads roots on
+the blocking pool, serializes reads across clients and caches only success.
+Failures reject the connection and can be retried; certificate verification
+remains mandatory ([ADR 0019](adr/0019-lazy-system-trust-for-outbound-http.md)).
 
 ## 9. Job queue, rate limiting and fairness
 
