@@ -26,6 +26,10 @@ jobs:
     name: check (lint, unit tests, build)
     runs-on: ubuntu-latest
     steps:
+      # The runner ships toolchains orrery never uses; the debug build of
+      # the workspace needs the room.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@master
@@ -62,6 +66,10 @@ jobs:
     name: integration tests (ClickHouse + Postgres + S3)
     runs-on: ubuntu-latest
     steps:
+      # The runner ships toolchains orrery never uses; the debug build of
+      # the workspace needs the room.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@master
@@ -85,6 +93,10 @@ jobs:
     name: end-to-end tests
     runs-on: ubuntu-latest
     steps:
+      # The runner ships toolchains orrery never uses; the debug build of
+      # the workspace needs the room.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@master
