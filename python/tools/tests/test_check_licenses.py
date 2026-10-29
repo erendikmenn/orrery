@@ -281,3 +281,30 @@ def test_missing_local_manifest_and_broken_graph_fail_closed(tmp_path: Path) -> 
     (tmp_path / "worker/pyproject.toml").unlink()
     with pytest.raises(FileNotFoundError):
         checker.test_only_packages(lockfile)
+
+
+@pytest.mark.parametrize("license", ["PSF-2.0", "CNRI-Python", "MIT AND PSF-2.0"])
+def test_amended_exceptions_are_exclusive_to_test_graph(license: str) -> None:
+    assert checker.check([checker.Package("python", "example", "1", license, True)]) == []
+    assert checker.check([checker.Package("python", "example", "1", license, False)])
+    assert checker.check([checker.Package("rust", "example", "1", license, True)])
+
+
+def test_reviewed_license_is_version_pinned_even_with_readable_new_metadata() -> None:
+    assert checker.check([checker.Package("python", "smolagents", "1.26.0", None, True)]) == []
+    for expression in (None, "Apache-2.0"):
+        problems = checker.check(
+            [checker.Package("python", "smolagents", "1.26.1", expression, True)]
+        )
+        assert len(problems) == 1
+        assert "re-verification" in problems[0]
+
+
+def test_manual_review_never_overrides_readable_forbidden_license() -> None:
+    assert checker.check([checker.Package("python", "smolagents", "1.26.0", "GPL-3.0", True)])
+
+
+def test_manual_table_has_verifiable_sources_and_dates() -> None:
+    rows = json.loads((TOOLS / "manual_licenses.json").read_text())
+    assert checker.manual_licenses()
+    assert all(row["source_url"].startswith("https://") and row["verified_on"] for row in rows)

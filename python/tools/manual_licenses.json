@@ -1,0 +1,44 @@
+[
+  {
+    "package": "cel-python",
+    "version": "0.5.0",
+    "license": "Apache-2.0",
+    "source_url": "https://raw.githubusercontent.com/cloud-custodian/cel-python/22158f8d70698d09f886916ed480a861bef09139/LICENSE",
+    "verified_on": "2026-10-29"
+  },
+  {
+    "package": "crewai",
+    "version": "1.15.33",
+    "license": "MIT",
+    "source_url": "https://raw.githubusercontent.com/crewAIInc/crewAI/1.15.33/LICENSE",
+    "verified_on": "2026-10-29"
+  },
+  {
+    "package": "crewai-cli",
+    "version": "1.15.33",
+    "license": "MIT",
+    "source_url": "https://raw.githubusercontent.com/crewAIInc/crewAI/1.15.33/LICENSE",
+    "verified_on": "2026-10-29"
+  },
+  {
+    "package": "crewai-core",
+    "version": "1.15.33",
+    "license": "MIT",
+    "source_url": "https://raw.githubusercontent.com/crewAIInc/crewAI/1.15.33/LICENSE",
+    "verified_on": "2026-10-29"
+  },
+  {
+    "package": "smolagents",
+    "version": "1.26.0",
+    "license": "Apache-2.0",
+    "source_url": "https://raw.githubusercontent.com/huggingface/smolagents/v1.26.0/LICENSE",
+    "verified_on": "2026-10-29"
+  },
+  {
+    "package": "tiktoken",
+    "version": "0.14.0",
+    "license": "MIT",
+    "source_url": "https://raw.githubusercontent.com/openai/tiktoken/0.14.0/LICENSE",
+    "verified_on": "2026-10-29"
+  }
+]

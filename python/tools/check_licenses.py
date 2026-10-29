@@ -22,6 +22,7 @@ all parts allowed. Prints one line per violation and exits 1 if there is any.
 
 from __future__ import annotations
 
+import datetime
 import importlib.metadata
 import json
 import re
@@ -61,6 +62,7 @@ PACKAGE_EXCEPTIONS = {
 
 # ADR 0020: these are never global or shipped-code exceptions.
 TEST_PACKAGE_EXCEPTIONS = {"numpy": "0BSD", "pillow": "MIT-CMU"}
+TEST_LICENSE_EXCEPTIONS = frozenset({"PSF-2.0", "CNRI-Python"})
 TEST_ONLY_GROUPS = frozenset({"test", "e2e"})
 
 # Trove classifiers ("License :: OSI Approved :: <name>") and free-text
@@ -191,24 +193,61 @@ class Package:
     test_only: bool = False
 
 
+def manual_licenses() -> dict[tuple[str, str], str]:
+    """Reviewed metadata supplements; never a license-policy exception."""
+    rows = json.loads(Path(__file__).with_name("manual_licenses.json").read_text())
+    result = {}
+    for row in rows:
+        name, version = row["package"], row["version"]
+        if name != normalize(name) or not version or (name, version) in result:
+            raise ValueError("invalid or duplicate manual license identity")
+        datetime.date.fromisoformat(row["verified_on"])
+        if not row["source_url"].startswith("https://"):
+            raise ValueError("manual license needs an HTTPS source")
+        allowed(row["license"])  # Validate syntax, without granting permission.
+        result[name, version] = row["license"]
+    return result
+
+
 def check(packages: Iterable[Package]) -> list[str]:
     """One message per package whose license is unknown or not allowed."""
     problems = []
+    reviewed = manual_licenses()
+    reviewed_names = {name for name, _ in reviewed}
     for package in packages:
         label = f"{package.ecosystem}: {package.name} {package.version}"
-        exception = PACKAGE_EXCEPTIONS.get((package.ecosystem, normalize(package.name)))
+        name = normalize(package.name)
+        extra = []
+        exception = PACKAGE_EXCEPTIONS.get((package.ecosystem, name))
+        if exception:
+            extra.append(exception)
         if package.ecosystem == "python" and package.test_only:
-            exception = TEST_PACKAGE_EXCEPTIONS.get(normalize(package.name), exception)
-        if package.license is None:
+            extra.extend(TEST_LICENSE_EXCEPTIONS)
+            if name in TEST_PACKAGE_EXCEPTIONS:
+                extra.append(TEST_PACKAGE_EXCEPTIONS[name])
+        expression = package.license
+        if package.ecosystem == "python" and name in reviewed_names:
+            verified = reviewed.get((name, package.version))
+            if verified is None:
+                problems.append(f"{label}: version requires manual license re-verification")
+                continue
+            if expression is None:
+                expression = verified
+            else:
+                try:
+                    allowed(expression)
+                except LicenseError:
+                    expression = verified
+        if expression is None:
             problems.append(f"{label}: no SPDX license information")
             continue
         try:
-            ok = allowed(package.license, [exception] if exception else [])
+            ok = allowed(expression, extra)
         except LicenseError as error:
             problems.append(f"{label}: {error}")
             continue
         if not ok:
-            problems.append(f"{label}: license {package.license!r} is not allowed (ADR 0009)")
+            problems.append(f"{label}: license {expression!r} is not allowed (ADR 0009)")
     return problems
 
 
