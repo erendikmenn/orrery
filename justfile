@@ -79,3 +79,7 @@ ui-dev:
 run *args:
     ORRERY_WORKER_COMMAND="${ORRERY_WORKER_COMMAND-exec uv run --directory python --locked --quiet orrery-worker}" \
       cargo run --locked -p orrery-server -- --role all {{ args }}
+
+# Verify documented security controls on an isolated stack (unit/timing/zap/nightly lanes available)
+security *args:
+    scripts/security.sh {{ args }}

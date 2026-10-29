@@ -46,3 +46,31 @@ No production credential or store is needed.
 - This follows the current compatibility contract §7.3 fallback to the request
   host. D3 must reconcile that contract with the stronger campaign control.
   The test names D3 and remains a strict expected failure as requested.
+
+## B3-F003 / D7: P2 feedback-token GET is treated as a resource id
+
+- Control: compatibility contract §10.1 requires 501 with `detail` for P2
+  routes. Severity: low; contract conformance, no cross-tenant disclosure.
+- Repro: `uv run --directory python --locked pytest security/test_inventory_controls.py --security-live -k documented_p2 -rx`.
+- Input: authenticated `GET /langsmith/feedback/tokens`.
+- Expected: 501 `detail`. Observed: 422, because `tokens` is parsed as the
+  `{feedback_id}` of the resource-read route. Stores remain unchanged.
+- The exemption is scoped to this single operation; every other documented P2
+  operation must still pass its own generated assertion.
+
+## B3-F004: ZAP reports missing JSON response hardening headers
+
+- Controls/observations: ZAP 10021 (`X-Content-Type-Options` missing) and 90004
+  (cross-origin document isolation/Spectre hardening); reported risk low.
+- Repro: the pinned baseline runner in `python/security/zap.py`, with the seeded
+  authenticated read-only bridge. For example, GET `/api/v1/datasets` and
+  `/api/v1/annotation-queues` return JSON without these headers.
+- The scan visited all 55 seeded GET routes. The raw report, forwarded route
+  coverage and unallowlisted findings are retained under `target/security`.
+- These are hardening observations, not a demonstrated tenant-data exploit.
+  Attachment download headers pass their separate mandatory checks.
+- The reviewed allowlist does **not** suppress these tenant API findings.
+  `security/zap/expected-findings.json` tracks them separately, with strict
+  unexpected-pass/new-rule/new-path/new-media-type checks and an expiry. A scan
+  reporting these expected failures is not a clean security result and does
+  not close the campaign's zero-open-finding gate.
