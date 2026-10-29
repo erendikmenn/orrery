@@ -72,22 +72,25 @@ def _check(endpoint: str, key: str, credential_id: str) -> Any:
     return _wait_for_job(endpoint, key, queued["id"])
 
 
-def _leaks(secret: str, value: Any) -> bool:
-    """Whether ``secret`` appears in ``value`` (computed apart from an
+def _leaks(value: Any) -> bool:
+    """Whether the provider key appears in ``value`` (computed apart from an
     assertion, so a failure never prints the secret)."""
-    return secret in json.dumps(value)
+    return os.environ["OPENROUTER_API_KEY"] in json.dumps(value)
 
 
-def _logs_leak(secret: str) -> bool:
-    """Whether ``secret`` appears in the logs of the processes under test
+def _logs_leak() -> bool:
+    """Whether the provider key appears in the logs of the processes under test
     (``ORRERY_E2E_LOGS``, set by ``scripts/e2e.sh``: orrery's and the
     supervised worker's)."""
     paths = [p for p in os.environ.get("ORRERY_E2E_LOGS", "").split(os.pathsep) if p]
-    return any(secret in pathlib.Path(p).read_text(errors="replace") for p in paths)
+    return any(
+        os.environ["OPENROUTER_API_KEY"] in pathlib.Path(p).read_text(errors="replace")
+        for p in paths
+    )
 
 
 def test_a_supervised_worker_checks_a_credential_through_the_proxy(
-    auth_orrery: tuple[str, str, str], openrouter_api_key: str
+    auth_orrery: tuple[str, str, str], openrouter_api_key: None
 ) -> None:
     endpoint, key, _ = auth_orrery
     model = llm_model()
@@ -98,7 +101,7 @@ def test_a_supervised_worker_checks_a_credential_through_the_proxy(
             "name": f"e2e-openrouter-{uuid.uuid4().hex[:8]}",
             "provider": "openai_compatible",
             "base_url": OPENROUTER_BASE_URL,
-            "api_key": openrouter_api_key,
+            "api_key": os.environ["OPENROUTER_API_KEY"],
             "default_model": model,
             "requests_per_minute": 30,
             "tokens_per_minute": TOKENS_PER_MINUTE,
@@ -106,7 +109,7 @@ def test_a_supervised_worker_checks_a_credential_through_the_proxy(
         key=key,
     )
     try:
-        leaked = _leaks(openrouter_api_key, credential)
+        leaked = _leaks(credential)
         assert not leaked, "the created credential's answer holds its API key"
 
         first = _check(endpoint, key, credential["id"])
@@ -133,9 +136,9 @@ def test_a_supervised_worker_checks_a_credential_through_the_proxy(
         assert {first["id"], second["id"]} <= ids
         stored = api.get(endpoint, f"/provider-credentials/{credential['id']}", key=key)
         assert stored["last_used_at"] is not None
-        leaked = any(_leaks(openrouter_api_key, value) for value in (first, second, listed, stored))
+        leaked = any(_leaks(value) for value in (first, second, listed, stored))
         assert not leaked, "a job or credential read holds the API key"
-        leaked = _logs_leak(openrouter_api_key)
+        leaked = _logs_leak()
         assert not leaked, "the API key appears in orrery's or the worker's logs"
     finally:
         api.delete(endpoint, f"/provider-credentials/{credential['id']}", key=key)

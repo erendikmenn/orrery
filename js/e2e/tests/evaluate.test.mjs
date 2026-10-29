@@ -19,7 +19,6 @@ import { endpoint, makeClient, skip, uniqueProject } from "./helpers.mjs";
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const model = process.env.ORRERY_TEST_MODEL || "anthropic/claude-haiku-5.5";
-const key = process.env.OPENROUTER_API_KEY;
 const QUESTIONS = [
   ["What is 2+2? Reply with the number only.", "4"],
   ["What is 3+3? Reply with the number only.", "6"],
@@ -52,7 +51,10 @@ const chat = traceable(
   async (content, maxTokens) => {
     const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      },
       body: JSON.stringify({
         model,
         messages: [{ role: "user", content }],
@@ -75,7 +77,7 @@ const chat = traceable(
   { name: "openrouter", run_type: "llm" },
 );
 
-const skipped = skip || (key ? false : "OPENROUTER_API_KEY is not set");
+const skipped = skip || (process.env.OPENROUTER_API_KEY ? false : "OPENROUTER_API_KEY is not set");
 
 test("evaluate() runs an experiment through OpenRouter", { skip: skipped }, async () => {
   const client = makeClient();

@@ -11,7 +11,6 @@ exported. Skips without ``OPENROUTER_API_KEY``. One call of a few tokens.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import textwrap
@@ -30,6 +29,12 @@ pytestmark = [
 TRACED_CALL = textwrap.dedent(
     """
     import json, os, sys
+
+    for name in list(os.environ):
+        if name.startswith(("LANGSMITH_", "OTEL_")):
+            del os.environ[name]
+    os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] = "gen_ai_latest_experimental"
+    os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = "SPAN_ONLY"
 
     from openai import OpenAI
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -67,13 +72,9 @@ TRACED_CALL = textwrap.dedent(
 
 
 def test_an_instrumented_openrouter_call_reads_back_normalized(
-    orrery_endpoint: str, openrouter_api_key: str
+    orrery_endpoint: str, openrouter_api_key: None
 ) -> None:
     project = ls.unique_project("otlp-openai")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("LANGSMITH_", "OTEL_"))}
-    env["OPENROUTER_API_KEY"] = openrouter_api_key
-    env["OTEL_SEMCONV_STABILITY_OPT_IN"] = "gen_ai_latest_experimental"
-    env["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = "SPAN_ONLY"
     result = subprocess.run(
         [
             sys.executable,
@@ -84,7 +85,6 @@ def test_an_instrumented_openrouter_call_reads_back_normalized(
             OPENROUTER_BASE_URL,
             llm_model(),
         ],
-        env=env,
         capture_output=True,
         text=True,
         timeout=120,

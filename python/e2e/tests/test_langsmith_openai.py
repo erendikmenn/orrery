@@ -8,6 +8,7 @@ Skip without ``OPENROUTER_API_KEY``. Each call is a few tokens.
 from __future__ import annotations
 
 import datetime
+import os
 import uuid
 
 import pytest
@@ -25,11 +26,13 @@ pytestmark = [
 
 
 def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
-    orrery_endpoint: str, openrouter_api_key: str
+    orrery_endpoint: str, openrouter_api_key: None
 ) -> None:
     client = ls.client(orrery_endpoint)
     project = ls.unique_project("openrouter")
-    openai = wrap_openai(OpenAI(base_url=OPENROUTER_BASE_URL, api_key=openrouter_api_key))
+    openai = wrap_openai(
+        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+    )
     root_id, llm_id = uuid.uuid4(), uuid.uuid4()
 
     @traceable(name="ask")
@@ -91,11 +94,13 @@ def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
 
 
 def test_a_streamed_openrouter_call_records_its_first_token(
-    orrery_endpoint: str, openrouter_api_key: str
+    orrery_endpoint: str, openrouter_api_key: None
 ) -> None:
     client = ls.client(orrery_endpoint)
     project = ls.unique_project("openrouter-stream")
-    openai = wrap_openai(OpenAI(base_url=OPENROUTER_BASE_URL, api_key=openrouter_api_key))
+    openai = wrap_openai(
+        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+    )
     root_id, llm_id = uuid.uuid4(), uuid.uuid4()
 
     @traceable(name="ask-streaming")

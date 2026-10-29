@@ -29,15 +29,14 @@ def otlp_grpc_endpoint() -> str:
 
 
 @pytest.fixture
-def openrouter_api_key() -> str:
-    """The OpenRouter API key; skips the test cleanly when it is not set.
+def openrouter_api_key() -> None:
+    """Skip without OpenRouter access; never return a secret as a fixture value.
 
-    Never print, log or persist the returned value.
+    Tests read the environment at the call site so pytest cannot include the
+    provider key in a test's argument list when reporting a failure.
     """
-    key = os.environ.get("OPENROUTER_API_KEY")
-    if not key:
+    if not os.environ.get("OPENROUTER_API_KEY"):
         pytest.skip("OPENROUTER_API_KEY is not set")
-    return key
 
 
 @pytest.fixture

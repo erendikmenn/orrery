@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import os
 import types
 import uuid
 from typing import Any
@@ -141,11 +142,13 @@ def _check_experiment(
 
 
 def test_evaluate_runs_an_experiment_through_openrouter(
-    orrery_endpoint: str, openrouter_api_key: str
+    orrery_endpoint: str, openrouter_api_key: None
 ) -> None:
     client = ls.client(orrery_endpoint)
     dataset = _dataset(client, "evaluate")
-    openai = wrap_openai(OpenAI(base_url=OPENROUTER_BASE_URL, api_key=openrouter_api_key))
+    openai = wrap_openai(
+        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+    )
 
     def target(inputs: dict) -> dict:
         completion = openai.chat.completions.create(**_ask(inputs["question"], 5))
@@ -247,13 +250,15 @@ def test_evaluate_runs_an_experiment_through_openrouter(
 
 
 def test_aevaluate_and_evaluate_compare_side_by_side(
-    orrery_endpoint: str, openrouter_api_key: str
+    orrery_endpoint: str, openrouter_api_key: None
 ) -> None:
     client = ls.client(orrery_endpoint)
     dataset = _dataset(client, "aevaluate")
-    openai = wrap_openai(OpenAI(base_url=OPENROUTER_BASE_URL, api_key=openrouter_api_key))
+    openai = wrap_openai(
+        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+    )
     async_openai = wrap_openai(
-        AsyncOpenAI(base_url=OPENROUTER_BASE_URL, api_key=openrouter_api_key)
+        AsyncOpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
     )
 
     def target(inputs: dict) -> dict:

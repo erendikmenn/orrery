@@ -11,6 +11,7 @@ The judge test skips without ``OPENROUTER_API_KEY``; it is a few tokens.
 from __future__ import annotations
 
 import datetime
+import os
 import uuid
 
 import pytest
@@ -189,7 +190,7 @@ def test_feedback_before_its_run_and_on_the_project(orrery_endpoint: str) -> Non
 
 
 def test_an_llm_judge_scores_a_run_through_openrouter(
-    orrery_endpoint: str, openrouter_api_key: str
+    orrery_endpoint: str, openrouter_api_key: None
 ) -> None:
     """A tiny LLM-as-judge: the judge call is traced as its own run, and
     its verdict becomes model feedback on the judged run pointing at it."""
@@ -198,7 +199,9 @@ def test_an_llm_judge_scores_a_run_through_openrouter(
     target_id, judge_id = uuid.uuid4(), uuid.uuid4()
     with tracing_context(enabled=True, client=client, project_name=name):
         answer("2+2?", langsmith_extra={"run_id": target_id})
-    openai = wrap_openai(OpenAI(base_url=OPENROUTER_BASE_URL, api_key=openrouter_api_key))
+    openai = wrap_openai(
+        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+    )
 
     @traceable(name="judge")
     def judge(question: str, response: str) -> str:
