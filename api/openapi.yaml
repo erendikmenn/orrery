@@ -33,9 +33,12 @@ info:
       reading its run (`GET /runs/{run_id}` and the run's payloads) and,
       when granted, that run's trace (`GET /traces/{trace_id}`); reading its
       reference example (`GET /datasets/{dataset_id}/examples/{example_id}`);
+      reading the evaluator revision it evaluates with
+      (`GET /evaluators/{evaluator_id}/revisions/{revision}`);
       writing feedback on its run with the job's deterministic feedback ids
       (`POST /feedback`, data model 3.2: the id defaults to it, stored with
-      source type `model`); ingesting its own trace into the project it
+      source type `model`, its `source_run_id` the root of the job's own
+      trace when it may write one); ingesting its own trace into the project it
       names (LangSmith `POST /runs/batch`, `POST /runs/multipart` without
       feedback or attachment parts, `POST /runs`, `PATCH /runs/{run_id}`:
       every run of the trace its grants name, every operation naming that
@@ -1330,6 +1333,7 @@ paths:
       tags: [Evaluators]
       operationId: listEvaluators
       summary: List evaluators
+      description: The workspace's evaluators, newest first; deleted ones are not listed.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
         - $ref: '#/components/parameters/Cursor'
@@ -1341,12 +1345,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EvaluatorPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Evaluators]
       operationId: createEvaluator
       summary: Create an evaluator
+      description: |
+        Creates the evaluator at revision 1. The definition is checked
+        (templates, output schema, limits; `details.field` names what is
+        wrong); a judge's credential must be one of the workspace (404
+        otherwise).
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -1366,21 +1377,62 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /evaluators/test:
+    post:
+      tags: [Evaluators]
+      operationId: testEvaluator
+      summary: Run an evaluator once, without storing feedback
+      description: |
+        A dry run for the UI's test button: evaluates one run with a
+        stored evaluator (`evaluator_id`, its current revision) or with a
+        definition that is not stored (`evaluator`), through the job
+        queue at interactive priority and a worker, like a rule's job,
+        and returns the job once it has ended or `wait_seconds` passed
+        (202: poll `GET /jobs/{job_id}`). The job's `result.feedback`
+        holds what it would have written, evaluator errors included
+        (`is_error`); nothing is stored as feedback. The evaluator's
+        execution is traced in the `evaluators` project like any other,
+        so its cost shows.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluatorTest'
+      responses:
+        '200':
+          description: The dry run's job, ended.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '202':
+          description: The dry run's job, still queued or running after `wait_seconds`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /evaluators/{evaluator_id}:
     parameters:
-      - name: evaluator_id
-        in: path
-        required: true
-        description: Evaluator id.
-        schema:
-          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/EvaluatorIdPath'
       - $ref: '#/components/parameters/WorkspaceHeader'
     get:
       tags: [Evaluators]
       operationId: getEvaluator
       summary: Get an evaluator
+      description: The evaluator at its current revision; a deleted one is 404.
       responses:
         '200':
           description: The evaluator.
@@ -1396,6 +1448,11 @@ paths:
       tags: [Evaluators]
       operationId: replaceEvaluator
       summary: Replace an evaluator
+      description: |
+        Writes the next revision. Jobs already queued keep evaluating with
+        the revision they were enqueued with; the evaluator's rules use the
+        new one for the runs they enqueue from now on. The kind may not
+        change (400).
       requestBody:
         required: true
         content:
@@ -1421,12 +1478,48 @@ paths:
       tags: [Evaluators]
       operationId: deleteEvaluator
       summary: Delete an evaluator
-      description: Soft delete; its rules are deleted.
+      description: |
+        Soft delete: the name is free again, its rules are deleted and
+        their queued jobs cancelled (leased ones finish), and a judge lets
+        go of its provider credential.
       responses:
         '204':
           description: Deleted.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /evaluators/{evaluator_id}/revisions/{revision}:
+    parameters:
+      - $ref: '#/components/parameters/EvaluatorIdPath'
+      - name: revision
+        in: path
+        required: true
+        description: The revision number (1 is the definition the evaluator was created with).
+        schema:
+          type: integer
+          minimum: 1
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Evaluators]
+      operationId: getEvaluatorRevision
+      summary: Get a revision of an evaluator
+      description: |
+        One definition the evaluator had. A job key whose grants name this
+        revision may read it (the worker reads the revision its job
+        evaluates with), also after the evaluator was deleted; for others
+        a deleted evaluator is 404.
+      responses:
+        '200':
+          description: The revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorRevision'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1435,11 +1528,12 @@ paths:
       tags: [Evaluator rules]
       operationId: listEvaluatorRules
       summary: List evaluator rules
+      description: The workspace's rules, newest first.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
         - name: project_id
           in: query
-          description: Only rules on this project.
+          description: Only rules on this project (project and experiment rules).
           schema:
             $ref: '#/components/schemas/Uuid'
         - name: dataset_id
@@ -1461,12 +1555,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EvaluatorRulePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Evaluator rules]
       operationId: createEvaluatorRule
       summary: Create an evaluator rule
+      description: |
+        Project and dataset rules evaluate the runs received from now on;
+        an experiment rule evaluates every run of its experiment, past
+        and future. Start a backfill for past runs
+        (`POST /evaluator-rules/{rule_id}/backfill`). The evaluator,
+        project or dataset must be one of the workspace (404 otherwise);
+        an experiment rule's project must be an experiment (400).
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -1490,12 +1593,7 @@ paths:
           $ref: '#/components/responses/NotFound'
   /evaluator-rules/{rule_id}:
     parameters:
-      - name: rule_id
-        in: path
-        required: true
-        description: Rule id.
-        schema:
-          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/RuleIdPath'
       - $ref: '#/components/parameters/WorkspaceHeader'
     get:
       tags: [Evaluator rules]
@@ -1516,6 +1614,11 @@ paths:
       tags: [Evaluator rules]
       operationId: replaceEvaluatorRule
       summary: Replace an evaluator rule
+      description: |
+        A new filter, sampling rate, grace period or evaluator applies to
+        the runs scanned from now on. A new target, and enabling a
+        disabled rule, start its scans at the present (runs received
+        meanwhile are left to a backfill).
       requestBody:
         required: true
         content:
@@ -1539,9 +1642,65 @@ paths:
       tags: [Evaluator rules]
       operationId: deleteEvaluatorRule
       summary: Delete an evaluator rule
+      description: Deletes the rule and cancels its queued jobs; leased ones finish, and its jobs stay listed.
       responses:
         '204':
           description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /evaluator-rules/{rule_id}/backfill:
+    parameters:
+      - $ref: '#/components/parameters/RuleIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Evaluator rules]
+      operationId: backfillEvaluatorRule
+      summary: Evaluate past runs
+      description: |
+        Starts a backfill over runs that started in `[start_time,
+        end_time)` (it replaces an unfinished one): the scheduler walks
+        them a page at a time at backfill priority, with the rule's
+        filter and sampling, while the rule has fewer than 2,000 queued
+        backfill jobs, and resumes where it stopped after a restart. A run
+        the rule evaluated already is not evaluated again. The range may
+        span at most 400 days and may not end in the future.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleBackfillRequest'
+      responses:
+        '202':
+          description: The rule, its backfill running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /evaluator-rules/{rule_id}/stats:
+    parameters:
+      - $ref: '#/components/parameters/RuleIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Evaluator rules]
+      operationId: getEvaluatorRuleStats
+      summary: Get a rule's statistics
+      description: Its jobs by status, what its scans did and how far behind they are, and its latest errors.
+      responses:
+        '200':
+          description: The statistics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluatorRuleStats'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2525,6 +2684,20 @@ components:
       in: path
       required: true
       description: Job id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    EvaluatorIdPath:
+      name: evaluator_id
+      in: path
+      required: true
+      description: Evaluator id.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    RuleIdPath:
+      name: rule_id
+      in: path
+      required: true
+      description: Evaluator rule id.
       schema:
         $ref: '#/components/schemas/Uuid'
     AsOfVersion:
@@ -4063,17 +4236,36 @@ components:
     LlmJudgeConfig:
       type: object
       required: [messages, output_schema, model]
+      description: |
+        An LLM-as-judge: one chat completion through the LLM proxy with the
+        evaluator's provider credential, its answer a JSON object of
+        `output_schema`, validated (an answer that does not parse or fit is
+        an evaluator error; there is no repair loop).
       properties:
         messages:
           type: array
           minItems: 1
-          description: 'Templates with {{inputs.*}}, {{outputs.*}}, {{reference_outputs.*}} and {{metadata.*}} placeholders.'
+          maxItems: 50
+          description: |
+            The prompt, with a user message among them; at most 64 KiB of
+            templates together. A template's `{{ path }}` variables (the
+            mustache variable tag only) start with `inputs`, `outputs` or
+            `metadata` (the run's) or `reference_outputs` (the reference
+            example's), followed by `.`-separated keys (digits also index
+            an array): `{{inputs.question}}`, `{{outputs.messages.0}}`. A
+            string value is inserted as it is, any other as compact JSON;
+            a path without a value for a run is an evaluator error.
           items:
             $ref: '#/components/schemas/ChatMessageTemplate'
         output_schema:
-          $ref: '#/components/schemas/JsonObject'
+          $ref: '#/components/schemas/JudgeOutputSchema'
+        comment_field:
+          type: string
+          description: A string property of the output schema (without an enum) whose text is the comment of every feedback entry (the judge's reasoning) instead of a feedback key of its own.
         model:
           type: string
+          minLength: 1
+          maxLength: 256
         temperature:
           type: number
           minimum: 0
@@ -4081,21 +4273,104 @@ components:
         max_tokens:
           type: integer
           minimum: 1
+          maximum: 16384
+          default: 1024
+        response_format:
+          type: string
+          enum: [json_schema, json_object]
+          default: json_schema
+          description: '`json_schema` asks for a strict JSON schema answer and, when the provider refuses that (422), once more in JSON mode; `json_object` asks in JSON mode with the schema in the instructions.'
+    JudgeOutputSchema:
+      type: object
+      required: [type, properties]
+      description: |
+        A JSON Schema object of 1 to 20 properties, every one required,
+        kept in the order written (the model answers them in that order).
+        Each property is a feedback key (except `comment_field`): a
+        `boolean`, `number` or `integer` answer is the score, a `string`
+        the value. Names are 1 to 64 ASCII letters, digits, `_` and `-`.
+      properties:
+        $schema:
+          type: string
+        type:
+          const: object
+        title:
+          type: string
+        description:
+          type: string
+        properties:
+          type: object
+          minProperties: 1
+          maxProperties: 20
+          additionalProperties:
+            $ref: '#/components/schemas/JudgeProperty'
+        required:
+          type: array
+          description: Every property (it may be left out on writes).
+          items:
+            type: string
+        additionalProperties:
+          const: false
+    JudgeProperty:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [boolean, number, integer, string]
+        description:
+          type: string
+        enum:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: The values a string may take.
+          items:
+            type: string
+        minimum:
+          type: number
+          description: For numbers.
+        maximum:
+          type: number
+          description: For numbers.
     CodeEvaluatorConfig:
       type: object
       required: [source]
+      description: |
+        Python code, run by the worker in a separate `python -I` process
+        with an empty environment, a temporary working directory and
+        these limits. Not a security boundary: it prevents accidents, not
+        attacks (docs/architecture.md section 10).
       properties:
         source:
           type: string
-          description: Python source defining `evaluate(run, example) -> dict`.
+          minLength: 1
+          maxLength: 65536
+          description: |
+            Defines a top-level `evaluate(run, example)`, called with
+            dicts (`run`: `id`, `trace_id`, `name`, `run_type`, `status`,
+            `inputs`, `outputs`, `error`, `metadata`, `tags`, `start_time`,
+            `end_time`, `reference_example_id`; `example`: `id`,
+            `dataset_id`, `inputs`, `outputs`, `metadata`, or `None`), that
+            returns `{"key", "score", "value", "comment"}` or
+            `{"results": [...]}` of those (keys among `feedback_keys`; the
+            key may be left out when there is one).
         timeout_seconds:
           type: integer
           minimum: 1
           maximum: 300
           default: 30
+          description: Wall-clock and CPU limit of one evaluation.
+        memory_mb:
+          type: integer
+          minimum: 64
+          maximum: 4096
+          default: 512
+          description: Address-space limit of the evaluating process (enforced where the platform supports it, Linux).
     EvaluatorKind:
       type: string
       enum: [llm_judge, code]
+      description: More kinds come later (decision evaluators, docs/architecture.md section 16.2).
     EvaluatorWrite:
       type: object
       required: [name, kind, config]
@@ -4103,7 +4378,54 @@ components:
         name:
           type: string
           minLength: 1
+          maxLength: 256
+          description: Unique among the workspace's evaluators; names the evaluator's runs in the `evaluators` project.
         description:
+          type: [string, 'null']
+          maxLength: 4096
+        kind:
+          $ref: '#/components/schemas/EvaluatorKind'
+        config:
+          description: '`LlmJudgeConfig` for `llm_judge`, `CodeEvaluatorConfig` for `code`.'
+          oneOf:
+            - $ref: '#/components/schemas/LlmJudgeConfig'
+            - $ref: '#/components/schemas/CodeEvaluatorConfig'
+        provider_credential_id:
+          description: Required for `llm_judge` (its model is the credential's), refused for `code`.
+          $ref: '#/components/schemas/NullableUuid'
+        feedback_keys:
+          type: array
+          maxItems: 20
+          description: The feedback keys the evaluator writes. A judge's are its output properties (this list, when given, must name them); code declares 1 to 20.
+          items:
+            type: string
+    Evaluator:
+      allOf:
+        - $ref: '#/components/schemas/EvaluatorWrite'
+        - type: object
+          required: [id, revision, feedback_keys, created_at, updated_at]
+          properties:
+            id:
+              $ref: '#/components/schemas/Uuid'
+            revision:
+              type: integer
+              minimum: 1
+              description: The current revision; every replace adds one.
+            created_at:
+              $ref: '#/components/schemas/Timestamp'
+            updated_at:
+              $ref: '#/components/schemas/Timestamp'
+    EvaluatorRevision:
+      type: object
+      required: [evaluator_id, revision, name, kind, config, provider_credential_id, feedback_keys, created_at]
+      description: One immutable definition of an evaluator.
+      properties:
+        evaluator_id:
+          $ref: '#/components/schemas/Uuid'
+        revision:
+          type: integer
+          minimum: 1
+        name:
           type: string
         kind:
           $ref: '#/components/schemas/EvaluatorKind'
@@ -4112,25 +4434,13 @@ components:
             - $ref: '#/components/schemas/LlmJudgeConfig'
             - $ref: '#/components/schemas/CodeEvaluatorConfig'
         provider_credential_id:
-          description: Required for `llm_judge`.
-          $ref: '#/components/schemas/Uuid'
+          $ref: '#/components/schemas/NullableUuid'
         feedback_keys:
           type: array
-          description: The feedback keys the evaluator writes.
           items:
             type: string
-    Evaluator:
-      allOf:
-        - $ref: '#/components/schemas/EvaluatorWrite'
-        - type: object
-          required: [id, feedback_keys, created_at, updated_at]
-          properties:
-            id:
-              $ref: '#/components/schemas/Uuid'
-            created_at:
-              $ref: '#/components/schemas/Timestamp'
-            updated_at:
-              $ref: '#/components/schemas/Timestamp'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
     EvaluatorPage:
       type: object
       required: [items, next_cursor]
@@ -4141,18 +4451,66 @@ components:
             $ref: '#/components/schemas/Evaluator'
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
+    EvaluatorTest:
+      type: object
+      required: [run_id]
+      description: Exactly one of `evaluator_id` and `evaluator`.
+      properties:
+        evaluator_id:
+          $ref: '#/components/schemas/Uuid'
+        evaluator:
+          $ref: '#/components/schemas/EvaluatorWrite'
+        run_id:
+          $ref: '#/components/schemas/Uuid'
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        dataset_id:
+          description: With `example_id`, the reference example (`reference_outputs`).
+          $ref: '#/components/schemas/Uuid'
+        example_id:
+          $ref: '#/components/schemas/Uuid'
+        wait_seconds:
+          type: integer
+          minimum: 0
+          maximum: 60
+          default: 30
+          description: How long to wait for the job to end.
+    FeedbackPreview:
+      type: object
+      required: [key, score, value, comment, is_error]
+      description: Feedback a dry run would have written.
+      properties:
+        key:
+          type: string
+        score:
+          $ref: '#/components/schemas/Score'
+        value:
+          description: Any JSON value.
+        comment:
+          type: [string, 'null']
+        is_error:
+          type: boolean
 
     RuleTargetKind:
       type: string
       enum: [project, dataset, experiment]
-      description: '`project`: online on new root runs; `dataset`: every experiment of the dataset; `experiment`: once on one experiment.'
+      description: '`project`: the runs of a project as they arrive; `dataset`: the runs of every experiment on the dataset (its 1,000 newest) as they arrive; `experiment`: every run of one experiment, past and future.'
     EvaluatorRuleWrite:
       type: object
       required: [name, evaluator_id, target_kind]
+      description: |
+        A rule evaluates runs that ended (`success` or `error`), match its
+        filter and were not written by a job (evaluator runs), each once
+        per evaluator, sampled by a hash of the rule and run ids (every
+        scan samples a run alike). A run is evaluated once it has been
+        quiet for the grace period, so late updates are seen. The run's
+        reference example (experiment runs) is the judge's
+        `reference_outputs`.
       properties:
         name:
           type: string
           minLength: 1
+          maxLength: 256
         evaluator_id:
           $ref: '#/components/schemas/Uuid'
         enabled:
@@ -4162,16 +4520,16 @@ components:
           $ref: '#/components/schemas/RuleTargetKind'
         project_id:
           description: Required for `project` and `experiment` targets.
-          $ref: '#/components/schemas/Uuid'
+          $ref: '#/components/schemas/NullableUuid'
         dataset_id:
           description: Required for `dataset` targets.
-          $ref: '#/components/schemas/Uuid'
+          $ref: '#/components/schemas/NullableUuid'
         filter:
           description: |
             Which runs the rule evaluates: any run, root or child, that
-            matches (for example `run_type = llm` for every model call).
-            `is_root` is an ordinary filter field; `null` means
-            `is_root = true`.
+            matches (for example `run_type = llm` for every model call);
+            no full-text search. `is_root` is an ordinary filter field;
+            `null` means `is_root = true`.
           oneOf:
             - $ref: '#/components/schemas/RunFilter'
             - type: 'null'
@@ -4180,19 +4538,58 @@ components:
           exclusiveMinimum: 0
           maximum: 1
           default: 1
-        backfill_from:
-          description: Also evaluate past runs since this time (backfill priority).
+        grace_seconds:
+          type: integer
+          minimum: 0
+          maximum: 3600
+          default: 10
+          description: How long a run must have been quiet (no event received) before it is evaluated.
+    RuleBackfillRequest:
+      type: object
+      required: [start_time]
+      properties:
+        start_time:
           $ref: '#/components/schemas/Timestamp'
+        end_time:
+          description: Exclusive; defaults to now.
+          $ref: '#/components/schemas/Timestamp'
+    RuleBackfill:
+      type: object
+      required: [start_time, end_time, status, runs_scanned, jobs_enqueued, started_at, finished_at]
+      description: A rule's backfill over runs that started in `[start_time, end_time)`.
+      properties:
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
+        end_time:
+          $ref: '#/components/schemas/Timestamp'
+        status:
+          type: string
+          enum: [running, done]
+        runs_scanned:
+          type: integer
+          minimum: 0
+        jobs_enqueued:
+          type: integer
+          minimum: 0
+        started_at:
+          $ref: '#/components/schemas/Timestamp'
+        finished_at:
+          $ref: '#/components/schemas/NullableTimestamp'
     EvaluatorRule:
       allOf:
         - $ref: '#/components/schemas/EvaluatorRuleWrite'
         - type: object
-          required: [id, enabled, sampling_rate, created_at, updated_at]
+          required: [id, enabled, sampling_rate, grace_seconds, watermark, backfill, created_at, updated_at]
           properties:
             id:
               $ref: '#/components/schemas/Uuid'
             watermark:
-              $ref: '#/components/schemas/NullableTimestamp'
+              description: The receive time up to which the rule's runs were scanned (its fresh cursor).
+              $ref: '#/components/schemas/Timestamp'
+            backfill:
+              oneOf:
+                - $ref: '#/components/schemas/RuleBackfill'
+                - type: 'null'
             created_at:
               $ref: '#/components/schemas/Timestamp'
             updated_at:
@@ -4207,6 +4604,68 @@ components:
             $ref: '#/components/schemas/EvaluatorRule'
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
+    EvaluatorRuleStats:
+      type: object
+      required: [rule_id, jobs, queued_backfill_jobs, runs_scanned, jobs_enqueued, last_tick_at, watermark, watermark_lag_ms, settle_watermark, last_error, last_error_at, last_job_error, last_job_error_at, backfill]
+      properties:
+        rule_id:
+          $ref: '#/components/schemas/Uuid'
+        jobs:
+          type: object
+          required: [queued, leased, succeeded, failed, cancelled]
+          description: The rule's jobs by status (jobs of the rule's earlier evaluators included).
+          properties:
+            queued:
+              type: integer
+              minimum: 0
+            leased:
+              type: integer
+              minimum: 0
+            succeeded:
+              type: integer
+              minimum: 0
+            failed:
+              type: integer
+              minimum: 0
+            cancelled:
+              type: integer
+              minimum: 0
+        queued_backfill_jobs:
+          type: integer
+          minimum: 0
+        runs_scanned:
+          type: integer
+          minimum: 0
+          description: Runs the rule's online scans read (both cursors).
+        jobs_enqueued:
+          type: integer
+          minimum: 0
+          description: Jobs the rule's online scans enqueued.
+        last_tick_at:
+          description: When the scheduler last scanned the rule.
+          $ref: '#/components/schemas/NullableTimestamp'
+        watermark:
+          $ref: '#/components/schemas/Timestamp'
+        watermark_lag_ms:
+          type: integer
+          minimum: 0
+          description: How far the fresh cursor is behind the present (the grace period and a tick when it keeps up).
+        settle_watermark:
+          $ref: '#/components/schemas/Timestamp'
+        last_error:
+          type: [string, 'null']
+          description: The scheduler's last error with the rule (kept after later scans succeed; compare `last_error_at` with `last_tick_at`).
+        last_error_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+        last_job_error:
+          type: [string, 'null']
+          description: The error of the rule's latest failed job.
+        last_job_error_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+        backfill:
+          oneOf:
+            - $ref: '#/components/schemas/RuleBackfill'
+            - type: 'null'
 
     RubricItem:
       type: object
@@ -4707,6 +5166,9 @@ components:
           $ref: '#/components/schemas/Timestamp'
         locked_until:
           $ref: '#/components/schemas/NullableTimestamp'
+        first_leased_at:
+          description: When the job was first leased (every attempt's evaluator run starts then).
+          $ref: '#/components/schemas/NullableTimestamp'
         idempotency_key:
           type: string
         last_error:
@@ -4811,12 +5273,17 @@ components:
       properties:
         feedback_ids:
           type: array
-          description: The feedback written (deterministic ids, data-model 3.2).
+          description: The feedback written (deterministic ids, data-model 3.2); none for a dry run.
           items:
             $ref: '#/components/schemas/Uuid'
         evaluator_run_id:
           description: The root run of the evaluator's trace in the `evaluators` project.
           $ref: '#/components/schemas/Uuid'
+        feedback:
+          type: array
+          description: A dry run's feedback, which was not stored (`POST /evaluators/test`).
+          items:
+            $ref: '#/components/schemas/FeedbackPreview'
     RunExperimentTargetResult:
       type: object
       description: |
