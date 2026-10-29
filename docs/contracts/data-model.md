@@ -556,6 +556,9 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
   `outputs`, `error`, `events`, `extra`, `serialized`) and to example
   `inputs`/`outputs`.
 - Size is measured on the canonical JSON text ([4.1](#41-fields)).
+  An error payload is measured and stored as a canonical JSON string, including
+  its quotes and escapes. Full-value API reads decode it once (the SDK receives
+  a string); previews may be truncated JSON text, not a complete JSON value.
   **≤ 64 KiB (65,536 bytes): inline**, stored in full, `*_ref` NULL.
   **> 64 KiB: offloaded**: the full canonical JSON is written to the blob
   store zstd-compressed, the column holds a **preview** (the first 8 KiB,
