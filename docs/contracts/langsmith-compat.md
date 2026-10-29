@@ -110,6 +110,10 @@ Origin remain supported. Forwarded headers confer no authority.
 
 ### 2.2 Authentication
 
+Job keys cannot read tenant data through any LangSmith read endpoint: these
+requests return 403, including run detail and run queries. Their named-resource
+read grants apply only to the explicitly granted native API endpoints.
+
 - An invalid, revoked or expired key: **401** `{"detail": "..."}`.
 - A key for workspace A with `X-Tenant-Id` B: **403**. An `X-Tenant-Id`
   that is not a UUID is 403 as well, never 400 or 404. In local mode,
@@ -1125,6 +1129,10 @@ P2: `evaluate_comparative` (`POST /datasets/comparative` returning a
 deprecated), `POST /sessions/{id}/insights`.
 
 ## 9. Reading runs (P1)
+
+Missing and foreign project IDs in a run query's `session` list contribute no
+runs. Mixed lists return only accessible projects; if none are accessible the
+result is empty. Missing and foreign IDs are indistinguishable.
 
 | Endpoint | Source | Contract |
 | --- | --- | --- |

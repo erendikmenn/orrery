@@ -1246,6 +1246,8 @@ admission checks, not a promise to enable cross-origin browser access with CORS.
   its run and example, writing its own trace into its project, its
   deterministic feedback, the LLM proxy with its credential and model);
   every other endpoint refuses job keys with 403 before reading anything.
+  All LangSmith tenant-data reads refuse job keys with 403; named-resource
+  read grants apply only to the native API allowlist.
   So the worker acts for one workspace at a time and never holds a
   cross-tenant credential ([api/openapi.yaml](../api/openapi.yaml), "Job
   keys").

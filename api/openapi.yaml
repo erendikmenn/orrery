@@ -2171,6 +2171,12 @@ paths:
       tags: [Provider credentials]
       operationId: deleteProviderCredential
       summary: Delete a provider credential
+      description: |
+        Returns 409 while a live evaluator or running experiment configuration
+        references the credential. Finished/cancelled runner configurations and
+        historical job revisions alone do not prevent deletion. Deletion and
+        admission of a live reference serialize; a later proxy use of a removed
+        credential returns 422. Retrying a runner requires its credential again.
       responses:
         '204':
           description: Deleted.
