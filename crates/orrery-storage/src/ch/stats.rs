@@ -235,12 +235,13 @@ impl ClickHouseStorage {
             Value::UInt(u64::try_from(query.interval.seconds()).unwrap_or(3_600)),
         );
         let (bucket, groups) = if by_bucket {
-            // Intervals are whole seconds, and toStartOfInterval returns a
-            // DateTime (seconds) for them.
+            // Floor signed microseconds explicitly: ClickHouse DateTime
+            // conversions lose pre-epoch values and intDiv truncates to zero.
+            let micros = "toUnixTimestamp64Micro(start_time)";
+            let width = format!("(toInt64({width}) * 1000000)");
             (
                 format!(
-                    "toInt64(toUnixTimestamp(toStartOfInterval(start_time, \
-                     toIntervalSecond({width})))) * 1000000"
+                    "(intDiv({micros}, {width}) - toInt64({micros} < 0 AND modulo({micros}, {width}) != 0)) * {width}"
                 ),
                 "GROUPING SETS ((bucket), ())",
             )
