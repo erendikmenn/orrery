@@ -324,12 +324,18 @@ fn raw_attributes(span: &Span, resource: &ResourceContext, scope: &ScopeContext)
     let mut object = Map::new();
     let mut span_attributes = to_object(&span.attributes);
     let span_truncated = truncate_object(&mut span_attributes);
-    object.insert("span".to_owned(), Json::Object(span_attributes));
-    object.insert(
-        "resource".to_owned(),
-        Json::Object(resource.attributes.clone()),
-    );
-    object.insert("scope".to_owned(), Json::Object(scope.json.clone()));
+    if !span_attributes.is_empty() {
+        object.insert("span".to_owned(), Json::Object(span_attributes));
+    }
+    if !resource.attributes.is_empty() {
+        object.insert(
+            "resource".to_owned(),
+            Json::Object(resource.attributes.clone()),
+        );
+    }
+    if !scope.json.is_empty() {
+        object.insert("scope".to_owned(), Json::Object(scope.json.clone()));
+    }
     object.insert("kind".to_owned(), span_kind(span.kind));
     if !span.trace_state.is_empty() {
         object.insert(
@@ -934,6 +940,22 @@ mod tests {
         assert_eq!(normalized.fields.error, None);
         assert!(normalized.fields.events.is_some());
         assert_eq!(one(span(&[])).unwrap().fields.events, None);
+    }
+
+    #[test]
+    fn empty_resource_and_scope_maps_are_absent() {
+        for present in [false, true] {
+            let mut request = request(vec![span(&[])], &[]);
+            request.resource_spans[0].resource = present.then(Resource::default);
+            request.resource_spans[0].scope_spans[0].scope =
+                present.then(InstrumentationScope::default);
+            let normalized = normalize(&request).remove(0).unwrap();
+            let raw: Json =
+                serde_json::from_str(normalized.fields.attributes.as_ref().unwrap()).unwrap();
+            assert!(raw.get("resource").is_none(), "{raw}");
+            assert!(raw.get("scope").is_none(), "{raw}");
+            assert!(raw.get("span").is_none(), "{raw}");
+        }
     }
 
     #[test]
