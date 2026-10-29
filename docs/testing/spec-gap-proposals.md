@@ -1,5 +1,22 @@
 # Campaign B-6: proposed contract decisions
 
+## Decisions (2026-10-29)
+
+Under D18, the coordinator accepts all 29 entries, with D9 modified below;
+the user may overrule. This section supersedes the proposal status and any
+conflicting recommendation in the original review retained below.
+
+- **Accepted as recommended:** D1–D8, D23, D24; IO G1–G8; oracle G1–G3,
+  G8, O1–O7, L1 and L2; coverage gaps C1–C3. Aliases identify the same
+  accepted entries, not additional decisions.
+- **D9 accepted with modification:** thread-level online evaluators are an
+  accepted v1 LangSmith-parity gap, scheduled after the backend campaign.
+  They remain in v1 scope; the original recommendation to defer them from
+  v1 is superseded.
+- **Implementation order:** apply the contract, ADR and code changes after
+  milestone 2b is merged, in risk order. D9 follows the backend campaign
+  as scheduled above. This decision record does not itself apply those changes.
+
 Status: **proposals, not decisions or new requirements**. Reviewed against branch
 `campaign/registry` at `4ae58d8` on 2026-10-29. Campaign amendment A.2 / D18
 supersedes the older “user decides” text: the coordinator decides, records the
