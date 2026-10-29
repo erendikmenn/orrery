@@ -71,3 +71,26 @@ wire order; whole replacement and clearing of objects, arrays and metadata;
 and independent runs with the same ID in two workspaces. The last test does
 not claim the project/example ID clause of MRG-030.
 
+Nine black-box cases pass through actual HTTP listeners, with real Python
+LangSmith SDK reads: immediate visibility after 202, unknown project IDs,
+duplicate batch/multipart creates, project-ID precedence, ignored client
+address/future fields, 1,024/1,025-byte and NUL project names, 100-run query
+page caps, and native cursor traversal during new arrivals. The current SDK
+has `close()` but no context-manager protocol; tests use `contextlib.closing`.
+
+```sh
+set -a; source deploy/.env; set +a
+cargo test --workspace --locked --test acceptance_ingest -- --ignored
+scripts/e2e.sh e2e/tests/test_acceptance_ingest.py
+```
+
+The e2e script also ran all 12 existing JavaScript SDK tests successfully,
+including its existing real OpenRouter evaluation. No provider call was added
+by these new tests.
+
+After the ingest additions:
+
+| Priority | Total | Positive only | Negative only | Both | None |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P0 | 408 | 143 | 59 | 106 | 100 |
+| P1 | 289 | 99 | 22 | 58 | 110 |
