@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sys
 from pathlib import Path
@@ -256,3 +257,59 @@ async def test_memory_hungry_code_is_stopped() -> None:
             memory=128,
         )
     assert "memory" in raised.value.public
+
+
+def require_resource_limit(name: str) -> None:
+    resource = pytest.importorskip("resource", reason="POSIX resource limits are unavailable")
+    if not hasattr(resource, name):
+        pytest.skip(f"this platform does not expose {name}")
+
+
+async def test_file_size_limit_stops_writes_at_the_kernel_boundary() -> None:
+    require_resource_limit("RLIMIT_FSIZE")
+    result = await run(
+        "import os, resource\n"
+        "def evaluate(run, example):\n"
+        "    limits = resource.getrlimit(resource.RLIMIT_FSIZE)\n"
+        "    error = None\n"
+        "    try:\n"
+        "        with open('bounded-file', 'wb') as output:\n"
+        "            for _ in range(257):\n"
+        "                output.write(b'x' * 65536)\n"
+        "    except OSError as failure:\n"
+        "        error = failure.errno\n"
+        "    return {'limits': limits, 'error': error, 'size': os.stat('bounded-file').st_size}\n"
+    )
+    assert result["limits"] == [16 * 1024 * 1024] * 2
+    assert result["error"] == errno.EFBIG
+    assert result["size"] <= 16 * 1024 * 1024
+
+
+async def test_open_file_limit_stops_descriptor_exhaustion() -> None:
+    require_resource_limit("RLIMIT_NOFILE")
+    result = await run(
+        "import resource\n"
+        "def evaluate(run, example):\n"
+        "    files = []\n"
+        "    error = None\n"
+        "    try:\n"
+        "        for index in range(80):\n"
+        "            files.append(open(str(index), 'w'))\n"
+        "    except OSError as failure:\n"
+        "        error = failure.errno\n"
+        "    return {'limits': resource.getrlimit(resource.RLIMIT_NOFILE),\n"
+        "            'opened': len(files), 'error': error}\n"
+    )
+    assert result["limits"] == [64, 64]
+    assert result["error"] == errno.EMFILE
+    assert result["opened"] < 64
+
+
+async def test_core_dumps_have_zero_soft_and_hard_limits() -> None:
+    require_resource_limit("RLIMIT_CORE")
+    result = await run(
+        "import resource\n"
+        "def evaluate(run, example):\n"
+        "    return resource.getrlimit(resource.RLIMIT_CORE)\n"
+    )
+    assert result == [0, 0]
