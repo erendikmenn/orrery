@@ -293,3 +293,59 @@ async fn threads_group_turns_with_model_totals_and_feedback() {
     assert_eq!(other.thread.turn_count, 1);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn last_end_is_known_root_history_within_the_selected_range() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let oldest = RunId::new_v7();
+    let events = [
+        (10, Some(100), oldest, None),
+        (20, Some(30), RunId::new_v7(), None),
+        (40, None, RunId::new_v7(), None),
+        (15, Some(500), RunId::new_v7(), Some(oldest)),
+    ]
+    .map(|(start, end, run, parent)| {
+        event(
+            identity(scope, TraceId::new_v7(), run, at(start)),
+            EventKind::Start,
+            1,
+            at(start),
+            RunFields {
+                end_time: end.map(at),
+                thread_id: Some("history".into()),
+                parent_run_id: parent,
+                ..RunFields::default()
+            },
+        )
+    });
+    db.storage
+        .write(WriteBatch::of_events(scope, events.to_vec()))
+        .await
+        .unwrap();
+    for (from, to, expected, count) in [
+        (0, 41, Some(100), 3),
+        (20, 41, Some(30), 2),
+        (40, 41, None, 1),
+        (10, 20, Some(100), 1),
+    ] {
+        let page = db
+            .storage
+            .query_threads(&scope, project(), &ThreadQuery::new(range(from, to)))
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].turn_count, count);
+        assert_eq!(page.items[0].last_end_time, expected.map(at));
+    }
+    let detail = db
+        .storage
+        .get_thread(&scope, project(), "history", &ThreadTurnsQuery::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.thread.last_end_time, Some(at(100)));
+    assert_eq!(detail.thread.last_start_time, at(40));
+    db.drop().await;
+}
