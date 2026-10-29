@@ -131,6 +131,26 @@ uuid_id!(
     ModelPriceId
 );
 uuid_id!(
+    /// A job of the job queue.
+    JobId
+);
+uuid_id!(
+    /// A worker token (its record; the token itself is never stored).
+    WorkerTokenId
+);
+uuid_id!(
+    /// A BYOK provider credential.
+    CredentialId
+);
+uuid_id!(
+    /// A per-workspace data-encryption key (its wrapped form is stored).
+    WorkspaceKeyId
+);
+uuid_id!(
+    /// An evaluator rule.
+    RuleId
+);
+uuid_id!(
     /// One ingest request; recorded in the raw archive so replay
     /// reproduces the same event ids.
     RequestId

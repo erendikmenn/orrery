@@ -15,6 +15,7 @@ pub mod feedback;
 pub mod feedback_config;
 pub mod filter;
 pub mod ids;
+pub mod job;
 pub mod json;
 pub mod langsmith_filter;
 pub mod metrics;
