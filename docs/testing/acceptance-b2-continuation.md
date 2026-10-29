@@ -76,3 +76,34 @@ controlled public DNS/TLS or chaos coverage.
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked`, and `just registry`: passed.
 No product finding in this batch.
+
+## Batch 3: OTLP decoder and normalization controls
+
+Nine cases cover invalid/empty higher-priority attributes, conflicting run-type
+sources, malformed payload JSON retained as text, missing payload fallbacks,
+handled exceptions, submicrosecond truncation, malformed IDs beside a valid span,
+wrong JSON types scoped to the offending spans, and UTF-8 decoding. A proptest
+case generates valid protobuf messages and verifies exact decoded content and
+normalized names/attributes. Pure decoding tests are recorded as U, the generated
+case as PROP; no storage, black-box or instrumentation fixture coverage is implied.
+
+Newly both-polarity P0 criteria (14; cumulative 29): OTLP-014, OTLP-015,
+OTLP-016, OTLP-017, OTLP-018, OTLP-019, OTLP-021, OTLP-026, OTLP-027,
+OTLP-028, OTLP-031, OTLP-032, OTLP-033, OTLP-038.
+
+The requested 25-criterion checkpoint is the first ten closures of this batch
+in review order: OTLP-026, OTLP-028, OTLP-027, OTLP-038, OTLP-031, OTLP-032,
+OTLP-033, OTLP-021, OTLP-018, OTLP-019. The four remaining closures are then
+OTLP-015, OTLP-016, OTLP-014 and OTLP-017. Tables describe assertion presence.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **25 closed** | P0 | 128 | 51 | 137 | 92 |
+| **25 closed** | P1 | 100 | 22 | 61 | 106 |
+| Batch 3 (+29 cumulative) | P0 | 127 | 48 | 141 | 92 |
+| Batch 3 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-ingest --test acceptance_otlp_decode`: 9 passed.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry`: passed.
+No product finding in this batch.
