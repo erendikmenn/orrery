@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 import sys
 from email.message import Message
 from pathlib import Path
@@ -128,3 +130,51 @@ def test_every_pnpm_project_needs_installed_node_modules(tmp_path: Path) -> None
         (tmp_path / directory).mkdir(parents=True)
     with pytest.raises(checker.NotInstalledError, match="js/e2e/node_modules"):
         list(checker.pnpm_packages(tmp_path, "js-e2e", "js/e2e"))
+
+
+@pytest.mark.parametrize(
+    ("harness_license", "expected_status", "expected_message"),
+    [
+        ("MIT", 0, "1 rust-harness"),
+        ("GPL-3.0-only", 1, "rust-harness: dependency 1.0: license 'GPL-3.0-only'"),
+        (None, 1, "rust-harness: dependency 1.0: no SPDX license information"),
+    ],
+)
+def test_main_checks_both_locked_rust_workspaces(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    harness_license: str | None,
+    expected_status: int,
+    expected_message: str,
+) -> None:
+    repo = tmp_path.resolve()
+    checked_workspaces: list[Path] = []
+
+    def cargo_metadata(
+        command: list[str], *, cwd: Path, check: bool, capture_output: bool, text: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert command == ["cargo", "metadata", "--format-version", "1", "--locked"]
+        assert check
+        assert capture_output
+        assert text
+        assert cwd in (repo, repo / "harness")
+        checked_workspaces.append(cwd)
+        packages = [
+            {"source": None, "name": "local-crate", "version": "0.1", "license": None},
+            {
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "name": "dependency",
+                "version": "1.0",
+                "license": harness_license if cwd == repo / "harness" else "MIT",
+            },
+        ]
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"packages": packages}))
+
+    monkeypatch.setattr(checker.subprocess, "run", cargo_metadata)
+    monkeypatch.setattr(checker, "python_packages", lambda: iter(()))
+    monkeypatch.setattr(checker, "pnpm_packages", lambda *_args: iter(()))
+
+    assert checker.main(["check_licenses.py", str(repo)]) == expected_status
+    assert checked_workspaces == [repo, repo / "harness"]
+    assert expected_message in capsys.readouterr().out

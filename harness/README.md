@@ -13,12 +13,14 @@ cargo fmt --manifest-path harness/Cargo.toml --all --check
 cargo clippy --manifest-path harness/Cargo.toml --workspace --all-targets --locked -- -D warnings
 cargo test --manifest-path harness/Cargo.toml --workspace --locked
 cargo build --manifest-path harness/Cargo.toml --workspace --locked
-uv run --directory python --locked python -c 'from pathlib import Path; from tools.check_licenses import check, rust_packages; errors = check(rust_packages(Path("../harness"))); print("\n".join(errors) or "Harness licenses pass"); raise SystemExit(bool(errors))'
+uv run --directory python --locked python tools/check_licenses.py ..
 ```
 
 The license command applies the repository allowlist to **all transitive harness
-dependencies**. The separate lockfile is not implicitly covered by root `just
-lint`. Dependencies use the existing Rust stack plus `hdrhistogram`
+dependencies** through locked Cargo metadata for `harness/Cargo.lock`, alongside
+the root workspace and Python/JS dependencies. Root `just lint`, `just check`
+and the CI check job enforce this gate; harness results are labelled
+`rust-harness`. Dependencies use the existing Rust stack plus `hdrhistogram`
 (MIT/Apache-2.0) and `socket2` (MIT OR Apache-2.0).
 
 ## Load generator
