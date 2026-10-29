@@ -95,7 +95,7 @@ def test_known_finding_does_not_hide_first_unexpected_boundary():
         context.known_check("F-007", "created_at", "original", "recreated", 6)
         context.checks.append(compare(10, 1, 0, note="statistics"))
         report = TraceReport("feedback", "statistics", [], tuple(context.checks), "repro", "log")
-        assert report.to_json()["first_failing_boundary"] == "read→aggregate"
+        assert report.to_json()["first_failing_boundary"] == "state→aggregate"
         assert report.to_json()["verdict"] == "fail"
     finally:
         context.close()
