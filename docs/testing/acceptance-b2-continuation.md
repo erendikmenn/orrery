@@ -882,3 +882,25 @@ Python ruff check, ruff format --check and mypy: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 127 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 539 cases; `just registry`: passed.
+
+## Batch 32: real provider refusal through the supervised worker
+
+A new end-to-end test submits one tiny credential-check prompt with a deliberately
+nonexistent OpenRouter model. The supervised worker calls the real proxy/provider
+and records a terminal failed job in one attempt, no success result and sanitized
+proxy/provider status. Job list and detail agree. The credential is deleted.
+
+Design choice: this refusal boundary intentionally overrides the normal fixture
+model with a nonexistent model; max_tokens is 1 and the prompt is `OK`.
+The existing valid-model test remains the success control. No provider secret
+is assigned to a local variable or included in assertions.
+
+Newly both-polarity P0 criteria (2; cumulative 161): LLM-019, WRK-021.
+P0: 60 positive-only, 24 negative-only, 273 both, 51 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k acceptance_provider_refusal_cannot`: 1 passed, followed
+by 14 JavaScript passes. Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+128 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 540 cases; `just registry`: passed.
+No product finding.
