@@ -62,7 +62,7 @@ limit_regressions() {
     --test security_limits -- --include-ignored --test-threads=1
   cargo test --locked -p orrery-ingest --test langsmith --test pricing -- --ignored --test-threads=2
   cargo test --locked -p orrery-storage --test writer --test stats --test experiments \
-    --test rollups --test feedback -- --ignored --test-threads=2
+    --test rollups --test feedback --test query -- --ignored --test-threads=2
   cargo test --locked -p orrery-api --test langsmith_reads --test health --test experiments -- --ignored --test-threads=2
   cargo test --locked -p orrery-queue --test queue -- --ignored --test-threads=2
   cargo test --locked -p orrery-eval --test scheduler -- --include-ignored --test-threads=2
