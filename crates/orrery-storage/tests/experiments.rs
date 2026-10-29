@@ -403,3 +403,55 @@ async fn experiments_are_aggregated_and_compared_per_example() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn comparison_previews_count_unicode_scalars() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let example = ExampleId::new_v7();
+    let text = "😀a\u{301}👩\u{200d}💻".repeat(1000);
+    let outputs = json!({"text": text}).to_string();
+    let error = serde_json::to_string(&text).unwrap();
+    let mut events = Vec::new();
+    root_events(
+        scope,
+        &Root {
+            project,
+            example: Some(example),
+            start: at(0),
+            millis: Some(5),
+            outputs: &outputs,
+            error: Some(&text),
+            tokens: 0,
+        },
+        &mut events,
+    );
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let query = ComparisonQuery {
+        experiments: ExperimentsQuery {
+            project_ids: vec![project],
+            range: range(),
+            feedback_keys: None,
+        },
+        cursor: None,
+        limit: 2,
+    };
+    let result = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let run = &result.rows[0].runs[0];
+    assert_eq!(
+        run.outputs_preview,
+        Some(outputs.chars().take(2048).collect())
+    );
+    assert_eq!(run.error_preview, Some(error.chars().take(2048).collect()));
+    db.drop().await;
+}

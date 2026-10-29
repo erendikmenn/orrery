@@ -863,7 +863,7 @@ async fn previews_come_from_the_revision_of_a_version() {
         ExampleId::new_v7(),
         ExampleId::new_v7(),
     );
-    let long = format!(r#"{{"q":"{}"}}"#, "é".repeat(3_000));
+    let long = format!(r#"{{"q":"{}"}}"#, "😀a\u{301}👩\u{200d}💻".repeat(1_000));
     let mut with_outputs = new_example(b, r#"{"q":"b"}"#, &[]);
     with_outputs.outputs = Some(ExampleValue::Inline(r#"{"a":1}"#.to_owned()));
     // v1: a and b; v2: a updated, b deleted; v3: c created.
