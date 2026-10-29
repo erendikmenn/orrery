@@ -13,6 +13,14 @@ and to run calibrated decision-model evaluators on top of them.
 > **Status: pre-alpha, private.** Nothing here is stable yet; APIs, schemas
 > and storage layout will change without notice.
 
+Milestones 2a and 2b provide trace search, trees, threads, stats and costs;
+feedback and enforced configurations; versioned datasets with splits, tags and
+attachments; SDK `evaluate()` experiments and comparison; native chat-target
+experiments; LLM and sandboxed code evaluators with online rules; and annotation
+queues with rubrics, reservations and human feedback. The Postgres job queue,
+worker API, encrypted provider credentials and LLM proxy support these workflows.
+The React UI is still a scaffold; use the APIs and SDKs described below.
+
 ## Stack at a glance
 
 | Area | Technology |
@@ -31,19 +39,19 @@ crates/   Rust workspace (core types, storage, metadata, ingest, API, server bin
 python/   uv workspace: eval worker and end-to-end tests
 js/e2e/   end-to-end tests of the langsmith JS SDK (pnpm)
 ui/       React single-page app (pnpm)
-deploy/   docker compose for local ClickHouse + Postgres
+deploy/   docker compose for local ClickHouse + Postgres + SeaweedFS (S3)
 scripts/  helper scripts (e.g. check.sh)
 docs/     architecture, decision records and background research
 ```
 
 ## Getting started
 
-Requirements: Rust 1.94+, Python 3.12 with uv, Node 22.12+ with pnpm, Docker
+Requirements: Rust 1.94+, Python 3.12 with uv, Node 26 with pnpm, Docker
 and [just](https://github.com/casey/just).
 
 ```sh
 just check     # install deps, lint, unit tests, build (what CI runs)
-just dev-up    # start local ClickHouse + Postgres
+just dev-up    # start local ClickHouse + Postgres + SeaweedFS (S3)
 just run       # run orrery with every role in one process on 127.0.0.1:8484,
                # supervising a local eval worker (python/worker)
 just ui-dev    # start the UI dev server
@@ -127,9 +135,39 @@ curl -s http://127.0.0.1:8484/api/v1/evaluator-rules -H 'Content-Type: applicati
 }'
 ```
 
+To supervise the worker when running the binary directly (after `uv sync
+--directory python --locked`):
+
+```sh
+ORRERY_WORKER_COMMAND='uv run --directory python --locked --no-sync orrery-worker' \
+  cargo run -p orrery-server -- --role all
+```
+
+The direct binary leaves Python workers external when `ORRERY_WORKER_COMMAND`
+is unset. `just run` sets it automatically. Local blobs default to the filesystem;
+compose's SeaweedFS service provides S3 at `127.0.0.1:18333` for S3 testing.
+
 A worker on another machine or in a deployment needs a token from
 `orrery admin create-worker-token --name <name>` (`ORRERY_WORKER_URL`,
 `ORRERY_WORKER_TOKEN`; see [python/worker](python/worker/README.md)).
+
+### Experiments and human review
+
+`POST /api/v1/experiments` starts orrery's runner over a pinned dataset version
+(`as_of` or tag), optionally restricted to splits. Supply an OpenAI-compatible
+chat target, provider credential, repetitions, concurrency and evaluators.
+Templates read example inputs; a missing variable records a failed target run.
+Progress, cancellation and retry are available under `/api/v1/experiments`;
+the same list, detail and comparison endpoints read SDK-created experiments.
+See [the runner contract](docs/adr/0017-orrery-s-experiment-runner.md) and
+[the 1,000-example benchmark](docs/benchmarks.md).
+
+`/api/v1/annotation-queues` supports run or thread items, bulk run ids or a run
+filter, rubric keys bound to feedback configs, progress and review submission.
+`POST .../{queue_id}/items/next` reserves an item (15 minutes by default);
+`POST .../{queue_id}/items/{item_id}/submit` completes or skips it. Reviews write
+human/app feedback with reviewer and queue identity. Both LangSmith SDKs can
+manage queues, membership and feedback configs through `/langsmith`.
 
 Contributor and agent conventions (commit rules, checks, secrets policy) are in
 [AGENTS.md](AGENTS.md). Read it before changing anything.

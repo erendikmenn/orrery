@@ -1,16 +1,14 @@
 # orrery architecture
 
 > **Status:** target architecture for v1 (LangSmith core parity), as of
-> 2026-10-28. Tracing is built (both ingest protocols, the trace store,
-> run reads, costs and rollups, the orrery API's tracing resources, the
-> LangSmith reads, replay, metrics), and so are feedback and versioned
-> datasets and examples; experiments, evaluators, annotation queues, the
-> job queue, the worker API and loops, the Python worker and the UI are
-> not yet ([implementation status](#implementation-status)). This document
-> describes what is being built and the constraints every change must
-> respect. Decisions are recorded as ADRs under `docs/adr/`
-> ([ADR 0001](adr/0001-record-architecture-decisions.md)). Anything not
-> yet decided is marked **Open question**.
+> 2026-10-29. Milestones 2a and 2b implement tracing, feedback, versioned
+> datasets and examples, SDK and native experiments, evaluators and rules,
+> annotation queues, the job queue, worker API and Python worker. The UI
+> remains a scaffold ([implementation status](#implementation-status)).
+> This document describes the implementation and the constraints every
+> change must respect. Decisions are recorded under `docs/adr/`
+> ([ADR 0001](adr/0001-record-architecture-decisions.md)); unresolved
+> decisions are marked **Open question**.
 
 The interfaces between components are fixed by three checked-in contracts
 ([ADR 0010](adr/0010-checked-in-contracts.md)):
@@ -141,7 +139,8 @@ the SDKs reach it, end-to-end tests.
 | BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
 | `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
 | Evaluators (`/api/v1/evaluators`: LLM-as-judge and code, checked when written, versioned revisions, the dry run of `POST /evaluators/test`) and evaluator rules (`/api/v1/evaluator-rules`: project, dataset and experiment rules, sampling, grace periods, backfills, statistics; [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)) | Built |
-| Annotation queues | Planned (501); Postgres schema built |
+| Annotation queues: native CRUD, run/thread membership and run filters, expiring reservations, rubric reviews, skip and progress; both SDKs' queue management and run membership | Built |
+| LangSmith feedback-config create/list/update/delete and JavaScript `feedbackConfig` on feedback creates | Built |
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
 | The `worker` role's loops: the lease reaper, the queue depth gauges and the orphaned-blob sweep (also in the `all` role) | Built |
@@ -222,9 +221,9 @@ flowchart LR
 | `crates/orrery-llm` | Outbound LLM calls of the LLM proxy ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)): the egress policy, a connector that resolves, checks every address and connects to a checked one, and a bounded OpenAI-compatible client (hyper, rustls on ring, the system's roots) |
 | `crates/orrery-tls` | Shared lazy native trust for outbound HTTP; successful roots cached across blob and LLM clients ([ADR 0019](adr/0019-lazy-system-trust-for-outbound-http.md)) |
 | `crates/orrery-queue` | Postgres-backed job queue: enqueue, fair rate-limited lease, completion, retries, reaper, job keys, LLM call accounting; on `orrery-meta`'s pool and notifications |
-| `crates/orrery-eval` | Evaluation orchestration ([ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)): the `evaluate_run` jobs of rules, dry runs and experiments (payload, grants, rate limits) and the rule scheduler; it issues no SQL of its own |
+| `crates/orrery-eval` | Evaluation orchestration ([ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)): the `evaluate_run` jobs of rules, dry runs and experiments (payload, grants, rate limits), the rule scheduler and native experiment orchestration; it issues no SQL of its own |
 | `crates/orrery-server` | The `orrery` binary: CLI, configuration, role selection, wiring, shutdown |
-| `python/worker` | `orrery-worker`: leases jobs, runs LLM-as-judge and code evaluators, writes feedback and evaluator runs through the orrery API |
+| `python/worker` | `orrery-worker`: leases jobs, executes experiment chat targets, runs LLM-as-judge and code evaluators, writes feedback and traces through the orrery API |
 | `python/e2e` | End-to-end tests with the real `langsmith` and OpenTelemetry SDKs |
 | `ui/` | React SPA |
 
@@ -241,9 +240,9 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | Role | Runs | Scales with |
 | --- | --- | --- |
 | `all` | Every role below in one process | One machine (local mode) |
-| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets and examples; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
+| `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets, examples, annotation queues and feedback configs; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers, UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
-| `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), which the `all` role runs too (planned: experiment orchestration; later retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
+| `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), plus experiment orchestration every 2 s. The `all` role runs these loops too (later: retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
 Every role is stateless: all durable state is in ClickHouse, Postgres and the
 blob store. In a split deployment the load balancer routes by path prefix
@@ -1046,7 +1045,7 @@ condition, a value) in both APIs. Single feedback changes (LangSmith's
 `/feedback`, orrery's `/api/v1/feedback`) go through one writer that checks,
 archives and stores them; the processes that serve the API serve both.
 
-Annotation queues will use expiring reviewer reservations and serialized
+Annotation queues use expiring reviewer reservations and serialized
 submissions ([ADR 0018](adr/0018-annotation-queue-reservations-and-reviews.md)).
 The queue row is locked before an item, including when renewing a reviewer's
 existing reservation. Submission validates the complete review before writing
@@ -1054,6 +1053,13 @@ feedback with deterministic ids, then records completion; a retry can repair a
 failure between the trace and metadata stores. Reviewer names are supplied
 identities until user accounts exist, with the authenticated caller recorded
 separately. Deleting a queue removes its rubric and items, preserving feedback.
+Review validation reuses the held metadata connection, with shared locks on the rubric's configs;
+it does not acquire a second pool connection or a local feedback stripe lock.
+Optional copying into a dataset happens after the review commits. Copies have
+stable ids per queue item and destination, so retries cannot duplicate examples;
+a copy failure leaves the review completed and can be retried. Run filters add
+at most 1,000 items per request in pages of at most 200. No reservation sweeper
+is needed: database time determines expiration when reserving or submitting.
 
 ### 6.9 Datasets, examples and experiments
 
@@ -1118,7 +1124,7 @@ separately. Deleting a queue removes its rubric and items, preserving feedback.
 | `provider_credentials` | BYOK provider config and encrypted secret |
 | `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions` | Versioned datasets |
 | `evaluators`, `evaluator_rules` | Evaluator definitions; online/offline rules with filter, sampling rate and watermark |
-| `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, rubrics and items (run or thread) |
+| `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, rubrics and items (run or thread), expiring reviewer reservations and review status |
 | `feedback_configs`, `model_prices` | Feedback key definitions; model price table |
 | `jobs`, `job_groups`, `rate_limit_buckets` | The job queue ([section 9](#9-job-queue-rate-limiting-and-fairness)) |
 
@@ -1507,8 +1513,8 @@ backed by such measurements.
   `just lint` validates it. The Rust handlers implement it (`orrery-api`'s
   `v1` module, served by the `all` and `api` roles), and two tests keep them
   together: every operation of the document is routed exactly once from
-  one table (operations of later milestones answer 501 with an `Error`
-  body), and an integration test drives every implemented operation
+  one table (every currently specified operation is implemented), and an
+  integration test drives every operation
   against real stores and validates each response's status and body
   against the document, with every object schema made strict so an
   undeclared field fails. The UI's TypeScript types will be generated from
@@ -1534,12 +1540,13 @@ are thin adapters onto the same services the orrery API uses.
 | Projects (sessions) | `POST /sessions`, `GET /sessions`, `GET /sessions/{id}`, `PATCH /sessions/{id}`, `DELETE /sessions/{id}` |
 | Feedback | `POST /feedback`, `GET /feedback`, `GET /feedback/{id}`, `PATCH /feedback/{id}`, `DELETE /feedback/{id}`, plus `feedback.*` multipart parts |
 | Datasets and examples | `POST/GET/DELETE /datasets`, dataset versions and tags, the multipart `/v1/platform/datasets/{id}/examples` endpoints, the legacy JSON `POST /examples`, `POST /examples/bulk`, `PATCH /examples/{id}`, `PATCH /examples/bulk`, `GET /examples`, `GET/DELETE /examples/{id}`, attachment downloads |
+| Feedback configs | `GET/POST/PATCH/DELETE /feedback-configs`, enforced by both feedback APIs |
+| Annotation queues | Queue CRUD, add runs by ids or full lookup keys, list/read/remove memberships and pending size; native `/api/v1` reserves and submits reviews |
 | Experiments (`evaluate()`) | Sessions with `reference_dataset_id`, runs with `reference_example_id`, feedback, the final session PATCH |
 | OTel | `POST /otel/v1/traces` |
 
-P2 (501 until implemented): `POST /runs/stats`, the SDK's annotation-queue
-endpoints (orrery's queues are managed through `/api/v1` in v1), prompt hub,
-sharing and the v2 (SmithDB) resources, among others.
+P2 (501 until implemented): `POST /runs/stats`, prompt hub, sharing and
+the v2 (SmithDB) resources, among others.
 
 The endpoint-by-endpoint contract, with priorities, is
 [docs/contracts/langsmith-compat.md](contracts/langsmith-compat.md); the
@@ -1599,7 +1606,7 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical runs and feedback from requests of both protocols and feedback changes of both APIs (built; project tombstones join the test with that feature) | `just test-integration` (`scripts/test-integration.sh`; tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
 | Python unit | The worker's settings, API client, LLM adapter, lease loop (against a fake orrery on `httpx.MockTransport`: completion, failures, lost leases, shutdown, backoff, logs without secrets) and registry; schema validation and the code-evaluator subprocess with their job kinds | `just test` |
 | UI | vitest component and hook tests (planned with the UI; today the scaffold's) | `just test` |
-| End-to-end | A freshly built `orrery --role all` supervising the real `orrery-worker`, and a second process with API keys on the same stores; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` and `aevaluate()` with a client-side LLM judge; with an orrery-side judge once the evaluator kinds exist) and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); a provider credential stored through the API whose connection test runs as a job leased by the worker, through the LLM proxy, with its usage recorded and its token bucket corrected; real LLM calls through OpenRouter | `just e2e`, CI `e2e` |
+| End-to-end | A freshly built `orrery --role all` supervising the real `orrery-worker`, and a second process with API keys on the same stores; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` and `aevaluate()` with a client-side LLM judge; with an orrery-side judge), native runner experiments, authenticated attachment evaluation and annotation reviews through both SDKs; and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); a provider credential stored through the API whose connection test runs as a job leased by the worker, through the LLM proxy, with its usage recorded and its token bucket corrected; real LLM calls through OpenRouter | `just e2e`, CI `e2e` |
 
 - LLM calls use `https://openrouter.ai/api/v1`, the key from
   `OPENROUTER_API_KEY` and model `anthropic/claude-haiku-5.5` (override with
