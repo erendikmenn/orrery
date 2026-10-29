@@ -44,7 +44,13 @@ see actual token usage per call instead of trusting a worker's report.
 - **Decryption stays in Rust.** The proxy decrypts the credential for the
   call (AES-256-GCM, RustCrypto `aes-gcm` with key schedules zeroized),
   holds the plaintext in zeroized buffers only while the request is sent,
-  and adds it as the provider's `Authorization` header. Prompts,
+  and adds it as the provider's `Authorization` header. Its header storage
+  retains a zeroizing owner through `Bytes` and `HeaderValue`, including
+  validation failures and connection failures. Hyper's HTTP serialization
+  and rustls/OS transport buffers may make additional copies; their APIs do
+  not expose those buffers for application-controlled zeroization. This
+  guarantee covers the secret and owned header, not every transport copy.
+  Prompts,
   completions and keys are never logged, archived, stored or traced;
   error messages and metrics carry only categories and status codes.
 - **Egress policy.** A credential's base URL must be `https://`, without

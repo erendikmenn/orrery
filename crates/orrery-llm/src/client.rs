@@ -27,7 +27,7 @@ use rustls::RootCertStore;
 use url::Url;
 
 use crate::connector::{ConnectError, Resolve, SafeConnector, SystemResolver};
-use crate::headers::forbidden_header;
+use crate::headers::{authorization, forbidden_header};
 use crate::policy::{EgressError, EgressPolicy};
 
 /// Limits of outbound calls.
@@ -213,10 +213,10 @@ impl LlmClient {
             let value = HeaderValue::try_from(value.as_str()).map_err(|_| CallError::BadHeader)?;
             headers.insert(name, value);
         }
-        let mut authorization = HeaderValue::try_from(format!("Bearer {}", call.api_key.expose()))
-            .map_err(|_| CallError::BadHeader)?;
-        authorization.set_sensitive(true);
-        headers.insert(AUTHORIZATION, authorization);
+        headers.insert(
+            AUTHORIZATION,
+            authorization(call.api_key).map_err(|_| CallError::BadHeader)?,
+        );
 
         let started = Instant::now();
         let limit = self.config.max_response_bytes;
