@@ -65,7 +65,11 @@ lease it belongs to ended.
   unless they are among those a job needs, and those check the grants
   before reading or writing anything, so a job key cannot learn whether
   something outside its grants exists. A job key acts only in its job's
-  workspace; another workspace's ids are 404 like for any key.
+  workspace; another workspace's ids are 404 like for any key. Trace
+  writes check both supplied hints and the fully resolved trace identity
+  (including cache/storage fallback for PATCHes without `dotted_order`).
+  A forbidden resolved identity rejects the whole request before archiving
+  or writing any of its run events, across single, batch and multipart ingest.
 - **Feedback reconciliation.** A job key may also delete its own deterministic
   feedback through `DELETE /api/v1/feedback/{id}?key=<feedback key>`. The
   server checks the id derived from that key and the job's idempotency key
