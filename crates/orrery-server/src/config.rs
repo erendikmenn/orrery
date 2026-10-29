@@ -125,6 +125,15 @@ pub struct Settings {
     )]
     pub clickhouse_query_timeout_ms: u64,
 
+    /// Client deadline for each trace-store read, including capacity waits.
+    #[arg(
+        long,
+        default_value_t = 3_000,
+        env = "ORRERY_TRACE_READ_TIMEOUT_MS",
+        global = true
+    )]
+    pub trace_read_timeout_ms: u64,
+
     /// The most memory one ClickHouse query of orrery may use, in bytes
     /// (`max_memory_usage`; grouping spills to disk past half of it).
     #[arg(
@@ -732,6 +741,9 @@ impl Settings {
 
     /// The limits of ClickHouse reads.
     fn read_limits(&self, problems: &mut Problems) -> ReadLimits {
+        if !(1..=300_000).contains(&self.trace_read_timeout_ms) {
+            problems.add("ORRERY_TRACE_READ_TIMEOUT_MS must be between 1 and 300000");
+        }
         if self.clickhouse_max_query_memory_bytes < 64 * 1024 * 1024 {
             problems.add("ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES must be at least 67108864");
         }
@@ -739,6 +751,7 @@ impl Settings {
             problems.add("ORRERY_CLICKHOUSE_HEAVY_READS must be between 1 and 256");
         }
         ReadLimits {
+            deadline: Duration::from_millis(self.trace_read_timeout_ms),
             max_query_memory: self.clickhouse_max_query_memory_bytes,
             heavy_concurrency: self.clickhouse_heavy_reads,
             ..ReadLimits::default()
@@ -989,6 +1002,16 @@ mod tests {
             assert!(resolve(&["--http-allowed-origins", invalid]).is_err());
         }
         assert!(resolve(&["--auth", "local", "--metrics-listen", "0.0.0.0:41486"]).is_err());
+    }
+
+    #[test]
+    fn trace_read_deadline_is_independent_and_bounded() {
+        let config = resolve(&["--trace-read-timeout-ms", "125"]).unwrap();
+        assert_eq!(config.clickhouse.reads.deadline, Duration::from_millis(125));
+        assert_eq!(config.clickhouse.query_timeout, Duration::from_secs(30));
+        for invalid in ["0", "300001"] {
+            assert!(resolve(&["--trace-read-timeout-ms", invalid]).is_err());
+        }
     }
 
     #[test]

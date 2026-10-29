@@ -80,6 +80,10 @@ pub struct ClickHouseConfig {
 /// server's memory from every tenant's reads and inserts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadLimits {
+    /// Client deadline for a read, including queueing and all backend calls.
+    /// Independent of the server execution limit; a paused server cannot
+    /// enforce its own query timeout.
+    pub deadline: Duration,
     /// The most memory one query may use (`max_memory_usage`); grouping
     /// spills to disk past half of it (`max_bytes_before_external_group_by`)
     /// before the query fails.
@@ -102,6 +106,7 @@ pub struct ReadLimits {
 impl Default for ReadLimits {
     fn default() -> Self {
         Self {
+            deadline: Duration::from_secs(3),
             max_query_memory: 4 * 1024 * 1024 * 1024,
             heavy_concurrency: 4,
             final_merge_rows: 300_000,
@@ -212,20 +217,38 @@ impl ClickHouseStorage {
         .await
     }
 
-    /// Runs a read (or a feedback change) within the query's time limit
-    /// plus 20 %: `max_execution_time` cannot stop a server that does
-    /// not answer at all, and a hung read would hold its caller (and an
-    /// ingest request's memory reservation) forever.
-    ///
-    /// Each operation is counted by outcome and timed under `operation`
-    /// (the `Storage` method).
-    async fn bounded<T>(
+    /// Runs a read within both the explicit client deadline and the
+    /// server execution limit plus 20 %. The entire operation is timed,
+    /// including waiting for a heavy-read permit.
+    fn bounded<T>(
         &self,
         operation: &'static str,
         read: impl std::future::Future<Output = Result<T, StorageError>>,
+    ) -> impl std::future::Future<Output = Result<T, StorageError>> {
+        let execution = self.config.query_timeout + self.config.query_timeout / 5;
+        self.timed(operation, self.config.reads.deadline.min(execution), read)
+    }
+
+    /// Feedback mutations retain their existing operation deadline.
+    fn mutation<T>(
+        &self,
+        operation: &'static str,
+        write: impl std::future::Future<Output = Result<T, StorageError>>,
+    ) -> impl std::future::Future<Output = Result<T, StorageError>> {
+        self.timed(
+            operation,
+            self.config.query_timeout + self.config.query_timeout / 5,
+            write,
+        )
+    }
+
+    async fn timed<T>(
+        &self,
+        operation: &'static str,
+        limit: Duration,
+        read: impl std::future::Future<Output = Result<T, StorageError>>,
     ) -> Result<T, StorageError> {
         let started = std::time::Instant::now();
-        let limit = self.config.query_timeout + self.config.query_timeout / 5;
         let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
             Err(StorageError::Unavailable {
                 summary: "ClickHouse did not answer in time".to_owned(),
@@ -450,7 +473,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         entries: Vec<NewFeedback>,
     ) -> Result<Vec<Feedback>, StorageError> {
-        self.bounded("create_feedback", self.create_feedback_rows(scope, entries))
+        self.mutation("create_feedback", self.create_feedback_rows(scope, entries))
             .await
     }
 
@@ -495,7 +518,7 @@ impl Storage for ClickHouseStorage {
         id: FeedbackId,
         update: &FeedbackUpdate,
     ) -> Result<Option<Feedback>, StorageError> {
-        self.bounded("update_feedback", self.patch_feedback(scope, id, update))
+        self.mutation("update_feedback", self.patch_feedback(scope, id, update))
             .await
     }
 
@@ -504,7 +527,7 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<bool, StorageError> {
-        self.bounded("delete_feedback", self.remove_feedback(scope, id))
+        self.mutation("delete_feedback", self.remove_feedback(scope, id))
             .await
     }
 
@@ -749,12 +772,19 @@ mod tests {
         });
         let mut config = ClickHouseConfig::local();
         config.url = format!("http://{addr}");
-        config.query_timeout = Duration::from_millis(200);
+        // Keep the server execution limit at 30 s: only the independent
+        // client read deadline can bound an unanswering peer in this test.
+        config.reads.deadline = Duration::from_millis(100);
         let storage = ClickHouseStorage::new(config).unwrap();
         #[allow(clippy::disallowed_methods)]
         let scope = WorkspaceScope::new(orrery_core::ids::WorkspaceId::new_v7());
         let started = std::time::Instant::now();
-        let read = storage.get_run(&scope, RunId::new_v7(), None).await;
+        let read = tokio::time::timeout(
+            Duration::from_secs(1),
+            storage.get_run(&scope, RunId::new_v7(), None),
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(read, Err(StorageError::Unavailable { .. })),
             "{read:?}"
