@@ -41,11 +41,17 @@ pub enum ErrorCode {
     MethodNotAllowed,
     /// The body's `Content-Type` is not one the endpoint reads (HTTP 415).
     UnsupportedMediaType,
+    /// A provider orrery called on the client's behalf failed or could not
+    /// be reached (HTTP 502).
+    BadGateway,
+    /// A provider orrery called on the client's behalf did not answer in
+    /// time (HTTP 504).
+    GatewayTimeout,
 }
 
 impl ErrorCode {
     /// Every variant, in declaration order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::InvalidRequest,
         Self::Unauthorized,
         Self::Forbidden,
@@ -59,6 +65,8 @@ impl ErrorCode {
         Self::NotImplemented,
         Self::MethodNotAllowed,
         Self::UnsupportedMediaType,
+        Self::BadGateway,
+        Self::GatewayTimeout,
     ];
 
     /// The stable string used as the `code` of API error bodies.
@@ -77,6 +85,8 @@ impl ErrorCode {
             Self::NotImplemented => "not_implemented",
             Self::MethodNotAllowed => "method_not_allowed",
             Self::UnsupportedMediaType => "unsupported_media_type",
+            Self::BadGateway => "bad_gateway",
+            Self::GatewayTimeout => "gateway_timeout",
         }
     }
 
@@ -96,13 +106,22 @@ impl ErrorCode {
             Self::NotImplemented => 501,
             Self::MethodNotAllowed => 405,
             Self::UnsupportedMediaType => 415,
+            Self::BadGateway => 502,
+            Self::GatewayTimeout => 504,
         }
     }
 
     /// Whether a client may retry the same request later and expect it to
     /// succeed.
     pub const fn is_retryable(self) -> bool {
-        matches!(self, Self::Overloaded | Self::Unavailable | Self::Internal)
+        matches!(
+            self,
+            Self::Overloaded
+                | Self::Unavailable
+                | Self::Internal
+                | Self::BadGateway
+                | Self::GatewayTimeout
+        )
     }
 }
 

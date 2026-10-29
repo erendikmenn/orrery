@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use axum::extract::FromRef;
 use orrery_blob::{ArchiveWriter, BlobStore, UrlSigner};
+use orrery_core::crypto::KeyWrapper;
 use orrery_ingest::Ingest;
 use orrery_ingest::budget::{MemoryBudget, Reservation};
 use orrery_ingest::feedback::{FeedbackWriter, StartWindow};
+use orrery_llm::{EgressPolicy, LlmClient};
 use orrery_meta::MetaStore;
 use orrery_queue::{JobQueue, QueueConfig};
 use orrery_storage::Storage;
@@ -68,6 +70,21 @@ struct Inner {
     public_url: Option<Url>,
     feedback: FeedbackWriter,
     queue: JobQueue,
+    byok: Byok,
+}
+
+/// What BYOK credentials and the LLM proxy need (`all` and `api` roles):
+/// the wrapper of workspace data keys (none without `ORRERY_MASTER_KEY`),
+/// the egress policy, and the outbound client (none when TLS could not be
+/// set up).
+#[derive(Clone, Debug, Default)]
+pub struct Byok {
+    /// Wraps and unwraps workspace data keys.
+    pub keys: Option<Arc<dyn KeyWrapper>>,
+    /// The egress policy of base URLs and addresses.
+    pub policy: EgressPolicy,
+    /// The client of provider calls.
+    pub client: Option<LlmClient>,
 }
 
 /// The parts of an [`AppState`].
@@ -114,6 +131,7 @@ impl AppState {
             inner: Arc::new(Inner {
                 feedback,
                 queue: JobQueue::new(parts.meta.pool().clone(), QueueConfig::default()),
+                byok: Byok::default(),
                 read_budget: MemoryBudget::new(reads.read_buffer_bytes, reads.read_buffer_wait)
                     .named("read"),
                 storage: parts.storage,
@@ -127,6 +145,23 @@ impl AppState {
                 public_url: parts.public_url,
             }),
         }
+    }
+
+    /// The same state with `byok` (call it right after
+    /// [`AppState::new`], before the state is shared).
+    #[must_use]
+    pub fn with_byok(mut self, byok: Byok) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.byok = byok;
+        } else {
+            tracing::error!("BYOK settings were given to a state that is already shared");
+        }
+        self
+    }
+
+    /// BYOK credentials and the LLM proxy's parts.
+    pub fn byok(&self) -> &Byok {
+        &self.inner.byok
     }
 
     /// The memory budget of the run payloads reads hold

@@ -58,7 +58,10 @@ pub const fn otlp_status(code: ErrorCode) -> (StatusCode, GrpcCode, bool) {
             false,
         ),
         ErrorCode::Overloaded => (StatusCode::TOO_MANY_REQUESTS, GrpcCode::Unavailable, true),
-        ErrorCode::Unavailable | ErrorCode::Internal => {
+        ErrorCode::Unavailable
+        | ErrorCode::Internal
+        | ErrorCode::BadGateway
+        | ErrorCode::GatewayTimeout => {
             (StatusCode::SERVICE_UNAVAILABLE, GrpcCode::Unavailable, true)
         }
         ErrorCode::NotImplemented => (StatusCode::NOT_IMPLEMENTED, GrpcCode::Unimplemented, false),

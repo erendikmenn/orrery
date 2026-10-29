@@ -18,6 +18,7 @@ multer.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
 orrery-ingest.workspace = true
+orrery-llm.workspace = true
 orrery-meta.workspace = true
 orrery-queue.workspace = true
 orrery-storage.workspace = true
@@ -49,7 +50,11 @@ prost.workspace = true
 serde_norway.workspace = true
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
+# The proxy test captures every log line to search them for a key.
+tracing-subscriber.workspace = true
 uuid.workspace = true
+# Archive segments are zstd frames: decoded before they are searched.
+zstd.workspace = true
 
 [[bench]]
 name = "ingest"

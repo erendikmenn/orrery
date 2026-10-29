@@ -23,7 +23,7 @@ pub use auth::{
     WorkerIdentity,
 };
 pub use error::{ApiError, LangSmithError};
-pub use state::{ApiConfig, AppParts, AppState};
+pub use state::{ApiConfig, AppParts, AppState, Byok};
 
 /// Every HTTP route of the process. The orrery API is served only by
 /// processes that serve the API, the LangSmith and OTLP ingest routes only

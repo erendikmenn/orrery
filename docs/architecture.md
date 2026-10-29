@@ -138,10 +138,11 @@ the SDKs reach it, end-to-end tests.
 | Experiments: the SDK's `evaluate()` and `aevaluate()` end to end (sessions on a dataset version, the final PATCH, `evaluate()` on an existing experiment), orrery's `GET /api/v1/experiments`, `GET /api/v1/experiments/{id}` and `POST /api/v1/experiments/compare` with aggregates and a derived status | Built |
 | orrery's experiment runner (`POST /api/v1/experiments`) and the orrery-side LLM judge of contract test 6 | Planned (501): needs the job queue and the eval worker |
 | BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
-| Evaluators, rules, annotation queues, the provider credentials API | Planned (501); Postgres schema built |
+| `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
+| Evaluators, rules, annotation queues | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
-| The LLM proxy, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the proxy answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
+| The `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
 | Python eval worker (`python/worker`) | Planned (a stub package) |
 | UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
@@ -293,6 +294,8 @@ milestones add.
 | `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener of the `all` and `ingest` roles | `127.0.0.1:4317` |
 | `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption ([section 8](#8-byok-credential-encryption)); its id (`local-` and 16 hex digits of a SHA-256 of it) is stored with every data key it wraps. Without it, storing and using provider credentials is refused | none (required once a credential is stored) |
 | `ORRERY_PREVIOUS_MASTER_KEYS` | Earlier master keys, base64, comma-separated: data keys they wrapped can still be unwrapped, so `orrery admin rotate-master-key` can rewrap them under `ORRERY_MASTER_KEY` without downtime | unset |
+| `ORRERY_LLM_ALLOWED_HOSTS` | Hosts (names or addresses) and CIDR networks the LLM proxy may reach although they resolve to private or reserved addresses (a customer gateway on the internal network); in local mode an allowlisted host may also be reached over `http://` ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)) | unset |
+| `ORRERY_LLM_CONNECT_TIMEOUT_MS`, `ORRERY_LLM_TIMEOUT_MS`, `ORRERY_LLM_MAX_RESPONSE_BYTES` | The LLM proxy's limits per provider call: opening the connection, the whole call (the response body included; 504 beyond), and the response read (502 beyond) | `10000`, `120000`, 8 MiB |
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused unless `ORRERY_LISTEN` and, in the roles that serve it, `ORRERY_OTLP_GRPC_LISTEN` are loopback addresses ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
@@ -1186,6 +1189,20 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
   zeroized buffers and is never logged, returned by read endpoints,
   archived or traced. Read endpoints show only name, provider, base URL,
   model, extra headers, rate limits and timestamps.
+- **The proxy as built** (`orrery-api`'s `v1::proxy`, `orrery-llm`):
+  the job key must carry an LLM grant; the request is a JSON object of at
+  most 4 MiB with messages, `stream` absent or false, and the job's model
+  (filled in when absent); the call is reserved in the credential's
+  buckets (the lease's reservation first, [section 9](#9-job-queue-rate-limiting-and-fairness));
+  the secret is decrypted for this call only; the provider's 2xx JSON is
+  answered as is (`Cache-Control: no-store`) and its usage settles the
+  buckets and is added to the job. A provider 429 is answered 429 with
+  its `Retry-After` (5 s when it names none), 5xx and unreachable
+  providers 502, timeouts 504, other 4xx, an egress refusal or an
+  undecryptable secret 422 with the provider's status in the details,
+  never its body. Log lines carry the job, the status, the latency and
+  the token counts; a test captures every log line at trace level, the
+  metrics, the jobs and the blob store's files and finds the key in none.
 - **Egress policy:** a base URL is `https://` (`http://` only in local
   mode, for a host of the operator allowlist `ORRERY_LLM_ALLOWED_HOSTS`);
   every address its host resolves to is checked before connecting
@@ -1566,6 +1583,13 @@ plus blob lifecycle rules).
     `failed`, `retried`, `expired`, `cancelled`) and
     `queue_jobs{kind, status}` (queued and leased jobs, sampled); `kind`
     is a kind this version knows, else `other`;
+  - outbound LLM calls: `llm_calls_total{caller, outcome}` (`caller`
+    `proxy` or `credential_test`; `outcome` `ok`,
+    `provider_rate_limited`, `provider_error`, `provider_rejected`,
+    `redirected`, `rate_limited`, `credential_unusable`, or the client's
+    error: `egress_denied`, `connect_failed`, `timeout`, `too_large`,
+    `protocol_error`, `bad_header`) and
+    `llm_call_duration_seconds{caller}` (calls the provider answered);
   - `build_info{version, role}`.
 
   No label takes a tenant, project, run or trace id, or any other value

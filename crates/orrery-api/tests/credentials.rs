@@ -1,0 +1,519 @@
+//! Provider credentials and the LLM proxy against real ClickHouse and
+//! Postgres and a local fake provider (ADR 0013): secrets are write-only,
+//! a leased job's key calls only its credential and model, provider
+//! errors come back as retryable or not, the rate-limit buckets are
+//! settled with the provider's usage, and the key appears in no response,
+//! log line, metric, job or archive file.
+
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::too_many_lines
+)]
+
+mod support;
+
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::post;
+use orrery_api::{ApiConfig, Byok};
+use orrery_core::crypto::{LocalKeyWrapper, MasterKey};
+use orrery_core::job::{JobGrants, JobKind};
+use orrery_llm::{EgressPolicy, LlmClient, LlmConfig};
+use orrery_queue::{JobQueue, NewJob, QueueConfig};
+use serde_json::{Value, json};
+use support::{Answer, Fixture, request, send};
+
+/// The provider secret of these tests; it must never come back.
+const KEY: &str = "sk-or-v1-FAKEKEY-must-never-appear-4f1c2a";
+
+/// What the fake provider saw: the authorization of each call.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<String>>>);
+
+/// A fake OpenAI-compatible provider: `/ok` answers with usage, the
+/// others with errors or late.
+async fn provider(seen: Seen) -> SocketAddr {
+    let ok = move |headers: HeaderMap| {
+        let seen = seen.clone();
+        async move {
+            seen.0
+                .lock()
+                .unwrap()
+                .push(headers["authorization"].to_str().unwrap().to_owned());
+            (
+                [("content-type", "application/json")],
+                r#"{"id": "c1", "choices": [{"message": {"role": "assistant", "content": "OK"}}], "usage": {"prompt_tokens": 12, "completion_tokens": 2}}"#,
+            )
+        }
+    };
+    let status = |code: StatusCode, retry: Option<&'static str>| {
+        move || async move {
+            let mut response = (code, format!(r#"{{"error": "echo {KEY}"}}"#)).into_response();
+            if let Some(retry) = retry {
+                response
+                    .headers_mut()
+                    .insert("retry-after", retry.parse().unwrap());
+            }
+            response
+        }
+    };
+    let app = Router::new()
+        .route("/ok/chat/completions", post(ok))
+        .route(
+            "/limited/chat/completions",
+            post(status(StatusCode::TOO_MANY_REQUESTS, Some("9"))),
+        )
+        .route(
+            "/broken/chat/completions",
+            post(status(StatusCode::BAD_GATEWAY, None)),
+        )
+        .route(
+            "/refused/chat/completions",
+            post(status(StatusCode::UNAUTHORIZED, None)),
+        )
+        .route(
+            "/slow/chat/completions",
+            post(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                "late"
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+fn byok(with_keys: bool) -> Byok {
+    let policy = EgressPolicy::new(&["127.0.0.1".to_owned()], true).unwrap();
+    // The fake provider speaks plain http: no roots needed.
+    let client = LlmClient::with_resolver(
+        policy.clone(),
+        LlmConfig {
+            timeout: Duration::from_millis(800),
+            ..LlmConfig::default()
+        },
+        Arc::new(orrery_llm::SystemResolver),
+        orrery_llm::Roots::Empty,
+    )
+    .unwrap();
+    Byok {
+        keys: with_keys.then(|| {
+            Arc::new(LocalKeyWrapper::new(
+                MasterKey::new(&[9; 32]).unwrap(),
+                Vec::new(),
+            )) as Arc<dyn orrery_core::crypto::KeyWrapper>
+        }),
+        policy,
+        client: Some(client),
+    }
+}
+
+fn app(f: &Fixture, with_keys: bool) -> Router {
+    orrery_api::router(f.state(ApiConfig::default()).with_byok(byok(with_keys)))
+}
+
+async fn call(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    key: &str,
+    body: Option<Value>,
+) -> Answer {
+    send(router, request(method, uri, Some(key), body.as_ref())).await
+}
+
+/// Stores a credential for the fake provider's `path`.
+async fn credential(
+    f: &Fixture,
+    router: &Router,
+    addr: SocketAddr,
+    path: &str,
+    rpm: Option<u32>,
+) -> Value {
+    let answer = call(
+        router,
+        Method::POST,
+        "/api/v1/provider-credentials",
+        &f.key,
+        Some(json!({
+            "name": format!("fake-{path}-{}", uuid::Uuid::now_v7().simple()),
+            "base_url": format!("http://{addr}/{path}"),
+            "default_model": "fake/model",
+            "extra_headers": {"X-Title": "orrery tests"},
+            "requests_per_minute": rpm,
+            "tokens_per_minute": 1_000,
+            "api_key": KEY,
+        })),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
+    answer.body
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn credentials_are_write_only_and_checked() {
+    let f = Fixture::new().await;
+    let seen = Seen::default();
+    let addr = provider(seen.clone()).await;
+    let router = app(&f, true);
+    let stored = credential(&f, &router, addr, "ok", Some(60)).await;
+    assert!(stored.get("api_key").is_none());
+    assert!(!stored.to_string().contains(KEY));
+    assert_eq!(stored["extra_headers"]["X-Title"], "orrery tests");
+    let id = stored["id"].as_str().unwrap().to_owned();
+
+    let listed = call(
+        &router,
+        Method::GET,
+        "/api/v1/provider-credentials",
+        &f.key,
+        None,
+    )
+    .await;
+    assert_eq!(listed.body["items"].as_array().unwrap().len(), 1);
+    assert!(!listed.body.to_string().contains(KEY));
+    let read = call(
+        &router,
+        Method::GET,
+        &format!("/api/v1/provider-credentials/{id}"),
+        &f.key,
+        None,
+    )
+    .await;
+    assert_eq!(read.body["id"], stored["id"]);
+
+    // Base URLs and headers the policy refuses.
+    for (field, value) in [
+        ("base_url", json!("http://example.com/v1")),
+        ("base_url", json!("https://user:pw@example.com/v1")),
+        ("base_url", json!("https://example.com/v1?x=1")),
+        ("extra_headers", json!({"Authorization": "Bearer other"})),
+        ("extra_headers", json!({"X-Forwarded-For": "1.2.3.4"})),
+        ("api_key", json!("")),
+    ] {
+        let mut body = json!({"name": "bad", "base_url": "https://example.com/v1", "api_key": "k"});
+        body[field] = value;
+        let answer = call(
+            &router,
+            Method::POST,
+            "/api/v1/provider-credentials",
+            &f.key,
+            Some(body),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::BAD_REQUEST,
+            "{field}: {}",
+            answer.body
+        );
+        assert_eq!(answer.body["error"]["details"]["field"], field);
+    }
+    // Names are unique; secrets rotate.
+    let mut duplicate =
+        json!({"name": stored["name"], "base_url": "https://example.com/v1", "api_key": "k"});
+    let answer = call(
+        &router,
+        Method::POST,
+        "/api/v1/provider-credentials",
+        &f.key,
+        Some(duplicate.clone()),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    let rotated = send(&router, {
+        let mut r = request(
+            Method::PATCH,
+            &format!("/api/v1/provider-credentials/{id}"),
+            Some(&f.key),
+            Some(&json!({"api_key": "sk-rotated", "default_model": null})),
+        );
+        r.headers_mut().insert(
+            "content-type",
+            "application/merge-patch+json".parse().unwrap(),
+        );
+        r
+    })
+    .await;
+    assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.body);
+    assert_eq!(rotated.body["default_model"], Value::Null);
+    // The direct test calls with the rotated secret.
+    let tested = call(
+        &router,
+        Method::POST,
+        &format!("/api/v1/provider-credentials/{id}/test"),
+        &f.key,
+        Some(json!({"model": "fake/model"})),
+    )
+    .await;
+    assert_eq!(tested.status, StatusCode::OK, "{}", tested.body);
+    assert_eq!(tested.body["ok"], true);
+    assert_eq!(seen.0.lock().unwrap().last().unwrap(), "Bearer sk-rotated");
+    // Without a model and a default one, a test says so.
+    let answer = call(
+        &router,
+        Method::POST,
+        &format!("/api/v1/provider-credentials/{id}/test"),
+        &f.key,
+        None,
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+
+    // Without a master key, credentials are refused.
+    let keyless = app(&f, false);
+    duplicate["name"] = json!("other");
+    let answer = call(
+        &keyless,
+        Method::POST,
+        "/api/v1/provider-credentials",
+        &f.key,
+        Some(duplicate),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let gone = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/provider-credentials/{id}"),
+        &f.key,
+        None,
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    let gone = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/provider-credentials/{id}"),
+        &f.key,
+        None,
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    f.drop().await;
+}
+
+/// Leases every queued job with a fresh worker token; returns the jobs.
+async fn lease_all(f: &Fixture, router: &Router) -> (String, Vec<Value>) {
+    let token = f.pg.meta.worker_tokens().create("tests").await.unwrap();
+    let token = token.token.expose().clone();
+    let answer = call(
+        router,
+        Method::POST,
+        "/api/v1/worker/jobs/lease",
+        &token,
+        Some(
+            json!({"worker_id": "w", "kinds": ["credential_check", "evaluate_run"],
+                    "max_jobs": 32, "wait_seconds": 0}),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    (token, answer.body["jobs"].as_array().unwrap().clone())
+}
+
+async fn proxy(router: &Router, key: &str, body: Value) -> Answer {
+    send(router, {
+        let mut r = request(
+            Method::POST,
+            "/api/v1/worker/llm/chat/completions",
+            None,
+            Some(&body),
+        );
+        r.headers_mut()
+            .insert("authorization", format!("Bearer {key}").parse().unwrap());
+        r
+    })
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs containers: just test-integration"]
+async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
+    // Every log line of this test, at every level, is captured here.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let f = Fixture::new().await;
+    let seen = Seen::default();
+    let addr = provider(seen.clone()).await;
+    let router = app(&f, true);
+    let ok = credential(&f, &router, addr, "ok", Some(600)).await;
+    let id = ok["id"].as_str().unwrap();
+
+    // A check through a worker: a job whose key may call the credential.
+    let queued = call(
+        &router,
+        Method::POST,
+        &format!("/api/v1/provider-credentials/{id}/test"),
+        &f.key,
+        Some(json!({"model": "fake/model", "through_worker": true, "max_tokens": 400})),
+    )
+    .await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
+    assert_eq!(queued.body["kind"], "credential_check");
+    assert_eq!(queued.body["priority"], "interactive");
+    // And a job without an LLM grant.
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue
+        .enqueue(
+            &f.scope,
+            &[NewJob::new(JobKind::new("evaluate_run").unwrap(), "no-llm")],
+        )
+        .await
+        .unwrap();
+    let (token, jobs) = lease_all(&f, &router).await;
+    let job = |kind: &str| jobs.iter().find(|j| j["kind"] == kind).unwrap().clone();
+    let check = job("credential_check");
+    let key = check["job_key"].as_str().unwrap().to_owned();
+    let no_llm = job("evaluate_run")["job_key"].as_str().unwrap().to_owned();
+    let message = json!({"messages": [{"role": "user", "content": "Reply with the word OK."}],
+                         "max_tokens": 400});
+    let tokens = format!("cred:{id}:model:fake/model:tokens");
+
+    // The job's own model, by default.
+    let answer = proxy(&router, &key, message.clone()).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["choices"][0]["message"]["content"], "OK");
+    assert_eq!(
+        seen.0.lock().unwrap().last().unwrap(),
+        &format!("Bearer {KEY}")
+    );
+    // 14 tokens used of 432 reserved: the bucket holds about 986.
+    let level = queue.bucket_level(&tokens).await.unwrap();
+    assert!((986.0..1_000.0).contains(&level), "{level}");
+    let stored = queue
+        .get(&f.scope, check["id"].as_str().unwrap().parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.usage.prompt_tokens, 12);
+    assert_eq!(stored.usage.completion_tokens, 2);
+    assert_eq!(stored.usage.llm_calls, 1);
+
+    // What the key may not do.
+    let mut other_model = message.clone();
+    other_model["model"] = json!("other/model");
+    let mut streaming = message.clone();
+    streaming["stream"] = json!(true);
+    for (credential, body, status) in [
+        (key.as_str(), other_model, StatusCode::FORBIDDEN),
+        (key.as_str(), streaming, StatusCode::BAD_REQUEST),
+        (no_llm.as_str(), message.clone(), StatusCode::FORBIDDEN),
+        (f.key.as_str(), message.clone(), StatusCode::FORBIDDEN),
+        (token.as_str(), message.clone(), StatusCode::UNAUTHORIZED),
+    ] {
+        let answer = proxy(&router, credential, body).await;
+        assert_eq!(answer.status, status, "{}", answer.body);
+    }
+
+    // Provider failures: retryable or not, never echoing the provider.
+    for (path, status, retry_after) in [
+        ("limited", StatusCode::TOO_MANY_REQUESTS, Some("9")),
+        ("broken", StatusCode::BAD_GATEWAY, None),
+        ("refused", StatusCode::UNPROCESSABLE_ENTITY, None),
+        ("slow", StatusCode::GATEWAY_TIMEOUT, None),
+    ] {
+        let failing = credential(&f, &router, addr, path, None).await;
+        let mut job = NewJob::new(
+            JobKind::new("evaluate_run").unwrap(),
+            format!("fail-{path}"),
+        );
+        job.grants = JobGrants {
+            llm: Some(orrery_core::job::LlmGrant {
+                credential_id: failing["id"].as_str().unwrap().parse().unwrap(),
+                model: "fake/model".to_owned(),
+            }),
+            ..JobGrants::default()
+        };
+        queue.enqueue(&f.scope, &[job]).await.unwrap();
+        let (_, leased) = lease_all(&f, &router).await;
+        let failing_key = leased[0]["job_key"].as_str().unwrap();
+        let answer = proxy(&router, failing_key, message.clone()).await;
+        assert_eq!(answer.status, status, "{path}: {}", answer.body);
+        if let Some(retry_after) = retry_after {
+            assert_eq!(answer.headers["retry-after"], retry_after);
+        }
+        assert!(!answer.body.to_string().contains("echo"), "{}", answer.body);
+    }
+
+    // The key ends with its lease.
+    let done = call(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/v1/worker/jobs/{}/complete",
+            check["id"].as_str().unwrap()
+        ),
+        &token,
+        Some(json!({"worker_id": "w", "attempt": 1,
+                    "result": {"ok": true, "model": "fake/model", "latency_ms": 1.0}})),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert_eq!(
+        proxy(&router, &key, message).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // The key is nowhere: not in log lines, metrics, jobs or files.
+    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("LLM call proxied"), "nothing was logged");
+    assert!(!logs.contains(KEY), "the key was logged");
+    assert!(!orrery_core::metrics::encode().contains(KEY));
+    let listed = queue
+        .list(&f.scope, &orrery_queue::JobFilter::default(), 200, None)
+        .await
+        .unwrap();
+    for job in listed.items {
+        let text = format!("{:?} {:?} {:?}", job.payload, job.result, job.last_error);
+        assert!(!text.contains(KEY), "{text}");
+    }
+    let mut files = vec![f.blob_dir().to_path_buf()];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            let decoded = zstd::decode_all(bytes.as_slice()).unwrap_or_default();
+            for content in [&bytes, &decoded] {
+                assert!(
+                    !content.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+    let _ = std::io::stderr().flush();
+    f.drop().await;
+}

@@ -107,6 +107,7 @@ impl App {
             read_buffer_bytes: config.api_read_buffer_bytes,
             ..ApiConfig::default()
         });
+        let byok = byok(config);
         let state = AppState::new(AppParts {
             storage: storage_handle,
             meta: meta.clone(),
@@ -117,7 +118,8 @@ impl App {
             ingest: ingest.clone(),
             url_signer,
             public_url: config.public_url.clone(),
-        });
+        })
+        .with_byok(byok);
         // Other processes' (and triggers') notifications wake this
         // process's waiting leases.
         let notifications = Notifications::start(meta.pool().clone());
@@ -148,6 +150,31 @@ impl App {
         self.notifications.shutdown().await;
         self.meta.close().await;
         archive + storage
+    }
+}
+
+/// The BYOK parts of the API: the data key wrapper (without
+/// `ORRERY_MASTER_KEY`, credentials are refused), the egress policy (local
+/// mode may reach allowlisted hosts over http) and the outbound client.
+fn byok(config: &Config) -> orrery_api::Byok {
+    let local = config.auth == AuthMode::Local;
+    let policy =
+        orrery_llm::EgressPolicy::new(&config.llm_allowed_hosts, local).unwrap_or_default();
+    let client = match orrery_llm::LlmClient::new(policy.clone(), config.llm) {
+        Ok(client) => Some(client),
+        Err(err) => {
+            tracing::error!(error = %err, "the LLM proxy is unavailable");
+            None
+        }
+    };
+    let keys = config.key_wrapper();
+    if keys.is_none() && matches!(config.role, Role::All | Role::Api) {
+        tracing::info!("ORRERY_MASTER_KEY is not set: provider credentials are refused");
+    }
+    orrery_api::Byok {
+        keys,
+        policy,
+        client,
     }
 }
 

@@ -2,13 +2,13 @@
 //!
 //! Every operation of the contract is routed: implemented ones by their
 //! handlers, the others (the next milestones' experiment runner,
-//! evaluators, rules, annotation queues, credentials and the LLM proxy)
-//! by [`not_implemented`], which answers 501 with an `Error`
-//! body. [`operations`] lists them all, so a test can hold the router to
+//! evaluators, rules and annotation queues) by [`not_implemented`], which
+//! answers 501 with an `Error` body. [`operations`] lists them all, so a test can hold the router to
 //! the contract. Unknown paths under the prefix are 404, known paths with
 //! another method 405, both with an `Error` body.
 
 pub mod api_keys;
+pub mod credentials;
 pub mod datasets;
 pub mod examples;
 pub mod experiments;
@@ -18,6 +18,7 @@ pub mod feedback_configs;
 pub mod jobs;
 pub mod model_prices;
 pub mod projects;
+pub mod proxy;
 pub mod runs;
 pub mod threads;
 pub mod traces;
@@ -177,17 +178,47 @@ fn table() -> Routes {
         .later(get, "/annotation-queues/{queue_id}/items/next")
         .later(delete, "/annotation-queues/{queue_id}/items/{item_id}")
         .later(post, "/annotation-queues/{queue_id}/items/{item_id}/submit")
-        .later(get, "/provider-credentials")
-        .later(post, "/provider-credentials")
-        .later(get, "/provider-credentials/{credential_id}")
-        .later(patch, "/provider-credentials/{credential_id}")
-        .later(delete, "/provider-credentials/{credential_id}")
-        .later(post, "/provider-credentials/{credential_id}/test")
+        .with(credential_routes)
         .serve(get, "/api-keys", api_keys::list)
         .serve(post, "/api-keys", api_keys::create)
         .serve(delete, "/api-keys/{api_key_id}", api_keys::revoke)
         .serve(get, "/model-prices", model_prices::list)
         .serve(post, "/model-prices", model_prices::create)
+        .with(job_routes)
+}
+
+/// The provider credential operations.
+fn credential_routes(routes: Routes) -> Routes {
+    let (get, post, patch, delete) = (&Method::GET, &Method::POST, &Method::PATCH, &Method::DELETE);
+    routes
+        .serve(get, "/provider-credentials", credentials::list)
+        .serve(post, "/provider-credentials", credentials::create)
+        .serve(
+            get,
+            "/provider-credentials/{credential_id}",
+            credentials::get,
+        )
+        .serve(
+            patch,
+            "/provider-credentials/{credential_id}",
+            credentials::update,
+        )
+        .serve(
+            delete,
+            "/provider-credentials/{credential_id}",
+            credentials::delete,
+        )
+        .serve(
+            post,
+            "/provider-credentials/{credential_id}/test",
+            credentials::test,
+        )
+}
+
+/// The jobs, the worker API and the LLM proxy.
+fn job_routes(routes: Routes) -> Routes {
+    let (get, post) = (&Method::GET, &Method::POST);
+    routes
         .serve(get, "/jobs", jobs::list)
         .serve(get, "/jobs/{job_id}", jobs::get)
         .serve(post, "/jobs/{job_id}/retry", jobs::retry)
@@ -196,7 +227,11 @@ fn table() -> Routes {
         .serve(post, "/worker/jobs/{job_id}/heartbeat", worker::heartbeat)
         .serve(post, "/worker/jobs/{job_id}/complete", worker::complete)
         .serve(post, "/worker/jobs/{job_id}/fail", worker::fail)
-        .later(post, "/worker/llm/chat/completions")
+        .serve(
+            post,
+            "/worker/llm/chat/completions",
+            proxy::chat_completions,
+        )
 }
 
 /// The dataset and example operations.

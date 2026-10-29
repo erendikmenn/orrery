@@ -34,7 +34,7 @@ pub struct Fixture {
     pub scope: WorkspaceScope,
     pub organization: OrganizationId,
     pub key: String,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -107,13 +107,18 @@ impl Fixture {
             scope,
             organization: tenant.organization.id,
             key,
-            _dir: dir,
+            dir,
         }
     }
 
     /// The router of an `all` process.
     pub fn router(&self) -> Router {
         orrery_api::router(self.state(ApiConfig::default()))
+    }
+
+    /// Where the blob store keeps its files (the archive among them).
+    pub fn blob_dir(&self) -> &std::path::Path {
+        self.dir.path()
     }
 
     /// The state of an `all` process with `api` settings.
@@ -149,6 +154,47 @@ impl Fixture {
             .unwrap();
         let response = send(router, request).await;
         assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.body);
+    }
+}
+
+/// A fake OpenAI-compatible provider on a local port, answering every
+/// chat completion with `OK` and its usage (12 prompt and 2 completion
+/// tokens).
+pub async fn fake_provider() -> std::net::SocketAddr {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            (
+                [("content-type", "application/json")],
+                r#"{"id": "c1", "choices": [{"message": {"role": "assistant", "content": "OK"}}], "usage": {"prompt_tokens": 12, "completion_tokens": 2}}"#,
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+/// BYOK parts that reach a local fake provider over plain http (local
+/// mode, `127.0.0.1` allowlisted, no roots needed), with a test master
+/// key.
+pub fn local_byok() -> orrery_api::Byok {
+    let policy = orrery_llm::EgressPolicy::new(&["127.0.0.1".to_owned()], true).unwrap();
+    let client = orrery_llm::LlmClient::with_resolver(
+        policy.clone(),
+        orrery_llm::LlmConfig::default(),
+        Arc::new(orrery_llm::SystemResolver),
+        orrery_llm::Roots::Empty,
+    )
+    .unwrap();
+    orrery_api::Byok {
+        keys: Some(Arc::new(orrery_core::crypto::LocalKeyWrapper::new(
+            orrery_core::crypto::MasterKey::new(&[9; 32]).unwrap(),
+            Vec::new(),
+        ))),
+        policy,
+        client: Some(client),
     }
 }
 

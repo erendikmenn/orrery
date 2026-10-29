@@ -30,6 +30,7 @@ orrery-api.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
 orrery-ingest.workspace = true
+orrery-llm.workspace = true
 orrery-meta.workspace = true
 orrery-storage.workspace = true
 serde.workspace = true

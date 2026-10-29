@@ -367,7 +367,10 @@ async fn ingest(f: &Fixture, router: &Router) -> (RunId, RunId, RunId, RunId) {
 #[ignore = "needs containers: just test-integration"]
 async fn every_response_matches_the_contract() {
     let f = Fixture::local().await;
-    let router = f.router();
+    let router = orrery_api::router(
+        f.state(orrery_api::ApiConfig::default())
+            .with_byok(support::local_byok()),
+    );
     let (root, child, attached, otlp_run) = ingest(&f, &router).await;
     let r = Recorder {
         contract: Contract::load(),
@@ -980,6 +983,7 @@ async fn every_response_matches_the_contract() {
     datasets(&r, root, attached).await;
     experiments(&f, &r).await;
     jobs(&f, &r).await;
+    credentials(&f, &r).await;
 
     // Every operation of a later milestone answers 501.
     for operation in orrery_api::v1::operations() {
@@ -1174,6 +1178,115 @@ async fn jobs(f: &Fixture, r: &Recorder) {
         .await,
         StatusCode::CONFLICT
     );
+}
+
+/// Provider credentials and the LLM proxy, against a local fake provider.
+async fn credentials(f: &Fixture, r: &Recorder) {
+    let (get, post, patch, delete) = (Method::GET, Method::POST, Method::PATCH, Method::DELETE);
+    let addr = support::fake_provider().await;
+    let route = "/provider-credentials";
+    let body = json!({"name": "fake", "base_url": format!("http://{addr}/v1"),
+                      "default_model": "fake/model", "requests_per_minute": 60,
+                      "tokens_per_minute": 10_000, "api_key": "sk-contract"});
+    let created = r.ok(post.clone(), route, route, Some(&body)).await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        r.status(post.clone(), route, route, Some(&body)).await,
+        StatusCode::CONFLICT
+    );
+    let mut bad = body.clone();
+    bad["base_url"] = json!("http://example.com/v1");
+    assert_eq!(
+        r.status(post.clone(), route, route, Some(&bad)).await,
+        StatusCode::BAD_REQUEST
+    );
+    r.ok(get.clone(), route, route, None).await;
+    let route = "/provider-credentials/{credential_id}";
+    let uri = format!("/provider-credentials/{id}");
+    r.ok(get.clone(), route, &uri, None).await;
+    let missing = format!("/provider-credentials/{}", uuid::Uuid::now_v7());
+    assert_eq!(
+        r.status(get.clone(), route, &missing, None).await,
+        StatusCode::NOT_FOUND
+    );
+    r.ok(
+        patch.clone(),
+        route,
+        &uri,
+        Some(&json!({"name": "fake 2", "requests_per_minute": null})),
+    )
+    .await;
+    let test = "/provider-credentials/{credential_id}/test";
+    let tested = r
+        .ok(post.clone(), test, &format!("{uri}/test"), Some(&json!({})))
+        .await;
+    assert_eq!(tested["ok"], true, "{tested}");
+    let queued = r
+        .call(
+            post.clone(),
+            test,
+            &format!("{uri}/test"),
+            Some(&json!({"through_worker": true})),
+            None,
+        )
+        .await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
+
+    // The proxy, with the check's job key.
+    let token = f.pg.meta.worker_tokens().create("proxy").await.unwrap();
+    let token = token.token.expose().clone();
+    let lease = "/worker/jobs/lease";
+    let leased = r
+        .call(
+            post.clone(),
+            lease,
+            lease,
+            Some(
+                &json!({"worker_id": "w", "kinds": ["credential_check"], "max_jobs": 32,
+                         "wait_seconds": 0}),
+            ),
+            Some(&token),
+        )
+        .await;
+    let key = leased.body["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["payload"]["credential_id"] == json!(id))
+        .unwrap()["job_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let proxy = "/worker/llm/chat/completions";
+    let message = json!({"messages": [{"role": "user", "content": "Reply with the word OK."}]});
+    let answer = r
+        .call(post.clone(), proxy, proxy, Some(&message), Some(&key))
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let mut other = message.clone();
+    other["model"] = json!("other/model");
+    let answer = r
+        .call(post.clone(), proxy, proxy, Some(&other), Some(&key))
+        .await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    let answer = r
+        .call(post.clone(), proxy, proxy, Some(&message), Some(&f.key))
+        .await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+
+    // A credential the check's job no longer holds can go.
+    let second = r
+        .ok(
+            post.clone(),
+            "/provider-credentials",
+            "/provider-credentials",
+            Some(&json!({"name": "spare", "base_url": "https://example.com/v1", "api_key": "k"})),
+        )
+        .await;
+    let spare = format!("/provider-credentials/{}", second["id"].as_str().unwrap());
+    for status in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+        assert_eq!(r.status(delete.clone(), route, &spare, None).await, status);
+    }
 }
 
 /// Sends a LangSmith request (setup the contract does not cover).

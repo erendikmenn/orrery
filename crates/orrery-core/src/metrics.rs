@@ -141,6 +141,26 @@ pub struct JobStateLabels {
     pub status: &'static str,
 }
 
+/// The labels of an outbound LLM call.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct LlmCallLabels {
+    /// `proxy` (a leased job's call) or `credential_test`.
+    pub caller: &'static str,
+    /// `ok`, `provider_rate_limited`, `provider_error` (5xx),
+    /// `provider_rejected` (other 4xx), `redirected`, `rate_limited` (a
+    /// bucket had no room), `credential_unusable`, or the client's error
+    /// (`egress_denied`, `connect_failed`, `timeout`, `too_large`,
+    /// `protocol_error`, `bad_header`).
+    pub outcome: &'static str,
+}
+
+/// A caller label alone.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct CallerLabels {
+    /// `proxy` or `credential_test`.
+    pub caller: &'static str,
+}
+
 /// The labels of the build info.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct BuildLabels {
@@ -245,6 +265,11 @@ pub struct Metrics {
     /// Queued and leased jobs of every workspace, by kind and status
     /// (sampled by the worker role).
     pub queue_jobs: Family<JobStateLabels, Gauge>,
+    /// Outbound LLM calls, by caller and outcome.
+    pub llm_calls: Family<LlmCallLabels, Counter>,
+    /// Durations of outbound LLM calls that reached the provider, by
+    /// caller.
+    pub llm_call_duration: HistogramFamily<CallerLabels>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -295,6 +320,8 @@ impl Metrics {
             queue_rate_limited: Counter::default(),
             queue_job_outcomes: Family::default(),
             queue_jobs: Family::default(),
+            llm_calls: Family::default(),
+            llm_call_duration: Family::new_with_constructor(seconds),
             registry: Registry::default(),
         };
         registry.register(
@@ -494,6 +521,17 @@ impl Metrics {
             "queue_jobs",
             "Queued and leased jobs by kind and status",
             metrics.queue_jobs.clone(),
+        );
+        registry.register(
+            "llm_calls",
+            "Outbound LLM calls by caller and outcome",
+            metrics.llm_calls.clone(),
+        );
+        registry.register_with_unit(
+            "llm_call_duration",
+            "Durations of outbound LLM calls that reached the provider",
+            Unit::Seconds,
+            metrics.llm_call_duration.clone(),
         );
         Self {
             registry,

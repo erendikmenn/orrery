@@ -23,6 +23,47 @@ pub const MAX_JSON_BODY: usize = 1 << 20;
 #[derive(Clone, Copy, Debug)]
 pub struct ApiJson<T>(pub T);
 
+/// An optional JSON request body: none when the request has no body,
+/// else a body read like [`ApiJson`].
+#[derive(Clone, Copy, Debug)]
+pub struct OptionalJson<T>(pub Option<T>);
+
+impl<S, T> FromRequest<S> for OptionalJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let declared_empty = request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "0");
+        let no_type = !request.headers().contains_key(header::CONTENT_TYPE);
+        if declared_empty || no_type {
+            // A body without a content type is still refused, below, when
+            // it is not empty.
+            let bytes = axum::body::to_bytes(request.into_body(), MAX_JSON_BODY)
+                .await
+                .map_err(|_| {
+                    ApiError::new(ErrorCode::InvalidRequest, "the body could not be read")
+                })?;
+            if bytes.is_empty() {
+                return Ok(Self(None));
+            }
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedMediaType,
+                "the body must be JSON (Content-Type: application/json)",
+            ));
+        }
+        ApiJson::<T>::from_request(request, state)
+            .await
+            .map(|ApiJson(value)| Self(Some(value)))
+    }
+}
+
 /// The query string of a request.
 #[derive(Clone, Copy, Debug)]
 pub struct ApiQuery<T>(pub T);

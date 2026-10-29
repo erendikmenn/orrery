@@ -371,6 +371,45 @@ pub struct Settings {
     )]
     pub shutdown_timeout_ms: u64,
 
+    /// Hosts and networks the LLM proxy may reach although they resolve
+    /// to private or reserved addresses (comma-separated host names, IP
+    /// addresses or CIDR networks); in local mode, also reachable over
+    /// http://.
+    #[arg(
+        long,
+        env = "ORRERY_LLM_ALLOWED_HOSTS",
+        value_delimiter = ',',
+        global = true
+    )]
+    pub llm_allowed_hosts: Vec<String>,
+
+    /// LLM proxy: milliseconds a provider connection may take to open.
+    #[arg(
+        long,
+        default_value_t = 10_000,
+        env = "ORRERY_LLM_CONNECT_TIMEOUT_MS",
+        global = true
+    )]
+    pub llm_connect_timeout_ms: u64,
+
+    /// LLM proxy: milliseconds a whole provider call may take.
+    #[arg(
+        long,
+        default_value_t = 120_000,
+        env = "ORRERY_LLM_TIMEOUT_MS",
+        global = true
+    )]
+    pub llm_timeout_ms: u64,
+
+    /// LLM proxy: the largest provider response read, in bytes.
+    #[arg(
+        long,
+        default_value_t = 8 * 1024 * 1024,
+        env = "ORRERY_LLM_MAX_RESPONSE_BYTES",
+        global = true
+    )]
+    pub llm_max_response_bytes: usize,
+
     /// Ingest: runs whose identity is cached per process.
     #[arg(
         long,
@@ -419,6 +458,10 @@ pub struct Config {
     pub shutdown_timeout: Duration,
     /// Memory of the API's payload reads (`ORRERY_API_READ_BUFFER_BYTES`).
     pub api_read_buffer_bytes: usize,
+    /// The LLM proxy's egress allowlist.
+    pub llm_allowed_hosts: Vec<String>,
+    /// The LLM proxy's limits.
+    pub llm: orrery_llm::LlmConfig,
 }
 
 /// Every problem found in the settings. Messages name the setting, never
@@ -507,17 +550,8 @@ impl Settings {
             parse_blob_url(&self.blob_url),
             "ORRERY_BLOB_URL must be file://<path> or s3://<bucket>[/<prefix>]",
         );
-        let master_key = match &self.master_key {
-            Some(key) => problems.check(
-                decode_key(key.expose()).ok_or(()),
-                "ORRERY_MASTER_KEY must be 32 bytes in base64",
-            ),
-            None => None,
-        };
-        let previous_master_keys = self.previous_master_keys(&mut problems);
-        if !previous_master_keys.is_empty() && self.master_key.is_none() {
-            problems.add("ORRERY_PREVIOUS_MASTER_KEYS needs ORRERY_MASTER_KEY");
-        }
+        let (master_key, previous_master_keys) = self.master_keys(&mut problems);
+        let llm = self.llm_config(&mut problems);
 
         let auth = self.auth_mode(&mut problems);
         let url_signing_key = self.resolve_url_signing_key(&mut problems);
@@ -579,11 +613,52 @@ impl Settings {
             ingest,
             shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms),
             api_read_buffer_bytes: self.api_read_buffer_bytes,
+            llm_allowed_hosts: self.llm_allowed_hosts,
+            llm,
         })
     }
 }
 
 impl Settings {
+    /// The LLM proxy's allowlist and limits.
+    fn llm_config(&self, problems: &mut Problems) -> orrery_llm::LlmConfig {
+        if orrery_llm::EgressPolicy::new(&self.llm_allowed_hosts, false).is_err() {
+            problems.add(
+                "ORRERY_LLM_ALLOWED_HOSTS must be host names, IP addresses or CIDR networks, separated by commas",
+            );
+        }
+        if !(100..=60_000).contains(&self.llm_connect_timeout_ms) {
+            problems.add("ORRERY_LLM_CONNECT_TIMEOUT_MS must be between 100 and 60000");
+        }
+        if !(1_000..=600_000).contains(&self.llm_timeout_ms) {
+            problems.add("ORRERY_LLM_TIMEOUT_MS must be between 1000 and 600000");
+        }
+        if !(64 * 1024..=64 * 1024 * 1024).contains(&self.llm_max_response_bytes) {
+            problems.add("ORRERY_LLM_MAX_RESPONSE_BYTES must be between 65536 and 67108864");
+        }
+        orrery_llm::LlmConfig {
+            connect_timeout: Duration::from_millis(self.llm_connect_timeout_ms),
+            timeout: Duration::from_millis(self.llm_timeout_ms),
+            max_response_bytes: self.llm_max_response_bytes,
+        }
+    }
+
+    /// The master key and the earlier ones.
+    fn master_keys(&self, problems: &mut Problems) -> (Option<SecretBytes>, Vec<SecretBytes>) {
+        let master_key = match &self.master_key {
+            Some(key) => problems.check(
+                decode_key(key.expose()).ok_or(()),
+                "ORRERY_MASTER_KEY must be 32 bytes in base64",
+            ),
+            None => None,
+        };
+        let previous = self.previous_master_keys(problems);
+        if !previous.is_empty() && self.master_key.is_none() {
+            problems.add("ORRERY_PREVIOUS_MASTER_KEYS needs ORRERY_MASTER_KEY");
+        }
+        (master_key, previous)
+    }
+
     /// The earlier master keys: comma-separated base64 256-bit keys.
     fn previous_master_keys(&self, problems: &mut Problems) -> Vec<SecretBytes> {
         let Some(keys) = &self.previous_master_keys else {
@@ -1131,6 +1206,35 @@ mod tests {
             assert!(err.to_string().contains("needs ORRERY_MASTER_KEY"), "{err}");
             assert!(resolve(&[]).unwrap().key_wrapper().is_none());
         }
+    }
+
+    #[test]
+    fn the_llm_proxy_is_configurable() {
+        if std::env::vars().any(|(name, _)| name.starts_with("ORRERY_LLM_")) {
+            return;
+        }
+        let defaults = resolve(&[]).unwrap();
+        assert_eq!(defaults.llm, orrery_llm::LlmConfig::default());
+        assert!(defaults.llm_allowed_hosts.is_empty());
+        let tuned = resolve(&[
+            "--llm-allowed-hosts",
+            "gateway.internal,10.0.0.0/8",
+            "--llm-timeout-ms",
+            "5000",
+        ])
+        .unwrap();
+        assert_eq!(tuned.llm_allowed_hosts, ["gateway.internal", "10.0.0.0/8"]);
+        assert_eq!(tuned.llm.timeout, Duration::from_secs(5));
+        let err = resolve(&[
+            "--llm-allowed-hosts",
+            "bad host",
+            "--llm-connect-timeout-ms",
+            "1",
+            "--llm-max-response-bytes",
+            "1",
+        ])
+        .unwrap_err();
+        assert_eq!(err.problems.len(), 3, "{err}");
     }
 
     #[test]
