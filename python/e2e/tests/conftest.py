@@ -2,6 +2,7 @@ import os
 
 import pytest
 
+from orrery_e2e import providers
 from orrery_e2e.langsmith import clean_environment
 from orrery_e2e.secrets import SecretText
 
@@ -58,3 +59,14 @@ def auth_orrery() -> tuple[str, str, str]:
         SecretText(os.environ["ORRERY_E2E_API_KEY"]),
         SecretText(os.environ["ORRERY_E2E_URL_SIGNING_KEY"]),
     )
+
+
+@pytest.fixture
+def llm_provider(request: pytest.FixtureRequest) -> providers.Provider:
+    """Probe the next eligible provider; expose only public configuration."""
+    try:
+        provider = providers.chain.select()
+    except providers.NoProvider as error:
+        pytest.skip(str(error))
+    request.node.user_properties.append(("llm_provider", provider.name))
+    return provider
