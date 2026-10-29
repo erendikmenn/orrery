@@ -47,3 +47,25 @@ def test_minimization_reexecutes_fresh_contexts(monkeypatch):
     plan = [{"mode": "noise"}, {"mode": "setup"}, {"mode": "noise"}, {"mode": "fail"}]
     minimal = runner.minimize("http://oracle.invalid", "sequence", 1, plan, "invariant")
     assert minimal == [{"mode": "setup"}, {"mode": "fail"}]
+
+
+def test_queue_adopts_broker_lease_before_cancellation(monkeypatch):
+    from orrery_oracle_live.domains import worker
+    from orrery_oracle_live.domains.queue import QueueMachine
+
+    context = Context("http://oracle.invalid", 1)
+    machine = QueueMachine(context)
+    machine.job = {"id": "job"}
+    monkeypatch.setitem(worker._LEASES, "job", {"id": "job", "attempts": 1, "secret_role": "fake"})
+    monkeypatch.setattr(
+        context,
+        "request",
+        lambda *args, **kwargs: {"status": "cancelled", "attempts": 1, "max_attempts": 3},
+    )
+    try:
+        machine.step({"mode": "cancel"})
+        assert machine.model.status == "cancelled"
+        assert machine.model.attempts == 1
+        assert worker.pending("job") is None
+    finally:
+        context.close()

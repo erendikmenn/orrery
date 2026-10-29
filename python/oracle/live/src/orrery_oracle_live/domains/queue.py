@@ -45,8 +45,17 @@ class QueueMachine:
         self.model.max_attempts = self.job["max_attempts"]
 
     def step(self, action: dict[str, Any]) -> None:
+        with worker.synchronized():
+            self._step(action)
+
+    def _step(self, action: dict[str, Any]) -> None:
         c, model, identity = self.c, self.model, self.job["id"]
         mode = action["mode"]
+        if model.status == "queued" and (obtained := worker.pending(identity)) is not None:
+            self.leased = obtained
+            model.lease("oracle-script")
+            c.check("broker lease increments attempt", model.attempts, obtained["attempts"], 11)
+            c.hit("broker-lease")
         if model.status in ("failed", "cancelled"):
             model.transition("retry")
             c.request("POST", f"/api/v1/jobs/{identity}/retry")

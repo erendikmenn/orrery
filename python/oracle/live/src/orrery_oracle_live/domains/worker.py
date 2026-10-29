@@ -5,6 +5,8 @@ import re
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 
 from orrery_oracle.model.events import timestamp_us
@@ -12,7 +14,7 @@ from orrery_oracle.model.events import timestamp_us
 from ..stack import ROOT, environment
 from .common import Context
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _LEASES: dict[str, dict[str, Any]] = {}
 
 
@@ -93,3 +95,16 @@ def call(
         role="ORACLE_WORKER_TOKEN",
         status=status,
     )
+
+
+@contextmanager
+def synchronized() -> Iterator[None]:
+    """Serialize broker observations with queue actions, not whole sequences."""
+    with _LOCK:
+        yield
+
+
+def pending(identity: str) -> dict[str, Any] | None:
+    """Deliver a lease another concurrent request obtained for this job."""
+    with _LOCK:
+        return _LEASES.pop(identity, None)
