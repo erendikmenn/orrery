@@ -171,12 +171,18 @@ Code, comments, commit messages and repository docs are written in English.
   never mocks of those databases.
 - **Python:** pytest.
 - **UI:** vitest (Playwright later).
-- **End-to-end:** drive the real `langsmith` SDK and the OpenTelemetry SDK
-  against a running orrery and make real LLM calls through OpenRouter
-  (`https://openrouter.ai/api/v1`, key from `OPENROUTER_API_KEY`, default
-  model `anthropic/claude-haiku-5.5`, override with `ORRERY_TEST_MODEL`).
-  Keep token usage tiny. Tests that need the key must **skip cleanly** when
-  it is absent.
+- **End-to-end:** drive real SDKs against a running orrery. Real LLM calls
+  must use the shared Python/JS test provider chain: OpenAI (`OPENAI_API_KEY`,
+  `https://api.openai.com/v1`, `gpt-4.1-nano`), Anthropic (`ANTHROPIC_API_KEY`,
+  `https://api.anthropic.com/v1/`, `claude-haiku-5-5`), then OpenRouter
+  (`OPENROUTER_API_KEY`, `https://openrouter.ai/api/v1`,
+  `anthropic/claude-haiku-5.5`). Advance only on explicit exhausted quota,
+  credit or billing errors. Retry transient 429/5xx without switching.
+  `ORRERY_TEST_LLM_PROVIDER` pins the provider; `ORRERY_TEST_MODEL` overrides
+  its model. Record the provider used; skip cleanly when none is usable.
+  Keep prompts and output limits tiny, and enforce per-run usage caps.
+  Read keys from the environment at transport boundaries, never as test
+  arguments or locals that traceback diagnostics could print.
 - Prefer real verification over assumption: run the builds, tests and
   containers you claim work. Stop containers you started for verification
   when you are done.
@@ -207,8 +213,7 @@ Test conventions:
   database named `orrery_it_<uuid>` and drop it when they finish.
 - Python end-to-end tests are marked `@pytest.mark.e2e` and use the
   `orrery_endpoint` fixture; they are deselected by plain `pytest`.
-- Tests that call an LLM use the `openrouter_api_key` fixture, which skips
-  when the key is absent.
+- Tests that call an LLM must use the shared provider fixture (ADR 0008).
 
 The underlying commands, if you need to run one directly:
 
