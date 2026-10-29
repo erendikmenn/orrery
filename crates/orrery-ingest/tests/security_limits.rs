@@ -100,3 +100,112 @@ fn lim021_identity_cache_default_and_lowered_eviction() {
         assert_eq!(cache.get(workspace, newest), Some(identity));
     }
 }
+
+#[tokio::test]
+async fn lim010_lowered_idle_and_total_deadlines_release_reservations() {
+    check_body_deadline(Duration::from_millis(30), Duration::from_millis(120), true).await;
+    check_body_deadline(Duration::from_millis(30), Duration::from_millis(120), false).await;
+}
+
+#[tokio::test]
+#[ignore = "wall clock default 30/120/300 seconds: just security limits"]
+async fn lim010_default_idle_total_and_example_deadlines_release_reservations() {
+    // Independent requests run together; none holds more than 1 MiB.
+    tokio::join!(
+        check_body_deadline(Duration::from_secs(30), Duration::from_secs(120), true),
+        check_body_deadline(Duration::from_secs(30), Duration::from_secs(120), false),
+        check_body_deadline(Duration::from_secs(30), Duration::from_secs(300), false),
+    );
+}
+
+#[allow(clippy::unwrap_used)]
+async fn check_body_deadline(idle: Duration, total: Duration, stall: bool) {
+    use bytes::Bytes;
+    use futures_util::{StreamExt as _, stream};
+    use orrery_ingest::body::{BodyLimits, read_raw};
+    let budget = MemoryBudget::new(1 << 20, Duration::from_millis(10));
+    let mut reservation = budget.reservation();
+    let stream = stream::unfold(0, move |i| async move {
+        if i > 0 {
+            tokio::time::sleep(if stall { idle * 2 } else { idle / 4 }).await;
+        }
+        Some((Ok::<_, std::io::Error>(Bytes::from_static(b" ")), i + 1))
+    });
+    let limits = BodyLimits {
+        idle_timeout: idle,
+        read_timeout: total,
+        ..BodyLimits::default()
+    };
+    let start = Instant::now();
+    assert!(matches!(
+        read_raw(stream.boxed(), None, limits, &mut reservation).await,
+        Err(IngestError::BodyStalled)
+    ));
+    assert!(start.elapsed() >= if stall { idle } else { total });
+    drop(reservation);
+    assert_eq!(budget.available(), 1 << 20);
+    // A complete body on the allowed side still succeeds after the rejection.
+    let mut reservation = budget.reservation();
+    let complete = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))]);
+    assert_eq!(
+        read_raw(complete, None, limits, &mut reservation)
+            .await
+            .unwrap(),
+        b"{}"[..]
+    );
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)] // Synthetic workspace for a pure bounded queue.
+fn lim022_deferred_event_exact_bytes_and_one_over_default_and_lowered() {
+    use orrery_core::ids::{EventId, RequestId, WorkspaceScope};
+    use orrery_core::run::{EventKind, EventSource, Payload, RunEvent, RunFields, RunIdentity};
+    use orrery_ingest::deferred::{DEFER_WINDOW, DeferredEvent, DeferredQueue};
+    assert_eq!(DEFER_WINDOW, Duration::from_secs(60));
+    for max_bytes in [64 << 20, 4096] {
+        let workspace_id = WorkspaceId::new_v7();
+        let scope = WorkspaceScope::new(workspace_id);
+        let request_id = RequestId::new_v7();
+        let event = DeferredEvent {
+            scope,
+            event: RunEvent {
+                identity: RunIdentity {
+                    workspace_id,
+                    project_id: ProjectId::new_v7(),
+                    trace_id: TraceId::new_v7(),
+                    run_id: RunId::new_v7(),
+                    start_time: Timestamp::now(),
+                },
+                event_id: EventId::derive(request_id, 0),
+                request_id,
+                seq: 1,
+                event_time: Timestamp::now(),
+                received_at: Timestamp::now(),
+                kind: EventKind::End,
+                source: EventSource::Langsmith,
+                fields: RunFields {
+                    outputs: Some(Payload::inline("a".repeat(max_bytes - 640))),
+                    ..RunFields::default()
+                },
+            },
+            attachments: vec![],
+        };
+        assert_eq!(event.bytes(), max_bytes);
+        let queue = DeferredQueue::new(max_bytes);
+        assert!(queue.push(vec![event.clone()]).is_empty());
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.push(vec![event.clone()]).len(), 1);
+        assert_eq!(
+            queue.len(),
+            1,
+            "overflow cannot replace an already deferred event"
+        );
+        assert_eq!(queue.take()[0].event, event.event);
+        let mut over = event.clone();
+        over.event.fields.outputs = Some(Payload::inline("a".repeat(max_bytes - 639)));
+        assert_eq!(over.bytes(), max_bytes + 1);
+        assert_eq!(queue.push(vec![over]).len(), 1);
+        assert!(queue.is_empty());
+        assert!(queue.push(vec![event]).is_empty());
+    }
+}
