@@ -59,6 +59,12 @@ class LeaseEndedError(FatalError):
     """The job's lease ended while it called the model."""
 
 
+class ProviderRefusedError(FatalError):
+    """The provider refused the request (a 422 from the proxy naming the
+    provider's status): another attempt with the same request will not
+    help, another request may."""
+
+
 def _retry_after(response: httpx.Response) -> float | None:
     value = response.headers.get("retry-after")
     try:
@@ -73,6 +79,16 @@ def _code(response: httpx.Response) -> str:
     except (ValueError, AttributeError):
         return "unknown"
     return str(error.get("code", "unknown")) if isinstance(error, dict) else "unknown"
+
+
+def _provider_status(response: httpx.Response) -> int | None:
+    """The provider's status a 422 names, when the provider refused."""
+    try:
+        details = response.json()["error"]["details"]
+        status = details.get("provider_status")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return status if isinstance(status, int) else None
 
 
 class ProxyProvider:
@@ -116,6 +132,8 @@ class ProxyProvider:
             raise RetryableError(message, _retry_after(response))
         if status == 401:
             raise LeaseEndedError(message)
+        if status == 422 and (provider := _provider_status(response)) is not None:
+            raise ProviderRefusedError(f"{message}; the provider answered {provider}")
         raise FatalError(message)
 
     @staticmethod

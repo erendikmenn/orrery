@@ -2,8 +2,8 @@
 
 A handler takes the job's :class:`JobContext` and returns the job's result
 (a JSON object of the kind's result schema), or raises a
-:class:`~orrery_worker.jobs.JobError`. Later kinds (``evaluate_run``,
-``run_experiment_target``) register here the same way; a worker leases
+:class:`~orrery_worker.jobs.JobError`. Later kinds
+(``run_experiment_target``) register here the same way; a worker leases
 only the kinds it has handlers for.
 """
 
@@ -28,6 +28,9 @@ class JobContext:
     job: LeasedJob
     llm: LLMProvider
     api: httpx.AsyncClient
+    url: str
+    """orrery's base URL (the LangSmith-compatible API is under
+    ``/langsmith``)."""
 
 
 Handler = Callable[[JobContext], Awaitable[dict[str, Any]]]

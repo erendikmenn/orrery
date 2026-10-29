@@ -27,5 +27,5 @@ def test_kinds_register_once_as_identifiers() -> None:
             registry.register(bad, handler)
 
 
-def test_the_default_registry_runs_credential_checks() -> None:
-    assert default_registry().kinds == ["credential_check"]
+def test_the_default_registry_runs_credential_checks_and_evaluations() -> None:
+    assert default_registry().kinds == ["credential_check", "evaluate_run"]

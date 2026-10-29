@@ -3,7 +3,7 @@ import pytest
 from fake_orrery import JOB_KEY
 
 from orrery_worker.jobs import FatalError, RetryableError
-from orrery_worker.llm import LeaseEndedError, ProxyProvider
+from orrery_worker.llm import LeaseEndedError, ProviderRefusedError, ProxyProvider
 
 # Async tests run on asyncio through anyio's pytest plugin (httpx's
 # dependency), so the suite needs no async test plugin of its own.
@@ -82,3 +82,20 @@ async def test_timeouts_retry_and_garbage_does_not() -> None:
 
     with pytest.raises(FatalError, match="not a chat completion"):
         await provider(garbage).chat([{"role": "user", "content": "hi"}])
+
+
+async def test_a_provider_refusal_is_told_apart_from_other_refusals() -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        body = {"error": {"code": "unprocessable", "message": "x"}}
+        if b"json_schema" in request.content:
+            body["error"]["details"] = {"provider_status": 400}
+        return httpx.Response(422, json=body)
+
+    with pytest.raises(ProviderRefusedError) as raised:
+        await provider(refused).chat(
+            [{"role": "user", "content": "hi"}], response_format={"type": "json_schema"}
+        )
+    assert "400" in str(raised.value)
+    with pytest.raises(FatalError) as other:
+        await provider(refused).chat([{"role": "user", "content": "hi"}])
+    assert not isinstance(other.value, ProviderRefusedError)

@@ -1,0 +1,240 @@
+"""``evaluate_run``: one run, one evaluator (docs/architecture.md
+section 5.4, ADR 0016).
+
+The job reads the evaluator revision its payload names (or the
+definition a dry run carries), the run and its reference example with its
+job key; runs the judge through the LLM proxy or the code in its sandbox;
+ingests the execution's run tree into the ``evaluators`` project; writes
+one feedback entry per result on the run (its id the job's deterministic
+one, so a retry overwrites, its ``source_run_id`` the evaluator run); and
+returns the feedback ids and the evaluator run.
+
+Evaluator errors become error feedback on every key and fail the job
+without a retry; transient failures are retried, and on the job's last
+attempt they are written as error feedback too. A dry run writes no
+feedback and returns what it would have written, evaluator errors
+included.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import logging
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from orrery_worker.evaluators.judge import run_judge
+from orrery_worker.evaluators.results import EvaluatorError, FeedbackResult, errors_for, from_code
+from orrery_worker.evaluators.sandbox import run_code
+from orrery_worker.job_api import JobApi
+from orrery_worker.jobs import FatalError, JobError, RetryableError
+from orrery_worker.llm import ProviderRefusedError
+from orrery_worker.tracing import EvaluatorTrace, TracingLLM, now
+
+if TYPE_CHECKING:
+    from orrery_worker.registry import JobContext
+
+log = logging.getLogger("orrery_worker.evaluate_run")
+
+#: The kinds this worker evaluates with (decision evaluators come later,
+#: docs/architecture.md section 16.2).
+KINDS = ("llm_judge", "code")
+
+
+@dataclass(frozen=True)
+class Evaluator:
+    """The evaluator definition a job evaluates with."""
+
+    id: str | None
+    revision: int | None
+    name: str
+    kind: str
+    config: dict[str, Any]
+    feedback_keys: list[str]
+
+
+async def _evaluator(api: JobApi, reference: dict[str, Any]) -> Evaluator:
+    definition = reference.get("definition")
+    if isinstance(definition, dict):
+        return Evaluator(
+            id=None,
+            revision=None,
+            name=str(definition["name"]),
+            kind=str(definition["kind"]),
+            config=json.loads(definition["config_json"]),
+            feedback_keys=[str(k) for k in definition["feedback_keys"]],
+        )
+    revision = await api.evaluator(str(reference["id"]), int(reference["revision"]))
+    return Evaluator(
+        id=str(revision["evaluator_id"]),
+        revision=int(revision["revision"]),
+        name=str(revision["name"]),
+        kind=str(revision["kind"]),
+        config=dict(revision["config"]),
+        feedback_keys=[str(k) for k in revision["feedback_keys"]],
+    )
+
+
+def _context(run: dict[str, Any], example: dict[str, Any] | None) -> dict[str, Any]:
+    """The template roots: a root without a value is absent."""
+    context: dict[str, Any] = {"metadata": run.get("metadata") or {}}
+    if run.get("inputs") is not None:
+        context["inputs"] = run["inputs"]
+    if run.get("outputs") is not None:
+        context["outputs"] = run["outputs"]
+    if example is not None and example.get("outputs") is not None:
+        context["reference_outputs"] = example["outputs"]
+    return context
+
+
+async def _execute(
+    evaluator: Evaluator,
+    run: dict[str, Any],
+    example: dict[str, Any] | None,
+    llm: TracingLLM,
+) -> list[FeedbackResult]:
+    config = evaluator.config
+    if evaluator.kind == "llm_judge":
+        try:
+            return await run_judge(config, _context(run, example), llm)
+        except ProviderRefusedError as error:
+            raise EvaluatorError(
+                "the provider refused the judge's request", f"The provider refused: {error}"
+            ) from None
+    if evaluator.kind == "code":
+        result = await run_code(
+            str(config["source"]),
+            run,
+            example,
+            timeout_seconds=int(config.get("timeout_seconds", 30)),
+            memory_mb=int(config.get("memory_mb", 512)),
+        )
+        return from_code(result, evaluator.feedback_keys)
+    raise FatalError(f"this worker does not run {evaluator.kind} evaluators")
+
+
+def _feedback_body(
+    result: FeedbackResult,
+    target: dict[str, Any],
+    evaluator_run: str,
+    evaluator: Evaluator,
+    payload: dict[str, Any],
+    job_id: str,
+) -> dict[str, Any]:
+    extra: dict[str, Any] = {
+        "evaluator": {"id": evaluator.id, "revision": evaluator.revision, "name": evaluator.name},
+        "job_id": job_id,
+    }
+    if payload.get("rule_id"):
+        extra["rule_id"] = payload["rule_id"]
+    if result.is_error:
+        extra["error"] = True
+    body: dict[str, Any] = {
+        "run_id": target["id"],
+        "trace_id": target["trace_id"],
+        "project_id": target["project_id"],
+        "key": result.key,
+        "source_run_id": evaluator_run,
+        "extra": extra,
+    }
+    if result.score is not None:
+        body["score"] = result.score
+    if result.value is not None:
+        body["value"] = result.value
+    if result.comment is not None:
+        body["comment"] = result.comment
+    return body
+
+
+async def evaluate_run(ctx: JobContext) -> dict[str, Any]:
+    """Runs the job; the result is ``EvaluateRunResult``."""
+    try:
+        return await _evaluate_run(ctx)
+    except EvaluatorError as error:
+        # One raised outside the evaluation itself (the evaluator is gone,
+        # orrery refused the feedback): the job fails, without a retry.
+        raise FatalError(f"evaluator error: {error.public}") from None
+
+
+async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
+    job = ctx.job
+    payload = job.payload
+    api = JobApi(ctx.api, ctx.url)
+    target: dict[str, Any] = payload["run"]
+    evaluator_run = str(payload["evaluator_run_id"])
+    dry_run = bool(payload.get("dry_run"))
+    started = job.first_leased_at or now()
+
+    evaluator = await _evaluator(api, payload["evaluator"])
+    trace = EvaluatorTrace(
+        run_id=evaluator_run,
+        name=evaluator.name,
+        started=started.astimezone(datetime.UTC),
+        project=str(payload.get("evaluators_project") or "evaluators"),
+        metadata={
+            "orrery_job_id": job.id,
+            "orrery_evaluator_id": evaluator.id,
+            "orrery_evaluator_revision": evaluator.revision,
+            "orrery_rule_id": payload.get("rule_id"),
+            "target_run_id": target["id"],
+            "experiment": payload.get("experiment_id"),
+            "dry_run": dry_run,
+        },
+        inputs={"run_id": target["id"], "trace_id": target["trace_id"]},
+        model=evaluator.config.get("model") if evaluator.kind == "llm_judge" else None,
+    )
+    example_ref = payload.get("example")
+    if isinstance(example_ref, dict):
+        trace.inputs["example_id"] = example_ref["id"]
+        trace.metadata["reference_example_id"] = example_ref["id"]
+
+    results: list[FeedbackResult] = []
+    error: EvaluatorError | None = None
+    transient: JobError | None = None
+    try:
+        run = await api.run(str(target["id"]), str(target["trace_id"]))
+        example = None
+        if isinstance(example_ref, dict):
+            example = await api.example(
+                str(example_ref["dataset_id"]), str(example_ref["id"]), example_ref.get("version")
+            )
+        results = await _execute(evaluator, run, example, TracingLLM(ctx.llm, trace))
+    except EvaluatorError as failure:
+        error = failure
+    except RetryableError as failure:
+        if job.attempt < job.max_attempts or dry_run:
+            transient = failure
+        else:
+            # The last attempt: the run gets error feedback after all.
+            error = EvaluatorError(f"evaluator unavailable: {failure}", str(failure))
+            transient = failure
+
+    if error is not None:
+        results = errors_for(evaluator.feedback_keys, error)
+    outputs = {"results": [result.preview() for result in results]} if results else None
+    trace_error = error.detail if error is not None else (str(transient) if transient else None)
+    posts, patches = trace.batch(outputs, trace_error)
+    await api.ingest(posts, patches)
+    if transient is not None and error is None:
+        raise transient
+
+    if dry_run:
+        return {
+            "feedback_ids": [],
+            "evaluator_run_id": evaluator_run,
+            "feedback": [result.preview() for result in results],
+        }
+    ids = [
+        await api.feedback(
+            _feedback_body(result, target, evaluator_run, evaluator, payload, job.id)
+        )
+        for result in results
+    ]
+    if error is not None:
+        log.info(
+            "evaluator error",
+            extra={"job_id": job.id, "error": error.public, "feedback": len(ids)},
+        )
+        raise FatalError(f"evaluator error: {error.public}")
+    return {"feedback_ids": ids, "evaluator_run_id": evaluator_run}

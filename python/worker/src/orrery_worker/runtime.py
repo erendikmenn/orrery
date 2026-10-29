@@ -190,6 +190,7 @@ class Worker:
             job=job,
             llm=ProxyProvider(self.http, self.settings.llm_base_url, job.job_key),
             api=api,
+            url=self.settings.url,
         )
         work = asyncio.ensure_future(handler(context))
         heartbeat = asyncio.ensure_future(self._heartbeat(job, work))

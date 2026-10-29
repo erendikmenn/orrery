@@ -32,6 +32,14 @@ create a token with `orrery admin create-worker-token --name <fleet>`.
 | `ORRERY_WORKER_LOG_FORMAT` | `text` | `text` or `json` (stderr) |
 
 Job kinds register their handlers on a `Registry`
-(`orrery_worker.registry`); this package runs `credential_check`. Logs
-carry job ids, kinds, attempts and outcomes, never payloads, prompts,
-completions or keys.
+(`orrery_worker.registry`); this package runs `credential_check` and
+`evaluate_run` (`orrery_worker.kinds.evaluate_run`,
+`docs/adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md`): it
+reads the evaluator revision, the run and its reference example with the
+job's key, runs an LLM-as-judge through the proxy
+(`orrery_worker.evaluators.judge`) or Python code in a separate
+`python -I` process with an empty environment, a temporary directory and
+CPU, memory, file and wall-clock limits (`orrery_worker.evaluators.sandbox`;
+not a security boundary), traces the execution into the `evaluators`
+project and writes the feedback. Logs carry job ids, kinds, attempts and
+outcomes, never payloads, prompts, completions or keys.

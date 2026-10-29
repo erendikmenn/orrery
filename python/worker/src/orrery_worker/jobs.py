@@ -45,11 +45,18 @@ class LeasedJob:
     locked_until: datetime.datetime | None
     job_key: str = field(repr=False)
     """The job key: a bearer secret for this lease. Never log it."""
+    max_attempts: int = 1
+    """The leases the job may have: the lease is its last when ``attempt``
+    reaches it."""
+    first_leased_at: datetime.datetime | None = None
+    """When the job was first leased (every attempt's evaluator run starts
+    then)."""
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> LeasedJob:
         """A job of the ``LeasedJob`` schema."""
         locked = data.get("locked_until")
+        first = data.get("first_leased_at")
         return cls(
             id=str(data["id"]),
             workspace_id=str(data["workspace_id"]),
@@ -59,4 +66,6 @@ class LeasedJob:
             idempotency_key=str(data["idempotency_key"]),
             locked_until=datetime.datetime.fromisoformat(locked) if locked else None,
             job_key=str(data["job_key"]),
+            max_attempts=int(data.get("max_attempts") or 1),
+            first_leased_at=datetime.datetime.fromisoformat(first) if first else None,
         )
