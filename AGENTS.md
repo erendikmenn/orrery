@@ -119,8 +119,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 - `type` is one of `feat`, `fix`, `refactor`, `test`, `docs`, `build`,
   `chore`, `ci`, `perf`.
-- The message **always** ends with a blank line followed by exactly the
-  `Co-Authored-By` trailer shown above.
+- The message **always** ends with a blank line followed by exactly one
+  `Co-Authored-By` trailer naming the agent that wrote the change: the
+  Claude trailer shown above, or, for a change written by OpenAI Codex,
+  exactly `Co-Authored-By: Codex <noreply@openai.com>`. Claude coordinates
+  and reviews; Codex implements most changes.
 - Use `git commit -F <file>` or a heredoc so the trailer is exact.
 
 ### Staging
