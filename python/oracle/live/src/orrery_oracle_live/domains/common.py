@@ -30,6 +30,7 @@ class Context:
         self.log: list[Any] = []
         self.checks: list[LayerCheck] = []
         self.coverage: dict[str, int] = {}
+        self.known: set[str] = set()
         self.secrets: set[str] = set()
         self.project = ""
         self.run_id = str(UUID(int=self.random.getrandbits(128), version=4))
@@ -40,6 +41,14 @@ class Context:
         self.checks.append(check)
         if check.status == "fail":
             raise Divergence(check)
+
+    def known_check(self, finding: str, label: str, expected: Any, actual: Any, layer: int) -> None:
+        """Record a narrowly selected known divergence without suppressing other checks."""
+        check = compare(layer, expected, actual, note=f"{finding}: {label}")
+        self.checks.append(check)
+        if check.status == "fail":
+            self.known.add(finding)
+            self.hit("known-" + finding)
 
     def hit(self, name: str) -> None:
         self.coverage[name] = self.coverage.get(name, 0) + 1

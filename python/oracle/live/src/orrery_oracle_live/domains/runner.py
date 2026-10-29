@@ -2,6 +2,7 @@
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import re
 import subprocess
@@ -98,6 +99,14 @@ def main() -> None:
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--minimize", action="store_true")
     args = parser.parse_args()
+    if args.sequences < 1 or args.workers < 1:
+        parser.error("sequences and workers must be positive")
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    if dirty:
+        parser.error("campaign runs require a clean committed tree")
+    binary_hash = hashlib.sha256((ROOT / "target/debug/orrery").read_bytes()).hexdigest()
     args.output.mkdir(parents=True, exist_ok=True)
     commit = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True
@@ -120,20 +129,33 @@ def main() -> None:
         return c, failure, plan
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for c, failure, plan in pool.map(run, range(args.sequences)):
+        # Bound retained Context/oplog memory even when an early sequence is slow.
+        window = min(args.workers * 2, args.sequences)
+        indices = iter(range(window, args.sequences))
+        pending = {pool.submit(run, i) for i in range(window)}
+        while pending:
+            finished, pending = concurrent.futures.wait(
+                pending, return_when=concurrent.futures.FIRST_COMPLETED
+            )
+            future = finished.pop()
+            pending.update(finished)
+            if (index := next(indices, None)) is not None:
+                pending.add(pool.submit(run, index))
+            c, failure, plan = future.result()
             totals["sequences"] += 1
             totals["requests"] += len(c.log)
             totals["checks"] += len(c.checks)
-            totals["failed" if failure else "passed"] += 1
+            totals["failed" if failure else "known_divergence" if c.known else "passed"] += 1
             coverage.update(c.coverage)
             record = {
                 "seed": c.seed,
                 "failure": failure,
+                "known_findings": sorted(c.known),
                 "requests": len(c.log),
                 "checks": len(c.checks),
             }
             records.append(record)
-            if failure:
+            if failure or c.known:
                 directory = args.output / str(c.seed)
                 directory.mkdir(exist_ok=True)
                 (directory / "oplog.jsonl").write_text(
@@ -144,7 +166,7 @@ def main() -> None:
                 )
                 report = TraceReport(
                     args.machine,
-                    failure,
+                    failure or ", ".join(sorted(c.known)),
                     c.log,
                     tuple(c.checks),
                     (
@@ -162,7 +184,7 @@ def main() -> None:
                     json.dumps(report.to_json(), indent=2) + "\n"
                 )
                 (directory / "trace-report.html").write_text(render_html(report))
-                if failure not in signatures:
+                if failure and failure not in signatures:
                     shortest = (
                         minimize(args.endpoint, args.machine, c.seed, plan, failure)
                         if args.minimize
@@ -179,6 +201,12 @@ def main() -> None:
             summary = {
                 "machine": args.machine,
                 "commit": commit,
+                "provenance": {
+                    "clean_tree_at_start": True,
+                    "binary_sha256": binary_hash,
+                    "workers": args.workers,
+                    "stack": "orrery-w3",
+                },
                 "seed": args.seed,
                 "steps": args.steps,
                 "counts": dict(totals),
@@ -188,7 +216,12 @@ def main() -> None:
                 "sequences": records,
                 "unchecked": ["archive", "SQL rows", "metrics", "replay", "logs"],
             }
-            (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+            if totals["sequences"] % 25 == 0 or totals["sequences"] == args.sequences:
+                (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    summary["provenance"]["clean_tree_at_end"] = not subprocess.run(
+        ["git", "status", "--porcelain"], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps({k: v for k, v in summary.items() if k != "sequences"}), flush=True)
     if totals["failed"]:
         raise SystemExit(1)

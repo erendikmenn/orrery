@@ -69,3 +69,19 @@ def test_queue_adopts_broker_lease_before_cancellation(monkeypatch):
         assert worker.pending("job") is None
     finally:
         context.close()
+
+
+def test_known_timestamp_does_not_mask_a_score_failure():
+    import pytest
+    from orrery_oracle_live.domains.common import Divergence
+
+    context = Context("http://oracle.invalid", 1)
+    try:
+        context.known_check("F-007", "created_at", "original", "recreated", 6)
+        assert context.known == {"F-007"}
+        assert context.checks[-1].status == "fail"
+        with pytest.raises(Divergence, match="score"):
+            context.check("score", 1, 0)
+        assert len(context.checks) == 2
+    finally:
+        context.close()

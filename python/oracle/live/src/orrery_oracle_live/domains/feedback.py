@@ -15,7 +15,7 @@ class FeedbackMachine:
     def __init__(self, context: Context):
         self.c = context
         self.model = FeedbackModel()
-        self.identities: list[str] = []
+        self.recreated: set[str] = set()
 
     def setup(self) -> None:
         self.c.setup(self.name, run=True)
@@ -44,6 +44,8 @@ class FeedbackMachine:
                 c.request("POST", base + "/feedback", payload, status=invalid)
                 c.hit("config-rejection-" + base)
             else:
+                if identity in model.deleted:
+                    self.recreated.add(identity)
                 answer = c.request("POST", base + "/feedback", payload, status=create_status)
                 model.create(
                     {**payload, "project_id": c.project, "target": "run"},
@@ -74,7 +76,23 @@ class FeedbackMachine:
         for row in expected:
             for base in ("/api/v1", "/langsmith"):
                 actual = c.request("GET", base + "/feedback/" + str(row["id"]))
-                fields = ("id", "run_id", "key", "score", "value", "comment", "created_at")
+                fields = ("id", "run_id", "key", "score", "value", "comment")
+                layer = 7 if base == "/langsmith" else 6
+                if str(row["id"]) in self.recreated:
+                    c.known_check(
+                        "F-007",
+                        "recreated feedback created_at " + base,
+                        row["created_at"],
+                        actual["created_at"],
+                        layer,
+                    )
+                else:
+                    c.check(
+                        "feedback created_at " + base,
+                        row["created_at"],
+                        actual["created_at"],
+                        layer,
+                    )
                 c.check(
                     "feedback content " + base,
                     {f: row.get(f) for f in fields},
