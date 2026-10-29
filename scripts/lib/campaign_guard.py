@@ -1,0 +1,140 @@
+"""Private stdlib implementation of the shell campaign preflight; no secret output."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import random
+import re
+import shutil
+import socket
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from urllib.parse import urlsplit
+
+MIN_FREE_BYTES = 80 * 1024**3
+PORT_VARIABLES = (
+    "ORRERY_HTTP_PORT",
+    "ORRERY_GRPC_PORT",
+    "ORRERY_CLICKHOUSE_HTTP_PORT",
+    "ORRERY_CLICKHOUSE_NATIVE_PORT",
+    "ORRERY_POSTGRES_PORT",
+    "ORRERY_S3_PORT",
+)
+
+
+class GuardError(Exception):
+    """A safe, deliberately value-free preflight diagnostic."""
+
+
+def check_project(project: str) -> None:
+    if not re.fullmatch(r"orrery-campaign-[a-z0-9][a-z0-9_-]*-[0-9]+", project):
+        raise GuardError("COMPOSE_PROJECT_NAME must be orrery-campaign-<suite>-<n>")
+
+
+def check_disk(path: Path) -> None:
+    if shutil.disk_usage(path).free < MIN_FREE_BYTES:
+        raise GuardError("campaign filesystem has less than 80 GiB free")
+
+
+def parse_port(value: str, name: str) -> int:
+    if (
+        len(value) != 5
+        or not value.isascii()
+        or not value.isdecimal()
+        or not 30000 <= int(value) <= 39999
+    ):
+        raise GuardError(f"{name} must be an integer in 30000..39999")
+    return int(value)
+
+
+def check_urls(env: Mapping[str, str], ports: list[int]) -> None:
+    """Refuse inherited URLs/listeners pointing outside the checked host ports."""
+    for name, position in (
+        ("ORRERY_ENDPOINT", 0),
+        ("ORRERY_CLICKHOUSE_URL", 2),
+        ("ORRERY_DATABASE_URL", 4),
+        ("AWS_ENDPOINT_URL", 5),
+        ("ORRERY_TEST_S3_URL", 5),
+    ):
+        if env.get(name):
+            try:
+                parsed = urlsplit(env[name])
+                valid = parsed.hostname == "127.0.0.1" and parsed.port == ports[position]
+            except ValueError:
+                valid = False
+            if not valid:
+                raise GuardError(f"{name} must use 127.0.0.1 and its selected campaign port")
+    for name, position in (("ORRERY_LISTEN", 0), ("ORRERY_OTLP_GRPC_LISTEN", 1)):
+        if env.get(name) and env[name] != f"127.0.0.1:{ports[position]}":
+            raise GuardError(f"{name} must use 127.0.0.1 and its selected campaign port")
+
+
+def allocate_ports(env: Mapping[str, str]) -> list[int]:
+    """Hold all probes until every port is checked; allocation is still advisory."""
+    explicit = {name: parse_port(env[name], name) for name in PORT_VARIABLES if env.get(name)}
+    extra_ports = [
+        parse_port(raw, "ORRERY_CAMPAIGN_REQUIRED_PORTS")
+        for raw in env.get("ORRERY_CAMPAIGN_REQUIRED_PORTS", "").replace(",", " ").split()
+    ]
+    reserved = [*explicit.values(), *extra_ports]
+    if len(reserved) != len(set(reserved)):
+        raise GuardError("required campaign ports must be distinct")
+    selected: list[int] = []
+    with contextlib.ExitStack() as stack:
+        candidates = [port for port in range(30000, 40000) if port not in reserved]
+        random.SystemRandom().shuffle(candidates)
+        for name in PORT_VARIABLES:
+            requested = explicit.get(name)
+            options = [requested] if requested is not None else candidates
+            for port in options:
+                if port in selected:
+                    if requested:
+                        raise GuardError("required campaign ports must be distinct")
+                    continue
+                probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                try:
+                    # Wildcard detects listeners on any IPv4 interface, not only loopback.
+                    probe.bind(("0.0.0.0", port))
+                except OSError:
+                    probe.close()
+                    if requested:
+                        raise GuardError(f"{name} is unavailable") from None
+                    continue
+                stack.enter_context(probe)
+                selected.append(port)
+                break
+            else:
+                raise GuardError("no free campaign TCP ports in 30000..39999")
+        for port in extra_ports:
+            if port in selected:
+                raise GuardError("required campaign ports must be distinct")
+            probe = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            try:
+                probe.bind(("0.0.0.0", port))
+            except OSError:
+                raise GuardError("an additional required campaign port is unavailable") from None
+            selected.append(port)
+        check_urls(env, selected)
+    return selected[: len(PORT_VARIABLES)]
+
+
+def main() -> int:
+    try:
+        check_project(os.environ.get("COMPOSE_PROJECT_NAME", ""))
+        check_disk(Path(os.environ.get("ORRERY_CAMPAIGN_DISK_PATH", ".")))
+        print(" ".join(map(str, allocate_ports(os.environ))))
+    except (GuardError, OSError):
+        # OS errors can contain file paths; never interpolate arbitrary environment values.
+        error = sys.exception()
+        message = (
+            str(error) if isinstance(error, GuardError) else "cannot inspect campaign filesystem"
+        )
+        print(f"campaign guard: {message}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
