@@ -1130,6 +1130,13 @@ deprecated), `POST /sessions/{id}/insights`.
 
 ## 9. Reading runs (P1)
 
+Every trace-store read has a monotonic deadline (default three seconds,
+`ORRERY_TRACE_READ_TIMEOUT_MS`), including time waiting for read capacity.
+Expiry returns 503 with `Retry-After: 1`, including when ClickHouse accepts a
+connection but stops answering. The same rule applies to native `/api/v1`
+trace-store reads. This is a per-storage-operation limit, not a total HTTP
+request budget for multiple dependencies.
+
 Missing and foreign project IDs in a run query's `session` list contribute no
 runs. Mixed lists return only accessible projects; if none are accessible the
 result is empty. Missing and foreign IDs are indistinguishable.

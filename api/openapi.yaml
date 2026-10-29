@@ -53,6 +53,11 @@ info:
       on the last page. Cursors are opaque.
     - **Time.** Timestamps are RFC 3339 strings in UTC with microsecond
       precision. Durations are milliseconds.
+    - **Trace-store read deadline.** Each storage read, including waiting for
+      read capacity, has a three-second default monotonic deadline configured
+      by `ORRERY_TRACE_READ_TIMEOUT_MS`. Expiry returns 503 (`unavailable`)
+      with `Retry-After: 1`, even if ClickHouse accepts connections but does
+      not answer. This bounds each storage operation, not the whole HTTP request.
     - **Updates.** `PATCH` bodies follow JSON Merge Patch (RFC 7396): an
       omitted field is unchanged, an explicit `null` clears a nullable field.
     - **Errors.** Non-2xx responses have an `Error` body. Besides the
