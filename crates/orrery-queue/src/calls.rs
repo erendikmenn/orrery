@@ -53,9 +53,10 @@ impl JobQueue {
         } else if !row.rate_limit_keys.is_empty() {
             let mut locked = buckets::lock(&mut tx, &row.rate_limit_keys).await?;
             if !locked.is_empty() {
-                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
-                    .fetch_one(&mut *tx)
-                    .await?;
+                let now: chrono::DateTime<chrono::Utc> =
+                    sqlx::query_scalar("SELECT clock_timestamp()")
+                        .fetch_one(&mut *tx)
+                        .await?;
                 let now = Timestamp::from_micros(now.timestamp_micros());
                 if let Err(retry_after) =
                     buckets::take_all(&mut locked, &row.rate_limit_keys, units, now)
@@ -108,9 +109,10 @@ impl JobQueue {
         {
             let mut locked = buckets::lock(&mut tx, &reservation.keys).await?;
             if !locked.is_empty() {
-                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
-                    .fetch_one(&mut *tx)
-                    .await?;
+                let now: chrono::DateTime<chrono::Utc> =
+                    sqlx::query_scalar("SELECT clock_timestamp()")
+                        .fetch_one(&mut *tx)
+                        .await?;
                 let now = Timestamp::from_micros(now.timestamp_micros());
                 buckets::adjust_all(
                     &mut locked,

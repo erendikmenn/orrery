@@ -602,7 +602,7 @@ impl TokenBucket {
         let needed = amount.min(self.capacity);
         if level + 1e-9 >= needed {
             self.tokens = level - amount;
-            self.updated_at = now;
+            self.updated_at = self.updated_at.max(now);
             return Ok(());
         }
         let missing = needed - level;
@@ -620,13 +620,34 @@ impl TokenBucket {
     /// after the fact), never past the capacity.
     pub fn adjust(&mut self, amount: f64, now: Timestamp) {
         self.tokens = (self.level(now) + amount).min(self.capacity);
-        self.updated_at = now;
+        self.updated_at = self.updated_at.max(now);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_clock_readings_never_refill_the_same_interval_twice() {
+        let recent = Timestamp::from_micros(2_000_000);
+        let stale = Timestamp::from_micros(0);
+        for refund in [false, true] {
+            let mut bucket = TokenBucket {
+                capacity: 100.0,
+                refill_per_second: 10.0,
+                tokens: 50.0,
+                updated_at: recent,
+            };
+            if refund {
+                bucket.adjust(-10.0, stale);
+            } else {
+                bucket.take(10.0, stale).unwrap();
+            }
+            assert_eq!(bucket.updated_at, recent);
+            assert!((bucket.level(recent) - 40.0).abs() < 1e-9);
+        }
+    }
 
     #[test]
     fn kinds_are_lowercase_identifiers() {

@@ -128,7 +128,7 @@ async fn reserve(
         reserved.took = locked.iter().map(|job| (job.id, false)).collect();
         return Ok(reserved);
     }
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
     let now = Timestamp::from_micros(now.timestamp_micros());
