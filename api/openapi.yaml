@@ -3504,13 +3504,22 @@ components:
 
     RunSkeleton:
       type: object
-      description: A payload-free run for trace trees.
+      description: A payload-free run in the deterministic trace forest; stored parent edges remain observable.
       required: [id, project_id, status, start_time, depth, placeholder]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
         parent_run_id:
           $ref: '#/components/schemas/NullableUuid'
+        rendered_parent_run_id:
+          $ref: '#/components/schemas/NullableUuid'
+          description: Parent in the displayed spanning forest; null at a repaired cycle root.
+        cycle:
+          type: boolean
+          description: This run belongs to a stored parent cycle, including a self-cycle.
+        identity_conflict:
+          type: boolean
+          description: Multiple immutable identities of this run competed within the requested trace.
         project_id:
           $ref: '#/components/schemas/Uuid'
         name:

@@ -425,7 +425,29 @@ API in `orrery-core` from the trace's runs.
 | `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks, live views and zombie sweeps select by `last_received_at` through `runs_changed_in` ([5.6](#56-implementation-in-clickhouse)), so clock skew cannot hide runs |
 | `last_heartbeat_at` | max `event_time` of heartbeat events (the producer's time, for display), NULL without one |
 | `last_heartbeat_received_at` | max `received_at` of heartbeat events, NULL without one. Zombie detection uses it, so a producer clock running behind cannot make a live run look dead, and one running ahead cannot hide a dead one (tested). |
-| `depth` | the run's depth in the trace tree: 0 for a root; a run whose parent has not arrived hangs under a placeholder for it (for a LangSmith run, a placeholder for every missing ancestor its `dotted_order` names, with that segment's start time), so a LangSmith run's depth is always its number of `dotted_order` segments minus one and an OTLP run's is the length of its parent chain, placeholders included |
+| `depth` | depth in the rendered spanning forest, including placeholders; zero for a rendered root. On a consistent LangSmith chain this equals the stored dotted-order segment count minus one. |
+
+When a read must choose one of a run ID's conflicting identities, prefer an
+identity with a normalized start event, then greater `last_received_at`, then
+the lexicographically smallest full identity `(workspace_id, project_id,
+trace_id, run_id, start_time)`. UUID order is unsigned network-byte order and
+time order is signed Unix microseconds. Candidate scope remains that of the
+request: a trace hint limits candidates to that trace; a workspace run lookup
+and initial feedback filing consider every identity in that workspace. Merge
+fields within each immutable identity before applying this selector; never
+combine usage from losing identities into the winner.
+
+A trace renders a deterministic spanning forest. Resolve duplicate identities
+before graph construction, then break each parent cycle at its smallest
+`(start_time, run_id)` member (including a self-cycle). Preserve the stored
+`parent_run_id`; `rendered_parent_run_id` and `depth` describe the displayed
+forest. `cycle` marks cycle members, and `identity_conflict` marks a run for
+which that trace had multiple candidate identities. These flags describe
+instrumentation anomalies, not changes to archived events. Stored LangSmith
+`dotted_order` is retained; OTLP ordering derives from the rendered forest.
+Usage follows the selected identities and existing bounded stored-ancestry
+rollup rule (§9); repairing a display edge does not rewrite billing evidence.
+See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
 
 ### 5.6 Implementation in ClickHouse
 

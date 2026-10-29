@@ -37,6 +37,7 @@ current design as a whole is described in
 | [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted |
 
 | [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted |
+| [0025](0025-run-identity-and-trace-forest.md) | Select conflicting identities and render deterministic trace forests | Accepted |
 
 ## Writing a new ADR
 

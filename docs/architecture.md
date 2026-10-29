@@ -861,6 +861,12 @@ the LangSmith SDK sends the full value on every patch.
 | `first_received_at`, `last_received_at`, `first_event_time`, `last_event_time`, `last_heartbeat_at`, `last_heartbeat_received_at`, `event_count`, `has_start` | Aggregated from events; used by rule watermarks, live views and zombie detection ([data model 5.5](contracts/data-model.md#55-derived-fields)) |
 
 
+Conflicting run identities use the deterministic start/receive-time/full-identity
+selector in [the data model](contracts/data-model.md#55-derived-fields).
+Trace rendering repairs cycles into a bounded spanning forest and exposes raw
+and rendered parents plus anomaly flags; archived identities and edges remain
+unchanged ([ADR 0025](adr/0025-run-identity-and-trace-forest.md)).
+
 ### 6.4 ClickHouse layout
 
 Implemented by the migrations in `crates/orrery-storage/migrations/` and
