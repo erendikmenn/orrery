@@ -191,3 +191,22 @@ def test_backfill_running_after_six_seconds_is_not_a_divergence(monkeypatch):
         assert context.coverage["backfill-idempotency"] == 1
     finally:
         context.close()
+
+
+def test_retry_clock_crossing_deadline_never_sleeps_negative(monkeypatch):
+    from types import SimpleNamespace
+
+    from orrery_oracle_live.domains import worker
+
+    context = Context("http://oracle.invalid", 1)
+    ticks = iter([0.5, 1.1, 1.2])
+    delays = []
+    monkeypatch.setattr(context, "request", lambda *args: {"run_after": "1970-01-01T00:00:01Z"})
+    monkeypatch.setattr(
+        worker, "time", SimpleNamespace(time=lambda: next(ticks), sleep=delays.append)
+    )
+    try:
+        worker.wait_ready(context, "job")
+        assert delays == [0]
+    finally:
+        context.close()

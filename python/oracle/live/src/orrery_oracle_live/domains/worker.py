@@ -56,7 +56,7 @@ def wait_ready(c: Context, identity: str) -> None:
     queued = c.request("GET", "/api/v1/jobs/" + identity)
     eligible_at = timestamp_us(queued["run_after"]) / 1_000_000
     while time.time() < eligible_at:
-        time.sleep(min(0.2, eligible_at - time.time()))
+        time.sleep(max(0, min(0.2, eligible_at - time.time())))
 
 
 def lease(c: Context, identity: str) -> dict[str, Any]:
@@ -77,7 +77,8 @@ def lease(c: Context, identity: str) -> dict[str, Any]:
                     "kinds": ["evaluate_run"],
                     "max_jobs": 32,
                     "wait_seconds": 0,
-                    "lease_seconds": 60,
+                    # A cached rule job can wait through the 124-second settle budget.
+                    "lease_seconds": 180,
                 },
                 role="ORACLE_WORKER_TOKEN",
             )["jobs"]
