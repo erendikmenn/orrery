@@ -31,7 +31,7 @@ class Probes:
     def __init__(self, blobs: Path) -> None:
         self.blobs = blobs.resolve()
         self.ch = httpx.Client(
-            base_url="http://127.0.0.1:38123",
+            base_url="http://127.0.0.1:43123",
             trust_env=False,
             auth=("oracle_probe", ""),
             timeout=30,
@@ -59,7 +59,7 @@ class Probes:
     async def _postgres(self, name: str, workspace: UUID | None) -> list[dict[str, Json]]:
         conn = await asyncpg.connect(
             host="127.0.0.1",
-            port=35432,
+            port=43532,
             user="oracle_probe",
             password="oracle-probe-local",
             database="orrery",
