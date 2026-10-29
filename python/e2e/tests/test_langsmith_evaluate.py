@@ -7,8 +7,8 @@ existing experiment, the reads ``get_test_results`` makes, and the same
 experiments read back through orrery's ``/api/v1/experiments`` and
 ``/api/v1/experiments/compare``.
 
-The target and the LLM judge call OpenRouter with a few tokens each; those
-tests skip without ``OPENROUTER_API_KEY``. The orrery-side judge of
+The target and the LLM judge call the selected LLM provider with a few tokens each; those
+tests skip without a usable provider key. The orrery-side judge of
 contract test 6 (a dataset rule scoring an ``evaluate()`` experiment) is
 in ``test_online_evaluation.py``.
 """
@@ -29,7 +29,7 @@ from langsmith.evaluation import _runner
 from langsmith.wrappers import wrap_openai
 from openai import AsyncOpenAI, OpenAI
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model
+from orrery_e2e import api, llm_model, providers
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -141,13 +141,13 @@ def _check_experiment(
     return project, roots
 
 
-def test_evaluate_runs_an_experiment_through_openrouter(
-    orrery_endpoint: str, openrouter_api_key: None
+def test_evaluate_runs_an_experiment_through_provider(
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     client = ls.client(orrery_endpoint)
     dataset = _dataset(client, "evaluate")
     openai = wrap_openai(
-        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+        OpenAI(base_url=providers.base_url(), api_key=os.environ[providers.key_env()])
     )
 
     def target(inputs: dict) -> dict:
@@ -250,15 +250,15 @@ def test_evaluate_runs_an_experiment_through_openrouter(
 
 
 def test_aevaluate_and_evaluate_compare_side_by_side(
-    orrery_endpoint: str, openrouter_api_key: None
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     client = ls.client(orrery_endpoint)
     dataset = _dataset(client, "aevaluate")
     openai = wrap_openai(
-        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+        OpenAI(base_url=providers.base_url(), api_key=os.environ[providers.key_env()])
     )
     async_openai = wrap_openai(
-        AsyncOpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+        AsyncOpenAI(base_url=providers.base_url(), api_key=os.environ[providers.key_env()])
     )
 
     def target(inputs: dict) -> dict:

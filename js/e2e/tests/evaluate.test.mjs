@@ -1,13 +1,13 @@
 // Experiments through the langsmith JS SDK's evaluate()
 // (docs/contracts/langsmith-compat.md section 8, contract test 6): a
-// target that calls OpenRouter, a code evaluator, an LLM judge calling
-// OpenRouter and a summary evaluator over a small dataset with two
+// target that calls the selected provider, a code evaluator, an LLM judge calling
+// that provider and a summary evaluator over a small dataset with two
 // repetitions; read back through the SDK (the experiment project and its
 // final PATCH, root runs referencing the examples, feedback pointing at
 // runs of the `evaluators` project, the summary score) and through
 // orrery's /api/v1/experiments and /api/v1/experiments/compare.
 //
-// Skips without OPENROUTER_API_KEY; each call is a few tokens. The key is
+// Skips when no provider is usable; each call is a few tokens. The key is
 // read from the environment and never printed.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -17,8 +17,8 @@ import { traceable } from "langsmith/traceable";
 
 import { endpoint, makeClient, skip, uniqueProject } from "./helpers.mjs";
 
-const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
-const model = process.env.ORRERY_TEST_MODEL || "anthropic/claude-haiku-5.5";
+import { ProviderChain } from "../lib/providers.mjs";
+let providerChain;
 const QUESTIONS = [
   ["What is 2+2? Reply with the number only.", "4"],
   ["What is 3+3? Reply with the number only.", "6"],
@@ -49,21 +49,11 @@ async function api(path, body) {
 // One chat completion, traced as an LLM run with its token usage.
 const chat = traceable(
   async (content, maxTokens) => {
-    const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content }],
-        max_tokens: maxTokens,
-        temperature: 0,
-      }),
+    const completion = await providerChain.complete({
+      messages: [{ role: "user", content }],
+      max_tokens: maxTokens,
+      temperature: 0,
     });
-    assert.equal(response.status, 200, "OpenRouter answered");
-    const completion = await response.json();
     const usage = completion.usage ?? {};
     return {
       content: (completion.choices?.[0]?.message?.content ?? "").trim(),
@@ -74,12 +64,15 @@ const chat = traceable(
       },
     };
   },
-  { name: "openrouter", run_type: "llm" },
+  { name: "provider-chat", run_type: "llm" },
 );
 
-const skipped = skip || (process.env.OPENROUTER_API_KEY ? false : "OPENROUTER_API_KEY is not set");
-
-test("evaluate() runs an experiment through OpenRouter", { skip: skipped }, async () => {
+test("evaluate() runs an experiment through the selected provider", { skip }, async (t) => {
+  providerChain = new ProviderChain();
+  t.after(() => providerChain.close());
+  const selected = await providerChain.select();
+  if (selected.skip) { t.skip(selected.skip); return; }
+  t.diagnostic(`LLM provider=${selected.provider.name} model=${selected.model}`);
   const client = makeClient();
   const dataset = await client.createDataset(uniqueProject("js-evaluate"));
   await client.createExamples(
