@@ -552,3 +552,129 @@ async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
     let _ = std::io::stderr().flush();
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn missing_master_key_is_unavailable_without_retry_or_side_effects() {
+    let f = Fixture::new().await;
+    let seen = Seen::default();
+    let addr = provider(seen.clone()).await;
+    let router = app(&f, true);
+    let keyless = app(&f, false);
+    let stored = credential(&f, &router, addr, "ok", None).await;
+    let id = stored["id"].as_str().unwrap();
+    let uri = format!("/api/v1/provider-credentials/{id}");
+    let test_uri = format!("{uri}/test");
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/api/v1/provider-credentials",
+            json!({"name":"not-written","base_url":format!("http://{addr}/ok"),"api_key":"fake-rejected"}),
+        ),
+        (
+            Method::PATCH,
+            uri.as_str(),
+            json!({"name":"not-renamed","api_key":"fake-rejected"}),
+        ),
+        (Method::POST, test_uri.as_str(), json!({})),
+        (
+            Method::POST,
+            test_uri.as_str(),
+            json!({"through_worker":true}),
+        ),
+    ] {
+        let answer = call(&keyless, method, path, &f.key, Some(body)).await;
+        assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(answer.body["error"]["code"], "unavailable");
+        assert!(!answer.headers.contains_key("retry-after"));
+    }
+    let read = call(&keyless, Method::GET, &uri, &f.key, None).await;
+    assert_eq!(read.status, StatusCode::OK);
+    assert_eq!(read.body, stored, "refused rotation changes no metadata");
+    let list = call(
+        &keyless,
+        Method::GET,
+        "/api/v1/provider-credentials",
+        &f.key,
+        None,
+    )
+    .await;
+    assert_eq!(list.body["items"].as_array().unwrap().len(), 1);
+    let jobs = call(&router, Method::GET, "/api/v1/jobs", &f.key, None).await;
+    assert!(jobs.body["items"].as_array().unwrap().is_empty());
+    assert!(seen.0.lock().unwrap().is_empty());
+
+    let queued = call(
+        &router,
+        Method::POST,
+        &test_uri,
+        &f.key,
+        Some(json!({"through_worker":true})),
+    )
+    .await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED);
+    let (_, jobs) = lease_all(&f, &router).await;
+    let job = &jobs[0];
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let job_id = job["id"].as_str().unwrap().parse().unwrap();
+    let before = queue.get(&f.scope, job_id).await.unwrap().unwrap();
+    let answer = proxy(
+        &keyless,
+        job["job_key"].as_str().unwrap(),
+        json!({"messages":[{"role":"user","content":"OK"}]}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!answer.headers.contains_key("retry-after"));
+    assert_eq!(queue.get(&f.scope, job_id).await.unwrap().unwrap(), before);
+    assert!(seen.0.lock().unwrap().is_empty());
+
+    let mut wrong = byok(true);
+    wrong.keys = Some(Arc::new(LocalKeyWrapper::new(
+        MasterKey::new(&[7; 32]).unwrap(),
+        Vec::new(),
+    )));
+    let wrong = orrery_api::router(f.state(ApiConfig::default()).with_byok(wrong));
+    for through_worker in [false, true] {
+        let answer = call(
+            &wrong,
+            Method::POST,
+            &test_uri,
+            &f.key,
+            Some(json!({"through_worker":through_worker})),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!answer.headers.contains_key("retry-after"));
+    }
+    f.pg.meta
+        .provider_credentials()
+        .shred(&f.scope)
+        .await
+        .unwrap();
+    for through_worker in [false, true] {
+        let answer = call(
+            &router,
+            Method::POST,
+            &test_uri,
+            &f.key,
+            Some(json!({"through_worker":through_worker})),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let jobs = call(&router, Method::GET, "/api/v1/jobs", &f.key, None).await;
+    assert_eq!(jobs.body["items"].as_array().unwrap().len(), 1);
+    assert!(seen.0.lock().unwrap().is_empty());
+    assert_eq!(
+        call(&keyless, Method::GET, &uri, &f.key, None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&keyless, Method::DELETE, &uri, &f.key, None)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    f.drop().await;
+}
