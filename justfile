@@ -55,6 +55,10 @@ build:
 check:
     scripts/check.sh
 
+# Scan the source tree and full Git history with the pinned gitleaks CLI
+secrets:
+    uv run --directory python --locked python tools/check_secrets.py
+
 # Start the UI dev server
 ui-dev:
     pnpm --dir ui dev

@@ -28,3 +28,35 @@ and Pyflakes integrations are disabled, so results do not depend on unpinned
 programs found on PATH. This is workflow/schema/security linting, not a claim
 to run those optional script analyzers. Each invocation prints wall-clock time;
 cached workflow linting measured 0.19 seconds locally on macOS arm64.
+
+## Secret scanning
+
+`just secrets` runs the MIT-licensed
+[gitleaks CLI 8.30.1](https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE),
+verified by the same committed SHA-256 manifest. CI runs it after `just check`
+with `fetch-depth: 0`; shallow repositories fail instead of claiming a complete
+history scan. No gitleaks Action, proprietary EULA or license key is involved.
+
+The source-tree scan includes tracked files (including edits) and untracked,
+non-gitignored files from `git ls-files`. Deleted files and symlink targets are
+not followed. Ignored dependency/build directories, local `.env` files, runtime
+data and reports are not source inputs; this gate does not replace the campaign's
+artifact/log/encoded-canary scans. A temporary hardlink snapshot under `target/`
+keeps source files unchanged and avoids copying potential secret values. It is
+removed on completion. The history scan covers all commits reachable from all
+local refs with `--all --full-history`, including deleted files and other branches.
+
+Any finding or scanner failure fails the gate. Gitleaks redacts matches before
+returning its report through an in-memory pipe. The wrapper prints only file,
+line, column and the SHA-256 of the finding fingerprint, never a match, source
+line, author email or commit message. It does not write finding reports to disk.
+Inline `gitleaks:allow` comments and `.gitleaksignore` suppressions are disabled.
+The committed `.gitleaks.toml` extends upstream rules and permits only the exact,
+obviously fake `orrery-dev` password; no path or commit is exempted.
+
+The real-CLI regression test plants an unregistered synthetic GitHub token,
+requires detection in an untracked source file, commits and deletes it in an
+isolated temporary repository, then requires detection in history alone. It
+also checks that diagnostic output contains no token. Scanner integrity and
+environment tests run in ordinary pytest. Initial tree/history scanning took
+3.16 seconds locally, including the gitleaks download.

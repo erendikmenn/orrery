@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, Rust 1.94.0
         with:
@@ -60,6 +61,8 @@ jobs:
 
       - name: scripts/check.sh (same as `just check`)
         run: scripts/check.sh
+      - name: Scan source tree and full history (same as `just secrets`)
+        run: uv run --directory python --locked python tools/check_secrets.py
       - name: Disk usage
         if: always()
         run: df -h / && du -sh target
