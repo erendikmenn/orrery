@@ -1208,3 +1208,30 @@ P1 remains 100/22/61/106.
 Python ruff check, ruff format --check, mypy, and `just registry`: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 164 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 576.
+
+## Batch 44: real replay CLI and protocol equality
+
+A new CLI/real-store test writes batch, single create/patch, multipart
+plain/gzip/zstd, and real OTel JSON/protobuf/gRPC exports. Its private archive
+also records a refused duplicate create. The CLI creates a fresh target database,
+reports exactly ten records, nine written and one duplicate, and produces the
+same nine raw event rows (every column) and identical native run details.
+Offloaded output is included. Archive SHA-256 fingerprints never change.
+
+A second replay without permission fails and changes no rows/archive bytes.
+An absent workspace selector reports all-zero counts and cannot affect the
+existing workspace. `--allow-existing` then succeeds explicitly. The isolated
+target database is dropped in finally cleanup; source/target servers are reaped.
+This does not claim feedback-protocol equality or every pricing/replay edge;
+existing integration coverage remains independently mapped.
+
+Newly both-polarity P0 criteria (3; cumulative 184): OFF-022, OFF-023, OFF-024.
+P0: 51 positive-only, 18 negative-only, 296 both, 43 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k acceptance_replay_cli`: 1 passed, then 14 JavaScript passes.
+`scripts/e2e.sh -k 'acceptance_client_request_id or acceptance_multipart_names or acceptance_nul_attachment or acceptance_client_control_characters or acceptance_replay_cli'`:
+7 passed, then 14 JavaScript passes (all users of the extended private-server helper).
+Python ruff check, ruff format --check, mypy, and `just registry`: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+165 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 577.
+No product finding.

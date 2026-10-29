@@ -43,11 +43,18 @@ class Server:
 
 
 @contextmanager
-def server(directory: Path, *, port: int = 42104, log_format: str = "json") -> Iterator[Server]:
+def server(
+    directory: Path,
+    *,
+    port: int = 42104,
+    log_format: str = "json",
+    blob_root: Path | None = None,
+    extra_args: tuple[str, ...] = (),
+) -> Iterator[Server]:
     """Own and reap one real binary, using the caller's isolated store settings."""
     root = Path(__file__).resolve().parents[4]
-    blobs = directory / "blobs"
-    blobs.mkdir()
+    blobs = blob_root if blob_root is not None else directory / "blobs"
+    blobs.mkdir(exist_ok=True)
     log = directory / "server.log"
     endpoint = f"http://127.0.0.1:{port}"
     with log.open("wb") as output:
@@ -68,6 +75,7 @@ def server(directory: Path, *, port: int = 42104, log_format: str = "json") -> I
                 blobs.as_uri(),
                 "--log-format",
                 log_format,
+                *extra_args,
             ],
             cwd=root,
             env=os.environ,
