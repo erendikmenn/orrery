@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -14,11 +19,57 @@ def http_series(text: str) -> set[str]:
     return {line.split(" ", 1)[0] for line in text.splitlines() if line.startswith("orrery_http_")}
 
 
+@pytest.fixture
+def metrics_server(orrery_endpoint: str) -> Iterator[str]:
+    """An independent process registry with no supervised worker requests."""
+    assert httpx.get(f"{orrery_endpoint}/healthz", timeout=5).text == "ok"
+    root = Path(__file__).resolve().parents[3]
+    process = subprocess.Popen(
+        [
+            str(root / "target/debug/orrery"),
+            "--role",
+            "all",
+            "--migrate",
+            "false",
+            "--listen",
+            "127.0.0.1:42094",
+            "--otlp-grpc-listen",
+            "127.0.0.1:42095",
+            "--worker-command",
+            "",
+        ],
+        cwd=root,
+        env=os.environ,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            assert process.poll() is None, "metrics process exited before startup"
+            try:
+                if httpx.get("http://127.0.0.1:42094/healthz", timeout=1).text == "ok":
+                    break
+            except httpx.TransportError:
+                pass
+            time.sleep(0.1)
+        else:
+            pytest.fail("metrics process startup deadline exceeded")
+        yield "http://127.0.0.1:42094"
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    assert process.returncode == 0
+
+
 def test_acceptance_ten_thousand_paths_methods_and_headers_keep_http_series_bounded(
-    orrery_endpoint: str,
+    metrics_server: str,
 ) -> None:
     async def exercise() -> None:
-        async with httpx.AsyncClient(base_url=orrery_endpoint, timeout=20) as http:
+        async with httpx.AsyncClient(base_url=metrics_server, timeout=20) as http:
 
             async def rejected(index: int) -> None:
                 # Warm the two route classes, then vary every request value.

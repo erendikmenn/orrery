@@ -904,3 +904,24 @@ by 14 JavaScript passes. Python ruff check, ruff format --check and mypy: passed
 128 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 540 cases; `just registry`: passed.
 No product finding.
+
+## Full-suite correction: isolate the metric registry
+
+The first full Python e2e run found a test-isolation error: the supervised
+worker's first lease request legitimately introduced the bounded
+`/api/v1/worker/jobs/lease` HTTP series during the cardinality snapshot. It
+finished with 122 passed, 1 failed, 1 benchmark skip and 4 expected failures.
+This was not a product cardinality finding.
+
+The cardinality case now starts its own process on HTTP 42094 / gRPC 42095,
+with `--worker-command ''`, while using the same isolated real stores. The
+process is terminated and reaped in fixture cleanup. Its metric registry cannot
+be changed by the main test server's worker requests. Coverage is unchanged.
+
+`just check`: passed before and after this adjustment; the second full log is
+`target/acceptance/continuation-full-check-isolated.log`.
+`scripts/e2e.sh`: the full existing Python e2e suite plus all current additions
+passed after the adjustment: 123 passed, 1 opt-in benchmark skip, 4 strict
+expected failures (B2-LIM-001, two B2-API-001 cases, B2-OPS-001), followed by
+all 14 JavaScript passes. Log:
+`target/acceptance/continuation-full-e2e-isolated.log`.
