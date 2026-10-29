@@ -307,3 +307,39 @@ passed 3 cases with the isolated environment sourced.
 `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked`, and `just registry` passed.
 No product finding in this batch.
+
+## Batch 11: archive isolation, visibility and credential audit
+
+Four blob cases and two real-store API cases verify node-name boundaries,
+UTC key dates, valid offload reads and same-size corrupted replacement refusal,
+failed-hour isolation, and immutable UUIDv7 segments. While twelve retry writes
+run, every listed final segment decodes completely; all thirteen final keys
+are distinct and the original compressed bytes remain unchanged. This is a
+concurrent-visibility check, not a power-cut or fsync proof.
+
+The header audit scans every decoded envelope/body for the actual API key and
+fake Authorization/Cookie canaries and finds the exact accepted request bytes.
+An unavailable archive refuses acknowledgment with 503. Initial test drafting
+incorrectly required no ClickHouse write on that error: DM section 8.4 explicitly
+permits the parallel write to finish and requires the retry to repair the
+archive before acknowledgment. The corrected test checks that documented state;
+it is not a product finding and does not claim error-response atomicity.
+
+Newly both-polarity P0 criteria (7; cumulative 76): OFF-003, OFF-004,
+OFF-014, OFF-017, OFF-018, OFF-020, OFF-013. The first six reach the requested
+75-criterion checkpoint; OFF-013 is the final closure. The archive admission
+case covers the ingest clause, not every mutation surface.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 75 newly closed | P0 | 95 | 43 | 187 | 83 |
+| 75 newly closed | P1 | 100 | 22 | 61 | 106 |
+| Batch 11 (+76 cumulative) | P0 | 95 | 43 | 188 | 82 |
+| Batch 11 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-blob --test acceptance_archive`: 4 passed.
+`cargo test -p orrery-api --test acceptance_archive -- --ignored`: 2 passed
+with the isolated environment sourced.
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry`: passed.
