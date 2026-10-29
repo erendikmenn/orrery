@@ -31,6 +31,7 @@ struct JobLock {
     attempts: i32,
     max_attempts: i32,
     locked_by: Option<String>,
+    locked_until: Option<chrono::DateTime<chrono::Utc>>,
     lease_reserved: bool,
     rate_limit_keys: Vec<String>,
     estimated_units: i32,
@@ -41,8 +42,11 @@ impl JobLock {
         JobStatus::parse(&self.status).ok_or(QueueError::Corrupt("an unknown status"))
     }
 
-    fn holds(&self, fence: &Fence) -> bool {
+    fn holds(&self, fence: &Fence, now: Timestamp) -> bool {
         self.status == "leased"
+            && self
+                .locked_until
+                .is_some_and(|until| until > now.to_datetime())
             && self.locked_by.as_deref() == Some(fence.holder.as_str())
             && u32::try_from(self.attempts).ok() == Some(fence.attempt)
     }
@@ -68,7 +72,7 @@ async fn lock(
     workspace: Option<Uuid>,
 ) -> Result<JobLock, QueueError> {
     let row: Option<JobLock> = sqlx::query_as(
-        "SELECT status, attempts, max_attempts, locked_by, lease_reserved, \
+        "SELECT status, attempts, max_attempts, locked_by, locked_until, lease_reserved, \
              rate_limit_keys, estimated_units \
          FROM jobs WHERE id = $1 AND ($2::uuid IS NULL OR workspace_id = $2) FOR UPDATE",
     )
@@ -98,7 +102,7 @@ async fn release_reservation(conn: &mut PgConnection, job: &JobLock) -> Result<(
 }
 
 async fn db_now(conn: &mut PgConnection) -> Result<Timestamp, QueueError> {
-    let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
+    let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *conn)
         .await?;
     Ok(Timestamp::from_micros(now.timestamp_micros()))
@@ -123,21 +127,23 @@ impl JobQueue {
         fence: &Fence,
         extend: Duration,
     ) -> Result<Timestamp, QueueError> {
-        let until: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-            "UPDATE jobs SET locked_until = now() + make_interval(secs => $4), updated_at = now() \
-             WHERE id = $1 AND status = 'leased' AND locked_by = $2 AND attempts = $3 \
-             RETURNING locked_until",
+        let mut tx = self.pool().begin().await?;
+        let job = lock(&mut tx, fence.job_id.as_uuid(), None).await?;
+        // Check after obtaining the row lock: time spent waiting for a
+        // previous holder must not extend an already expired lease.
+        if !job.holds(fence, db_now(&mut tx).await?) {
+            return Err(QueueError::LeaseLost);
+        }
+        let until: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \
+                 updated_at = clock_timestamp() WHERE id = $1 RETURNING locked_until",
         )
         .bind(fence.job_id.as_uuid())
-        .bind(fence.holder.as_str())
-        .bind(i32::try_from(fence.attempt).unwrap_or(i32::MAX))
         .bind(extend.as_secs_f64())
-        .fetch_optional(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
-        match until {
-            Some(until) => Ok(Timestamp::from_micros(until.timestamp_micros())),
-            None => Err(self.fence_failure(fence.job_id).await),
-        }
+        tx.commit().await?;
+        Ok(Timestamp::from_micros(until.timestamp_micros()))
     }
 
     /// Why a fenced update matched nothing: no such job, or not its lease.
@@ -172,7 +178,7 @@ impl JobQueue {
             Some(scope.workspace_id().as_uuid()),
         )
         .await?;
-        if !job.holds(fence) {
+        if !job.holds(fence, db_now(conn).await?) {
             return Err(QueueError::LeaseLost);
         }
         let limits: std::collections::BTreeMap<_, _> = limits
@@ -225,7 +231,7 @@ impl JobQueue {
             .into());
         }
         let job = lock(&mut *conn, fence.job_id.as_uuid(), None).await?;
-        if !job.holds(fence) {
+        if !job.holds(fence, db_now(conn).await?) {
             return Err(QueueError::LeaseLost);
         }
         release_reservation(&mut *conn, &job).await?;
@@ -270,7 +276,7 @@ impl JobQueue {
         failure: &Failure,
     ) -> Result<Job, QueueError> {
         let job = lock(&mut *conn, fence.job_id.as_uuid(), None).await?;
-        if !job.holds(fence) {
+        if !job.holds(fence, db_now(conn).await?) {
             return Err(QueueError::LeaseLost);
         }
         release_reservation(&mut *conn, &job).await?;
@@ -419,6 +425,7 @@ impl JobQueue {
                 attempts: job.attempts,
                 max_attempts: job.max_attempts,
                 locked_by: None,
+                locked_until: None,
                 lease_reserved: true,
                 rate_limit_keys: job.rate_limit_keys.clone(),
                 estimated_units: job.estimated_units,
