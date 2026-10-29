@@ -362,18 +362,12 @@ async fn serve_all(
             let _ = stop.send(true);
         })
     };
-    let metrics_router = orrery_api::observe::metrics_router(state.clone());
-    let (main_router, metrics_router) = match metrics_listener {
-        // /metrics on its own listener, off the public one.
-        Some(listener) => (
-            orrery_api::router(state.clone()),
-            Some((listener, metrics_router)),
-        ),
-        None => (
-            orrery_api::router(state.clone()).merge(metrics_router),
-            None,
-        ),
-    };
+    let (main_router, metrics_router) = split_metrics_routes(
+        orrery_api::router(state.clone()),
+        orrery_api::observe::metrics_router(state.clone()),
+        metrics_listener.is_some(),
+    );
+    let metrics_router = metrics_listener.zip(metrics_router);
     let main_router = admission::protect(main_router, config, listener.local_addr()?);
     let metrics_router = metrics_router
         .map(|(listener, router)| {
@@ -465,6 +459,19 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {}
         () = terminate => {}
+    }
+}
+
+/// A dedicated metrics listener removes the route from the main listener.
+fn split_metrics_routes(
+    main: axum::Router,
+    metrics: axum::Router,
+    dedicated: bool,
+) -> (axum::Router, Option<axum::Router>) {
+    if dedicated {
+        (main, Some(metrics))
+    } else {
+        (main.merge(metrics), None)
     }
 }
 
@@ -586,5 +593,35 @@ mod tests {
 
         stop_tx.send(()).unwrap();
         server.await.unwrap().unwrap();
+    }
+    #[tokio::test]
+    async fn metrics_routes_follow_the_selected_listener() {
+        for dedicated in [false, true] {
+            let (main, metrics) = split_metrics_routes(
+                liveness(),
+                Router::new().route("/metrics", axum::routing::get(|| async { "metrics" })),
+                dedicated,
+            );
+            let response = main
+                .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                if dedicated {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::OK
+                }
+            );
+            assert_eq!(metrics.is_some(), dedicated);
+            if let Some(metrics) = metrics {
+                let response = metrics
+                    .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+        }
     }
 }

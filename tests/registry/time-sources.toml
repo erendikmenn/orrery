@@ -1170,7 +1170,7 @@ sites = [
   { function = "<module>", line = 237, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
   { function = "start", line = 242, code = "stop_timeout," },
   { function = "stopped", line = 293, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 424, code = "tokio::time::sleep(drain).await;" },
+  { function = "serve_all", line = 418, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]
