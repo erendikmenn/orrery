@@ -63,3 +63,11 @@ After the native API additions:
 The stricter campaign execution gate remains unsatisfied: these mappings retain
 clause scope and do not claim full criteria, every Verify layer or both polarities
 where only refusal is meaningful.
+
+## Ingest and read consistency
+
+Three further integration tests pass: multipart post/patch ordering in either
+wire order; whole replacement and clearing of objects, arrays and metadata;
+and independent runs with the same ID in two workspaces. The last test does
+not claim the project/example ID clause of MRG-030.
+
