@@ -279,7 +279,7 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
 
     // Within the grace period nothing is enqueued.
     let scheduler = f.scheduler(quick());
-    scheduler.tick().await.unwrap();
+    let first = scheduler.tick().await.unwrap();
     assert!(f.jobs(rule).await.is_empty());
     tokio::time::sleep(Duration::from_millis(1_300)).await;
     let report = scheduler.tick().await.unwrap();
@@ -291,8 +291,15 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
 
     // A restarted scheduler continues after the last page.
     let restarted = f.scheduler(quick());
-    assert_eq!(restarted.tick().await.unwrap().jobs_enqueued, 0);
+    let resumed = restarted.tick().await.unwrap();
+    assert_eq!(resumed.jobs_enqueued, 0);
     assert_eq!(f.jobs(rule).await.len(), 5);
+
+    // Advance the settle cursor over the first cohort before the second
+    // cohort exists. Progress must not depend on which tick did the work.
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    let early_settled = restarted.tick().await.unwrap();
+    assert_eq!(early_settled.jobs_enqueued, 0);
 
     // Two schedulers at once enqueue each new run once.
     let later = Timestamp::now();
@@ -326,7 +333,11 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
     // The settle scan rescans the same runs later and enqueues nothing.
     tokio::time::sleep(Duration::from_millis(3_200)).await;
     let settled = scheduler.tick().await.unwrap();
-    assert!(settled.runs_scanned >= 15, "{settled:?}");
+    let scanned: u64 = [&first, &report, &resumed, &early_settled, &a, &b, &settled]
+        .iter()
+        .map(|tick| tick.runs_scanned)
+        .sum();
+    assert!(scanned >= 15, "cumulative runs scanned: {scanned}");
     assert_eq!(settled.jobs_enqueued, 0);
     let stored = f
         .meta()
