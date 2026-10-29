@@ -22,7 +22,7 @@ from .audit import archives, audit_single
 from .catalog import CATALOG, Fault, read_scenario
 from .common import PORT_NAMES, ROLES, ROOT, Stack, now_us, request, write_json
 from .conservation import check_runs, ledger_summary
-from .probes import canaries, info_probe, sampler
+from .probes import canaries, diagnostic_markers, info_probe, sampler
 
 
 def options() -> argparse.Namespace:
@@ -559,6 +559,23 @@ def experiment(args: argparse.Namespace) -> int:
         for thread in threads:
             thread.join(50)
         manifest["cleanup"] = "not-started"
+        if owns_project and manifest["findings"]:
+            try:
+                diagnostic = subprocess.run(
+                    ["docker", "logs", stack.container("ingest")],
+                    cwd=ROOT,
+                    env=stack.env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if diagnostic.returncode == 0:
+                    manifest["diagnostic_markers"] = diagnostic_markers(
+                        diagnostic.stdout + diagnostic.stderr
+                    )
+            except Exception:
+                manifest["diagnostic_markers_unavailable"] = True
         if owns_project:
             try:
                 stack.call("down", "--volumes", "--remove-orphans", timeout=120)

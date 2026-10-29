@@ -167,3 +167,11 @@ def test_cleanup_requires_no_project_resources(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(stack, "command", lambda _args: "remaining-id")
     with pytest.raises(RuntimeError, match="still owns"):
         stack.assert_empty()
+
+
+def test_diagnostic_evidence_never_contains_arbitrary_log_values() -> None:
+    synthetic = "SYNTHETIC_PRIVATE_LOG_VALUE"
+    result = probes.diagnostic_markers("Postgres error: SSLRequest " + synthetic)
+    assert result["Postgres error:"] == 1
+    assert result["SSLRequest"] == 1
+    assert synthetic not in json.dumps(result)
