@@ -12,10 +12,12 @@ info:
     Conventions:
 
     - **Workspace scope.** Every resource belongs to one workspace. An API key
-      is scoped to one workspace and selects it. Callers that can act in
-      several workspaces (local mode, later user sessions) select one with the
-      `X-Workspace-Id` header; it is required for them and must match the
-      key's workspace otherwise. Ids are UUIDs and are unique per workspace.
+      is scoped to one workspace and selects it. `X-Workspace-Id` is optional:
+      omission selects the API key's workspace, or the default workspace in
+      keyless local mode. A supplied header must match the key's workspace;
+      keyless local mode may select only workspaces in its default organization.
+      A malformed supplied header is 400 on this API and 403 on the
+      LangSmith-compatible API. Ids are UUIDs and unique per workspace.
     - **Authentication.** `x-api-key: <key>` or `Authorization: Bearer <key>`.
       In local mode on a loopback address, requests without a key act in the
       default workspace. The worker API (`/worker/jobs/...`) takes a worker
