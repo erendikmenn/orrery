@@ -15,9 +15,20 @@
 #
 # Tests that call an LLM read OPENROUTER_API_KEY from the environment and skip
 # cleanly when it is not set.
+#
+# Like scripts/test-integration.sh, it reads deploy/.env when present, so
+# changed compose ports and passwords reach the containers, orrery and the
+# tests alike.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+if [[ -f deploy/.env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . deploy/.env
+  set +a
+fi
 
 port="${ORRERY_E2E_PORT:-18484}"
 grpc_port="${ORRERY_E2E_GRPC_PORT:-14317}"
