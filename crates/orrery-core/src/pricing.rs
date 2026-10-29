@@ -828,6 +828,48 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_details_use_key_order_even_when_the_first_price_is_zero() {
+        let mut p = price("m");
+        p.input_details.insert("a".into(), UsdPerMillion::ZERO);
+        p.input_details
+            .insert("z".into(), UsdPerMillion::parse("1").unwrap());
+        let tokens = TokenUsage {
+            prompt_tokens: Some(3),
+            ..TokenUsage::default()
+        };
+        for text in [
+            r#"{"input_token_details":{"z":3,"a":2}}"#,
+            r#"{"input_token_details":{"a":2,"z":3}}"#,
+        ] {
+            let details = crate::json::parse(text).unwrap();
+            assert_eq!(
+                cost(&p, &tokens, Some(&details)).prompt_cost,
+                Some(Usd::from_nanos(1_000))
+            );
+        }
+    }
+
+    #[test]
+    fn half_nano_details_and_residual_round_separately_before_summing() {
+        let mut p = price("m");
+        p.input = UsdPerMillion::from_nanos(1);
+        p.input_details
+            .insert("detail".into(), UsdPerMillion::from_nanos(1));
+        let tokens = TokenUsage {
+            prompt_tokens: Some(1_000_000),
+            ..TokenUsage::default()
+        };
+        let details = json!({"input_token_details":{"detail":500_000}});
+        let c = cost(&p, &tokens, Some(&details));
+        assert_eq!(c.prompt_cost, Some(Usd::from_nanos(2)));
+        assert_eq!(c.total_cost, Some(Usd::from_nanos(2)));
+        assert_eq!(
+            cost(&p, &tokens, None).prompt_cost,
+            Some(Usd::from_nanos(1))
+        );
+    }
+
+    #[test]
     fn only_model_runs_without_reported_costs_are_priced() {
         let workspace = WorkspaceId::new_v7();
         let book = PriceBook::new(vec![price("^m$")]);
