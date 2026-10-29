@@ -7,6 +7,7 @@ import json
 import os
 import time
 import traceback
+from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
@@ -257,7 +258,119 @@ def dataset(c: Context) -> None:
     c.hit("concurrent-dataset-writes-attachment-atomicity")
 
 
-CASES = {"annotation": annotation, "expiry": expiry, "fairness": fairness, "dataset": dataset}
+def exhaustion(c: Context) -> None:
+    machine = QueueMachine(c)
+    machine.setup()
+    attempts = machine.job["max_attempts"]
+    for attempt in range(1, attempts + 1):
+        job = lease(c)
+        c.check("exhaustion attempt increments", attempt, job["attempts"], 11)
+        sent = time.time()
+        worker.call(
+            c,
+            job,
+            "fail",
+            {"error": "retryable scripted failure", "retryable": True, "retry_after_seconds": 1},
+        )
+        observed = c.request("GET", "/api/v1/jobs/" + job["id"])
+        c.check(
+            "retry exhaustion terminal state",
+            "failed" if attempt == attempts else "queued",
+            observed["status"],
+            11,
+        )
+        c.request("GET", "/api/v1/runs/" + c.run_id, role=job["secret_role"], status=401)
+        if attempt < attempts:
+            c.check(
+                "retry-after lower bound",
+                True,
+                timestamp_us(observed["run_after"]) / 1_000_000 >= sent + 1,
+                11,
+            )
+    c.request("POST", "/api/v1/jobs/" + machine.job["id"] + "/retry")
+    final = lease(c)
+    c.check(
+        "manual retry after exhaustion never repeats attempt", attempts + 1, final["attempts"], 11
+    )
+    worker.call(c, final, "complete", {"result": {"feedback_ids": []}})
+    c.hit("retry-exhaustion-provider-delay-manual-retry")
+
+
+def rule_controls(c: Context) -> None:
+    from .rules import RuleMachine
+
+    machine = RuleMachine(c)
+    machine.rate = 1
+    machine.filtered = False
+    machine.setup()
+    body = {
+        "name": "controlled-rule",
+        "evaluator_id": machine.evaluator,
+        "target_kind": "project",
+        "project_id": c.project,
+        "sampling_rate": 1,
+        "grace_seconds": 0,
+        "enabled": False,
+    }
+    base = "/api/v1/evaluator-rules/" + machine.rule
+    try:
+        c.request("PUT", base, body)
+        machine.step({"kind": "chain", "ended": True, "job_written": False})
+        time.sleep(2.1)
+        c.check(
+            "disabled rule creates no jobs",
+            [],
+            c.request("GET", f"/api/v1/jobs?rule_id={machine.rule}")["items"],
+            11,
+        )
+        c.request("PUT", base, {**body, "enabled": True})
+        machine.step({"kind": "chain", "ended": True, "job_written": False})
+        old, new = [
+            f"rule:{machine.rule}:run:{run.identity}:evaluator:{machine.evaluator}"
+            for run in machine.runs
+        ]
+        deadline = time.monotonic() + 124
+        while time.monotonic() < deadline:
+            rows = c.request("GET", f"/api/v1/jobs?rule_id={machine.rule}")["items"]
+            actual = {row["idempotency_key"] for row in rows}
+            c.check("re-enabled rule excludes pre-enable history", False, old in actual, 11)
+            if actual == {new}:
+                break
+            time.sleep(0.2)
+        c.check("re-enabled rule sees new work", [new], sorted(actual), 11)
+        c.request(
+            "POST",
+            base + "/backfill",
+            {"start_time": "2026-01-01T00:00:00Z", "end_time": datetime.now(UTC).isoformat()},
+            status=202,
+        )
+        deadline = time.monotonic() + 124
+        while time.monotonic() < deadline:
+            rows = c.request("GET", f"/api/v1/jobs?rule_id={machine.rule}")["items"]
+            actual = {row["idempotency_key"] for row in rows}
+            if actual == {old, new}:
+                break
+            time.sleep(0.2)
+        c.check(
+            "explicit backfill reaches disabled history once",
+            sorted([old, new]),
+            sorted(actual),
+            11,
+        )
+        c.check("backfill preserves online idempotency", 2, len(rows), 11)
+        c.hit("rule-disable-reenable-explicit-backfill")
+    finally:
+        machine.cleanup()
+
+
+CASES = {
+    "annotation": annotation,
+    "expiry": expiry,
+    "fairness": fairness,
+    "dataset": dataset,
+    "exhaustion": exhaustion,
+    "rule_controls": rule_controls,
+}
 
 
 def main() -> None:
