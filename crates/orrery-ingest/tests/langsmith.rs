@@ -313,6 +313,14 @@ async fn duplicate_creates_are_dropped_in_batches_and_conflict_alone() {
         assert_eq!(outcome.accepted, 2 - expected_duplicates);
     }
     assert_eq!(h.run(id).await.unwrap().summary.event_count, 3);
+    let metric_labels = orrery_core::metrics::IngestOperationLabels {
+        protocol: orrery_blob::ArchiveProtocol::LangsmithRun.as_str(),
+        result: "duplicate",
+    };
+    let metric_before = orrery_core::metrics::metrics()
+        .ingest_operations
+        .get_or_create(&metric_labels)
+        .get();
     // POST /runs of a run created through a batch: 409.
     let result = h
         .ingest
@@ -323,6 +331,7 @@ async fn duplicate_creates_are_dropped_in_batches_and_conflict_alone() {
         .await;
     assert!(matches!(result, Err(IngestError::Conflict)), "{result:?}");
 
+    let after_first_single = h.ingest.counters().duplicates;
     // A new run created twice with POST /runs.
     let other = RunId::new_v7();
     let create = json!({"id": other.to_string(), "start_time": rfc(start), "name": "single"});
@@ -341,7 +350,20 @@ async fn duplicate_creates_are_dropped_in_batches_and_conflict_alone() {
         )
         .await;
     assert!(matches!(again, Err(IngestError::Conflict)), "{again:?}");
+    let after_second_single = h.ingest.counters().duplicates;
     h.drop().await;
+    assert_eq!(
+        after_first_single, 2,
+        "the single-run conflict must count too"
+    );
+    assert_eq!(after_second_single, 3);
+    assert!(
+        orrery_core::metrics::metrics()
+            .ingest_operations
+            .get_or_create(&metric_labels)
+            .get()
+            >= metric_before + 2
+    );
 }
 
 #[tokio::test]
