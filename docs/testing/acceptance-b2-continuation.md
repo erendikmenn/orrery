@@ -255,3 +255,28 @@ Validation: `cargo test -p orrery-core --test acceptance_pricing` (2 passed);
 `cargo test --workspace --locked`, and `just registry` passed.
 The full `just check` immediately preceding this batch passed.
 No product finding in this batch.
+
+## Batch 9: query exclusion and rollup controls
+
+Three ClickHouse integration cases compare literal result sets for every name
+comparison against null, metadata key/value matching, and root-only queries.
+A 2,048-character multibyte preview excludes the remaining suffix while detail
+retains it. Root token/cost thresholds and ordering use child rollups, not the
+chain's repeated 999 units. The parent retains its own token/cost detail JSON
+and absent first-token time even when its child supplies both.
+
+Newly both-polarity P0 criteria (6; cumulative 62): QRY-002, QRY-004,
+QRY-008, QRY-012, CST-020, CST-021. These are storage integration clauses;
+API schema and black-box differential coverage is not implied.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 9 (+62 cumulative) | P0 | 104 | 44 | 174 | 86 |
+| Batch 9 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-storage --test acceptance_query -- --ignored`
+passed 3 cases with the isolated environment sourced.
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry` passed.
+No product finding in this batch.
