@@ -700,3 +700,28 @@ CMP-042, CMP-049, CMP-050.
 `pnpm --dir ui exec prettier --check ../js/e2e/tests/acceptance_tracing.test.mjs`:
 passed. `just registry`: passed; registry tests: 27 passed.
 No product finding.
+
+## Batch 24: database-enforced default project and project evidence
+
+A new Postgres integration case bypasses application workspace creation and
+checks the trigger creates exactly one tracing default. Rolling back removes
+both rows; committing retains both. A duplicate default request is refused and
+the original project remains byte-for-byte equal. Reviewed existing assertions
+also cover same-ID/name acceptance in distinct workspaces, no duplicate or
+resurrected project IDs under get-or-create, and no cache notice for changes
+that cannot invalidate a name cache.
+
+Newly both-polarity P0 criteria (4; cumulative 148): PRJ-001, PRJ-002,
+PRJ-008, PRJ-011.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 24 (+148 cumulative) | P0 | 65 | 27 | 260 | 56 |
+| Batch 24 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/test-integration.sh acceptance_workspace_default_trigger --test-threads=2`:
+1 passed. Reviewed existing project cases passed in the full integration run.
+Cargo fmt --all --check, workspace clippy --all-targets --locked with
+-D warnings, and cargo test --workspace --locked: passed.
+`just registry`: passed; registry tests: 27 passed.
+No product finding.
