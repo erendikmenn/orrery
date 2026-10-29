@@ -51,7 +51,12 @@ accounts will replace the fallback without changing the shape.
 
 **Reviews.** A submission (`completed`, or `skipped`) carries scores for
 rubric keys only (each at most once); a completed review must score
-every required rubric item. Each score is feedback of source type
+every required rubric item. A required continuous item needs a score;
+a required categorical item needs a score or category value/label; a
+required freeform item needs a score, a non-null value (nonblank when a
+string), or a nonblank comment. A key alone, nulls, or a correction alone
+do not answer a required item. Optional items retain normal feedback
+validation. Each score is feedback of source type
 `app` on the item's run (`run_id`, `trace_id`, its project and start
 time) or thread (`project_id`, `thread_id`: thread feedback, data model
 10), checked against the key's feedback config like any feedback, with
