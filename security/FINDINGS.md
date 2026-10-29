@@ -32,7 +32,9 @@ No production credential or store is needed.
   closes and the process aborts with `thread 'tokio-rt-worker' ... has overflowed
   its stack` and `fatal runtime error: stack overflow, aborting`.
 - Reproduced three times in newly started, separately ported processes on macOS
-  arm64, Rust 1.94, debug build. Release builds and Linux are not yet verified.
+  arm64, Rust 1.94, debug build. The release classifications below narrow the
+  confirmed failure to the macOS debug configuration; neither tested release
+  runtime reproduces the abort.
 - The positive probe has its own process fixture so an abort cannot produce
   misleading failures in later tests. The depth-1,001 refusal is a separate
   no-side-effect check, not hidden behind the crashing positive case.
@@ -74,3 +76,38 @@ No production credential or store is needed.
   unexpected-pass/new-rule/new-path/new-media-type checks and an expiry. A scan
   reporting these expected failures is not a clean security result and does
   not close the campaign's zero-open-finding gate.
+
+## B3-F002 classification follow-up (2026-10-29)
+
+The same `deep_operation` request constructor used by the permanent regression
+was exercised with `python -m security.depth_probe`. Every measurement starts a
+fresh process, reads accepted data back through the compatibility API, counts
+its actual nested objects, and checks health. The search is bounded by the
+contract's maximum of 1,000; larger inputs should be rejected, not accepted.
+
+| Runtime | Depth 1,000 | Largest accepted/read-back depth | Depth 1,001 | Abort |
+| --- | --- | --- | --- | --- |
+| macOS 27.0.1 arm64, Rust 1.94 release | 202, readback 200, full depth | 1,000 | 422, healthy | No |
+| H8 Linux arm64 release, pinned `deploy/test/orrery.Dockerfile` | 202, readback 200, full depth | 1,000 | 422, healthy | No |
+
+Both release runtimes passed the initial depth-1,000 probe and three fresh-process
+confirmations. Each independently rejected 1,001 three times without aborting.
+The Linux container exited normally after cleanup and never reported OOMKilled.
+This establishes the maximum **accepted by the documented contract**, not an
+unbounded recursion tolerance or evidence for other build flags/architectures.
+The existing macOS debug abort remains an open finding.
+
+Reproduction (after exporting the isolated `deploy/.env` and starting its stores):
+
+```sh
+CARGO_BUILD_JOBS=2 cargo build --locked --release -p orrery-server
+docker build --build-arg CARGO_BUILD_JOBS=2 -f deploy/test/orrery.Dockerfile -t orrery-security-h8:local .
+uv run --directory python --locked python -m security.depth_probe macos-release
+uv run --directory python --locked python -m security.depth_probe linux-h8
+```
+
+The tested product source is unchanged from `dc5e3dc`. The built H8 image ID was
+`sha256:38a91fbe78bc0ad0ce694964dd554d1b17628c1fdcaef0b4a233d9dfd9d1f48c` (arm64).
+Runtime logs, individual observations and complete classification reports remain
+in `target/security/run-29a871d1-00d1-40a0-9f7d-68462ec4b467/` (macOS) and
+`target/security/run-c3e20fe5-ec97-44fe-8559-f14fa9a283a2/` (Linux), outside Git.
