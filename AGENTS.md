@@ -120,10 +120,16 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 - `type` is one of `feat`, `fix`, `refactor`, `test`, `docs`, `build`,
   `chore`, `ci`, `perf`.
 - The message **always** ends with a blank line followed by exactly one
-  `Co-Authored-By` trailer naming the agent that wrote the change: the
-  Claude trailer shown above, or, for a change written by OpenAI Codex,
-  exactly `Co-Authored-By: Codex <noreply@openai.com>`. Claude coordinates
-  and reviews; Codex implements most changes.
+  `Co-Authored-By` trailer naming the agent that wrote the change, exactly
+  one of:
+  - `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (shown above)
+  - `Co-Authored-By: Codex <noreply@openai.com>` (OpenAI Codex)
+  - `Co-Authored-By: DeepSeek <noreply@deepseek.com>` (DeepSeek models,
+    whatever harness runs them)
+  - `Co-Authored-By: Gemini <noreply@google.com>` (Google Gemini)
+
+  Claude coordinates and reviews; the other agents implement, in parallel
+  git worktrees on their own branches that Claude reviews and merges.
 - Use `git commit -F <file>` or a heredoc so the trailer is exact.
 
 ### Staging
