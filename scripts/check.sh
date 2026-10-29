@@ -48,7 +48,9 @@ lint() {
   pnpm --dir ui typecheck
   step "api: OpenAPI lint"
   uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
-  step "deps: license policy (ADR 0009, ADR 0011)"
+  step "tests: campaign registry"
+  uv run --directory python --locked python -m tools.registry report
+  step "deps: license policy (ADR 0009, ADR 0011, ADR 0018)"
   uv run --directory python --locked python tools/check_licenses.py ..
 }
 
