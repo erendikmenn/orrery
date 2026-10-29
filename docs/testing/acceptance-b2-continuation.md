@@ -648,3 +648,32 @@ Newly both-polarity P0 criteria (2; cumulative 133): CFG-016, API-018.
 118 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 530 cases; `just registry`: passed.
 No product finding.
+
+## Batch 22: cursor transaction rollback and scheduler refusal evidence
+
+A new real-Postgres test rolls back fresh, settle and backfill cursor advances,
+reads every cursor/counter unchanged, then commits the same advances and reads
+exact positions and totals. It exercises cursor atomicity; enqueue/cursor
+atomicity remains covered by the existing scheduler integration cases.
+
+Reviewed existing refusal assertions cover disabled rules leaving cursors alone,
+leadership exclusion and backend termination, excluding the oldest of 1001
+experiments from online scans while retaining its backfill reference, and rule
+deletion leaving other rules' queued jobs unchanged. These four are evidence
+corrections; the cursor rollback case is new.
+
+Newly both-polarity P0 criteria (6; cumulative 139): EVL-018, EVL-023,
+EVL-020, EVL-021, EVL-022, EVL-024.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 22 (+139 cumulative) | P0 | 68 | 28 | 251 | 61 |
+| Batch 22 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/test-integration.sh acceptance_rolled_back_cursor_progress --test-threads=2`:
+1 passed. Reviewed unchanged integration cases passed in the full 308-case run.
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`: passed.
+`just registry`: passed; registry tests: 27 passed.
+No product finding.
