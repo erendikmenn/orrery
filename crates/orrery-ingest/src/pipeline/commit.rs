@@ -232,18 +232,19 @@ impl Inner {
     /// Computes the costs of the events whose producer reported none
     /// (`docs/contracts/data-model.md` section 9), from the cached prices
     /// as of each event's receive time.
-    fn price(&self, events: &mut [&mut RunEvent]) {
+    fn price(&self, events: &mut [&mut RunEvent], mapping_rules: u32) {
         let book = self.prices.book();
         if book.is_empty() {
             return;
         }
         let mut priced = 0_u64;
         for event in events.iter_mut() {
-            if book.price_fields(
+            if book.price_fields_with_count_policy(
                 &mut event.fields,
                 event.identity.workspace_id,
                 event.identity.start_time,
                 event.received_at,
+                crate::json::counts_for_mapping(mapping_rules),
             ) {
                 priced += 1;
             }
@@ -397,7 +398,7 @@ impl Inner {
             .iter_mut()
             .chain(deferred.iter_mut().map(|d| &mut d.event))
             .collect();
-        self.price(&mut events);
+        self.price(&mut events, request.mapping_rules);
         self.offload(&mut events).await?;
         let cached: Vec<(RunId, CachedIdentity)> = batch.events.iter().map(cache_entry).collect();
         outcome.accepted = batch.events.len();

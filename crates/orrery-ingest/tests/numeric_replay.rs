@@ -21,7 +21,8 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
     for transport in 0..3 {
         let id = RunId::new_v7();
         ids.push(id);
-        let mut event = json!({"id":id,"start_time":start,"name":"numeric","run_type":"chain","session_name":"numbers"});
+        let mut event = json!({"id":id,"start_time":start,"name":"numeric","run_type":"llm","session_name":"numbers"});
+        event["outputs"] = json!({"usage_metadata":{"input_tokens":3.0,"output_tokens":2.0}});
         event["inputs"] = orrery_core::json::parse(exact).unwrap();
         match transport {
             0 => {
@@ -84,6 +85,8 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
             None,
             otlp::attributes(&[
                 ("input.value", json!(exact)),
+                ("openinference.span.kind", json!("LLM")),
+                ("gen_ai.usage.input_tokens", json!(9_007_199_254_740_994.0)),
                 ("input.mime_type", json!("application/json")),
             ]),
         )],
@@ -109,8 +112,8 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
         records.extend(h.blob.read_archive_segment(&segment).await.unwrap());
     }
     assert_eq!(records.len(), 4);
-    assert!(records.iter().all(|r| r.envelope.mapping_rules == 2));
-    for (version, expected) in [(2, exact), (1, legacy)] {
+    assert!(records.iter().all(|r| r.envelope.mapping_rules == 3));
+    for (version, expected) in [(3, exact), (2, exact), (1, legacy)] {
         let fresh = TestClickHouse::create().await;
         let replay = Ingest::start(
             IngestStores {
@@ -137,6 +140,14 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
                 .unwrap()
                 .unwrap();
             assert_eq!(run.inputs.unwrap().text, expected);
+            let expected_count = if version < 3 {
+                None
+            } else if *id == *ids.last().unwrap() {
+                Some(9_007_199_254_740_994)
+            } else {
+                Some(3)
+            };
+            assert_eq!(run.summary.tokens.prompt_tokens, expected_count);
         }
         let mut unknown = records[0].clone();
         unknown.envelope.mapping_rules = 99;

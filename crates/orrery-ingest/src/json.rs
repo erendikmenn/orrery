@@ -43,31 +43,45 @@ pub fn repair(bytes: &[u8]) -> Cow<'_, str> {
 /// Parses one JSON value leniently: [`repair`], then a strict parse of
 /// values nested up to [`orrery_core::json::MAX_DEPTH`] levels.
 pub fn parse(bytes: &[u8]) -> Result<Value, JsonError> {
-    NUMBER_POLICY.with(|policy| orrery_core::json::parse_with(&repair(bytes), policy.get()))
+    orrery_core::json::parse_with(&repair(bytes), number_policy())
 }
 
 thread_local! {
-    static NUMBER_POLICY: std::cell::Cell<orrery_core::json::NumberPolicy> = const {
-        std::cell::Cell::new(orrery_core::json::NumberPolicy::Exact)
+    static MAPPING: std::cell::Cell<u32> = const {
+        std::cell::Cell::new(crate::pipeline::MAPPING_RULES)
     };
 }
 
-/// Scope the recorded mapping to a synchronous decoder. Never hold this scope
-/// across an await: each blocking decoding closure installs and restores it on
-/// its own thread. A guard also restores it on an error or unwinding panic.
-pub(crate) fn with_mapping_rules<T>(rules: u32, decode: impl FnOnce() -> T) -> T {
-    struct Restore(orrery_core::json::NumberPolicy);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            NUMBER_POLICY.with(|p| p.set(self.0));
-        }
-    }
-    let policy = if rules == 1 {
+fn number_policy() -> orrery_core::json::NumberPolicy {
+    if MAPPING.with(std::cell::Cell::get) == 1 {
         orrery_core::json::NumberPolicy::Legacy
     } else {
         orrery_core::json::NumberPolicy::Exact
-    };
-    let _restore = Restore(NUMBER_POLICY.with(|p| p.replace(policy)));
+    }
+}
+
+pub(crate) fn count_policy() -> orrery_core::usage::CountPolicy {
+    counts_for_mapping(MAPPING.with(std::cell::Cell::get))
+}
+
+pub(crate) const fn counts_for_mapping(rules: u32) -> orrery_core::usage::CountPolicy {
+    if rules < 3 {
+        orrery_core::usage::CountPolicy::Legacy
+    } else {
+        orrery_core::usage::CountPolicy::Exact
+    }
+}
+
+/// Scope recorded rules to a synchronous decoder. Never hold across await:
+/// each blocking decoder restores its thread's mapping on return or unwind.
+pub(crate) fn with_mapping_rules<T>(rules: u32, decode: impl FnOnce() -> T) -> T {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MAPPING.with(|p| p.set(self.0));
+        }
+    }
+    let _restore = Restore(MAPPING.with(|p| p.replace(rules)));
     decode()
 }
 
@@ -76,7 +90,7 @@ pub(crate) fn with_mapping_rules<T>(rules: u32, decode: impl FnOnce() -> T) -> T
 pub(crate) fn recorded_object(
     object: serde_json::Map<String, Value>,
 ) -> Result<serde_json::Map<String, Value>, JsonError> {
-    if NUMBER_POLICY.with(|p| p.get() == orrery_core::json::NumberPolicy::Exact) {
+    if number_policy() == orrery_core::json::NumberPolicy::Exact {
         return Ok(object);
     }
     let text = canonical(&Value::Object(object));
