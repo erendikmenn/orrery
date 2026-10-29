@@ -75,3 +75,16 @@ def test_native_otlp_workspace_header_is_not_langsmith_header(tmp_path):
     assert seen[0]["x-workspace-id"] == "00000000-0000-4000-8000-000000000001"
     assert "x-tenant-id" not in seen[0]
     driver.close()
+
+
+def test_wire_decimal_does_not_round_through_float_or_erase_surrogate_escape():
+    from decimal import Decimal
+
+    from orrery_oracle_live.drivers import wire_json
+
+    from orrery_oracle.model.canonical import loads
+
+    body = wire_json({"cost": Decimal("0.123456789123456789"), "text": "\ud800"})
+    assert b"0.123456789123456789" in body
+    assert b"\\ud800" in body
+    assert loads(body) == {"cost": Decimal("0.123456789123456789"), "text": "�"}

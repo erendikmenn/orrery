@@ -8,6 +8,7 @@ import gzip
 import json
 import time
 from dataclasses import dataclass
+from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -33,6 +34,18 @@ def object_json(value: Json) -> dict[str, Json]:
 
 def wire_json(value: Json) -> bytes:
     # Preserve escaped lone surrogates on L0; core loads applies the contract's repair.
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("non-finite wire number")
+        return str(value).encode()
+    if isinstance(value, dict):
+        return (
+            b"{"
+            + b",".join(wire_json(key) + b":" + wire_json(item) for key, item in value.items())
+            + b"}"
+        )
+    if isinstance(value, list):
+        return b"[" + b",".join(wire_json(item) for item in value) + b"]"
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode()
 
 
