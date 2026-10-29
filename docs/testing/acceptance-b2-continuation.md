@@ -785,3 +785,20 @@ Cargo fmt --all --check, workspace clippy --all-targets --locked with
 -D warnings, and cargo test --workspace --locked: passed.
 `just registry`: passed; registry tests: 27 passed.
 No product finding.
+
+## Batch 28: bounded native query controls
+
+A new integration case writes a real run/thread, then checks bounded run,
+thread and stats queries return exact IDs/counts. Missing, null and one-sided
+body ranges, and missing/one-sided stats query parameters, receive shaped
+400 invalid_request errors. Repeating the valid reads proves unchanged results
+and run payloads. This supplies integration evidence; no new unit-layer claim.
+
+Newly both-polarity P0 criterion (1; cumulative 152): API-015.
+P0: 64 positive-only, 26 negative-only, 264 both, 54 none.
+P1 remains 100/22/61/106.
+`scripts/test-integration.sh acceptance_unbounded_run_thread_and_stats_queries --test-threads=2`:
+1 passed. Cargo fmt --all --check, workspace clippy --all-targets --locked
+with -D warnings, and cargo test --workspace --locked: passed.
+`just registry`: passed; registry tests: 27 passed.
+No product finding.
