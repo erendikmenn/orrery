@@ -310,6 +310,7 @@ milestones add.
 | `ORRERY_LLM_CONNECT_TIMEOUT_MS`, `ORRERY_LLM_TIMEOUT_MS`, `ORRERY_LLM_MAX_RESPONSE_BYTES` | The LLM proxy's limits per provider call: opening the connection, the whole call (the response body included; 504 beyond), and the response read (502 beyond) | `10000`, `120000`, 8 MiB |
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused unless `ORRERY_LISTEN` and, in the roles that serve it, `ORRERY_OTLP_GRPC_LISTEN` are loopback addresses ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
+| `ORRERY_HTTP_ALLOWED_ORIGINS` | Additional browser origins admitted in local mode; exact HTTP(S) origins, comma-separated | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
 | `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads, and an `ingest` process needs it to list attachments in `GET /langsmith/runs/{id}` | generated per process in `all` mode |
 | `ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES` | The largest request body as sent (an OTLP/gRPC message frame included), and what it may decompress to (413, gRPC `RESOURCE_EXHAUSTED`, beyond either) | 64 MiB, 256 MiB |
@@ -1150,6 +1151,20 @@ certificates (`tls-rustls-ring-native-roots`), avoiding the
 CDLA-Permissive-2.0 `webpki-roots`.
 
 ## 7. Tenancy and auth
+
+Local-mode HTTP must validate request authority before processing bodies, including
+on a dedicated metrics listener ([ADR 0021](adr/0021-local-http-admission.md)).
+Only the listener's loopback address and `localhost` at its exact port, plus the
+explicit `ORRERY_PUBLIC_URL` authority, are admitted. HTTP/1 requires exactly one
+valid Host; HTTP/2 may use its authority, with any Host agreeing. A supplied
+Origin must be the listener's HTTP origin, the configured public origin, or an
+entry in `ORRERY_HTTP_ALLOWED_ORIGINS` (comma-separated HTTP(S) origins). Missing
+Origin permits native SDK calls; `null`, duplicate and other origins receive
+403, even with an API key. Invalid or unconfigured authority also receives 403.
+Forwarded headers never establish authority or a trusted URL base. Configuring
+a public URL does not disable actual request-authority validation. These are
+admission checks, not a promise to enable cross-origin browser access with CORS.
+
 
 - **Hierarchy:** organization > workspaces > projects. Every metadata row
   belongs to a workspace (directly or through its parent); every ClickHouse

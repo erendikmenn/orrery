@@ -101,6 +101,13 @@ The application-level distributed-tracing headers `langsmith-trace` and
 `baggage` are **never sent to the server**; see
 [section 4.8](#48-distributed-tracing-headers).
 
+Local HTTP admission follows [architecture section 7](../architecture.md#7-tenancy-and-auth):
+the actual Host/authority must match the configured listener or public authority.
+A supplied Origin must match a configured UI origin or explicit allowlist;
+`null` and other origins receive 403 before body processing, including multipart
+and preflight requests and requests with API keys. Native requests without
+Origin remain supported. Forwarded headers confer no authority.
+
 ### 2.2 Authentication
 
 - An invalid, revoked or expired key: **401** `{"detail": "..."}`.
@@ -1015,6 +1022,8 @@ token = base64url(payload) "." base64url(HMAC-SHA256(key, payload))
 payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>}
 ```
 
+- In local mode the request authority must pass admission even when a public
+  URL is configured; forwarded headers never supply a trusted URL base.
 - `{base}` is `ORRERY_PUBLIC_URL` when set, else the scheme and host of the
   request that listed the attachment (the SDK just reached orrery there, so
   it can reach the download too).

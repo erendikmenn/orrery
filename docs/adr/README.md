@@ -30,6 +30,8 @@ current design as a whole is described in
 | [0019](0019-lazy-system-trust-for-outbound-http.md) | Lazy system trust for outbound HTTP | Accepted |
 | [0020](0020-test-only-license-and-fixture-exceptions.md) | Test-only dependency and fixture license exceptions | Accepted; amends 0011 |
 
+| [0021](0021-local-http-admission.md) | Admit local HTTP by authority and browser origin | Accepted |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next
