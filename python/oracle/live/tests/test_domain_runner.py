@@ -152,3 +152,42 @@ def test_enqueue_observation_cannot_race_another_broker(monkeypatch):
             thread.join(timeout=1)
         context.close()
     assert leased.is_set()
+
+
+def test_backfill_running_after_six_seconds_is_not_a_divergence(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from orrery_oracle_live.domains import rules
+
+    context = Context("http://oracle.invalid", 1)
+    machine = rules.RuleMachine(context)
+    machine.rule = str(UUID(int=1))
+    machine.evaluator = str(UUID(int=2))
+    clock = [0.0]
+    backfill = [0.0]
+    monkeypatch.setattr(
+        rules,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0], sleep=lambda delay: clock.__setitem__(0, clock[0] + delay)
+        ),
+    )
+
+    def request(method, path, *args, **kwargs):
+        if path.startswith("/api/v1/jobs?"):
+            return {"items": []}
+        if method == "PUT":
+            return {"revision": 2}
+        if path.endswith("/backfill"):
+            backfill[0] = clock[0]
+            return {}
+        return {"backfill": {"status": "done" if clock[0] - backfill[0] >= 7 else "running"}}
+
+    monkeypatch.setattr(context, "request", request)
+    try:
+        machine.finalize()
+        assert clock[0] - backfill[0] >= 7
+        assert context.coverage["backfill-idempotency"] == 1
+    finally:
+        context.close()

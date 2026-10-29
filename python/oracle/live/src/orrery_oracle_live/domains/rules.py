@@ -151,7 +151,9 @@ class RuleMachine:
             )
             c.hit("deterministic-feedback-upsert")
         # Observe the backfill completion before asserting no duplicate job appeared.
-        deadline = time.monotonic() + 6
+        # Backfills are chunked and depth-gated; six seconds is not a contract SLA.
+        # Use a finite scenario budget independently of the fresh/settle deadline.
+        deadline = time.monotonic() + 124
         while time.monotonic() < deadline:
             rule = c.request("GET", "/api/v1/evaluator-rules/" + self.rule)
             if rule.get("backfill", {}).get("status") == "done":
