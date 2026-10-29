@@ -1,0 +1,138 @@
+"""The thin OpenAI-compatible LLM adapter (ADR 0007), pointed at orrery's
+LLM proxy (ADR 0013).
+
+The worker never holds a provider key: it calls
+``<orrery>/api/v1/worker/llm/chat/completions`` with the job's key, and
+orrery adds the provider's key, enforces the egress policy and the
+credential's rate limits, and records the usage. The adapter maps the
+proxy's answers to job errors: 429, 502, 503, 504 and timeouts are
+retryable (honoring ``Retry-After``); 400, 403, 413 and 422 are not; 401
+means the lease ended.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import httpx
+
+from orrery_worker.jobs import FatalError, RetryableError
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Tokens a call used, as the provider reported them."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
+@dataclass(frozen=True)
+class ChatResult:
+    """A chat completion's answer."""
+
+    content: str
+    """The first choice's message content."""
+    model: str
+    usage: Usage
+    raw: dict[str, Any]
+    """The provider's whole response."""
+
+
+class LLMProvider(Protocol):
+    """What evaluators call models through."""
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        response_format: dict[str, Any] | None = None,
+    ) -> ChatResult:
+        """One chat completion."""
+        ...
+
+
+class LeaseEndedError(FatalError):
+    """The job's lease ended while it called the model."""
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("retry-after")
+    try:
+        return float(value) if value is not None else None
+    except ValueError:
+        return None
+
+
+def _code(response: httpx.Response) -> str:
+    try:
+        error = response.json().get("error", {})
+    except (ValueError, AttributeError):
+        return "unknown"
+    return str(error.get("code", "unknown")) if isinstance(error, dict) else "unknown"
+
+
+class ProxyProvider:
+    """An :class:`LLMProvider` over orrery's LLM proxy, for one leased job."""
+
+    def __init__(self, http: httpx.AsyncClient, base_url: str, job_key: str) -> None:
+        self._http = http
+        self._url = f"{base_url}/chat/completions"
+        self._headers = {"Authorization": f"Bearer {job_key}"}
+
+    def __repr__(self) -> str:
+        return f"ProxyProvider({self._url!r})"
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        response_format: dict[str, Any] | None = None,
+    ) -> ChatResult:
+        """One chat completion with the job's model."""
+        body: dict[str, Any] = {"messages": messages}
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        if temperature is not None:
+            body["temperature"] = temperature
+        if response_format is not None:
+            body["response_format"] = response_format
+        try:
+            response = await self._http.post(self._url, json=body, headers=self._headers)
+        except httpx.TimeoutException:
+            raise RetryableError("the LLM call timed out") from None
+        except httpx.TransportError as error:
+            raise RetryableError(f"the LLM proxy is unreachable ({type(error).__name__})") from None
+        status = response.status_code
+        if status == 200:
+            return self._result(response)
+        message = f"the LLM proxy answered {status} ({_code(response)})"
+        if status in (429, 502, 503, 504):
+            raise RetryableError(message, _retry_after(response))
+        if status == 401:
+            raise LeaseEndedError(message)
+        raise FatalError(message)
+
+    @staticmethod
+    def _result(response: httpx.Response) -> ChatResult:
+        try:
+            raw = response.json()
+            message = raw["choices"][0]["message"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise FatalError("the provider's response is not a chat completion") from None
+        usage = raw.get("usage") or {}
+        content = message.get("content") if isinstance(message, dict) else None
+        return ChatResult(
+            content=content if isinstance(content, str) else "",
+            model=str(raw.get("model", "")),
+            usage=Usage(
+                prompt_tokens=int(usage.get("prompt_tokens", 0) or 0),
+                completion_tokens=int(usage.get("completion_tokens", 0) or 0),
+            ),
+            raw=raw,
+        )

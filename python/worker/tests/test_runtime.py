@@ -1,0 +1,166 @@
+import asyncio
+import logging
+from typing import Any
+
+import pytest
+from fake_orrery import JOB_KEY, TOKEN, FakeOrrery, chat_ok, job
+
+from orrery_worker.jobs import FatalError, RetryableError
+from orrery_worker.registry import JobContext, Registry, default_registry
+from orrery_worker.runtime import SHUTDOWN_ERROR, Backoff, Worker
+from orrery_worker.settings import Settings
+
+# Async tests run on asyncio through anyio's pytest plugin (httpx's
+# dependency), so the suite needs no async test plugin of its own.
+pytestmark = pytest.mark.anyio
+
+SETTINGS = Settings(
+    url="http://orrery",
+    token=TOKEN,
+    worker_id="w1",
+    concurrency=2,
+    lease_seconds=60,
+    wait_seconds=0,
+    shutdown_grace_seconds=0,
+)
+
+
+async def quick(seconds: float) -> None:
+    await asyncio.sleep(0)
+
+
+async def run_until(worker: Worker, done: Any, timeout: float = 5.0) -> None:
+    """Runs ``worker`` until ``done()`` holds, then stops it."""
+    stop = asyncio.Event()
+    running = asyncio.create_task(worker.run(stop))
+    async with asyncio.timeout(timeout):
+        while not done():
+            await asyncio.sleep(0.01)
+    stop.set()
+    await running
+
+
+def registry(handler: Any) -> Registry:
+    registry = Registry()
+    registry.register("credential_check", handler)
+    return registry
+
+
+async def test_a_leased_job_runs_and_completes_through_the_proxy() -> None:
+    fake = FakeOrrery(leases=[[job()]], chat=chat_ok)
+    worker = Worker(SETTINGS, default_registry(), transport=fake.transport(), sleep=quick)
+    await run_until(worker, lambda: fake.reports())
+    [(report, body)] = fake.reports()
+    assert report == "complete"
+    assert body["attempt"] == 1
+    assert body["result"]["ok"] is True
+    assert body["result"]["model"] == "fake/model"
+    # The LLM call went to the proxy with the job's key.
+    proxied = [call for call in fake.calls if call[0].endswith("/chat/completions")]
+    assert proxied[0][1] == f"Bearer {JOB_KEY}"
+    assert proxied[0][2]["max_tokens"] == 4
+
+
+@pytest.mark.parametrize(
+    ("raised", "retryable", "error"),
+    [
+        (RetryableError("provider 429", 7), True, "provider 429"),
+        (FatalError("refused"), False, "refused"),
+        (KeyError("secret payload text"), True, "the job's handler failed (KeyError)"),
+    ],
+)
+async def test_failures_are_reported_as_retryable_or_not(
+    raised: Exception, retryable: bool, error: str
+) -> None:
+    async def handler(context: JobContext) -> dict[str, Any]:
+        raise raised
+
+    fake = FakeOrrery(leases=[[job()]])
+    worker = Worker(SETTINGS, registry(handler), transport=fake.transport(), sleep=quick)
+    await run_until(worker, lambda: fake.reports())
+    [(report, body)] = fake.reports()
+    assert report == "fail"
+    assert body["retryable"] is retryable
+    assert body["error"] == error
+    # An unexpected error's message (payload content) is never reported.
+    assert "secret payload" not in str(body)
+
+
+async def test_a_lost_lease_cancels_the_job() -> None:
+    started = asyncio.Event()
+
+    async def handler(context: JobContext) -> dict[str, Any]:
+        started.set()
+        await asyncio.sleep(3600)
+        return {}
+
+    fake = FakeOrrery(leases=[[job()]], heartbeat_status=409)
+    worker = Worker(SETTINGS, registry(handler), transport=fake.transport(), sleep=quick)
+    await run_until(worker, lambda: any(c[0].endswith("/heartbeat") for c in fake.calls))
+    # Abandoned, not reported: the lease belongs to someone else now.
+    assert fake.reports() == []
+    assert started.is_set()
+
+
+async def test_shutdown_releases_the_jobs_in_flight() -> None:
+    async def handler(context: JobContext) -> dict[str, Any]:
+        await asyncio.sleep(3600)
+        return {}
+
+    fake = FakeOrrery(leases=[[job("a"), job("b")]])
+    worker = Worker(SETTINGS, registry(handler), transport=fake.transport())
+    stop = asyncio.Event()
+    running = asyncio.create_task(worker.run(stop))
+    async with asyncio.timeout(5):
+        while len(worker._running) < 2:
+            await asyncio.sleep(0.01)
+    stop.set()
+    await running
+    reports = fake.reports()
+    assert len(reports) == 2
+    for report, body in reports:
+        assert report == "fail"
+        assert body["retryable"] is True
+        assert body["error"] == SHUTDOWN_ERROR
+        assert body["retry_after_seconds"] == 0
+
+
+async def test_transient_lease_errors_back_off_and_recover(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeOrrery(lease_errors=[503, 503], leases=[[job()]], chat=chat_ok)
+    worker = Worker(SETTINGS, default_registry(), transport=fake.transport(), sleep=quick)
+    worker_logger = logging.getLogger("orrery_worker")
+    worker_logger.propagate = True
+    with caplog.at_level(logging.DEBUG):
+        await run_until(worker, lambda: fake.reports(), timeout=15)
+    assert fake.reports()[0][0] == "complete"
+    leases = [c for c in fake.calls if c[0].endswith("/lease")]
+    assert len(leases) >= 3
+    # No log line names a key, a token or the payload.
+    for record in caplog.records:
+        text = record.getMessage() + str(record.__dict__)
+        assert JOB_KEY not in text
+        assert TOKEN not in text
+        assert "hi" not in record.getMessage()
+
+
+def test_backoff_doubles_up_to_its_cap_with_jitter() -> None:
+    backoff = Backoff(base=1.0, cap=8.0)
+    delays = [backoff.next() for _ in range(6)]
+    assert 0.5 <= delays[0] <= 1.0
+    assert all(delay <= 8.0 for delay in delays)
+    assert delays[-1] >= 4.0
+    assert backoff.next(at_least=6.0) >= 6.0
+    backoff.reset()
+    assert backoff.next() <= 1.0
+
+
+def test_workers_run_only_kinds_they_can_handle() -> None:
+    with pytest.raises(ValueError, match="no handler"):
+        Worker(
+            Settings(url="http://x", token=TOKEN, worker_id="w", kinds=("evaluate_run",)),
+            default_registry(),
+        )
+    with pytest.raises(ValueError, match="no job kinds"):
+        Worker(Settings(url="http://x", token=TOKEN, worker_id="w"), Registry())

@@ -1,0 +1,15 @@
+"""The job kinds this package runs."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from orrery_worker.kinds.credential_check import credential_check
+
+if TYPE_CHECKING:
+    from orrery_worker.registry import Registry
+
+
+def register_builtin(registry: Registry) -> None:
+    """Registers every built-in kind on ``registry``."""
+    registry.register("credential_check", credential_check)

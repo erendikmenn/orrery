@@ -4,7 +4,15 @@ version = "0.1.0"
 description = "orrery evaluation worker"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    # The only dependency: the HTTP client of the worker API and of the
+    # thin OpenAI-compatible adapter (ADR 0007: no LiteLLM, no provider
+    # SDK). Exact pin, like every dependency of the end-to-end suite.
+    "httpx==0.28.1",
+]
+
+[project.scripts]
+orrery-worker = "orrery_worker.__main__:main"
 
 [build-system]
 requires = ["uv_build>=0.10.9,<0.11"]
