@@ -78,3 +78,56 @@ projects using these formats. Build outputs and installed dependency trees
 remain outside the source scan. A new dependency format must extend the guard
 and its tests before adoption. Image dependency inspection remains a later
 campaign step; this source guard does not claim to inspect container contents.
+
+## Dependency advisories and bans
+
+`just lint` (and therefore `just check` / CI) and the standalone `just audit`
+run checksum-pinned [cargo-deny 0.20.2](https://github.com/EmbarkStudios/cargo-deny/tree/0.20.2)
+under its [MIT license](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/LICENSE-MIT)
+(alternatively Apache-2.0). Both Cargo workspaces use the root `deny.toml`,
+`--locked --all-features`, all targets and development dependencies. Only
+`advisories bans` are selected; `check_licenses.py` remains the license gate.
+The RustSec database is refreshed from its upstream Git repository each run,
+so results can change without a lockfile change. Registry indexes are also
+checked for yanked versions; an index failure is promoted to an error.
+
+The policy blocks Rust vulnerability, notice, unmaintained and unsound
+advisories, yanked releases, forbidden crates and wildcard dependencies.
+Local path dependencies may omit versions. Duplicate crate versions warn:
+multiple semver generations are expected in independent upstream dependency
+graphs, and duplication by itself does not establish a security defect.
+There are no advisory ignores. Tool/download/query failures, malformed reports,
+missing summaries and inconsistent exit statuses fail the gate.
+
+The existing MIT-licensed pnpm 12.15.0, pinned in both `packageManager` fields,
+audits `ui/` and `js/e2e/`, including development dependencies. Every advisory
+severity is reported without blocking; registry/query failures still block.
+This establishes the requested JavaScript advisory baseline without silently
+performing dependency upgrades. Promotion of a severity to a blocking policy
+is a separate reviewed change. No audit command runs automatic fixes.
+
+**Python audit remains blocked, not clean:** adding pip-audit 2.10.1 failed
+the existing license gate because its dependency chain
+`cyclonedx-python-lib -> py-serializable -> defusedxml 0.7.1` requires PSF-2.0.
+[pip-audit's dependency declaration](https://github.com/pypa/pip-audit/blob/v2.10.1/pyproject.toml)
+requires CycloneDX >=5; even that oldest supported generation requires
+defusedxml. The [defusedxml license](https://github.com/tiran/defusedxml/blob/v0.7.1/LICENSE)
+is outside ADR 0009's allowlist, and ADR 0011's PSF exception applies only to
+typing_extensions. The attempted dependency addition was removed. A reviewed,
+package-specific license exception is required before pip-audit can be added;
+no scanner downgrade, dependency omission or license-policy bypass is used.
+The audit command always emits a `blocked-license-policy` Python record, so a
+successful Rust/JS gate cannot be mistaken for a completed Python audit.
+The intended Python policy is report-only advisories with operational failures
+blocking, matching JavaScript; this is not implemented yet.
+
+Reduced machine-readable reports are rewritten under ignored
+`target/security-reports/` and printed in CI: check counts, advisory IDs,
+package names and severities, without raw source snippets or registry errors.
+Prior reports are deleted before each invocation. No additional CI artifact
+Action or container is needed. On macOS arm64, warm Rust/JS auditing measured
+2.88 seconds (3.64 seconds including the cargo-deny binary download with an
+already populated RustSec cache). Warm tree/history scanning took 1.56 seconds;
+workflow linting took 0.19 seconds. The four scanner binaries, archives and
+RustSec database occupy 84 MiB. These are local measurements, not Linux CI
+benchmarks; initial network/database population depends on runner connectivity.

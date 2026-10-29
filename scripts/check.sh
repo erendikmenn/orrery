@@ -59,6 +59,8 @@ lint() {
   uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
   step "deps: license policy (ADR 0009, ADR 0011)"
   uv run --directory python --locked python tools/check_licenses.py ..
+  step "deps: RustSec/bans gate and pnpm advisory reports"
+  uv run --directory python --locked python tools/audit_dependencies.py
 }
 
 unit_tests() {

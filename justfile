@@ -59,6 +59,10 @@ check:
 secrets:
     uv run --directory python --locked python tools/check_secrets.py
 
+# Check both Cargo workspaces and report JavaScript dependency advisories
+audit:
+    uv run --directory python --locked python tools/audit_dependencies.py
+
 # Start the UI dev server
 ui-dev:
     pnpm --dir ui dev
