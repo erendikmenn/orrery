@@ -36,6 +36,11 @@ lint() {
   cargo fmt --all --check
   step "rust: cargo clippy"
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  step "harness: cargo fmt --check"
+  cargo fmt --manifest-path harness/Cargo.toml --all --check
+  step "harness: cargo clippy"
+  cargo clippy --manifest-path harness/Cargo.toml --workspace --all-targets --locked \
+    --target-dir "${CARGO_TARGET_DIR:-target}" -- -D warnings
   step "python: ruff check"
   uv run --directory python --locked ruff check
   step "python: ruff format --check"
@@ -56,6 +61,9 @@ unit_tests() {
   require cargo uv pnpm
   step "rust: cargo test"
   cargo test --workspace --locked
+  step "harness: cargo test"
+  cargo test --manifest-path harness/Cargo.toml --workspace --locked \
+    --target-dir "${CARGO_TARGET_DIR:-target}"
   step "python: pytest"
   uv run --directory python --locked pytest
   step "ui: vitest"

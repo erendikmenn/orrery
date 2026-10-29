@@ -1,8 +1,12 @@
 # Campaign Rust harness
 
-This is an independent Cargo workspace: the root workspace, crates and default
-`just check` are unchanged. Neither binary links an orrery crate. Rust 1.94 and
-the root workspace's no-panic/pedantic lint policy apply here too.
+This is an independent Cargo workspace. Neither binary links an orrery crate.
+Rust 1.94 and the root workspace's no-panic/pedantic lint policy apply here too.
+`just lint` checks harness formatting and Clippy; `just test` runs its unit
+tests. `just check` and the CI check job run all three as named harness steps.
+These steps share the root `target/` (or `CARGO_TARGET_DIR` when set) to reuse
+dependency artifacts and limit CI disk use. They inherit CI's reduced debug
+information setting.
 
 ```sh
 cargo fmt --manifest-path harness/Cargo.toml --all --check
