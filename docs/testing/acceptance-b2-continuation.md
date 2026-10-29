@@ -1235,3 +1235,34 @@ Python ruff check, ruff format --check, mypy, and `just registry`: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 165 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 577.
 No product finding.
+
+## Batch 45: governance controls and deployment-guard finding
+
+Three audit cases run the actual license CLI and policy, compare exact SDK pins
+with uv.lock, exercise pnpm frozen-lockfile refusal on a private copied manifest,
+and inspect real tracked paths/Git ignore behavior. An attempted copied SDK
+version change cannot rewrite its lockfile or the repository manifest. No
+replacement dependency is installed.
+
+Newly both-polarity P0 criteria (3; cumulative 187): GOV-001, GOV-006, GOV-007.
+P0: 51 positive-only, 18 negative-only, 299 both, 40 none.
+P1 remains 100/22/61/106.
+
+**Finding B2-GOV-001 / GOV-002:** `check_dependencies.check` accepts both a
+Dockerfile `FROM litellm:latest` and Compose `image: litellm:latest`. It only
+examines recognized source manifests/lockfiles, so these deployment files are
+not inspected. Each isolated fixture first proves a permitted image passes,
+then changes only the deployment image. The real guard still returns 0 and
+reports zero violations. No forbidden package/image is installed or run.
+Two strict xfails retain this documented refusal expectation without product
+changes or passing registry credit.
+
+Repro: `uv run --directory python pytest tools/tests/test_acceptance_governance.py --runxfail -k forbidden_deployment`
+→ 2 failures, each at the expected guard status (observed 0, required 1).
+`uv run --directory python pytest tools/tests/test_acceptance_governance.py`:
+3 passed, 2 strict expected failures.
+Python ruff check, ruff format --check, mypy, and `just registry`: passed.
+`uv run --directory python pytest`: 411 passed, 1 platform skip,
+165 e2e deselected, 5 strict expected failures (three F-008, two B2-GOV-001).
+Importlib collection: 582. This audit checks tracked artifact paths and ignore
+rules; existing secret-content scanning remains separate evidence.
