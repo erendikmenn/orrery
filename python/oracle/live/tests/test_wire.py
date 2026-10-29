@@ -44,3 +44,34 @@ def test_otlp_ids_are_hex_on_json_and_bytes_on_protobuf(protobuf):
 def test_single_cannot_silently_drop_operations():
     with pytest.raises(ValueError, match="exactly one"):
         langsmith([Operation("post", {}), Operation("patch", {})], "single")
+
+
+def test_multipart_indexes_main_parts_and_preserves_repeated_operations():
+    # LS 4.4 numbers arrival order even though processing posts precedes patches.
+    ops = [
+        Operation("patch", {"id": "A", "outputs": {"v": 1}}),
+        Operation("post", {"id": "A", "inputs": {"v": 2}}),
+        Operation("patch", {"id": "A", "outputs": {"v": 3}}),
+    ]
+    assert langsmith(ops, "zstd").operations() == ops
+
+
+def test_native_otlp_workspace_header_is_not_langsmith_header(tmp_path):
+    import httpx
+    from orrery_oracle_live.drivers import Driver
+
+    seen = []
+
+    def respond(request):
+        seen.append(request.headers)
+        return httpx.Response(200, json={})
+
+    driver = Driver("http://localhost", tmp_path / "ledger.jsonl", "header")
+    driver.client.close()
+    driver.client = httpx.Client(
+        base_url="http://localhost", transport=httpx.MockTransport(respond)
+    )
+    driver.send(otlp([], protobuf=False), "00000000-0000-4000-8000-000000000001")
+    assert seen[0]["x-workspace-id"] == "00000000-0000-4000-8000-000000000001"
+    assert "x-tenant-id" not in seen[0]
+    driver.close()

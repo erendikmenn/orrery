@@ -62,28 +62,26 @@ class Request:
             message = BytesParser(policy=policy.default).parsebytes(
                 ("Content-Type: " + self.headers["content-type"] + "\r\n\r\n").encode() + body
             )
-            mains: dict[str, dict[str, Json]] = {}
-            payloads: list[tuple[str, str, Json]] = []
+            mains: list[Operation] = []
+            latest: dict[str, dict[str, Json]] = {}
             for part in message.iter_parts():
                 name = str(part.get_param("name", header="content-disposition"))
                 pieces = name.split(".", 2)
                 payload = part.get_payload(decode=True)
                 if not isinstance(payload, bytes):
                     raise ValueError("multipart part has no bytes")
-                if len(pieces) == 2:
-                    mains[name] = object_json(loads(payload))
+                if len(pieces) == 2 and pieces[0] in {"post", "patch"}:
+                    fields = object_json(loads(payload))
+                    latest[name] = fields
+                    mains.append(Operation("post" if pieces[0] == "post" else "patch", fields))
                 elif len(pieces) == 3:
-                    payloads.append((".".join(pieces[:2]), pieces[2], loads(payload)))
+                    main = latest.get(".".join(pieces[:2]))
+                    if main is None:
+                        raise ValueError("field without preceding main part")
+                    main[pieces[2]] = loads(payload)
                 else:
                     raise ValueError("unsupported multipart operation")
-            for main, field, value in payloads:
-                mains[main][field] = value
-            return [
-                Operation(kind, fields)
-                for kind in ("post", "patch")
-                for name, fields in mains.items()
-                if name.startswith(kind + ".")
-            ]
+            return mains
         if self.protocol.startswith("otlp-http"):
             if self.protocol.endswith("protobuf"):
                 message_pb = ExportTraceServiceRequest.FromString(body)
@@ -236,9 +234,9 @@ class Driver:
         req = req or str(uuid4())
         headers = dict(request.headers)
         if workspace:
-            headers["x-workspace-id" if request.path.startswith("/api/") else "x-tenant-id"] = (
-                workspace
-            )
+            headers[
+                "x-tenant-id" if request.path.startswith("/langsmith/") else "x-workspace-id"
+            ] = workspace
         sent = time.time_ns() // 1000
         records = [
             request_record(
