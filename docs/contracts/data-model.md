@@ -299,8 +299,12 @@ For OTLP spans the first rule that applies wins:
 
 The kind enters the merge only through the merge key ([5.3](#53-the-rule)):
 heartbeats rank below other events, and at equal `event_time` an `end` beats
-an `update`, which beats a `start`. It also feeds `has_start` (a LangSmith
-create was received, used for 409 detection) and `last_heartbeat_at`.
+an `update`, which beats a `start`. It also feeds `has_start` (any normalized start was received, including
+an open OTLP span, used for LangSmith 409 detection) and `last_heartbeat_at`.
+
+A single LangSmith create colliding with an existing normalized start, including
+an open OTLP span with the same run ID, returns 409. An end-only OTLP span does
+not itself reserve the create; batch duplicate handling uses the same start flag.
 
 ### 5.2 Event time
 
@@ -419,7 +423,7 @@ API in `orrery-core` from the trace's runs.
 | `status` | `error` if `error` is set; else `success` if `end_time` is set; else `pending`. Later: `zombie` when the run has heartbeats, no `end_time`, and `now() - last_heartbeat_received_at` exceeds the project's `heartbeat_ttl_seconds`. |
 | `is_root` | `parent_run_id IS NULL` |
 | `latency_ms` | `end_time - start_time` in milliseconds (Float64), at least 0 (a JS `end_time` can precede its `start_time` by under a millisecond, [5.2](#52-event-time)), NULL while open |
-| `has_start` | a LangSmith create was received |
+| `has_start` | Any normalized start event was received, including an open OTLP span. A completed OTLP end-only span leaves it false. |
 | `event_count` | number of events (including duplicates) |
 | `first_event_time`, `last_event_time` | min / max `event_time` |
 | `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks, live views and zombie sweeps select by `last_received_at` through `runs_changed_in` ([5.6](#56-implementation-in-clickhouse)), so clock skew cannot hide runs |
