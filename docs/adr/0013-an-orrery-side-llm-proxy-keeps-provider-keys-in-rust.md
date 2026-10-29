@@ -58,6 +58,11 @@ see actual token usage per call instead of trusting a worker's report.
   rebinding cannot swap it), TLS verifies the host name, and redirects
   are never followed. `http://` is accepted only in local mode and only
   for an allowlisted host (a gateway on the developer's machine).
+  Native IPv6 is limited to `2000::/3`, minus special-purpose exclusions,
+  following the [IANA address-space registry](https://www.iana.org/assignments/ipv6-address-space).
+  Mapped, translated, 6to4 and well-known NAT64 addresses inherit the
+  embedded IPv4 destination's restrictions. Deprecated IPv4-compatible
+  `::/96` addresses remain denied, including compatible public IPv4 addresses.
 - **Bounded calls.** Connect and total timeouts
   (`ORRERY_LLM_CONNECT_TIMEOUT_MS`, `ORRERY_LLM_TIMEOUT_MS`), a request
   body limit and a response size cap (`ORRERY_LLM_MAX_RESPONSE_BYTES`);
