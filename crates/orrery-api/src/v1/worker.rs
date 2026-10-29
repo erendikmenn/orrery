@@ -167,11 +167,10 @@ pub async fn complete(
     ApiJson(body): ApiJson<CompleteBody>,
 ) -> Result<Response, ApiError> {
     let fence = body.lease.fence(&worker, &job_id)?;
-    let job = state
-        .queue()
+    let job = super::experiment_runner::runner(&state)
         .complete(&fence, &Value::Object(body.result))
         .await
-        .map_err(queue_error)?;
+        .map_err(super::experiment_runner::error)?;
     tracing::info!(job = %job.id, kind = %job.kind, attempt = job.attempts, "job succeeded");
     Ok(Json(job_json(&job)).into_response())
 }
@@ -207,11 +206,10 @@ pub async fn fail(
         retryable: body.retryable,
         retry_after: body.retry_after_seconds.map(Duration::from_secs),
     };
-    let job = state
-        .queue()
+    let job = super::experiment_runner::runner(&state)
         .fail(&fence, &failure)
         .await
-        .map_err(queue_error)?;
+        .map_err(super::experiment_runner::error)?;
     tracing::info!(
         job = %job.id,
         kind = %job.kind,

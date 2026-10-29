@@ -50,6 +50,7 @@ struct Columns {
     keys: Vec<String>,
     rules: Vec<Option<Uuid>>,
     experiments: Vec<Option<Uuid>>,
+    runner_owned: Vec<bool>,
 }
 
 impl Columns {
@@ -68,6 +69,7 @@ impl Columns {
             keys: Vec::with_capacity(jobs.len()),
             rules: Vec::with_capacity(jobs.len()),
             experiments: Vec::with_capacity(jobs.len()),
+            runner_owned: Vec::with_capacity(jobs.len()),
         };
         for job in jobs {
             columns.ids.push(JobId::new_v7().as_uuid());
@@ -94,6 +96,7 @@ impl Columns {
                 .run_after
                 .push(job.run_after.map(orrery_core::time::Timestamp::to_datetime));
             columns.keys.push(job.idempotency_key.clone());
+            columns.runner_owned.push(job.runner_owned);
             columns.rules.push(job.rule_id.map(|id| id.as_uuid()));
             columns
                 .experiments
@@ -160,15 +163,15 @@ pub async fn enqueue_with(
     let inserted: Vec<(Uuid, String)> = sqlx::query_as(
         "INSERT INTO jobs (id, workspace_id, kind, payload, grants, priority, fairness_key, \
              rate_limit_keys, estimated_units, max_attempts, run_after, idempotency_key, \
-             rule_id, experiment_id) \
+             rule_id, experiment_id, runner_owned) \
          SELECT u.id, $1, u.kind, u.payload, u.grants, u.priority, u.fairness, \
              ARRAY(SELECT jsonb_array_elements_text(u.limits)), u.units, u.attempts, \
-             coalesce(u.run_after, now()), u.key, u.rule, u.experiment \
+             coalesce(u.run_after, now()), u.key, u.rule, u.experiment, u.runner_owned \
          FROM unnest($2::uuid[], $3::text[], $4::jsonb[], $5::jsonb[], $6::int2[], $7::text[], \
                      $8::jsonb[], $9::int4[], $10::int4[], $11::timestamptz[], $12::text[], \
-                     $13::uuid[], $14::uuid[]) \
+                     $13::uuid[], $14::uuid[], $15::bool[]) \
               AS u(id, kind, payload, grants, priority, fairness, limits, units, attempts, \
-                   run_after, key, rule, experiment) \
+                   run_after, key, rule, experiment, runner_owned) \
          ON CONFLICT (workspace_id, idempotency_key) DO NOTHING \
          RETURNING id, idempotency_key",
     )
@@ -186,6 +189,7 @@ pub async fn enqueue_with(
     .bind(&columns.keys)
     .bind(&columns.rules)
     .bind(&columns.experiments)
+    .bind(&columns.runner_owned)
     .fetch_all(&mut *conn)
     .await?;
 

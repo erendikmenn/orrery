@@ -1446,6 +1446,92 @@ async fn experiments(f: &Fixture, r: &Recorder) {
             status
         );
     }
+    let credential = r.ok(post.clone(), "/provider-credentials", "/provider-credentials",
+        Some(&json!({"name":"runner-contract", "base_url":"http://127.0.0.1:9/v1", "api_key":"sk-fake-runner"}))).await;
+    let body = json!({"dataset_id":dataset, "dataset_version":1, "name":"contract-runner", "repetitions":2, "max_concurrency":1,
+        "target":{"kind":"chat_completion", "provider_credential_id":credential["id"], "model":"fake", "messages":[{"role":"user","content":"{{inputs.q}}"}]}});
+    let created = r
+        .ok(post.clone(), "/experiments", "/experiments", Some(&body))
+        .await;
+    assert_eq!(created["runner"], "orrery");
+    assert_eq!(created["progress"]["planned_runs"], 4);
+    assert_eq!(created["progress"]["pending_runs"], 3);
+    assert_eq!(created["progress"]["targets"]["queued"], 1);
+    let id = created["id"].as_str().unwrap();
+    r.ok(
+        post.clone(),
+        "/experiments/{experiment_id}/retry",
+        &format!("/experiments/{id}/retry"),
+        None,
+    )
+    .await;
+    let cancelled = r
+        .ok(
+            post.clone(),
+            "/experiments/{experiment_id}/cancel",
+            &format!("/experiments/{id}/cancel"),
+            None,
+        )
+        .await;
+    assert_eq!(cancelled["progress"]["state"], "cancelled");
+    assert_eq!(cancelled["progress"]["targets"]["cancelled"], 1);
+    assert_eq!(cancelled["status"], "finished");
+    assert_eq!(
+        r.status(
+            post.clone(),
+            "/experiments/{experiment_id}/retry",
+            &format!("/experiments/{id}/retry"),
+            None
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    for action in ["retry", "cancel"] {
+        let route = format!("/experiments/{{experiment_id}}/{action}");
+        assert_eq!(
+            r.status(
+                post.clone(),
+                &route,
+                &format!("/experiments/{}/{action}", experiment_ids[0]),
+                None
+            )
+            .await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            r.status(
+                post.clone(),
+                &route,
+                &format!("/experiments/{missing}/{action}"),
+                None
+            )
+            .await,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let compared = r
+        .ok(
+            post.clone(),
+            "/experiments/compare",
+            "/experiments/compare",
+            Some(&json!({"experiment_ids":[id]})),
+        )
+        .await;
+    assert_eq!(compared["experiments"][0]["runner"], "orrery");
+    let mut invalid = body.clone();
+    invalid["dataset_tag"] = json!("latest");
+    assert_eq!(
+        r.status(post.clone(), "/experiments", "/experiments", Some(&invalid))
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    invalid = body;
+    invalid["target"]["provider_credential_id"] = json!(missing);
+    assert_eq!(
+        r.status(post, "/experiments", "/experiments", Some(&invalid))
+            .await,
+        StatusCode::NOT_FOUND
+    );
 }
 
 /// The dataset and example operations: successes and common failures.

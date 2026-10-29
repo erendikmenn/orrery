@@ -33,6 +33,9 @@ class ApiError(Exception):
 def _request(
     endpoint: str, method: str, path: str, body: object | None = None, key: str | None = None
 ) -> Any:
+    # Credential request bodies and authentication headers contain secrets.
+    # pytest must not render this transport frame or its arguments.
+    __tracebackhide__ = True
     data = None if body is None else json.dumps(body).encode()
     headers = {"Accept": "application/json"}
     if key is not None:
@@ -59,6 +62,7 @@ def get(endpoint: str, path: str, *, key: str | None = None, **params: str) -> A
 def post(endpoint: str, path: str, body: object, *, key: str | None = None) -> Any:
     """``POST /api/v1{path}`` with a JSON body (and the API key ``key``,
     if given)."""
+    __tracebackhide__ = True
     return _request(endpoint, "POST", path, body, key=key)
 
 

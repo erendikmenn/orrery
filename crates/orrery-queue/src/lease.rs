@@ -68,7 +68,7 @@ const MARK_LEASED: &str = concat!(
      WHERE j.id = u.id RETURNING ",
     "j.id, j.workspace_id, j.kind, j.payload, j.status, j.priority, j.attempts, \
      j.max_attempts, j.run_after, j.locked_until, j.idempotency_key, j.last_error, j.result, \
-     j.prompt_tokens, j.completion_tokens, j.llm_calls, j.rule_id, j.experiment_id, \
+     j.prompt_tokens, j.completion_tokens, j.llm_calls, j.rule_id, j.experiment_id, j.runner_owned, \
      j.created_at, j.updated_at, j.finished_at, j.first_leased_at"
 );
 

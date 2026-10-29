@@ -4098,7 +4098,7 @@ components:
         dataset_version:
           type: integer
           minimum: 1
-          description: The version to run on (at most one of `dataset_version`, `dataset_tag` and `as_of`); the latest by default.
+          description: The existing version to run on (at most one of `dataset_version`, `dataset_tag` and `as_of`); the latest by default. A dataset without a version, or an as_of before its first version, is 400.
         dataset_tag:
           type: string
           description: The version a tag points at (`latest` is the latest).
@@ -4117,7 +4117,7 @@ components:
         evaluator_ids:
           type: array
           maxItems: 10
-          description: Evaluators run on every target run, at their current revisions (pinned).
+          description: Evaluators run on every target run, at their current revisions (pinned). A dataset rule using the same evaluator runs independently and writes its own feedback.
           items:
             $ref: '#/components/schemas/Uuid'
         repetitions:
@@ -4221,7 +4221,7 @@ components:
             type: string
         planned_example_count:
           type: [integer, 'null']
-          description: The examples the SDK announced it would run (`num_examples`).
+          description: The examples planned by the runner, or announced by the SDK (`num_examples`).
         example_count:
           type: integer
           description: Distinct examples its root runs reference.

@@ -58,6 +58,9 @@ pub struct Job {
     pub rule_id: Option<RuleId>,
     /// The experiment it belongs to.
     pub experiment_id: Option<ProjectId>,
+    /// Whether the experiment runner owns this job. Independent of the
+    /// nullable rule foreign key, which is cleared when a rule is deleted.
+    pub runner_owned: bool,
     /// When it was enqueued.
     pub created_at: Timestamp,
     /// When it last changed.
@@ -89,6 +92,7 @@ pub(crate) struct JobRow {
     llm_calls: i32,
     rule_id: Option<Uuid>,
     experiment_id: Option<Uuid>,
+    runner_owned: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
@@ -133,6 +137,7 @@ impl TryFrom<JobRow> for Job {
             },
             rule_id: row.rule_id.map(RuleId::from_uuid),
             experiment_id: row.experiment_id.map(ProjectId::from_uuid),
+            runner_owned: row.runner_owned,
             created_at: timestamp(row.created_at),
             updated_at: timestamp(row.updated_at),
             finished_at: row.finished_at.map(timestamp),
@@ -169,6 +174,9 @@ pub struct NewJob {
     pub rule_id: Option<RuleId>,
     /// The experiment it belongs to.
     pub experiment_id: Option<ProjectId>,
+    /// Whether the experiment runner owns this job. Independent of the
+    /// nullable rule foreign key, which is cleared when a rule is deleted.
+    pub runner_owned: bool,
 }
 
 impl NewJob {
@@ -188,11 +196,18 @@ impl NewJob {
             idempotency_key: idempotency_key.into(),
             rule_id: None,
             experiment_id: None,
+            runner_owned: false,
         }
     }
 
     /// Checks what Postgres would refuse less clearly.
     pub(crate) fn validate(&self) -> Result<(), ValidationError> {
+        if self.runner_owned && (self.experiment_id.is_none() || self.rule_id.is_some()) {
+            return Err(ValidationError::new(
+                "runner_owned",
+                "requires an experiment and no rule",
+            ));
+        }
         let key = &self.idempotency_key;
         if key.is_empty() || key.len() > MAX_IDEMPOTENCY_KEY_LEN || key.contains('\0') {
             return Err(ValidationError::new(

@@ -28,7 +28,6 @@ pub const MAX_RESULT_BYTES: usize = 64 * 1024;
 #[derive(sqlx::FromRow)]
 struct JobLock {
     status: String,
-    kind: String,
     attempts: i32,
     max_attempts: i32,
     locked_by: Option<String>,
@@ -47,18 +46,19 @@ impl JobLock {
             && self.locked_by.as_deref() == Some(fence.holder.as_str())
             && u32::try_from(self.attempts).ok() == Some(fence.attempt)
     }
-
-    fn kind_label(&self) -> &'static str {
-        orrery_core::job::JobKind::new(&self.kind).map_or("other", |kind| kind.metric_label())
-    }
 }
 
 /// Counts a job's outcome.
-fn outcome(kind: &'static str, outcome: &'static str) {
+pub fn record_outcome(kind: &'static str, outcome: &'static str) {
+    record_outcomes(kind, outcome, 1);
+}
+
+/// Counts a committed batch without work proportional to its job count.
+pub fn record_outcomes(kind: &'static str, outcome: &'static str, count: u64) {
     metrics()
         .queue_job_outcomes
         .get_or_create(&JobOutcomeLabels { kind, outcome })
-        .inc();
+        .inc_by(count);
 }
 
 /// Locks job `id` (of `workspace`, when scoped).
@@ -68,7 +68,7 @@ async fn lock(
     workspace: Option<Uuid>,
 ) -> Result<JobLock, QueueError> {
     let row: Option<JobLock> = sqlx::query_as(
-        "SELECT status, kind, attempts, max_attempts, locked_by, lease_reserved, \
+        "SELECT status, attempts, max_attempts, locked_by, lease_reserved, \
              rate_limit_keys, estimated_units \
          FROM jobs WHERE id = $1 AND ($2::uuid IS NULL OR workspace_id = $2) FOR UPDATE",
     )
@@ -141,7 +141,7 @@ impl JobQueue {
     }
 
     /// Why a fenced update matched nothing: no such job, or not its lease.
-    async fn fence_failure(&self, job: JobId) -> QueueError {
+    pub(crate) async fn fence_failure(&self, job: JobId) -> QueueError {
         let exists: Result<Option<i32>, sqlx::Error> =
             sqlx::query_scalar("SELECT 1 FROM jobs WHERE id = $1")
                 .bind(job.as_uuid())
@@ -154,8 +154,68 @@ impl JobQueue {
         }
     }
 
+    /// Locks the lease and all rate-limit buckets that a surrounding
+    /// completion/refill transaction may touch, in global key order.
+    /// The caller holds its runner lock first. Include the limits of new
+    /// target and evaluator jobs; old lease keys are included here even
+    /// when a credential was deleted or its limits changed meanwhile.
+    pub async fn prepare_completion_with(
+        &self,
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        fence: &Fence,
+        limits: &[orrery_core::job::RateLimit],
+    ) -> Result<(), QueueError> {
+        let job = lock(
+            conn,
+            fence.job_id.as_uuid(),
+            Some(scope.workspace_id().as_uuid()),
+        )
+        .await?;
+        if !job.holds(fence) {
+            return Err(QueueError::LeaseLost);
+        }
+        let limits: std::collections::BTreeMap<_, _> = limits
+            .iter()
+            .map(|limit| (limit.key.clone(), limit.clone()))
+            .collect();
+        let keys: std::collections::BTreeSet<_> = job
+            .rate_limit_keys
+            .into_iter()
+            .chain(limits.keys().cloned())
+            .collect();
+        for key in keys {
+            if let Some(limit) = limits.get(&key) {
+                buckets::configure(
+                    conn,
+                    scope.workspace_id().as_uuid(),
+                    &std::collections::BTreeMap::from([(key, limit.clone())]),
+                )
+                .await?;
+            } else {
+                buckets::lock(conn, &[key]).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Ends the lease of `fence` with the job succeeded and `result`.
     pub async fn complete(&self, fence: &Fence, result: &Value) -> Result<Job, QueueError> {
+        let mut tx = self.pool().begin().await?;
+        let job = self.complete_with(&mut tx, fence, result).await?;
+        tx.commit().await?;
+        record_outcome(job.kind.metric_label(), "succeeded");
+        Ok(job)
+    }
+
+    /// The transactional form of [`Self::complete`]. The caller commits and
+    /// records the outcome only after its surrounding operation succeeds.
+    pub async fn complete_with(
+        &self,
+        conn: &mut PgConnection,
+        fence: &Fence,
+        result: &Value,
+    ) -> Result<Job, QueueError> {
         let text = serde_json::to_string(result).map_err(|_| QueueError::Corrupt("result"))?;
         if text.len() > MAX_RESULT_BYTES {
             return Err(orrery_core::error::ValidationError::new(
@@ -164,12 +224,11 @@ impl JobQueue {
             )
             .into());
         }
-        let mut tx = self.pool().begin().await?;
-        let job = lock(&mut tx, fence.job_id.as_uuid(), None).await?;
+        let job = lock(&mut *conn, fence.job_id.as_uuid(), None).await?;
         if !job.holds(fence) {
             return Err(QueueError::LeaseLost);
         }
-        release_reservation(&mut tx, &job).await?;
+        release_reservation(&mut *conn, &job).await?;
         let row: JobRow = sqlx::query_as(concat!(
             "UPDATE jobs SET status = 'succeeded', result = $2, locked_by = NULL, \
                  locked_until = NULL, lease_key_sha256 = NULL, lease_reserved = false, \
@@ -179,10 +238,8 @@ impl JobQueue {
         ))
         .bind(fence.job_id.as_uuid())
         .bind(result)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
-        tx.commit().await?;
-        outcome(job.kind_label(), "succeeded");
         Job::try_from(row)
     }
 
@@ -191,11 +248,32 @@ impl JobQueue {
     /// failed.
     pub async fn fail(&self, fence: &Fence, failure: &Failure) -> Result<Job, QueueError> {
         let mut tx = self.pool().begin().await?;
-        let job = lock(&mut tx, fence.job_id.as_uuid(), None).await?;
+        let job = self.fail_with(&mut tx, fence, failure).await?;
+        tx.commit().await?;
+        record_outcome(
+            job.kind.metric_label(),
+            if job.status == JobStatus::Queued {
+                "retried"
+            } else {
+                "failed"
+            },
+        );
+        Ok(job)
+    }
+
+    /// The transactional form of [`Self::fail`]. The caller commits and
+    /// records the outcome only after its surrounding operation succeeds.
+    pub async fn fail_with(
+        &self,
+        conn: &mut PgConnection,
+        fence: &Fence,
+        failure: &Failure,
+    ) -> Result<Job, QueueError> {
+        let job = lock(&mut *conn, fence.job_id.as_uuid(), None).await?;
         if !job.holds(fence) {
             return Err(QueueError::LeaseLost);
         }
-        release_reservation(&mut tx, &job).await?;
+        release_reservation(&mut *conn, &job).await?;
         let retry = failure.retryable && job.attempts < job.max_attempts;
         let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());
         let row: JobRow = sqlx::query_as(concat!(
@@ -212,10 +290,8 @@ impl JobQueue {
         .bind(retry)
         .bind(delay.as_secs_f64())
         .bind(cut(&failure.error))
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
-        tx.commit().await?;
-        outcome(job.kind_label(), if retry { "retried" } else { "failed" });
         Job::try_from(row)
     }
 
@@ -223,12 +299,26 @@ impl JobQueue {
     /// once); [`QueueError::Conflict`] for a finished one.
     pub async fn cancel(&self, scope: &WorkspaceScope, id: JobId) -> Result<Job, QueueError> {
         let mut tx = self.pool().begin().await?;
+        let job = self.cancel_with(&mut tx, scope, id).await?;
+        tx.commit().await?;
+        record_outcome(job.kind.metric_label(), "cancelled");
+        Ok(job)
+    }
+
+    /// The transactional form of [`Self::cancel`]. The caller commits and
+    /// records the outcome only after its surrounding operation succeeds.
+    pub async fn cancel_with(
+        &self,
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        id: JobId,
+    ) -> Result<Job, QueueError> {
         let workspace = Some(scope.workspace_id().as_uuid());
-        let job = lock(&mut tx, id.as_uuid(), workspace).await?;
+        let job = lock(&mut *conn, id.as_uuid(), workspace).await?;
         if job.status()?.is_finished() {
             return Err(QueueError::Conflict("the job has finished"));
         }
-        release_reservation(&mut tx, &job).await?;
+        release_reservation(&mut *conn, &job).await?;
         let row: JobRow = sqlx::query_as(concat!(
             "UPDATE jobs SET status = 'cancelled', locked_by = NULL, locked_until = NULL, \
                  lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \
@@ -237,10 +327,8 @@ impl JobQueue {
             job_columns!()
         ))
         .bind(id.as_uuid())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
-        tx.commit().await?;
-        outcome(job.kind_label(), "cancelled");
         Job::try_from(row)
     }
 
@@ -249,8 +337,21 @@ impl JobQueue {
     /// has made; [`QueueError::Conflict`] for any other state.
     pub async fn retry(&self, scope: &WorkspaceScope, id: JobId) -> Result<Job, QueueError> {
         let mut tx = self.pool().begin().await?;
+        let job = self.retry_with(&mut tx, scope, id).await?;
+        tx.commit().await?;
+        Ok(job)
+    }
+
+    /// The transactional form of [`Self::retry`]. The caller commits and
+    /// records the outcome only after its surrounding operation succeeds.
+    pub async fn retry_with(
+        &self,
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        id: JobId,
+    ) -> Result<Job, QueueError> {
         let workspace = Some(scope.workspace_id().as_uuid());
-        let job = lock(&mut tx, id.as_uuid(), workspace).await?;
+        let job = lock(&mut *conn, id.as_uuid(), workspace).await?;
         if !matches!(job.status()?, JobStatus::Failed | JobStatus::Cancelled) {
             return Err(QueueError::Conflict(
                 "only a failed or cancelled job can be retried",
@@ -266,9 +367,8 @@ impl JobQueue {
         ))
         .bind(id.as_uuid())
         .bind(more.max(1))
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
-        tx.commit().await?;
         Job::try_from(row)
     }
 
@@ -301,10 +401,21 @@ impl JobQueue {
             tx.rollback().await?;
             return Ok(0);
         }
+        // All affected jobs are locked already. Lock the union of their
+        // buckets before refunding any job, so several refunds cannot
+        // acquire overlapping bucket sets in contradictory orders.
+        let ids: Vec<Uuid> = expired.iter().map(|job| job.id).collect();
+        let _: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (SELECT key FROM rate_limit_buckets \
+             WHERE key IN (SELECT unnest(rate_limit_keys) FROM jobs \
+                 WHERE id = ANY($1) AND lease_reserved) ORDER BY key FOR UPDATE) locked",
+        )
+        .bind(&ids)
+        .fetch_one(&mut *tx)
+        .await?;
         for job in expired.iter().filter(|job| job.lease_reserved) {
             let locked = JobLock {
                 status: "leased".to_owned(),
-                kind: job.kind.clone(),
                 attempts: job.attempts,
                 max_attempts: job.max_attempts,
                 locked_by: None,
@@ -314,7 +425,6 @@ impl JobQueue {
             };
             release_reservation(&mut tx, &locked).await?;
         }
-        let ids: Vec<Uuid> = expired.iter().map(|job| job.id).collect();
         let retry: Vec<bool> = expired
             .iter()
             .map(|job| job.attempts < job.max_attempts)
@@ -351,7 +461,7 @@ impl JobQueue {
         for (job, retried) in expired.iter().zip(&retry) {
             let kind = orrery_core::job::JobKind::new(&job.kind)
                 .map_or("other", |kind| kind.metric_label());
-            outcome(kind, if *retried { "expired" } else { "failed" });
+            record_outcome(kind, if *retried { "expired" } else { "failed" });
         }
         Ok(expired.len())
     }

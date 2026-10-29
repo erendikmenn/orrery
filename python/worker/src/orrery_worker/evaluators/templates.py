@@ -80,7 +80,10 @@ def _lookup(value: Any, keys: tuple[str, ...]) -> Any:
         if isinstance(value, Mapping):
             value = value.get(key, _MISSING)
         elif isinstance(value, list) and key.isascii() and key.isdigit():
-            index = int(key)
+            digits = key.lstrip("0") or "0"
+            if len(digits) > 20:
+                return _MISSING
+            index = int(digits)
             value = value[index] if index < len(value) else _MISSING
         else:
             return _MISSING
@@ -97,7 +100,7 @@ def text_of(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def render(template: str, context: Mapping[str, Any]) -> str:
+def render(template: str, context: Mapping[str, Any], *, max_bytes: int = 4 * 1024 * 1024) -> str:
     """``template`` with its variables replaced by their values in
     ``context`` (a root absent from it has no value)."""
     try:
@@ -107,15 +110,22 @@ def render(template: str, context: Mapping[str, Any]) -> str:
             "the evaluator's prompt template is invalid", f"Invalid template: {error}."
         ) from None
     out: list[str] = []
+    remaining = max_bytes
     for piece in pieces:
         if isinstance(piece, str):
-            out.append(piece)
-            continue
-        value = _lookup(context[piece.root], piece.keys) if piece.root in context else _MISSING
-        if value is _MISSING:
+            text = piece
+        else:
+            value = _lookup(context[piece.root], piece.keys) if piece.root in context else _MISSING
+            if value is _MISSING:
+                raise EvaluatorError(
+                    "a template variable has no value for this run",
+                    f"The template variable {{{{{piece}}}}} has no value for this run.",
+                )
+            text = text_of(value)
+        remaining -= len(text.encode("utf-8"))
+        if remaining < 0:
             raise EvaluatorError(
-                "a template variable has no value for this run",
-                f"The template variable {{{{{piece}}}}} has no value for this run.",
+                "the rendered prompt is too large", "The rendered prompt exceeds its byte limit."
             )
-        out.append(text_of(value))
+        out.append(text)
     return "".join(out)

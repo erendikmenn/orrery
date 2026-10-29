@@ -1012,3 +1012,38 @@ waited until its last interactive job was leased (41 s, none in the first
   its backfills, while other workspaces' backfills are untouched. If that
   matters later, architecture section 9 weighs aging against weighted
   shares; either is a new ADR.
+
+## Experiment runner (2026-10-29)
+
+The native runner processed **1,000 examples in 13.806 seconds**, or
+**72.43 examples/s**, with exactly 1,000 successful fake-provider calls,
+no failed target jobs and no paid LLM calls. This measures experiment
+creation through the last completed target job, including job leasing,
+example reads, the Rust LLM proxy, target/LLM trace ingestion and runner
+refills. Dataset creation is outside the timed interval; completion is
+polled every 200 ms. There are no evaluators in this throughput workload.
+
+The machine and compose services are those above. This run used the
+**debug** Rust binary, a supervised Python worker with 32 concurrent jobs,
+an experiment target window of 100, and the default queue/storage settings.
+A local threaded HTTP server returns one token immediately for each chat
+completion. Other repository verification tests were running concurrently;
+this is a reproducible local baseline, not an isolated capacity estimate or
+a prediction of throughput against a remote model provider.
+
+Reproduce the workload with
+[`test_runner_benchmark.py`](../python/e2e/tests/test_runner_benchmark.py):
+
+```sh
+env -u OPENROUTER_API_KEY \
+  ORRERY_RUNNER_BENCHMARK=1 \
+  ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1 \
+  ORRERY_WORKER_CONCURRENCY=32 \
+  scripts/e2e.sh -k runner_benchmark -s --tb=no
+```
+
+The target is explicitly allowlisted HTTP in local mode; API requests use
+the suite's fresh workspace key. The test cleans up its experiment, dataset,
+credential and fake server. The script stops its orrery processes and worker.
+The benchmark prints its measured duration, throughput and provider-call
+count as JSON and asserts that all 1,000 targets succeeded exactly once.

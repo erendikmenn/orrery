@@ -13,6 +13,7 @@
 
 mod error;
 pub mod jobs;
+pub mod runner;
 pub mod scheduler;
 
 pub use error::EvalError;

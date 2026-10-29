@@ -160,7 +160,7 @@ def test_backoff_doubles_up_to_its_cap_with_jitter() -> None:
 def test_workers_run_only_kinds_they_can_handle() -> None:
     with pytest.raises(ValueError, match="no handler"):
         Worker(
-            Settings(url="http://x", token=TOKEN, worker_id="w", kinds=("run_experiment_target",)),
+            Settings(url="http://x", token=TOKEN, worker_id="w", kinds=("unknown_future_kind",)),
             default_registry(),
         )
     with pytest.raises(ValueError, match="no job kinds"):

@@ -8,7 +8,7 @@
 //! have), the example previews of comparison rows from the metadata store.
 //! The status is derived from run activity and the SDK's end mark
 //! ([`orrery_core::experiment::derive_status`]). orrery's own runner
-//! (`POST /experiments`) answers 501 until the job queue exists.
+//! uses its stored state and queue progress (ADR 0017).
 
 use std::collections::{HashMap, HashSet};
 
@@ -145,16 +145,51 @@ fn experiment_json(project: &Project, aggregates: &ExperimentAggregates, now: Ti
 }
 
 /// The `Experiment` of each of `experiments`, in their order.
-fn experiments_json(
+pub(super) async fn experiments_json(
+    state: &AppState,
+    scope: &WorkspaceScope,
     experiments: &[Project],
     aggregates: &HashMap<ProjectId, ExperimentAggregates>,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, ApiError> {
+    let ids: Vec<ProjectId> = experiments.iter().map(|e| e.id).collect();
+    let runners = state
+        .meta()
+        .experiment_runners()
+        .get_many(scope, &ids)
+        .await?;
+    let ids: Vec<ProjectId> = runners.keys().copied().collect();
+    let counts = state
+        .queue()
+        .experiment_stats(scope, &ids)
+        .await
+        .map_err(super::jobs::queue_error)?;
     let now = Timestamp::now();
     let empty = ExperimentAggregates::default();
-    experiments
-        .iter()
-        .map(|e| experiment_json(e, aggregates.get(&e.id).unwrap_or(&empty), now))
-        .collect()
+    Ok(experiments.iter().map(|project| {
+        let mut value = experiment_json(project, aggregates.get(&project.id).unwrap_or(&empty), now);
+        if let Value::Object(fields) = &mut value {
+            fields.insert("progress".to_owned(), Value::Null);
+            fields.insert("runner_config".to_owned(), Value::Null);
+            if let Some(runner) = runners.get(&project.id) {
+                let counts = counts.get(&project.id).copied().unwrap_or_default();
+                let keys: std::collections::BTreeSet<&String> = runner.evaluators.iter().flat_map(|e| &e.feedback_keys).collect();
+                fields.extend(Map::from_iter([
+                    ("runner".to_owned(), json!("orrery")),
+                    ("status".to_owned(), json!(if runner.state == orrery_core::runner::RunnerState::Running { "running" } else { "finished" })),
+                    ("end_time".to_owned(), json!(runner.finished_at)),
+                    ("repetitions".to_owned(), json!(runner.repetitions)),
+                    ("evaluator_keys".to_owned(), json!(keys)),
+                    ("planned_example_count".to_owned(), json!(runner.planned_runs / u64::from(runner.repetitions.max(1)))),
+                    ("progress".to_owned(), json!({"state": runner.state, "planned_runs": runner.planned_runs,
+                        "pending_runs": runner.planned_runs.saturating_sub(counts.targets.total()),
+                        "targets": counts.targets, "evaluations": counts.evaluations, "finished_at": runner.finished_at})),
+                    ("runner_config".to_owned(), json!({"target": runner.target, "evaluators": runner.evaluators,
+                        "splits": runner.splits, "repetitions": runner.repetitions, "max_concurrency": runner.max_concurrency})),
+                ]));
+            }
+        }
+        value
+    }).collect())
 }
 
 /// The query of `GET /experiments`.
@@ -186,12 +221,12 @@ pub async fn list(
         .list(tenant.scope(), &filter, limit, query.cursor.as_deref())
         .await?;
     let aggregates = aggregates(&state, tenant.scope(), &page.items, None).await?;
-    let items = experiments_json(&page.items, &aggregates);
+    let items = experiments_json(&state, tenant.scope(), &page.items, &aggregates).await?;
     Ok(Json(json!({"items": items, "next_cursor": page.next_cursor})).into_response())
 }
 
 /// A live experiment of the workspace, or 404.
-async fn experiment(
+pub(super) async fn experiment(
     state: &AppState,
     scope: &WorkspaceScope,
     id: ProjectId,
@@ -215,7 +250,7 @@ pub async fn get(
     let project = experiment(&state, tenant.scope(), id).await?;
     let projects = [project];
     let aggregates = aggregates(&state, tenant.scope(), &projects, None).await?;
-    let mut items = experiments_json(&projects, &aggregates);
+    let mut items = experiments_json(&state, tenant.scope(), &projects, &aggregates).await?;
     Ok(Json(items.pop().unwrap_or(Value::Null)).into_response())
 }
 
@@ -484,7 +519,7 @@ async fn compare_in(
     Ok(Json(json!({
         "dataset_id": dataset_id,
         "dataset_version": version,
-        "experiments": experiments_json(&experiments, &aggregates),
+        "experiments": experiments_json(state, scope, &experiments, &aggregates).await?,
         "rows": rows,
         "next_cursor": page.next_cursor,
         "feedback_truncated": page.feedback_truncated,

@@ -29,7 +29,7 @@ macro_rules! job_columns {
     () => {
         "id, workspace_id, kind, payload, status, priority, attempts, max_attempts, run_after, \
          locked_until, idempotency_key, last_error, result, prompt_tokens, completion_tokens, \
-         llm_calls, rule_id, experiment_id, created_at, updated_at, finished_at, first_leased_at"
+         llm_calls, rule_id, experiment_id, runner_owned, created_at, updated_at, finished_at, first_leased_at"
     };
 }
 
@@ -37,6 +37,7 @@ mod buckets;
 mod calls;
 mod enqueue;
 mod error;
+mod experiments;
 mod jobs;
 mod keys;
 mod lease;
@@ -56,7 +57,8 @@ use tokio::sync::{Notify, broadcast};
 
 pub use crate::enqueue::{MAX_ENQUEUE, enqueue_with};
 pub use crate::error::QueueError;
-pub use crate::lifecycle::MAX_RESULT_BYTES;
+pub use crate::experiments::experiment_stats_with;
+pub use crate::lifecycle::{MAX_RESULT_BYTES, record_outcome, record_outcomes};
 pub use crate::model::{
     CallReservation, CallUsage, Enqueued, Failure, Fence, Holder, Job, JobAccess, JobFilter,
     JobPage, LEASE_RANGE, LeaseRequest, LeasedJob, MAX_ERROR_LEN, MAX_IDEMPOTENCY_KEY_LEN,

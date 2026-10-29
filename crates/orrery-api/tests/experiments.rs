@@ -589,7 +589,7 @@ async fn experiments_are_listed_read_and_compared() {
     .await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
 
-    // orrery's runner is not built yet.
+    // The native runner requires its dataset and target configuration.
     let answer = compare(json!({})).await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     let runner = send(
@@ -602,7 +602,7 @@ async fn experiments_are_listed_read_and_compared() {
         ),
     )
     .await;
-    assert_eq!(runner.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(runner.status, StatusCode::BAD_REQUEST);
     f.drop().await;
 }
 
@@ -814,5 +814,165 @@ async fn deeply_nested_feedback_reads_back_everywhere() {
     )
     .await;
     assert_eq!(listed.as_array().unwrap().len(), 3);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn native_runner_validates_references_and_isolates_its_lifecycle_by_workspace() {
+    let f = Fixture::new().await;
+    let router = orrery_api::router(
+        f.state(orrery_api::ApiConfig::default())
+            .with_byok(support::local_byok()),
+    );
+    let (dataset_id, _) = dataset(&f, &router, &[3]).await;
+    let credential = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/provider-credentials",
+        Some(&json!({
+            "name":"runner-provider", "base_url":"http://127.0.0.1:9/v1", "api_key":"sk-fake-runner"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let target = json!({"kind":"chat_completion", "provider_credential_id":credential["id"], "model":"fake",
+        "messages":[{"role":"user", "content":"{{inputs.q}}"}]});
+    let body =
+        json!({"dataset_id":dataset_id, "name":"native", "target":target, "max_concurrency":1});
+    let created = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments",
+        Some(&body),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(created["runner"], "orrery");
+    assert_eq!(created["dataset_version"], 1);
+    assert_eq!(created["progress"]["pending_runs"], 2);
+    let id = created["id"].as_str().unwrap();
+    let workspace =
+        f.pg.meta
+            .workspaces()
+            .create(f.organization, "runner-other")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let other_scope = workspace.scope();
+    let key =
+        f.pg.meta
+            .api_keys()
+            .create(&other_scope, "other", None)
+            .await
+            .unwrap();
+    let other_key = key.key.expose();
+    for (method, uri, body) in [
+        (Method::GET, format!("/api/v1/experiments/{id}"), None),
+        (
+            Method::POST,
+            format!("/api/v1/experiments/{id}/cancel"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/experiments/{id}/retry"),
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/v1/experiments".to_owned(),
+            Some(body.clone()),
+        ),
+        (
+            Method::POST,
+            "/api/v1/experiments/compare".to_owned(),
+            Some(json!({"experiment_ids":[id]})),
+        ),
+    ] {
+        let response = send(
+            &router,
+            request(method, &uri, Some(other_key.as_str()), body.as_ref()),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND);
+    }
+    let foreign = send(&router, request(Method::POST, "/api/v1/provider-credentials", Some(other_key.as_str()), Some(&json!({
+        "name":"foreign-provider", "base_url":"http://127.0.0.1:9/v1", "api_key":"sk-fake-other"
+    })))).await;
+    assert_eq!(foreign.status, StatusCode::CREATED);
+    let mut cross = body.clone();
+    cross["target"]["provider_credential_id"] = foreign.body["id"].clone();
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments",
+        Some(&cross),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    for (field, value) in [
+        ("max_concurrency", json!(0)),
+        ("max_concurrency", json!(101)),
+        ("repetitions", json!(11)),
+        ("dataset_version", json!(0)),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = value;
+        call(
+            &f,
+            &router,
+            Method::POST,
+            "/api/v1/experiments",
+            Some(&invalid),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let mut empty = body.clone();
+    empty["name"] = json!("empty");
+    empty["splits"] = json!(["absent"]);
+    let empty = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments",
+        Some(&empty),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(empty["status"], "finished");
+    assert_eq!(empty["progress"]["planned_runs"], 0);
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("/api/v1/experiments/{id}/cancel"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let jobs = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/jobs?experiment_id={id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let job = jobs["items"][0]["id"].as_str().unwrap();
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("/api/v1/jobs/{job}/retry"),
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
     f.drop().await;
 }

@@ -11,7 +11,9 @@
 //! judge's model through the LLM proxy within the credential's limits.
 
 use orrery_core::evaluator::EvaluatorConfig;
-use orrery_core::ids::{DatasetId, EvaluatorId, ExampleId, ProjectId, RuleId, RunId, TraceId};
+use orrery_core::ids::{
+    CredentialId, DatasetId, EvaluatorId, ExampleId, ProjectId, RuleId, RunId, TraceId,
+};
 use orrery_core::job::{
     EvaluatorGrant, ExampleGrant, JobGrants, JobKind, LlmGrant, Priority, ProjectGrant, RateLimit,
     TraceGrant,
@@ -69,7 +71,11 @@ pub struct EvaluatorSpec {
     pub config: EvaluatorConfig,
     /// The feedback keys it writes.
     pub feedback_keys: Vec<String>,
-    /// A judge's credential.
+    /// The credential id of an immutable revision. Keep the grant even
+    /// if the credential was later deleted: the job fails through the
+    /// proxy instead of preventing its parent target from completing.
+    pub pinned_credential_id: Option<CredentialId>,
+    /// A judge's live credential, for rate limits.
     pub credential: Option<ProviderCredential>,
 }
 
@@ -87,6 +93,7 @@ impl EvaluatorSpec {
             name: revision.name.clone(),
             config: revision.config.clone(),
             feedback_keys: revision.feedback_keys.clone(),
+            pinned_credential_id: revision.provider_credential_id,
             credential,
         }
     }
@@ -100,15 +107,15 @@ impl EvaluatorSpec {
         }
     }
 
-    /// The credential a judge needs; [`EvalError::MissingCredential`]
-    /// when it was deleted.
-    fn llm(&self) -> Result<Option<(&ProviderCredential, &str)>, EvalError> {
+    /// The credential grant a judge needs. A missing live credential
+    /// is still represented by the pinned id of a stored revision.
+    fn llm(&self) -> Result<Option<(CredentialId, &str)>, EvalError> {
         match self.config.model() {
             None => Ok(None),
             Some(model) => self
-                .credential
-                .as_ref()
-                .map(|credential| Some((credential, model)))
+                .pinned_credential_id
+                .or_else(|| self.credential.as_ref().map(|c| c.id))
+                .map(|id| Some((id, model)))
                 .ok_or(EvalError::MissingCredential),
         }
     }
@@ -255,7 +262,7 @@ pub fn evaluate_run(
             vec![target.run_id]
         },
         llm: llm.map(|(credential, model)| LlmGrant {
-            credential_id: credential.id,
+            credential_id: credential,
             model: model.to_owned(),
         }),
         evaluator: match spec.source {
@@ -275,7 +282,10 @@ pub fn evaluate_run(
     job.payload = payload;
     job.grants = grants;
     job.priority = origin.priority;
-    job.rate_limits = llm
+    job.rate_limits = spec
+        .credential
+        .as_ref()
+        .zip(spec.config.model())
         .map(|(credential, model)| credential_limits(credential, model))
         .unwrap_or_default();
     job.estimated_units = spec.config.estimated_tokens();
@@ -347,6 +357,7 @@ mod tests {
             name: "judge".to_owned(),
             config: judge(),
             feedback_keys: vec!["ok".to_owned()],
+            pinned_credential_id: None,
             credential: Some(credential()),
         };
         let target = target(true);
@@ -399,6 +410,7 @@ mod tests {
                 memory_mb: 256,
             }),
             feedback_keys: vec!["k".to_owned()],
+            pinned_credential_id: None,
             credential: None,
         };
         assert_eq!(spec.key_id(), "inline");
@@ -432,6 +444,7 @@ mod tests {
             name: "judge".to_owned(),
             config: judge(),
             feedback_keys: vec!["ok".to_owned()],
+            pinned_credential_id: None,
             credential: None,
         };
         let origin = JobOrigin {

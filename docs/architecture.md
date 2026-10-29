@@ -136,7 +136,7 @@ the SDKs reach it, end-to-end tests.
 | Feedback: LangSmith `/feedback` and orrery's `/api/v1/feedback` (create, read, list, update, delete), feedback configs (`/api/v1/feedback-configs`) and the checks of feedback against them, feedback filters and stats on runs and projects | Built |
 | Datasets, versions, tags and examples: LangSmith's `/datasets` and `/examples` endpoints (the multipart platform endpoints with attachments and the legacy JSON ones), orrery's `/api/v1/datasets` (examples, versions, tags, examples from runs, example attachments) | Built |
 | Experiments: the SDK's `evaluate()` and `aevaluate()` end to end (sessions on a dataset version, the final PATCH, `evaluate()` on an existing experiment), orrery's `GET /api/v1/experiments`, `GET /api/v1/experiments/{id}` and `POST /api/v1/experiments/compare` with aggregates and a derived status | Built |
-| orrery's experiment runner (`POST /api/v1/experiments`) | Planned (501) |
+| orrery's experiment runner (`POST /api/v1/experiments`, cancel and retry): pinned versions and evaluator revisions, repetitions, bounded target concurrency, progress | Built |
 | The orrery-side LLM judge of contract test 6 (a dataset rule whose judge scores the runs of an SDK `evaluate()` experiment) | Built |
 | BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
 | `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
@@ -146,11 +146,11 @@ the SDKs reach it, end-to-end tests.
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
 | The `worker` role's loops: the lease reaper, the queue depth gauges and the orphaned-blob sweep (also in the `all` role) | Built |
 | The `worker` role's rule scheduler (one leader under an advisory lock, fresh and settle scans, backfills held back by the queue's depth) | Built |
-| The `worker` role's experiment orchestration | Planned |
+| The `worker` role's experiment orchestration (transactional completion, refill and cancellation, cross-process row locks) | Built |
 | Local mode's supervised worker (`ORRERY_WORKER_COMMAND`: an ephemeral worker token, a scrubbed environment, restarts with backoff, the forwarded shutdown) | Built |
-| Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check` and `evaluate_run` | Built |
+| Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check`, `evaluate_run` and `run_experiment_target` | Built |
 | The worker's `evaluate_run` (an LLM judge through the proxy, code in a sandboxed subprocess, the evaluator run tree in `evaluators`, deterministic feedback, error feedback) | Built |
-| The worker's `run_experiment_target` | Planned |
+| The worker's `run_experiment_target` (chat templates through the proxy, pinned examples, target trace and reference example) | Built |
 | UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
 
@@ -1724,6 +1724,9 @@ plus blob lifecycle rules).
     (`fresh`, `settle`, `backfill`), and `rule_watermark_lag_seconds`
     (the most lagging enabled rule's fresh cursor at the last tick: its
     grace period and a tick when it keeps up);
+  - experiment runner: `experiment_runner_ticks_total{outcome}` (`ok`,
+    `error`) and `experiment_runner_tick_duration_seconds`; ticks visit
+    at most 100 runners, skipping row locks held by other processes;
   - `build_info{version, role}`.
 
   A family without labels is listed from the first scrape (at 0); one

@@ -266,7 +266,7 @@ impl<'a> ExperimentRunners<'a> {
              FROM experiment_runners r \
              JOIN projects p ON p.id = r.project_id AND p.workspace_id = r.workspace_id \
              WHERE r.state = 'running' \
-             ORDER BY r.last_refill_at NULLS FIRST, r.project_id LIMIT $1",
+             ORDER BY r.last_refill_at NULLS FIRST, r.project_id LIMIT $1 FOR UPDATE OF r SKIP LOCKED",
         )
         .bind(i64::from(limit))
         .fetch_all(self.pool)

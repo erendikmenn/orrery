@@ -282,6 +282,10 @@ pub struct Metrics {
     pub llm_call_duration: HistogramFamily<CallerLabels>,
     /// Whether this process leads the rule scheduler (0 or 1).
     pub rule_scheduler_leader: Gauge,
+    /// Experiment runner ticks, by outcome (`ok`, `error`).
+    pub experiment_runner_ticks: Family<OutcomeLabels, Counter>,
+    /// Durations of experiment runner ticks in seconds.
+    pub experiment_runner_tick_duration: Histogram,
     /// Rule scheduler ticks, by outcome (`ok`, `error`).
     pub rule_ticks: Family<OutcomeLabels, Counter>,
     /// Rule scheduler tick durations.
@@ -347,6 +351,8 @@ impl Metrics {
             llm_calls: Family::default(),
             llm_call_duration: Family::new_with_constructor(seconds),
             rule_scheduler_leader: Gauge::default(),
+            experiment_runner_ticks: Family::default(),
+            experiment_runner_tick_duration: seconds(),
             rule_ticks: Family::default(),
             rule_tick_duration: seconds(),
             rule_runs_scanned: Family::default(),
@@ -567,6 +573,16 @@ impl Metrics {
             "Durations of outbound LLM calls that reached the provider",
             Unit::Seconds,
             metrics.llm_call_duration.clone(),
+        );
+        registry.register(
+            "experiment_runner_ticks",
+            "Experiment runner ticks by outcome",
+            metrics.experiment_runner_ticks.clone(),
+        );
+        registry.register(
+            "experiment_runner_tick_duration_seconds",
+            "Experiment runner tick durations",
+            metrics.experiment_runner_tick_duration.clone(),
         );
         registry.register(
             "rule_scheduler_leader",

@@ -1,7 +1,7 @@
 //! orrery's own API, mounted at `/api/v1` (`api/openapi.yaml`).
 //!
 //! Every operation of the contract is routed: implemented ones by their
-//! handlers, the others (the experiment runner and annotation queues) by
+//! handlers, the others (annotation queues) by
 //! [`not_implemented`], which
 //! answers 501 with an `Error` body. [`operations`] lists them all, so a test can hold the router to
 //! the contract. Unknown paths under the prefix are 404, known paths with
@@ -12,6 +12,7 @@ pub mod credentials;
 pub mod datasets;
 pub mod evaluators;
 pub mod examples;
+pub mod experiment_runner;
 pub mod experiments;
 pub mod extract;
 pub mod feedback;
@@ -157,10 +158,18 @@ fn table() -> Routes {
         .with(dataset_routes)
         .serve(get, "/experiments", experiments::list)
         // orrery's runner needs the job queue and the worker.
-        .later(post, "/experiments")
+        .serve(post, "/experiments", experiment_runner::create)
         .serve(get, "/experiments/{experiment_id}", experiments::get)
-        .later(post, "/experiments/{experiment_id}/cancel")
-        .later(post, "/experiments/{experiment_id}/retry")
+        .serve(
+            post,
+            "/experiments/{experiment_id}/cancel",
+            experiment_runner::cancel,
+        )
+        .serve(
+            post,
+            "/experiments/{experiment_id}/retry",
+            experiment_runner::retry,
+        )
         .serve(post, "/experiments/compare", experiments::compare)
         .with(evaluator_routes)
         .later(get, "/annotation-queues")

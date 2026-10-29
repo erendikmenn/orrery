@@ -387,6 +387,7 @@ async fn test_spec(
             let write = definition.into_write()?;
             let credential = credential_of(state, scope, write.provider_credential_id).await?;
             Ok(EvaluatorSpec {
+                pinned_credential_id: None,
                 source: EvaluatorSource::Inline,
                 name: write.name,
                 config: write.config,

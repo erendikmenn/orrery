@@ -28,4 +28,4 @@ def test_kinds_register_once_as_identifiers() -> None:
 
 
 def test_the_default_registry_runs_credential_checks_and_evaluations() -> None:
-    assert default_registry().kinds == ["credential_check", "evaluate_run"]
+    assert default_registry().kinds == ["credential_check", "evaluate_run", "run_experiment_target"]

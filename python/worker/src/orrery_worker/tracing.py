@@ -77,14 +77,19 @@ class EvaluatorTrace:
     started: datetime.datetime
     project: str
     metadata: dict[str, Any]
-    inputs: dict[str, Any]
+    inputs: Any
     model: str | None = None
+    project_id: str | None = None
+    reference_example_id: str | None = None
     calls: list[Call] = field(default_factory=list)
 
     def batch(
         self, outputs: dict[str, Any] | None, error: str | None
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """The batch's creates and updates."""
+        project = (
+            {"session_id": self.project_id} if self.project_id else {"session_name": self.project}
+        )
         root_order = _segment(self.started, self.run_id)
         extra = {"metadata": self.metadata}
         root = {
@@ -96,7 +101,7 @@ class EvaluatorTrace:
             "start_time": _iso(self.started),
             "inputs": self.inputs,
             "extra": extra,
-            "session_name": self.project,
+            **project,
         }
         posts: list[dict[str, Any]] = [root]
         for call in self.calls:
@@ -126,11 +131,15 @@ class EvaluatorTrace:
                         "ls_model_name": self.model,
                         "ls_provider": "openai_compatible",
                         "ls_model_type": "chat",
-                        "orrery_job_id": self.metadata.get("orrery_job_id"),
+                        **{
+                            key: self.metadata[key]
+                            for key in ("orrery_job_id", "orrery_target_job_id")
+                            if key in self.metadata
+                        },
                     },
                     "invocation_params": {"model": self.model, **call.params},
                 },
-                "session_name": self.project,
+                **project,
             }
             if outputs_of is not None:
                 child["outputs"] = outputs_of
@@ -142,13 +151,16 @@ class EvaluatorTrace:
             "trace_id": self.run_id,
             "dotted_order": root_order,
             "end_time": _iso(now()),
-            "session_name": self.project,
+            **project,
             "extra": extra,
         }
         if outputs is not None:
             end["outputs"] = outputs
         if error is not None:
             end["error"] = error
+        if self.reference_example_id is not None:
+            for run in [*posts, end]:
+                run["reference_example_id"] = self.reference_example_id
         return posts, [end]
 
 
@@ -166,6 +178,9 @@ class TracingLLM:
         max_tokens: int | None = None,
         temperature: float | None = None,
         response_format: dict[str, Any] | None = None,
+        top_p: float | None = None,
+        seed: int | None = None,
+        stop: list[str] | None = None,
     ) -> ChatResult:
         """One chat completion, recorded."""
         params: dict[str, Any] = {}
@@ -175,6 +190,11 @@ class TracingLLM:
             params["temperature"] = temperature
         if response_format is not None:
             params["response_format"] = {"type": response_format.get("type")}
+        options: dict[str, Any] = {}
+        for name, value in (("top_p", top_p), ("seed", seed), ("stop", stop)):
+            if value is not None:
+                params[name] = value
+                options[name] = value
         call = Call(
             run_id=uuid7(),
             started=now(),
@@ -189,6 +209,7 @@ class TracingLLM:
                 max_tokens=max_tokens,
                 temperature=temperature,
                 response_format=response_format,
+                **options,
             )
         except JobError as error:
             call.ended = now()

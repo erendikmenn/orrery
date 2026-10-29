@@ -164,6 +164,18 @@ pub async fn retry(
     Path(job_id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id: JobId = path_id(&job_id, "job")?;
+    let existing = state
+        .queue()
+        .get(tenant.scope(), id)
+        .await
+        .map_err(queue_error)?
+        .ok_or_else(|| ApiError::not_found("job"))?;
+    if existing.runner_owned {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "retry failed items through the experiment",
+        ));
+    }
     let job = state
         .queue()
         .retry(tenant.scope(), id)

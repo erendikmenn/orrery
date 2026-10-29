@@ -94,6 +94,18 @@ impl Loops {
             Arc::clone(&stores.storage),
             config.scheduler,
         );
+        let runner = {
+            let runner =
+                orrery_eval::runner::ExperimentRunner::new(stores.meta.clone(), queue.clone());
+            every(Duration::from_secs(2), stopped.clone(), move || {
+                let runner = runner.clone();
+                async move {
+                    if let Err(error) = runner.tick().await {
+                        tracing::warn!(error = %error, "experiment runner tick failed");
+                    }
+                }
+            })
+        };
         let sweeper = {
             let grace = config.orphan_grace;
             every(config.sweep_interval, stopped.clone(), move || {
@@ -126,6 +138,7 @@ impl Loops {
         Self {
             stop,
             tasks: vec![
+                tokio::spawn(runner),
                 tokio::spawn(reaper),
                 tokio::spawn(depth),
                 tokio::spawn(sweeper),

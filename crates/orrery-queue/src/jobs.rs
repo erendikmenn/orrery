@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::JobQueue;
 use crate::error::QueueError;
-use crate::model::{Job, JobFilter, JobPage, JobRow};
+use crate::model::{Fence, Job, JobFilter, JobPage, JobRow};
 
 impl JobQueue {
     /// Job `id` of the workspace.
@@ -25,6 +25,27 @@ impl JobQueue {
         .fetch_optional(self.pool())
         .await?;
         row.map(Job::try_from).transpose()
+    }
+
+    /// Reads a job only when `fence` still holds its lease. Worker tokens
+    /// span workspaces; callers use this to discover the runner before
+    /// taking its lock. A subsequent mutation must check the fence again.
+    pub async fn leased_job(&self, fence: &Fence) -> Result<Job, QueueError> {
+        let row: Option<JobRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM jobs WHERE id = $1 AND status = 'leased' \
+             AND locked_by = $2 AND attempts = $3"
+        ))
+        .bind(fence.job_id.as_uuid())
+        .bind(fence.holder.as_str())
+        .bind(i32::try_from(fence.attempt).unwrap_or(i32::MAX))
+        .fetch_optional(self.pool())
+        .await?;
+        match row {
+            Some(row) => Job::try_from(row),
+            None => Err(self.fence_failure(fence.job_id).await),
+        }
     }
 
     /// A page of at most `limit` jobs of the workspace matching `filter`,

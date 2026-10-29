@@ -50,6 +50,9 @@ class LLMProvider(Protocol):
         max_tokens: int | None = None,
         temperature: float | None = None,
         response_format: dict[str, Any] | None = None,
+        top_p: float | None = None,
+        seed: int | None = None,
+        stop: list[str] | None = None,
     ) -> ChatResult:
         """One chat completion."""
         ...
@@ -109,6 +112,9 @@ class ProxyProvider:
         max_tokens: int | None = None,
         temperature: float | None = None,
         response_format: dict[str, Any] | None = None,
+        top_p: float | None = None,
+        seed: int | None = None,
+        stop: list[str] | None = None,
     ) -> ChatResult:
         """One chat completion with the job's model."""
         body: dict[str, Any] = {"messages": messages}
@@ -118,6 +124,9 @@ class ProxyProvider:
             body["temperature"] = temperature
         if response_format is not None:
             body["response_format"] = response_format
+        for name, value in (("top_p", top_p), ("seed", seed), ("stop", stop)):
+            if value is not None:
+                body[name] = value
         try:
             response = await self._http.post(self._url, json=body, headers=self._headers)
         except httpx.TimeoutException:
