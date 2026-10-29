@@ -18,6 +18,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+sqlx.workspace = true
 orrery-meta = { workspace = true, features = ["testing"] }
 orrery-queue = { workspace = true, features = ["testing"] }
 orrery-storage = { workspace = true, features = ["testing"] }
