@@ -20,6 +20,7 @@ from orrery_oracle.model.ids import Segment, build_dotted_order
 
 from .checker import Checker
 from .drivers import Driver, Operation, Request, Transport, langsmith, object_json, otlp, wire_json
+from .failures import write_exception
 from .normalize import iso
 from .policy import DEFAULT_POLICY, Policy
 from .probes import Probes
@@ -259,7 +260,19 @@ class TracingMachine(RuleBasedStateMachine):
         self.directory.mkdir(parents=True, exist_ok=True)
         (self.directory / "plan.json").write_text(dumps(list(self.checker.plan)) + "\n")
         self.sent.append((request, workspace))
-        failures = self.checker.exchange(request, workspace)
+        try:
+            failures = self.checker.exchange(request, workspace)
+        except Exception as error:
+            write_exception(
+                self.directory,
+                list(self.checker.plan),
+                self.driver.ledger,
+                error,
+                seed=self.campaign.seed,
+                revision=self.campaign.revision,
+                endpoint=self.campaign.endpoint,
+            )
+            raise
         if self.checker.steps % 10 == 0:
             self.checker.sweep(
                 self.campaign.workspaces,
@@ -331,6 +344,19 @@ class TracingMachine(RuleBasedStateMachine):
                 self.campaign.save()
                 if self.campaign.strict and self.checker.failures:
                     raise Divergence("; ".join(sorted(self.checker.failures)))
+        except Divergence:
+            raise
+        except Exception as error:
+            write_exception(
+                self.directory,
+                list(self.checker.plan),
+                self.driver.ledger,
+                error,
+                seed=self.campaign.seed,
+                revision=self.campaign.revision,
+                endpoint=self.campaign.endpoint,
+            )
+            raise
         finally:
             self.driver.close()
         super().teardown()
