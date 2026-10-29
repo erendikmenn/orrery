@@ -1,11 +1,37 @@
-# Registry JSON schema, version 1
+# Registry JSON Lines storage and logical schema, version 1
 
 The CLI uses Python's standard library and validates these constraints in
-`python/tools/registry/model.py`. JSON object keys must be unique. Arrays of
+`python/tools/registry/model.py` and `storage.py`. JSON object keys must be unique. Arrays of
 strings contain unique nonempty strings. Unknown extension fields are retained;
 required fields and their types are checked. IDs are case-sensitive.
 
-## Document
+## On-disk layout
+
+`--registry` selects a directory containing exactly these required data files:
+
+| File | Contents |
+| --- | --- |
+| `meta.json` | Small JSON object with `schema_version: 1` and `next_ids`; never embeds `criteria` or `rows` |
+| `criteria.jsonl` | One criterion object per line, sorted by `id` |
+| `behaviour.jsonl` | One `kind: "behaviour"` row per line, including excluded rows, sorted by `id` |
+| `conformance.jsonl` | One `kind: "conformance"` row per line, sorted by `id` |
+| `volume.jsonl` | One `kind: "volume"` row per line, sorted by `id` |
+
+Each JSON Lines record is a complete UTF-8 JSON object on one physical line.
+The writer uses compact separators, sorted object keys, unescaped non-ASCII
+and a final LF after each record. Embedded newlines are JSON escapes. Empty
+families use zero-byte files; missing family files are errors. Records must
+have strictly increasing, nonempty string IDs (lexicographic order); duplicate
+IDs, duplicate object keys, blank lines, multi-line objects and wrong-family
+rows are rejected. Global signature, source-ID and criterion-link validation
+runs after all families are loaded. Metadata extensions are preserved.
+
+The loader reconstructs the same logical document below; no IDs, signatures,
+criteria, result semantics or report formats change with this storage split.
+An owner/tag edit rewrites only its record's line, not a multi-line object or
+other family files. There is no legacy monolithic-file CLI input.
+
+## Logical document
 
 | Field | Type / meaning |
 | --- | --- |
@@ -48,13 +74,23 @@ committing its path or requiring it at report time.
 
 ## Deduplication configuration
 
-`dedup.json` has `schema_version: 1`, `groups` and optional `amendments`.
-Each group supplies a `key`, `kind`, `sources`, `criterion_ids`, `oracle`,
-`provenance` and review `reason`. A source may appear in only one group and
-must exist in the import. The normalized group tuple is
+`--dedup` selects a directory (default `tests/registry/dedup`) containing:
+
+- `meta.json`: small object with `schema_version: 1`; never embeds collections.
+- `groups.jsonl`: sorted by `id`, which is the semantic group key. Other fields
+  are `kind`, `sources`, `criterion_ids`, `oracle`, `provenance` and `reason`.
+- `amendments.jsonl`: sorted by `id`, which is the source ID (e.g. `RB:U-05`);
+  the other fields are `decision` and `expected`.
+
+Both JSON Lines files follow the same one-record-per-line rules as registry
+families, and are required even when empty. The loader maps group `id` to
+logical `key` (a second `key` field on disk is rejected), and amendments to a
+logical source-ID-to-object mapping. This retains the importer's existing
+configuration model without duplicate identifiers. A source may appear in
+only one group and must exist in the import. The normalized group tuple is
 `{"behaviour": key, "evidence_kind": kind}`. Oracle/provenance and criterion
 links apply to the combined behavior. No fuzzy string matching silently merges
-cases. `amendments` maps known source IDs to decision/expected objects.
+cases.
 
 ## Result evidence
 

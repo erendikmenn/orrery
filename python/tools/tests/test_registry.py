@@ -17,6 +17,7 @@ PYTHON = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PYTHON))
 importer = importlib.import_module("tools.registry.importer")
 model = importlib.import_module("tools.registry.model")
+storage = importlib.import_module("tools.registry.storage")
 matrix = importlib.import_module("tools.registry.matrix")
 cli = importlib.import_module("tools.registry.__main__")
 REPO = PYTHON.parent
@@ -267,7 +268,7 @@ def test_active_chaos_needs_a_numeric_recovery_deadline() -> None:
 
 
 def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> None:
-    data = model.read_json(REPO / "tests/registry/behaviours.json")
+    data = storage.read_registry(REPO / "tests/registry")
     model.validate(data)
     assert Counter(c["priority"] for c in data["criteria"]) == {"P0": 408, "P1": 289, "P2": 34}
     sources = [s for row in data["rows"] for s in row["sources"]]
@@ -286,7 +287,17 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
     # CI needs only committed rows, not the private source directory or a database.
     assert cli.main(["report", "--output", str(tmp_path)]) == 0
     report = json.loads((tmp_path / "matrix.json").read_text())
-    assert report["counts"]["distinct_behaviours"] == 1318
+    assert report["counts"] == {
+        "criteria": 731,
+        "source_rows": 1526,
+        "registry_rows": 1482,
+        "distinct_behaviours": 1318,
+        "conformance": 110,
+        "volume": 40,
+        "excluded": 14,
+        "establishes": 23,
+        "passing_behaviours": 0,
+    }
     assert len(report["uncovered"]["P0"]) == 408
     assert len(report["uncovered"]["P1"]) == 289
     assert report["counts"]["passing_behaviours"] == 0
@@ -297,8 +308,123 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
 
 
 def test_cli_rejects_duplicate_json_keys_and_does_not_write_partial_report(tmp_path: Path) -> None:
-    path = tmp_path / "bad.json"
-    path.write_text('{"schema_version": 1, "schema_version": 2}')
+    path = tmp_path / "bad"
+    path.mkdir()
+    (path / "meta.json").write_text('{"schema_version": 1, "schema_version": 2}')
     output = tmp_path / "output"
     assert cli.main(["report", "--registry", str(path), "--output", str(output)]) == 1
     assert not output.exists()
+
+
+def test_jsonl_roundtrip_and_single_owner_edit_changes_one_line(tmp_path: Path) -> None:
+    data = storage.read_registry(REPO / "tests/registry")
+    storage.write_registry(tmp_path, data)
+    assert storage.read_registry(tmp_path) == data
+    filenames = ["meta.json", "criteria.jsonl", *storage.FAMILY_FILES.values()]
+    before = {name: (tmp_path / name).read_bytes() for name in filenames}
+    data["rows"][0]["owner"] = "tests/test_trace.py::test_roundtrip"
+    storage.write_registry(tmp_path, data)
+    after = {name: (tmp_path / name).read_bytes() for name in filenames}
+    assert [name for name in filenames if before[name] != after[name]] == ["behaviour.jsonl"]
+    lines_before = before["behaviour.jsonl"].split(b"\n")
+    lines_after = after["behaviour.jsonl"].split(b"\n")
+    assert len(lines_before) == len(lines_after)
+    assert sum(a != b for a, b in zip(lines_before, lines_after, strict=True)) == 1
+    assert storage.read_registry(tmp_path) == data
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ('{"id":"B"}\n{"id":"A"}\n', "unique and sorted"),
+        ('{"id":"A"}\n{"id":"A"}\n', "unique and sorted"),
+        ('{"id":"A","id":"B"}\n', "duplicate JSON key"),
+        ('{"id":"A"}\n\n', "records.jsonl:2"),
+        ('{\n"id":"A"\n}\n', "records.jsonl:1"),
+        ("[]\n", "object with a string id"),
+        ('{"id":"A"} {"id":"B"}\n', "Extra data"),
+    ],
+)
+def test_jsonl_rejects_invalid_records(tmp_path: Path, contents: str, message: str) -> None:
+    path = tmp_path / "records.jsonl"
+    path.write_text(contents)
+    with pytest.raises(ValueError, match=message):
+        storage.read_records(path)
+
+
+def test_jsonl_keeps_embedded_newlines_and_unicode_on_one_physical_line(tmp_path: Path) -> None:
+    records = [{"id": "B", "description": "line one\nline two\r\nTürkçe\u2028text"}, {"id": "A"}]
+    path = tmp_path / "records.jsonl"
+    storage.write_records(path, records)
+    assert path.read_bytes().count(b"\n") == 2
+    assert storage.read_records(path) == list(reversed(records))
+
+
+def test_registry_rejects_missing_or_misfiled_family_and_embedded_collections(
+    tmp_path: Path,
+) -> None:
+    data = registry()
+    storage.write_registry(tmp_path, data)
+    (tmp_path / "volume.jsonl").unlink()
+    with pytest.raises(FileNotFoundError):
+        storage.read_registry(tmp_path)
+    storage.write_registry(tmp_path, data)
+    (tmp_path / "volume.jsonl").write_bytes((tmp_path / "behaviour.jsonl").read_bytes())
+    with pytest.raises(ValueError, match="kind does not match"):
+        storage.read_registry(tmp_path)
+    storage.write_registry(tmp_path, data)
+    meta = model.read_json(tmp_path / "meta.json")
+    model.write_json(tmp_path / "meta.json", {**meta, "rows": []})
+    with pytest.raises(ValueError, match="must not embed"):
+        storage.read_registry(tmp_path)
+
+
+def test_split_dedup_roundtrip_and_deterministic_serialization(tmp_path: Path) -> None:
+    data = storage.read_dedup(REPO / "tests/registry/dedup")
+    storage.write_dedup(tmp_path, data)
+    assert storage.read_dedup(tmp_path) == data
+    assert len(data["groups"]) == 28
+    assert len(data["amendments"]) == 3
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    data["groups"].reverse()
+    storage.write_dedup(tmp_path, data)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    groups = storage.read_records(tmp_path / "groups.jsonl")
+    groups[0]["key"] = "conflicting-key"
+    storage.write_records(tmp_path / "groups.jsonl", groups)
+    with pytest.raises(ValueError, match="not a second key"):
+        storage.read_dedup(tmp_path)
+
+
+def test_import_cli_writes_directory_and_preserves_owned_row_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = registry()
+    src = importer.source("AC", "ING-001", 1, "1. Ingest", "Only valid bodies are accepted")
+    candidate = importer.candidate(src, criterion_ids=["ING-001"], areas=["ING"])
+
+    def catalogs(_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        return copy.deepcopy(data["criteria"]), [copy.deepcopy(candidate)]
+
+    monkeypatch.setattr(cli, "import_catalogs", catalogs)
+    config = tmp_path / "dedup"
+    storage.write_dedup(config, {"schema_version": 1, "groups": [], "amendments": {}})
+    directory = tmp_path / "registry"
+    args = [
+        "import",
+        "--catalog-dir",
+        str(tmp_path),
+        "--dedup",
+        str(config),
+        "--registry",
+        str(directory),
+    ]
+    assert cli.main(args) == 0
+    assert storage.read_registry(directory) == data
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    assert cli.main(args) == 0
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == before
+    data["rows"][0]["owner"] = "test_ingest"
+    storage.write_registry(directory, data)
+    assert cli.main(args) == 1
+    assert storage.read_registry(directory) == data

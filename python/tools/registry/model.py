@@ -38,7 +38,7 @@ def signature(dimensions: dict[str, str], oracles: list[str]) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def read_json(path: Path) -> Any:
+def parse_json(text: str) -> Any:
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
@@ -47,7 +47,11 @@ def read_json(path: Path) -> Any:
             result[key] = value
         return result
 
-    return json.loads(path.read_text(), object_pairs_hook=unique)
+    return json.loads(text, object_pairs_hook=unique)
+
+
+def read_json(path: Path) -> Any:
+    return parse_json(path.read_text(encoding="utf-8"))
 
 
 def write_json(path: Path, value: Any) -> None:

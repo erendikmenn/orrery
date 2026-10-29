@@ -8,7 +8,8 @@ from pathlib import Path
 
 from .importer import deduplicate, import_catalogs
 from .matrix import build_matrix, markdown
-from .model import read_json, validate, write_json
+from .model import read_json, write_json
+from .storage import read_dedup, read_registry, write_registry
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -18,12 +19,27 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     ingest = sub.add_parser("import", help="derive committed rows from the five campaign catalogs")
     ingest.add_argument("--catalog-dir", type=Path, required=True)
-    ingest.add_argument("--dedup", type=Path, default=REPO / "tests/registry/dedup.json")
-    ingest.add_argument("--registry", type=Path, default=REPO / "tests/registry/behaviours.json")
+    ingest.add_argument(
+        "--dedup",
+        type=Path,
+        default=REPO / "tests/registry/dedup",
+        help="dedup JSON Lines directory",
+    )
+    ingest.add_argument(
+        "--registry",
+        type=Path,
+        default=REPO / "tests/registry",
+        help="registry JSON Lines directory",
+    )
     report = sub.add_parser(
         "report", help="validate committed rows and generate coverage artifacts"
     )
-    report.add_argument("--registry", type=Path, default=REPO / "tests/registry/behaviours.json")
+    report.add_argument(
+        "--registry",
+        type=Path,
+        default=REPO / "tests/registry",
+        help="registry JSON Lines directory",
+    )
     report.add_argument(
         "--evidence", type=Path, help="explicit test results; absent means no coverage"
     )
@@ -32,15 +48,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "import":
             criteria, candidates = import_catalogs(args.catalog_dir)
-            previous = read_json(args.registry) if args.registry.exists() else None
-            if previous is not None:
-                validate(previous)
-                if any(r["owner"] or r["status"] == "active" for r in previous["rows"]):
-                    raise ValueError(
-                        "refusing to overwrite owned rows; import to a new path and review"
-                    )
-            data = deduplicate(criteria, candidates, read_json(args.dedup), previous)
-            write_json(args.registry, data)
+            previous = read_registry(args.registry) if args.registry.exists() else None
+            if previous is not None and any(
+                r["owner"] or r["status"] == "active" for r in previous["rows"]
+            ):
+                raise ValueError(
+                    "refusing to overwrite owned rows; import to a new path and review"
+                )
+            data = deduplicate(criteria, candidates, read_dedup(args.dedup), previous)
+            write_registry(args.registry, data)
             print(
                 f"Imported {len(candidates)} sources and {len(criteria)} criteria "
                 f"into {len(data['rows'])} rows."
@@ -49,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
             evidence = read_json(args.evidence) if args.evidence else []
             if not isinstance(evidence, list):
                 raise ValueError("evidence must be an array")
-            matrix = build_matrix(read_json(args.registry), evidence)
+            matrix = build_matrix(read_registry(args.registry), evidence)
             write_json(args.output / "matrix.json", matrix)
             (args.output / "summary.md").write_text(markdown(matrix))
             print(

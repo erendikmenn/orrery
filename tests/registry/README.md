@@ -1,10 +1,14 @@
 # Campaign test registry
 
-The committed [behaviours.json](behaviours.json) is the campaign's derived
-inventory. [schema.md](schema.md) defines its versioned JSON format.
-[dedup.json](dedup.json) records reviewed equivalences and coordinator
-amendments. Neither generation nor CI needs the private reports after import.
-No third-party data or new Python dependency is included.
+The campaign's derived inventory is stored as sorted JSON Lines, with exactly
+one record per line and one file per family: [criteria.jsonl](criteria.jsonl),
+[behaviour.jsonl](behaviour.jsonl), [conformance.jsonl](conformance.jsonl) and
+[volume.jsonl](volume.jsonl). [meta.json](meta.json) stores the schema version
+and ID allocation counters. [schema.md](schema.md) defines the format.
+Reviewed equivalences and coordinator amendments use the same layout under
+[dedup/](dedup/): `groups.jsonl`, `amendments.jsonl` and a small `meta.json`.
+Neither generation nor CI needs the private reports after import. No
+third-party data or new Python dependency is included.
 
 ```sh
 just registry
@@ -19,6 +23,12 @@ uv run --directory python --locked python -m tools.registry report \
 
 `just lint` (and therefore `just check` and CI) validates the registry and
 regenerates the matrix. Outputs live under ignored `target/registry/`.
+`--registry` and `--dedup` name directories, defaulting to `tests/registry`
+and `tests/registry/dedup`. All family files are required, including empty
+ones. Each file is sorted lexicographically by record ID; duplicate IDs,
+blank/multiline records and rows in the wrong family fail validation.
+Changing an owner or another row field changes only that record's line.
+Matrix JSON, Markdown summary and evidence JSON retain their existing formats.
 Generation is deterministic: no timestamps, absolute source paths, network,
 containers or running orrery are needed. The importer reads exactly the five
 named catalog files; it never reads secrets, gitignored logs or other reports.
@@ -112,7 +122,7 @@ The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
 On reimport, unchanged signatures retain their numeric IDs. Allocation counters
 prevent retired IDs being reused. Import refuses to overwrite owned/active
-rows; import to a new file and review the delta once implementation starts.
+rows; import to a new directory and review the delta once implementation starts.
 Source changes, equivalence changes, criterion links and oracle provenance
 must be reviewed together. Confirmed findings should retain their minimized
 reproducer and criterion/invariant/CWE references before becoming active rows;
