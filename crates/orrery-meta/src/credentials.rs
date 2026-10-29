@@ -409,7 +409,8 @@ impl<'a> ProviderCredentials<'a> {
 
     /// Deletes credential `id` of the workspace; `false` when there is no
     /// such credential. Fails with a conflict on
-    /// [`CREDENTIAL_IN_USE_CONSTRAINT`] while an evaluator uses it.
+    /// [`CREDENTIAL_IN_USE_CONSTRAINT`] while an evaluator uses it, or
+    /// `runner_credential_in_use` while a running runner uses it.
     pub async fn delete(
         &self,
         scope: &WorkspaceScope,

@@ -829,7 +829,7 @@ test_control = "Postgres now() is transaction-start time; clock_timestamp() is s
 sites = [
   { function = "create", line = 275, code = "let id = CredentialId::new_v7();" },
   { function = "update", line = 386, code = "updated_at = now() \\" },
-  { function = "shred", line = 586, code = "retired_at = coalesce(retired_at, now()) \\" },
+  { function = "shred", line = 587, code = "retired_at = coalesce(retired_at, now()) \\" },
 ]
 
 [[source]]

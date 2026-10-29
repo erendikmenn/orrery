@@ -3,7 +3,7 @@
 
 use orrery_core::{
     dataset::DataType,
-    ids::{CredentialId, ExampleId, ProjectId, WorkspaceScope},
+    ids::{ExampleId, ProjectId, WorkspaceScope},
     job::JobKind,
     runner::{PinnedEvaluator, RunnerState},
 };
@@ -71,8 +71,30 @@ async fn setup() -> (
             "source":"def evaluate(run, example): return {'score': True}", "timeout_seconds": 1, "memory_mb": 64
         }})).unwrap(), provider_credential_id: None, feedback_keys: vec!["score".into()],
     }).await.unwrap();
+    let keys = orrery_core::crypto::LocalKeyWrapper::new(
+        orrery_core::crypto::MasterKey::new(&[1; 32]).unwrap(),
+        vec![],
+    );
+    let credential = db
+        .meta
+        .provider_credentials()
+        .create(
+            &scope,
+            orrery_meta::NewCredential {
+                name: "target".into(),
+                base_url: "https://provider.example/v1".into(),
+                default_model: None,
+                extra_headers: BTreeMap::new(),
+                requests_per_minute: None,
+                tokens_per_minute: None,
+                api_key: "fake-local-test-key".to_owned().into(),
+            },
+            &keys,
+        )
+        .await
+        .unwrap();
     let config = NewRunner { project_id: ProjectId::new_v7(), dataset_id: dataset.id, dataset_version: 1,
-        splits: Some(vec!["test".into()]), target: serde_json::from_value(json!({"kind":"chat_completion", "provider_credential_id":CredentialId::new_v7(), "model":"fake", "messages":[{"role":"user", "content":"{{inputs.q}}"}]})).unwrap(),
+        splits: Some(vec!["test".into()]), target: serde_json::from_value(json!({"kind":"chat_completion", "provider_credential_id":credential.id, "model":"fake", "messages":[{"role":"user", "content":"{{inputs.q}}"}]})).unwrap(),
         evaluators: vec![PinnedEvaluator { evaluator_id: evaluator.id, revision: 1, name: evaluator.name, feedback_keys: evaluator.feedback_keys }],
         repetitions: 2, max_concurrency: 2, planned_runs: 6,
     };
