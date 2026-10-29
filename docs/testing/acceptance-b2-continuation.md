@@ -203,3 +203,29 @@ LIM-004, LIM-005, LIM-006.
   processes and all per-test children were stopped by their cleanup handlers.
 
 No new product finding in this batch.
+
+## Batch 7: merge-state refusal controls
+
+Three ClickHouse cases use literal expected values, independently of the core
+reference merger. They check stale high-sequence events, field-level selection,
+null versus empty values, late start after visible end, backward end corrections,
+parent retention, error precedence, phase/sequence/event-ID ordering and an old
+blob pointer failing to replace a newer inline payload. Each write is followed
+by stored-state assertions; the tests do not exercise decision-affected time
+selection or retention semantics.
+
+Newly both-polarity P0 criteria (9; cumulative 52): MRG-005, MRG-006,
+MRG-007, MRG-009, MRG-011, MRG-015, MRG-016, MRG-020, MRG-022.
+The 50-criterion checkpoint follows the first two cases (MRG-005/006/007/015,
+then MRG-016/020/022); the last case adds MRG-009/011.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **50 closed** | P0 | 116 | 44 | 162 | 86 |
+| **50 closed** | P1 | 100 | 22 | 61 | 106 |
+| Batch 7 (+52 cumulative) | P0 | 114 | 44 | 164 | 86 |
+| Batch 7 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-storage --test acceptance_merge -- --ignored`: 3 passed.
+Rust formatting, workspace clippy/unit/doc tests and `just registry` passed.
+No new product finding in this batch.
