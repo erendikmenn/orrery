@@ -1266,3 +1266,21 @@ Python ruff check, ruff format --check, mypy, and `just registry`: passed.
 165 e2e deselected, 5 strict expected failures (three F-008, two B2-GOV-001).
 Importlib collection: 582. This audit checks tracked artifact paths and ignore
 rules; existing secret-content scanning remains separate evidence.
+
+## Batch 46: absent provider credentials
+
+A real e2e test runs three provider-dependent tests in a child pytest process
+with OPENROUTER_API_KEY removed. All three skip with the documented reason,
+no test fails, and the running service remains healthy before and after.
+The whole existing e2e suite also passes with that variable removed.
+
+Newly both-polarity P0 criterion (1; cumulative 188): GOV-003.
+P0: 51 positive-only, 18 negative-only, 300 both, 39 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k acceptance_missing_provider_key`: 1 passed, JavaScript 14 passed.
+`env -u OPENROUTER_API_KEY scripts/e2e.sh`: Python 148 passed, 14 skipped,
+417 deselected, 4 strict expected failures; JavaScript 13 passed, 1 skipped.
+Python ruff check, ruff format --check, mypy, and `just registry`: passed.
+`uv run --directory python pytest`: 411 passed, 1 platform skip,
+166 e2e deselected, 5 strict expected failures. Importlib collection: 583.
+No new product finding.
