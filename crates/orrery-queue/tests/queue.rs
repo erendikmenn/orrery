@@ -410,6 +410,49 @@ async fn request_limits_defer_jobs_until_the_bucket_refills() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_throttled_workspace_never_holds_up_another() {
+    let db = TestDatabase::create().await;
+    let q = queue(&db);
+    let (a, b) = (workspace(&db.meta).await, workspace(&db.meta).await);
+    let credential = CredentialId::new_v7();
+    let limited: Vec<NewJob> = (0..20)
+        .map(|i| {
+            let mut new = job(&format!("a{i}"));
+            new.rate_limits = vec![RateLimit::requests(credential, 1)];
+            new
+        })
+        .collect();
+    let a_ids: HashSet<JobId> = q
+        .enqueue(&a, &limited)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    // A is least recently served: every lease looks at it first.
+    let b_jobs: Vec<NewJob> = (0..5).map(|i| job(&format!("b{i}"))).collect();
+    q.enqueue(&b, &b_jobs).await.unwrap();
+
+    // One request a minute for A: its first job, then B's five, one
+    // lease at a time; A's throttled jobs are deferred together, not one
+    // per lease.
+    let mut leased = Vec::new();
+    for _ in 0..6 {
+        let got = q.lease(&lease("w", 1)).await.unwrap();
+        assert_eq!(got.len(), 1, "a lease came back empty");
+        leased.push(got[0].job.id);
+    }
+    assert_eq!(leased.iter().filter(|id| a_ids.contains(id)).count(), 1);
+    assert!(q.lease(&lease("w", 1)).await.unwrap().is_empty());
+    for id in a_ids.iter().filter(|id| !leased.contains(id)) {
+        let wait = q.seconds_until_eligible(*id).await;
+        assert!((55.0..=61.0).contains(&wait), "{wait}");
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn calls_use_the_lease_reservation_and_correct_tokens() {
     let db = TestDatabase::create().await;
     let q = queue(&db);

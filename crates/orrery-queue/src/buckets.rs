@@ -4,10 +4,11 @@
 //! Bucket rows are locked in key order (`ORDER BY key FOR UPDATE`), so
 //! transactions that touch overlapping sets never deadlock; they serialize
 //! the leases and calls of one provider key, which is the price of exact
-//! limits (`docs/architecture.md` section 9). A key without a bucket row
-//! has no limit.
+//! limits (`docs/architecture.md` section 9). A transaction that already
+//! holds buckets locks more only without waiting ([`try_lock`]), so the
+//! order cannot be broken. A key without a bucket row has no limit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use orrery_core::job::{RateLimit, RateUnit, TokenBucket};
@@ -49,6 +50,40 @@ pub(crate) async fn lock(conn: &mut PgConnection, keys: &[String]) -> Result<Buc
     .bind(keys)
     .fetch_all(&mut *conn)
     .await?;
+    parse(rows)
+}
+
+/// Locks the buckets of `keys` that no other transaction holds, without
+/// waiting, and names the keys whose buckets another transaction holds
+/// (what draws from them cannot be checked now).
+pub(crate) async fn try_lock(
+    conn: &mut PgConnection,
+    keys: &[String],
+) -> Result<(Buckets, BTreeSet<String>), QueueError> {
+    if keys.is_empty() {
+        return Ok((Buckets::new(), BTreeSet::new()));
+    }
+    let rows: Vec<BucketRow> = sqlx::query_as(
+        "SELECT key, unit, capacity, refill_per_second, tokens, updated_at \
+         FROM rate_limit_buckets WHERE key = ANY($1) ORDER BY key FOR UPDATE SKIP LOCKED",
+    )
+    .bind(keys)
+    .fetch_all(&mut *conn)
+    .await?;
+    let existing: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM rate_limit_buckets WHERE key = ANY($1)")
+            .bind(keys)
+            .fetch_all(&mut *conn)
+            .await?;
+    let buckets = parse(rows)?;
+    let busy = existing
+        .into_iter()
+        .filter(|key| !buckets.contains_key(key))
+        .collect();
+    Ok((buckets, busy))
+}
+
+fn parse(rows: Vec<BucketRow>) -> Result<Buckets, QueueError> {
     rows.into_iter()
         .map(|row| {
             let unit = RateUnit::parse(&row.unit).ok_or(QueueError::Corrupt("a bucket unit"))?;

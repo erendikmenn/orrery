@@ -7,18 +7,21 @@
 //! 1. read, without locking, the fairness groups with eligible work of the
 //!    requested kinds, least recently served first;
 //! 2. from each, lock up to the remaining jobs in priority class and age
-//!    order, falling through to the next group while fewer are locked;
-//! 3. take one call's worth from each job's rate-limit buckets (locked in
-//!    key order); a job whose bucket lacks room is deferred to the refill
-//!    time and not leased;
-//! 4. mark the rest leased with a fresh job key each, and move the groups
-//!    used to the back of the round-robin, skipping a group row another
-//!    lease is updating.
+//!    order and take one call's worth from each job's rate-limit buckets
+//!    (locked in key order; once the lease holds buckets, further ones
+//!    only without waiting): a job whose bucket lacks room is deferred to
+//!    the refill time, with the group's other queued jobs on the same
+//!    buckets (up to [`SIBLINGS`]), and a job whose bucket another lease
+//!    holds is left for later; fall through to the next group while fewer
+//!    jobs are taken, so a throttled group never holds up the others;
+//! 3. mark the jobs taken leased with a fresh job key each, and move the
+//!    groups used or throttled to the back of the round-robin, skipping a
+//!    group row another lease is updating.
 //!
 //! A lease that finds nothing waits (up to the request's wait) for a
 //! notification, the earliest deferred job, or the polling fallback.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -68,61 +71,145 @@ const MARK_LEASED: &str = concat!(
      j.created_at, j.updated_at, j.finished_at"
 );
 
+/// The most queued jobs of a group one deferral moves along with the job
+/// whose bucket lacks room: they draw from the same buckets, so they
+/// could not be leased before it either.
+pub(crate) const SIBLINGS: i64 = 500;
+
+const DEFER: &str = "UPDATE jobs SET run_after = $3, updated_at = now() \
+     WHERE id IN (SELECT id FROM jobs \
+                  WHERE fairness_key = $1 AND rate_limit_keys = $2 \
+                    AND status = 'queued' AND run_after < $3 \
+                  ORDER BY priority, run_after, id LIMIT $4 FOR UPDATE SKIP LOCKED)";
+
 const BUMP_GROUPS: &str = "UPDATE job_groups SET last_leased_at = clock_timestamp() \
      WHERE fairness_key IN (SELECT fairness_key FROM job_groups \
                             WHERE fairness_key = ANY($1) ORDER BY fairness_key \
                             FOR UPDATE SKIP LOCKED)";
 
+/// What [`reserve`] decided for a group's locked jobs.
+#[derive(Default)]
+struct Reserved {
+    /// The jobs taken, and whether each holds a reservation.
+    took: HashMap<Uuid, bool>,
+    /// Whether some were deferred or left for later.
+    throttled: bool,
+    /// Whether the transaction locked buckets.
+    locked_buckets: bool,
+}
+
 /// Takes one call's worth from each locked job's rate-limit buckets, in
-/// lease order, and defers the jobs whose buckets lack room to their
-/// refill time. Returns whether each taken job holds a reservation, and
-/// the deferred jobs.
+/// lease order (waiting for the buckets only when `may_wait`), defers the
+/// jobs whose buckets lack room (and their group's queued jobs on the
+/// same buckets) to the refill time, and leaves the jobs whose buckets
+/// another transaction holds.
 async fn reserve(
     tx: &mut sqlx::PgConnection,
     locked: &[Candidate],
-) -> Result<(HashMap<Uuid, bool>, Vec<(Uuid, DateTime<Utc>)>), QueueError> {
+    may_wait: bool,
+) -> Result<Reserved, QueueError> {
     let keys: Vec<String> = locked
         .iter()
         .flat_map(|job| job.rate_limit_keys.iter().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let mut buckets: Buckets = buckets::lock(tx, &keys).await?;
-    let mut reserved = HashMap::new();
-    let mut deferred: Vec<(Uuid, DateTime<Utc>)> = Vec::new();
-    if buckets.is_empty() {
-        return Ok((reserved, deferred));
+    let (mut buckets, busy): (Buckets, BTreeSet<String>) = if may_wait {
+        (buckets::lock(tx, &keys).await?, BTreeSet::new())
+    } else {
+        buckets::try_lock(tx, &keys).await?
+    };
+    let mut reserved = Reserved {
+        locked_buckets: !buckets.is_empty(),
+        ..Reserved::default()
+    };
+    if buckets.is_empty() && busy.is_empty() {
+        reserved.took = locked.iter().map(|job| (job.id, false)).collect();
+        return Ok(reserved);
     }
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
         .fetch_one(&mut *tx)
         .await?;
     let now = Timestamp::from_micros(now.timestamp_micros());
+    let mut deferred: Vec<(&Candidate, DateTime<Utc>)> = Vec::new();
     for job in locked {
+        if job.rate_limit_keys.iter().any(|key| busy.contains(key)) {
+            reserved.throttled = true;
+            continue;
+        }
         let units = u32::try_from(job.estimated_units).unwrap_or(0);
         match buckets::take_all(&mut buckets, &job.rate_limit_keys, units, now) {
             Ok(took) => {
-                reserved.insert(job.id, took);
+                reserved.took.insert(job.id, took);
             }
-            Err(wait) => deferred.push((job.id, now.saturating_add(wait).to_datetime())),
+            Err(wait) => deferred.push((job, now.saturating_add(wait).to_datetime())),
         }
     }
     buckets::store(tx, &buckets).await?;
-    if !deferred.is_empty() {
-        let (ids, until): (Vec<Uuid>, Vec<DateTime<Utc>>) = deferred.iter().copied().unzip();
-        sqlx::query(
-            "UPDATE jobs j SET run_after = d.run_after, updated_at = now() \
-             FROM unnest($1::uuid[], $2::timestamptz[]) AS d(id, run_after) \
-             WHERE j.id = d.id",
-        )
-        .bind(&ids)
-        .bind(&until)
-        .execute(&mut *tx)
-        .await?;
-        metrics()
-            .queue_rate_limited
-            .inc_by(u64::try_from(deferred.len()).unwrap_or(u64::MAX));
+    let mut done: HashSet<&[String]> = HashSet::new();
+    for (job, until) in deferred {
+        reserved.throttled = true;
+        if !done.insert(job.rate_limit_keys.as_slice()) {
+            continue;
+        }
+        let moved = sqlx::query(DEFER)
+            .bind(&job.fairness_key)
+            .bind(&job.rate_limit_keys)
+            .bind(until)
+            .bind(SIBLINGS)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        metrics().queue_rate_limited.inc_by(moved);
     }
-    Ok((reserved, deferred))
+    Ok(reserved)
+}
+
+/// The jobs one lease takes.
+#[derive(Default)]
+struct Taken {
+    jobs: Vec<Candidate>,
+    reserved: HashMap<Uuid, bool>,
+    /// The groups served or throttled (to the back of the round-robin).
+    groups: BTreeSet<String>,
+}
+
+/// Locks and reserves jobs from `groups` in order until `wanted` are
+/// taken.
+async fn take(
+    tx: &mut sqlx::PgConnection,
+    groups: &[String],
+    kinds: &[String],
+    wanted: usize,
+) -> Result<Taken, QueueError> {
+    let mut taken = Taken::default();
+    let mut holds_buckets = false;
+    for group in groups {
+        if taken.jobs.len() >= wanted {
+            break;
+        }
+        let rows: Vec<Candidate> = sqlx::query_as(LEASE_JOBS)
+            .bind(group)
+            .bind(kinds)
+            .bind(i64::try_from(wanted - taken.jobs.len()).unwrap_or(1))
+            .fetch_all(&mut *tx)
+            .await?;
+        if rows.is_empty() {
+            continue;
+        }
+        let reserved = reserve(tx, &rows, !holds_buckets).await?;
+        holds_buckets |= reserved.locked_buckets;
+        if reserved.throttled || !reserved.took.is_empty() {
+            taken.groups.insert(group.clone());
+        }
+        for job in rows {
+            if let Some(took) = reserved.took.get(&job.id) {
+                taken.reserved.insert(job.id, *took);
+                taken.jobs.push(job);
+            }
+        }
+    }
+    Ok(taken)
 }
 
 impl JobQueue {
@@ -206,31 +293,23 @@ impl JobQueue {
             .fetch_all(&mut *tx)
             .await?;
         let wanted = usize::try_from(request.max_jobs).unwrap_or(1);
-        let mut locked: Vec<Candidate> = Vec::new();
-        for group in &groups {
-            if locked.len() >= wanted {
-                break;
-            }
-            let rows: Vec<Candidate> = sqlx::query_as(LEASE_JOBS)
-                .bind(group)
-                .bind(kinds)
-                .bind(i64::try_from(wanted - locked.len()).unwrap_or(1))
-                .fetch_all(&mut *tx)
-                .await?;
-            locked.extend(rows);
-        }
-        if locked.is_empty() {
-            tx.rollback().await?;
-            return Ok(Vec::new());
-        }
-
-        let (reserved, deferred) = reserve(&mut tx, &locked).await?;
-        let leasing: Vec<&Candidate> = locked
-            .iter()
-            .filter(|job| !deferred.iter().any(|(id, _)| *id == job.id))
-            .collect();
+        let Taken {
+            jobs: leasing,
+            reserved,
+            groups: used,
+        } = take(&mut tx, &groups, kinds, wanted).await?;
+        let used: Vec<String> = used.into_iter().collect();
         if leasing.is_empty() {
-            tx.commit().await?;
+            if used.is_empty() {
+                tx.rollback().await?;
+            } else {
+                // Throttled groups go to the back all the same.
+                sqlx::query(BUMP_GROUPS)
+                    .bind(&used)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
             return Ok(Vec::new());
         }
 
@@ -256,12 +335,6 @@ impl JobQueue {
             .bind(&reservations)
             .fetch_all(&mut *tx)
             .await?;
-        let used: Vec<String> = leasing
-            .iter()
-            .map(|job| job.fairness_key.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         sqlx::query(BUMP_GROUPS)
             .bind(&used)
             .execute(&mut *tx)

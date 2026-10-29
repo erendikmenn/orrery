@@ -1290,15 +1290,21 @@ leases of a single-tenant backlog come back empty).
 2. Walk those groups in order: from each, lock up to the remaining `n`
    eligible jobs with `FOR UPDATE SKIP LOCKED`, in priority class
    (interactive and online, then experiments, then backfills) and age
-   order; fall through to the next group while fewer than `n` are locked.
-3. For each job, debit its rate-limit buckets (`rate_limit_buckets`:
-   capacity, refill rate, current tokens). Keys are per credential (requests
-   per minute) and per credential and model (tokens per minute, debited with
-   the job's estimated tokens). A job whose bucket is empty gets `run_after`
-   set to the refill time and is skipped.
-4. Mark the leased jobs `leased` with `locked_by` and `locked_until`; bump
-   `job_groups.last_leased_at` of the groups used, skipping a group row that
-   another lease is bumping at that moment, so the bump never blocks.
+   order, and debit each job's rate-limit buckets (`rate_limit_buckets`:
+   capacity, refill rate, current tokens). Keys are per credential
+   (requests per minute) and per credential and model (tokens per minute,
+   debited with the job's estimated tokens). A job whose bucket is empty
+   gets `run_after` set to the refill time, together with up to 500 queued
+   jobs of its group on the same buckets (they could not run before it),
+   and is skipped. Buckets are locked in key order, and once the lease
+   holds some it locks more only with `SKIP LOCKED` (a job whose bucket
+   another lease holds is left for later), so leases never deadlock. Fall
+   through to the next group while fewer than `n` jobs are taken: a
+   throttled workspace never holds up the others.
+3. Mark the leased jobs `leased` with `locked_by` and `locked_until`; bump
+   `job_groups.last_leased_at` of the groups used or throttled, skipping a
+   group row that another lease is bumping at that moment, so the bump
+   never blocks.
 
 The migration header in `crates/orrery-meta/migrations/0004_job_queue.sql`
 has the statements; `postgres_schema.rs` runs them with eight concurrent
