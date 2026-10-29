@@ -49,3 +49,24 @@ this change adds no third-party data or dependency.
   not prove a dependency is absent from the shipped dependency graph.
 - **Keep the previous policy unchanged.** Rejected by the user's decision:
   it would exclude the approved test applications and converters.
+
+## Amendment: Python ecosystem licenses and manual verification (2026-10-29)
+
+The user approved **PSF-2.0** and **CNRI-Python** for dependencies proven to
+belong exclusively to `test` or `e2e` groups, including their transitive
+closure. These licenses remain disallowed for shipped dependencies and other
+groups, except for the pre-existing named exceptions in ADR 0011. The same
+conservative graph reachability rules above apply; a dependency shared with
+runtime or build requirements cannot use the test-only permission.
+
+When package metadata does not identify a readable SPDX license, verify the
+actual license text by hand and record a reviewed table containing the
+normalized package name, exact version, SPDX expression, source URL of that
+license text, and verification date. The table supplies missing or unparseable
+metadata, not permission to bypass the allowlist. A different package version
+requires a new review before it can use this table, even if its metadata
+becomes readable. Preserve upstream license notices. No LiteLLM dependency or
+extra is authorized by this amendment.
+
+This amendment unblocks dependency admission work; it does not claim that
+framework applications or a timed lab run have already passed verification.
