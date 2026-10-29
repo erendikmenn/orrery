@@ -3,6 +3,7 @@ import os
 import pytest
 
 from orrery_e2e.langsmith import clean_environment
+from orrery_e2e.secrets import SecretText
 
 # The suite must only ever talk to the orrery under test: drop the
 # shell's LangSmith settings (keys, endpoints, projects) before the SDK
@@ -46,8 +47,14 @@ def auth_orrery() -> tuple[str, str, str]:
     endpoint, the key of a workspace created for this run, URL signing
     key."""
     endpoint = os.environ.get("ORRERY_E2E_AUTH_ENDPOINT")
-    key = os.environ.get("ORRERY_E2E_API_KEY")
-    signing = os.environ.get("ORRERY_E2E_URL_SIGNING_KEY")
-    if not (endpoint and key and signing):
+    if not (
+        endpoint
+        and os.environ.get("ORRERY_E2E_API_KEY")
+        and os.environ.get("ORRERY_E2E_URL_SIGNING_KEY")
+    ):
         pytest.skip("the authenticated orrery is not configured; run the suite with `just e2e`")
-    return endpoint.rstrip("/"), key, signing
+    return (
+        endpoint.rstrip("/"),
+        SecretText(os.environ["ORRERY_E2E_API_KEY"]),
+        SecretText(os.environ["ORRERY_E2E_URL_SIGNING_KEY"]),
+    )
