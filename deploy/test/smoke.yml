@@ -1,0 +1,33 @@
+# Overlay for deploy/docker-compose.yml. Always run campaign_guard first.
+services:
+  orrery:
+    image: orrery-campaign-harness:test
+    build:
+      # Relative to the first compose file, deploy/docker-compose.yml.
+      context: ..
+      dockerfile: deploy/test/orrery.Dockerfile
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      ORRERY_CLICKHOUSE_URL: http://clickhouse:8123
+      ORRERY_CLICKHOUSE_USER: orrery
+      ORRERY_CLICKHOUSE_PASSWORD: orrery-dev
+      ORRERY_CLICKHOUSE_DATABASE: orrery
+      ORRERY_DATABASE_URL: postgres://orrery:orrery-dev@postgres:5432/orrery
+    ports:
+      - "127.0.0.1:${ORRERY_HTTP_PORT:?run campaign_guard first}:8484"
+      - "127.0.0.1:${ORRERY_GRPC_PORT:?run campaign_guard first}:4317"
+    read_only: true
+    tmpfs:
+      - /var/lib/orrery/blobs:size=67108864,uid=10001,gid=10001,mode=0700
+      - /tmp:size=16777216,uid=10001,gid=10001,mode=0700
+    mem_limit: 2g
+    cpus: 2
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
