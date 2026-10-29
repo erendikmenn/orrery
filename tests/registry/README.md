@@ -131,7 +131,9 @@ this registry does not execute findings or treat them as verified bugs.
 ## Time control inventory
 
 [time-sources.toml](time-sources.toml) records 492 temporal source anchors across
-105 product files, including SQL timestamp defaults, queue leases and refill,
+105 product files from the original inventory, with existing anchors refreshed
+for milestone 2b. Later clock additions still need inventory review. The recorded
+sites include SQL timestamp defaults, queue leases and refill,
 scheduler fresh/settle scans, experiment status thresholds, ingest deferral,
 network deadlines, shutdown, and worker CPU/wall limits. Each source names its
 functions, affected criteria and current test controls. `just registry` checks
@@ -147,9 +149,13 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records all **944** runner-discovered cases:
-722 Rust, 211 pytest (including 40 e2e), 10 Node e2e and one UI test. The body
-review maps 812 tests and retains 132 with empty mappings. Each link has its
+[existing-tests/](existing-tests/) records **1,038** runner-discovered cases in
+the root test suites: 746 Rust, 279 pytest (including 45 e2e), 12 Node e2e and
+one UI test. The body review maps 812 tests and retains 226 with empty mappings.
+The milestone 2b and harness tooling additions have checked discovery identities
+and source anchors but no new criterion mappings; they do not increase claimed
+assertion coverage. The independent Rust harness is checked separately by
+`just check` and is outside this root-workspace inventory. Each link has its
 actual layer, polarity, source anchor and an explicit inferred-confidence
 note. Shared SDK assertion helpers were read; parameterized template cases
 retain their individual successful/error branches. Source-file hashes and a
