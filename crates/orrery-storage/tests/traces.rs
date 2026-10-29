@@ -139,6 +139,7 @@ async fn langsmith_traces_load_in_dotted_order_with_model_totals() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+#[allow(clippy::too_many_lines)]
 async fn otlp_children_before_their_parents_hang_under_placeholders() {
     let db = TestDb::new().await;
     let scope = scope();
@@ -196,15 +197,57 @@ async fn otlp_children_before_their_parents_hang_under_placeholders() {
     );
     assert_eq!(tree.runs[2].dotted_order.matches('.').count(), 2);
 
+    // A sibling that started earlier arrives later: the one shared
+    // placeholder moves to the earliest direct child, without inventing a run.
+    assert_eq!(tree.runs[0].start_time, at(1));
+    let former_order = tree.runs[1].dotted_order.clone();
+    let early = span("00000000000000d4");
+    db.storage
+        .write(WriteBatch::of_events(
+            scope,
+            vec![otlp(early, Some(parent), -3)],
+        ))
+        .await
+        .unwrap();
+    let provisional = db.storage.get_trace(&scope, trace).await.unwrap().unwrap();
+    assert_eq!(provisional.run_count, 3);
+    assert_eq!(provisional.runs.iter().filter(|r| r.placeholder).count(), 1);
+    let missing = &provisional.runs[0];
+    assert_eq!(missing.id, parent);
+    assert_eq!(missing.start_time, at(-3));
+    assert!(missing.end_time.is_none() && missing.latency_ms.is_none());
+    assert!(missing.total_tokens.is_none() && missing.total_cost.is_none());
+    assert_ne!(
+        provisional
+            .runs
+            .iter()
+            .find(|r| r.id == child)
+            .unwrap()
+            .dotted_order,
+        former_order
+    );
+    assert_eq!(
+        db.storage.get_trace(&scope, trace).await.unwrap().unwrap(),
+        provisional
+    );
+    assert!(
+        db.storage
+            .get_run(&scope, parent, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     // The parent arrives: no placeholder any more.
     db.storage
-        .write(WriteBatch::of_events(scope, vec![otlp(parent, None, 0)]))
+        .write(WriteBatch::of_events(scope, vec![otlp(parent, None, -5)]))
         .await
         .unwrap();
     let tree = db.storage.get_trace(&scope, trace).await.unwrap().unwrap();
     assert!(tree.runs.iter().all(|r| !r.placeholder));
     assert_eq!(tree.runs[0].id, parent);
-    assert_eq!(tree.run_count, 3);
+    assert_eq!(tree.run_count, 4);
+    assert_eq!(tree.runs[0].start_time, at(-5));
     assert_eq!(
         db.storage.get_traces(&scope, &[trace]).await.unwrap(),
         [tree]
