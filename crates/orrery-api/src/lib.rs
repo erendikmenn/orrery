@@ -42,7 +42,7 @@ pub fn router(state: AppState) -> Router {
     } else {
         router.merge(v1::not_served_routes())
     };
-    if state.url_signer().is_some() {
+    if state.url_signer().is_some() && (state.api().is_some() || state.ingest().is_some()) {
         router = router.route(attachments::ATTACHMENT_ROUTE, get(attachments::download));
     }
     router
