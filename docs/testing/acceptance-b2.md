@@ -161,3 +161,21 @@ scripts/e2e.sh e2e/tests/test_acceptance_limits.py
 ```
 
 Result: 11 passed, followed by all 12 existing JS tests passing.
+
+## OTLP transport agreement
+
+The exact same finished parent/chat spans, produced once by the OpenTelemetry
+SDK, are exported through HTTP protobuf, HTTP JSON and gRPC into three distinct
+workspaces. The customer-visible run fields and inline payloads agree across
+transports, with explicit expected model, usage, input/output and parent values.
+A second export through each transport increases physical event count from one
+to two and preserves those fields. The comparison deliberately excludes project
+routing and first/last receive diagnostics, which belong to each delivery.
+These are positive BB assertions for OTLP-048 and the customer-field clause of
+OTLP-022, not evidence for arbitrary malformed transport inputs.
+
+```sh
+scripts/e2e.sh e2e/tests/test_acceptance_otlp.py
+```
+
+Result: the new case passed, followed by the existing JS SDK suite.
