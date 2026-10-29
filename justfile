@@ -81,5 +81,6 @@ run *args:
       cargo run --locked -p orrery-server -- --role all {{ args }}
 
 # Verify documented security controls on an isolated stack (unit/timing/zap/nightly lanes available)
+[positional-arguments]
 security *args:
-    scripts/security.sh {{ args }}
+    scripts/security.sh "$@"
