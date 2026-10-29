@@ -1,4 +1,4 @@
-//! The in-process cache of stored API keys.
+//! The in-process cache of stored credentials (API keys, worker tokens).
 //!
 //! Every authenticated request needs its key's record; reading it from
 //! Postgres each time would put one query on every ingest request. Records
@@ -13,25 +13,23 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use orrery_meta::StoredApiKey;
-
 /// The most records kept.
 pub const MAX_CACHED_KEYS: usize = 10_000;
 
-struct Entry {
-    record: StoredApiKey,
+struct Entry<R> {
+    record: R,
     fetched_at: Instant,
     touched_at: Option<Instant>,
 }
 
-/// Stored key records by prefix.
-pub(crate) struct KeyCache {
+/// Stored credential records by prefix.
+pub(crate) struct KeyCache<R> {
     ttl: Duration,
     touch_interval: Duration,
-    entries: Mutex<HashMap<String, Entry>>,
+    entries: Mutex<HashMap<String, Entry<R>>>,
 }
 
-impl KeyCache {
+impl<R: Clone> KeyCache<R> {
     pub(crate) fn new(ttl: Duration, touch_interval: Duration) -> Self {
         Self {
             ttl,
@@ -41,14 +39,14 @@ impl KeyCache {
     }
 
     /// The cached record of `prefix`, if it is fresh.
-    pub(crate) fn get(&self, prefix: &str, now: Instant) -> Option<StoredApiKey> {
+    pub(crate) fn get(&self, prefix: &str, now: Instant) -> Option<R> {
         let entries = self.entries.lock().ok()?;
         let entry = entries.get(prefix)?;
         (now.duration_since(entry.fetched_at) < self.ttl).then(|| entry.record.clone())
     }
 
     /// Caches `record` under `prefix`.
-    pub(crate) fn insert(&self, prefix: &str, record: StoredApiKey, now: Instant) {
+    pub(crate) fn insert(&self, prefix: &str, record: R, now: Instant) {
         if self.ttl.is_zero() {
             return;
         }
@@ -108,6 +106,7 @@ impl KeyCache {
 #[cfg(test)]
 mod tests {
     use orrery_core::ids::{ApiKeyId, WorkspaceId};
+    use orrery_meta::StoredApiKey;
 
     use super::*;
 

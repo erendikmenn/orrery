@@ -18,7 +18,10 @@ pub mod v1;
 use axum::Router;
 use axum::routing::get;
 
-pub use auth::{AuthConfig, AuthError, AuthMode, Authenticator, Principal, Tenant};
+pub use auth::{
+    Actor, AuthConfig, AuthError, AuthMode, Authenticator, Principal, Tenant, Worker,
+    WorkerIdentity,
+};
 pub use error::{ApiError, LangSmithError};
 pub use state::{ApiConfig, AppParts, AppState};
 

@@ -9,6 +9,7 @@ use orrery_ingest::Ingest;
 use orrery_ingest::budget::{MemoryBudget, Reservation};
 use orrery_ingest::feedback::{FeedbackWriter, StartWindow};
 use orrery_meta::MetaStore;
+use orrery_queue::{JobQueue, QueueConfig};
 use orrery_storage::Storage;
 use url::Url;
 
@@ -66,6 +67,7 @@ struct Inner {
     url_signer: Option<UrlSigner>,
     public_url: Option<Url>,
     feedback: FeedbackWriter,
+    queue: JobQueue,
 }
 
 /// The parts of an [`AppState`].
@@ -111,6 +113,7 @@ impl AppState {
         Self {
             inner: Arc::new(Inner {
                 feedback,
+                queue: JobQueue::new(parts.meta.pool().clone(), QueueConfig::default()),
                 read_budget: MemoryBudget::new(reads.read_buffer_bytes, reads.read_buffer_wait)
                     .named("read"),
                 storage: parts.storage,
@@ -163,6 +166,12 @@ impl AppState {
     /// The writer of single feedback changes, which archives them.
     pub fn feedback(&self) -> &FeedbackWriter {
         &self.inner.feedback
+    }
+
+    /// The job queue (on the metadata store's pool). The process wakes its
+    /// waiting leases ([`JobQueue::follow`]) and closes it at shutdown.
+    pub fn queue(&self) -> &JobQueue {
+        &self.inner.queue
     }
 
     /// The raw event archive writer.

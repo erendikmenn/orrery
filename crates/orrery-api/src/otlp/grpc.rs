@@ -169,6 +169,7 @@ async fn export(state: AppState, request: http::Request<Body>) -> Result<Vec<u8>
     let request = OtlpRequest {
         info: RequestInfo {
             scope: *tenant.scope(),
+            job_trace: None,
             path: EXPORT_PATH,
             content_type: metadata(headers, http::header::CONTENT_TYPE.as_str()),
             content_encoding: metadata(headers, "grpc-encoding"),

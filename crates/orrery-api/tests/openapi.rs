@@ -979,6 +979,7 @@ async fn every_response_matches_the_contract() {
 
     datasets(&r, root, attached).await;
     experiments(&f, &r).await;
+    jobs(&f, &r).await;
 
     // Every operation of a later milestone answers 501.
     for operation in orrery_api::v1::operations() {
@@ -1014,6 +1015,165 @@ async fn every_response_matches_the_contract() {
         }
     }
     f.drop().await;
+}
+
+/// The worker API and the jobs endpoints: a worker token leases, extends,
+/// completes and fails jobs that orrery enqueued; users read, retry and
+/// cancel them.
+async fn jobs(f: &Fixture, r: &Recorder) {
+    let (get, post) = (Method::GET, Method::POST);
+    let queue = orrery_queue::JobQueue::new(
+        f.pg.meta.pool().clone(),
+        orrery_queue::QueueConfig::default(),
+    );
+    let kind = orrery_core::job::JobKind::new("credential_check").unwrap();
+    let jobs: Vec<orrery_queue::NewJob> = ["contract-1", "contract-2", "contract-3"]
+        .into_iter()
+        .map(|key| orrery_queue::NewJob::new(kind.clone(), key))
+        .collect();
+    queue.enqueue(&f.scope, &jobs).await.unwrap();
+    let token = f.pg.meta.worker_tokens().create("contract").await.unwrap();
+    let token = token.token.expose().clone();
+    let token = Some(token.as_str());
+
+    let lease = "/worker/jobs/lease";
+    let body = json!({"worker_id": "w1", "kinds": ["credential_check"], "max_jobs": 2,
+                      "wait_seconds": 0});
+    let leased = r.call(post.clone(), lease, lease, Some(&body), token).await;
+    assert_eq!(leased.status, StatusCode::OK, "{}", leased.body);
+    let leased = leased.body["jobs"].as_array().unwrap().clone();
+    assert_eq!(leased.len(), 2);
+    // An API key is not a worker token.
+    let refused = r
+        .call(post.clone(), lease, lease, Some(&body), Some(&f.key))
+        .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    let bad = json!({"worker_id": "w 1", "kinds": ["credential_check"]});
+    assert_eq!(
+        r.call(post.clone(), lease, lease, Some(&bad), token)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (first, second) = (&leased[0], &leased[1]);
+    let id = |job: &Value| job["id"].as_str().unwrap().to_owned();
+    let lease_of = |job: &Value| json!({"worker_id": "w1", "attempt": job["attempts"]});
+    let route = "/worker/jobs/{job_id}/heartbeat";
+    let uri = format!("/worker/jobs/{}/heartbeat", id(first));
+    let answer = r
+        .call(post.clone(), route, &uri, Some(&lease_of(first)), token)
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let stale = json!({"worker_id": "w2", "attempt": 1});
+    assert_eq!(
+        r.call(post.clone(), route, &uri, Some(&stale), token)
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    let missing = format!("/worker/jobs/{}/heartbeat", uuid::Uuid::now_v7());
+    assert_eq!(
+        r.call(post.clone(), route, &missing, Some(&lease_of(first)), token)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    let route = "/worker/jobs/{job_id}/complete";
+    let uri = format!("/worker/jobs/{}/complete", id(first));
+    let mut done = lease_of(first);
+    done["result"] = json!({"ok": true, "model": "m", "latency_ms": 12.5});
+    let answer = r.call(post.clone(), route, &uri, Some(&done), token).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["status"], "succeeded");
+    assert_eq!(
+        r.call(post.clone(), route, &uri, Some(&done), token)
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+
+    let route = "/worker/jobs/{job_id}/fail";
+    let uri = format!("/worker/jobs/{}/fail", id(second));
+    let mut failed = lease_of(second);
+    failed["error"] = json!("the provider refused the request");
+    failed["retryable"] = json!(false);
+    let answer = r
+        .call(post.clone(), route, &uri, Some(&failed), token)
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["status"], "failed");
+    assert_eq!(
+        r.call(post.clone(), route, &uri, Some(&failed), token)
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+
+    r.ok(
+        get.clone(),
+        "/jobs",
+        "/jobs?status=failed&kind=credential_check",
+        None,
+    )
+    .await;
+    let page = r.ok(get.clone(), "/jobs", "/jobs?limit=1", None).await;
+    assert!(page["next_cursor"].is_string());
+    assert_eq!(
+        r.status(get.clone(), "/jobs", "/jobs?status=done", None)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let route = "/jobs/{job_id}";
+    r.ok(get.clone(), route, &format!("/jobs/{}", id(first)), None)
+        .await;
+    assert_eq!(
+        r.status(
+            get.clone(),
+            route,
+            &format!("/jobs/{}", uuid::Uuid::now_v7()),
+            None
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let route = "/jobs/{job_id}/retry";
+    r.ok(
+        post.clone(),
+        route,
+        &format!("/jobs/{}/retry", id(second)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        r.status(
+            post.clone(),
+            route,
+            &format!("/jobs/{}/retry", id(first)),
+            None
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    let route = "/jobs/{job_id}/cancel";
+    r.ok(
+        post.clone(),
+        route,
+        &format!("/jobs/{}/cancel", id(second)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        r.status(
+            post.clone(),
+            route,
+            &format!("/jobs/{}/cancel", id(first)),
+            None
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
 }
 
 /// Sends a LangSmith request (setup the contract does not cover).

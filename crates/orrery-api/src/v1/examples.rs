@@ -23,7 +23,7 @@ use orrery_meta::{Example, ExampleFilter, ExamplePaging, ResolvedVersion, Writte
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::auth::Tenant;
+use crate::auth::{Actor, Tenant};
 use crate::datasets::render::{self, Values};
 use crate::datasets::write::{self, Draft, DraftCreate, DraftUpdate, Upload};
 use crate::error::ApiError;
@@ -337,13 +337,19 @@ async fn example_json(
         .ok_or_else(|| ApiError::not_found("example"))
 }
 
-/// `GET /datasets/{dataset_id}/examples/{example_id}`.
+/// `GET /datasets/{dataset_id}/examples/{example_id}`. A job key may
+/// read only the examples its grants name.
 pub async fn get(
     State(state): State<AppState>,
-    tenant: Tenant,
+    actor: Actor,
     Path((dataset_id, example_id)): Path<(String, String)>,
     params: QueryParams,
 ) -> Result<Response, ApiError> {
+    actor.require(|job| {
+        ids(&dataset_id, &example_id)
+            .is_ok_and(|(dataset, example)| job.grants.allows_example(dataset, example))
+    })?;
+    let tenant = actor.tenant();
     let ids = ids(&dataset_id, &example_id)?;
     let at = version_ref(&params)?;
     let example = example_at(&state, tenant.scope(), ids, &at).await?;

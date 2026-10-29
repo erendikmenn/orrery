@@ -167,7 +167,8 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
     }
 
     let app = App::start(&config).await?;
-    let served = serve_all(&config, app.state()).await;
+    let queue = app.state().queue().clone();
+    let served = serve_all(&config, app.state(), move || queue.close()).await;
 
     // Graceful shutdown: the servers have stopped taking requests; store
     // every buffered write before exiting, within the rest of the
@@ -245,7 +246,11 @@ async fn bind_all(config: &Config) -> anyhow::Result<Listeners> {
 /// shutdown signal or until one server fails; either way both stop
 /// taking requests and finish the ones in flight. `/metrics` is served
 /// on its own listener when one is configured, else on the HTTP one.
-async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Result<()> {
+async fn serve_all(
+    config: &Config,
+    state: orrery_api::AppState,
+    on_shutdown: impl FnOnce() + Send + 'static,
+) -> anyhow::Result<()> {
     let Listeners {
         http: listener,
         grpc: grpc_listener,
@@ -257,6 +262,7 @@ async fn serve_all(config: &Config, state: orrery_api::AppState) -> anyhow::Resu
         let stop = stop.clone();
         tokio::spawn(async move {
             shutdown_signal().await;
+            on_shutdown();
             let _ = stop.send(true);
         })
     };

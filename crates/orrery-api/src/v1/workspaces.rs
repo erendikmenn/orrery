@@ -52,7 +52,7 @@ pub async fn list(State(state): State<AppState>, tenant: Tenant) -> Result<Respo
                 .list_in_organization(organization_id)
                 .await?
         }
-        Principal::ApiKey { .. } => state
+        Principal::ApiKey { .. } | Principal::Job { .. } => state
             .meta()
             .workspaces()
             .get(tenant.scope())

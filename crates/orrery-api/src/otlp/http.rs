@@ -63,6 +63,7 @@ async fn export<S: AuthSurface>(
     let request = OtlpRequest {
         info: RequestInfo {
             scope: *tenant.scope(),
+            job_trace: None,
             path: uri.path(),
             content_type: header(headers, header::CONTENT_TYPE.as_str()),
             content_encoding: header(headers, header::CONTENT_ENCODING.as_str()),

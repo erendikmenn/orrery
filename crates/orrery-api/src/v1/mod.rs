@@ -2,7 +2,7 @@
 //!
 //! Every operation of the contract is routed: implemented ones by their
 //! handlers, the others (the next milestones' experiment runner,
-//! evaluators, rules, annotation queues, credentials and the worker API)
+//! evaluators, rules, annotation queues, credentials and the LLM proxy)
 //! by [`not_implemented`], which answers 501 with an `Error`
 //! body. [`operations`] lists them all, so a test can hold the router to
 //! the contract. Unknown paths under the prefix are 404, known paths with
@@ -15,11 +15,13 @@ pub mod experiments;
 pub mod extract;
 pub mod feedback;
 pub mod feedback_configs;
+pub mod jobs;
 pub mod model_prices;
 pub mod projects;
 pub mod runs;
 pub mod threads;
 pub mod traces;
+pub mod worker;
 pub mod workspaces;
 
 use axum::Router;
@@ -186,14 +188,14 @@ fn table() -> Routes {
         .serve(delete, "/api-keys/{api_key_id}", api_keys::revoke)
         .serve(get, "/model-prices", model_prices::list)
         .serve(post, "/model-prices", model_prices::create)
-        .later(get, "/jobs")
-        .later(get, "/jobs/{job_id}")
-        .later(post, "/jobs/{job_id}/retry")
-        .later(post, "/jobs/{job_id}/cancel")
-        .later(post, "/worker/jobs/lease")
-        .later(post, "/worker/jobs/{job_id}/heartbeat")
-        .later(post, "/worker/jobs/{job_id}/complete")
-        .later(post, "/worker/jobs/{job_id}/fail")
+        .serve(get, "/jobs", jobs::list)
+        .serve(get, "/jobs/{job_id}", jobs::get)
+        .serve(post, "/jobs/{job_id}/retry", jobs::retry)
+        .serve(post, "/jobs/{job_id}/cancel", jobs::cancel)
+        .serve(post, "/worker/jobs/lease", worker::lease)
+        .serve(post, "/worker/jobs/{job_id}/heartbeat", worker::heartbeat)
+        .serve(post, "/worker/jobs/{job_id}/complete", worker::complete)
+        .serve(post, "/worker/jobs/{job_id}/fail", worker::fail)
         .later(post, "/worker/llm/chat/completions")
 }
 

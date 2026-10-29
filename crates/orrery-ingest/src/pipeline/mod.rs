@@ -41,7 +41,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::Stream;
 use orrery_blob::{ArchiveProtocol, ArchiveWriter, BlobStore};
-use orrery_core::ids::{ProjectId, RequestId, RunId, WorkspaceScope};
+use orrery_core::ids::{ProjectId, RequestId, RunId, TraceId, WorkspaceScope};
+use orrery_core::job::{ProjectGrant, TraceGrant};
 use orrery_core::metrics::{IngestLabels, ProtocolLabels, gauge_value, metrics};
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
@@ -143,6 +144,12 @@ impl Default for IngestConfig {
 pub struct RequestInfo<'a> {
     /// The authenticated workspace.
     pub scope: WorkspaceScope,
+    /// For a leased job's key, the only trace and project the request may
+    /// write (`docs/adr/0014-worker-tokens-and-lease-bound-job-keys.md`):
+    /// any operation outside them, any feedback part and any attachment
+    /// refuses the whole request ([`IngestError::Forbidden`]) before
+    /// anything is stored.
+    pub job_trace: Option<&'a TraceGrant>,
     /// The request path (recorded in the archive).
     pub path: &'a str,
     /// `Content-Type`.
@@ -171,6 +178,8 @@ pub struct IngestOutcome {
 /// A request whose body was read.
 struct InFlight {
     scope: WorkspaceScope,
+    /// The trace a job key may write ([`RequestInfo::job_trace`]).
+    job_trace: Option<TraceGrant>,
     request_id: RequestId,
     received_at: Timestamp,
     protocol: ArchiveProtocol,
@@ -352,6 +361,35 @@ impl Ingest {
     }
 }
 
+/// Whether a job key may write `candidate`: an operation of the granted
+/// trace naming the granted project, without attachments.
+fn check_job_trace(grant: &TraceGrant, candidate: &Candidate) -> Result<(), IngestError> {
+    let head = &candidate.head;
+    let in_trace = head.trace_id == Some(grant.trace_id)
+        || (head.trace_id.is_none()
+            && head.parent_run_id.is_none()
+            && TraceId::from_uuid(head.id.as_uuid()) == grant.trace_id);
+    if !in_trace {
+        return Err(IngestError::Forbidden("a run of another trace"));
+    }
+    // `session_id` wins over `session_name` when both are sent.
+    let in_project = match &grant.project {
+        ProjectGrant::Name(name) => {
+            head.session_id.is_none() && head.session_name.as_deref() == Some(name.as_str())
+        }
+        ProjectGrant::Id(id) => head.session_id == Some(*id),
+    };
+    if !in_project {
+        return Err(IngestError::Forbidden(
+            "a run that does not name the job's project",
+        ));
+    }
+    if !candidate.attachments.is_empty() {
+        return Err(IngestError::Forbidden("attachments"));
+    }
+    Ok(())
+}
+
 impl Inner {
     /// Reads the body of a request.
     async fn receive<S, E>(
@@ -388,6 +426,7 @@ impl Inner {
         Ok(InFlight {
             span,
             scope: info.scope,
+            job_trace: info.job_trace.cloned(),
             request_id,
             received_at: Timestamp::now(),
             protocol,
@@ -501,6 +540,14 @@ impl Inner {
         request: InFlight,
         decoded: Decoded,
     ) -> Result<IngestOutcome, IngestError> {
+        if let Some(grant) = &request.job_trace {
+            if !decoded.feedback.is_empty() {
+                return Err(IngestError::Forbidden("feedback parts"));
+            }
+            for candidate in &decoded.candidates {
+                check_job_trace(grant, candidate)?;
+            }
+        }
         let span = request.span.clone();
         async move {
             // Feedback entries take the block's values after the
@@ -544,6 +591,9 @@ impl Inner {
         request: InFlight,
         candidate: Candidate,
     ) -> Result<(), IngestError> {
+        if let Some(grant) = &request.job_trace {
+            check_job_trace(grant, &candidate)?;
+        }
         let seq = self.seq_for(&request, 1)?;
         let placed = self.place(&request, seq, vec![candidate]).await?;
         match placed.first() {

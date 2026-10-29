@@ -86,6 +86,8 @@ impl Ingest {
         let request = InFlight {
             span,
             scope: WorkspaceScope::new(envelope.workspace_id),
+            // An archived request was checked when it was received.
+            job_trace: None,
             request_id: envelope.request_id,
             received_at: envelope.received_at,
             protocol,

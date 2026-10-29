@@ -139,7 +139,8 @@ the SDKs reach it, end-to-end tests.
 | orrery's experiment runner (`POST /api/v1/experiments`) and the orrery-side LLM judge of contract test 6 | Planned (501): needs the job queue and the eval worker |
 | Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
-| Worker API, `/api/v1/jobs`, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the worker API and jobs answer 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
+| Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
+| The LLM proxy, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the proxy answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
 | Python eval worker (`python/worker`) | Planned (a stub package) |
 | UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
@@ -290,7 +291,6 @@ milestones add.
 | `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener of the `all` and `ingest` roles | `127.0.0.1:4317` |
 | `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption; *validated* | none (required once a credential is stored) |
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused unless `ORRERY_LISTEN` and, in the roles that serve it, `ORRERY_OTLP_GRPC_LISTEN` are loopback addresses ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
-| `ORRERY_WORKER_TOKEN` | Shared secret for the worker API, at least 32 characters; required in the `api` role; *validated* | generated per process in `all` mode |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
 | `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads, and an `ingest` process needs it to list attachments in `GET /langsmith/runs/{id}` | generated per process in `all` mode |

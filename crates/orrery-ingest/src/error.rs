@@ -89,6 +89,10 @@ pub enum IngestError {
     /// A store is unavailable or shutting down; retry later.
     #[error("{0} is unavailable; retry later")]
     Unavailable(&'static str),
+    /// A leased job's key sent what its grants do not allow (another
+    /// trace or project, feedback or attachments).
+    #[error("the job key does not allow this: {0}")]
+    Forbidden(&'static str),
     /// An unexpected failure.
     #[error("ingest failed: {0}")]
     Internal(&'static str),
@@ -115,6 +119,7 @@ impl IngestError {
             Self::RunNotFound => "run_not_found",
             Self::Overloaded => "overloaded",
             Self::Unavailable(_) => "unavailable",
+            Self::Forbidden(_) => "forbidden",
             Self::Internal(_) => "internal",
         }
     }
@@ -138,6 +143,7 @@ impl HasErrorCode for IngestError {
             Self::RunNotFound => ErrorCode::NotFound,
             Self::Overloaded => ErrorCode::Overloaded,
             Self::Unavailable(_) => ErrorCode::Unavailable,
+            Self::Forbidden(_) => ErrorCode::Forbidden,
             Self::Internal(_) => ErrorCode::Internal,
         }
     }

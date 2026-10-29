@@ -2,8 +2,9 @@
 //! sections 4.4 to 4.6): thin adapters onto
 //! [`orrery_ingest::Ingest`].
 //!
-//! Each handler authenticates the request (`x-api-key`, `X-Tenant-Id`)
-//! before reading its body, hands the body to ingest as a stream, and
+//! Each handler authenticates the request (`x-api-key`, `X-Tenant-Id`;
+//! a leased job's key may write its own trace only) before reading its
+//! body, hands the body to ingest as a stream, and
 //! answers **202** `{}` once the request is durable and visible. Errors
 //! use the LangSmith shape `{"detail": ...}` with the contract's status:
 //! never 404 or 409 from the batch endpoints, 409 for `POST /runs` of a
@@ -20,7 +21,7 @@ use orrery_core::ids::RunId;
 use orrery_ingest::{Ingest, IngestError, RequestInfo};
 use serde_json::json;
 
-use crate::auth::{LangSmithApi, Tenant};
+use crate::auth::{Actor, LangSmithApi};
 use crate::error::LangSmithError;
 use crate::state::AppState;
 
@@ -51,18 +52,30 @@ fn header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
+/// The request as ingest sees it. A job key may write only the trace its
+/// grants name (403 when it has none).
 fn request_info<'a>(
-    tenant: &Tenant<LangSmithApi>,
+    actor: &'a Actor<LangSmithApi>,
     uri: &'a OriginalUri,
     headers: &'a HeaderMap,
-) -> RequestInfo<'a> {
-    RequestInfo {
-        scope: *tenant.scope(),
+) -> Result<RequestInfo<'a>, LangSmithError> {
+    let job_trace = match actor.job() {
+        None => None,
+        Some(job) => Some(job.grants.trace.as_ref().ok_or_else(|| {
+            LangSmithError::new(
+                ErrorCode::Forbidden,
+                "the job key does not allow writing runs",
+            )
+        })?),
+    };
+    Ok(RequestInfo {
+        scope: *actor.scope(),
+        job_trace,
         path: uri.path(),
         content_type: header(headers, header::CONTENT_TYPE),
         content_encoding: header(headers, header::CONTENT_ENCODING),
         content_length: header(headers, header::CONTENT_LENGTH).and_then(|v| v.parse().ok()),
-    }
+    })
 }
 
 fn ingest(state: &AppState) -> Option<&Ingest> {
@@ -72,7 +85,7 @@ fn ingest(state: &AppState) -> Option<&Ingest> {
 /// `POST /langsmith/runs/multipart`.
 pub async fn multipart(
     State(state): State<AppState>,
-    tenant: Tenant<LangSmithApi>,
+    actor: Actor<LangSmithApi>,
     uri: OriginalUri,
     headers: HeaderMap,
     body: Body,
@@ -80,7 +93,10 @@ pub async fn multipart(
     let Some(ingest) = ingest(&state) else {
         return not_served();
     };
-    let info = request_info(&tenant, &uri, &headers);
+    let info = match request_info(&actor, &uri, &headers) {
+        Ok(info) => info,
+        Err(error) => return error.into_response(),
+    };
     match ingest.multipart(info, body.into_data_stream()).await {
         Ok(_) => accepted(),
         Err(err) => failed(&err),
@@ -90,7 +106,7 @@ pub async fn multipart(
 /// `POST /langsmith/runs/batch`.
 pub async fn batch(
     State(state): State<AppState>,
-    tenant: Tenant<LangSmithApi>,
+    actor: Actor<LangSmithApi>,
     uri: OriginalUri,
     headers: HeaderMap,
     body: Body,
@@ -98,7 +114,10 @@ pub async fn batch(
     let Some(ingest) = ingest(&state) else {
         return not_served();
     };
-    let info = request_info(&tenant, &uri, &headers);
+    let info = match request_info(&actor, &uri, &headers) {
+        Ok(info) => info,
+        Err(error) => return error.into_response(),
+    };
     match ingest.batch(info, body.into_data_stream()).await {
         Ok(_) => accepted(),
         Err(err) => failed(&err),
@@ -108,7 +127,7 @@ pub async fn batch(
 /// `POST /langsmith/runs`.
 pub async fn create_run(
     State(state): State<AppState>,
-    tenant: Tenant<LangSmithApi>,
+    actor: Actor<LangSmithApi>,
     uri: OriginalUri,
     headers: HeaderMap,
     body: Body,
@@ -116,7 +135,10 @@ pub async fn create_run(
     let Some(ingest) = ingest(&state) else {
         return not_served();
     };
-    let info = request_info(&tenant, &uri, &headers);
+    let info = match request_info(&actor, &uri, &headers) {
+        Ok(info) => info,
+        Err(error) => return error.into_response(),
+    };
     match ingest.create_run(info, body.into_data_stream()).await {
         Ok(()) => accepted(),
         Err(err) => failed(&err),
@@ -126,7 +148,7 @@ pub async fn create_run(
 /// `PATCH /langsmith/runs/{run_id}`.
 pub async fn update_run(
     State(state): State<AppState>,
-    tenant: Tenant<LangSmithApi>,
+    actor: Actor<LangSmithApi>,
     Path(run_id): Path<String>,
     uri: OriginalUri,
     headers: HeaderMap,
@@ -139,7 +161,10 @@ pub async fn update_run(
         return LangSmithError::new(ErrorCode::Unprocessable, "run_id must be a UUID")
             .into_response();
     };
-    let info = request_info(&tenant, &uri, &headers);
+    let info = match request_info(&actor, &uri, &headers) {
+        Ok(info) => info,
+        Err(error) => return error.into_response(),
+    };
     match ingest
         .update_run(info, run_id, body.into_data_stream())
         .await

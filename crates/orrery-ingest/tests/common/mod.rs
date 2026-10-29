@@ -81,6 +81,7 @@ impl Harness {
     ) -> RequestInfo<'a> {
         RequestInfo {
             scope: self.scope,
+            job_trace: None,
             path,
             content_type,
             content_encoding,

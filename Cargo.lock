@@ -1782,6 +1782,7 @@ dependencies = [
  "orrery-core",
  "orrery-ingest",
  "orrery-meta",
+ "orrery-queue",
  "orrery-storage",
  "prost",
  "serde",

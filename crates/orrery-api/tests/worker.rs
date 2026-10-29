@@ -1,0 +1,433 @@
+//! The worker API and job keys against real ClickHouse and Postgres
+//! (`docs/adr/0014-worker-tokens-and-lease-bound-job-keys.md`): worker
+//! tokens and only they lease jobs; a job key acts only in its job's
+//! workspace, only while its lease is current, and only within its
+//! grants.
+
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::too_many_lines
+)]
+
+mod support;
+
+use axum::Router;
+use axum::http::{Method, StatusCode};
+use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
+use orrery_core::job::{ExampleGrant, JobGrants, JobKind, ProjectGrant, TraceGrant};
+use orrery_ingest::testing::{Multipart, dotted_order};
+use orrery_queue::{JobQueue, NewJob, QueueConfig};
+use serde_json::{Value, json};
+use support::{Answer, Fixture, ago, ended, request, root_run, send};
+
+/// Leases `max_jobs` jobs with `token`.
+async fn lease(router: &Router, token: &str, worker: &str, max_jobs: u32) -> Answer {
+    let body = json!({"worker_id": worker, "kinds": ["evaluate_run", "credential_check"],
+                      "max_jobs": max_jobs, "wait_seconds": 0});
+    send(
+        router,
+        request(
+            Method::POST,
+            "/api/v1/worker/jobs/lease",
+            Some(token),
+            Some(&body),
+        ),
+    )
+    .await
+}
+
+/// A LangSmith batch with `key`.
+async fn batch(router: &Router, key: &str, posts: Vec<Value>) -> Answer {
+    send(
+        router,
+        request(
+            Method::POST,
+            "/langsmith/runs/batch",
+            Some(key),
+            Some(&json!({"post": posts})),
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn worker_tokens_alone_lease_and_report_jobs() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let kind = JobKind::new("credential_check").unwrap();
+    queue
+        .enqueue(
+            &f.scope,
+            &[NewJob::new(kind.clone(), "a"), NewJob::new(kind, "b")],
+        )
+        .await
+        .unwrap();
+    let created = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let token = created.token.expose().clone();
+
+    // Nothing but a worker token leases.
+    for credential in [None, Some(f.key.as_str()), Some("orrw_garbage")] {
+        let body = json!({"worker_id": "w", "kinds": ["credential_check"], "wait_seconds": 0});
+        let answer = send(
+            &router,
+            request(
+                Method::POST,
+                "/api/v1/worker/jobs/lease",
+                credential,
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{credential:?}");
+    }
+    // And a worker token is accepted nowhere else.
+    let answer = send(
+        &router,
+        request(Method::GET, "/api/v1/projects", Some(&token), None),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        answer.body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("worker API")
+    );
+
+    let leased = lease(&router, &token, "w1", 1).await;
+    assert_eq!(leased.status, StatusCode::OK, "{}", leased.body);
+    assert_eq!(leased.headers["cache-control"], "no-store");
+    let job = leased.body["jobs"][0].clone();
+    assert_eq!(job["status"], "leased");
+    assert_eq!(job["attempts"], 1);
+    assert!(job["job_key"].as_str().unwrap().starts_with("orrj_"));
+    let job_id = job["id"].as_str().unwrap().to_owned();
+
+    // Another fleet's token, or another worker of this one, does not hold
+    // the lease.
+    let other = f.pg.meta.worker_tokens().create("other").await.unwrap();
+    let other = other.token.expose().clone();
+    let heartbeat = format!("/api/v1/worker/jobs/{job_id}/heartbeat");
+    for (credential, worker) in [(other.as_str(), "w1"), (token.as_str(), "w2")] {
+        let body = json!({"worker_id": worker, "attempt": 1});
+        let answer = send(
+            &router,
+            request(Method::POST, &heartbeat, Some(credential), Some(&body)),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{worker}");
+    }
+    let body = json!({"worker_id": "w1", "attempt": 1, "extend_seconds": 120});
+    let answer = send(
+        &router,
+        request(Method::POST, &heartbeat, Some(&token), Some(&body)),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+
+    // A revoked token stops working (at once in the revoking process).
+    let revoked =
+        f.pg.meta
+            .worker_tokens()
+            .revoke(created.record.id)
+            .await
+            .unwrap()
+            .unwrap();
+    f.auth.forget_worker_token(&revoked.prefix);
+    assert_eq!(
+        lease(&router, &token, "w1", 1).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // The other fleet takes over the remaining job.
+    let leased = lease(&router, &other, "w1", 5).await;
+    assert_eq!(leased.body["jobs"].as_array().unwrap().len(), 1);
+    f.drop().await;
+}
+
+/// A run of the workspace to evaluate, and a dataset example.
+async fn setup(f: &Fixture, router: &Router) -> (RunId, RunId, String, String) {
+    let (run, other) = (RunId::new_v7(), RunId::new_v7());
+    let posts: Vec<Value> = [run, other]
+        .iter()
+        .map(|id| {
+            ended(
+                root_run(*id, ago(60), "app", "agent", "chain"),
+                10,
+                &json!({"answer": 42}),
+                None,
+            )
+        })
+        .collect();
+    f.ingest_batch(router, &json!({ "post": posts })).await;
+    let dataset = send(
+        router,
+        request(
+            Method::POST,
+            "/api/v1/datasets",
+            Some(&f.key),
+            Some(&json!({"name": "graded"})),
+        ),
+    )
+    .await;
+    let dataset = dataset.body["id"].as_str().unwrap().to_owned();
+    let examples = send(
+        router,
+        request(
+            Method::POST,
+            &format!("/api/v1/datasets/{dataset}/examples"),
+            Some(&f.key),
+            Some(&json!({"examples": [{"inputs": {"q": 1}}, {"inputs": {"q": 2}}]})),
+        ),
+    )
+    .await;
+    assert_eq!(examples.status, StatusCode::CREATED, "{}", examples.body);
+    let example = examples.body["example_ids"][0].as_str().unwrap().to_owned();
+    (run, other, dataset, example)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn job_keys_act_only_within_their_grants_and_lease() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (run, other_run, dataset, example) = setup(&f, &router).await;
+    let idempotency = "rule:r:run:x:evaluator:e";
+    let evaluator_trace = TraceId::from_uuid(RunId::for_job(idempotency).as_uuid());
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), idempotency);
+    job.grants = JobGrants {
+        runs: vec![run],
+        traces: vec![TraceId::from_uuid(run.as_uuid())],
+        examples: vec![ExampleGrant {
+            dataset_id: dataset.parse().unwrap(),
+            example_id: example.parse().unwrap(),
+        }],
+        trace: Some(TraceGrant {
+            trace_id: evaluator_trace,
+            project: ProjectGrant::Name("evaluators".to_owned()),
+        }),
+        feedback_runs: vec![run],
+        llm: None,
+    };
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+    let token = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let token = token.token.expose().clone();
+    let leased = lease(&router, &token, "w1", 1).await.body["jobs"][0].clone();
+    let key = leased["job_key"].as_str().unwrap().to_owned();
+    let job_id = leased["id"].as_str().unwrap().to_owned();
+    let get = |uri: String| {
+        let router = router.clone();
+        let key = key.clone();
+        async move { send(&router, request(Method::GET, &uri, Some(&key), None)).await }
+    };
+
+    // Reads within the grants.
+    assert_eq!(
+        get(format!("/api/v1/runs/{run}")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get(format!("/api/v1/runs/{run}/payloads/outputs"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get(format!("/api/v1/traces/{run}")).await.status,
+        StatusCode::OK
+    );
+    let read = get(format!("/api/v1/datasets/{dataset}/examples/{example}")).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    // Anything else is 403 before it is read, existing or not.
+    for uri in [
+        format!("/api/v1/runs/{other_run}"),
+        format!("/api/v1/runs/{}", RunId::new_v7()),
+        format!("/api/v1/runs/{other_run}/payloads/outputs"),
+        format!("/api/v1/traces/{other_run}"),
+        format!("/api/v1/runs/{run}/attachments/a"),
+        "/api/v1/projects".to_owned(),
+        "/api/v1/jobs".to_owned(),
+        format!("/api/v1/datasets/{dataset}/examples"),
+        format!("/api/v1/datasets/{dataset}"),
+        "/api/v1/api-keys".to_owned(),
+        format!("/langsmith/runs/{run}"),
+    ] {
+        let answer = get(uri.clone()).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    // In its own workspace only.
+    let mut other_workspace = request(
+        Method::GET,
+        &format!("/api/v1/runs/{run}"),
+        Some(&key),
+        None,
+    );
+    other_workspace.headers_mut().insert(
+        "x-workspace-id",
+        uuid::Uuid::now_v7().to_string().parse().unwrap(),
+    );
+    let elsewhere = send(&router, other_workspace).await;
+    assert_eq!(elsewhere.status, StatusCode::FORBIDDEN);
+
+    // Feedback on its run, with the job's deterministic id.
+    let post = |uri: &str, body: Value| {
+        let router = router.clone();
+        let key = key.clone();
+        let uri = uri.to_owned();
+        async move {
+            send(
+                &router,
+                request(Method::POST, &uri, Some(&key), Some(&body)),
+            )
+            .await
+        }
+    };
+    let written = post(
+        "/api/v1/feedback",
+        json!({"run_id": run, "key": "correct", "score": 1}),
+    )
+    .await;
+    assert_eq!(written.status, StatusCode::CREATED, "{}", written.body);
+    assert_eq!(
+        written.body["id"],
+        FeedbackId::for_job(idempotency, "correct").to_string()
+    );
+    assert_eq!(written.body["source_type"], "model");
+    for body in [
+        json!({"run_id": other_run, "key": "correct", "score": 1}),
+        json!({"run_id": run, "key": "correct", "id": uuid::Uuid::now_v7()}),
+        json!({"project_id": uuid::Uuid::now_v7(), "key": "correct"}),
+        json!({"run_id": run, "project_id": uuid::Uuid::now_v7(), "thread_id": "t", "key": "c"}),
+    ] {
+        assert_eq!(
+            post("/api/v1/feedback", body.clone()).await.status,
+            StatusCode::FORBIDDEN,
+            "{body}"
+        );
+    }
+
+    // Its own trace, into its project.
+    let root = RunId::for_job(idempotency);
+    let start = ago(5);
+    let mut own = root_run(root, start, "evaluators", "judge", "chain");
+    own["extra"] = json!({"metadata": {"orrery_job_id": job_id}});
+    let child = RunId::new_v7();
+    let parent_order = own["dotted_order"].as_str().unwrap().to_owned();
+    let llm = json!({
+        "id": child, "trace_id": root, "parent_run_id": root,
+        "dotted_order": dotted_order(Some(&parent_order), start.saturating_add_micros(5), child),
+        "name": "llm", "run_type": "llm", "start_time": start.saturating_add_micros(5).to_rfc3339(),
+        "session_name": "evaluators",
+    });
+    let answer = batch(&router, &key, vec![own.clone(), llm]).await;
+    assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+    let foreign = root_run(RunId::new_v7(), start, "evaluators", "x", "chain");
+    let mut elsewhere = own.clone();
+    elsewhere["session_name"] = json!("app");
+    for posts in [vec![foreign], vec![elsewhere]] {
+        let answer = batch(&router, &key, posts).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    }
+
+    // Nor feedback parts or attachments through multipart.
+    for multipart in [
+        Multipart::new().json(&format!("patch.{root}"), &own).json(
+            &format!("feedback.{}", uuid::Uuid::now_v7()),
+            &json!({"run_id": run, "trace_id": run, "key": "sneaky", "score": 1}),
+        ),
+        Multipart::new().json(&format!("patch.{root}"), &own).part(
+            &format!("attachment.{root}.notes"),
+            "text/plain",
+            b"hi",
+        ),
+    ] {
+        let request = axum::http::Request::post("/langsmith/runs/multipart")
+            .header("x-api-key", &key)
+            .header("content-type", multipart.content_type())
+            .body(axum::body::Body::from(multipart.finish()))
+            .unwrap();
+        let answer = send(&router, request).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    }
+
+    // Completion ends the lease, and the key with it.
+    let done = send(
+        &router,
+        request(
+            Method::POST,
+            &format!("/api/v1/worker/jobs/{job_id}/complete"),
+            Some(&token),
+            Some(&json!({"worker_id": "w1", "attempt": 1,
+                         "result": {"feedback_ids": [written.body["id"]]}})),
+        ),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let after = get(format!("/api/v1/runs/{run}")).await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+    let after = batch(&router, &key, vec![own]).await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_job_key_of_another_workspace_finds_nothing() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (run, _, _, _) = setup(&f, &router).await;
+    // A job of another workspace naming this workspace's run.
+    let org = f.pg.meta.organizations().create("other").await.unwrap();
+    let workspace =
+        f.pg.meta
+            .workspaces()
+            .create(org.id, "other")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope: WorkspaceScope = workspace.scope();
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), "elsewhere");
+    job.grants = JobGrants {
+        runs: vec![run],
+        ..JobGrants::default()
+    };
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue.enqueue(&scope, &[job]).await.unwrap();
+    let token = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let leased = lease(&router, token.token.expose(), "w", 1).await;
+    let key = leased.body["jobs"][0]["job_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let answer = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/runs/{run}"),
+            Some(&key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    // Its jobs are not this workspace's either.
+    let job_id = leased.body["jobs"][0]["id"].as_str().unwrap();
+    let answer = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/jobs/{job_id}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    f.drop().await;
+}

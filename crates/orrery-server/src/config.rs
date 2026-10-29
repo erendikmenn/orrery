@@ -209,11 +209,6 @@ pub struct Settings {
     #[arg(long, value_enum, env = "ORRERY_AUTH", global = true)]
     pub auth: Option<AuthMode>,
 
-    /// Shared secret of the worker API (generated per process in the
-    /// `all` role).
-    #[arg(long, env = "ORRERY_WORKER_TOKEN", hide_env_values = true, value_parser = secret, global = true)]
-    pub worker_token: Option<SecretString>,
-
     /// An `orr_...` key registered at first start when no organization
     /// exists.
     #[arg(long, env = "ORRERY_BOOTSTRAP_API_KEY", hide_env_values = true, value_parser = secret, global = true)]
@@ -402,8 +397,6 @@ pub struct Config {
     pub master_key: Option<SecretBytes>,
     /// Authentication mode.
     pub auth: AuthMode,
-    /// Worker API token; set in the `all` and `api` roles.
-    pub worker_token: Option<SecretString>,
     /// Key to register at first start.
     pub bootstrap_api_key: Option<SecretString>,
     /// External base URL (no trailing slash).
@@ -473,9 +466,6 @@ fn random_key() -> Result<SecretBytes, String> {
     Ok(SecretBytes::new(bytes))
 }
 
-/// The minimum length of a worker token.
-const MIN_WORKER_TOKEN_LEN: usize = 32;
-
 impl Settings {
     /// Validates the settings into a [`Config`].
     pub fn resolve(self) -> Result<Config, ConfigError> {
@@ -519,7 +509,6 @@ impl Settings {
         };
 
         let auth = self.auth_mode(&mut problems);
-        let worker_token = self.resolve_worker_token(&mut problems);
         let url_signing_key = self.resolve_url_signing_key(&mut problems);
         if let Some(key) = &self.bootstrap_api_key
             && ApiKey::parse(key).is_err()
@@ -571,7 +560,6 @@ impl Settings {
             metrics_listen: self.metrics_listen,
             master_key,
             auth,
-            worker_token,
             bootstrap_api_key: self.bootstrap_api_key,
             public_url,
             url_signing_key,
@@ -717,29 +705,6 @@ impl Settings {
         }
     }
 
-    /// The worker token: as given, generated in the `all` role, required
-    /// in the `api` role.
-    fn resolve_worker_token(&self, problems: &mut Problems) -> Option<SecretString> {
-        match &self.worker_token {
-            Some(token) if token.expose().len() < MIN_WORKER_TOKEN_LEN => {
-                problems.add(format!(
-                    "ORRERY_WORKER_TOKEN must be at least {MIN_WORKER_TOKEN_LEN} characters"
-                ));
-                None
-            }
-            Some(token) => Some(token.clone()),
-            None if self.role == Role::All => random_key()
-                .map_err(|e| problems.add(e))
-                .ok()
-                .map(|bytes| SecretString::new(URL_SAFE_NO_PAD.encode(bytes.expose()))),
-            None if self.role == Role::Api => {
-                problems.add("ORRERY_WORKER_TOKEN is required in the api role");
-                None
-            }
-            None => None,
-        }
-    }
-
     /// The attachment URL signing key: as given, generated in the `all`
     /// role, required in the `api` role.
     fn resolve_url_signing_key(&self, problems: &mut Problems) -> Option<SecretBytes> {
@@ -851,7 +816,6 @@ mod tests {
             assert_eq!(config.role, Role::All);
             assert!(config.migrate_on_startup);
             // Generated per process in the all role.
-            assert!(config.worker_token.as_ref().unwrap().expose().len() >= 43);
             assert_eq!(config.url_signing_key.as_ref().unwrap().expose().len(), 32);
         }
         if std::env::var_os("ORRERY_AUTH").is_none() && std::env::var_os("ORRERY_LISTEN").is_none()
@@ -890,7 +854,6 @@ mod tests {
         assert_eq!(config.blob_url.as_str(), "s3://bucket/prefix");
         assert_eq!(config.master_key.unwrap().expose().len(), 32);
         assert_eq!(config.auth, AuthMode::ApiKey);
-        assert_eq!(config.worker_token, None);
         assert_eq!(config.url_signing_key, None);
         assert_eq!(
             config.public_url.unwrap().as_str(),
@@ -1024,8 +987,6 @@ mod tests {
             "0.0.0.0:8484",
             "--auth",
             "local",
-            "--worker-token",
-            "hunter2",
             "--bootstrap-api-key",
             "orr_hunter2",
             "--url-signing-key",
@@ -1043,7 +1004,7 @@ mod tests {
         ])
         .unwrap_err();
         let message = err.to_string();
-        assert_eq!(err.problems.len(), 14, "{message}");
+        assert_eq!(err.problems.len(), 13, "{message}");
         assert!(!message.contains("hunter2"), "{message}");
         for setting in [
             "ORRERY_CLICKHOUSE_URL",
@@ -1052,7 +1013,6 @@ mod tests {
             "ORRERY_BLOB_URL",
             "ORRERY_MASTER_KEY",
             "ORRERY_AUTH",
-            "ORRERY_WORKER_TOKEN",
             "ORRERY_BOOTSTRAP_API_KEY",
             "ORRERY_URL_SIGNING_KEY",
             "ORRERY_PUBLIC_URL",
@@ -1071,12 +1031,10 @@ mod tests {
     #[test]
     fn the_api_role_needs_shared_secrets() {
         let err = resolve(&["--role", "api"]).unwrap_err();
-        assert_eq!(err.problems.len(), 2, "{err}");
+        assert_eq!(err.problems.len(), 1, "{err}");
         let config = resolve(&[
             "--role",
             "api",
-            "--worker-token",
-            &"t".repeat(32),
             "--url-signing-key",
             &URL_SAFE_NO_PAD.encode([2_u8; 32]),
         ])
@@ -1092,8 +1050,6 @@ mod tests {
             "hunter2",
             "--database-url",
             "postgres://u:hunter2@db/x",
-            "--worker-token",
-            &format!("hunter2{}", "x".repeat(32)),
             "--bootstrap-api-key",
             &bootstrap,
         ]);

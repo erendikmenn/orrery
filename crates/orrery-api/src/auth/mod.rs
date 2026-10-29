@@ -16,6 +16,17 @@
 //!   request without a key acts in the default workspace, or in the
 //!   workspace of the default organization that its workspace header
 //!   names. Keys are still checked when present.
+//! - **Job keys** (`orrj_...`,
+//!   `docs/adr/0014-worker-tokens-and-lease-bound-job-keys.md`): checked
+//!   against their job's row on every use (no cache), acting in the job's
+//!   workspace. [`Tenant`] refuses them (403): only handlers that take an
+//!   [`Actor`] accept them, and those check the job's grants before they
+//!   read or write anything.
+//! - **Worker tokens** (`orrw_...`): accepted only by the [`Worker`]
+//!   extractor of the worker API, and refused (401) everywhere else; an
+//!   API key or a job key is refused there. Local mode may add an
+//!   ephemeral token for its supervised worker
+//!   ([`Authenticator::with_local_worker_token`]).
 //!
 //! The rules per surface (which headers carry credentials, how rejections
 //! look) are in [`surface`].
@@ -32,9 +43,14 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use orrery_core::api_key::ApiKey;
 use orrery_core::error::{ErrorCode, HasErrorCode};
-use orrery_core::ids::{ApiKeyId, OrganizationId, WorkspaceId, WorkspaceScope};
+use orrery_core::ids::{
+    ApiKeyId, JobId, OrganizationId, WorkerTokenId, WorkspaceId, WorkspaceScope,
+};
+use orrery_core::job::JobKey;
 use orrery_core::time::Timestamp;
-use orrery_meta::{KeyRejection, MetaError, MetaStore};
+use orrery_core::worker_token::WorkerToken;
+use orrery_meta::{KeyRejection, MetaError, MetaStore, StoredApiKey, StoredWorkerToken};
+use orrery_queue::{JobAccess, JobQueue, QueueConfig, QueueError};
 
 use crate::auth::cache::KeyCache;
 pub use crate::auth::surface::{AuthSurface, LangSmithApi, LangSmithOtlpApi, OrreryApi, OtlpApi};
@@ -102,6 +118,15 @@ pub enum AuthError {
     /// The workspace header names a workspace the caller cannot act in.
     #[error("the credentials do not allow this workspace")]
     ForbiddenWorkspace,
+    /// A job key on an endpoint that jobs do not use.
+    #[error("a job key cannot use this endpoint")]
+    JobKeyNotAllowed,
+    /// A worker token outside the worker API.
+    #[error("worker tokens are accepted only by the worker API")]
+    WorkerTokenNotAllowed,
+    /// The worker API without a valid worker token.
+    #[error("the worker API needs a worker token (Authorization: Bearer orrw_...)")]
+    InvalidWorkerToken,
     /// The metadata store could not be reached; retry later.
     #[error("authentication is unavailable; retry later")]
     Unavailable,
@@ -118,9 +143,11 @@ impl HasErrorCode for AuthError {
             | Self::UnsupportedScheme
             | Self::InvalidKey
             | Self::RevokedKey
-            | Self::ExpiredKey => ErrorCode::Unauthorized,
+            | Self::ExpiredKey
+            | Self::WorkerTokenNotAllowed
+            | Self::InvalidWorkerToken => ErrorCode::Unauthorized,
             Self::InvalidWorkspaceHeader => ErrorCode::InvalidRequest,
-            Self::ForbiddenWorkspace => ErrorCode::Forbidden,
+            Self::ForbiddenWorkspace | Self::JobKeyNotAllowed => ErrorCode::Forbidden,
             Self::Unavailable => ErrorCode::Unavailable,
             Self::Internal => ErrorCode::Internal,
         }
@@ -133,6 +160,17 @@ impl From<MetaError> for AuthError {
             Self::Unavailable
         } else {
             tracing::error!(error = %err, "authentication lookup failed");
+            Self::Internal
+        }
+    }
+}
+
+impl From<QueueError> for AuthError {
+    fn from(err: QueueError) -> Self {
+        if err.error_code() == ErrorCode::Unavailable {
+            Self::Unavailable
+        } else {
+            tracing::error!(error = %err, "a job key lookup failed");
             Self::Internal
         }
     }
@@ -161,6 +199,11 @@ pub enum Principal {
     Local {
         /// The default organization.
         organization_id: OrganizationId,
+    },
+    /// A leased job's key: acts in the job's workspace, within its grants.
+    Job {
+        /// The job.
+        job_id: JobId,
     },
 }
 
@@ -236,7 +279,27 @@ impl<S: AuthSurface> IntoResponse for AuthRejection<S> {
 pub struct Authenticator {
     meta: MetaStore,
     mode: AuthMode,
-    keys: KeyCache,
+    keys: KeyCache<StoredApiKey>,
+    workers: KeyCache<StoredWorkerToken>,
+    /// Checks job keys against their jobs.
+    queue: JobQueue,
+    /// The hash of local mode's ephemeral worker token, if it has one.
+    local_worker: Option<[u8; 32]>,
+}
+
+/// Who calls the worker API: the worker token's id, or `local` for local
+/// mode's ephemeral token. Leases record it, so another fleet's worker
+/// never matches them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerIdentity {
+    token: String,
+}
+
+impl WorkerIdentity {
+    /// The token's reference (its id, or `local`).
+    pub fn token(&self) -> &str {
+        &self.token
+    }
 }
 
 impl std::fmt::Debug for Authenticator {
@@ -251,10 +314,22 @@ impl Authenticator {
     /// An authenticator in `mode` over `meta`.
     pub fn new(meta: MetaStore, mode: AuthMode, config: AuthConfig) -> Self {
         Self {
+            queue: JobQueue::new(meta.pool().clone(), QueueConfig::default()),
             meta,
             mode,
             keys: KeyCache::new(config.key_cache_ttl, config.touch_interval),
+            workers: KeyCache::new(config.key_cache_ttl, config.touch_interval),
+            local_worker: None,
         }
+    }
+
+    /// The same authenticator also accepting `token`, which exists only in
+    /// this process's memory, on the worker API: local mode's supervised
+    /// worker's credential (`docs/adr/0015-local-mode-supervises-the-python-worker.md`).
+    #[must_use]
+    pub fn with_local_worker_token(mut self, token: &WorkerToken) -> Self {
+        self.local_worker = Some(token.secret_sha256());
+        self
     }
 
     /// The mode.
@@ -277,6 +352,10 @@ impl Authenticator {
             })
             .transpose()?;
         let (workspace_id, principal) = match credential {
+            Some(key) if JobKey::is_tagged(key) => return Err(AuthError::JobKeyNotAllowed),
+            Some(key) if WorkerToken::is_tagged(key) => {
+                return Err(AuthError::WorkerTokenNotAllowed);
+            }
             Some(key) => self.authenticate_key(key, requested).await?,
             None => self.authenticate_local(requested).await?,
         };
@@ -285,6 +364,95 @@ impl Authenticator {
             principal,
             surface: PhantomData,
         })
+    }
+
+    /// Authenticates a request that a leased job's key may also make:
+    /// like [`Authenticator::authenticate`], and a job key acts in its
+    /// job's workspace (a workspace header must name it) with the job's
+    /// access, which the handler checks.
+    pub async fn authenticate_actor<S: AuthSurface>(
+        &self,
+        credential: Option<&str>,
+        workspace_header: Option<&str>,
+    ) -> Result<Actor<S>, AuthError> {
+        let Some(text) = credential.filter(|text| JobKey::is_tagged(text)) else {
+            let tenant = self.authenticate(credential, workspace_header).await?;
+            return Ok(Actor { tenant, job: None });
+        };
+        let requested = workspace_header
+            .map(|text| {
+                text.trim()
+                    .parse::<WorkspaceId>()
+                    .map_err(|_| AuthError::InvalidWorkspaceHeader)
+            })
+            .transpose()?;
+        let key = JobKey::parse_str(text).map_err(|_| AuthError::InvalidKey)?;
+        let access = self
+            .queue
+            .job_access(&key)
+            .await?
+            .ok_or(AuthError::InvalidKey)?;
+        if requested.is_some_and(|workspace| workspace != access.workspace_id) {
+            return Err(AuthError::ForbiddenWorkspace);
+        }
+        Ok(Actor {
+            tenant: Tenant {
+                scope: scope_of(access.workspace_id),
+                principal: Principal::Job {
+                    job_id: access.job_id,
+                },
+                surface: PhantomData,
+            },
+            job: Some(Arc::new(access)),
+        })
+    }
+
+    /// Authenticates a worker API request: its credential must be a
+    /// worker token (stored, or local mode's ephemeral one).
+    pub async fn authenticate_worker(
+        &self,
+        credential: Option<&str>,
+    ) -> Result<WorkerIdentity, AuthError> {
+        let text = credential.ok_or(AuthError::InvalidWorkerToken)?;
+        let token = WorkerToken::parse_str(text).map_err(|_| AuthError::InvalidWorkerToken)?;
+        if self.local_worker.is_some_and(|hash| token.verify(&hash)) {
+            return Ok(WorkerIdentity {
+                token: "local".to_owned(),
+            });
+        }
+        let now = Instant::now();
+        let record = if let Some(record) = self.workers.get(token.prefix(), now) {
+            record
+        } else {
+            let record = self
+                .meta
+                .worker_tokens()
+                .lookup(token.prefix())
+                .await?
+                .ok_or(AuthError::InvalidWorkerToken)?;
+            self.workers.insert(token.prefix(), record.clone(), now);
+            record
+        };
+        if !record.check(&token, Timestamp::now()) {
+            tracing::debug!(prefix = token.prefix(), "worker token refused");
+            return Err(AuthError::InvalidWorkerToken);
+        }
+        if self.workers.should_touch(token.prefix(), now) {
+            self.touch_worker(record.id);
+        }
+        Ok(WorkerIdentity {
+            token: record.id.to_string(),
+        })
+    }
+
+    /// Writes a worker token's last use in the background.
+    fn touch_worker(&self, id: WorkerTokenId) {
+        let meta = self.meta.clone();
+        tokio::spawn(async move {
+            if let Err(err) = meta.worker_tokens().touch(id, Timestamp::now()).await {
+                tracing::debug!(error = %err, "recording a worker token's last use failed");
+            }
+        });
     }
 
     async fn authenticate_key(
@@ -389,6 +557,11 @@ impl Authenticator {
     pub fn forget_key(&self, prefix: &str) {
         self.keys.forget(prefix);
     }
+
+    /// Forgets the cached record of the worker token with `prefix`.
+    pub fn forget_worker_token(&self, prefix: &str) {
+        self.workers.forget(prefix);
+    }
 }
 
 /// The scope of an authenticated workspace: the one place in this crate
@@ -396,6 +569,117 @@ impl Authenticator {
 #[allow(clippy::disallowed_methods)]
 const fn scope_of(workspace_id: WorkspaceId) -> WorkspaceScope {
     WorkspaceScope::new(workspace_id)
+}
+
+/// An authenticated request that a leased job's key may also make: the
+/// [`Tenant`], and the job's access when a job key made it. A handler that
+/// takes an `Actor` must check [`Actor::job`]'s grants before it reads or
+/// writes anything (`docs/adr/0014-worker-tokens-and-lease-bound-job-keys.md`).
+pub struct Actor<S: AuthSurface = OrreryApi> {
+    tenant: Tenant<S>,
+    job: Option<Arc<JobAccess>>,
+}
+
+impl<S: AuthSurface> Actor<S> {
+    /// The tenant (the job's workspace for a job key).
+    pub const fn tenant(&self) -> &Tenant<S> {
+        &self.tenant
+    }
+
+    /// The workspace scope.
+    pub const fn scope(&self) -> &WorkspaceScope {
+        self.tenant.scope()
+    }
+
+    /// The job, when a job key made the request.
+    pub fn job(&self) -> Option<&JobAccess> {
+        self.job.as_deref()
+    }
+}
+
+impl<S: AuthSurface> Actor<S> {
+    /// Refuses (403, before anything is read) a job key whose grants do not
+    /// pass `allowed`; any other caller passes.
+    pub fn require(
+        &self,
+        allowed: impl FnOnce(&JobAccess) -> bool,
+    ) -> Result<(), crate::error::ApiError> {
+        match self.job() {
+            Some(job) if !allowed(job) => Err(crate::error::ApiError::new(
+                ErrorCode::Forbidden,
+                "the job key does not allow this",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl<S: AuthSurface> std::fmt::Debug for Actor<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Actor")
+            .field("tenant", &self.tenant)
+            .field("job", &self.job.as_ref().map(|job| job.job_id))
+            .finish()
+    }
+}
+
+/// An authenticated worker API request.
+#[derive(Clone, Debug)]
+pub struct Worker(pub WorkerIdentity);
+
+impl<S> FromRequestParts<S> for Worker
+where
+    S: Send + Sync,
+    Arc<Authenticator>: FromRef<S>,
+{
+    type Rejection = AuthRejection<OrreryApi>;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let reject = |error| AuthRejection {
+            error,
+            surface: PhantomData,
+        };
+        let authenticator = Arc::<Authenticator>::from_ref(state);
+        let credential = OrreryApi::credential(&parts.headers).map_err(reject)?;
+        authenticator
+            .authenticate_worker(credential.as_ref().map(surface::PresentedKey::expose))
+            .await
+            .map(Worker)
+            .map_err(reject)
+    }
+}
+
+impl<S, A> FromRequestParts<S> for Actor<A>
+where
+    S: Send + Sync,
+    A: AuthSurface,
+    Arc<Authenticator>: FromRef<S>,
+{
+    type Rejection = AuthRejection<A>;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let reject = |error| AuthRejection {
+            error,
+            surface: PhantomData,
+        };
+        let authenticator = Arc::<Authenticator>::from_ref(state);
+        let credential = A::credential(&parts.headers).map_err(reject)?;
+        let workspace = match parts.headers.get(A::WORKSPACE_HEADER) {
+            None => None,
+            Some(value) => Some(
+                value
+                    .to_str()
+                    .map_err(|_| reject(AuthError::InvalidWorkspaceHeader))?,
+            ),
+        };
+        authenticator
+            .authenticate_actor(
+                credential.as_ref().map(surface::PresentedKey::expose),
+                workspace,
+            )
+            .await
+            .map_err(reject)
+    }
 }
 
 impl<S, A> FromRequestParts<S> for Tenant<A>
@@ -446,6 +730,9 @@ mod tests {
             (AuthError::MalformedCredential, 401),
             (AuthError::InvalidWorkspaceHeader, 400),
             (AuthError::ForbiddenWorkspace, 403),
+            (AuthError::JobKeyNotAllowed, 403),
+            (AuthError::WorkerTokenNotAllowed, 401),
+            (AuthError::InvalidWorkerToken, 401),
             (AuthError::Unavailable, 503),
             (AuthError::Internal, 500),
         ] {

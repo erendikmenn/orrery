@@ -17,7 +17,7 @@ use orrery_core::run::{Payload, PayloadField, RunDetail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::auth::Tenant;
+use crate::auth::{Actor, Tenant};
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::v1::extract::{ApiJson, ApiQuery, path_id};
@@ -137,24 +137,36 @@ pub fn detail_json(detail: &RunDetail) -> Result<Value, ApiError> {
     Ok(Value::Object(run))
 }
 
+/// A job key may read only the runs its grants name.
+fn require_run(actor: &Actor, run_id: &str) -> Result<(), ApiError> {
+    actor.require(|job| {
+        run_id
+            .parse::<RunId>()
+            .is_ok_and(|id| job.grants.allows_run(id))
+    })
+}
+
 /// `GET /runs/{run_id}`.
 pub async fn get(
     State(state): State<AppState>,
-    tenant: Tenant,
+    actor: Actor,
     Path(run_id): Path<String>,
     ApiQuery(hint): ApiQuery<TraceHint>,
 ) -> Result<Response, ApiError> {
-    let detail = stored_run(&state, tenant.scope(), &run_id, hint.trace_id).await?;
+    require_run(&actor, &run_id)?;
+    let detail = stored_run(&state, actor.scope(), &run_id, hint.trace_id).await?;
     Ok(Json(detail_json(&detail)?).into_response())
 }
 
 /// `GET /runs/{run_id}/payloads/{field}`: the complete JSON value.
 pub async fn payload(
     State(state): State<AppState>,
-    tenant: Tenant,
+    actor: Actor,
     Path((run_id, field)): Path<(String, String)>,
     ApiQuery(hint): ApiQuery<TraceHint>,
 ) -> Result<Response, ApiError> {
+    require_run(&actor, &run_id)?;
+    let tenant = actor.tenant();
     let field = PayloadField::ALL
         .into_iter()
         .find(|f| f.as_str() == field)

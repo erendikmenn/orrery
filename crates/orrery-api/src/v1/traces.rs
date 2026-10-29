@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse as _, Response};
 use orrery_core::ids::TraceId;
 
-use crate::auth::Tenant;
+use crate::auth::Actor;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::v1::extract::path_id;
@@ -15,13 +15,19 @@ use crate::v1::extract::path_id;
 /// have not arrived (at most 50,000 runs; `run_count` counts them all).
 pub async fn get(
     State(state): State<AppState>,
-    tenant: Tenant,
+    actor: Actor,
     Path(trace_id): Path<String>,
 ) -> Result<Response, ApiError> {
+    // A job key may read only the traces its grants name.
+    actor.require(|job| {
+        trace_id
+            .parse::<TraceId>()
+            .is_ok_and(|id| job.grants.allows_trace(id))
+    })?;
     let id: TraceId = path_id(&trace_id, "trace")?;
     let tree = state
         .storage()
-        .get_trace(tenant.scope(), id)
+        .get_trace(actor.scope(), id)
         .await?
         .ok_or_else(|| ApiError::not_found("trace"))?;
     Ok(Json(tree).into_response())

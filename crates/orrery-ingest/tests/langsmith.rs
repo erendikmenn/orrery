@@ -878,6 +878,7 @@ async fn single_operations_do_not_wait_for_the_group_commits() {
     );
     let info = |path| orrery_ingest::RequestInfo {
         scope,
+        job_trace: None,
         path,
         content_type: None,
         content_encoding: None,

@@ -178,6 +178,11 @@ impl Inner {
         self.admit(&mut request, single_shape(&body), JSON_VALUE_BYTES)
             .await?;
         let candidate = blocking(move || decode_single(&body, OpKind::Post, None)).await?;
+        // Before the duplicate check, so a job key learns nothing about
+        // runs outside its trace.
+        if let Some(grant) = &request.job_trace {
+            super::check_job_trace(grant, &candidate)?;
+        }
         self.check_not_created(&request, candidate.head.id).await?;
         self.ingest_single(request, candidate).await
     }

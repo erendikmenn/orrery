@@ -8,7 +8,7 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> anyhow::Result<()> {
     let cli = orrery_server::Cli::parse();
     init_logging(cli.settings.log_format);
-    orrery_server::run(cli).await
+    Box::pin(orrery_server::run(cli)).await
 }
 
 /// Logs go to stderr, so command output on stdout (`orrery admin`) stays

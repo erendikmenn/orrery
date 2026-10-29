@@ -19,6 +19,7 @@ orrery-blob.workspace = true
 orrery-core.workspace = true
 orrery-ingest.workspace = true
 orrery-meta.workspace = true
+orrery-queue.workspace = true
 orrery-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,6 +43,7 @@ hyper-util.workspace = true
 jsonschema.workspace = true
 orrery-ingest = { workspace = true, features = ["testing"] }
 orrery-meta = { workspace = true, features = ["testing"] }
+orrery-queue = { workspace = true, features = ["testing"] }
 orrery-storage = { workspace = true, features = ["testing"] }
 prost.workspace = true
 serde_norway.workspace = true

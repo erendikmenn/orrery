@@ -6,9 +6,11 @@
 //! reports it). Then the first tenant is bootstrapped if
 //! `ORRERY_BOOTSTRAP_API_KEY` is set, local mode resolves its default
 //! workspace, and the archive writer starts, then LangSmith ingest in the
-//! roles that run it. Shutdown first lets ingest write the updates it
-//! deferred, then flushes the archive and trace writers together, then
-//! closes the Postgres pool.
+//! roles that run it, and the notification listener, which wakes the job
+//! queue's waiting leases. Shutdown first ends the queue's long polls,
+//! lets ingest write the updates it deferred, flushes the archive and
+//! trace writers together, then stops the listener and closes the
+//! Postgres pool.
 
 use std::sync::Arc;
 
@@ -18,7 +20,7 @@ use orrery_blob::archive::node_id;
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobError, BlobStore, UrlSigner};
 use orrery_core::api_key::ApiKey;
 use orrery_ingest::{Ingest, IngestStores};
-use orrery_meta::{KeyBootstrap, MetaStore};
+use orrery_meta::{KeyBootstrap, MetaStore, Notifications};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 
 use crate::Role;
@@ -31,6 +33,7 @@ pub(crate) struct App {
     archive: Arc<ArchiveWriter>,
     ingest: Option<Ingest>,
     meta: MetaStore,
+    notifications: Notifications,
 }
 
 /// A blob store error with its backend diagnostic, which names paths and
@@ -115,12 +118,17 @@ impl App {
             url_signer,
             public_url: config.public_url.clone(),
         });
+        // Other processes' (and triggers') notifications wake this
+        // process's waiting leases.
+        let notifications = Notifications::start(meta.pool().clone());
+        tokio::spawn(state.queue().clone().follow(notifications.subscribe()));
         Ok(Self {
             state,
             storage,
             archive,
             ingest,
             meta,
+            notifications,
         })
     }
 
@@ -137,6 +145,7 @@ impl App {
             ingest.shutdown().await;
         }
         let (archive, storage) = tokio::join!(self.archive.shutdown(), self.storage.shutdown());
+        self.notifications.shutdown().await;
         self.meta.close().await;
         archive + storage
     }
