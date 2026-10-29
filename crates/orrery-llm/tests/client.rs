@@ -280,3 +280,26 @@ async fn the_connect_deadline_includes_a_stalled_tls_handshake() {
         "connect took {elapsed:?}"
     );
 }
+
+#[tokio::test]
+#[ignore = "ten-second default TLS connect deadline: just security limits"]
+async fn lim039_default_connect_deadline_covers_stalled_tls() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:44508")
+        .await
+        .unwrap();
+    let peer = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    });
+    let client = local_client(LlmConfig::default());
+    let base = Url::parse("https://127.0.0.1:44508/v1").unwrap();
+    let key = SecretString::new(KEY.to_owned());
+    let headers = BTreeMap::new();
+    let start = std::time::Instant::now();
+    let result = client.chat_completion(call(&base, &key, &headers)).await;
+    peer.abort();
+    let _ = peer.await;
+    assert!(matches!(result, Err(CallError::Connect)));
+    assert!(start.elapsed() >= Duration::from_secs(10));
+    assert!(start.elapsed() < Duration::from_secs(13));
+}
