@@ -135,7 +135,13 @@ def expected_fields(record: ArchiveRecord) -> dict[str, Any]:
     }
 
 
-def audit_single(ledger: Path, records: list[ArchiveRecord], port: int) -> dict[str, Any]:
+def audit_single(
+    ledger: Path,
+    records: list[ArchiveRecord],
+    port: int,
+    *,
+    snapshots: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     by_hash: dict[str, list[ArchiveRecord]] = {}
     for record in records:
         if record.protocol == "langsmith-run":
@@ -173,6 +179,8 @@ def audit_single(ledger: Path, records: list[ArchiveRecord], port: int) -> dict[
             finding("I1", status=status)
             return
         actual = json.loads(body)
+        if snapshots is not None:
+            snapshots[run] = actual
         for key, expected in expected_fields(record).items():
             value = actual.get(key)
             if key in ("inputs", "outputs"):

@@ -104,7 +104,9 @@ B-01 stops every server role, dumps Postgres in custom format, takes a native
 ClickHouse S3 backup, and copies every blob plus backup object to local files.
 It destroys the entire Compose project and its volumes, creates fresh containers,
 restores blobs/Postgres/ClickHouse, verifies every object's SHA-256 and compares
-API snapshots. Per-store timings and readiness RTO are recorded. B-03 drops
+API snapshots. It also compares row digests for every public Postgres table
+and the raw ClickHouse run, feedback and attachment tables while roles are
+stopped, so API projections cannot hide omitted metadata or raw events. Per-store timings and readiness RTO are recorded. B-03 drops
 only this disposable ClickHouse database, migrates a fresh one, replays all
 workspace records and compares the same snapshot. Neither is a million-event
 volume drill. All fixtures are synthetic, with no real BYOK credentials.

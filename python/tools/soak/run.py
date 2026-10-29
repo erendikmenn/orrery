@@ -188,6 +188,7 @@ def experiment(args: argparse.Namespace) -> int:
         nonlocal phase
         phase = name
         manifest["phase"] = name
+        manifest.setdefault("phase_started_at_us", {})[name] = now_us()
         write_json(output / "manifest.json", manifest)
         print(f"robustness: {name}", flush=True)
 
@@ -482,10 +483,12 @@ def experiment(args: argparse.Namespace) -> int:
             else None
         )
         progress("archive-audit")
+        live_snapshot: dict[str, Any] = {}
         manifest["audit"] = audit_single(
             output / "ledger.jsonl",
             archives(ports["ORRERY_S3_PORT"], workspace),
             ports["ORRERY_HTTP_PORT"],
+            snapshots=live_snapshot,
         )
         if manifest["audit"]["violations"]:
             manifest["findings"].append("ledger_read_archive_divergence")
@@ -511,11 +514,28 @@ def experiment(args: argparse.Namespace) -> int:
                 ports,
                 output,
                 summary["acknowledged_runs"],
+                before=live_snapshot if not manifest["audit"]["violations"] else None,
             )
+            for key in ("rolling_load", "new_load"):
+                load_result = manifest["drill"].get(key)
+                if load_result and (
+                    load_result["http_successes"] != load_result["requests"]
+                    or load_result["transport_errors"]
+                ):
+                    manifest["findings"].append(key + "_request_failures")
+            if manifest["drill"].get("new_audit", {}).get("violations"):
+                manifest["findings"].append("new_generation_archive_audit")
+            if manifest["drill"].get("combined_replay", {}).get("digest_equal") is False:
+                manifest["findings"].append("combined_generation_replay_digest_mismatch")
             if manifest["drill"].get("rolling_audit", {}).get("violations"):
                 manifest["findings"].append("rolling_ledger_read_archive_divergence")
             if args.scenario == "U-06" and not manifest["drill"]["old_migration_refused"]:
                 manifest["findings"].append("old_migration_did_not_refuse_new_schema")
+            if any(
+                manifest["drill"].get(key) is False
+                for key in ("metadata_digest_equal", "events_digest_equal")
+            ):
+                manifest["findings"].append("restored_store_row_digest_mismatch")
             if not manifest["drill"]["digest_equal"]:
                 manifest["findings"].append("upgrade_restore_digest_mismatch")
         manifest["result"] = "finding" if manifest["findings"] else "passed"

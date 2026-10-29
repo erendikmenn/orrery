@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -69,9 +70,45 @@ def binary_command(stack: Stack, args: list[str], path: Path, *, restore: bool =
         raise RuntimeError("database backup/restore failed; output suppressed")
 
 
+def metadata_digest(stack: Stack) -> dict[str, Any]:
+    """Digest exact row JSON strings, preserving SQL numeric spelling."""
+    tables = stack.postgres(
+        "SELECT json_agg(tablename ORDER BY tablename) FROM pg_tables WHERE schemaname='public'"
+    )
+    result = {}
+    for table in tables:
+        if not re.fullmatch(r"[a-z_][a-z0-9_]*", table):
+            raise ValueError("unexpected metadata table identifier")
+        rows = stack.postgres(
+            "SELECT coalesce(json_agg(row_to_json(t)::text ORDER BY row_to_json(t)::text), "
+            f"'[]'::json) FROM \"{table}\" t"
+        )
+        result[table] = {
+            "rows": len(rows),
+            "sha256": hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest(),
+        }
+    return result
+
+
+def event_digest(stack: Stack) -> dict[str, Any]:
+    result = {}
+    database = stack.env["ORRERY_TEST_DATABASE"]
+    for table in ("run_events", "feedback_v2", "run_attachments"):
+        rows = sorted(
+            ch(stack, f"SELECT * FROM {database}.{table} FORMAT JSONEachRow").splitlines()
+        )
+        result[table] = {
+            "rows": len(rows),
+            "sha256": hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest(),
+        }
+    return result
+
+
 def backup_restore(stack: Stack, ports: dict[str, int], output: Path) -> dict[str, Any]:
     database = stack.env["ORRERY_TEST_DATABASE"]
     stack.call("stop", *ROLES)
+    metadata_before = metadata_digest(stack)
+    events_before = event_digest(stack)
     backup = output / "backup"
     backup.mkdir()
     binary_command(
@@ -135,11 +172,19 @@ def backup_restore(stack: Stack, ports: dict[str, int], output: Path) -> dict[st
     start = time.monotonic()
     ch(stack, f"RESTORE DATABASE {database} FROM {destination}")
     timing["clickhouse_restore_seconds"] = time.monotonic() - start
+    metadata_after = metadata_digest(stack)
+    events_after = event_digest(stack)
     stack.call("up", "-d", "clickhouse-proxy", "postgres-proxy", "s3-proxy", *ROLES)
     after = {service: stack.container(service) for service in before}
     if any(before[name] == after[name] for name in before):
         raise ValueError("restore did not create fresh containers")
     return {
+        "metadata_before": metadata_before,
+        "metadata_after": metadata_after,
+        "metadata_digest_equal": metadata_before == metadata_after,
+        "events_before": events_before,
+        "events_after": events_after,
+        "events_digest_equal": events_before == events_after,
         "timings": timing,
         "restored_blob_objects": len(objects),
         "fresh_container_ids": after,
@@ -148,12 +193,21 @@ def backup_restore(stack: Stack, ports: dict[str, int], output: Path) -> dict[st
 
 
 def run_drill(
-    name: str, stack: Stack, ports: dict[str, int], output: Path, runs: list[str]
+    name: str,
+    stack: Stack,
+    ports: dict[str, int],
+    output: Path,
+    runs: list[str],
+    *,
+    before: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     # Import at call time to avoid the runner/drill dependency cycle.
     from .run import wait_ready
 
-    before = snapshot(ports["ORRERY_HTTP_PORT"], runs)
+    if before is None:
+        before = snapshot(ports["ORRERY_HTTP_PORT"], runs)
+    if set(before) != set(runs):
+        raise ValueError("baseline snapshot does not cover all acknowledged runs")
     write_json(output / "snapshot-before.json", before)
     result: dict[str, Any] = {
         "scenario": name,
@@ -259,7 +313,10 @@ def run_drill(
         seconds = int(stack.env.get("ORRERY_ROLLING_SECONDS", "30"))
         rate = int(stack.env.get("ORRERY_ROLLING_RATE", "5"))
         original = stack.env["ORRERY_TEST_IMAGE"]
-        stack.env["ORRERY_TEST_IMAGE"] = "orrery-campaign-backend:82c9724"
+        result["old_image_id"] = stack.command(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", "orrery-campaign-backend:82c9724"]
+        ).strip()
+        stack.env["ORRERY_TEST_IMAGE"] = result["old_image_id"]
         stack.call("up", "-d", "--no-deps", "ingest")
         stack.env["ORRERY_TEST_IMAGE"] = original
         wait_ready(ports, 60)
