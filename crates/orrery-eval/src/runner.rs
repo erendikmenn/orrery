@@ -423,6 +423,9 @@ impl ExperimentRunner {
         if locked.state == RunnerState::Cancelled {
             return Err(QueueError::Conflict("a cancelled experiment cannot be retried").into());
         }
+        self.queue
+            .ensure_experiment_retryable_with(&mut tx, scope, id)
+            .await?;
         locked.retry_requested_at =
             Some(ExperimentRunners::request_retry_with(&mut tx, scope, id).await?);
         locked.state = RunnerState::Running;

@@ -362,7 +362,19 @@ impl JobQueue {
         id: JobId,
     ) -> Result<Job, QueueError> {
         let workspace = Some(scope.workspace_id().as_uuid());
-        let job = lock(&mut *conn, id.as_uuid(), workspace).await?;
+        let job = match lock(&mut *conn, id.as_uuid(), workspace).await {
+            Err(QueueError::NotFound) => {
+                let receipt: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM job_receipts WHERE job_id = $1 AND workspace_id = $2 AND compacted)",
+                ).bind(id.as_uuid()).bind(workspace).fetch_one(&mut *conn).await?;
+                return Err(if receipt {
+                    QueueError::Conflict("job detail has been compacted")
+                } else {
+                    QueueError::NotFound
+                });
+            }
+            result => result?,
+        };
         if !matches!(job.status()?, JobStatus::Failed | JobStatus::Cancelled) {
             return Err(QueueError::Conflict(
                 "only a failed or cancelled job can be retried",

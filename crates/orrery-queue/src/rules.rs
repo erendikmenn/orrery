@@ -101,7 +101,7 @@ impl JobQueue {
         rule_id: RuleId,
     ) -> Result<RuleJobStats, QueueError> {
         let rows: Vec<(String, i16, i64)> = sqlx::query_as(
-            "SELECT status, priority, count(*) FROM jobs \
+            "SELECT status, priority, count(*) FROM job_audit \
              WHERE workspace_id = $1 AND rule_id = $2 GROUP BY status, priority",
         )
         .bind(scope.workspace_id().as_uuid())

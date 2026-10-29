@@ -146,7 +146,15 @@ impl App {
                 meta: meta.clone(),
                 blob: state.blob().clone(),
             };
-            Loops::start(state.queue(), stores, LoopConfig::default())
+            Loops::start(
+                state.queue(),
+                stores,
+                LoopConfig {
+                    job_retention: config.job_retention,
+                    job_compaction_enabled: config.job_compaction_enabled,
+                    ..LoopConfig::default()
+                },
+            )
         });
         Ok(Self {
             state,

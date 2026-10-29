@@ -251,6 +251,16 @@ pub struct Settings {
     #[arg(long, env = "ORRERY_MIGRATE", global = true)]
     pub migrate: Option<bool>,
 
+    /// Terminal-job detail retention; receipts remain until workspace erasure.
+    #[arg(long, env = "ORRERY_JOB_RETENTION_DAYS", default_value_t = 30,
+        value_parser = clap::value_parser!(u32).range(1..=36500), global = true)]
+    pub job_retention_days: u32,
+
+    /// Enable only after every enqueueing process understands receipts.
+    #[arg(long, env = "ORRERY_JOB_COMPACTION_ENABLED", default_value_t = false,
+        action = clap::ArgAction::Set, global = true)]
+    pub job_compaction_enabled: bool,
+
     /// Storage writer: flush when the collected rows reach this count.
     #[arg(
         long,
@@ -483,6 +493,10 @@ pub struct Config {
     pub shutdown_timeout: Duration,
     /// Memory of the API's payload reads (`ORRERY_API_READ_BUFFER_BYTES`).
     pub api_read_buffer_bytes: usize,
+    /// Retention of terminal-job detail.
+    pub job_retention: Duration,
+    /// Rolling-upgrade gate for job detail compaction.
+    pub job_compaction_enabled: bool,
     /// The LLM proxy's egress allowlist.
     pub llm_allowed_hosts: Vec<String>,
     /// The LLM proxy's limits.
@@ -545,6 +559,7 @@ fn random_key() -> Result<SecretBytes, String> {
 
 impl Settings {
     /// Validates the settings into a [`Config`].
+    #[allow(clippy::too_many_lines)] // Collect every configuration problem before returning.
     pub fn resolve(self) -> Result<Config, ConfigError> {
         let mut problems = Problems::default();
 
@@ -647,6 +662,8 @@ impl Settings {
             ingest,
             shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms),
             api_read_buffer_bytes: self.api_read_buffer_bytes,
+            job_retention: Duration::from_secs(u64::from(self.job_retention_days) * 86400),
+            job_compaction_enabled: self.job_compaction_enabled,
             llm_allowed_hosts: self.llm_allowed_hosts,
             llm,
             worker_command,
@@ -1096,6 +1113,25 @@ mod tests {
         assert_eq!(ingest.body.max_body_bytes, 2 * 1024 * 1024);
         assert_eq!(ingest.max_start_age, Duration::from_secs(30 * 86_400));
         assert_eq!(ingest.buffer_wait, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn job_retention_requires_explicit_rollout_activation_and_bounded_days() {
+        let config = resolve(&[]).unwrap();
+        assert_eq!(config.job_retention, Duration::from_secs(30 * 86400));
+        assert!(!config.job_compaction_enabled);
+        let config = resolve(&[
+            "--job-retention-days",
+            "90",
+            "--job-compaction-enabled",
+            "true",
+        ])
+        .unwrap();
+        assert_eq!(config.job_retention, Duration::from_secs(90 * 86400));
+        assert!(config.job_compaction_enabled);
+        for days in ["0", "36501"] {
+            assert!(Cli::try_parse_from(["orrery", "--job-retention-days", days]).is_err());
+        }
     }
 
     #[test]

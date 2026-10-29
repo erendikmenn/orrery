@@ -531,3 +531,65 @@ async fn expired_targets_of_a_deleted_dataset_fail_without_retry() {
     runner.tick().await.unwrap();
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn retention_protects_running_dependencies_and_preserves_finished_progress() {
+    let (db, queue, runner, scope, mut config) = setup().await;
+    config.repetitions = 1;
+    config.planned_runs = 3;
+    config.max_concurrency = 3;
+    config.evaluators.clear();
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let jobs = queue.lease(&request()).await.unwrap();
+    assert_eq!(jobs.len(), 3);
+    let before = orrery_core::time::Timestamp::parse("2100-01-01T00:00:00Z").unwrap();
+    let failure = Failure {
+        error: "terminal test failure".into(),
+        retryable: false,
+        retry_after: None,
+    };
+    runner.fail(&fence(&jobs[0].job), &failure).await.unwrap();
+    assert_eq!(queue.compact_before(before, 500).await.unwrap(), 0);
+    assert!(queue.get(&scope, jobs[0].job.id).await.unwrap().is_some());
+    for job in &jobs[1..] {
+        runner.fail(&fence(&job.job), &failure).await.unwrap();
+    }
+    runner.tick().await.unwrap();
+    let counts = queue
+        .experiment_stats(&scope, &[config.project_id])
+        .await
+        .unwrap();
+    assert_eq!(counts[&config.project_id].targets.failed, 3);
+    assert_eq!(queue.compact_before(before, 1).await.unwrap(), 1);
+    assert_eq!(
+        queue
+            .experiment_stats(&scope, &[config.project_id])
+            .await
+            .unwrap(),
+        counts
+    );
+    assert_eq!(queue.compact_before(before, 500).await.unwrap(), 2);
+    assert!(runner.retry(&scope, config.project_id).await.is_err());
+    assert_eq!(
+        queue
+            .experiment_stats(&scope, &[config.project_id])
+            .await
+            .unwrap(),
+        counts
+    );
+    assert_eq!(
+        db.meta
+            .experiment_runners()
+            .get(&scope, config.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        RunnerState::Finished
+    );
+    db.drop().await;
+}

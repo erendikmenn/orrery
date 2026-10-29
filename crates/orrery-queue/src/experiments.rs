@@ -25,7 +25,7 @@ pub async fn experiment_stats_with(
     }
     let ids: Vec<Uuid> = ids.iter().map(ProjectId::as_uuid).collect();
     let rows: Vec<(Uuid, String, String, i64)> = sqlx::query_as(
-        "SELECT experiment_id, kind, status, count(*) FROM jobs \
+        "SELECT experiment_id, kind, status, count(*) FROM job_audit \
          WHERE workspace_id = $1 AND experiment_id = ANY($2) AND runner_owned \
          GROUP BY experiment_id, kind, status",
     )
@@ -57,6 +57,30 @@ impl JobQueue {
     ) -> Result<HashMap<ProjectId, ExperimentJobs>, QueueError> {
         let mut conn = self.pool().acquire().await?;
         experiment_stats_with(&mut conn, scope, ids).await
+    }
+
+    /// Refuses a retry that would require detail already compacted. Called
+    /// under the runner lock, before changing any runner or job state.
+    pub async fn ensure_experiment_retryable_with(
+        &self,
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        experiment: ProjectId,
+    ) -> Result<(), QueueError> {
+        let missing: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM job_receipts WHERE workspace_id = $1 \
+             AND origin_experiment_id = $2 AND runner_owned AND compacted AND status = 'failed')",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(experiment.as_uuid())
+        .fetch_one(&mut *conn)
+        .await?;
+        if missing {
+            return Err(QueueError::Conflict(
+                "failed experiment detail has been compacted",
+            ));
+        }
+        Ok(())
     }
 
     /// Retries at most `limit` target failures no later than `through`.

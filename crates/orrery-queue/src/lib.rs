@@ -43,6 +43,7 @@ mod keys;
 mod lease;
 mod lifecycle;
 mod model;
+mod retention;
 mod rules;
 #[cfg(feature = "testing")]
 pub mod testing;

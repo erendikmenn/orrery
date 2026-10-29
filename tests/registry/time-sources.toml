@@ -1035,7 +1035,7 @@ criterion_ids = ["QUE-018"]
 controls = "Five-second fallback poll interval for long-poll leasing."
 test_control = "QueueConfig.poll_interval constructor input; no database-clock injection."
 sites = [
-  { function = "default", line = 86, code = "poll_interval: Duration::from_secs(5)," },
+  { function = "default", line = 87, code = "poll_interval: Duration::from_secs(5)," },
 ]
 
 [[source]]
@@ -1054,13 +1054,13 @@ sites = [
   { function = "fail_with", line = 296, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
   { function = "cancel_with", line = 335, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
   { function = "cancel_with", line = 336, code = "updated_at = now() \\" },
-  { function = "retry_with", line = 383, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
-  { function = "retry_with", line = 385, code = "updated_at = now() \\" },
-  { function = "reap", line = 414, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
-  { function = "reap", line = 456, code = "retry_delay(" },
-  { function = "reap", line = 467, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
-  { function = "reap", line = 469, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
-  { function = "reap", line = 472, code = "lease_reserved = false, updated_at = now() \\" },
+  { function = "retry_with", line = 395, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
+  { function = "retry_with", line = 397, code = "updated_at = now() \\" },
+  { function = "reap", line = 426, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
+  { function = "reap", line = 468, code = "retry_delay(" },
+  { function = "reap", line = 479, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
+  { function = "reap", line = 481, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
+  { function = "reap", line = 484, code = "lease_reserved = false, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1116,14 +1116,14 @@ criterion_ids = ["QUE-013", "QUE-022", "OFF-012"]
 controls = "Reaper5s, queue-depth15s, orphan sweep hourly with24h grace; subtract grace from wall time and run periodic loops."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Internal LoopConfig exposes intervals/grace; sweep accepts explicit cutoff. Tests call sweep directly or shorten ticks; no public clock override."
 sites = [
-  { function = "default", line = 61, code = "reap_interval: Duration::from_secs(5)," },
-  { function = "default", line = 62, code = "depth_interval: Duration::from_secs(15)," },
-  { function = "default", line = 63, code = "sweep_interval: Duration::from_secs(3_600)," },
-  { function = "default", line = 64, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
-  { function = "start", line = 115, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
-  { function = "every", line = 168, code = "let mut timer = tokio::time::interval(interval);" },
-  { function = "every", line = 172, code = "_ = stop.wait_for(|stop| *stop) => false," },
-  { function = "every", line = 179, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "default", line = 64, code = "reap_interval: Duration::from_secs(5)," },
+  { function = "default", line = 65, code = "depth_interval: Duration::from_secs(15)," },
+  { function = "default", line = 66, code = "sweep_interval: Duration::from_secs(3_600)," },
+  { function = "default", line = 67, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
+  { function = "start", line = 120, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
+  { function = "every", line = 187, code = "let mut timer = tokio::time::interval(interval);" },
+  { function = "every", line = 191, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "every", line = 198, code = "_ = stop.wait_for(|stop| *stop) => false," },
 ]
 
 [[source]]
@@ -1134,23 +1134,23 @@ controls = "Construct and validate configurable query, connection, shutdown, wri
 test_control = "Flags/environment set documented ORRERY_* durations; inspect each site and owning struct. Defaults not exposed by a flag still require in-process config; no global clock."
 sites = [
   { function = "<module>", line = 126, code = "pub clickhouse_query_timeout_ms: u64," },
-  { function = "<module>", line = 390, code = "pub shutdown_timeout_ms: u64," },
-  { function = "<module>", line = 411, code = "pub llm_connect_timeout_ms: u64," },
-  { function = "<module>", line = 420, code = "pub llm_timeout_ms: u64," },
-  { function = "<module>", line = 483, code = "pub shutdown_timeout: Duration," },
-  { function = "resolve", line = 561, code = "if self.clickhouse_query_timeout_ms < 1_000 {" },
-  { function = "resolve", line = 627, code = "query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms)," },
-  { function = "resolve", line = 634, code = "acquire_timeout: Duration::from_secs(10)," },
-  { function = "resolve", line = 648, code = "shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms)," },
-  { function = "llm_config", line = 680, code = "if !(100..=60_000).contains(&self.llm_connect_timeout_ms) {" },
-  { function = "llm_config", line = 683, code = "if !(1_000..=600_000).contains(&self.llm_timeout_ms) {" },
-  { function = "llm_config", line = 690, code = "connect_timeout: Duration::from_millis(self.llm_connect_timeout_ms)," },
-  { function = "llm_config", line = 691, code = "timeout: Duration::from_millis(self.llm_timeout_ms)," },
-  { function = "check_process_limits", line = 737, code = "if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {" },
-  { function = "writer_config", line = 782, code = "flush_interval: Duration::from_millis(self.writer_flush_interval_ms)," },
-  { function = "ingest_config", line = 838, code = "buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms)," },
-  { function = "ingest_config", line = 840, code = "max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600)," },
-  { function = "ingest_config", line = 841, code = "max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600)," },
+  { function = "<module>", line = 400, code = "pub shutdown_timeout_ms: u64," },
+  { function = "<module>", line = 421, code = "pub llm_connect_timeout_ms: u64," },
+  { function = "<module>", line = 430, code = "pub llm_timeout_ms: u64," },
+  { function = "<module>", line = 493, code = "pub shutdown_timeout: Duration," },
+  { function = "resolve", line = 576, code = "if self.clickhouse_query_timeout_ms < 1_000 {" },
+  { function = "resolve", line = 642, code = "query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms)," },
+  { function = "resolve", line = 649, code = "acquire_timeout: Duration::from_secs(10)," },
+  { function = "resolve", line = 663, code = "shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms)," },
+  { function = "llm_config", line = 697, code = "if !(100..=60_000).contains(&self.llm_connect_timeout_ms) {" },
+  { function = "llm_config", line = 700, code = "if !(1_000..=600_000).contains(&self.llm_timeout_ms) {" },
+  { function = "llm_config", line = 707, code = "connect_timeout: Duration::from_millis(self.llm_connect_timeout_ms)," },
+  { function = "llm_config", line = 708, code = "timeout: Duration::from_millis(self.llm_timeout_ms)," },
+  { function = "check_process_limits", line = 754, code = "if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {" },
+  { function = "writer_config", line = 799, code = "flush_interval: Duration::from_millis(self.writer_flush_interval_ms)," },
+  { function = "ingest_config", line = 855, code = "buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms)," },
+  { function = "ingest_config", line = 857, code = "max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600)," },
+  { function = "ingest_config", line = 858, code = "max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600)," },
 ]
 
 [[source]]
@@ -1439,4 +1439,15 @@ sites = [
   { function = "chat", line = 227, code = "ended=now()," },
   { function = "chat", line = 241, code = "call.ended = now()" },
   { function = "chat", line = 244, code = "call.ended = now()" },
+]
+
+[[source]]
+id = "crates/orrery-queue/src/retention.rs"
+file = "crates/orrery-queue/src/retention.rs"
+criterion_ids = ["QUE-026"]
+controls = "Database time determines the retention cutoff; eligibility is strict finished_at < cutoff."
+test_control = "compact_before accepts an explicit cutoff without replacing lease time; tests exercise minus/equal/plus one microsecond."
+sites = [
+  { function = "compact", line = 14, code = "sqlx::query_scalar(\"SELECT clock_timestamp() - make_interval(secs => $1)\")" },
+  { function = "compact_before", line = 27, code = "WHERE status IN ('succeeded', 'failed', 'cancelled') AND finished_at < $1 \\" },
 ]
