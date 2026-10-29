@@ -3413,7 +3413,7 @@ components:
             type: string
         metadata:
           type: object
-          description: The flattened metadata index (string values; others as JSON text, cut to 1 KiB). Exact metadata is in the run detail's `extra.metadata`.
+          description: The flattened metadata index (strings raw; other values as compact JSON text), limited to 1,024 UTF-8 bytes at a valid scalar boundary. Filters see this truncated text, which need not be valid JSON. Exact metadata stays in extra.metadata.
           additionalProperties:
             type: string
         inputs_preview:
