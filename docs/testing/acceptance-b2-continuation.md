@@ -461,3 +461,45 @@ The full existing integration suite,
 `scripts/test-integration.sh --test-threads=2`, also passed **308 cases**;
 it started before this batch's nesting case was added, which was run separately.
 No product finding in these four cases.
+
+## Batch 16: multipart envelope boundary finding
+
+The exact 65,536-byte non-payload envelope is accepted and its inputs read back.
+The 65,537-byte envelope incorrectly returns 202 and persists the run. The
+negative case is a strict expected failure, with no passing registry mapping.
+This adds only positive LIM-009 coverage and closes no criterion.
+
+**Finding B2-LIM-001 — multipart envelope limit overshoot (LIM-009).**
+The contract, LangSmith compatibility section 4.4, requires 422 beyond 64 KiB
+of preamble, boundary and part headers. The repro constructs an exact-size
+boundary/header prefix, then one small JSON operation. At 65,537 bytes the
+service returns 202 with an empty JSON object and GET returns 200 with the inputs.
+The parser's counter checks the size before the next chunk and tolerates
+the final chunk beyond the limit; this explains the observed overshoot.
+Product code is unchanged.
+
+Reproduce the failing expectation from this worktree with its isolated
+deploy/.env:
+
+```sh
+scripts/e2e.sh --runxfail -k acceptance_multipart_envelope_boundary
+```
+
+Expected result before the product fix: one pass at 65,536, one failure at
+65,537 (202 != 422). The committed command without --runxfail gives one pass
+and one strict expected failure; after a fix, an unexpected pass will fail
+the suite until the marker is removed.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 16 (+103 cumulative) | P0 | 85 | 31 | 215 | 77 |
+| Batch 16 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh -k acceptance_multipart_envelope_boundary`: 1 passed,
+1 strict expected failure; JavaScript suite: 12 passed.
+`uv run --directory python ruff check`,
+`uv run --directory python ruff format --check`,
+`uv run --directory python mypy`: passed.
+`uv run --directory python pytest`: 400 passed, 1 platform skip,
+109 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 513 cases; `just registry`: passed.
