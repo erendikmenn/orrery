@@ -35,6 +35,20 @@ log = logging.getLogger("orrery_worker.runtime")
 SHUTDOWN_ERROR = "the worker shut down before finishing the job"
 
 
+class _Borrowed(httpx.AsyncBaseTransport):
+    """A transport shared with other clients: closing the client that
+    borrows it leaves it open (its owner closes it)."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        return None
+
+
 class Backoff:
     """Exponential backoff with full jitter, from ``base`` to ``cap``
     seconds."""
@@ -77,9 +91,14 @@ class Worker:
             timeout=settings.http_timeout_seconds,
             transport=transport,
         )
-        # The client of the jobs' own calls (the LLM proxy and the orrery
-        # API with job keys): no default credentials, one pool.
-        self.http = httpx.AsyncClient(timeout=settings.llm_timeout_seconds, transport=transport)
+        # The connections of the jobs' own calls (the LLM proxy and the
+        # orrery API with job keys): one pool, no default credentials. Each
+        # job's API client borrows it, so closing that client leaves the
+        # pool open for the jobs still running; the worker closes it.
+        self._transport = transport or httpx.AsyncHTTPTransport()
+        self.http = httpx.AsyncClient(
+            timeout=settings.llm_timeout_seconds, transport=self._transport
+        )
         self._sleep = sleep
         self._running: dict[asyncio.Task[None], LeasedJob] = {}
         self._stopping = False
@@ -184,7 +203,7 @@ class Worker:
             base_url=self.settings.api,
             headers={"x-api-key": job.job_key},
             timeout=self.settings.http_timeout_seconds,
-            transport=getattr(self.http, "_transport", None),
+            transport=_Borrowed(self._transport),
         )
         context = JobContext(
             job=job,

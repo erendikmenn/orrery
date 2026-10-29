@@ -2,6 +2,7 @@ import asyncio
 import logging
 from typing import Any
 
+import httpx
 import pytest
 from fake_orrery import JOB_KEY, TOKEN, FakeOrrery, chat_ok, job
 
@@ -164,3 +165,44 @@ def test_workers_run_only_kinds_they_can_handle() -> None:
         )
     with pytest.raises(ValueError, match="no job kinds"):
         Worker(Settings(url="http://x", token=TOKEN, worker_id="w"), Registry())
+
+
+class ClosingTransport(httpx.AsyncBaseTransport):
+    """A transport that refuses requests once it is closed."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner = inner
+        self.closed = False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if self.closed:
+            raise httpx.ReadError("the connection pool was closed")
+        return await self.inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_a_finished_job_leaves_the_shared_connections_open() -> None:
+    fake = FakeOrrery(leases=[[job("a"), job("b")]])
+    statuses: list[int] = []
+
+    def reported(job_id: str) -> bool:
+        return any(path.endswith(f"/{job_id}/complete") for path, _, _ in fake.calls)
+
+    async def handler(context: JobContext) -> dict[str, Any]:
+        if context.job.id == "b":
+            # After job a's end, and its API client's close.
+            while not reported("a"):
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
+            statuses.append((await context.api.get("/runs/x")).status_code)
+        return {"ok": True, "model": "m", "latency_ms": 1}
+
+    transport = ClosingTransport(fake.transport())
+    worker = Worker(SETTINGS, registry(handler), transport=transport, sleep=quick)
+    await run_until(worker, lambda: len(fake.reports()) == 2)
+    assert statuses == [404]
+    assert [report for report, _ in fake.reports()] == ["complete", "complete"]
+    # The worker closes the pool when it stops.
+    assert transport.closed
