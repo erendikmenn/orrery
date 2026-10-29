@@ -1,0 +1,65 @@
+# Campaign B-2 acceptance additions
+
+This branch adds clause-level acceptance assertions, with each criterion and
+polarity recorded in `tests/registry/existing-tests/`. A passing clause is not
+proof of the entire criterion or of another Verify layer. In particular, an
+in-process router backed by real databases is integration (`I`), not black-box
+(`BB`), SDK end-to-end, static audit, load or chaos verification. No campaign
+row is activated merely by adding an assertion mapping.
+
+## Native credential and worker APIs
+
+Ten integration tests in `crates/orrery-api/tests/acceptance_{credentials,keys,worker}.rs`
+passed against real ClickHouse and Postgres on the isolated `orrery-w2` stack:
+
+- Credentials: inclusive model, URL, request-rate and token-rate limits;
+  adjacent invalid values and wrong types leave stored rows unchanged.
+  A conflicting rename plus secret rotation preserves metadata and the old
+  decryptable secret. Metadata reads work without a master key; a connection
+  test requires one. Connection tests refuse loopback, private and metadata
+  addresses through the egress policy without contacting a provider.
+- Keys: rejected creation leaves the key inventory unchanged. A warmed cache
+  still rejects a different secret with the same valid prefix, and revocation
+  persists and immediately rejects native and LangSmith reads.
+- Workers: every lease field has lower/upper and wrong-type refusal coverage;
+  inclusive limits return the expected jobs and exclude unrequested kinds.
+  Heartbeat bounds and stale worker/attempt reports preserve the stored lease.
+  Exactly 64 KiB of result JSON succeeds; one byte more fails without mutation.
+  Error and Retry-After limits are checked with stored-state readback, and late
+  terminal reports cannot overwrite the result.
+
+Verification:
+
+```sh
+set -a; source deploy/.env; set +a
+cargo test --workspace --locked acceptance_ -- --ignored
+```
+
+The egress assertion initially expected the word `egress` in the refusal text;
+the service correctly returned `not public`. The corrected test asserts that
+reason, `ok=false`, null provider status and no secret. This was a test-authoring
+error, not a product finding.
+
+## Scope and exclusions
+
+Decision-affected criteria from `spec-gap-proposals.md` are excluded, including
+ranges and the F-GRANT/F-DEL families. Existing tests and their mappings for those
+criteria remain unchanged. Architectural behavior is not changed by this work.
+
+The initial assertion-presence table was:
+
+| Priority | Total | Positive only | Negative only | Both | None |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P0 | 408 | 143 | 59 | 96 | 110 |
+| P1 | 289 | 98 | 21 | 56 | 114 |
+
+After the native API additions:
+
+| Priority | Total | Positive only | Negative only | Both | None |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P0 | 408 | 141 | 59 | 100 | 108 |
+| P1 | 289 | 98 | 21 | 56 | 114 |
+
+The stricter campaign execution gate remains unsatisfied: these mappings retain
+clause scope and do not claim full criteria, every Verify layer or both polarities
+where only refusal is meaningful.
