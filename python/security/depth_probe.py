@@ -40,7 +40,7 @@ class Probe:
         name = self.stack.project + "-depth"
         if self.runtime == "linux-h8":
             env.update(
-                ORRERY_DATABASE_URL="postgres://orrery:orrery-dev@postgres:5432/orrery",
+                ORRERY_DATABASE_URL=f"postgres://orrery:orrery-dev@postgres:5432/{self.stack.database}",
                 ORRERY_CLICKHOUSE_URL="http://clickhouse:8123",
                 ORRERY_BLOB_URL="file:///var/lib/orrery/blobs",
             )
@@ -70,6 +70,8 @@ class Probe:
             for key in (
                 "ORRERY_DATABASE_URL",
                 "ORRERY_CLICKHOUSE_URL",
+                "ORRERY_CLICKHOUSE_DB",
+                "ORRERY_CLICKHOUSE_DATABASE",
                 "ORRERY_CLICKHOUSE_USER",
                 "ORRERY_CLICKHOUSE_PASSWORD",
                 "ORRERY_BLOB_URL",
