@@ -733,3 +733,70 @@ async fn backfill_keeps_examples_beyond_the_online_experiment_limit() {
     assert_eq!(actual.0["dataset_id"], json!(dataset.id));
     assert_eq!(actual.1, Some(oldest));
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just security limits"]
+async fn lim043_backfill_default_and_lowered_page_and_queue_boundaries() {
+    for (page, cap) in [(200, 2000), (3, 6)] {
+        let f = Fixture::new().await;
+        let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+        let events = (0..=cap)
+            .map(|i| {
+                let (_, mut event) = ended(f.scope, f.project, past);
+                event.identity.start_time = past.saturating_add_micros(i);
+                event
+            })
+            .collect();
+        f.write(events).await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        let config = SchedulerConfig {
+            backfill_page: page,
+            backfill_pages: 1,
+            backfill_queue_limit: u64::try_from(cap).unwrap(),
+            ..quick()
+        };
+        let scheduler = f.scheduler(config);
+        scheduler.tick().await.unwrap();
+        assert!(f.jobs(rule).await.is_empty());
+        f.meta()
+            .evaluator_rules()
+            .start_backfill(
+                &f.scope,
+                rule,
+                past.saturating_add_micros(-1),
+                Timestamp::now(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        for step in 1..=cap / i64::from(page) {
+            scheduler.tick().await.unwrap();
+            assert_eq!(
+                f.jobs(rule).await.len(),
+                usize::try_from(step * i64::from(page)).unwrap()
+            );
+        }
+        let before = f.jobs(rule).await;
+        scheduler.tick().await.unwrap();
+        assert_eq!(
+            f.jobs(rule).await,
+            before,
+            "the first job beyond the cap stays unqueued"
+        );
+        f.queue.cancel(&f.scope, before[0].id).await.unwrap();
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.jobs(rule).await.len(), usize::try_from(cap + 1).unwrap());
+        f.drop().await;
+    }
+}
+
+#[test]
+fn lim043_default_scheduler_pages_and_timers() {
+    let config = SchedulerConfig::default();
+    assert_eq!(config.page_size, 500);
+    assert_eq!(config.backfill_page, 200);
+    assert_eq!(config.backfill_queue_limit, 2000);
+    assert_eq!(config.tick_interval, Duration::from_secs(2));
+    assert_eq!(config.settle_horizon, Duration::from_secs(120));
+    assert_eq!(orrery_core::rule::MAX_DATASET_EXPERIMENTS, 1000);
+}
