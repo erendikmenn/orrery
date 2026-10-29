@@ -854,3 +854,31 @@ P1 remains 100/22/61/106.
 with -D warnings, and cargo test --workspace --locked: passed.
 `just registry`: passed; registry tests: 27 passed.
 No product finding.
+
+## Batch 31: HTTP metric cardinality and root-fallback finding
+
+A new black-box test sends 10000 distinct native unknown/malformed-run paths,
+custom methods, request IDs and header values. After warming both route
+classes, the exact HTTP metric series set is unchanged, counts increase, and
+none of the varying inputs appears in the metric text. This verifies HTTP
+labels; job-kind cardinality is not claimed.
+
+**B2-OPS-001 / OPS-004:** `CUSTOM /acceptance-not-a-route` with
+`x-request-id: fallback-control` returns an empty 404 without that response
+header. The `/api/v1/not-an-endpoint` control returns shaped 404 and preserves
+its request ID. The unknown-root-path case is a strict xfail; no product change
+or passing mapping is made for it.
+Repro: `scripts/e2e.sh --runxfail -k acceptance_root_fallback_keeps_request_id`.
+The unmarked joint run produced 1 pass and this failure (header None instead of
+fallback-control). This finding does not change OPS-004's preexisting
+both-polarity assertion presence; it remains a confirmed missing behavior.
+
+Newly both-polarity P0 criterion (1; cumulative 159): OPS-009.
+P0: 62 positive-only, 24 negative-only, 271 both, 51 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k 'acceptance_ten_thousand_paths or acceptance_root_fallback'`:
+1 passed, 1 xfailed, followed by 14 JavaScript passes.
+Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+127 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 539 cases; `just registry`: passed.
