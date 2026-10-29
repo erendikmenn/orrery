@@ -1017,3 +1017,26 @@ An intermediate unit fixture expected insertion order from a sorted JSON Value
 map and an over-specific error prefix; both test expectations were corrected.
 A concurrent registry check saw the unit file while being edited; rerunning
 after registration passed. No product finding.
+
+## Batch 36: wrong-secret authentication indistinguishability
+
+A new black-box test creates live, expiring and revoked keys. Live and pre-expiry
+keys read the exact owner project page. Unknown prefixes and wrong secrets for
+live/revoked/expired records all return the same unauthorized code/message;
+correct revoked/expired credentials also receive 401. The live key continues
+to work afterward. Every transient key is revoked during cleanup; plaintext
+keys never escape the hidden creation helper except as redacted SecretText.
+
+Clarification: the first draft incorrectly required identical messages even
+when the caller held the actual revoked secret. The contract requires comparing
+the secret before revealing its state, not hiding state from its holder. The
+corrected test checks that boundary. This is not a product finding or a timing
+proof; existing core/meta tests cover the comparison and ordering primitives.
+
+Newly both-polarity P0 criterion (1; cumulative 167): TEN-019.
+P0: 57 positive-only, 23 negative-only, 279 both, 49 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k acceptance_key_rejection`: 1 passed, then 14 JavaScript passes.
+Python ruff check, ruff format --check, mypy, and `just registry`: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+158 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 570.
