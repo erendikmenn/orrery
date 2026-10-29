@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import subprocess
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,16 @@ def sample(name: str, seed: int, output: Path, origin: dict[str, Any]) -> dict[s
         failure = str(exc)
     except Exception as exc:
         failure = "model/driver exception: " + type(exc).__name__
+        (directory / "driver-stack.json").write_text(
+            json.dumps(
+                [
+                    {"file": frame.filename, "line": frame.lineno, "function": frame.name}
+                    for frame in traceback.extract_tb(exc.__traceback__)
+                ],
+                indent=2,
+            )
+            + "\n"
+        )
         c.checks.append(compare(0, "audit completes", type(exc).__name__, note=failure))
     finally:
         try:
