@@ -115,3 +115,40 @@ def test_broker_transfers_credential_cleanup_to_the_sequence(monkeypatch):
     context.close()
     assert "ORACLE_JOB_test" not in os.environ
     assert worker.pending("job") is None
+
+
+def test_enqueue_observation_cannot_race_another_broker(monkeypatch):
+    import threading
+
+    from orrery_oracle_live.domains import worker
+    from orrery_oracle_live.domains.queue import QueueMachine
+
+    context = Context("http://oracle.invalid", 1)
+    machine = QueueMachine(context)
+    leased = threading.Event()
+    threads = []
+
+    def broker():
+        with worker.synchronized():
+            leased.set()
+
+    def request(*args, **kwargs):
+        thread = threading.Thread(target=broker)
+        threads.append(thread)
+        thread.start()
+        return {
+            "id": "job",
+            "status": "leased" if leased.wait(0.02) else "queued",
+            "max_attempts": 3,
+        }
+
+    monkeypatch.setattr(context, "setup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(context, "request", request)
+    try:
+        machine.setup()
+        assert machine.model.status == "queued"
+    finally:
+        for thread in threads:
+            thread.join(timeout=1)
+        context.close()
+    assert leased.is_set()

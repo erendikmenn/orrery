@@ -21,28 +21,29 @@ class QueueMachine:
     def setup(self) -> None:
         c = self.c
         c.setup(self.name, run=True)
-        self.job = c.request(
-            "POST",
-            "/api/v1/evaluators/test",
-            {
-                "run_id": c.run_id,
-                "wait_seconds": 0,
-                "evaluator": {
-                    "name": "scripted",
-                    "kind": "code",
-                    "feedback_keys": ["quality"],
-                    "config": {
-                        "source": (
-                            "def evaluate(run, example):\n"
-                            '    return {"key": "quality", "score": 1}\n'
-                        )
+        with worker.synchronized():
+            self.job = c.request(
+                "POST",
+                "/api/v1/evaluators/test",
+                {
+                    "run_id": c.run_id,
+                    "wait_seconds": 0,
+                    "evaluator": {
+                        "name": "scripted",
+                        "kind": "code",
+                        "feedback_keys": ["quality"],
+                        "config": {
+                            "source": (
+                                "def evaluate(run, example):\n"
+                                '    return {"key": "quality", "score": 1}\n'
+                            )
+                        },
                     },
                 },
-            },
-            status=202,
-        )
-        c.check("new job queued", "queued", self.job["status"], 11)
-        self.model.max_attempts = self.job["max_attempts"]
+                status=202,
+            )
+            c.check("new job queued", "queued", self.job["status"], 11)
+            self.model.max_attempts = self.job["max_attempts"]
 
     def step(self, action: dict[str, Any]) -> None:
         if self.model.status == "queued" and action["mode"] != "cancel":
