@@ -126,7 +126,11 @@ async fn leases_follow_priority_then_age_with_fresh_keys() {
         assert_eq!(leased.job.attempts, 1);
         assert!(leased.job.locked_until.is_some());
         // The key works while the lease is current, and names it.
-        let access = q.job_access(&leased.key).await.unwrap().unwrap();
+        let access = q
+            .job_access(&leased.key, Some("token"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(access.job_id, leased.job.id);
         assert_eq!(access.workspace_id, ws.workspace_id());
         order.push(leased.job.idempotency_key.clone());
@@ -199,7 +203,12 @@ async fn heartbeats_and_completions_are_fenced_by_holder_and_attempt() {
     ));
     // The expired lease is requeued; the late attempt changes nothing.
     q.expire_lease(leased.job.id).await;
-    assert!(q.job_access(&leased.key).await.unwrap().is_none());
+    assert!(
+        q.job_access(&leased.key, Some("token"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(q.reap().await.unwrap(), 1);
     q.make_eligible(leased.job.id).await;
     let again = q.lease(&lease("w1", 1)).await.unwrap().remove(0);
@@ -208,7 +217,12 @@ async fn heartbeats_and_completions_are_fenced_by_holder_and_attempt() {
         q.complete(&mine, &json!({"late": true})).await,
         Err(QueueError::LeaseLost)
     ));
-    assert!(q.job_access(&leased.key).await.unwrap().is_none());
+    assert!(
+        q.job_access(&leased.key, Some("token"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     let done = q
         .complete(&fence("w1", &again.job), &json!({"ok": true}))
         .await
@@ -217,10 +231,20 @@ async fn heartbeats_and_completions_are_fenced_by_holder_and_attempt() {
     assert_eq!(done.result, Some(json!({"ok": true})));
     assert!(done.finished_at.is_some());
     // A key of an ended lease no longer works.
-    assert!(q.job_access(&again.key).await.unwrap().is_none());
+    assert!(
+        q.job_access(&again.key, Some("token"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     // Neither does a forged one for the job.
     let forged = JobKey::generate(again.job.id, 2).unwrap();
-    assert!(q.job_access(&forged).await.unwrap().is_none());
+    assert!(
+        q.job_access(&forged, Some("token"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     db.drop().await;
 }
 
@@ -307,7 +331,12 @@ async fn users_cancel_and_retry_jobs_of_their_workspace() {
             .await,
         Err(QueueError::LeaseLost)
     ));
-    assert!(q.job_access(&leased.key).await.unwrap().is_none());
+    assert!(
+        q.job_access(&leased.key, Some("token"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         q.cancel(&ws, leased.job.id).await,
         Err(QueueError::Conflict(_))
@@ -492,7 +521,11 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
     };
     near(level(tokens.clone()).await, 600.0, 60.0);
     near(level(requests.clone()).await, 5.0, 0.4);
-    let access = q.job_access(&leased.key).await.unwrap().unwrap();
+    let access = q
+        .job_access(&leased.key, Some("token"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(access.grants.llm.as_ref().unwrap().model, "m");
 
     // The first call uses the reservation: nothing more is taken.

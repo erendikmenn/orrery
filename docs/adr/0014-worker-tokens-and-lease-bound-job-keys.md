@@ -51,7 +51,9 @@ lease it belongs to ended.
   by the lease, in the same statement that marks it leased. A presented
   key is checked against the row every time, with no cache: the secret in
   constant time, then that the job is still leased with that attempt
-  before `locked_until`. So a key stops working the moment its lease
+  before `locked_until`, and that its issuing worker token has not been
+  revoked. This issuer check bypasses the worker authentication cache, so
+  revocation ends job-key authority immediately. So a key stops working the moment its lease
   ends: on completion, failure, cancellation, expiry or a new lease of
   the job. Any process with Postgres can check a key; there is no signing
   key to share.
@@ -81,7 +83,10 @@ lease it belongs to ended.
   ([ADR 0015](0015-local-mode-supervises-the-python-worker.md)): an
   ephemeral token that exists only in the memory of the `all` process
   and the worker's environment, never in Postgres, accepted only by that
-  process.
+  process. Its lease issuer is `local:<public token prefix>`, not a shared
+  `local` identity. Job keys issued by that token are accepted only by the
+  process currently accepting that same ephemeral token; replacement or
+  process restart ends their authority even before lease expiry.
 
 ## Consequences
 

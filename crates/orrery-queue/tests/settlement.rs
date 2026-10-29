@@ -32,7 +32,11 @@ async fn setup() -> (TestDatabase, JobQueue, CallReservation, String) {
         .await
         .unwrap()
         .remove(0);
-    let access = q.job_access(&leased.key).await.unwrap().unwrap();
+    let access = q
+        .job_access(&leased.key, Some("token"))
+        .await
+        .unwrap()
+        .unwrap();
     let reservation = q.begin_call(&access).await.unwrap();
     (db, q, reservation, limit.key)
 }

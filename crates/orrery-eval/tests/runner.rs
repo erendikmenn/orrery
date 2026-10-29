@@ -159,7 +159,13 @@ async fn concurrent_ticks_and_completions_keep_the_window_and_pin_evaluations() 
                         .await
                         .is_err()
                 );
-                assert!(queue.job_access(&leased.key).await.unwrap().is_some());
+                assert!(
+                    queue
+                        .job_access(&leased.key, Some("token"))
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
                 completed_targets += 1;
                 json!({"run_id": leased.job.payload["run_id"]})
             } else {
@@ -236,7 +242,13 @@ async fn failed_items_retry_in_the_window_and_cancellation_revokes_every_lease()
     assert_eq!(retried.job.id, first.job.id);
     assert_eq!(retried.job.attempts, 2);
     runner.cancel(&scope, config.project_id).await.unwrap();
-    assert!(queue.job_access(&retried.key).await.unwrap().is_none());
+    assert!(
+        queue
+            .job_access(&retried.key, Some("token"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         runner
             .complete(

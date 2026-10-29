@@ -536,3 +536,65 @@ async fn an_experiment_targets_key_writes_runs_of_its_reference_example_only() {
     );
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn ephemeral_job_keys_require_the_same_live_local_issuer() {
+    use orrery_api::auth::OrreryApi;
+    use orrery_api::{AuthConfig, AuthMode, Authenticator};
+    use orrery_core::worker_token::WorkerToken;
+    use orrery_queue::{Holder, LeaseRequest};
+    use std::time::Duration;
+
+    let f = Fixture::new().await;
+    let token = WorkerToken::generate().unwrap();
+    let auth = || Authenticator::new(f.pg.meta.clone(), AuthMode::ApiKey, AuthConfig::default());
+    let issuer = auth().with_local_worker_token(&token);
+    let identity = issuer
+        .authenticate_worker(Some(token.to_token_string().expose()))
+        .await
+        .unwrap();
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let kind = JobKind::new("credential_check").unwrap();
+    queue
+        .enqueue(&f.scope, &[NewJob::new(kind.clone(), "ephemeral-issuer")])
+        .await
+        .unwrap();
+    let mut jobs = queue
+        .lease(&LeaseRequest {
+            holder: Holder::new(identity.token(), "local-worker").unwrap(),
+            kinds: vec![kind],
+            max_jobs: 1,
+            lease_for: Duration::from_secs(60),
+            wait: Duration::ZERO,
+        })
+        .await
+        .unwrap();
+    let job = jobs.pop().unwrap();
+    let key = job.key.to_key_string();
+    assert!(
+        issuer
+            .authenticate_actor::<OrreryApi>(Some(key.expose()), None)
+            .await
+            .is_ok()
+    );
+    let unrelated = auth();
+    let replacement = auth().with_local_worker_token(&WorkerToken::generate().unwrap());
+    let refused_without_issuer = unrelated
+        .authenticate_actor::<OrreryApi>(Some(key.expose()), None)
+        .await
+        .is_err();
+    let refused_after_rotation = replacement
+        .authenticate_actor::<OrreryApi>(Some(key.expose()), None)
+        .await
+        .is_err();
+    f.drop().await;
+    assert!(
+        refused_without_issuer,
+        "another process accepted an ephemeral issuer's job key"
+    );
+    assert!(
+        refused_after_rotation,
+        "rotating the ephemeral token left its job key active"
+    );
+}

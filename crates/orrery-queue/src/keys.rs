@@ -27,14 +27,28 @@ struct KeyRow {
 impl JobQueue {
     /// What `key` may do, when it belongs to a current lease; `None` for a
     /// key of no job, of an ended lease or with a wrong secret.
-    pub async fn job_access(&self, key: &JobKey) -> Result<Option<JobAccess>, QueueError> {
+    /// `ephemeral_issuer` is this process's currently accepted local worker
+    /// issuer, if any. It must come from server configuration, never a request.
+    pub async fn job_access(
+        &self,
+        key: &JobKey,
+        ephemeral_issuer: Option<&str>,
+    ) -> Result<Option<JobAccess>, QueueError> {
         let row: Option<KeyRow> = sqlx::query_as(
             "SELECT workspace_id, kind, idempotency_key, grants, lease_key_sha256, \
-                 (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current \
-             FROM jobs WHERE id = $1",
+                 (status = 'leased' AND attempts = $2 AND locked_until > clock_timestamp() \
+                  AND (($3::text IS NOT NULL AND split_part(locked_by, '/', 1) = $3) \
+                       OR EXISTS (SELECT 1 FROM worker_tokens t \
+                                  WHERE t.id = CASE \
+                                    WHEN split_part(j.locked_by, '/', 1) ~ \
+                                      '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' \
+                                    THEN split_part(j.locked_by, '/', 1)::uuid END \
+                                    AND (t.revoked_at IS NULL OR t.revoked_at > clock_timestamp())))) AS current \
+             FROM jobs j WHERE id = $1",
         )
         .bind(key.job_id().as_uuid())
         .bind(i32::try_from(key.attempt()).unwrap_or(-1))
+        .bind(ephemeral_issuer)
         .fetch_optional(self.pool())
         .await?;
         let Some(row) = row else {
