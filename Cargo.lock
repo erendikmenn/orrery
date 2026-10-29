@@ -1789,7 +1789,6 @@ dependencies = [
  "serde_norway",
  "serde_path_to_error",
  "serde_urlencoded",
- "sqlx",
  "tempfile",
  "thiserror",
  "tokio",

@@ -37,6 +37,25 @@ async fn admin_pool() -> PgPool {
         .expect("the test Postgres server answers (just dev-up)")
 }
 
+/// Vacuums and analyzes every table of `meta`'s database, as a benchmark
+/// does before it measures.
+pub async fn vacuum_analyze(meta: &MetaStore) {
+    sqlx::query("VACUUM ANALYZE")
+        .execute(meta.pool())
+        .await
+        .expect("VACUUM ANALYZE");
+}
+
+/// The number of example revisions in `meta`'s database, of every
+/// workspace.
+pub async fn example_revision_count(meta: &MetaStore) -> i64 {
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM example_revisions")
+        .fetch_one(meta.pool())
+        .await
+        .expect("count example revisions");
+    count
+}
+
 /// A fresh database with every migration applied.
 pub struct TestDatabase {
     /// The database name.

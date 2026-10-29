@@ -521,10 +521,7 @@ fn main() {
             ch.name,
             pg.name
         );
-        sqlx::query("VACUUM ANALYZE")
-            .execute(pg.meta.pool())
-            .await
-            .unwrap();
+        orrery_meta::testing::vacuum_analyze(&pg.meta).await;
         let blob = BlobStore::in_memory();
         let archive = Arc::new(ArchiveWriter::start(blob.clone(), ArchiveConfig::default()));
         // The router's storage reads with the benchmark's merge bound.

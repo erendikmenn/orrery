@@ -360,22 +360,16 @@ fn main() {
             .id;
         let started = Instant::now();
         let (written, live) = load(&pg.meta, &scope, dataset, examples, versions).await;
-        let revisions: (i64,) = sqlx::query_as("SELECT count(*) FROM example_revisions")
-            .fetch_one(pg.meta.pool())
-            .await
-            .unwrap();
+        let revisions = orrery_meta::testing::example_revision_count(&pg.meta).await;
         eprintln!(
             "loaded {} live examples, {} revisions over {} versions in {:.1} s into {}",
             live.len(),
-            revisions.0,
+            revisions,
             written.len(),
             started.elapsed().as_secs_f64(),
             pg.name
         );
-        sqlx::query("VACUUM ANALYZE")
-            .execute(pg.meta.pool())
-            .await
-            .unwrap();
+        orrery_meta::testing::vacuum_analyze(&pg.meta).await;
         let blob = BlobStore::in_memory();
         let archive = Arc::new(ArchiveWriter::start(blob.clone(), ArchiveConfig::default()));
         let router = orrery_api::router(AppState::new(AppParts {
