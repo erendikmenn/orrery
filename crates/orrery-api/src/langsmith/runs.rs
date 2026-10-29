@@ -94,17 +94,14 @@ impl Selection {
 /// The scheme and host the request reached, for attachment URLs when
 /// `ORRERY_PUBLIC_URL` is not set: the `Host` header, else the request
 /// target's authority (HTTP/2 sends `:authority`, which hyper keeps in
-/// the URI instead of a `Host` header). The scheme is `https` when
-/// `X-Forwarded-Proto` or the request target says so.
+/// the URI instead of a `Host` header). Only the request target supplies
+/// the scheme; deployments behind TLS proxies configure `ORRERY_PUBLIC_URL`.
 pub fn request_base(headers: &HeaderMap, uri: &Uri) -> Option<Url> {
     let host = match headers.get(header::HOST) {
         Some(value) => value.to_str().ok()?,
         None => uri.authority()?.as_str(),
     };
-    let forwarded = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok());
-    let scheme = if forwarded == Some("https") || uri.scheme_str() == Some("https") {
+    let scheme = if uri.scheme_str() == Some("https") {
         "https"
     } else {
         "http"
@@ -435,7 +432,7 @@ mod tests {
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         assert_eq!(
             request_base(&headers, &origin_form).unwrap().as_str(),
-            "https://127.0.0.1:8484/"
+            "http://127.0.0.1:8484/"
         );
         headers.insert(header::HOST, HeaderValue::from_static("evil/path?x"));
         assert_eq!(request_base(&headers, &origin_form), None);

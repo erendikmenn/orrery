@@ -1134,23 +1134,23 @@ controls = "Construct and validate configurable query, connection, shutdown, wri
 test_control = "Flags/environment set documented ORRERY_* durations; inspect each site and owning struct. Defaults not exposed by a flag still require in-process config; no global clock."
 sites = [
   { function = "<module>", line = 126, code = "pub clickhouse_query_timeout_ms: u64," },
-  { function = "<module>", line = 372, code = "pub shutdown_timeout_ms: u64," },
-  { function = "<module>", line = 393, code = "pub llm_connect_timeout_ms: u64," },
-  { function = "<module>", line = 402, code = "pub llm_timeout_ms: u64," },
-  { function = "<module>", line = 463, code = "pub shutdown_timeout: Duration," },
-  { function = "resolve", line = 541, code = "if self.clickhouse_query_timeout_ms < 1_000 {" },
-  { function = "resolve", line = 602, code = "query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms)," },
-  { function = "resolve", line = 609, code = "acquire_timeout: Duration::from_secs(10)," },
-  { function = "resolve", line = 622, code = "shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms)," },
-  { function = "llm_config", line = 654, code = "if !(100..=60_000).contains(&self.llm_connect_timeout_ms) {" },
-  { function = "llm_config", line = 657, code = "if !(1_000..=600_000).contains(&self.llm_timeout_ms) {" },
-  { function = "llm_config", line = 664, code = "connect_timeout: Duration::from_millis(self.llm_connect_timeout_ms)," },
-  { function = "llm_config", line = 665, code = "timeout: Duration::from_millis(self.llm_timeout_ms)," },
-  { function = "check_process_limits", line = 711, code = "if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {" },
-  { function = "writer_config", line = 752, code = "flush_interval: Duration::from_millis(self.writer_flush_interval_ms)," },
-  { function = "ingest_config", line = 808, code = "buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms)," },
-  { function = "ingest_config", line = 810, code = "max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600)," },
-  { function = "ingest_config", line = 811, code = "max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600)," },
+  { function = "<module>", line = 381, code = "pub shutdown_timeout_ms: u64," },
+  { function = "<module>", line = 402, code = "pub llm_connect_timeout_ms: u64," },
+  { function = "<module>", line = 411, code = "pub llm_timeout_ms: u64," },
+  { function = "<module>", line = 474, code = "pub shutdown_timeout: Duration," },
+  { function = "resolve", line = 552, code = "if self.clickhouse_query_timeout_ms < 1_000 {" },
+  { function = "resolve", line = 618, code = "query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms)," },
+  { function = "resolve", line = 625, code = "acquire_timeout: Duration::from_secs(10)," },
+  { function = "resolve", line = 639, code = "shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms)," },
+  { function = "llm_config", line = 671, code = "if !(100..=60_000).contains(&self.llm_connect_timeout_ms) {" },
+  { function = "llm_config", line = 674, code = "if !(1_000..=600_000).contains(&self.llm_timeout_ms) {" },
+  { function = "llm_config", line = 681, code = "connect_timeout: Duration::from_millis(self.llm_connect_timeout_ms)," },
+  { function = "llm_config", line = 682, code = "timeout: Duration::from_millis(self.llm_timeout_ms)," },
+  { function = "check_process_limits", line = 728, code = "if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {" },
+  { function = "writer_config", line = 769, code = "flush_interval: Duration::from_millis(self.writer_flush_interval_ms)," },
+  { function = "ingest_config", line = 825, code = "buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms)," },
+  { function = "ingest_config", line = 827, code = "max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600)," },
+  { function = "ingest_config", line = 828, code = "max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600)," },
 ]
 
 [[source]]
@@ -1160,14 +1160,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 177, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 178, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 180, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 205, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 229, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 234, code = "stop_timeout," },
-  { function = "stopped", line = 285, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 408, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 178, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 179, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 181, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 213, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 237, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 242, code = "stop_timeout," },
+  { function = "stopped", line = 293, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 424, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]

@@ -219,6 +219,15 @@ pub struct Settings {
     #[arg(long, env = "ORRERY_BOOTSTRAP_API_KEY", hide_env_values = true, value_parser = secret, global = true)]
     pub bootstrap_api_key: Option<SecretString>,
 
+    /// Additional browser origins admitted by local HTTP listeners.
+    #[arg(
+        long,
+        env = "ORRERY_HTTP_ALLOWED_ORIGINS",
+        value_delimiter = ',',
+        global = true
+    )]
+    pub http_allowed_origins: Vec<String>,
+
     /// External base URL for links orrery returns.
     #[arg(long, env = "ORRERY_PUBLIC_URL", global = true)]
     pub public_url: Option<String>,
@@ -450,6 +459,8 @@ pub struct Config {
     pub auth: AuthMode,
     /// Key to register at first start.
     pub bootstrap_api_key: Option<SecretString>,
+    /// Additional normalized browser origins admitted in local mode.
+    pub http_allowed_origins: Vec<String>,
     /// External base URL (no trailing slash).
     pub public_url: Option<Url>,
     /// Attachment URL signing key (32 bytes); set in the `all` and `api`
@@ -580,6 +591,11 @@ impl Settings {
             None => None,
         };
 
+        let http_allowed_origins = self.http_allowed_origins.iter().filter_map(|value| {
+            problems.check(crate::admission::origin(value).ok_or(()),
+                "ORRERY_HTTP_ALLOWED_ORIGINS must contain HTTP(S) origins without credentials, paths, queries or fragments")
+        }).collect();
+
         if !problems.0.is_empty() {
             return Err(ConfigError {
                 problems: problems.0,
@@ -616,6 +632,7 @@ impl Settings {
             auth,
             bootstrap_api_key: self.bootstrap_api_key,
             public_url,
+            http_allowed_origins,
             url_signing_key,
             migrate_on_startup: self.migrate.unwrap_or(self.role == Role::All),
             ingest,
@@ -820,7 +837,10 @@ impl Settings {
     fn auth_mode(&self, problems: &mut Problems) -> AuthMode {
         let serves_grpc = matches!(self.role, Role::All | Role::Ingest);
         let loopback = self.listen.ip().is_loopback()
-            && (!serves_grpc || self.otlp_grpc_listen.ip().is_loopback());
+            && (!serves_grpc || self.otlp_grpc_listen.ip().is_loopback())
+            && self
+                .metrics_listen
+                .is_none_or(|addr| addr.ip().is_loopback());
         match self.auth {
             Some(AuthMode::Local) if !loopback => {
                 problems.add(
@@ -947,6 +967,28 @@ mod tests {
 
     fn key(byte: u8) -> String {
         STANDARD.encode([byte; 32])
+    }
+
+    #[test]
+    fn local_http_origins_are_validated_and_normalized() {
+        let config = resolve(&[
+            "--http-allowed-origins",
+            "http://localhost:4173,https://UI.example",
+        ])
+        .unwrap();
+        assert_eq!(
+            config.http_allowed_origins,
+            ["http://localhost:4173", "https://ui.example"]
+        );
+        for invalid in [
+            "null",
+            "https://ui.example/path",
+            "https://user@ui.example",
+            "https://ui.example?x",
+        ] {
+            assert!(resolve(&["--http-allowed-origins", invalid]).is_err());
+        }
+        assert!(resolve(&["--auth", "local", "--metrics-listen", "0.0.0.0:41486"]).is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! creates organizations, workspaces and API keys.
 
 pub mod admin;
+mod admission;
 mod app;
 mod background;
 pub mod config;
@@ -194,7 +195,14 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
             queue.close();
         }
     };
-    let served = serve_all(listeners, app.state(), drain_time(budget), on_shutdown).await;
+    let served = serve_all(
+        listeners,
+        app.state(),
+        &config,
+        drain_time(budget),
+        on_shutdown,
+    )
+    .await;
     // A server that failed ends without the signal: stop the worker here.
     stop_worker(&supervisor).await;
 
@@ -335,6 +343,7 @@ async fn bind_all(config: &Config) -> anyhow::Result<Listeners> {
 async fn serve_all(
     listeners: Listeners,
     state: orrery_api::AppState,
+    config: &Config,
     drain: std::time::Duration,
     on_shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
@@ -365,6 +374,13 @@ async fn serve_all(
             None,
         ),
     };
+    let main_router = admission::protect(main_router, config, listener.local_addr()?);
+    let metrics_router = metrics_router
+        .map(|(listener, router)| {
+            let router = admission::protect(router, config, listener.local_addr()?);
+            Ok::<_, std::io::Error>((listener, router))
+        })
+        .transpose()?;
     let metrics = {
         let stop_rx = stop_rx.clone();
         async move {
