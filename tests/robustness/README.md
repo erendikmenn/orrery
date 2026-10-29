@@ -55,6 +55,11 @@ Every acknowledged single-create operation is checked, without sampling:
 4. Rebuild ClickHouse from the entire workspace archive and compare normalized
    API snapshot SHA-256 digests for all acknowledged load runs.
 
+The preliminary 30-second read sweep reports unattempted IDs separately as an
+incomplete measurement, never as observed loss. The subsequent full archive/field
+audit must still read every acknowledged load operation. Canary sweep incompleteness
+fails the run because canaries do not have that second body/field audit.
+
 Zero acknowledgements cannot produce a passing audit. Errors include request
 and run IDs and the mismatched field. Immediate reads during a store outage are
 reported separately; final read-back and archive checks decide durability.

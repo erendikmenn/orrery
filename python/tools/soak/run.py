@@ -497,11 +497,15 @@ def experiment(args: argparse.Namespace) -> int:
             manifest["findings"].append("recovery_deadline_exceeded")
         if summary["contract_violations"]:
             manifest["findings"].append("ingest_status_contract")
+        if manifest["conservation"]["unattempted_runs"]:
+            manifest.setdefault("measurement_warnings", []).append("conservation_sweep_incomplete")
         if manifest["conservation"]["lost_acknowledged_runs"]:
             manifest["findings"].append("acknowledged_runs_not_readable_by_deadline")
         if manifest["canary_summary"]["ingest_contract_failures"]:
             manifest["findings"].append("canary_ingest_status_contract")
         # A read during a store outage may fail; final conservation is the durability gate.
+        if manifest["canary_conservation"]["unattempted_runs"]:
+            manifest["findings"].append("canary_conservation_incomplete")
         if manifest["canary_conservation"]["lost_acknowledged_runs"]:
             manifest["findings"].append("acknowledged_canaries_not_readable_by_deadline")
         if args.catalog or args.scenario.startswith(("U-", "B-")):

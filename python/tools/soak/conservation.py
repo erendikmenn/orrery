@@ -86,7 +86,10 @@ def check_runs(runs: list[str], port: int, deadline_seconds: float) -> dict[str,
     return {
         "acknowledged": len(runs),
         "readable": len(runs) - len(pending),
-        "lost_acknowledged_runs": sorted(pending),
+        "lost_acknowledged_runs": sorted(pending.intersection(errors)),
+        "unattempted_runs": sorted(pending.difference(errors)),
         "elapsed_seconds": time.monotonic() - started,
-        "unresolved_read_statuses": {run: errors.get(run) for run in sorted(pending)},
+        "unresolved_read_statuses": {
+            run: errors.get(run) for run in sorted(pending.intersection(errors))
+        },
     }
