@@ -143,7 +143,8 @@ async fn partial_success_is_distinct_from_http_success() {
     let request = Request::post(format!("http://{address}/v1/traces"))
         .body(Full::new(Bytes::new()))
         .unwrap();
-    let result = answer(&client().unwrap(), request, Kind::OtlpJson).await;
+    let client = client(request.uri()).unwrap();
+    let result = answer(&client, request, Kind::OtlpJson).await;
     assert!(result.http_success);
     assert_eq!(result.rejected_spans, Some(3));
     assert!(

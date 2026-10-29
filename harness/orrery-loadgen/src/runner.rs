@@ -22,7 +22,10 @@ use tokio::{fs::OpenOptions, io::AsyncWriteExt, task::JoinSet, time::Instant};
 
 use crate::wire::{Generator, Kind, Operation, WireRequest};
 
-type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+enum HttpClient {
+    Plain(Client<HttpConnector, Full<Bytes>>),
+    Tls(Client<HttpsConnector<HttpConnector>, Full<Bytes>>),
+}
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Parser)]
@@ -132,18 +135,31 @@ fn schedule_offset(sequence: u64, rate: f64) -> Result<Duration> {
     Duration::try_from_secs_f64(seconds).context("arrival schedule exceeds duration range")
 }
 
-fn client() -> Result<HttpClient> {
+fn client(endpoint: &Uri) -> Result<HttpClient> {
+    // Local HTTP campaigns must not depend on an available platform trust store.
+    // HTTPS still loads native roots and fails closed if loading fails.
+    if endpoint.scheme_str() == Some("http") {
+        return Ok(HttpClient::Plain(
+            Client::builder(TokioExecutor::new()).build_http(),
+        ));
+    }
     let connector = HttpsConnectorBuilder::new()
         .with_native_roots()?
         .https_or_http()
         .enable_http1()
         .enable_http2()
         .build();
-    Ok(Client::builder(TokioExecutor::new()).build(connector))
+    Ok(HttpClient::Tls(
+        Client::builder(TokioExecutor::new()).build(connector),
+    ))
 }
 
 async fn answer(client: &HttpClient, request: Request<Full<Bytes>>, kind: Kind) -> Answer {
-    let Ok(response) = client.request(request).await else {
+    let response = match client {
+        HttpClient::Plain(client) => client.request(request).await,
+        HttpClient::Tls(client) => client.request(request).await,
+    };
+    let Ok(response) = response else {
         return Answer::error("transport");
     };
     let status = response.status();
@@ -336,7 +352,7 @@ fn configure(options: &Options) -> Result<Sender> {
         })
         .transpose()?;
     Ok(Sender {
-        client: client()?,
+        client: client(&uri)?,
         endpoint,
         key,
         timeout: Duration::from_millis(options.timeout_ms),
