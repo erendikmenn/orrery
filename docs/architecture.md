@@ -867,6 +867,13 @@ Trace rendering repairs cycles into a bounded spanning forest and exposes raw
 and rendered parents plus anomaly flags; archived identities and edges remain
 unchanged ([ADR 0025](adr/0025-run-identity-and-trace-forest.md)).
 
+Feedback first-write identity survives tombstones and recreation. Writers use
+bounded, ordered Postgres advisory locks across processes while preparing,
+archiving and storing feedback. Mapping version 4 archives resolved companion
+rows alongside raw LangSmith requests, freezing filing for replay without a
+cross-store atomic transaction ([data model §10](contracts/data-model.md#10-feedback),
+[ADR 0025](adr/0025-run-identity-and-trace-forest.md)).
+
 ### 6.4 ClickHouse layout
 
 Implemented by the migrations in `crates/orrery-storage/migrations/` and

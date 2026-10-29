@@ -25,7 +25,21 @@ by nodes/edges, without recursive call-stack growth.
 
 C2 uses this selector at the first successful feedback write and preserves that
 filing and creation identity across later writes, tombstones and recreation.
-Its write serialization is implemented separately from read selection.
+Its write serialization uses transaction-scoped Postgres advisory locks, up to
+256 sorted stripes per workspace, held across preparation and durable writes.
+Include tombstones when recovering first-write identity; ordinary reads still
+hide deleted content. Preserve target/run/trace/thread, filing and creation time.
+For already ambiguous historical filings, choose earliest retained creation time,
+then version and full filing tuple, without rewriting old records.
+
+Mapping version 4 adds internal resolved-row archive companions for raw
+LangSmith feedback, including batched feedback. The original envelope marks
+feedback as materialized so replay uses companion rows and does not re-resolve
+filing against later run identities. Native resolved-row records need no extra
+companion. Raw bytes remain untouched. Versions 1–3 retain historical raw replay
+behavior; remapping old records is a fresh-target operation. Acknowledgement
+requires every companion, original record and trace-store write; a failed request
+may have partial durable effects and can be retried under the same identity.
 
 ## Consequences
 

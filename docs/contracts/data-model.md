@@ -641,6 +641,11 @@ receive time, or a project that did not exist
 ([section 10](#10-feedback)). Replay refuses the same entries, whatever
 the configs are by then; the refused entries keep their `seq` values, so
 the others get the same versions.
+`feedback_materialized` (optional, default false) marks an original request
+whose feedback is preserved in companion `orrery-feedback` records (§10).
+Companions retain the complete resolved rows, including their original versions;
+original request body bytes are never replaced. Acknowledgement requires both.
+
 `mapping_rules` is the version of the rules of the record's protocol
 family (LangSmith and OTLP each count their own versions from 1). Version 2
 preserves payload number tokens; version 1 replay retains its original numeric
@@ -837,6 +842,15 @@ primary key, aligned with `runs`:
   project is named);
 - thread and project feedback: under the project, at the epoch.
 
+Initial run-feedback filing uses the same deterministic identity selector as
+run detail (§5.5) at the first successful write. Without a stored identity,
+validated hints apply, then unfiled defaults. Later identities never refile an
+existing feedback ID. Its target, run/trace/thread identity, filing and
+`created_at` remain immutable across updates, tombstones and recreation;
+recreating a deleted ID replaces its content and makes it visible again.
+Tombstones retain this identity until workspace erasure. See
+[ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
+
 The filing of an id never changes (it is the sort key): rewrites keep it.
 Reads of a project's feedback (its stats, experiment aggregates, run
 filters) look at the filed range (a day around the runs' start times,
@@ -875,17 +889,29 @@ experiment (as in LangSmith, which locates runs by the same fields).
 
 - Writes are idempotent by `id`: create, update (read the current row by
   `id`, write it back with changes and a new version), delete (tombstone).
-  A create of an id that exists rewrites the row with the new content but
-  keeps its `run_id`, `target`, filing (`project_id`, `run_start_time`)
-  and `created_at`, so it stays under the same sort key and partition.
-  `FINAL` reads drop superseded and deleted rows (tested). The single
-  changes of one id (LangSmith's and orrery's `POST`, `PATCH`, `DELETE
-  /feedback`) are serialized within a process and versioned once they
-  hold the id, so concurrent ones never lose an update, undo a delete or
-  file a new id twice (tested). Changes of one id from several processes
-  at once, and batched `feedback.{id}` parts, are not serialized with
-  them: an id filed twice that way reads as its newest row, and a delete
-  tombstones every row of the id.
+  A create of an ID, including a tombstoned ID, keeps its first-write identity.
+  `FINAL` reads hide deleted content; first-write lookup includes retained
+  tombstones. All product writers (single, batched, annotation and replay)
+  serialize feedback IDs across processes through transaction-scoped Postgres
+  advisory locks. Locks use at most 256 sorted stripes per workspace; unrelated
+  IDs can share a stripe without changing their data. Locks span preparation,
+  archive durability and trace-store completion, and are released on crash.
+  The trace store remains independent of Postgres; its low-level prepare/write
+  operations require this caller-held serialization.
+  Pre-existing IDs with several historical filings choose the earliest retained
+  `created_at`, then version, then full filing tuple; old rows are not rewritten.
+  This is a deterministic recovery policy, not a reconstruction of an unrecorded
+  historical commit order.
+- Mapping version 4 records resolved feedback rows as internal `orrery-feedback`
+  companion archive records while retaining each original request body unchanged.
+  The original envelope's `feedback_materialized: true` means replay must use
+  those companions for feedback and decode only its run operations. All required
+  records and writes must finish before acknowledgement. This freezes first
+  filing even when run identities arrive later or replay record order differs.
+  Native feedback already archives its resolved row and needs no companion.
+  Versions 1–3 without this marker keep their historical raw-feedback replay
+  behavior, including live-only filing lookup after deletion. Applying the new
+  policy to old raw records requires a fresh replay target (§8.4).
 - Annotation-queue submissions put `queue_id` and `item_id` in
   `source_metadata`.
 - **Feedback configs** (Postgres `feedback_configs`, one per workspace and
