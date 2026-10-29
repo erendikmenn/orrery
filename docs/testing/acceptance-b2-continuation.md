@@ -570,3 +570,33 @@ ING-054, QRY-020, QRY-031.
 Registry tests: 27 passed; importlib collection: 517 cases;
 `just registry`: passed.
 No product finding in this batch.
+
+## Batch 19: real OTLP exporter workspace refusals
+
+Three real exporter cases (HTTP protobuf, HTTP JSON and gzip gRPC) refuse a
+foreign workspace without creating a run or project. The same spans then succeed
+under the owner workspace with exact usage/status; another foreign delivery
+leaves the entire stored run unchanged. Existing cross-transport retry equality
+assertions also gain their missing negative evidence.
+
+Newly both-polarity P0 criteria (6; cumulative 128): CMP-060, CMP-061,
+CMP-062, OTLP-001, OTLP-022, OTLP-048. The first three establish the requested
+125-closure checkpoint; the order is evidence review order, not execution order.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| +125 cumulative | P0 | 80 | 28 | 237 | 63 |
+| +125 cumulative | P1 | 100 | 22 | 61 | 106 |
+| Batch 19 (+128 cumulative) | P0 | 77 | 28 | 240 | 63 |
+| Batch 19 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh -k acceptance_otlp_exporters_refuse`: 3 passed, followed by
+12 JavaScript passes. The first attempt stopped before tests because a local
+Postgres connection returned macOS error 49; the identical retry passed.
+`uv run --directory python ruff check`,
+`uv run --directory python ruff format --check`,
+`uv run --directory python mypy`: passed.
+`uv run --directory python pytest`: 400 passed, 1 platform skip,
+116 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 520 cases; `just registry`: passed.
+No product finding in this batch.
