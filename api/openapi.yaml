@@ -18,18 +18,32 @@ info:
       key's workspace otherwise. Ids are UUIDs and are unique per workspace.
     - **Authentication.** `x-api-key: <key>` or `Authorization: Bearer <key>`.
       In local mode on a loopback address, requests without a key act in the
-      default workspace. The worker API (`/worker/...`) uses the worker token
-      instead; for everything else a leased job uses its job key (below).
-    - **Job keys.** Each leased job comes with a `job_key`: a short-lived,
-      signed key accepted like an API key (`x-api-key`) on `/api/v1` and on the
-      LangSmith-compatible API, but only in the job's workspace, only while the
-      lease that issued it is current (same job, same attempt, before
-      `locked_until`), and only for what a job does: reading runs, traces,
-      datasets and examples; writing feedback (stored with source type
-      `model`); ingesting runs (the evaluator's own trace). Everything else
-      (API keys, credentials, workspaces, other jobs) is 403. The worker token
-      itself is never accepted outside `/worker/...`, so it is not a
-      cross-tenant key.
+      default workspace. The worker API (`/worker/jobs/...`) takes a worker
+      token instead (`orrw_...`, created with `orrery admin
+      create-worker-token`; docs/adr/0014), which no other endpoint accepts,
+      so it is not a cross-tenant key anywhere else; for everything else a
+      leased job uses its job key (below).
+    - **Job keys.** Each leased job comes with a `job_key`
+      (`orrj_<job id>_<attempt>_<secret>`), accepted like an API key
+      (`x-api-key` or `Authorization: Bearer`) on `/api/v1` and on the
+      LangSmith-compatible API, but only in the job's workspace, only while
+      the lease that issued it is current (same job, same attempt, before
+      `locked_until`; it stops working when the job completes, fails, is
+      cancelled or leased again), and only for what the job's grants allow:
+      reading its run (`GET /runs/{run_id}` and the run's payloads) and,
+      when granted, that run's trace (`GET /traces/{trace_id}`); reading its
+      reference example (`GET /datasets/{dataset_id}/examples/{example_id}`);
+      writing feedback on its run with the job's deterministic feedback ids
+      (`POST /feedback`, data model 3.2: the id defaults to it, stored with
+      source type `model`); ingesting its own trace into the project it
+      names (LangSmith `POST /runs/batch`, `POST /runs/multipart` without
+      feedback or attachment parts, `POST /runs`, `PATCH /runs/{run_id}`:
+      every run of the trace its grants name, every operation naming that
+      project); and calling the LLM proxy (`POST /worker/llm/chat/completions`)
+      with its credential and model. Every other endpoint, and any of these
+      outside the grants, is 403 before anything is read, so a job key
+      cannot learn whether something outside its grants exists. A key after
+      its lease ended is 401.
     - **Pagination.** List endpoints are cursor-paginated: pass `limit` and
       the previous page's `next_cursor` as `cursor`; `next_cursor` is `null`
       on the last page. Cursors are opaque.
@@ -101,8 +115,10 @@ tags:
     description: Workspace-scoped API keys.
   - name: Model prices
     description: Prices that ingest computes run costs from when the producer reported none.
+  - name: Jobs
+    description: The job queue's jobs, for users and the UI.
   - name: Worker
-    description: Job leasing for the Python eval worker (worker token only).
+    description: Job leasing for the Python eval worker (worker token), and the LLM proxy for leased jobs (job key).
 
 paths:
   /workspaces:
@@ -1890,16 +1906,20 @@ paths:
       tags: [Provider credentials]
       operationId: testProviderCredential
       summary: Test a provider credential
-      description: Makes one minimal chat completion with the stored secret.
+      description: |
+        Makes one minimal chat completion with the stored secret, through
+        the same egress path as the LLM proxy (docs/adr/0013: an address
+        the egress policy refuses fails the test). With `through_worker`,
+        orrery instead enqueues a `credential_check` job, which a worker
+        leases and runs through the LLM proxy, and answers 202 with the
+        job: the whole path (queue, worker, proxy, provider) is tested, and
+        the job's result and usage show the outcome
+        (`GET /jobs/{job_id}`).
       requestBody:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                model:
-                  type: string
-                  description: Model to test; defaults to the credential's default model.
+              $ref: '#/components/schemas/CredentialTest'
       responses:
         '200':
           description: The outcome (a failed call is a 200 with `ok` false).
@@ -1907,6 +1927,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CredentialTestResult'
+        '202':
+          description: The `credential_check` job, queued (`through_worker`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2050,16 +2078,137 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /jobs:
+    get:
+      tags: [Jobs]
+      operationId: listJobs
+      summary: List jobs
+      description: |
+        The workspace's jobs, newest first by creation. Jobs are created by
+        orrery itself (rules, the experiment runner, credential checks),
+        never through this API.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+        - name: kind
+          in: query
+          description: Only jobs of these kinds.
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/JobKind'
+        - name: status
+          in: query
+          description: Only jobs in these states.
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/JobStatus'
+        - name: rule_id
+          in: query
+          description: Only jobs enqueued by this evaluator rule.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: experiment_id
+          in: query
+          description: Only jobs of this experiment.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of jobs, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /jobs/{job_id}:
+    parameters:
+      - $ref: '#/components/parameters/JobIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    get:
+      tags: [Jobs]
+      operationId: getJob
+      summary: Get a job
+      responses:
+        '200':
+          description: The job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /jobs/{job_id}/retry:
+    parameters:
+      - $ref: '#/components/parameters/JobIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Jobs]
+      operationId: retryJob
+      summary: Retry a failed or cancelled job
+      description: |
+        Queues the job again now, with three more attempts than it has
+        made (attempt numbers never repeat, so leases stay fenced). Only a
+        `failed` or `cancelled` job can be retried (409 otherwise).
+      responses:
+        '200':
+          description: The job, queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /jobs/{job_id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/JobIdPath'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Jobs]
+      operationId: cancelJob
+      summary: Cancel a job
+      description: |
+        Cancels a `queued` or `leased` job (409 for a finished one). A
+        leased job's lease ends at once: its worker's next heartbeat,
+        completion or failure gets 409, and its job key stops working.
+      responses:
+        '200':
+          description: The job, cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /worker/jobs/lease:
     post:
       tags: [Worker]
       operationId: leaseJobs
       summary: Lease jobs
       description: |
-        Long-polls (up to `wait_seconds`) for up to `max_jobs` eligible jobs,
-        chosen round-robin across workspaces and within rate limits, and
-        leases them to the worker. Each job comes with a `job_key` for the
-        normal APIs (see Job keys above).
+        Long-polls (up to `wait_seconds`) for up to `max_jobs` eligible jobs
+        of the given kinds, chosen round-robin across workspaces, by
+        priority class and age within one, and within the rate limits of
+        their provider credentials, and leases them to the worker for
+        `lease_seconds`. Each job comes with a `job_key` for the normal
+        APIs and the LLM proxy (see Job keys above). An empty list means no
+        job became eligible in time.
       security:
         - WorkerToken: []
       requestBody:
@@ -2093,9 +2242,10 @@ paths:
       operationId: heartbeatJob
       summary: Extend a lease
       description: |
-        Fenced by the lease: `worker_id` and `attempt` must match the job's
-        current lease, else 409 (the lease expired and the job was requeued
-        or leased again, possibly to the same worker).
+        Fenced by the lease: the worker token, `worker_id` and `attempt`
+        must match the job's current lease, else 409 (the lease expired
+        and the job was requeued or leased again, possibly to the same
+        worker, or the job was cancelled); stop working on the job then.
       security:
         - WorkerToken: []
       requestBody:
@@ -2103,20 +2253,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [worker_id, attempt]
-              properties:
-                worker_id:
-                  type: string
-                  description: The worker holding the lease.
-                attempt:
-                  $ref: '#/components/schemas/LeaseAttempt'
-                extend_seconds:
-                  type: integer
-                  minimum: 1
-                  maximum: 600
-                  default: 60
-                  description: New lease length from now.
+              $ref: '#/components/schemas/LeaseHeartbeat'
       responses:
         '200':
           description: The new lease expiry.
@@ -2128,6 +2265,8 @@ paths:
                 properties:
                   locked_until:
                     $ref: '#/components/schemas/Timestamp'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2140,10 +2279,13 @@ paths:
     post:
       tags: [Worker]
       operationId: completeJob
-      summary: Complete, fail or retry a job
+      summary: Complete a job
       description: |
-        Fenced like the heartbeat: a completion from an earlier attempt (a
-        late result after the lease expired) gets 409 and changes nothing.
+        Records the job's result and ends it `succeeded`. Fenced like the
+        heartbeat: a completion from an earlier attempt (a late result
+        after the lease expired) gets 409 and changes nothing. A
+        reservation of the lease that no LLM call used is returned to the
+        credential's rate-limit buckets.
       security:
         - WorkerToken: []
       requestBody:
@@ -2167,51 +2309,118 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-  /worker/jobs/{job_id}/credential:
+  /worker/jobs/{job_id}/fail:
     parameters:
       - $ref: '#/components/parameters/JobIdPath'
-    get:
+    post:
       tags: [Worker]
-      operationId: getJobCredential
-      summary: Get the provider credential of a leased job
+      operationId: failJob
+      summary: Fail a job, or release it for a retry
       description: |
-        Returns the decrypted provider secret, only to the worker that holds
-        the job's current lease (`worker_id` and `attempt`), only for the
-        credential the job references. Never cache, log or trace the
-        response.
+        A `retryable` failure (a provider 429 or 5xx, a timeout, the
+        worker shutting down) queues the job again after an exponential
+        backoff with jitter (1 s doubling to at most 15 minutes), or after
+        `retry_after_seconds` when that is later (a provider's
+        `Retry-After`, at most an hour), while it has attempts left; else,
+        and for a non-retryable failure, the job ends `failed` with
+        `error` as its `last_error`. Fenced like the heartbeat.
       security:
         - WorkerToken: []
-      parameters:
-        - name: worker_id
-          in: query
-          required: true
-          description: The worker holding the lease.
-          schema:
-            type: string
-        - name: attempt
-          in: query
-          required: true
-          description: The attempt number of the lease (`Job.attempts` from the lease response).
-          schema:
-            $ref: '#/components/schemas/LeaseAttempt'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobFailure'
       responses:
         '200':
-          description: The credential with its secret.
-          headers:
-            Cache-Control:
-              description: Always `no-store`.
-              schema:
-                type: string
+          description: The job after the failure (`queued` or `failed`).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/LeasedCredential'
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /worker/llm/chat/completions:
+    post:
+      tags: [Worker]
+      operationId: proxyChatCompletion
+      summary: Call the job's LLM through orrery
+      description: |
+        An OpenAI-compatible chat completion for a leased job
+        (docs/adr/0013): use `<orrery>/api/v1/worker/llm` as an
+        OpenAI-compatible client's base URL and the job key as its API key.
+        orrery decrypts the credential the job's grants name, sends the
+        request to the credential's base URL (with its extra headers) after
+        checking the egress policy, and answers with the provider's JSON
+        response as is. `model` defaults to the job's model and must equal
+        it; `stream` must be absent or false. The provider's token usage is
+        added to the job's `usage` and corrects the credential's
+        token bucket.
+
+        Retryable outcomes: 429 when the credential's rate limit has no
+        room for another call of this lease, or the provider answered 429
+        (with the provider's `Retry-After`); 502 when the provider
+        answered 5xx or could not be reached; 504 when it did not answer
+        in time. 422 when the provider refused the request otherwise (its
+        status in `details.provider_status`, never its body) or the
+        credential's base URL is refused by the egress policy: retrying
+        will not help.
+      security:
+        - JobKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatCompletionRequest'
+      responses:
+        '200':
+          description: The provider's response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonObject'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          description: The request is larger than 4 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: The provider refused the request, or the egress policy refused its base URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '502':
+          description: The provider answered 5xx, or could not be reached or read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The provider did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
 components:
   securitySchemes:
@@ -2227,7 +2436,11 @@ components:
     WorkerToken:
       type: http
       scheme: bearer
-      description: The worker token (`ORRERY_WORKER_TOKEN`), for the worker API only.
+      description: A worker token (`orrw_<id>_<secret>`, from `orrery admin create-worker-token`), for the worker API only.
+    JobKey:
+      type: http
+      scheme: bearer
+      description: A leased job's `job_key` (`orrj_...`), valid while its lease is current.
 
   parameters:
     WorkspaceHeader:
@@ -4182,6 +4395,12 @@ components:
           description: Non-secret request headers.
           additionalProperties:
             type: string
+        requests_per_minute:
+          type: [integer, 'null']
+          description: The rate limit of calls with this credential; null for none.
+        tokens_per_minute:
+          type: [integer, 'null']
+          description: The rate limit of tokens per model with this credential; null for none.
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -4202,12 +4421,26 @@ components:
         base_url:
           type: string
           format: uri
+          description: |
+            The OpenAI-compatible API root (requests go to
+            `<base_url>/chat/completions`): `https://` without user info,
+            query or fragment, at most 2,048 bytes (`http://` only in local
+            mode for a host of `ORRERY_LLM_ALLOWED_HOSTS`). Its addresses are
+            checked by the egress policy at every call (docs/adr/0013).
         default_model:
           type: string
+          minLength: 1
+          maxLength: 256
         extra_headers:
-          type: object
-          additionalProperties:
-            type: string
+          $ref: '#/components/schemas/ExtraHeaders'
+        requests_per_minute:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000
+        tokens_per_minute:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000000
         api_key:
           type: string
           writeOnly: true
@@ -4224,15 +4457,57 @@ components:
           format: uri
         default_model:
           type: [string, 'null']
+          minLength: 1
+          maxLength: 256
         extra_headers:
-          type: object
-          additionalProperties:
-            type: string
+          $ref: '#/components/schemas/ExtraHeaders'
+        requests_per_minute:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000
+        tokens_per_minute:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000000
         api_key:
           type: string
           writeOnly: true
           minLength: 1
           description: A new secret (rotation). Write-only; never returned.
+    ExtraHeaders:
+      type: object
+      description: |
+        Non-secret headers sent with every call: at most 32, names of 1 to
+        128 token characters, values of at most 4,096 visible ASCII
+        characters. Headers that carry credentials or control the
+        connection (`Authorization`, `Proxy-Authorization`, `Cookie`,
+        `Host`, `Content-Length`, `Content-Type`, `Transfer-Encoding`,
+        `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`,
+        `Proxy-Connection`, `Expect`, and every `X-Api-Key`, `Api-Key` or
+        `X-Forwarded-*` header) are refused (400): the secret is the
+        credential's `api_key`.
+      maxProperties: 32
+      additionalProperties:
+        type: string
+        maxLength: 4096
+    CredentialTest:
+      type: object
+      properties:
+        model:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Model to test; defaults to the credential's default model (400 when it has none).
+        through_worker:
+          type: boolean
+          default: false
+          description: Test through a worker (a `credential_check` job) instead of from this process.
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 4096
+          default: 16
+          description: The completion's token limit, which is also the job's estimated usage beyond its prompt.
     CredentialTestResult:
       type: object
       required: [ok]
@@ -4245,7 +4520,10 @@ components:
           type: [number, 'null']
         error:
           type: [string, 'null']
-          description: Provider error message, with secrets redacted.
+          description: What failed (a category and the provider's status), never the provider's message or a secret.
+        provider_status:
+          type: [integer, 'null']
+          description: The provider's HTTP status, when it answered.
 
     ApiKey:
       type: object
@@ -4379,8 +4657,86 @@ components:
 
     JobKind:
       type: string
-      enum: [evaluate_run, run_experiment_target]
-      description: More kinds are added over time; workers must ignore kinds they do not know by not requesting them.
+      enum: [evaluate_run, run_experiment_target, credential_check]
+      description: More kinds are added over time; workers lease only the kinds they name, so a worker never sees a kind it does not know.
+    JobStatus:
+      type: string
+      enum: [queued, leased, succeeded, failed, cancelled]
+    JobPriority:
+      type: string
+      enum: [interactive, experiment, backfill]
+      description: 'The priority class: within a workspace, every eligible `interactive` job (online rules, credential checks) is leased before any `experiment` job, and those before any `backfill` job.'
+    JobUsage:
+      type: object
+      required: [prompt_tokens, completion_tokens, llm_calls]
+      description: What the job's calls through the LLM proxy used, over all its attempts.
+      properties:
+        prompt_tokens:
+          type: integer
+          minimum: 0
+        completion_tokens:
+          type: integer
+          minimum: 0
+        llm_calls:
+          type: integer
+          minimum: 0
+    Job:
+      type: object
+      required: [id, workspace_id, kind, payload, status, priority, attempts, max_attempts, run_after, idempotency_key, usage, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        workspace_id:
+          $ref: '#/components/schemas/Uuid'
+        kind:
+          $ref: '#/components/schemas/JobKind'
+        payload:
+          $ref: '#/components/schemas/JsonObject'
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        priority:
+          $ref: '#/components/schemas/JobPriority'
+        attempts:
+          type: integer
+          minimum: 0
+          description: Leases so far. In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and fail calls (send it back as `attempt`).
+        max_attempts:
+          type: integer
+          minimum: 1
+        run_after:
+          $ref: '#/components/schemas/Timestamp'
+        locked_until:
+          $ref: '#/components/schemas/NullableTimestamp'
+        idempotency_key:
+          type: string
+        last_error:
+          type: [string, 'null']
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/JsonObject'
+            - type: 'null'
+        usage:
+          $ref: '#/components/schemas/JobUsage'
+        rule_id:
+          $ref: '#/components/schemas/NullableUuid'
+        experiment_id:
+          $ref: '#/components/schemas/NullableUuid'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        finished_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+    JobPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Job'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
     LeaseRequest:
       type: object
       required: [worker_id, kinds]
@@ -4388,9 +4744,13 @@ components:
         worker_id:
           type: string
           minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:@/-]+$'
+          description: The worker process (for example `<host>-<pid>`); unique among the processes that share a worker token.
         kinds:
           type: array
           minItems: 1
+          maxItems: 32
           items:
             $ref: '#/components/schemas/JobKind'
         max_jobs:
@@ -4408,36 +4768,27 @@ components:
           minimum: 10
           maximum: 600
           default: 60
-    Job:
-      type: object
-      required: [id, workspace_id, kind, payload, status, attempts, max_attempts]
-      properties:
-        id:
-          $ref: '#/components/schemas/Uuid'
-        workspace_id:
-          $ref: '#/components/schemas/Uuid'
-        kind:
-          $ref: '#/components/schemas/JobKind'
-        payload:
-          $ref: '#/components/schemas/JsonObject'
-        status:
-          type: string
-          enum: [queued, leased, succeeded, failed, cancelled]
-        attempts:
-          type: integer
-          description: Attempts so far. In a lease response this is the lease's attempt number, which fences the worker's heartbeat, complete and credential calls (send it back as `attempt`).
-        max_attempts:
-          type: integer
-        locked_until:
-          $ref: '#/components/schemas/NullableTimestamp'
-        idempotency_key:
-          type: string
-        last_error:
-          type: [string, 'null']
     LeaseAttempt:
       type: integer
       minimum: 1
       description: The attempt number of a lease. One worker can hold up to 32 leases and can lease the same job again after its lease expired, so the worker id alone does not identify a lease.
+    LeaseHeartbeat:
+      type: object
+      required: [worker_id, attempt]
+      properties:
+        worker_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The worker holding the lease.
+        attempt:
+          $ref: '#/components/schemas/LeaseAttempt'
+        extend_seconds:
+          type: integer
+          minimum: 10
+          maximum: 600
+          default: 60
+          description: New lease length from now.
     LeasedJob:
       description: A job in a lease response.
       allOf:
@@ -4449,10 +4800,10 @@ components:
               type: string
               readOnly: true
               description: |
-                The job key (`orrj_...`): a signed token naming the workspace,
-                job, attempt and expiry, accepted as `x-api-key` for this job's
-                reads and writes until the lease ends (see Job keys). Keep it
-                in memory only; never log or trace it.
+                The job key (`orrj_<job id>_<attempt>_<secret>`), accepted
+                for this job's reads and writes and for the LLM proxy until
+                the lease ends (see Job keys). Keep it in memory only; never
+                log or trace it.
     EvaluateRunResult:
       type: object
       description: Result of an `evaluate_run` job.
@@ -4477,55 +4828,71 @@ components:
         run_id:
           description: The target's root run, carrying `reference_example_id`.
           $ref: '#/components/schemas/Uuid'
+    CredentialCheckResult:
+      type: object
+      description: Result of a `credential_check` job.
+      required: [ok, model, latency_ms]
+      properties:
+        ok:
+          type: boolean
+        model:
+          type: string
+        latency_ms:
+          type: number
+          minimum: 0
     JobCompletion:
       type: object
-      required: [worker_id, attempt, outcome]
+      required: [worker_id, attempt, result]
       properties:
         worker_id:
           type: string
+          minLength: 1
+          maxLength: 128
         attempt:
           $ref: '#/components/schemas/LeaseAttempt'
-        outcome:
-          type: string
-          enum: [succeeded, failed, retry]
-          description: '`retry` reschedules with backoff (or after `retry_after_seconds`); `failed` is final.'
         result:
-          description: Required with `succeeded`; its shape follows the job's kind.
+          description: The job's result (at most 64 KiB of JSON); its shape follows the job's kind.
           oneOf:
             - $ref: '#/components/schemas/EvaluateRunResult'
             - $ref: '#/components/schemas/RunExperimentTargetResult'
+            - $ref: '#/components/schemas/CredentialCheckResult'
+    JobFailure:
+      type: object
+      required: [worker_id, attempt, error, retryable]
+      properties:
+        worker_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        attempt:
+          $ref: '#/components/schemas/LeaseAttempt'
         error:
           type: string
-          description: Error message, with secrets redacted.
+          minLength: 1
+          maxLength: 2048
+          description: What failed, with no secret and no payload content (kept as the job's `last_error`).
+        retryable:
+          type: boolean
+          description: Whether another attempt may succeed (a provider 429 or 5xx, a timeout, a shutdown).
         retry_after_seconds:
           type: integer
           minimum: 0
-          description: A provider's Retry-After, honored for rescheduling.
-        usage:
-          type: object
-          description: Actual token usage, used to correct the rate-limit buckets.
-          properties:
-            prompt_tokens:
-              type: integer
-              minimum: 0
-            completion_tokens:
-              type: integer
-              minimum: 0
-    LeasedCredential:
+          maximum: 3600
+          description: A provider's `Retry-After`, honored when the job is queued again.
+    ChatCompletionRequest:
       type: object
-      required: [credential_id, base_url, api_key]
+      required: [messages]
+      description: An OpenAI chat completion request; fields other than `model` and `stream` are sent to the provider as they are.
       properties:
-        credential_id:
-          $ref: '#/components/schemas/Uuid'
-        base_url:
+        model:
           type: string
-          format: uri
-        default_model:
-          type: [string, 'null']
-        extra_headers:
-          type: object
-          additionalProperties:
-            type: string
-        api_key:
-          type: string
-          description: The decrypted provider secret. Keep in memory only; never log, trace or persist.
+          description: Must be the job's model; defaults to it.
+        messages:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/JsonObject'
+        stream:
+          type: boolean
+          enum: [false]
+      additionalProperties: true

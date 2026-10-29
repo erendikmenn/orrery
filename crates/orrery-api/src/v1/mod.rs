@@ -186,10 +186,15 @@ fn table() -> Routes {
         .serve(delete, "/api-keys/{api_key_id}", api_keys::revoke)
         .serve(get, "/model-prices", model_prices::list)
         .serve(post, "/model-prices", model_prices::create)
+        .later(get, "/jobs")
+        .later(get, "/jobs/{job_id}")
+        .later(post, "/jobs/{job_id}/retry")
+        .later(post, "/jobs/{job_id}/cancel")
         .later(post, "/worker/jobs/lease")
         .later(post, "/worker/jobs/{job_id}/heartbeat")
         .later(post, "/worker/jobs/{job_id}/complete")
-        .later(get, "/worker/jobs/{job_id}/credential")
+        .later(post, "/worker/jobs/{job_id}/fail")
+        .later(post, "/worker/llm/chat/completions")
 }
 
 /// The dataset and example operations.
