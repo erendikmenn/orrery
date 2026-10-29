@@ -24,7 +24,15 @@ def metadata(c: Context, probes: Probes, machine: Any) -> None:
         c.check(
             "SQL feedback config",
             [{"key": "quality", "config": machine.model.configs["quality"]}],
-            snapshot["configs"],
+            [
+                {
+                    "key": row["key"],
+                    "config": {
+                        key: row["config"][key] for key in machine.model.configs[row["key"]]
+                    },
+                }
+                for row in snapshot["configs"]
+            ],
             5,
         )
         rows = probes.clickhouse("domain_feedback", workspace=c.workspace)

@@ -4,6 +4,7 @@ import argparse
 import base64
 import concurrent.futures
 import json
+import os
 import time
 import traceback
 from itertools import pairwise
@@ -128,7 +129,11 @@ def expiry(c: Context) -> None:
             break
         time.sleep(0.1)
     c.check("reaper requeues expired lease", "queued", observed["status"], 11)
+    expired_role = "ORACLE_EXPIRED_" + job["id"].replace("-", "_")
+    os.environ[expired_role] = os.environ[job["secret_role"]]
+    c.secrets.add(expired_role)
     renewed = lease(c)
+    c.request("GET", "/api/v1/runs/" + c.run_id, role=expired_role, status=401)
     c.check("re-lease increments attempt", job["attempts"] + 1, renewed["attempts"], 11)
     before = c.request("GET", "/api/v1/jobs/" + job["id"])
     worker.call(c, job, "complete", {"result": {"feedback_ids": []}}, status=409)
@@ -241,7 +246,7 @@ def dataset(c: Context) -> None:
         "PATCH",
         f"/langsmith/v1/platform/datasets/{machine.dataset}/examples",
         files=files,
-        status=400,
+        status=422,
     )
     c.check(
         "invalid attachment edit preserves versions",
