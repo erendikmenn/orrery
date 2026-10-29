@@ -81,7 +81,8 @@ outcome is known:
 - a **target error**, which another attempt would repeat (a template
   variable the example does not have, a provider that refused the request:
   a 422 from the proxy naming the provider's status): the root and the
-  call with the error; the job completes with `{"run_id", "error"}`. The
+  call with the error; the job completes with `{"run_id", "error"}`. Missing template variables
+  are detected before any provider call; they are non-retryable target results. The
   item has a result, an errored run, as in the SDK's `evaluate()`, and
   its evaluators run on it;
 - a **transient failure** (a provider 429 or 5xx, a timeout, orrery
@@ -124,7 +125,8 @@ are 409 for an experiment of the SDK.
 **Rules and evaluator origins.** The runner's experiments are experiments
 like the SDK's: dataset rules scan them and their target runs. A directly
 attached evaluator and a dataset rule using the same evaluator are
-independent requests: both run and both write feedback, with their own
+independent requests (campaign decision D8): both run and both write feedback,
+with distinct deterministic feedback IDs and their own
 idempotency keys and origin metadata. Direct attachments pin a revision;
 rules retain their own revision, filter, sampling and timing policy.
 Silently deduplicating them would discard one of those policies. Only

@@ -2058,7 +2058,12 @@ paths:
         Stores each rubric score as feedback (source type `app`, with the
         queue and item ids in the source metadata) on the item's run or
         thread, and marks the item completed or skipped. Required rubric keys
-        must be present unless the item is skipped.
+        must be present with valid typed answers unless the item is skipped.
+        Each item accepts one submission; completed or skipped items return
+        409 on repeat submissions without changing feedback or examples.
+        Validation failures commit no feedback, example or item-state writes.
+        An optional example and the item state commit together; interrupted
+        external feedback writes use deterministic IDs on a pending-item retry.
       requestBody:
         required: true
         content:
@@ -4171,6 +4176,11 @@ components:
         content:
           type: string
     ExperimentCreate:
+      description: |
+        Missing target template variables produce a non-retryable errored
+        target run/result without calling the provider. Direct runner and
+        rule evaluations are independent and have distinct deterministic
+        feedback identities and trigger provenance.
       type: object
       required: [dataset_id, target]
       properties:
@@ -5144,12 +5154,16 @@ components:
                 type: string
               correction:
                 description: Any JSON value.
+        add_to_dataset:
+          type: boolean
+          default: false
+          description: Explicitly opt in to copying, using add_to_dataset_id or the queue default. Missing both destinations is 400.
         add_to_dataset_id:
           description: |
-            Also copy the run to this dataset after committing its review.
-            A copy failure leaves the review completed; retrying the same
-            submission retries the copy with a deterministic example id.
-            Only completed run items can be copied.
+            Explicitly opt in to copying the run to this dataset. Overrides
+            the queue default. The example and review state commit together;
+            a repeat submission returns 409. Only completed run items can
+            be copied. A queue default alone never requests a copy.
           $ref: '#/components/schemas/Uuid'
 
     ProviderCredential:

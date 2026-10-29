@@ -704,7 +704,10 @@ sequenceDiagram
 ### 5.5 Offline experiment
 
 An experiment is a tracing project linked to a dataset version; its root runs
-carry `reference_example_id`.
+carry `reference_example_id`. A missing target template variable produces a
+non-retryable errored target run/result without a provider call. Direct runner
+and rule evaluations remain independent, with distinct deterministic feedback
+IDs and trigger provenance (ADR 0017).
 
 ```mermaid
 sequenceDiagram
@@ -1956,3 +1959,14 @@ Collected from the sections above:
 
 Decisions are recorded as ADRs under `docs/adr/`; the
 [ADR index](adr/README.md) lists them with their status.
+
+### Annotation submission acceptance (campaign D8)
+
+An annotation item accepts one completed or skipped submission; subsequent
+submissions return 409 without changing feedback or examples. Required rubric
+answers and copy inputs are validated before feedback writes. Dataset copying
+requires explicit opt-in; the queue default only selects a destination after
+opt-in. The example revision and item state commit together, while deterministic
+feedback IDs permit retry after interrupted external archive/trace-store writes.
+See [ADR 0018](adr/0018-annotation-queue-reservations-and-reviews.md) for lock order
+and recovery semantics. Queue deletion preserves accepted feedback.

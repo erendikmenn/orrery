@@ -62,9 +62,10 @@ time) or thread (`project_id`, `thread_id`: thread feedback, data model
 10), checked against the key's feedback config like any feedback, with
 `source_metadata` `{"queue_id", "item_id"}` and a deterministic id
 (UUIDv5 of `annotation:{queue}:{item}/{key}` in the namespace of job
-outputs), so submitting an item again corrects its review instead of
-adding to it. Supplied keys are upserts; previously submitted optional keys
-remain unless their feedback is explicitly deleted. A skipped item accepts no
+outputs). Under accepted campaign decision D8, an item accepts one
+submission: completed and skipped items return 409 on every subsequent
+submission, even an identical retry. Corrections use the feedback API.
+Deterministic IDs permit recovery from an interrupted, uncommitted submission. A skipped item accepts no
 scores. A submission locks the queue and item rows, checks the reservation
 and validates the whole review before writing any feedback. It holds those
 locks across the bounded feedback write, preventing a second reviewer
@@ -79,14 +80,28 @@ same transaction (ADR 0025). Reusing the connection avoids exhausting a
 single-connection pool while keeping first-write identity stable across
 native, LangSmith, multipart and annotation writers.
 
-Optional copying runs after the review transaction commits. Its UUIDv5
-includes queue, item and destination dataset. A copy failure can leave a
-completed review; retrying the same submission retries the copy without
-duplicating feedback or examples. An existing copy is preserved. A run item can also become an example
-of a dataset (`add_to_dataset_id`,
-the run's inputs and outputs, as `examples/from-runs` copies them).
-`default_dataset_id` is a reviewer UI hint, never an implicit copy request.
-Skipping an already-reviewed item preserves its existing feedback.
+Optional copying and the review state must commit in one Postgres transaction.
+Prepare source IO/attachments and validate every answer before feedback writes;
+write the example revision on the held connection, then archive/write feedback
+and mark the item before committing. On validation failure, no feedback,
+example or review state is committed; prepared unreferenced blobs are discarded
+best effort (the orphan sweep handles crashes). A failure after an external
+archive/ClickHouse write can leave deterministic feedback while the metadata
+transaction rolls back; retrying a still-pending item converges on those IDs.
+An ambiguous commit is resolved by reading the item: a committed item rejects
+resubmission with 409 and already has its example. Never delete uploaded blobs
+on an ambiguous commit, because a committed revision may reference them.
+
+The example UUIDv5 includes queue, item and destination dataset. A caller opts
+in with `add_to_dataset_id`, or `add_to_dataset: true` to use the queue default.
+A default alone never creates an example. An explicit destination wins; opting
+in without either destination is 400. Only completed run items can be copied.
+The queue and item are locked before the destination dataset, then feedback
+configs and feedback-ID stripes; all metadata work reuses one connection.
+
+This D8 amendment replaces post-commit copying and correction by resubmission:
+rejecting repeats while retaining that older copy protocol would strand failed
+copies without a recovery path. Previously accepted reviews remain terminal.
 
 **Bounds.** Queue settings and rubric encode to at most 64 KiB of JSON,
 with at most 100 rubric keys. Names and reviewers are 1–256 UTF-8 bytes;
