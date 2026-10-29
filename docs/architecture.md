@@ -1997,3 +1997,11 @@ opt-in. The example revision and item state commit together, while deterministic
 feedback IDs permit retry after interrupted external archive/trace-store writes.
 See [ADR 0018](adr/0018-annotation-queue-reservations-and-reviews.md) for lock order
 and recovery semantics. Queue deletion preserves accepted feedback.
+
+### Portable quantile aggregation
+
+Project and experiment quantiles adopt the bounded bottom-8,192 SHA-256
+full-identity sample and R7 interpolation in [data-model §13](contracts/data-model.md#13-portable-quantile-sampling-v1).
+[ADR 0027](adr/0027-portable-quantile-sampling.md) records the compatibility
+boundary and rollout verification requirements. This changes read-time
+aggregates, not stored events or replay mappings.

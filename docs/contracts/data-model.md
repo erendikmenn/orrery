@@ -1218,3 +1218,26 @@ an agent-termination guarantee. Scheduler grace determines eligibility, while
 cadence, backlog and provider scheduling determine actual execution latency.
 [ADR 0026](../adr/0026-domain-time-authority.md) defines clock skew and explicit
 backfill recovery for writes delayed beyond both scheduler cursors.
+
+## 13. Portable quantile sampling v1
+
+Project statistics and experiment latency aggregates use
+`orrery/quantile-sample/v1`. For each metric, take eligible non-null measurements
+of the selected merged runs. Keep all observations through 8,192; above that
+keep the 8,192 smallest `(SHA-256 digest, identity bytes)` pairs. The digest
+input is ASCII `orrery/quantile-sample/v1`, NUL, ASCII metric name
+(`latency_ms` or `first_token_ms`), NUL, then identity bytes: workspace, project,
+trace and run UUIDs (16 bytes each in network order), followed by signed i64
+start time in big-endian Unix microseconds. Digest bytes compare unsigned
+lexicographically; identity bytes break digest ties. Sample each metric
+independently. Selection is independent of value, arrival order, partitions
+and query-plan parallelism.
+
+Sort the sampled measurement values numerically. For quantile probability p,
+R7 interpolation uses h=(n−1)p, i=floor(h), and
+`value[i] + (h−i)*(value[min(i+1,n−1)]−value[i])`; n=1 returns its value,
+n=0 returns null. Latency p50/p99 share their sample. Totals compute their own
+sample across the selected range, not an aggregate of bucket percentiles.
+This accepted change replaces the prior ClickHouse-specific deterministic
+reservoir at rollout; existing events and archive mappings do not change.
+See [ADR 0027](../adr/0027-portable-quantile-sampling.md).

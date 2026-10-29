@@ -3710,10 +3710,10 @@ components:
         latency_p50_ms:
           type: [number, 'null']
           description: >-
-            Median latency of the counted runs, linearly interpolated.
-            Exact up to 8,192 runs; above that, an estimate over a sample
-            of 8,192 of them chosen by a hash of the run id, so the same
-            runs always give the same value.
+            Median latency of the counted runs using R7 interpolation.
+            Exact through 8,192 non-null observations; above that use the
+            bottom-8,192 SHA-256 full-identity sample defined by
+            orrery/quantile-sample/v1 in docs/contracts/data-model.md section 13.
         latency_p99_ms:
           type: [number, 'null']
           description: >-
@@ -4297,7 +4297,7 @@ components:
           description: error_count / run_count; null without runs.
         latency_p50_ms:
           type: [number, 'null']
-          description: Over the ended root runs counted (deterministic sample of 8,192 above that many).
+          description: Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation (data-model.md section 13).
         latency_p99_ms:
           type: [number, 'null']
         prompt_tokens:

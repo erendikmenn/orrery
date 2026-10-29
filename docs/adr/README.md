@@ -40,6 +40,8 @@ current design as a whole is described in
 | [0025](0025-run-identity-and-trace-forest.md) | Select conflicting identities and render deterministic trace forests | Accepted |
 | [0026](0026-domain-time-authority.md) | Separate time authority, eligibility and scheduling latency | Accepted |
 
+| [0027](0027-portable-quantile-sampling.md) | Portable quantile sampling | Accepted |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next
