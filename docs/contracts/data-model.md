@@ -1088,9 +1088,14 @@ experiment (as in LangSmith, which locates runs by the same fields).
   naming the evaluator (`id`, `revision`, `name`), the job and the rule,
   and `extra.error: true` with the message as comment for an evaluator
   error. A rule samples run `r` when the first 8 bytes of
-  `SHA-256("orrery/rule-sample/v1" ‖ rule id ‖ r)` (ids as their 16
-  bytes), read as a big-endian integer and divided by 2^64, are below its
-  sampling rate; its jobs' idempotency key is
+  `SHA-256("orrery/rule-sample/v1" ‖ rule id ‖ r)` (ASCII domain with no
+  delimiter, then each UUID as 16 network-order bytes, rule before run), read
+  as a big-endian u64, converted to IEEE-754 binary64 with round-to-nearest
+  ties-to-even, then divided by binary64 2^64, are strictly below its
+  binary64 sampling rate. Equality is not selected; rate 1 always selects,
+  rate 0 selects none (configuration requires `(0,1]`). This is sampling v1:
+  an integer-threshold alternative requires a new version. Fixed independent
+  vectors are in [rule-sampling-v1.json](rule-sampling-v1.json); its jobs' idempotency key is
   `rule:{rule_id}:run:{run_id}:evaluator:{evaluator_id}`.
 - **Experiment aggregates** (computed in ClickHouse over every start time
   a run of the experiment can have, as LangSmith session stats are):
