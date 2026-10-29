@@ -490,9 +490,11 @@ sequenceDiagram
   LangSmith does. Both lookups are cached per process for 60 s. A project
   deleted or renamed through the process that ingests (always so in the
   `all` role) is forgotten at once, so runs sent right after go to a new
-  project of that name; one deleted through another process (a split
-  deployment) can keep receiving runs in an `ingest` process for up to
-  60 s.
+  project of that name; one deleted or renamed through another process (a
+  split deployment) is forgotten when that change's notification arrives
+  (`orrery_cache`, below), within milliseconds; only a missed
+  notification leaves the 60 s bound, and a listener that reconnects
+  forgets every cached lookup.
 - **Feedback parts** (`feedback.{id}`) in multipart requests are checked
   against their keys' feedback configs, filed under their runs (the
   request's own runs first) and written to `feedback_v2` with the
@@ -1105,9 +1107,13 @@ CDLA-Permissive-2.0 `webpki-roots`.
   learns nothing about the key.
 - **Key lookups are cached** per process by prefix for 10 seconds (records
   only, never presented keys, so a wrong secret is still refused), keeping
-  Postgres off the ingest hot path. A key revoked through another process
-  therefore keeps working there for up to 10 seconds; the process that
-  revokes it forgets it at once. A key's `last_used_at` is written in the
+  Postgres off the ingest hot path. The process that revokes a key (or
+  changes its expiry) forgets it at once, and every other process when
+  the notification of migration 0013's trigger arrives (`orrery_cache`:
+  `api_key:<prefix>`, `worker_token:<prefix>` for worker tokens), within
+  milliseconds; only a missed notification lets a revoked key work for up
+  to the 10 seconds, and a listener that reconnects forgets every cached
+  record. A key's `last_used_at` is written in the
   background at most once a minute per process. An unreachable Postgres is
   answered with 503 (retryable), never 401.
 - **Scope enforcement:** authentication yields a `WorkspaceScope` value, and the

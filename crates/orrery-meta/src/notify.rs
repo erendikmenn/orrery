@@ -7,6 +7,9 @@
 //!
 //! - [`JOBS_CHANNEL`]: a job of a kind became eligible (migration 0010's
 //!   trigger), which wakes the leases waiting for that kind.
+//! - [`CACHE_CHANNEL`]: a project was renamed or deleted, or an API key or
+//!   worker token revoked (migration 0013's triggers), which the caches
+//!   of every process forget.
 //!
 //! Notifications are not durable: while the connection is down they are
 //! lost, and a slow subscriber may miss some. Both are reported as
@@ -17,6 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use orrery_core::ids::{ProjectId, WorkspaceId};
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio::sync::{Notify, broadcast};
@@ -24,6 +28,10 @@ use tokio::task::JoinHandle;
 
 /// The channel of eligible jobs; the payload is the job's kind.
 pub const JOBS_CHANNEL: &str = "orrery_jobs";
+
+/// The channel of cached records that changed: `project:<workspace
+/// id>:<project id>`, `api_key:<prefix>` or `worker_token:<prefix>`.
+pub const CACHE_CHANNEL: &str = "orrery_cache";
 
 /// How many notices a subscriber may fall behind before it gets
 /// [`Notice::Lost`].
@@ -42,6 +50,23 @@ pub enum Notice {
         /// The job's kind.
         kind: String,
     },
+    /// A project was renamed or deleted: forget what was cached about it.
+    Project {
+        /// Its workspace.
+        workspace_id: WorkspaceId,
+        /// The project.
+        project_id: ProjectId,
+    },
+    /// An API key was revoked, its expiry changed, or it was deleted.
+    ApiKey {
+        /// The key's prefix (not secret).
+        prefix: String,
+    },
+    /// A worker token was revoked or deleted.
+    WorkerToken {
+        /// The token's prefix (not secret).
+        prefix: String,
+    },
     /// Notifications may have been missed (the listener reconnected, or
     /// this subscriber fell behind): refresh whatever they would have
     /// told.
@@ -56,8 +81,31 @@ impl Notice {
             JOBS_CHANNEL => Some(Self::Job {
                 kind: payload.to_owned(),
             }),
+            CACHE_CHANNEL => Some(Self::parse_cache(payload)),
             _ => None,
         }
+    }
+
+    /// A cache notice; one this version does not understand is reported
+    /// as [`Notice::Lost`], so the caches forget too much, never too
+    /// little.
+    fn parse_cache(payload: &str) -> Self {
+        let notice = match payload.split_once(':') {
+            Some(("project", ids)) => ids.split_once(':').and_then(|(workspace, project)| {
+                Some(Self::Project {
+                    workspace_id: workspace.parse().ok()?,
+                    project_id: project.parse().ok()?,
+                })
+            }),
+            Some(("api_key", prefix)) if !prefix.is_empty() => Some(Self::ApiKey {
+                prefix: prefix.to_owned(),
+            }),
+            Some(("worker_token", prefix)) if !prefix.is_empty() => Some(Self::WorkerToken {
+                prefix: prefix.to_owned(),
+            }),
+            _ => None,
+        };
+        notice.unwrap_or(Self::Lost)
     }
 }
 
@@ -113,7 +161,7 @@ async fn listen(pool: PgPool, sender: broadcast::Sender<Notice>, stop: Arc<Notif
     loop {
         let session = async {
             let mut listener = PgListener::connect_with(&pool).await?;
-            listener.listen_all([JOBS_CHANNEL]).await?;
+            listener.listen_all([JOBS_CHANNEL, CACHE_CHANNEL]).await?;
             Ok::<_, sqlx::Error>(listener)
         };
         let mut listener = tokio::select! {
@@ -183,5 +231,34 @@ mod tests {
             })
         );
         assert_eq!(Notice::parse("other", "x"), None);
+    }
+
+    #[test]
+    fn cache_notices_name_what_changed() {
+        let workspace = WorkspaceId::new_v7();
+        let project = ProjectId::new_v7();
+        assert_eq!(
+            Notice::parse(CACHE_CHANNEL, &format!("project:{workspace}:{project}")),
+            Some(Notice::Project {
+                workspace_id: workspace,
+                project_id: project
+            })
+        );
+        assert_eq!(
+            Notice::parse(CACHE_CHANNEL, "api_key:orr_abcdefghijkl"),
+            Some(Notice::ApiKey {
+                prefix: "orr_abcdefghijkl".to_owned()
+            })
+        );
+        assert_eq!(
+            Notice::parse(CACHE_CHANNEL, "worker_token:orrw_abcdefghijkl"),
+            Some(Notice::WorkerToken {
+                prefix: "orrw_abcdefghijkl".to_owned()
+            })
+        );
+        // What this version cannot read makes every cache forget.
+        for unknown in ["project:x:y", "api_key:", "dataset:1", "garbage"] {
+            assert_eq!(Notice::parse(CACHE_CHANNEL, unknown), Some(Notice::Lost));
+        }
     }
 }

@@ -511,8 +511,9 @@ operations without `trace_id`/`dotted_order` (manual `create_run` /
   NUL (a project name is indexed text) invalidates its operation. Lookups
   of both kinds are cached per process for 60 s; deleting or renaming a
   project forgets it at once in the process that served the request
-  (always the ingesting one in the `all` role), and within 60 s in other
-  processes.
+  (always the ingesting one in the `all` role), and in other processes
+  when the change's notification arrives (within milliseconds; within
+  60 s if it is missed).
 - The deferral queue lives in memory and is bounded (64 MiB of events): an
   update that does not fit is written to `default` at once, with the same
   warning and metric. Shutdown writes the queue (resolved updates to their

@@ -4,9 +4,11 @@
 //! `session_name` (created on first use, as LangSmith does). Both lookups
 //! are cached per process for [`ProjectResolver::ttl`], keeping Postgres
 //! off the ingest hot path. A project deleted or renamed through this
-//! process is forgotten at once ([`ProjectResolver::forget`]); one
-//! deleted through another process keeps receiving runs here for at most
-//! the TTL. The caches are bounded: when one is full it is emptied.
+//! process is forgotten at once ([`ProjectResolver::forget`]), and one
+//! changed through another process when that change's notification
+//! arrives (migration 0013); a missed notification makes the process
+//! forget everything ([`ProjectResolver::forget_all`]), and the TTL stays
+//! the bound. The caches are bounded: when one is full it is emptied.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -40,6 +42,12 @@ impl<K: std::hash::Hash + Eq> Cache<K> {
     fn remove_where(&self, mut doomed: impl FnMut(&K, ProjectId) -> bool) {
         if let Ok(mut entries) = self.entries.lock() {
             entries.retain(|key, (id, _)| !doomed(key, *id));
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
         }
     }
 
@@ -125,6 +133,13 @@ impl ProjectResolver {
         self.ids.remove_where(|key, _| *key == (workspace, id));
         self.names
             .remove_where(|(ws, _), cached| *ws == workspace && cached == id);
+    }
+
+    /// Forgets every cached lookup (after notifications may have been
+    /// missed).
+    pub fn forget_all(&self) {
+        self.ids.clear();
+        self.names.clear();
     }
 
     /// The workspace's `default` project, where runs without a project go.

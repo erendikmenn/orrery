@@ -562,6 +562,13 @@ impl Authenticator {
     pub fn forget_worker_token(&self, prefix: &str) {
         self.workers.forget(prefix);
     }
+
+    /// Forgets every cached key and token record (notifications may have
+    /// been missed).
+    pub fn forget_all(&self) {
+        self.keys.clear();
+        self.workers.clear();
+    }
 }
 
 /// The scope of an authenticated workspace: the one place in this crate

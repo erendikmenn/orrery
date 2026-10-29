@@ -6,6 +6,7 @@
 
 pub mod attachments;
 pub mod auth;
+pub mod caches;
 pub mod datasets;
 pub mod error;
 pub mod health;

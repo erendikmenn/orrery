@@ -3,8 +3,9 @@
 //! Every authenticated request needs its key's record; reading it from
 //! Postgres each time would put one query on every ingest request. Records
 //! are cached by prefix for a short time-to-live, which bounds how long a
-//! key revoked through another process keeps working (the process that
-//! revokes a key forgets it at once). Only records are cached, never
+//! key revoked through another process keeps working if its notification
+//! is missed (the process that revokes a key forgets it at once, and the
+//! others when the notification of migration 0013 arrives). Only records are cached, never
 //! presented keys, so a wrong secret is still rejected from the cache.
 //! The cache is bounded: when it is full, expired entries are dropped,
 //! and if that is not enough it starts over.
@@ -90,10 +91,17 @@ impl<R: Clone> KeyCache<R> {
         due
     }
 
-    /// Forgets `prefix` (after a revocation in this process).
+    /// Forgets `prefix` (after a revocation).
     pub(crate) fn forget(&self, prefix: &str) {
         if let Ok(mut entries) = self.entries.lock() {
             entries.remove(prefix);
+        }
+    }
+
+    /// Forgets every record (notifications may have been missed).
+    pub(crate) fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
         }
     }
 

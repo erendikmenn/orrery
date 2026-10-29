@@ -7,7 +7,8 @@
 //! `ORRERY_BOOTSTRAP_API_KEY` is set, local mode resolves its default
 //! workspace, and the archive writer starts, then LangSmith ingest in the
 //! roles that run it, the notification listener, which wakes the job
-//! queue's waiting leases, and in the `worker` and `all` roles the
+//! queue's waiting leases and keeps the caches in step with the other
+//! processes, and in the `worker` and `all` roles the
 //! periodic loops (the lease reaper, the queue depth). Shutdown first ends
 //! the queue's long polls, stops the loops, lets ingest write the updates
 //! it deferred, flushes the archive and trace writers together, then
@@ -133,6 +134,11 @@ impl App {
         // process's waiting leases.
         let notifications = Notifications::start(meta.pool().clone());
         tokio::spawn(state.queue().clone().follow(notifications.subscribe()));
+        // And make this process forget what other processes changed.
+        tokio::spawn(orrery_api::caches::follow_cache_notices(
+            state.clone(),
+            notifications.subscribe(),
+        ));
         let loops = matches!(config.role, Role::All | Role::Worker)
             .then(|| Loops::start(state.queue(), LoopConfig::default()));
         Ok(Self {

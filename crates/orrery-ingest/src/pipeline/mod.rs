@@ -41,7 +41,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::Stream;
 use orrery_blob::{ArchiveProtocol, ArchiveWriter, BlobStore};
-use orrery_core::ids::{ProjectId, RequestId, RunId, TraceId, WorkspaceScope};
+use orrery_core::ids::{ProjectId, RequestId, RunId, TraceId, WorkspaceId, WorkspaceScope};
 use orrery_core::job::{ProjectGrant, TraceGrant};
 use orrery_core::metrics::{IngestLabels, ProtocolLabels, gauge_value, metrics};
 use orrery_core::seq::SeqBlock;
@@ -326,6 +326,19 @@ impl Ingest {
     /// never land in the deleted project or under the old name.
     pub fn forget_project(&self, scope: &WorkspaceScope, project_id: ProjectId) {
         self.inner.projects.forget(scope.workspace_id(), project_id);
+    }
+
+    /// Forgets what this process cached about project `project_id` of
+    /// `workspace_id` when another process renamed or deleted it (a
+    /// [`orrery_meta::Notice::Project`]).
+    pub fn forget_notified_project(&self, workspace_id: WorkspaceId, project_id: ProjectId) {
+        self.inner.projects.forget(workspace_id, project_id);
+    }
+
+    /// Forgets every cached project lookup (notifications may have been
+    /// missed).
+    pub fn forget_all_projects(&self) {
+        self.inner.projects.forget_all();
     }
 
     /// Number of updates waiting for their run's project.
