@@ -725,15 +725,19 @@ does not require storage-level physical deduplication.
   - **Choice:** any workspace row wins over every global row; then the
     highest `priority`, the newest `valid_from`, the newest `created_at`,
     the greatest id.
-  - **Computation** (LangSmith's greedy rule): for each token type the
+  - **Computation** (LangSmith's greedy rule): visit priced detail keys in
+    ascending Unicode scalar order, independent of JSON object order. Overlapping
+    counts consume the remaining budget in that order, rather than adding tokens.
+    For each token type the
     row's `input_price_details` prices (`cache_read`, `cache_creation`,
     `audio`, …) and the event's `usage_details.input_token_details` counts,
     that count (at most the tokens still unpriced) at that price, then the
     remaining `prompt_tokens` at `input_usd_per_million`;
     `completion_tokens` likewise with `output_token_details` and
     `output_price_details` (`reasoning`, …). Prices are USD per million
-    tokens; each amount is exact and rounded to the nearest 1e-9 USD
-    (half up). `prompt_cost` is set when `prompt_tokens` is known,
+    tokens; round each detail amount and the residual separately to the nearest
+    1e-9 USD (half up), then sum the rounded components. A zero-price detail still
+    consumes its token count before later details or the residual. `prompt_cost` is set when `prompt_tokens` is known,
     `completion_cost` when `completion_tokens` is, and `total_cost` is the
     sum of the parts set; with only `total_tokens` known nothing is
     computed. Prices that change above a prompt size (tiers) are not
