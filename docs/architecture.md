@@ -122,7 +122,7 @@ with the core of LangSmith:
 
 ### Implementation status
 
-As of 2026-10-28. "Built" means implemented and covered by unit,
+As of 2026-10-29. "Built" means implemented and covered by unit,
 integration (real ClickHouse, Postgres, S3-compatible store) and, where
 the SDKs reach it, end-to-end tests.
 
@@ -136,17 +136,21 @@ the SDKs reach it, end-to-end tests.
 | Feedback: LangSmith `/feedback` and orrery's `/api/v1/feedback` (create, read, list, update, delete), feedback configs (`/api/v1/feedback-configs`) and the checks of feedback against them, feedback filters and stats on runs and projects | Built |
 | Datasets, versions, tags and examples: LangSmith's `/datasets` and `/examples` endpoints (the multipart platform endpoints with attachments and the legacy JSON ones), orrery's `/api/v1/datasets` (examples, versions, tags, examples from runs, example attachments) | Built |
 | Experiments: the SDK's `evaluate()` and `aevaluate()` end to end (sessions on a dataset version, the final PATCH, `evaluate()` on an existing experiment), orrery's `GET /api/v1/experiments`, `GET /api/v1/experiments/{id}` and `POST /api/v1/experiments/compare` with aggregates and a derived status | Built |
-| orrery's experiment runner (`POST /api/v1/experiments`) and the orrery-side LLM judge of contract test 6 | Planned (501): needs the job queue and the eval worker |
+| orrery's experiment runner (`POST /api/v1/experiments`) | Planned (501) |
+| The orrery-side LLM judge of contract test 6 (a dataset rule whose judge scores the runs of an SDK `evaluate()` experiment) | Built |
 | BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
 | `/api/v1/provider-credentials` (create, list, read, update and rotate, delete, test from this process or through a worker) and the LLM proxy (`/api/v1/worker/llm/chat/completions`) with the egress policy of `orrery-llm` | Built |
-| Evaluators, rules, annotation queues | Planned (501); Postgres schema built |
+| Evaluators (`/api/v1/evaluators`: LLM-as-judge and code, checked when written, versioned revisions, the dry run of `POST /evaluators/test`) and evaluator rules (`/api/v1/evaluator-rules`: project, dataset and experiment rules, sampling, grace periods, backfills, statistics; [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)) | Built |
+| Annotation queues | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
 | The `worker` role's loops: the lease reaper, the queue depth gauges and the orphaned-blob sweep (also in the `all` role) | Built |
-| The `worker` role's rule scheduler and experiment orchestration | Planned |
+| The `worker` role's rule scheduler (one leader under an advisory lock, fresh and settle scans, backfills held back by the queue's depth) | Built |
+| The `worker` role's experiment orchestration | Planned |
 | Local mode's supervised worker (`ORRERY_WORKER_COMMAND`: an ephemeral worker token, a scrubbed environment, restarts with backoff, the forwarded shutdown) | Built |
-| Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check` | Built |
-| The evaluator and runner job kinds of the worker (`evaluate_run`, `run_experiment_target`) | Planned |
+| Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check` and `evaluate_run` | Built |
+| The worker's `evaluate_run` (an LLM judge through the proxy, code in a sandboxed subprocess, the evaluator run tree in `evaluators`, deterministic feedback, error feedback) | Built |
+| The worker's `run_experiment_target` | Planned |
 | UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
 
@@ -658,9 +662,42 @@ sequenceDiagram
   a deterministic id derived from that key, so a retried job overwrites rather
   than duplicates.
 - The watermark is based on the server receive time (`last_received_at`,
-  read through the `runs_changed` view), not on client-reported end times, so
+  read through the `runs_changed_in` view), not on client-reported end times, so
   clock skew cannot hide runs, and each tick reads only the runs that changed
   ([data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)).
+- **As built** (`orrery-eval`, [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)):
+  a rule scans with two cursors over (`last_received_at`, start time,
+  run id): the **fresh** one up to `now - grace` (10 s by default) and
+  the **settle** one up to `now - max(grace, 120 s)`, which rescans the
+  same runs once more and catches the rows that became visible to reads
+  after the fresh cursor had passed their receive time (a slow write, an
+  update that waited for its run's create). A rule evaluates runs that
+  ended, match its filter (`is_root = true` without one) and were not
+  written by a job, sampled by the hash of
+  [data model 11](contracts/data-model.md#11-datasets-examples-and-experiments).
+  Pages of 500 runs are read, and each page's jobs are enqueued in the
+  transaction that moves its cursor, only when the cursor is still where
+  the page was read (the rule row locked): a restart resumes after the
+  last page and two schedulers enqueue a page once. One process leads
+  (a session-level advisory lock on a dedicated connection, checked
+  before every tick; the others retry every 5 s); a tick walks the
+  enabled rules, least recently scanned first, within 10 s, and adds a
+  page or two of each rule's backfill while it has fewer than 2,000
+  queued backfill jobs. Dataset rules scan the dataset's 1,000 newest
+  experiments in one read; a run's reference example (with the
+  experiment's dataset version) is the judge's `reference_outputs`.
+  Project rules' jobs are interactive, dataset and experiment rules'
+  experiment priority, backfills backfill priority.
+- The job names the evaluator revision it evaluates with; its key may
+  read that revision, the run and its example, write its evaluator run
+  tree into `evaluators` (the root starts at the job's first lease, so
+  every attempt names the same run identity) and the job's feedback on
+  the run (its `source_run_id` is that root), and call the judge's
+  model. Evaluator errors (a missing template value, an answer that
+  does not parse or fit, code that raised or ran out of time or memory,
+  a provider that refused) are error feedback on every key and fail the
+  job without a retry; transient failures retry, and on the last
+  attempt are error feedback too.
 
 ### 5.5 Offline experiment
 
@@ -1394,6 +1431,25 @@ backed by such measurements.
   The resulting feedback points at it with
   `source_run_id`, so the UI links from a score to the judge's reasoning and
   cost.
+- **As built** (`python/worker`: `orrery_worker.kinds.evaluate_run`,
+  `orrery_worker.evaluators`): templates follow
+  `docs/contracts/evaluator-templates.json`, which orrery-core and the
+  worker both test against; the judge asks for `response_format`
+  `json_schema` (strict, properties in the evaluator's order) and, when
+  the provider refuses it (422 naming its status), once more in JSON
+  mode with the schema in a last system message; a single surrounding
+  Markdown fence is stripped before parsing. A code evaluator runs in
+  `python -I` with an empty environment and a fresh temporary
+  directory, its limits lowered by the child itself before the source
+  runs (soft and hard: CPU seconds, address space, 16 MiB files, 64 open
+  files, no core dumps), its session killed after the wall-clock limit
+  plus 2 s, its result at most 1 MiB of JSON on stdout (its prints go to
+  stderr). The address-space limit is enforced on Linux (a test runs
+  there); macOS accepts it without enforcing it. The dry run (`POST /api/v1/evaluators/test`) runs a
+  stored evaluator or an unsaved definition (carried in the job as JSON
+  text, which `jsonb` would reorder) on one run through the queue at
+  interactive priority and returns the job with the feedback it would
+  have written, evaluator errors included; it writes none.
 - **The v1 code sandbox is not a security boundary.** It prevents accidents
   (credential leakage through the environment, runaway loops), not attacks.
   This is acceptable while orrery is private and code evaluators are written by
@@ -1699,6 +1755,17 @@ plus blob lifecycle rules).
   probability distribution (in `value` and `extra`), so calibration (ECE,
   reliability curves) can be computed later from feedback joined with human
   labels from annotation queues.
+- **How a decision evaluator plugs in**
+  ([ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)):
+  a `DecisionConfig` variant of `orrery_core::evaluator::EvaluatorConfig`
+  (its questions and the decision model, `feedback_keys` from the
+  questions), a migration allowing the kind in `evaluators` and
+  `evaluator_revisions`, a `DecisionProvider` grant and proxy beside the
+  LLM one if the provider is called through orrery, and a branch of the
+  worker's `evaluate_run` dispatch by kind that writes each question's
+  distribution as feedback (`value` and `extra`). Revisions, rules, the
+  scheduler, job payloads (which name the revision), the evaluator run
+  tree, deterministic feedback ids and error feedback stay as they are.
 - OpenInference's `DECISION` span kind maps to `run_type = "decision"`;
   `run_type` is an open string, so no schema change is needed.
 

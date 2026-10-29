@@ -1292,9 +1292,13 @@ JS SDK at the versions above and cover, against a real orrery:
    `get_test_results` itself is not called: it needs pandas, whose numpy
    dependency carries 0BSD, which the license policy (ADR 0009, ADR 0011)
    does not list; the test makes the reads it makes instead.
-   **Pending (next milestone):** the orrery-side judge, which needs the
-   job queue and the eval worker; the client-side judge covers the SDK
-   path meanwhile.
+   The orrery-side judge (`python/e2e/tests/test_online_evaluation.py`):
+   a dataset rule whose LLM judge (a provider credential holding the
+   OpenRouter key, called through the LLM proxy) scores the root runs of
+   an SDK `evaluate()` experiment with the examples' reference outputs;
+   its feedback points at a readable evaluator run in `evaluators`
+   (`feedback_source.metadata.__run`, the judge's call with tokens and
+   cost) and shows in `/api/v1/experiments/compare`.
 7. Distributed tracing: a child posted from a second process before its
    parent.
 8. `create_run(..., project_name="X")` followed by a batched

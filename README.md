@@ -106,6 +106,27 @@ curl -s http://127.0.0.1:8484/api/v1/provider-credentials/<id>/test \
 curl -s http://127.0.0.1:8484/api/v1/jobs/<job id>
 ```
 
+Evaluators run on the worker too: an LLM-as-judge through the proxy, or
+Python code in a sandboxed subprocess. A rule runs one on the runs of a
+project (or on every experiment of a dataset) as they arrive, sampled,
+and can backfill past runs; the feedback points at the evaluator's own
+run in the `evaluators` project, with its tokens and cost.
+
+```sh
+curl -s http://127.0.0.1:8484/api/v1/evaluators -H 'Content-Type: application/json' -d '{
+  "name": "correctness", "kind": "llm_judge", "provider_credential_id": "<id>",
+  "config": {"model": "anthropic/claude-haiku-5.5", "max_tokens": 200,
+    "messages": [{"role": "user", "content": "Q: {{inputs.question}}\nA: {{outputs.answer}}\nIs A correct?"}],
+    "output_schema": {"type": "object", "properties": {
+      "reasoning": {"type": "string"}, "correct": {"type": "boolean"}}},
+    "comment_field": "reasoning"}
+}'
+curl -s http://127.0.0.1:8484/api/v1/evaluator-rules -H 'Content-Type: application/json' -d '{
+  "name": "online correctness", "evaluator_id": "<id>", "target_kind": "project",
+  "project_id": "<project id>", "sampling_rate": 0.1
+}'
+```
+
 A worker on another machine or in a deployment needs a token from
 `orrery admin create-worker-token --name <name>` (`ORRERY_WORKER_URL`,
 `ORRERY_WORKER_TOKEN`; see [python/worker](python/worker/README.md)).
