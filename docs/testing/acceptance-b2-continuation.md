@@ -770,3 +770,18 @@ Python ruff check, ruff format --check and mypy: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 125 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 537 cases; `just registry`: passed.
+
+## Batch 27: independent event-ID derivation vectors
+
+One unit case compares literal UUIDv5 vectors computed separately with Python
+hashlib SHA-1 for operation indices 0, 1, 256 and u32::MAX. Wrong request IDs,
+little-endian indices and another namespace cannot produce the accepted result;
+the endpoint indices are distinct. No dependency was added.
+
+Newly both-polarity P0 criterion (1; cumulative 151): MRG-029.
+P0: 64 positive-only, 26 negative-only, 263 both, 55 none.
+P1 remains 100/22/61/106.
+Cargo fmt --all --check, workspace clippy --all-targets --locked with
+-D warnings, and cargo test --workspace --locked: passed.
+`just registry`: passed; registry tests: 27 passed.
+No product finding.
