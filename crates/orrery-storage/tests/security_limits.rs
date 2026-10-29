@@ -263,3 +263,299 @@ async fn lim048_heavy_query_concurrency_default_and_lowered() {
         db.drop().await;
     }
 }
+
+#[tokio::test]
+#[ignore = "needs isolated containers and 256 MiB allocation: just security limits"]
+async fn lim023_default_and_lowered_buffer_exact_accounting() {
+    use orrery_core::run::Payload;
+    use orrery_storage::StorageError;
+    for capacity in [256 * 1024 * 1024, 64 * 1024] {
+        let db = TestDb::with_writer(WriterConfig {
+            buffer_bytes: capacity,
+            max_batch_bytes: 1024 * 1024 * 1024,
+            flush_interval: Duration::from_secs(600),
+            ..WriterConfig::default()
+        })
+        .await;
+        let scope = scope();
+        let batch = |bytes: usize| {
+            // Writer accounting: 256 fixed event bytes plus inline payload bytes.
+            let fields = RunFields {
+                inputs: Some(Payload::inline(format!("\"{}\"", "a".repeat(bytes - 258)))),
+                ..RunFields::default()
+            };
+            WriteBatch::of_events(
+                scope,
+                vec![event(
+                    identity(scope, TraceId::new_v7(), RunId::new_v7(), at(0)),
+                    EventKind::Start,
+                    1,
+                    at(0),
+                    fields,
+                )],
+            )
+        };
+        assert!(matches!(
+            db.storage.try_write(batch(capacity + 1)).await,
+            Err(StorageError::TooLarge { .. })
+        ));
+        assert_eq!(db.count("run_events", &[]).await, 0);
+        let storage = db.storage.clone();
+        let exact = batch(capacity);
+        let pending = tokio::spawn(async move { storage.try_write(exact).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!pending.is_finished());
+        assert!(matches!(
+            db.storage.try_write(batch(258)).await,
+            Err(StorageError::Overloaded)
+        ));
+        assert_eq!(db.count("run_events", &[]).await, 0);
+        db.storage.shutdown().await;
+        pending.await.unwrap().unwrap();
+        assert_eq!(db.count("run_events", &[]).await, 1);
+        let size: u64 = db
+            .raw
+            .query_raw("SELECT assumeNotNull(length(inputs)) FROM run_events")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(size, (capacity - 256) as u64);
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers and default 30s deadline: just security limits"]
+async fn lim023_write_deadline_prevents_a_stalled_transport_from_writing() {
+    use orrery_storage::ClickHouseStorage;
+    use tokio::net::TcpListener;
+    for deadline in [Duration::from_secs(30), Duration::from_millis(50)] {
+        let db = TestDb::new().await;
+        let listener = TcpListener::bind("127.0.0.1:44511").await.unwrap();
+        // Hold connections before forwarding any bytes to the real database.
+        let relay = tokio::spawn(async move {
+            let mut held = vec![];
+            loop {
+                held.push(listener.accept().await.unwrap().0);
+            }
+        });
+        let mut config = common::config(&db.name);
+        config.url = "http://127.0.0.1:44511".to_owned();
+        config.writer = WriterConfig {
+            write_deadline: deadline,
+            ..WriterConfig::default()
+        };
+        let storage = ClickHouseStorage::new(config).unwrap();
+        let scope = scope();
+        let mut batch = WriteBatch::of_events(
+            scope,
+            vec![event(
+                identity(scope, TraceId::new_v7(), RunId::new_v7(), at(0)),
+                EventKind::Start,
+                1,
+                at(0),
+                RunFields::default(),
+            )],
+        );
+        batch.urgent = true;
+        let began = std::time::Instant::now();
+        assert!(storage.write(batch).await.is_err());
+        assert!(began.elapsed() >= deadline);
+        assert!(began.elapsed() < deadline + Duration::from_secs(3));
+        assert_eq!(db.count("run_events", &[]).await, 0);
+        storage.shutdown().await;
+        relay.abort();
+        let _ = relay.await;
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+#[allow(clippy::too_many_lines)] // One relay lifetime, from schema warmup through cleanup.
+async fn lim023_insert_concurrency_default_and_lowered() {
+    use orrery_storage::ClickHouseStorage;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::net::{TcpListener, TcpStream};
+    for capacity in [8, 2] {
+        let db = TestDb::new().await;
+        let listener = TcpListener::bind("127.0.0.1:44512").await.unwrap();
+        let mut config = common::config(&db.name);
+        let address = config
+            .url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        config.url = "http://127.0.0.1:44512".to_owned();
+        config.writer = WriterConfig {
+            max_concurrent_inserts: capacity,
+            max_batch_rows: 1,
+            ..WriterConfig::default()
+        };
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (reset, mut resets) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(1);
+        let relay = tokio::spawn({
+            let accepted = Arc::clone(&accepted);
+            let gate = Arc::clone(&gate);
+            async move {
+                let mut copies = tokio::task::JoinSet::new();
+                loop {
+                    let (mut downstream, _) = tokio::select! {
+                        accepted = listener.accept() => accepted.unwrap(),
+                        Some(ack) = resets.recv() => {
+                            copies.abort_all();
+                            while copies.join_next().await.is_some() {}
+                            accepted.store(0, Ordering::SeqCst);
+                            let _ = ack.send(());
+                            continue;
+                        }
+                    };
+                    accepted.fetch_add(1, Ordering::SeqCst);
+                    let address = address.clone();
+                    let gate = Arc::clone(&gate);
+                    copies.spawn(async move {
+                        gate.acquire().await.unwrap().forget();
+                        let mut upstream = TcpStream::connect(address).await.unwrap();
+                        let _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await;
+                    });
+                }
+            }
+        });
+        let storage = ClickHouseStorage::new(config).unwrap();
+        let scope = scope();
+        // Warm the client's serialized table-schema lookup on the real store,
+        // then close its idle connection before counting concurrent inserts.
+        gate.add_permits(1);
+        storage
+            .write(WriteBatch::of_events(
+                scope,
+                vec![event(
+                    identity(scope, TraceId::new_v7(), RunId::new_v7(), at(0)),
+                    EventKind::Start,
+                    1,
+                    at(0),
+                    RunFields::default(),
+                )],
+            ))
+            .await
+            .unwrap();
+        let (ack, done) = tokio::sync::oneshot::channel();
+        reset.send(ack).await.unwrap();
+        done.await.unwrap();
+        let mut writes = vec![];
+        for _ in 0..=capacity {
+            let storage = storage.clone();
+            writes.push(tokio::spawn(async move {
+                storage
+                    .write(WriteBatch::of_events(
+                        scope,
+                        vec![event(
+                            identity(scope, TraceId::new_v7(), RunId::new_v7(), at(0)),
+                            EventKind::Start,
+                            1,
+                            at(0),
+                            RunFields::default(),
+                        )],
+                    ))
+                    .await
+            }));
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while accepted.load(Ordering::SeqCst) < capacity {
+            assert!(
+                std::time::Instant::now() < end,
+                "expected {capacity} inserts, observed {} connections; completed writes {}",
+                accepted.load(Ordering::SeqCst),
+                writes.iter().filter(|write| write.is_finished()).count()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), capacity);
+        assert_eq!(db.count("run_events", &[]).await, 1);
+        gate.add_permits(capacity + 1);
+        for write in writes {
+            write.await.unwrap().unwrap();
+        }
+        assert_eq!(db.count("run_events", &[]).await, (capacity + 2) as u64);
+        storage.shutdown().await;
+        relay.abort();
+        let _ = relay.await;
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim023_byte_group_and_flush_clock_default_and_lowered() {
+    use orrery_core::run::Payload;
+    for threshold in [8 * 1024 * 1024, 64 * 1024] {
+        for bytes in [threshold - 1, threshold, threshold + 1] {
+            let db = TestDb::with_writer(WriterConfig {
+                max_batch_bytes: threshold,
+                flush_interval: Duration::from_secs(600),
+                ..WriterConfig::default()
+            })
+            .await;
+            let scope = scope();
+            let row = event(
+                identity(scope, TraceId::new_v7(), RunId::new_v7(), at(0)),
+                EventKind::Start,
+                1,
+                at(0),
+                RunFields {
+                    inputs: Some(Payload::inline(format!("\"{}\"", "a".repeat(bytes - 258)))),
+                    ..RunFields::default()
+                },
+            );
+            let storage = db.storage.clone();
+            let pending = tokio::spawn(async move {
+                storage.write(WriteBatch::of_events(scope, vec![row])).await
+            });
+            if bytes < threshold {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(!pending.is_finished());
+                assert_eq!(db.count("run_events", &[]).await, 0);
+                db.storage.shutdown().await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), pending)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(db.count("run_events", &[]).await, 1);
+            db.drop().await;
+        }
+    }
+    for interval in [Duration::from_millis(250), Duration::from_millis(20)] {
+        let db = TestDb::with_writer(WriterConfig {
+            flush_interval: interval,
+            ..WriterConfig::default()
+        })
+        .await;
+        let scope = scope();
+        let row = event(
+            identity(scope, TraceId::new_v7(), RunId::new_v7(), at(0)),
+            EventKind::Start,
+            1,
+            at(0),
+            RunFields::default(),
+        );
+        let began = std::time::Instant::now();
+        db.storage
+            .write(WriteBatch::of_events(scope, vec![row]))
+            .await
+            .unwrap();
+        assert!(began.elapsed() >= interval);
+        assert!(began.elapsed() < interval + Duration::from_secs(3));
+        assert_eq!(db.count("run_events", &[]).await, 1);
+        db.drop().await;
+    }
+}
