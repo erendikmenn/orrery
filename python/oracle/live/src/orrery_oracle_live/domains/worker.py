@@ -66,7 +66,9 @@ def lease(c: Context, identity: str) -> dict[str, Any]:
     while time.monotonic() < deadline:
         with _LOCK:
             if identity in _LEASES:
-                return _LEASES.pop(identity)
+                result = _LEASES.pop(identity)
+                c.secrets.add(result["secret_role"])
+                return result
             rows = c.request(
                 "POST",
                 "/api/v1/worker/jobs/lease",
@@ -84,7 +86,9 @@ def lease(c: Context, identity: str) -> dict[str, Any]:
                 # Shared broker owns all lease slots until process exit.
                 c.secrets.discard(row["secret_role"])
             if identity in _LEASES:
-                return _LEASES.pop(identity)
+                result = _LEASES.pop(identity)
+                c.secrets.add(result["secret_role"])
+                return result
         time.sleep(0.05)
     c.check("eligible job leased within 8 seconds", True, False, 11)
     raise AssertionError("unreachable")
@@ -113,3 +117,10 @@ def pending(identity: str) -> dict[str, Any] | None:
     """Deliver a lease another concurrent request obtained for this job."""
     with _LOCK:
         return _LEASES.pop(identity, None)
+
+
+def forget(identity: str) -> None:
+    """Drop a cancelled broker lease without retaining its credential slot."""
+    with _LOCK:
+        if (job := _LEASES.pop(identity, None)) is not None:
+            os.environ.pop(job["secret_role"], None)

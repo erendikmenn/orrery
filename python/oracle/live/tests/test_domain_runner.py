@@ -99,3 +99,19 @@ def test_known_finding_does_not_hide_first_unexpected_boundary():
         assert report.to_json()["verdict"] == "fail"
     finally:
         context.close()
+
+
+def test_broker_transfers_credential_cleanup_to_the_sequence(monkeypatch):
+    import os
+
+    from orrery_oracle_live.domains import worker
+
+    context = Context("http://oracle.invalid", 1)
+    monkeypatch.setattr(worker, "provision", lambda: None)
+    monkeypatch.setattr(context, "request", lambda *args: {"run_after": "1970-01-01T00:00:00Z"})
+    monkeypatch.setenv("ORACLE_JOB_test", "not-a-real-key")
+    monkeypatch.setitem(worker._LEASES, "job", {"id": "job", "secret_role": "ORACLE_JOB_test"})
+    worker.lease(context, "job")
+    context.close()
+    assert "ORACLE_JOB_test" not in os.environ
+    assert worker.pending("job") is None

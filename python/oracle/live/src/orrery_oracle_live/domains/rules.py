@@ -170,7 +170,13 @@ class RuleMachine:
 
     def cleanup(self) -> None:
         if self.rule:
-            self.c.request("DELETE", "/api/v1/evaluator-rules/" + self.rule, status=204)
+            with worker.synchronized():
+                rows = self.c.request("GET", f"/api/v1/jobs?rule_id={self.rule}&limit=100")["items"]
+                self.c.request("DELETE", "/api/v1/evaluator-rules/" + self.rule, status=204)
+                for row in rows:
+                    if row["status"] == "leased":
+                        self.c.request("POST", f"/api/v1/jobs/{row['id']}/cancel")
+                    worker.forget(row["id"])
 
     @staticmethod
     def plan(c: Context, steps: int) -> list[dict[str, Any]]:

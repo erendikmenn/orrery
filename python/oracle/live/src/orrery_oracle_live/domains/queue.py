@@ -55,6 +55,7 @@ class QueueMachine:
         mode = action["mode"]
         if model.status == "queued" and (obtained := worker.pending(identity)) is not None:
             self.leased = obtained
+            c.secrets.add(obtained["secret_role"])
             model.lease("oracle-script")
             c.check("broker lease increments attempt", model.attempts, obtained["attempts"], 11)
             c.hit("broker-lease")
@@ -136,8 +137,11 @@ class QueueMachine:
             c.hit("ended-lease-revoked")
 
     def cleanup(self) -> None:
-        if self.job and self.model.status in ("queued", "leased"):
-            self.c.request("POST", f"/api/v1/jobs/{self.job['id']}/cancel")
+        with worker.synchronized():
+            if self.job and self.model.status in ("queued", "leased"):
+                self.c.request("POST", f"/api/v1/jobs/{self.job['id']}/cancel")
+            if self.job:
+                worker.forget(self.job["id"])
 
     @staticmethod
     def plan(c: Context, steps: int) -> list[dict[str, Any]]:
