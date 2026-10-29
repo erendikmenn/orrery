@@ -1343,6 +1343,18 @@ remains mandatory ([ADR 0019](adr/0019-lazy-system-trust-for-outbound-http.md)).
 
 ## 9. Job queue, rate limiting and fairness
 
+Terminal-job detail is retained for 30 days by default. Thereafter a bounded
+hourly compactor may remove it: detail lookup returns 404 and manual retry 409,
+while a compact receipt preserves the workspace-scoped idempotency key, original
+job ID, outcome, aggregate usage and immutable provenance until workspace erasure.
+Re-enqueue returns that identity without execution. Active leases and running
+experiment dependencies are never compacted. See
+[ADR 0023](adr/0023-terminal-job-retention.md) for cutoff, pin and rollout rules.
+`ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
+`ORRERY_JOB_COMPACTION_ENABLED` defaults to false during the rolling upgrade;
+enable it only after all enqueueing processes understand receipts. Each hourly
+worker/all pass handles at most 500 rows; backlog can extend actual retention.
+
 Dependency deletion follows the sixteen outcomes in
 [data model 12.1](contracts/data-model.md#121-deletion-fences-and-retained-history)
 and [ADR 0022](adr/0022-dependency-deletion-fences.md). Postgres fences new

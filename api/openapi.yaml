@@ -2438,6 +2438,11 @@ paths:
       tags: [Jobs]
       operationId: getJob
       summary: Get a job
+      description: |
+        Terminal detail is retained for 30 days by default (operator-configurable).
+        After compaction this lookup returns 404; a durable workspace receipt
+        retains the original identity, outcome and provenance. Re-enqueue of the
+        same idempotency key returns that identity without execution.
       responses:
         '200':
           description: The job.
@@ -2461,6 +2466,7 @@ paths:
         Queues the job again now, with three more attempts than it has
         made (attempt numbers never repeat, so leases stay fenced). Only a
         `failed` or `cancelled` job can be retried (409 otherwise).
+        Compacted job detail cannot be retried (409).
       responses:
         '200':
           description: The job, queued.

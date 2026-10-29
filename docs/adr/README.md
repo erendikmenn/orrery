@@ -34,6 +34,8 @@ current design as a whole is described in
 
 | [0022](0022-dependency-deletion-fences.md) | Fence work when dependencies are deleted | Accepted |
 
+| [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next
