@@ -22,6 +22,8 @@ MAX_RESULTS = 20
 MAX_COMMENT_CHARS = 8_000
 #: The longest comment and value text of a preview.
 MAX_PREVIEW_CHARS = 1_500
+#: Aggregate preview budget; leaves room for completion metadata below 64 KiB.
+MAX_PREVIEW_BYTES = 48 * 1024
 
 
 class EvaluatorError(Exception):
@@ -44,27 +46,41 @@ class FeedbackResult:
     is_error: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
-    def preview(self) -> dict[str, Any]:
-        """The ``FeedbackPreview`` of a dry run (and of the evaluator
-        run's outputs): its comment cut to :data:`MAX_PREVIEW_CHARS`, and
-        a value whose JSON text is longer replaced by that text, cut, so
-        a job's result stays far below its 64 KiB limit."""
+    def preview(self, max_chars: int = MAX_PREVIEW_CHARS) -> dict[str, Any]:
+        """One preview with bounded text. Use :func:`previews` to also bound
+        the aggregate serialized byte size of an evaluation's results."""
         value = self.value
         if value is not None:
             text = json.dumps(value, ensure_ascii=False)
-            if len(text) > MAX_PREVIEW_CHARS:
-                value = cut(text, MAX_PREVIEW_CHARS)
+            if len(text) > max_chars:
+                value = cut(text, max_chars)
         return {
             "key": self.key,
             "score": self.score,
             "value": value,
-            "comment": cut(self.comment, MAX_PREVIEW_CHARS) if self.comment else self.comment,
+            "comment": cut(self.comment, max_chars) if self.comment else self.comment,
             "is_error": self.is_error,
         }
 
 
+def previews(results: list[FeedbackResult]) -> list[dict[str, Any]]:
+    """Keep every key and score while shrinking text to an aggregate byte
+    budget. ASCII escaping is conservative for both JSON encoders used by
+    clients: Unicode, quotes and control characters all count in the limit."""
+    limit = MAX_PREVIEW_CHARS
+    while True:
+        values = [result.preview(limit) for result in results]
+        if len(json.dumps(values, ensure_ascii=True).encode("ascii")) <= MAX_PREVIEW_BYTES:
+            return values
+        if limit == 0:
+            raise EvaluatorError("evaluator result metadata exceeds the preview byte limit")
+        limit //= 2
+
+
 def cut(text: str, limit: int = MAX_COMMENT_CHARS) -> str:
     """``text`` cut to ``limit`` characters."""
+    if limit <= 0:
+        return ""
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 

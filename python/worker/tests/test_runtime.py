@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fake_orrery import JOB_KEY, TOKEN, FakeOrrery, chat_ok, job
 
-from orrery_worker.jobs import FatalError, RetryableError
+from orrery_worker.jobs import FatalError, LeasedJob, RetryableError
 from orrery_worker.registry import JobContext, Registry, default_registry
 from orrery_worker.runtime import SHUTDOWN_ERROR, Backoff, Worker
 from orrery_worker.settings import Settings
@@ -206,3 +206,29 @@ async def test_a_finished_job_leaves_the_shared_connections_open() -> None:
     assert [report for report, _ in fake.reports()] == ["complete", "complete"]
     # The worker closes the pool when it stops.
     assert transport.closed
+
+
+async def test_permanent_completion_rejection_fails_the_job_without_retry() -> None:
+    class RejectsCompletion(FakeOrrery):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            response = super().handle(request)
+            if request.url.path.endswith("/complete"):
+                return httpx.Response(400, json={"error": {"code": "invalid_request"}})
+            return response
+
+    async def handler(context: JobContext) -> dict[str, Any]:
+        return {"answer": "ok"}
+
+    fake = RejectsCompletion()
+    worker = Worker(SETTINGS, registry(handler), transport=fake.transport(), sleep=quick)
+    try:
+        await worker._run_job(LeasedJob.from_json(job()))
+    finally:
+        await worker.http.aclose()
+        await worker.client.aclose()
+    [(complete, _), (failure, body)] = fake.reports()
+    assert complete == "complete"
+    assert failure == "fail"
+    assert body["retryable"] is False
+    assert "completion rejected" in body["error"]
+    assert "400" in body["error"]

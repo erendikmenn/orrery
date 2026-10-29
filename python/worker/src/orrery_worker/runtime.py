@@ -23,7 +23,13 @@ from typing import Any
 
 import httpx
 
-from orrery_worker.client import LeaseLost, TransientError, Unauthorized, WorkerClient
+from orrery_worker.client import (
+    LeaseLost,
+    TransientError,
+    Unauthorized,
+    WorkerApiError,
+    WorkerClient,
+)
 from orrery_worker.jobs import JobError, LeasedJob
 from orrery_worker.llm import ProxyProvider
 from orrery_worker.registry import JobContext, Registry
@@ -238,8 +244,16 @@ class Worker:
             log.exception("job failed unexpectedly", extra=self._extra(job, retryable=True))
             await self._report(job, self.client.fail, job, message, True)
         else:
-            await self._report(job, self.client.complete, job, result)
-            log.info("job succeeded", extra=self._extra(job))
+            try:
+                await self._report(job, self.client.complete, job, result)
+            except WorkerApiError as error:
+                # _report handles transient errors and lease loss. A
+                # permanent rejection must become a clear terminal failure.
+                message = f"job completion rejected: {error}"
+                log.info("job failed", extra=self._extra(job, retryable=False, error=message))
+                await self._report(job, self.client.fail, job, message, False)
+            else:
+                log.info("job succeeded", extra=self._extra(job))
         finally:
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):

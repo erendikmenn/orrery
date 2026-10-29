@@ -25,7 +25,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from orrery_worker.evaluators.judge import run_judge
-from orrery_worker.evaluators.results import EvaluatorError, FeedbackResult, errors_for, from_code
+from orrery_worker.evaluators.results import (
+    EvaluatorError,
+    FeedbackResult,
+    errors_for,
+    from_code,
+    previews,
+)
 from orrery_worker.evaluators.sandbox import run_code
 from orrery_worker.job_api import JobApi
 from orrery_worker.jobs import FatalError, JobError, RetryableError
@@ -251,7 +257,7 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
         raise
     finally:
         # Trace the outcome after feedback validation, once per attempt.
-        outputs = {"results": [result.preview() for result in results]} if results else None
+        outputs = {"results": previews(results)} if results else None
         trace_error = error.detail if error is not None else (str(transient) if transient else None)
         posts, patches = trace.batch(outputs, trace_error)
         await api.ingest(posts, patches)
@@ -262,7 +268,7 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
         return {
             "feedback_ids": [],
             "evaluator_run_id": evaluator_run,
-            "feedback": [result.preview() for result in results],
+            "feedback": previews(results),
         }
     if error is not None:
         log.info(

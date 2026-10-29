@@ -251,3 +251,25 @@ async def test_a_successful_retry_does_not_keep_the_previous_root_error(
                 root.update({key: value for key, value in patch.items() if value is not None})
     assert root.get("error") is None
     assert root["outputs"]["results"][0]["score"] is True
+
+
+async def test_unicode_dry_run_results_fit_the_aggregate_completion_byte_limit() -> None:
+    keys = [f"key_{index}" for index in range(20)]
+    definition = {
+        "name": "unicode",
+        "kind": "code",
+        "config_json": json.dumps(
+            {
+                "source": "def evaluate(run, example):\n"
+                f"    return {{'results': [{{'key': key, 'value': '😀' * 1500, "
+                f"'comment': '😀' * 1500}} for key in {keys!r}]}}\n"
+            }
+        ),
+        "feedback_keys": keys,
+    }
+    result = await run(
+        Orrery(), LLM(""), leased(evaluator={"definition": definition}, dry_run=True)
+    )
+    assert [entry["key"] for entry in result["feedback"]] == keys
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 65_536
+    assert len(json.dumps(result).encode("utf-8")) <= 65_536

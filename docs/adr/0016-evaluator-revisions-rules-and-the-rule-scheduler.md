@@ -97,6 +97,12 @@ and logical root outcome are emitted after this validation, so they report
 the rejection too. If the server also refuses error entries or is unreachable,
 that write failure remains visible rather than claiming reconciliation succeeded.
 
+Dry-run feedback previews retain every key and score but shorten comments
+and value text to a 48 KiB aggregate serialized budget, including JSON
+escaping. This leaves space for completion metadata under the 64 KiB job
+result limit. A permanent completion rejection is reported as a terminal
+job failure with the response status/code, rather than left to lease expiry.
+
 **Retry traces.** The deterministic evaluator root represents orchestration,
 with its latest `outputs.outcome` (`success` or `error`) and results/error
 replaced together on each attempt. Each attempt is a separate child run;

@@ -20,6 +20,7 @@ this run (``scripts/e2e.sh`` shreds its data keys at the end).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import signal
@@ -550,3 +551,37 @@ def test_rejected_feedback_replaces_every_partial_result(
     assert root["outputs"]["value"]["outcome"] == "error"
     api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
     client.close()
+
+
+def test_unicode_dry_run_completes_with_bounded_preview_bytes(
+    auth_orrery: tuple[str, str, str],
+) -> None:
+    endpoint, key, _ = auth_orrery
+    client = _client(endpoint, key)
+    project = _project(endpoint, key, "unicode-preview")
+    [target] = _trace(client, project["name"], {"unicode": "ok"})
+    keys = [f"unicode_{index}" for index in range(20)]
+    evaluator = _code(
+        endpoint,
+        key,
+        "def evaluate(run, example):\n"
+        f"    return {{'results': [{{'key': k, 'score': 1, 'value': '😀' * 1500, "
+        f"'comment': '😀' * 1500}} for k in {keys!r}]}}\n",
+        keys,
+    )
+    try:
+        tested = api.post(
+            endpoint,
+            "/evaluators/test",
+            {"evaluator_id": evaluator, "run_id": str(target), "wait_seconds": 60},
+            key=key,
+        )
+        assert tested["status"] == "succeeded", tested["last_error"]
+        assert tested["attempts"] == 1
+        assert [item["key"] for item in tested["result"]["feedback"]] == keys
+        assert len(json.dumps(tested["result"]).encode("utf-8")) <= 65_536
+        assert all(item["score"] == 1 for item in tested["result"]["feedback"])
+        assert _feedback(endpoint, key, target, keys[0]) == []
+    finally:
+        api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+        client.close()
