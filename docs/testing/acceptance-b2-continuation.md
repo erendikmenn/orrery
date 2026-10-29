@@ -229,3 +229,29 @@ then MRG-016/020/022); the last case adds MRG-009/011.
 `cargo test -p orrery-storage --test acceptance_merge -- --ignored`: 3 passed.
 Rust formatting, workspace clippy/unit/doc tests and `just registry` passed.
 No new product finding in this batch.
+
+## Batch 8: cost provenance and price selection
+
+Two unit cases and two real-store ingest cases establish that any reported cost,
+including zero, blocks filling the other cost parts; unmatched models retain
+null costs and their token counts. A patch missing its own type, model or usage
+cannot borrow those fields from the stored start for pricing. A complete event
+is priced to the independently calculated $0.005. Selection checks each
+tie-breaker separately in forward and reverse row order, including a global
+row with maximal priority losing to a workspace row.
+
+Newly both-polarity P0 criteria (4; cumulative 56): CST-004, CST-005,
+CST-007, CST-009.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 8 (+56 cumulative) | P0 | 110 | 44 | 168 | 86 |
+| Batch 8 | P1 | 100 | 22 | 61 | 106 |
+
+Validation: `cargo test -p orrery-core --test acceptance_pricing` (2 passed);
+`cargo test -p orrery-ingest --test acceptance_pricing -- --ignored`
+(2 passed, isolated environment sourced); `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry` passed.
+The full `just check` immediately preceding this batch passed.
+No product finding in this batch.
