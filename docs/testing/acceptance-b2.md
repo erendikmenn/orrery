@@ -196,3 +196,25 @@ scripts/e2e.sh e2e/tests/test_acceptance_datasets.py
 Result: 8 passed. DST-003 and LIM-028 are recorded as BB; DST-028 uses E2E-PY
 because its assertions explicitly validate Python SDK example objects. Missing
 integration verification for these multi-layer criteria is not inferred away.
+
+## Role coverage and repeated-run isolation
+
+Four cases launch separate `all`, `api`, `ingest` and `worker` binaries, verify
+`/langsmith/info` capabilities through their own listeners, check the response
+body for unsupported run-read roles, then terminate and reap each process.
+The API role receives the existing e2e URL-signing key from the environment,
+as required by its startup contract. No secret is copied to a file or emitted.
+Dedicated child listeners use ports 42080/42081.
+
+```sh
+scripts/e2e.sh e2e/tests/test_acceptance_roles.py
+```
+
+Result: 4 passed. The initial API-role attempt omitted its required signing-key
+configuration; correcting the test setup made it pass. This is not a product bug.
+
+A combined repeat run exposed another test setup issue: the e2e script creates
+a fresh master key on every invocation, so a credential test cannot reuse the
+default workspace's old wrapped key. The test now creates a fresh workspace
+before storing its fake credential. All 29 new ingest/limit/OTLP/dataset cases
+passed together after that correction, followed by all 12 JS SDK tests.
