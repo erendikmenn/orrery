@@ -149,3 +149,37 @@ fn lim041_backoff_and_retry_after_caps() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim041_throttled_siblings_500_and_501() {
+    use orrery_core::ids::CredentialId;
+    use orrery_core::job::RateLimit;
+    for count in [500, 501] {
+        let db = TestDatabase::create().await;
+        let ws = workspace(&db).await;
+        let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+        let limit = RateLimit::requests(CredentialId::new_v7(), 1);
+        let jobs: Vec<_> = (0..count)
+            .map(|i| {
+                let mut new = job(i);
+                new.rate_limits = vec![limit.clone()];
+                new
+            })
+            .collect();
+        q.enqueue(&ws, &jobs).await.unwrap();
+        q.set_bucket(&limit.key, 0.0).await;
+        let mut single = request();
+        single.max_jobs = 1;
+        assert!(q.lease(&single).await.unwrap().is_empty());
+        let deferred: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE run_after > now()")
+            .fetch_one(db.meta.pool())
+            .await
+            .unwrap();
+        assert_eq!(deferred, 500);
+        let unchanged: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE run_after <= now() AND status = 'queued' AND attempts = 0")
+            .fetch_one(db.meta.pool()).await.unwrap();
+        assert_eq!(unchanged, i64::try_from(count).unwrap() - 500);
+        db.drop().await;
+    }
+}
