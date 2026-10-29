@@ -3658,6 +3658,7 @@ components:
         last_start_time:
           $ref: '#/components/schemas/Timestamp'
         last_end_time:
+          description: Maximum known end among the selected root turns in the query start-time range; null only when none ended. A newest open turn does not erase it or imply thread completion.
           $ref: '#/components/schemas/NullableTimestamp'
         total_tokens:
           type: [integer, 'null']

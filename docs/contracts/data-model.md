@@ -535,6 +535,13 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
 
 ## 7. Threads
 
+`last_end_time` is the maximum known end among the root turns selected by the
+query's project, thread and half-open start-time range. It is null only when
+none of those turns has an end. An older turn may end after a newer one; a
+newest open turn does not erase known history. This field never declares the
+thread complete; future thread liveness requires a separate field. Thread
+detail summarizes all turns; pagination of the turns does not clip its summary.
+
 - A **thread** is the set of **root runs of one project that share a
   `thread_id`**. No separate table: the threads view groups `runs_merged`
   rows with `is_root AND thread_id IS NOT NULL` (first and last activity,
