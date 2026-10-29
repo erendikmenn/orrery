@@ -56,7 +56,7 @@ def replay_sample(c: Context, probes: Probes, directory: Path) -> None:
         check=False,
     )
     # This isolated replay has no credential inputs or external provider calls.
-    (directory / "replay.log").write_bytes(result.stdout + result.stderr)
+    (directory / ("replay-" + c.workspace + ".log")).write_bytes(result.stdout + result.stderr)
     c.check("sample replay exits successfully", 0, result.returncode, 14)
     after = feedback_rows(c, probes)
     c.check("replay preserves every selected feedback storage column", before, after, 14)
