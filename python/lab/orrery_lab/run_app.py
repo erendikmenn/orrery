@@ -24,7 +24,7 @@ def main() -> None:
     client = RecordingClient(endpoint)
     provider, memory = telemetry(endpoint, project)
     answer = APPS[app](client, project, provider)
-    assert STATUS in answer.lower(), "application answer differs from fixture ground truth"
+    assert STATUS in answer.lower(), ("application answer differs from fixture", STATUS, answer)
     provider.force_flush()
     runs = (
         reconcile_ls(endpoint, client)
@@ -44,6 +44,11 @@ def main() -> None:
                 "case": ORDER_ID,
                 "answer": answer,
                 "runs": runs,
+                "producer_runs": client.ledger,
+                "producer_spans": [
+                    {"name": span.name, "attributes": dict(span.attributes or {})}
+                    for span in memory.get_finished_spans()
+                ],
                 "egress_attempts": attempts,
             },
             out,

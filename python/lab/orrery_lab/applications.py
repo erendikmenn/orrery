@@ -12,7 +12,7 @@ ORDERS = {42: ("shipped", 7), 43: ("pending", 11), 44: ("delivered", 13)}
 ORDER_ID = 42 + int(os.environ.get("ORRERY_LAB_CASE", "0")) % len(ORDERS)
 STATUS, TOTAL = ORDERS[ORDER_ID]
 FACT = f"Order {ORDER_ID} is {STATUS}. Its total is {TOTAL} dollars."
-QUESTION = f"Use lookup_order for order {ORDER_ID}, then state its status in one short sentence."
+QUESTION = f"Use lookup_order for order {ORDER_ID}, then copy its exact status label."
 
 
 def langchain_app(client: Any, project: str, provider: Any) -> str:
@@ -66,10 +66,20 @@ def langgraph_app(client: Any, project: str, provider: Any) -> str:
     llm = ChatOpenAI(model=model, base_url=gateway, api_key="lab-local-only", max_tokens=40)
 
     def researcher(state: State) -> dict[str, str]:
-        return {"research": str(llm.invoke("Restate briefly: " + FACT).content)}
+        return {
+            "research": str(
+                llm.invoke(
+                    "Copy only the status label verbatim, without paraphrasing, from: " + FACT
+                ).content
+            )
+        }
 
     def writer(state: State) -> dict[str, str]:
-        return {"answer": str(llm.invoke("Summarize in five words: " + state["research"]).content)}
+        return {
+            "answer": str(
+                llm.invoke("Repeat this status label exactly: " + state["research"]).content
+            )
+        }
 
     graph = StateGraph(State)
     graph.add_node("researcher", researcher)
@@ -147,7 +157,7 @@ def llamaindex_app(client: Any, project: str, provider: Any) -> str:
     )
     return str(
         index.as_query_engine(llm=llm, similarity_top_k=3).query(
-            f"What is the status of order {ORDER_ID}?"
+            f"Copy the exact status label of order {ORDER_ID}."
         )
     )
 
@@ -240,7 +250,7 @@ def raw_app(client: Any, project: str, provider: Any) -> str:
             answer = ""
             for chunk in llm.chat.completions.create(
                 model=model,
-                messages=[{"role": "user", "content": "Summarize: " + FACT}],
+                messages=[{"role": "user", "content": "Copy the exact status label from: " + FACT}],
                 max_tokens=40,
                 stream=True,
                 stream_options={"include_usage": True},
