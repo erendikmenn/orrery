@@ -33,7 +33,7 @@ response in [section 3](#3-server-info-get-info).
 
 - **P0** tracing: what `@traceable`, `RunTree`, the SDK wrappers and the
   background batcher need. Without it nothing works.
-- **P1** feedback, projects, datasets and examples, and the complete
+- **P1** feedback and its configs, annotation queues, projects, datasets and examples, and the complete
   `evaluate()` / `aevaluate()` flow, including reading runs back.
 - **P2** nice to have: everything else the SDKs can call. A P2 endpoint that
   is not implemented returns **501** with a JSON `detail` (never 404, see
@@ -691,9 +691,7 @@ Other endpoints:
 | `DELETE /feedback/{id}` | | **200**/**204**. |
 
 P2: `POST /feedback/tokens`, `GET /feedback/tokens`,
-`POST|GET /feedback/tokens/{token}` (presigned feedback), and the
-`/feedback-configs` endpoints (orrery manages feedback configs through its
-own API in v1).
+`POST|GET /feedback/tokens/{token}` (presigned feedback).
 
 **As implemented** (the `/feedback` routes are served by the processes
 that serve the API, `all` and `api`; batched `feedback.{id}` parts by the
@@ -720,7 +718,7 @@ ones that run ingest):
   otherwise; a batched part that does not fit is dropped and counted
   (`invalid_feedback`), the rest of its request stored. Invalid feedback
   is never stored with a flag. JS 0.11.2 sends the config as
-  `feedbackConfig`, which is ignored: JS feedback never sets a config.
+  `feedbackConfig`; the milestone 2b extension below adds that alias.
 - `GET /feedback/{id}`: **200** `Feedback` with `run_id` and `trace_id`
   always present (`null` for project-level feedback), `session_id` (the
   project, also resolved through the run for unfiled entries),
@@ -743,6 +741,34 @@ ones that run ingest):
   (`langsmith-feedback`, `langsmith-feedback-update`,
   `langsmith-feedback-delete`, [data-model.md 8.4](data-model.md#84-raw-event-archive))
   and replays to the same row.
+
+### 6.1 Feedback config management (P1)
+
+**Milestone 2b contract extension: decided; implementation follows this contract commit.**
+
+Sources: Python `client.py › create_feedback_config, list_feedback_configs,
+update_feedback_config, delete_feedback_config`; JS `client.js ›
+createFeedbackConfig, listFeedbackConfigs, updateFeedbackConfig,
+deleteFeedbackConfig` (the installed versions in section 0).
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /feedback-configs` | `{feedback_key, feedback_config, is_lower_score_better?, is_enforced?}` | **200** config; identical creates return the existing config, a different config on the same key is **400**. |
+| `GET /feedback-configs` | Repeated `key`, `name_contains`, `limit` (1–100), `offset` | **200** array, ordered by key. |
+| `PATCH /feedback-configs` | `{feedback_key, feedback_config?, is_lower_score_better?}` | **200** config; omitted properties unchanged; **404** unknown key. |
+| `DELETE /feedback-configs` | Query `feedback_key` | **204**; **404** unknown; **409** while an annotation rubric uses it. |
+
+The config response has `feedback_key`, `feedback_config`, `tenant_id`
+(the workspace), `modified_at`, `is_lower_score_better` and `is_enforced`.
+orrery always enforces its one config per workspace/key, so `is_enforced`
+is always true; the SDK create hint does not weaken validation. Creation
+and partial updates are atomic. Omitting the direction preserves an
+existing key's direction and defaults a new key to false.
+
+Feedback creates accept both `feedback_config` and the JS SDK's
+`feedbackConfig`. If both are supplied, their parsed configs must agree;
+a mismatch is **422** (or a rejected part in a multipart batch). Config
+validation otherwise follows section 6. Neither spelling bypasses it.
 
 ## 7. Datasets and examples (P1)
 
@@ -1227,12 +1253,52 @@ totals.
   most 50,000 runs of a trace (by run id): in a larger trace a run's
   subtree may miss model runs past them.
 
-## 10. Everything else is P2
+## 10. Annotation queues (P1)
+
+**Milestone 2b contract extension: decided; implementation follows this contract commit.**
+
+Sources: Python `client.py` annotation queue methods and JS `client.js`
+`createAnnotationQueue`, `readAnnotationQueue`, `listAnnotationQueues`,
+`updateAnnotationQueue`, `deleteAnnotationQueue`, `addRunsToAnnotationQueue`,
+`listRunsFromAnnotationQueue`, `getRunFromAnnotationQueue`,
+`deleteRunFromAnnotationQueue` and `getSizeFromAnnotationQueue`.
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /annotation-queues` | `{id?, name, description?, rubric_instructions?, rubric_items?}`; SDKs generate `id` | **200** queue; **409** taken name/id within the workspace. |
+| `GET /annotation-queues` | Repeated `ids`, `name`, `name_contains`, `limit` (1–100), `offset` | **200** array, newest first. |
+| `GET /annotation-queues/{id}` | | **200** queue; **404** missing or foreign. |
+| `PATCH /annotation-queues/{id}` | Optional `name`, `description`, `rubric_instructions`, `rubric_items` | **200** queue, unchanged omitted fields; nullable text may be cleared. |
+| `DELETE /annotation-queues/{id}` | | **204**; deletes rubric and membership, keeps feedback. |
+| `POST /annotation-queues/{id}/runs` | Array of run UUIDs, 1–1,000 | **200** `{}`; duplicate members are unchanged. |
+| `POST /annotation-queues/{id}/runs/by-key` | Array of `{run_id, session_id, start_time, source_proposed_example_id?}` | Same result; lookup hints must agree with the stored run; proposed-example hints are accepted but not persisted. |
+| `GET /annotation-queues/{id}/runs` | `status?`, `limit` (1–100), `offset` | **200** run array, oldest added first. |
+| `GET /annotation-queues/{id}/run/{index}` | Zero-based index | **200** run; **404** beyond the queue. |
+| `DELETE /annotation-queues/{id}/runs/{id}` | Item id or run id | **204**; item-id match takes priority and at most one member is removed. |
+| `GET /annotation-queues/{id}/size` | | **200** `{size}` counting pending items. |
+
+A queue is `AnnotationQueueWithDetails`: `id`, `name`, `description`,
+`created_at`, `updated_at`, `tenant_id` (workspace), `rubric_instructions`,
+`rubric_items`, `queue_type: "single"`, `reservation_minutes`. Rubric keys
+must already have workspace feedback configs. Settings and review
+semantics are [ADR 0018](../adr/0018-annotation-queue-reservations-and-reviews.md).
+
+Queue runs have the ordinary run fields plus `queue_run_id` (membership
+id), `added_at` and `last_reviewed_time`. `needs_my_review` selects pending
+items; `needs_others_review` selects pending items held by another reviewer
+with an unexpired reservation; `completed` includes completed and skipped
+items. SDK run lists omit thread items. All ids are workspace-scoped;
+foreign ids answer **404**. Invalid input is **422** and reference failures
+are **404**, with the usual JSON `detail`.
+
+The SDKs do not expose a queue review-submission method. Reserve and submit
+through `/api/v1/annotation-queues/...`; read the resulting app feedback
+through either SDK. Ordinary SDK feedback creation does not mark queue items.
+
+### 10.1 Remaining P2 features
 
 Prompt hub (`/repos`, `/commits`, `/likes`, `/settings`, hub directories),
-annotation queues through the SDK (`/annotation-queues…`: orrery's queues are
-managed through `/api/v1` in v1), `/feedback-configs`, presigned feedback
-tokens, comparative experiments, `/runs/stats`, sharing and `/public`
+presigned feedback tokens, comparative experiments, `/runs/stats`, sharing and `/public`
 endpoints, insights (`/sessions/{id}/insights`, `/workspaces/current/secrets`),
 the v2 (SmithDB) resources under `/v2/...` and `/v1/platform/...` other than
 the dataset-examples endpoints in 7.2, agent addressing (`address`,
@@ -1309,9 +1375,13 @@ JS SDK at the versions above and cover, against a real orrery:
    arrived before its start: every row validates, `dotted_order` reflects
    the parent chain.
 10. Attachments with authentication enabled: an example attachment through
-   `read_example` / `evaluate(..., include_attachments=True)` and a run
+   `read_example` / attachment-aware `evaluate()` and a run
    attachment through `read_run` / `list_runs`, from both SDKs, read back
-   byte for byte; a tampered or expired token gets 403.
+   byte for byte; a tampered or expired token gets 403. Python 0.14.13
+   automatically requests attachments when the target accepts an
+   `attachments` argument (there is no `include_attachments` keyword on
+   `evaluate`); JS 0.11.2 uses `includeAttachments: true` and passes them
+   as the second target argument, `{attachments}`.
 11. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
    by UTF-16 index) and a NUL character (Python) in run inputs, example
    inputs and metadata; the other operations of the same batch are stored,
@@ -1325,3 +1395,9 @@ JS SDK at the versions above and cover, against a real orrery:
    config set by its first feedback and enforced (422); and a tiny LLM
    judge through OpenRouter whose verdict is model feedback pointing at
    the judge's run (skips without `OPENROUTER_API_KEY`).
+13. Annotation queues and feedback configs from both SDKs: queue CRUD,
+   rubric descriptions, adds by ids and by full RunKey, membership pages,
+   index reads, removal, native reservation/submission and SDK feedback
+   readback; config create/list/update/delete, identical and conflicting
+   creates, rubric-use deletion conflicts, and JS camelCase config on
+   feedback creation with enforcement.

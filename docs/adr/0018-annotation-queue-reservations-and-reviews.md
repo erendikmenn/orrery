@@ -22,7 +22,7 @@ and `api/openapi.yaml` sketched the orrery API. Open were:
 4. The LangSmith SDKs' annotation-queue methods (create, read, list,
    update and delete queues; add runs by id or by key; list, read and
    remove queue runs; the queue's size) and `/feedback-configs`, which
-   were P2 ([langsmith-compat 10](../contracts/langsmith-compat.md#10-everything-else-is-p2)).
+   were P2 ([langsmith-compat 10](../contracts/langsmith-compat.md#10-annotation-queues-p1)).
 5. What deleting a queue does to its items, its rubric and the feedback
    configs the rubric uses.
 
@@ -67,16 +67,34 @@ from taking the item during that write. The feedback is written first,
 then the item is marked
 (`reviewed_at`, `reviewed_by`, reservation cleared): a failure between
 the two leaves the item pending and a retry overwrites the same entries.
-A deterministic example id derived from the queue and item makes the
-optional copy idempotent as well. A run item can also become an example
+Project and feedback-config checks reuse the held Postgres connection;
+config rows are share-locked in key order until the feedback write and
+item update complete. The writer uses the cross-process queue/item lock
+instead of its process-local stripe locks here: taking another connection,
+or waiting on a stripe held by an update waiting for a connection, could
+deadlock a saturated pool.
+
+Optional copying runs after the review transaction commits. Its UUIDv5
+includes queue, item and destination dataset. A copy failure can leave a
+completed review; retrying the same submission retries the copy without
+duplicating feedback or examples. An existing copy is preserved. A run item can also become an example
 of a dataset (`add_to_dataset_id`,
 the run's inputs and outputs, as `examples/from-runs` copies them).
+`default_dataset_id` is a reviewer UI hint, never an implicit copy request.
+Skipping an already-reviewed item preserves its existing feedback.
 
-**Adding items.** By target (runs by id, threads by project and thread
+**Bounds.** Queue settings and rubric encode to at most 64 KiB of JSON,
+with at most 100 rubric keys. Names and reviewers are 1–256 UTF-8 bytes;
+thread ids are 1–1,024 bytes; Postgres text fields cannot contain NUL.
+Reservation lifetime is configurable from 1 to 86,400 seconds.
+
+**Adding items.** The native request accepts exactly one of `items`,
+`run_ids` or `run_filter` (a `RunQuery`). `max_items` caps filter matches
+at 1,000 by default; internal pages have at most 200 rows. By target (runs by id, threads by project and thread
 id) or from a run query (the runs of a filter and time range, at most
 1,000 per request). Run items take their identity (project, trace,
 start time) from the trace store: a run that is not stored is 404 and
-nothing is added. Adding a target that is in the queue already is a
+nothing is added. Supplied lookup hints must agree with the stored run. Adding a target that is in the queue already is a
 no-op. Thread items name a live project of the workspace; their turns
 are read when they are reviewed.
 
@@ -86,13 +104,16 @@ are read when they are reviewed.
 `single`, the rubric, `reservation_minutes`), queue runs as runs with
 `queue_run_id` (the item), `added_at` and `last_reviewed_time`, in queue
 order; `GET .../run/{index}` reads the queue's items in that order;
-`DELETE .../runs/{id}` takes the item's id or the run's; `GET .../size`
+`DELETE .../runs/{id}` takes the item's id or the run's (an item-id match wins, and at most one item is removed); `GET .../size`
 counts pending items; the list status `needs_my_review` is pending,
 `completed` is completed or skipped, `needs_others_review` is pending
 items another reviewer holds. `/feedback-configs` maps onto orrery's one
 config per key: creating an identical config returns it, a different one
 is 400; every config is enforced (`is_enforced: true`), since orrery
-checks feedback against it.
+checks feedback against it. Config creation and partial updates are atomic;
+omitted score direction preserves an existing key's direction. Feedback
+accepts both `feedback_config` and JS `feedbackConfig`, provided their
+parsed configs agree if both are supplied.
 
 **Deleting.** Deleting a queue deletes its rubric and items (submitted
 feedback stays), so the feedback configs its rubric used can be deleted
