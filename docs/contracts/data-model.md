@@ -267,6 +267,14 @@ For OTLP spans the first rule that applies wins:
 - Indexed text: the `inputs`, `outputs` and `error` columns of `run_events`
   (the full canonical JSON when inline, the 8 KiB preview when offloaded),
   each through a ClickHouse text index (tokenizer `splitByNonAlpha`).
+- **Portable token boundaries v1:** ASCII letters and digits plus every
+  non-ASCII Unicode scalar form maximal tokens. ASCII non-alphanumerics
+  (including underscore) delimit. Non-ASCII punctuation, NBSP, combining marks,
+  CJK and emoji remain inside a token; this intentionally is not Unicode word
+  segmentation. Apply the fold below before splitting. Accents remain
+  significant, normalization does not combine decomposed sequences, and ß is
+  not `ss`. [ADR 0028](../adr/0028-portable-search-tokenization.md) records the
+  index compatibility requirement.
 - **Search fold:** the index is built on, and every query applies to both
   the column and the search text, the same expression:
   `lowerUTF8(replaceAll(replaceAll(x, 'İ', 'I'), 'ı', 'i'))` (with

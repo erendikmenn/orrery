@@ -2005,3 +2005,11 @@ full-identity sample and R7 interpolation in [data-model §13](contracts/data-mo
 [ADR 0027](adr/0027-portable-quantile-sampling.md) records the compatibility
 boundary and rollout verification requirements. This changes read-time
 aggregates, not stored events or replay mappings.
+
+### Search token compatibility
+
+Full-text indexes and unindexed predicates use the portable scalar classes and
+Turkish-I-aware folding in [data-model §4.3](contracts/data-model.md#43-full-text-search).
+[ADR 0028](adr/0028-portable-search-tokenization.md) requires equality of indexed
+and unindexed corpus results and an explicit index version for future boundary
+changes.

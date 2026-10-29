@@ -42,6 +42,8 @@ current design as a whole is described in
 
 | [0027](0027-portable-quantile-sampling.md) | Portable quantile sampling | Accepted |
 
+| [0028](0028-portable-search-tokenization.md) | Portable search tokenization | Accepted |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next
