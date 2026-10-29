@@ -45,6 +45,8 @@ class QueueMachine:
         self.model.max_attempts = self.job["max_attempts"]
 
     def step(self, action: dict[str, Any]) -> None:
+        if self.model.status == "queued" and action["mode"] != "cancel":
+            worker.wait_ready(self.c, self.job["id"])
         with worker.synchronized():
             self._step(action)
 

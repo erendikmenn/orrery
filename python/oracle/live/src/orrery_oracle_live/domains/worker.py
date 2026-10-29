@@ -51,12 +51,17 @@ def provision() -> None:
         ).group(0)
 
 
-def lease(c: Context, identity: str) -> dict[str, Any]:
-    provision()
+def wait_ready(c: Context, identity: str) -> None:
+    """Wait for backoff outside the broker lock so independent jobs progress."""
     queued = c.request("GET", "/api/v1/jobs/" + identity)
     eligible_at = timestamp_us(queued["run_after"]) / 1_000_000
     while time.time() < eligible_at:
         time.sleep(min(0.2, eligible_at - time.time()))
+
+
+def lease(c: Context, identity: str) -> dict[str, Any]:
+    provision()
+    wait_ready(c, identity)
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         with _LOCK:

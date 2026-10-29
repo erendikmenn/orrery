@@ -5,6 +5,7 @@ import json
 import os
 import random
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -45,7 +46,9 @@ class Context:
     def known_check(self, finding: str, label: str, expected: Any, actual: Any, layer: int) -> None:
         """Record a narrowly selected known divergence without suppressing other checks."""
         check = compare(layer, expected, actual, note=f"{finding}: {label}")
-        self.checks.append(check)
+        self.checks.append(
+            replace(check, status="known_divergence") if check.status == "fail" else check
+        )
         if check.status == "fail":
             self.known.add(finding)
             self.hit("known-" + finding)

@@ -79,9 +79,23 @@ def test_known_timestamp_does_not_mask_a_score_failure():
     try:
         context.known_check("F-007", "created_at", "original", "recreated", 6)
         assert context.known == {"F-007"}
-        assert context.checks[-1].status == "fail"
+        assert context.checks[-1].status == "known_divergence"
         with pytest.raises(Divergence, match="score"):
             context.check("score", 1, 0)
         assert len(context.checks) == 2
+    finally:
+        context.close()
+
+
+def test_known_finding_does_not_hide_first_unexpected_boundary():
+    from orrery_oracle.report.trace_report import TraceReport, compare
+
+    context = Context("http://oracle.invalid", 1)
+    try:
+        context.known_check("F-007", "created_at", "original", "recreated", 6)
+        context.checks.append(compare(10, 1, 0, note="statistics"))
+        report = TraceReport("feedback", "statistics", [], tuple(context.checks), "repro", "log")
+        assert report.to_json()["first_failing_boundary"] == "read→aggregate"
+        assert report.to_json()["verdict"] == "fail"
     finally:
         context.close()

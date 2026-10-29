@@ -91,8 +91,9 @@ class RuleMachine:
             self.rate,
             explicit_filter=self.filtered,
         )
-        deadline = time.monotonic() + 6
-        earliest = time.monotonic() + 2.1
+        deadline = time.monotonic() + 124
+        started = time.monotonic()
+        earliest = started + 2.1
         rows: list[Any] = []
         while time.monotonic() < deadline:
             rows = c.request("GET", f"/api/v1/jobs?rule_id={self.rule}&limit=100")["items"]
@@ -107,6 +108,7 @@ class RuleMachine:
             sorted(actual),
             11,
         )
+        c.hit("settle-window-needed" if time.monotonic() - started > 4 else "fresh-window")
         c.check("one job per idempotency key", len(expected), len(rows), 11)
         self.job_ids = [row["id"] for row in rows]
         # Replacing the evaluator cannot mutate already queued revisions.

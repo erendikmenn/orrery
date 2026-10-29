@@ -149,6 +149,7 @@ def main() -> None:
             coverage.update(c.coverage)
             record = {
                 "seed": c.seed,
+                "workspace": c.workspace,
                 "failure": failure,
                 "known_findings": sorted(c.known),
                 "requests": len(c.log),
