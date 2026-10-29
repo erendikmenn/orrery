@@ -1284,3 +1284,22 @@ Python ruff check, ruff format --check, mypy, and `just registry`: passed.
 `uv run --directory python pytest`: 411 passed, 1 platform skip,
 166 e2e deselected, 5 strict expected failures. Importlib collection: 583.
 No new product finding.
+
+## Batch 47: worker HTTP bounds
+
+Two live HTTP cases cover lower/upper worker lease, heartbeat, failure-error and
+retry bounds, wrong JSON type, worker-id characters, and empty/overfull kind
+lists. Accepted leases return exactly no jobs for a unique nonexistent kind;
+refusals return shaped invalid_request and cannot create jobs. Valid missing-job
+reports reach not_found; invalid report bounds fail before lookup. Tokens are
+revoked in cleanup. Result-size atomicity remains the separately tested Rust
+real-store case, not a new HTTP claim in this batch.
+
+Newly both-polarity P0 criterion (1; cumulative 189): LIM-040.
+P0: 51 positive-only, 18 negative-only, 301 both, 38 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k acceptance_worker_`: 2 passed; JavaScript 14 passed.
+Python ruff check, ruff format --check, mypy and `just registry`: passed.
+`uv run --directory python pytest`: 411 passed, 1 platform skip,
+168 e2e deselected, 5 strict expected failures. Importlib collection: 585.
+No product finding.
