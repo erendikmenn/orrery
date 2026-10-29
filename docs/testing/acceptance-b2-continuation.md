@@ -945,3 +945,27 @@ reference, not a new product decision.
 `just registry` and `uv run --directory python pytest tools/tests/test_registry.py`:
 passed (27 registry tests). The unchanged tests passed the full checks and e2e
 suite recorded immediately above.
+
+## Batch 33: real SDK error trace preservation
+
+Three new SDK cases cover a refused real OpenRouter call through wrap_openai,
+a failing parent with a successful child in LangSmith OTel mode, and a refused
+real OpenRouter call through OpenAI-v2 GenAI instrumentation. They verify error
+completion, identity/parentage, model where applicable, no invented usage and
+SDK/native readback. Child processes isolate process-wide OTel instrumentation.
+Provider boundaries use the same deliberately nonexistent model and one-token
+`OK` prompt as batch 32. Existing successful plain/streamed provider cases gain
+missing CMP aliases after assertion review.
+
+Newly both-polarity P0 criteria (5; cumulative 164): CMP-004, CMP-025,
+CMP-063, OTLP-044, OTLP-046.
+P0: 57 positive-only, 24 negative-only, 276 both, 51 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k 'acceptance_wrapped_provider_refusal or acceptance_langsmith_otel_mode_preserves or acceptance_instrumented_provider_refusal'`:
+3 passed, followed by 14 JavaScript passes. Existing success controls passed
+the full e2e suite recorded above.
+Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+131 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 543 cases; `just registry`: passed.
+No product finding.
