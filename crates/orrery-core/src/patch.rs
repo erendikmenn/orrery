@@ -32,6 +32,16 @@ impl<T> Patch<T> {
     pub const fn is_unchanged(&self) -> bool {
         matches!(self, Self::Unchanged)
     }
+
+    /// The patch as an SQL update of a nullable column: whether to set it,
+    /// and to what (`None` clears it).
+    pub fn into_column(self) -> (bool, Option<T>) {
+        match self {
+            Self::Unchanged => (false, None),
+            Self::Clear => (true, None),
+            Self::Set(value) => (true, Some(value)),
+        }
+    }
 }
 
 /// `deserialize_with` helper for a [`Patch`] field; combine with
@@ -47,6 +57,13 @@ where
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
+
+    #[test]
+    fn patches_become_column_updates() {
+        assert_eq!(super::Patch::<u8>::Unchanged.into_column(), (false, None));
+        assert_eq!(super::Patch::<u8>::Clear.into_column(), (true, None));
+        assert_eq!(super::Patch::Set(3_u8).into_column(), (true, Some(3)));
+    }
 
     use super::*;
 

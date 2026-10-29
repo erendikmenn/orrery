@@ -54,6 +54,10 @@ pub enum MetaError {
     /// Applying the migrations failed.
     #[error("Postgres migration failed: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    /// A credential secret or data key could not be encrypted or
+    /// decrypted (a shredded key, a master key this process lacks).
+    #[error("credential encryption failed: {0}")]
+    Encryption(#[from] orrery_core::crypto::CryptoError),
 }
 
 fn constraint_name(constraint: Option<&str>) -> &str {
@@ -107,7 +111,8 @@ impl HasErrorCode for MetaError {
             | Self::RandomUnavailable
             | Self::Database(_)
             | Self::Corrupt(_)
-            | Self::Migrate(_) => ErrorCode::Internal,
+            | Self::Migrate(_)
+            | Self::Encryption(_) => ErrorCode::Internal,
         }
     }
 }

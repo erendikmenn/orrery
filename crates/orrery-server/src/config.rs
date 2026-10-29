@@ -204,6 +204,11 @@ pub struct Settings {
     #[arg(long, env = "ORRERY_MASTER_KEY", hide_env_values = true, value_parser = secret, global = true)]
     pub master_key: Option<SecretString>,
 
+    /// Earlier master keys (base64, comma-separated), to read data keys
+    /// they wrapped while `orrery admin rotate-master-key` rewraps them.
+    #[arg(long, env = "ORRERY_PREVIOUS_MASTER_KEYS", hide_env_values = true, value_parser = secret, global = true)]
+    pub previous_master_keys: Option<SecretString>,
+
     /// Authentication mode; `local` only on loopback (default there),
     /// `api-key` otherwise.
     #[arg(long, value_enum, env = "ORRERY_AUTH", global = true)]
@@ -395,6 +400,8 @@ pub struct Config {
     pub metrics_listen: Option<SocketAddr>,
     /// BYOK master key (32 bytes), if configured.
     pub master_key: Option<SecretBytes>,
+    /// Earlier master keys, still accepted to unwrap data keys.
+    pub previous_master_keys: Vec<SecretBytes>,
     /// Authentication mode.
     pub auth: AuthMode,
     /// Key to register at first start.
@@ -507,6 +514,10 @@ impl Settings {
             ),
             None => None,
         };
+        let previous_master_keys = self.previous_master_keys(&mut problems);
+        if !previous_master_keys.is_empty() && self.master_key.is_none() {
+            problems.add("ORRERY_PREVIOUS_MASTER_KEYS needs ORRERY_MASTER_KEY");
+        }
 
         let auth = self.auth_mode(&mut problems);
         let url_signing_key = self.resolve_url_signing_key(&mut problems);
@@ -559,6 +570,7 @@ impl Settings {
             otlp_grpc_listen: self.otlp_grpc_listen,
             metrics_listen: self.metrics_listen,
             master_key,
+            previous_master_keys,
             auth,
             bootstrap_api_key: self.bootstrap_api_key,
             public_url,
@@ -572,6 +584,25 @@ impl Settings {
 }
 
 impl Settings {
+    /// The earlier master keys: comma-separated base64 256-bit keys.
+    fn previous_master_keys(&self, problems: &mut Problems) -> Vec<SecretBytes> {
+        let Some(keys) = &self.previous_master_keys else {
+            return Vec::new();
+        };
+        let decoded: Option<Vec<SecretBytes>> = keys
+            .expose()
+            .split(',')
+            .filter(|key| !key.trim().is_empty())
+            .map(decode_key)
+            .collect();
+        problems
+            .check(
+                decoded.ok_or(()),
+                "ORRERY_PREVIOUS_MASTER_KEYS must be 32-byte keys in base64, separated by commas",
+            )
+            .unwrap_or_default()
+    }
+
     /// The limits of the process as a whole: its API reads' memory and
     /// its shutdown time.
     fn check_process_limits(&self, problems: &mut Problems) {
@@ -757,6 +788,20 @@ fn parse_blob_url(text: &str) -> Result<Url, ()> {
 }
 
 impl Config {
+    /// The wrapper of workspace data keys: the master key, with the
+    /// previous ones for unwrapping; `None` without a master key (storing
+    /// or using provider credentials is then refused).
+    pub fn key_wrapper(&self) -> Option<std::sync::Arc<dyn orrery_core::crypto::KeyWrapper>> {
+        use orrery_core::crypto::{LocalKeyWrapper, MasterKey};
+        let current = MasterKey::new(self.master_key.as_ref()?.expose()).ok()?;
+        let previous = self
+            .previous_master_keys
+            .iter()
+            .filter_map(|key| MasterKey::new(key.expose()).ok())
+            .collect();
+        Some(std::sync::Arc::new(LocalKeyWrapper::new(current, previous)))
+    }
+
     /// A summary for the startup log line, with credentials removed.
     pub fn summary(&self) -> String {
         let postgres = Url::parse(self.postgres.url.expose()).map_or_else(
@@ -852,7 +897,9 @@ mod tests {
         assert_eq!(config.clickhouse.url, "https://ch.internal:8443");
         assert_eq!(config.clickhouse.database, "traces");
         assert_eq!(config.blob_url.as_str(), "s3://bucket/prefix");
-        assert_eq!(config.master_key.unwrap().expose().len(), 32);
+        assert_eq!(config.master_key.as_ref().unwrap().expose().len(), 32);
+        assert!(config.key_wrapper().is_some());
+        assert!(config.previous_master_keys.is_empty());
         assert_eq!(config.auth, AuthMode::ApiKey);
         assert_eq!(config.url_signing_key, None);
         assert_eq!(
@@ -983,6 +1030,8 @@ mod tests {
             "ftp://x",
             "--master-key",
             "hunter2",
+            "--previous-master-keys",
+            "hunter2,x",
             "--listen",
             "0.0.0.0:8484",
             "--auth",
@@ -1004,7 +1053,7 @@ mod tests {
         ])
         .unwrap_err();
         let message = err.to_string();
-        assert_eq!(err.problems.len(), 13, "{message}");
+        assert_eq!(err.problems.len(), 14, "{message}");
         assert!(!message.contains("hunter2"), "{message}");
         for setting in [
             "ORRERY_CLICKHOUSE_URL",
@@ -1012,6 +1061,7 @@ mod tests {
             "ORRERY_DATABASE_URL",
             "ORRERY_BLOB_URL",
             "ORRERY_MASTER_KEY",
+            "ORRERY_PREVIOUS_MASTER_KEYS",
             "ORRERY_AUTH",
             "ORRERY_BOOTSTRAP_API_KEY",
             "ORRERY_URL_SIGNING_KEY",
@@ -1061,6 +1111,26 @@ mod tests {
         let summary = config.summary();
         assert!(summary.contains("postgres=db:5432/x"), "{summary}");
         assert!(!summary.contains("hunter2"), "{summary}");
+    }
+
+    #[test]
+    fn previous_master_keys_need_a_current_one() {
+        let rotating = resolve(&[
+            "--master-key",
+            &key(2),
+            "--previous-master-keys",
+            &format!("{},{}", key(1), key(3)),
+        ])
+        .unwrap();
+        assert_eq!(rotating.previous_master_keys.len(), 2);
+        let wrapper = rotating.key_wrapper().unwrap();
+        let current = orrery_core::crypto::MasterKey::new(&[2; 32]).unwrap();
+        assert_eq!(wrapper.current_key_id(), current.id());
+        if std::env::var_os("ORRERY_MASTER_KEY").is_none() {
+            let err = resolve(&["--previous-master-keys", &key(1)]).unwrap_err();
+            assert!(err.to_string().contains("needs ORRERY_MASTER_KEY"), "{err}");
+            assert!(resolve(&[]).unwrap().key_wrapper().is_none());
+        }
     }
 
     #[test]

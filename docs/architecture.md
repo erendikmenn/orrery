@@ -137,7 +137,8 @@ the SDKs reach it, end-to-end tests.
 | Datasets, versions, tags and examples: LangSmith's `/datasets` and `/examples` endpoints (the multipart platform endpoints with attachments and the legacy JSON ones), orrery's `/api/v1/datasets` (examples, versions, tags, examples from runs, example attachments) | Built |
 | Experiments: the SDK's `evaluate()` and `aevaluate()` end to end (sessions on a dataset version, the final PATCH, `evaluate()` on an existing experiment), orrery's `GET /api/v1/experiments`, `GET /api/v1/experiments/{id}` and `POST /api/v1/experiments/compare` with aggregates and a derived status | Built |
 | orrery's experiment runner (`POST /api/v1/experiments`) and the orrery-side LLM judge of contract test 6 | Planned (501): needs the job queue and the eval worker |
-| Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
+| BYOK storage: envelope encryption, provider credentials and workspace data keys in `orrery-meta`, `orrery admin rotate-master-key` and `shred-workspace-keys` | Built |
+| Evaluators, rules, annotation queues, the provider credentials API | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
 | The LLM proxy, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the proxy answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
@@ -289,7 +290,8 @@ milestones add.
 | `ORRERY_MIGRATE` | Apply pending ClickHouse and Postgres migrations at startup | on in the `all` role, off otherwise |
 | `ORRERY_BLOB_URL` | Blob store root: `file://<path>` (created if missing; every write is fsynced before it returns) or `s3://<bucket>[/<prefix>]`, whose region, endpoint (for S3-compatible services) and credentials come from the standard `AWS_*` variables (`AWS_REGION`, `AWS_ENDPOINT_URL`, `AWS_ALLOW_HTTP`, static keys, web identity, ECS and instance credentials) | `file://./.orrery/blobs` |
 | `ORRERY_OTLP_GRPC_LISTEN` | OTLP gRPC listener of the `all` and `ingest` roles | `127.0.0.1:4317` |
-| `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption; *validated* | none (required once a credential is stored) |
+| `ORRERY_MASTER_KEY` | Base64 256-bit master key for BYOK envelope encryption ([section 8](#8-byok-credential-encryption)); its id (`local-` and 16 hex digits of a SHA-256 of it) is stored with every data key it wraps. Without it, storing and using provider credentials is refused | none (required once a credential is stored) |
+| `ORRERY_PREVIOUS_MASTER_KEYS` | Earlier master keys, base64, comma-separated: data keys they wrapped can still be unwrapped, so `orrery admin rotate-master-key` can rewrap them under `ORRERY_MASTER_KEY` without downtime | unset |
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused unless `ORRERY_LISTEN` and, in the roles that serve it, `ORRERY_OTLP_GRPC_LISTEN` are loopback addresses ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
@@ -321,6 +323,11 @@ come before or after them:
   worker fleets ([ADR 0014](adr/0014-worker-tokens-and-lease-bound-job-keys.md)):
   only a prefix and a SHA-256 of each are stored, and `create-worker-token`
   prints the token once.
+- `orrery admin rotate-master-key` rewraps every workspace data key under
+  `ORRERY_MASTER_KEY`, reading those of `ORRERY_PREVIOUS_MASTER_KEYS`
+  (secrets are not re-encrypted); `orrery admin shred-workspace-keys
+  --workspace <id>` destroys a workspace's data keys
+  ([section 8](#8-byok-credential-encryption)).
 - `orrery admin sync-prices [--url <models API>] [--from-file <path>]`
   imports global model prices from OpenRouter's public models API (or a
   saved response of it): a row for each model with fixed prices that has
@@ -1152,8 +1159,13 @@ Provider credentials (for example an OpenRouter API key) are encrypted at rest
 with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)):
 
 1. **Master key:** `ORRERY_MASTER_KEY`, 32 random bytes (base64), with a key id
-   so it can be rotated. orrery refuses to decrypt or store credentials without
-   it.
+   so it can be rotated (derived from the key: `local-` and the first 16
+   hex digits of `SHA-256("orrery/master-key-id/v1" ‖ key)`). orrery
+   refuses to decrypt or store credentials without it. A rotation sets
+   the new key as `ORRERY_MASTER_KEY` and the old one in
+   `ORRERY_PREVIOUS_MASTER_KEYS` (still read, never used to wrap), runs
+   `orrery admin rotate-master-key`, which rewraps every data key under
+   the new key in batches, then drops the old key.
 2. **Per-workspace data key (DEK):** 32 random bytes generated when the
    workspace stores its first credential, wrapped with the master key
    (AES-256-GCM, random 96-bit nonce, associated data =
@@ -1181,8 +1193,20 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
   host is allowlisted), the connection goes to the checked address, and
   redirects are never followed. Calls have connect and total timeouts and
   a response size cap; `stream` is refused.
-- Deleting a workspace's wrapped DEK makes all its credentials unreadable
-  (crypto-shredding).
+- **Crypto-shredding:** `orrery admin shred-workspace-keys` overwrites and
+  retires a workspace's wrapped DEKs, so no secret stored under them can
+  be decrypted again with any master key; the credentials stay, unusable
+  (the proxy answers 422) until their secret is stored again, under a new
+  DEK. Deleting a workspace deletes its keys and credentials with it.
+- **As built** (`orrery_core::crypto`, `orrery-meta`'s
+  `ProviderCredentials`): RustCrypto `aes-gcm` with zeroized key
+  schedules for both layers; the workspace's DEK is created with its first
+  credential (concurrent first credentials agree on one through the
+  partial unique index on the active key); a new secret (rotation) is
+  sealed under the workspace's active DEK; reads never decrypt, and only
+  `ProviderCredentials::decrypt` does, for one call. Tests check that no
+  row holds the plaintext, that a ciphertext moved to another credential
+  or workspace fails to decrypt, rotation and shredding.
 - **KMS later:** the wrapping step sits behind a `KeyWrapper` trait. An AWS KMS
   implementation wraps DEKs with a shared CMK and encryption context
   `workspace_id` (per-workspace or customer-managed CMKs as a premium option).

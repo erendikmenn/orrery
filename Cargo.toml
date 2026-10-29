@@ -82,7 +82,10 @@ zeroize = { version = "1.9", features = ["derive"] }
 zstd = "0.14"
 flate2 = "1.1"
 
-# Hashing and signing
+# Hashing, signing and encryption
+# BYOK envelope encryption (ADR 0007): AES-256-GCM with zeroized key
+# schedules; nonces come from getrandom directly.
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 blake3 = "1.8"
 hmac = "0.13"
 sha2 = "0.11"

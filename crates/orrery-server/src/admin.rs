@@ -73,6 +73,18 @@ pub enum AdminCommand {
         #[arg(long)]
         id: WorkerTokenId,
     },
+    /// Rewrap every workspace data key under the current master key
+    /// (`ORRERY_MASTER_KEY`), reading keys wrapped by the earlier ones
+    /// (`ORRERY_PREVIOUS_MASTER_KEYS`); secrets are not re-encrypted.
+    RotateMasterKey,
+    /// Destroy every data key of a workspace (crypto-shredding): its
+    /// provider credentials' secrets can never be decrypted again, until
+    /// they are stored anew.
+    ShredWorkspaceKeys {
+        /// The workspace.
+        #[arg(long)]
+        workspace: WorkspaceId,
+    },
     /// Import global model prices from OpenRouter's public models API: a
     /// row for each model that has none yet or whose price changed.
     SyncPrices {
@@ -106,7 +118,12 @@ pub async fn run(
         .await
         .context("cannot connect to Postgres")?;
     let meta = MetaStore::new(pool);
-    let result = execute(&meta, command).await;
+    let result = match command {
+        AdminCommand::RotateMasterKey | AdminCommand::ShredWorkspaceKeys { .. } => {
+            keys(&meta, config, command).await
+        }
+        command => execute(&meta, command).await,
+    };
     meta.close().await;
     let output = result?;
     serde_json::to_writer_pretty(&mut *out, &output)?;
@@ -212,6 +229,9 @@ async fn execute(meta: &MetaStore, command: AdminCommand) -> anyhow::Result<serd
         AdminCommand::CreateWorkerToken { .. }
         | AdminCommand::ListWorkerTokens
         | AdminCommand::RevokeWorkerToken { .. } => worker_tokens(meta, command).await,
+        AdminCommand::RotateMasterKey | AdminCommand::ShredWorkspaceKeys { .. } => {
+            bail!("data key commands need the configuration")
+        }
         AdminCommand::SyncPrices { url, from_file } => {
             sync_prices(meta, &url, from_file.as_deref()).await
         }
@@ -253,6 +273,57 @@ async fn worker_tokens(
             Ok(worker_token_json(&revoked))
         }
         _ => bail!("not a worker token command"),
+    }
+}
+
+/// The data key commands: rotation and shredding.
+async fn keys(
+    meta: &MetaStore,
+    config: &Config,
+    command: AdminCommand,
+) -> anyhow::Result<serde_json::Value> {
+    match command {
+        AdminCommand::RotateMasterKey => {
+            let wrapper = config.key_wrapper().ok_or_else(|| {
+                anyhow!("rotate-master-key needs ORRERY_MASTER_KEY (the new key)")
+            })?;
+            let report = meta
+                .provider_credentials()
+                .rewrap_keys(wrapper.as_ref())
+                .await
+                .map_err(|err| match err {
+                    MetaError::Encryption(err) => anyhow!(
+                        "a data key could not be unwrapped ({err}); add the master key that wrapped it to ORRERY_PREVIOUS_MASTER_KEYS"
+                    ),
+                    err => schema_hint(err),
+                })?;
+            tracing::info!(
+                master_key = wrapper.current_key_id(),
+                rewrapped = report.rewrapped,
+                "data keys rewrapped under the current master key"
+            );
+            Ok(json!({
+                "master_key_id": wrapper.current_key_id(),
+                "rewrapped": report.rewrapped,
+                "unchanged": report.unchanged,
+            }))
+        }
+        AdminCommand::ShredWorkspaceKeys { workspace } => {
+            let workspace = meta
+                .workspaces()
+                .find(workspace)
+                .await
+                .map_err(schema_hint)?
+                .ok_or_else(|| anyhow!("no workspace {workspace}"))?;
+            let destroyed = meta
+                .provider_credentials()
+                .shred(&workspace.scope())
+                .await
+                .map_err(schema_hint)?;
+            tracing::warn!(workspace = %workspace.id, destroyed, "workspace data keys shredded");
+            Ok(json!({ "workspace_id": workspace.id, "destroyed_keys": destroyed }))
+        }
+        _ => bail!("not a data key command"),
     }
 }
 
@@ -543,6 +614,109 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("in the past"), "{err}");
 
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn data_keys_rotate_to_a_new_master_key_and_shred() {
+        use base64::Engine as _;
+        use orrery_core::crypto::{LocalKeyWrapper, MasterKey};
+        let db = TestDatabase::create().await;
+        let tenant = db.meta.ensure_local_tenant().await.unwrap();
+        let scope = tenant.workspace.scope();
+        let old = LocalKeyWrapper::new(MasterKey::new(&[1; 32]).unwrap(), Vec::new());
+        let credential = db
+            .meta
+            .provider_credentials()
+            .create(
+                &scope,
+                orrery_meta::NewCredential {
+                    name: "c".to_owned(),
+                    base_url: "https://example.com/v1".to_owned(),
+                    default_model: None,
+                    extra_headers: std::collections::BTreeMap::new(),
+                    requests_per_minute: None,
+                    tokens_per_minute: None,
+                    api_key: "sk-old".to_owned().into(),
+                },
+                &old,
+            )
+            .await
+            .unwrap();
+        let b64 = |byte: u8| base64::engine::general_purpose::STANDARD.encode([byte; 32]);
+        let run_with = |args: Vec<String>| {
+            let db = &db;
+            async move {
+                let mut full = vec![
+                    "orrery".to_owned(),
+                    "--database-url".to_owned(),
+                    db.config.url.expose().clone(),
+                ];
+                full.extend(args);
+                let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+                let cli = crate::Cli::try_parse_from(refs).unwrap();
+                let Some(Command::Admin { command }) = cli.command else {
+                    panic!("not an admin command");
+                };
+                let config = cli.settings.resolve().unwrap();
+                let mut out = Vec::new();
+                run(&config, command, &mut out).await?;
+                anyhow::Ok(serde_json::from_slice::<Value>(&out)?)
+            }
+        };
+        // Without the old key the rotation says which key is missing.
+        let err = run_with(vec![
+            "--master-key".to_owned(),
+            b64(2),
+            "admin".to_owned(),
+            "rotate-master-key".to_owned(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("ORRERY_PREVIOUS_MASTER_KEYS"),
+            "{err}"
+        );
+        let rotated = run_with(vec![
+            "--master-key".to_owned(),
+            b64(2),
+            "--previous-master-keys".to_owned(),
+            b64(1),
+            "admin".to_owned(),
+            "rotate-master-key".to_owned(),
+        ])
+        .await
+        .unwrap();
+        assert_eq!(rotated["rewrapped"], 1);
+        let new = LocalKeyWrapper::new(MasterKey::new(&[2; 32]).unwrap(), Vec::new());
+        assert_eq!(
+            db.meta
+                .provider_credentials()
+                .decrypt(&scope, credential.id, &new)
+                .await
+                .unwrap()
+                .unwrap()
+                .api_key
+                .expose(),
+            "sk-old"
+        );
+        let shredded = run_with(vec![
+            "admin".to_owned(),
+            "shred-workspace-keys".to_owned(),
+            "--workspace".to_owned(),
+            scope.workspace_id().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert_eq!(shredded["destroyed_keys"], 1);
+        assert!(
+            db.meta
+                .provider_credentials()
+                .decrypt(&scope, credential.id, &new)
+                .await
+                .is_err()
+        );
         db.drop().await;
     }
 

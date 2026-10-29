@@ -25,6 +25,7 @@
 
 mod api_keys;
 mod bootstrap;
+mod credentials;
 pub mod cursor;
 mod datasets;
 mod error;
@@ -46,6 +47,10 @@ pub use api_keys::{
 };
 pub use bootstrap::{
     BOOTSTRAP_KEY_NAME, BOOTSTRAP_TENANT_NAME, BootstrappedTenant, KeyBootstrap, LocalTenant,
+};
+pub use credentials::{
+    CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT, CredentialUpdate, NewCredential,
+    ProviderCredential, ProviderCredentials, RewrapReport, SHREDDED_KEY_ID, UsableCredential,
 };
 pub use datasets::{
     DATASET_NAME_CONSTRAINT, Dataset, DatasetFilter, DatasetSummary, DatasetUpdate, DatasetVersion,
@@ -133,7 +138,7 @@ mod tests {
     #[test]
     fn migrations_are_embedded_in_order() {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());
         }

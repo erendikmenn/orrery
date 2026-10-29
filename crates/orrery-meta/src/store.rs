@@ -3,6 +3,7 @@
 use sqlx::PgPool;
 
 use crate::api_keys::ApiKeys;
+use crate::credentials::ProviderCredentials;
 use crate::datasets::Datasets;
 use crate::error::MetaError;
 use crate::examples::Examples;
@@ -79,6 +80,11 @@ impl MetaStore {
     /// API keys.
     pub const fn api_keys(&self) -> ApiKeys<'_> {
         ApiKeys::new(&self.pool)
+    }
+
+    /// BYOK provider credentials and the workspace data keys.
+    pub const fn provider_credentials(&self) -> ProviderCredentials<'_> {
+        ProviderCredentials::new(&self.pool)
     }
 
     /// Worker tokens.

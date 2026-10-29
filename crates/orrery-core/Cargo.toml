@@ -7,6 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
+# The KeyWrapper trait is async (KMS is a network call).
+async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
@@ -22,6 +25,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true
