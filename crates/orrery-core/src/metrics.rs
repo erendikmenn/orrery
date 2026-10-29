@@ -613,6 +613,42 @@ pub fn encode() -> String {
 mod tests {
     use super::*;
 
+    /// The names this file registers: the first string literal after each
+    /// `register(` or `register_with_unit(` call.
+    fn registered_names() -> Vec<String> {
+        let source = include_str!("metrics.rs");
+        let mut names = Vec::new();
+        for call in ["registry.register(", "registry.register_with_unit("] {
+            for (at, _) in source.match_indices(call) {
+                let rest = source
+                    .get(at + call.len()..)
+                    .unwrap_or_default()
+                    .trim_start();
+                let Some(literal) = rest.strip_prefix('"') else {
+                    continue;
+                };
+                let name = literal.split('"').next().unwrap_or_default();
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn architecture_section_15_lists_every_family() {
+        let doc = include_str!("../../../docs/architecture.md");
+        let names = registered_names();
+        assert!(names.len() >= 40, "{names:?}");
+        for name in names {
+            assert!(
+                doc.contains(&format!("`{name}")),
+                "docs/architecture.md section 15 does not list {name}"
+            );
+        }
+    }
+
     #[test]
     fn metrics_render_in_the_openmetrics_text_format() {
         register_build_info("0.0.0-test", "all");

@@ -1583,7 +1583,9 @@ plus blob lifecycle rules).
     kind), `ingest_body_bytes_total{protocol}`,
     `ingest_operations_total{protocol, result}` (accepted, rejected,
     duplicate, deferred), `ingest_rejected_operations_total{reason}`,
-    `ingest_feedback_total`, `ingest_deferred_updates`;
+    `ingest_feedback_total`, `ingest_deferred_updates`,
+    `ingest_priced_events_total` (run events whose cost ingest computed
+    from model prices);
   - memory budgets: `memory_budget_bytes{budget}`,
     `memory_budget_reserved_bytes{budget}`,
     `memory_budget_rejections_total{budget}` (`ingest`, `read`);
@@ -1619,6 +1621,12 @@ plus blob lifecycle rules).
     `protocol_error`, `bad_header`) and
     `llm_call_duration_seconds{caller}` (calls the provider answered);
   - `build_info{version, role}`.
+
+  A family without labels is listed from the first scrape (at 0); one
+  with labels appears with its first series, so a scrape of a process
+  that has, say, made no LLM call yet does not list `llm_calls_total`
+  (absent means 0). A unit test checks that this list names every
+  family the registry holds.
 
   No label takes a tenant, project, run or trace id, or any other value
   without a bound set by the code: one tenant could otherwise create series
