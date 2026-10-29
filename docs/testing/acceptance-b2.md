@@ -179,3 +179,20 @@ scripts/e2e.sh e2e/tests/test_acceptance_otlp.py
 ```
 
 Result: the new case passed, followed by the existing JS SDK suite.
+
+## Dataset SDK behavior
+
+Eight more live cases pass: all three dataset data types preserve schemas and
+transformations without enforcing them on examples, including after a schema
+change; SDK detail/list distinguish null outputs from an empty object and retain
+the required split metadata; empty attachment URL maps are returned; dataset,
+example and version list limits/offsets accept inclusive bounds and refuse their
+adjacent invalid values while example contents and counts remain unchanged.
+
+```sh
+scripts/e2e.sh e2e/tests/test_acceptance_datasets.py
+```
+
+Result: 8 passed. DST-003 and LIM-028 are recorded as BB; DST-028 uses E2E-PY
+because its assertions explicitly validate Python SDK example objects. Missing
+integration verification for these multi-layer criteria is not inferred away.
