@@ -63,7 +63,7 @@ def test_nightly_foreign_ids_have_no_reproducible_timing_signal(
     def measure(index: int, seed: int) -> tuple[float, float]:
         op, param = cases[index]
         paths = [build(op, param, victim, absent)[0] for absent in (False, True)]
-        for number in range(50):
+        for number in range(100):
             assert stack.request(caller, "GET", paths[number % 2]).status_code in (200, 404)
         samples: list[list[float]] = [[], []]
         order = [0, 1] * 500
