@@ -42,7 +42,8 @@ info:
       names (LangSmith `POST /runs/batch`, `POST /runs/multipart` without
       feedback or attachment parts, `POST /runs`, `PATCH /runs/{run_id}`:
       every run of the trace its grants name, every operation naming that
-      project); and calling the LLM proxy (`POST /worker/llm/chat/completions`)
+      project and, for an experiment's target, no reference example other
+      than its own); and calling the LLM proxy (`POST /worker/llm/chat/completions`)
       with its credential and model. Every other endpoint, and any of these
       outside the grants, is 403 before anything is read, so a job key
       cannot learn whether something outside its grants exists. A key after
@@ -1233,14 +1234,22 @@ paths:
       operationId: createExperiment
       summary: Run an experiment
       description: |
-        orrery's own runner: creates the experiment project, enqueues one
-        target job per example and repetition, and evaluator jobs for the
-        resulting runs. Experiments run by the LangSmith SDK's `evaluate()`
-        appear in the same list.
+        orrery's own runner (`docs/adr/0017-orrery-s-experiment-runner.md`):
+        pins the dataset version (`dataset_version`, `dataset_tag` or
+        `as_of`, at most one; the latest by default), the target and the
+        current revisions of the evaluators, creates the experiment project
+        (runner `orrery`) and runs the target once per example of that
+        version (in `splits`, when given) and repetition through the job
+        queue and the eval worker, at most `max_concurrency` at a time.
+        Each target run's completion enqueues the evaluators' jobs for it.
+        Experiments run by the LangSmith SDK's `evaluate()` appear in the
+        same list; dataset rules apply to both.
 
-        Not implemented yet (501): the runner needs the job queue and the
-        eval worker of the next milestone. Experiments are created by the
-        LangSmith SDK's `evaluate()` until then.
+        The dataset, the credential and every evaluator must be live in the
+        workspace (404). A version, tag or time that names no version, a
+        version without examples (in those splits), and an invalid target
+        (a template variable outside `inputs` and `metadata`) are 400. A
+        name a live project has is 409.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -1289,6 +1298,70 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /experiments/{experiment_id}/cancel:
+    parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        description: Experiment (project) id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Experiments]
+      operationId: cancelExperiment
+      summary: Cancel an experiment of orrery's runner
+      description: |
+        Cancels its queued and leased jobs (targets and its evaluators'; a
+        cancelled lease's job key stops working at once) and enqueues
+        nothing more; runs already written stay. An experiment of the SDK
+        and one that finished or was cancelled are 409.
+      responses:
+        '200':
+          description: The cancelled experiment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Experiment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /experiments/{experiment_id}/retry:
+    parameters:
+      - name: experiment_id
+        in: path
+        required: true
+        description: Experiment (project) id.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+      - $ref: '#/components/parameters/WorkspaceHeader'
+    post:
+      tags: [Experiments]
+      operationId: retryExperiment
+      summary: Retry an experiment's failed items
+      description: |
+        Queues the experiment's failed evaluator jobs again at once and its
+        failed target jobs within its `max_concurrency` window, before new
+        items, each with more attempts (as `POST /jobs/{job_id}/retry`); a
+        finished experiment runs again. A target error is a result, not a
+        failure (its run carries the error), so it is not retried. An
+        experiment of the SDK and a cancelled one are 409.
+      responses:
+        '200':
+          description: The experiment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Experiment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /experiments/compare:
     post:
       tags: [Experiments]
@@ -3951,29 +4024,55 @@ components:
     ExperimentTarget:
       type: object
       description: |
-        What orrery's runner executes per example: one chat completion through
-        a BYOK provider. Message contents are templates with `{{inputs.<key>}}`
-        placeholders.
+        What orrery's runner executes per example and repetition: one chat
+        completion with the model of a BYOK provider credential, through
+        the LLM proxy (the worker never sees the key). Message contents are
+        templates with `{{ path }}` variables (the grammar of evaluator
+        prompts, `docs/contracts/evaluator-templates.json`) whose roots are
+        the example's `inputs` and `metadata`; an example without a value
+        for a variable gets an errored run. The run's outputs are
+        `{"output": <the first choice's content>}`. `kind` is an open
+        enumeration: other target kinds come later.
       required: [kind, provider_credential_id, model, messages]
       properties:
         kind:
-          const: chat_completion
+          type: string
+          enum: [chat_completion]
         provider_credential_id:
           $ref: '#/components/schemas/Uuid'
         model:
           type: string
+          minLength: 1
+          maxLength: 256
         messages:
           type: array
           minItems: 1
+          maxItems: 50
+          description: At least one `user` message; at most 64 KiB of templates together.
           items:
             $ref: '#/components/schemas/ChatMessageTemplate'
         temperature:
           type: number
           minimum: 0
           maximum: 2
+        top_p:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
         max_tokens:
           type: integer
           minimum: 1
+          maximum: 16384
+        seed:
+          type: integer
+        stop:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
     ChatMessageTemplate:
       type: object
       required: [role, content]
@@ -3989,6 +4088,8 @@ components:
       properties:
         name:
           type: string
+          minLength: 1
+          maxLength: 1024
           description: Defaults to the dataset name plus a random suffix.
         description:
           type: string
@@ -3997,15 +4098,26 @@ components:
         dataset_version:
           type: integer
           minimum: 1
-          description: Defaults to the latest version.
+          description: The version to run on (at most one of `dataset_version`, `dataset_tag` and `as_of`); the latest by default.
+        dataset_tag:
+          type: string
+          description: The version a tag points at (`latest` is the latest).
+        as_of:
+          description: The newest version created at or before this time.
+          $ref: '#/components/schemas/Timestamp'
         splits:
           type: array
+          minItems: 1
+          maxItems: 64
+          description: Only examples in at least one of these splits.
           items:
             type: string
         target:
           $ref: '#/components/schemas/ExperimentTarget'
         evaluator_ids:
           type: array
+          maxItems: 10
+          description: Evaluators run on every target run, at their current revisions (pinned).
           items:
             $ref: '#/components/schemas/Uuid'
         repetitions:
@@ -4013,6 +4125,12 @@ components:
           minimum: 1
           maximum: 10
           default: 1
+        max_concurrency:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 10
+          description: The most target jobs of the experiment queued or leased at once.
         metadata:
           $ref: '#/components/schemas/JsonObject'
     ExperimentAggregates:
@@ -4071,12 +4189,14 @@ components:
         runner:
           type: string
           enum: [sdk, orrery]
-          description: '`sdk` for experiments of the LangSmith SDK''s `evaluate()`; `orrery` is reserved for orrery''s own runner.'
+          description: '`sdk` for experiments of the LangSmith SDK''s `evaluate()`; `orrery` for those of orrery''s own runner (`POST /experiments`).'
         status:
           type: string
           enum: [running, finished]
           description: |
-            Derived, since the SDKs never set an end time
+            For orrery's runner, `running` while its state (`progress.state`)
+            is `running`, else `finished`. For the SDK's experiments it is
+            derived, since the SDKs never set an end time
             (`docs/contracts/data-model.md` section 11): `finished` with an
             `end_time`; else `running` while a root run is open and the
             experiment had run activity within the last hour; else
@@ -4107,6 +4227,94 @@ components:
           description: Distinct examples its root runs reference.
         aggregates:
           $ref: '#/components/schemas/ExperimentAggregates'
+        progress:
+          description: The progress of orrery's runner; null for the SDK's experiments.
+          oneOf:
+            - $ref: '#/components/schemas/ExperimentProgress'
+            - type: 'null'
+        runner_config:
+          description: What orrery's runner runs; null for the SDK's experiments.
+          oneOf:
+            - $ref: '#/components/schemas/ExperimentRunnerConfig'
+            - type: 'null'
+    ExperimentProgress:
+      type: object
+      required: [state, planned_runs, pending_runs, targets, evaluations]
+      properties:
+        state:
+          type: string
+          enum: [running, finished, cancelled]
+          description: '`finished` once every item ran and none of its own jobs (targets, its evaluators'' jobs) is queued or leased.'
+        planned_runs:
+          type: integer
+          minimum: 0
+          description: Examples of the pinned version (in its splits) times repetitions.
+        pending_runs:
+          type: integer
+          minimum: 0
+          description: Items whose target job is not enqueued yet (the window holds them back).
+        targets:
+          description: Its target jobs by status.
+          $ref: '#/components/schemas/ExperimentJobCounts'
+        evaluations:
+          description: Its evaluators' jobs by status (rules' jobs are not counted).
+          $ref: '#/components/schemas/ExperimentJobCounts'
+        finished_at:
+          description: When it finished or was cancelled.
+          $ref: '#/components/schemas/NullableTimestamp'
+    ExperimentJobCounts:
+      type: object
+      required: [queued, leased, succeeded, failed, cancelled]
+      properties:
+        queued:
+          type: integer
+          minimum: 0
+        leased:
+          type: integer
+          minimum: 0
+        succeeded:
+          type: integer
+          minimum: 0
+        failed:
+          type: integer
+          minimum: 0
+        cancelled:
+          type: integer
+          minimum: 0
+    ExperimentRunnerConfig:
+      type: object
+      required: [target, evaluators, splits, repetitions, max_concurrency]
+      properties:
+        target:
+          $ref: '#/components/schemas/ExperimentTarget'
+        evaluators:
+          type: array
+          description: The pinned evaluator revisions.
+          items:
+            type: object
+            required: [evaluator_id, revision, name, feedback_keys]
+            properties:
+              evaluator_id:
+                $ref: '#/components/schemas/Uuid'
+              revision:
+                type: integer
+                minimum: 1
+              name:
+                type: string
+              feedback_keys:
+                type: array
+                items:
+                  type: string
+        splits:
+          type: [array, 'null']
+          items:
+            type: string
+        repetitions:
+          type: integer
+          minimum: 1
+        max_concurrency:
+          type: integer
+          minimum: 1
     ExperimentPage:
       type: object
       required: [items, next_cursor]
@@ -5289,12 +5497,18 @@ components:
       description: |
         Result of a `run_experiment_target` job. On completion orrery itself
         enqueues the experiment's evaluator jobs for `run_id` (idempotent
-        keys derived from this job), so the worker needs no enqueue right.
+        keys derived from the experiment, the run and the evaluator), so the
+        worker needs no enqueue right; `run_id` must be the job's target run
+        (its payload's `run_id`).
       required: [run_id]
       properties:
         run_id:
           description: The target's root run, carrying `reference_example_id`.
           $ref: '#/components/schemas/Uuid'
+        error:
+          type: string
+          maxLength: 2048
+          description: A target error, which the run carries (a template variable without a value, a provider that refused the request).
     CredentialCheckResult:
       type: object
       description: Result of a `credential_check` job.

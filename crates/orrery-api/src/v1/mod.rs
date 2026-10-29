@@ -159,6 +159,8 @@ fn table() -> Routes {
         // orrery's runner needs the job queue and the worker.
         .later(post, "/experiments")
         .serve(get, "/experiments/{experiment_id}", experiments::get)
+        .later(post, "/experiments/{experiment_id}/cancel")
+        .later(post, "/experiments/{experiment_id}/retry")
         .serve(post, "/experiments/compare", experiments::compare)
         .with(evaluator_routes)
         .later(get, "/annotation-queues")
