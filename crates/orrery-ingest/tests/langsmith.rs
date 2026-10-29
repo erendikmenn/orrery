@@ -795,12 +795,22 @@ async fn updates_without_project_wait_for_their_create() {
     // An update whose run never appears goes to default at shutdown (or
     // after its window).
     assert!(h.run(never).await.is_none());
+    let before = orrery_core::metrics::metrics()
+        .ingest_unresolved_project
+        .get();
     h.ingest.shutdown().await;
     let run = h.run(never).await.unwrap();
     assert_eq!(run.summary.project_id, h.project("default").await.unwrap());
     let counters = h.ingest.counters();
     assert_eq!(counters.deferred, 2);
     assert_eq!(counters.unresolved_project, 1);
+    assert!(
+        orrery_core::metrics::metrics()
+            .ingest_unresolved_project
+            .get()
+            > before
+    );
+    assert!(orrery_core::metrics::encode().contains("orrery_ingest_unresolved_project_total"));
     h.drop().await;
 }
 
