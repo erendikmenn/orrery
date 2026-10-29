@@ -20,6 +20,7 @@ pub mod langsmith_filter;
 pub mod metrics;
 pub mod page;
 pub mod patch;
+mod prefixed;
 pub mod pricing;
 pub mod query;
 pub mod rollup;
