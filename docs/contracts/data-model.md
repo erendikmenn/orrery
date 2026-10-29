@@ -723,6 +723,14 @@ does not require storage-level physical deduplication.
 
 ## 9. Tokens and cost
 
+Pricing regex conformance uses the documented Rust `regex` dialect; an oracle's
+restricted subset does not narrow accepted patterns. Independent cases must
+report unsupported patterns as unsupported, never as a product failure or
+passing coverage. [Pricing regex vectors](pricing-regex-vectors.json) separate
+explicit syntax/Unicode matching cases from rejected constructs. Compiled-size
+boundary checks are engine conformance, not an independent matching oracle.
+
+
 - **Extraction (per event):**
   - LangSmith: `outputs.usage_metadata`, else `extra.metadata.usage_metadata`
     (`input_tokens` → `prompt_tokens`, `output_tokens` →
