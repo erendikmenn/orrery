@@ -132,8 +132,8 @@ this registry does not execute findings or treat them as verified bugs.
 
 [time-sources.toml](time-sources.toml) records 492 temporal source anchors across
 105 product files from the original inventory, with existing anchors refreshed
-for milestone 2b. Later clock additions still need inventory review. The recorded
-sites include SQL timestamp defaults, queue leases and refill,
+for milestone 2b and its reviewed fixes. Later clock additions still need
+inventory review. The recorded sites include SQL timestamp defaults, queue leases and refill,
 scheduler fresh/settle scans, experiment status thresholds, ingest deferral,
 network deadlines, shutdown, and worker CPU/wall limits. Each source names its
 functions, affected criteria and current test controls. `just registry` checks
@@ -149,12 +149,16 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,173** runner-discovered cases in
-the root test suites: 746 Rust, 414 pytest (including 45 e2e), 12 Node e2e and
-one UI test. The body review maps 812 tests and retains 361 with empty mappings.
-The milestone 2b, harness tooling and oracle additions have checked discovery identities
-and source anchors but no new criterion mappings; they do not increase claimed
-assertion coverage. The independent Rust harness is checked separately by
+[existing-tests/](existing-tests/) records **1,210** runner-discovered cases in
+the root test suites: 769 Rust, 428 pytest (including 49 e2e), 12 Node e2e and
+one UI test. The body review maps 847 tests and retains 363 with empty mappings.
+The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
+and two existing annotation tests gain mappings for their new assertions.
+Four new tests remain unmapped: credential snapshot consistency, zero core-dump
+limits, settlement lock order, and revocation of delegated job keys with their
+issuer. The current catalog has no exact criterion for these behaviors. The earlier
+milestone 2b, harness tooling and oracle additions retain their prior discovery
+and mapping status. The independent Rust harness is checked separately by
 `just check` and is outside this root-workspace inventory. Nested package tests,
 including `oracle/tests/unit`, are included; the separately locked oracle live
 runner has its own test suite outside this inventory. Each link has its
@@ -165,13 +169,14 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 408 | 235 | 152 | 143 | 60 | 92 | 113 |
-| P1 | 289 | 152 | 76 | 97 | 21 | 55 | 116 |
+| P0 | 408 | 239 | 155 | 143 | 59 | 96 | 110 |
+| P1 | 289 | 154 | 77 | 98 | 21 | 56 | 114 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the
 data and lists all P0 criteria with neither polarity, grouped by area. The
-matrix also gives each criterion's exact tests and layers. No plan row is
+matrix also gives each criterion's exact tests and layers. New e2e bodies are
+discovered and reviewed, not executed during integration. No plan row is
 activated and no pass result is invented. A lower-level unit assertion can
 support a clause while the required integration or black-box verification is
 still missing. This deliberately preserves the campaign's stronger gate.

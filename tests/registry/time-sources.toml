@@ -38,12 +38,12 @@ test_control = "No process wall-clock injection exists. Tests can supply past/fu
 sites = [
   { function = "default", line = 86, code = "key_cache_ttl: Duration::from_secs(10)," },
   { function = "default", line = 87, code = "touch_interval: Duration::from_secs(60)," },
-  { function = "authenticate_worker", line = 423, code = "let now = Instant::now();" },
-  { function = "authenticate_worker", line = 436, code = "if !record.check(&token, Timestamp::now()) {" },
-  { function = "touch_worker", line = 452, code = "if let Err(err) = meta.worker_tokens().touch(id, Timestamp::now()).await {" },
-  { function = "authenticate_key", line = 464, code = "let now = Instant::now();" },
-  { function = "authenticate_key", line = 477, code = "record.check(&key, Timestamp::now()).map_err(|rejection| {" },
-  { function = "touch", line = 549, code = "if let Err(err) = meta.api_keys().touch(key_id, Timestamp::now()).await {" },
+  { function = "authenticate_worker", line = 430, code = "let now = Instant::now();" },
+  { function = "authenticate_worker", line = 443, code = "if !record.check(&token, Timestamp::now()) {" },
+  { function = "touch_worker", line = 459, code = "if let Err(err) = meta.worker_tokens().touch(id, Timestamp::now()).await {" },
+  { function = "authenticate_key", line = 471, code = "let now = Instant::now();" },
+  { function = "authenticate_key", line = 484, code = "record.check(&key, Timestamp::now()).map_err(|rejection| {" },
+  { function = "touch", line = 556, code = "if let Err(err) = meta.api_keys().touch(key_id, Timestamp::now()).await {" },
 ]
 
 [[source]]
@@ -170,9 +170,9 @@ criterion_ids = ["WRK-021", "BYK-008"]
 controls = "Monotonic credential-check latency and fresh UUIDv7 check-job idempotency key."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. Credential-check provider can delay its response. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "call_test", line = 432, code = "let started = Instant::now();" },
-  { function = "call_test", line = 442, code = "let latency_ms = started.elapsed().as_micros() as f64 / 1_000.0;" },
-  { function = "enqueue_check", line = 486, code = "JobId::new_v7().as_uuid().simple()" },
+  { function = "call_test", line = 442, code = "let started = Instant::now();" },
+  { function = "call_test", line = 452, code = "let latency_ms = started.elapsed().as_micros() as f64 / 1_000.0;" },
+  { function = "enqueue_check", line = 496, code = "JobId::new_v7().as_uuid().simple()" },
 ]
 
 [[source]]
@@ -569,7 +569,7 @@ criterion_ids = ["OTLP-035"]
 controls = "Compute first-token time from explicit completion time or start plus TTFT seconds."
 test_control = "Span attributes and start time are inputs; no clock."
 sites = [
-  { function = "first_token_time", line = 497, code = "Some(start_time.saturating_add_micros(micros))" },
+  { function = "first_token_time", line = 503, code = "Some(start_time.saturating_add_micros(micros))" },
 ]
 
 [[source]]
@@ -829,7 +829,7 @@ test_control = "Postgres now() is transaction-start time; clock_timestamp() is s
 sites = [
   { function = "create", line = 275, code = "let id = CredentialId::new_v7();" },
   { function = "update", line = 386, code = "updated_at = now() \\" },
-  { function = "shred", line = 581, code = "retired_at = coalesce(retired_at, now()) \\" },
+  { function = "shred", line = 586, code = "retired_at = coalesce(retired_at, now()) \\" },
 ]
 
 [[source]]
@@ -973,13 +973,13 @@ sites = [
 id = "crates/orrery-queue/src/calls.rs"
 file = "crates/orrery-queue/src/calls.rs"
 criterion_ids = ["LLM-014", "KEY-009"]
-controls = "Unexpired current lease check, bucket reservation/settlement time and job usage updated_at."
+controls = "Unexpired current lease check; bucket reservation/settlement reads clock_timestamp after bucket locks; job usage updated_at uses transaction time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
   { function = "begin_call", line = 35, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
-  { function = "begin_call", line = 56, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT now()\")" },
-  { function = "finish_call", line = 111, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT now()\")" },
-  { function = "finish_call", line = 132, code = "updated_at = now() \\" },
+  { function = "begin_call", line = 57, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 136, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 157, code = "updated_at = now() \\" },
 ]
 
 [[source]]
@@ -997,10 +997,10 @@ sites = [
 id = "crates/orrery-queue/src/keys.rs"
 file = "crates/orrery-queue/src/keys.rs"
 criterion_ids = ["KEY-009", "WRK-007"]
-controls = "Every job-key request checks locked_until against Postgres time without a cache."
+controls = "Every job-key request checks locked_until and stored issuer revocation against clock_timestamp without a cache; ephemeral authority must match the process issuer."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "job_access", line = 33, code = "(status = 'leased' AND attempts = $2 AND locked_until > now()) AS current \\" },
+  { function = "job_access", line = 39, code = "(status = 'leased' AND attempts = $2 AND locked_until > clock_timestamp() \\" },
 ]
 
 [[source]]
@@ -1017,15 +1017,15 @@ sites = [
   { function = "<module>", line = 66, code = "first_leased_at = coalesce(j.first_leased_at, now()) \\" },
   { function = "<module>", line = 80, code = "const DEFER: &str = \"UPDATE jobs SET run_after = $3, updated_at = now() \\" },
   { function = "<module>", line = 86, code = "const BUMP_GROUPS: &str = \"UPDATE job_groups SET last_leased_at = clock_timestamp() \\" },
-  { function = "reserve", line = 131, code = "let now: DateTime<Utc> = sqlx::query_scalar(\"SELECT now()\")" },
-  { function = "lease", line = 227, code = "let deadline = Instant::now() + request.wait;" },
-  { function = "lease", line = 237, code = "let started = Instant::now();" },
-  { function = "lease", line = 241, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "lease", line = 243, code = "let now = Instant::now();" },
-  { function = "lease", line = 262, code = "sleep = sleep.min(next.max(Duration::from_millis(10)));" },
-  { function = "lease", line = 266, code = "() = tokio::time::sleep(sleep) => {}" },
-  { function = "next_eligible", line = 275, code = "\"SELECT extract(epoch FROM min(run_after) - now())::float8 FROM jobs \\" },
-  { function = "next_eligible", line = 281, code = "Ok(seconds.map(|s| Duration::from_secs_f64(s.clamp(0.0, 3_600.0))))" },
+  { function = "reserve", line = 131, code = "let now: DateTime<Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "lease", line = 228, code = "let deadline = Instant::now() + request.wait;" },
+  { function = "lease", line = 238, code = "let started = Instant::now();" },
+  { function = "lease", line = 242, code = ".observe(started.elapsed().as_secs_f64());" },
+  { function = "lease", line = 244, code = "let now = Instant::now();" },
+  { function = "lease", line = 263, code = "sleep = sleep.min(next.max(Duration::from_millis(10)));" },
+  { function = "lease", line = 267, code = "() = tokio::time::sleep(sleep) => {}" },
+  { function = "next_eligible", line = 276, code = "\"SELECT extract(epoch FROM min(run_after) - now())::float8 FROM jobs \\" },
+  { function = "next_eligible", line = 282, code = "Ok(seconds.map(|s| Duration::from_secs_f64(s.clamp(0.0, 3_600.0))))" },
 ]
 
 [[source]]
@@ -1042,25 +1042,25 @@ sites = [
 id = "crates/orrery-queue/src/lifecycle.rs"
 file = "crates/orrery-queue/src/lifecycle.rs"
 criterion_ids = ["QUE-012", "QUE-013", "QUE-014", "QUE-015", "QUE-016", "WRK-002"]
-controls = "Fencing time, lease extension, completion/failure/cancellation/manual retry, reaper expiry and retry scheduling."
+controls = "Holder fencing checks wall time after acquiring the job row lock; heartbeat extends from clock_timestamp. Completion/failure/cancellation/manual retry, reaper expiry and retry scheduling also use database time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "db_now", line = 101, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT now()\")" },
-  { function = "heartbeat", line = 127, code = "\"UPDATE jobs SET locked_until = now() + make_interval(secs => $4), updated_at = now() \\" },
-  { function = "complete_with", line = 235, code = "finished_at = now(), updated_at = now() \\" },
-  { function = "fail_with", line = 278, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
-  { function = "fail_with", line = 282, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
-  { function = "fail_with", line = 283, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
-  { function = "fail_with", line = 285, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
-  { function = "cancel_with", line = 324, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
-  { function = "cancel_with", line = 325, code = "updated_at = now() \\" },
-  { function = "retry_with", line = 362, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
-  { function = "retry_with", line = 364, code = "updated_at = now() \\" },
-  { function = "reap", line = 394, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
-  { function = "reap", line = 435, code = "retry_delay(" },
-  { function = "reap", line = 446, code = "run_after = CASE WHEN u.retry THEN now() + make_interval(secs => u.delay) \\" },
-  { function = "reap", line = 448, code = "finished_at = CASE WHEN u.retry THEN NULL ELSE now() END, \\" },
-  { function = "reap", line = 451, code = "lease_reserved = false, updated_at = now() \\" },
+  { function = "db_now", line = 105, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "heartbeat", line = 138, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
+  { function = "complete_with", line = 241, code = "finished_at = now(), updated_at = now() \\" },
+  { function = "fail_with", line = 284, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
+  { function = "fail_with", line = 288, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
+  { function = "fail_with", line = 289, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
+  { function = "fail_with", line = 291, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
+  { function = "cancel_with", line = 330, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
+  { function = "cancel_with", line = 331, code = "updated_at = now() \\" },
+  { function = "retry_with", line = 368, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
+  { function = "retry_with", line = 370, code = "updated_at = now() \\" },
+  { function = "reap", line = 400, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
+  { function = "reap", line = 442, code = "retry_delay(" },
+  { function = "reap", line = 453, code = "run_after = CASE WHEN u.retry THEN now() + make_interval(secs => u.delay) \\" },
+  { function = "reap", line = 455, code = "finished_at = CASE WHEN u.retry THEN NULL ELSE now() END, \\" },
+  { function = "reap", line = 458, code = "lease_reserved = false, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1378,11 +1378,11 @@ sites = [
 id = "python/worker/src/orrery_worker/kinds/evaluate_run.py"
 file = "python/worker/src/orrery_worker/kinds/evaluate_run.py"
 criterion_ids = ["WRK-022", "EVL-004"]
-controls = "Evaluator trace start reuses first_leased_at or process now fallback; code config selects sandbox timeout."
+controls = "Each evaluator attempt records process now; the logical root reuses first_leased_at or that attempt time as fallback. Code config selects sandbox timeout."
 test_control = "LeasedJob.first_leased_at is explicit; monkeypatch imported now for the fallback; code config sets timeout within definition validation limits."
 sites = [
-  { function = "_execute", line = 110, code = "timeout_seconds=int(config.get(\"timeout_seconds\", 30))," },
-  { function = "_evaluate_run", line = 167, code = "started = job.first_leased_at or now()" },
+  { function = "_execute", line = 116, code = "timeout_seconds=int(config.get(\"timeout_seconds\", 30))," },
+  { function = "_evaluate_run", line = 173, code = "attempt_started = now()" },
 ]
 
 [[source]]
@@ -1392,19 +1392,19 @@ criterion_ids = ["WRK-016", "WRK-017"]
 controls = "HTTP/LLM deadlines, long polls, bounded shutdown, heartbeat every max(1,lease/3), exponential jittered retries (lease cap30s/report cap10s)."
 test_control = "Worker constructor sleep callable controls heartbeat and report retries; _pause uses asyncio.wait_for directly and _drain asyncio.wait (not that injected sleep). Settings set waits/grace/timeouts; monkeypatch random.uniform to pin jitter."
 sites = [
-  { function = "__init__", line = 57, code = "self.base = base" },
-  { function = "__init__", line = 58, code = "self.cap = cap" },
-  { function = "__init__", line = 91, code = "timeout=settings.http_timeout_seconds," },
-  { function = "__init__", line = 100, code = "timeout=settings.llm_timeout_seconds, transport=self._transport" },
-  { function = "run", line = 141, code = "self.settings.wait_seconds," },
-  { function = "run", line = 142, code = "self.settings.lease_seconds," },
-  { function = "_pause", line = 178, code = "await asyncio.wait_for(stop.wait(), timeout=seconds)" },
-  { function = "_drain", line = 191, code = "_, pending = await asyncio.wait(tasks, timeout=self.settings.shutdown_grace_seconds)" },
-  { function = "_run_job", line = 205, code = "timeout=self.settings.http_timeout_seconds," },
-  { function = "_heartbeat", line = 252, code = "interval = max(1.0, self.settings.lease_seconds / 3)" },
-  { function = "_heartbeat", line = 254, code = "await self._sleep(interval)" },
-  { function = "_heartbeat", line = 256, code = "await self.client.heartbeat(job, self.settings.lease_seconds)" },
-  { function = "_report", line = 286, code = "await self._sleep(delay)" },
+  { function = "__init__", line = 63, code = "self.base = base" },
+  { function = "__init__", line = 64, code = "self.cap = cap" },
+  { function = "__init__", line = 97, code = "timeout=settings.http_timeout_seconds," },
+  { function = "__init__", line = 106, code = "timeout=settings.llm_timeout_seconds, transport=self._transport" },
+  { function = "run", line = 147, code = "self.settings.wait_seconds," },
+  { function = "run", line = 148, code = "self.settings.lease_seconds," },
+  { function = "_pause", line = 184, code = "await asyncio.wait_for(stop.wait(), timeout=seconds)" },
+  { function = "_drain", line = 197, code = "_, pending = await asyncio.wait(tasks, timeout=self.settings.shutdown_grace_seconds)" },
+  { function = "_run_job", line = 211, code = "timeout=self.settings.http_timeout_seconds," },
+  { function = "_heartbeat", line = 266, code = "interval = max(1.0, self.settings.lease_seconds / 3)" },
+  { function = "_heartbeat", line = 268, code = "await self._sleep(interval)" },
+  { function = "_heartbeat", line = 270, code = "await self.client.heartbeat(job, self.settings.lease_seconds)" },
+  { function = "_report", line = 300, code = "await self._sleep(delay)" },
 ]
 
 [[source]]
@@ -1435,9 +1435,9 @@ test_control = "Monkeypatch tracing.now or time.time_ns in Python unit tests; tr
 sites = [
   { function = "now", line = 33, code = "return datetime.datetime.now(UTC)" },
   { function = "uuid7", line = 47, code = "millis = time.time_ns() // 1_000_000" },
-  { function = "batch", line = 153, code = "\"end_time\": _iso(now())," },
-  { function = "chat", line = 200, code = "started=now()," },
-  { function = "chat", line = 201, code = "ended=now()," },
-  { function = "chat", line = 215, code = "call.ended = now()" },
-  { function = "chat", line = 218, code = "call.ended = now()" },
+  { function = "batch", line = 155, code = "\"end_time\": _iso(now())," },
+  { function = "chat", line = 226, code = "started=now()," },
+  { function = "chat", line = 227, code = "ended=now()," },
+  { function = "chat", line = 241, code = "call.ended = now()" },
+  { function = "chat", line = 244, code = "call.ended = now()" },
 ]
