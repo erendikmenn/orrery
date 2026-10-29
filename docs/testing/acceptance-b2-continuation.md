@@ -1164,3 +1164,24 @@ P1 remains 100/22/61/106.
 Python ruff check, ruff format --check, mypy, and `just registry`: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 162 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 574.
+
+## Batch 42: overlapping rate-bucket contention
+
+A new real-Postgres load/fault test starts 32 concurrent lease calls over 128
+jobs. Each job needs two of three one-request-per-minute buckets; adjacent
+jobs supply opposing bucket orders. A transaction holds the actual bucket rows
+while callers start, then releases them. All calls finish inside ten seconds,
+exactly one job leases once, and the other 127 remain queued with zero attempts
+and no lease. The fresh database's deadlock counter remains zero; every call
+also succeeds without a database error. No rates or clock values are altered.
+
+Newly both-polarity P0 criterion (1; cumulative 180): QUE-008.
+Inventory layer LOAD records this bounded storm with real lock contention;
+it is not an unbounded concurrency proof or a separate Postgres log audit.
+P0: 53 positive-only, 18 negative-only, 292 both, 45 none.
+P1 remains 100/22/61/106.
+`scripts/test-integration.sh acceptance_overlapping_bucket_storm`: 1 passed.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, `just registry`, and
+`uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
+No product finding.
