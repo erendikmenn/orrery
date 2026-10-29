@@ -530,7 +530,14 @@ Dates are UTC; `{yyyy}/{mm}/{dd}` of a run is that of its identity
 `{upload_id}` is a fresh UUIDv7 of an example write request: its blobs are
 written before the request commits and is given its dataset version, so
 they cannot be keyed by the version; a request that fails deletes what it
-uploaded (best effort).
+uploaded (best effort). What a crash leaves behind (an example upload that
+never committed, a run attachment whose event never reached the trace
+store) is deleted by the orphaned-blob sweep of the `worker` and `all`
+roles: every hour, run attachments and example blobs written more than
+24 hours ago that no `run_attachments` row (in any version) or example
+revision points to (tested). A deleted run attachment whose request
+reached the raw archive is written again by a replay, which decodes the
+archived body; run payload blobs and the archive are never swept.
 
 | Kind | Key |
 | --- | --- |

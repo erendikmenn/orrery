@@ -280,6 +280,42 @@ impl ClickHouseStorage {
         Ok(rows.into_iter().map(Attachment::from).collect())
     }
 
+    /// Which of `keys` an attachment row of `run_ids` points to (any
+    /// version: without `FINAL`, so a key is kept until its row is merged
+    /// away).
+    pub(crate) async fn read_attachment_keys(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+        keys: &[String],
+    ) -> Result<std::collections::HashSet<String>, StorageError> {
+        if run_ids.is_empty() || keys.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        if run_ids.len() > 10_000 || keys.len() > 10_000 {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new("keys", "at most 10,000 runs and keys"),
+            ));
+        }
+        let found: Vec<String> = self
+            .client
+            .query_raw(
+                "SELECT DISTINCT blob_key FROM run_attachments \
+                 WHERE workspace_id = {ws:UUID} AND run_id IN {runs:Array(UUID)} \
+                   AND blob_key IN {keys:Array(String)}",
+            )
+            .param("ws", scope.workspace_id().as_uuid().to_string())
+            .param(
+                "runs",
+                run_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            )
+            .param("keys", keys.to_vec())
+            .fetch_all::<String>()
+            .await
+            .map_err(|e| classify(&e))?;
+        Ok(found.into_iter().collect())
+    }
+
     /// The stored identities of the given runs.
     pub(crate) async fn read_identities(
         &self,

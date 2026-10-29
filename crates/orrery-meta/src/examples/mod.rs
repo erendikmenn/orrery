@@ -531,6 +531,48 @@ impl<'a> Examples<'a> {
         result
     }
 
+    /// Which of `uploads` (an example and the write request that uploaded
+    /// a blob of it, at most [`MAX_EXAMPLE_LOOKUP`]) a revision of the
+    /// example in the workspace still points to, in any version: the
+    /// orphaned-blob sweep deletes the blobs of the others.
+    pub async fn referenced_uploads(
+        &self,
+        scope: &WorkspaceScope,
+        uploads: &[(ExampleId, Uuid)],
+    ) -> Result<std::collections::HashSet<(ExampleId, Uuid)>, MetaError> {
+        if uploads.len() > MAX_EXAMPLE_LOOKUP {
+            return Err(MetaError::Invalid {
+                constraint: Some("example lookup size".to_owned()),
+            });
+        }
+        let examples: Vec<Uuid> = uploads.iter().map(|(e, _)| e.as_uuid()).collect();
+        let ids: Vec<String> = uploads
+            .iter()
+            .map(|(_, u)| format!("/{}/", u.as_hyphenated()))
+            .collect();
+        // A pointer holds the key, which holds `/{upload}/`.
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT u.example_id, u.marker FROM unnest($2::uuid[], $3::text[]) AS u(example_id, marker) \
+             WHERE EXISTS (SELECT 1 FROM example_revisions r \
+                           WHERE r.example_id = u.example_id AND r.workspace_id = $1 \
+                             AND (strpos(coalesce(r.inputs_ref, ''), u.marker) > 0 \
+                                  OR strpos(coalesce(r.outputs_ref, ''), u.marker) > 0 \
+                                  OR strpos(r.attachments::text, u.marker) > 0))",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&examples)
+        .bind(&ids)
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(example, marker)| {
+                let upload = Uuid::try_parse(marker.trim_matches('/')).ok()?;
+                Some((ExampleId::from_uuid(example), upload))
+            })
+            .collect())
+    }
+
     /// The live dataset of example `id`, if the example exists (live or
     /// deleted) in a live dataset of the workspace.
     pub async fn dataset_of(

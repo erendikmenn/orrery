@@ -313,6 +313,17 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         run_ids: &[RunId],
     ) -> Result<Vec<StoredIdentity>, StorageError>;
 
+    /// Which of `keys`, blob keys of attachments of the runs `run_ids` of
+    /// the workspace (at most 10,000 of each), a stored attachment row
+    /// points to, in any of its versions: the orphaned-blob sweep deletes
+    /// the others.
+    async fn referenced_attachment_keys(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+        keys: &[String],
+    ) -> Result<std::collections::HashSet<String>, StorageError>;
+
     /// Creates feedback (at most 1,000 entries), idempotently by id: an
     /// entry whose id exists rewrites it with the new content, keeping its
     /// target, the project and start time it is filed under, and its

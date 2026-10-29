@@ -6,6 +6,10 @@
 //!   pass while a pass fills its batch.
 //! - **The queue depth** samples the queued and leased jobs into the
 //!   `orrery_queue_jobs` gauges.
+//! - **The orphaned-blob sweep** deletes run attachments and example blobs
+//!   older than the grace period that neither the trace store nor the
+//!   metadata store points to: what crashed writes left
+//!   (`orrery_blob::orphans`). A lookup that fails deletes nothing.
 //!
 //! Each loop runs on its own interval until [`Loops::stop`]; an error is
 //! logged and the loop carries on at its next tick. Several processes may
@@ -13,10 +17,20 @@
 //! LOCKED` and the depth is a read. A tick cut short by the stop rolls
 //! its transaction back.
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use orrery_blob::BlobStore;
+use orrery_blob::orphans::{self, OrphanKind};
+use orrery_core::ids::{ExampleId, RunId, WorkspaceId, WorkspaceScope};
+use orrery_core::metrics::{KindLabels, metrics};
+use orrery_core::time::Timestamp;
+use orrery_meta::MetaStore;
 use orrery_queue::JobQueue;
+use orrery_storage::Storage;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -28,6 +42,11 @@ pub(crate) struct LoopConfig {
     pub reap_interval: Duration,
     /// Between samples of the queue depth.
     pub depth_interval: Duration,
+    /// Between orphaned-blob sweeps.
+    pub sweep_interval: Duration,
+    /// How old an unreferenced blob must be before the sweep deletes it:
+    /// far longer than any write takes.
+    pub orphan_grace: Duration,
 }
 
 impl Default for LoopConfig {
@@ -35,9 +54,22 @@ impl Default for LoopConfig {
         Self {
             reap_interval: Duration::from_secs(5),
             depth_interval: Duration::from_secs(15),
+            sweep_interval: Duration::from_secs(3_600),
+            orphan_grace: Duration::from_secs(24 * 3_600),
         }
     }
 }
+
+/// The stores the orphaned-blob sweep reads and deletes from.
+#[derive(Clone)]
+pub(crate) struct Stores {
+    pub storage: Arc<dyn Storage>,
+    pub meta: MetaStore,
+    pub blob: BlobStore,
+}
+
+/// Blobs looked up together.
+const SWEEP_BATCH: usize = 500;
 
 /// The running loops.
 pub(crate) struct Loops {
@@ -46,9 +78,19 @@ pub(crate) struct Loops {
 }
 
 impl Loops {
-    /// Starts the loops over `queue`.
-    pub(crate) fn start(queue: &JobQueue, config: LoopConfig) -> Self {
+    /// Starts the loops over `queue` and `stores`.
+    pub(crate) fn start(queue: &JobQueue, stores: Stores, config: LoopConfig) -> Self {
         let (stop, stopped) = watch::channel(false);
+        let sweeper = {
+            let grace = config.orphan_grace;
+            every(config.sweep_interval, stopped.clone(), move || {
+                let stores = stores.clone();
+                async move {
+                    let micros = i64::try_from(grace.as_micros()).unwrap_or(i64::MAX);
+                    sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;
+                }
+            })
+        };
         let reaper = {
             let queue = queue.clone();
             every(config.reap_interval, stopped.clone(), move || {
@@ -69,7 +111,11 @@ impl Loops {
         };
         Self {
             stop,
-            tasks: vec![tokio::spawn(reaper), tokio::spawn(depth)],
+            tasks: vec![
+                tokio::spawn(reaper),
+                tokio::spawn(depth),
+                tokio::spawn(sweeper),
+            ],
         }
     }
 
@@ -134,20 +180,161 @@ async fn reap(queue: &JobQueue) {
     }
 }
 
+/// One sweep: deletes the unreferenced blobs of both kinds last
+/// modified before `before`; how many it deleted.
+pub(crate) async fn sweep(stores: &Stores, before: Timestamp) -> usize {
+    let mut total = 0;
+    for kind in OrphanKind::ALL {
+        let mut stale = stores.blob.stale_blobs(kind, before);
+        let mut batch = Vec::with_capacity(SWEEP_BATCH);
+        let mut deleted = 0;
+        while let Some(key) = stale.next().await {
+            match key {
+                Ok(key) => batch.push(key),
+                Err(err) => {
+                    tracing::warn!(error = %err, kind = kind.as_str(), "listing blobs failed");
+                    break;
+                }
+            }
+            if batch.len() >= SWEEP_BATCH {
+                deleted += sweep_batch(stores, kind, std::mem::take(&mut batch)).await;
+            }
+        }
+        deleted += sweep_batch(stores, kind, batch).await;
+        if deleted > 0 {
+            metrics()
+                .blob_orphans_deleted
+                .get_or_create(&KindLabels {
+                    kind: kind.as_str(),
+                })
+                .inc_by(u64::try_from(deleted).unwrap_or(u64::MAX));
+            tracing::info!(kind = kind.as_str(), deleted, "orphaned blobs deleted");
+        }
+        total += deleted;
+    }
+    total
+}
+
+/// The scope of a workspace named by a blob key of this deployment's own
+/// store: the sweep acts for every workspace.
+#[allow(clippy::disallowed_methods)]
+const fn scope_of(workspace: WorkspaceId) -> WorkspaceScope {
+    WorkspaceScope::new(workspace)
+}
+
+/// Looks `keys` up per workspace and deletes the unreferenced ones.
+async fn sweep_batch(stores: &Stores, kind: OrphanKind, keys: Vec<String>) -> usize {
+    let mut doomed: Vec<String> = Vec::new();
+    match kind {
+        OrphanKind::RunAttachment => {
+            let mut by_workspace: HashMap<WorkspaceId, Vec<(String, RunId)>> = HashMap::new();
+            for key in keys {
+                if let Some(parsed) = orphans::parse_run_attachment_key(&key) {
+                    by_workspace
+                        .entry(parsed.workspace_id)
+                        .or_default()
+                        .push((key, parsed.run_id));
+                }
+            }
+            for (workspace, items) in by_workspace {
+                let runs: Vec<RunId> = items
+                    .iter()
+                    .map(|(_, run)| *run)
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect();
+                let keys: Vec<String> = items.iter().map(|(key, _)| key.clone()).collect();
+                match stores
+                    .storage
+                    .referenced_attachment_keys(&scope_of(workspace), &runs, &keys)
+                    .await
+                {
+                    Ok(referenced) => {
+                        doomed.extend(keys.into_iter().filter(|key| !referenced.contains(key)));
+                    }
+                    Err(err) => tracing::warn!(error = %err, "looking up run attachments failed"),
+                }
+            }
+        }
+        OrphanKind::Example => {
+            let mut by_workspace: HashMap<WorkspaceId, Vec<(String, ExampleId, uuid::Uuid)>> =
+                HashMap::new();
+            for key in keys {
+                if let Some(parsed) = orphans::parse_example_blob_key(&key) {
+                    by_workspace.entry(parsed.workspace_id).or_default().push((
+                        key,
+                        parsed.example_id,
+                        parsed.upload,
+                    ));
+                }
+            }
+            for (workspace, items) in by_workspace {
+                let uploads: Vec<(ExampleId, uuid::Uuid)> = items
+                    .iter()
+                    .map(|(_, example, upload)| (*example, *upload))
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect();
+                match stores
+                    .meta
+                    .examples()
+                    .referenced_uploads(&scope_of(workspace), &uploads)
+                    .await
+                {
+                    Ok(referenced) => doomed.extend(
+                        items
+                            .into_iter()
+                            .filter(|(_, example, upload)| {
+                                !referenced.contains(&(*example, *upload))
+                            })
+                            .map(|(key, _, _)| key),
+                    ),
+                    Err(err) => tracing::warn!(error = %err, "looking up example blobs failed"),
+                }
+            }
+        }
+    }
+    let mut deleted = 0;
+    for key in doomed {
+        match stores.blob.delete_orphan(&key).await {
+            Ok(()) => deleted += 1,
+            Err(err) => tracing::warn!(error = %err, "deleting an orphaned blob failed"),
+        }
+    }
+    deleted
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::time::Instant;
 
+    use bytes::Bytes;
+    use futures_util::TryStreamExt as _;
+    use orrery_core::ids::{EventId, ProjectId, TraceId};
     use orrery_core::job::{JobKind, JobStatus};
+    use orrery_core::run::{RunAttachment, RunIdentity};
     use orrery_meta::testing::TestDatabase;
+    use orrery_meta::{DatasetWrite, ExampleChange, ExampleValue, NewDataset, NewExample};
     use orrery_queue::{Holder, LeaseRequest, NewJob, QueueConfig};
+    use orrery_storage::WriteBatch;
+    use orrery_storage::testing::TestClickHouse;
 
     use super::*;
+
+    fn stores(ch: &TestClickHouse, db: &TestDatabase) -> Stores {
+        Stores {
+            storage: Arc::new(ch.storage.clone()),
+            meta: db.meta.clone(),
+            blob: BlobStore::in_memory(),
+        }
+    }
 
     #[tokio::test]
     #[ignore = "needs containers: just test-integration"]
     async fn the_reaper_requeues_expired_leases_until_stopped() {
         let db = TestDatabase::create().await;
+        let ch = TestClickHouse::create().await;
         let queue = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
         let tenant = db.meta.ensure_local_tenant().await.unwrap();
         #[allow(clippy::disallowed_methods)]
@@ -170,9 +357,11 @@ mod tests {
 
         let loops = Loops::start(
             &queue,
+            stores(&ch, &db),
             LoopConfig {
                 reap_interval: Duration::from_millis(50),
                 depth_interval: Duration::from_millis(50),
+                ..LoopConfig::default()
             },
         );
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -190,6 +379,121 @@ mod tests {
         let started = Instant::now();
         loops.stop().await;
         assert!(started.elapsed() < Duration::from_secs(2));
+        ch.drop().await;
+        db.drop().await;
+    }
+
+    async fn upload(writer: orrery_blob::AttachmentWriter) -> orrery_core::run::Attachment {
+        let mut writer = writer;
+        writer.write(Bytes::from_static(b"hi")).await.unwrap();
+        writer.finish("a.txt", "text/plain").await.unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn the_sweep_deletes_only_unreferenced_blobs() {
+        let db = TestDatabase::create().await;
+        let ch = TestClickHouse::create().await;
+        let stores = stores(&ch, &db);
+        let tenant = db.meta.ensure_local_tenant().await.unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let scope = tenant.workspace.scope();
+
+        // A run attachment that its run's row points to, and one of the
+        // same run that a crashed request left behind.
+        let identity = RunIdentity {
+            workspace_id: scope.workspace_id(),
+            project_id: ProjectId::new_v7(),
+            trace_id: TraceId::new_v7(),
+            run_id: RunId::new_v7(),
+            start_time: Timestamp::now(),
+        };
+        let blob = &stores.blob;
+        let pointed = upload(
+            blob.run_attachment_writer(&identity, EventId::new_v7(), 0, 64)
+                .unwrap(),
+        )
+        .await;
+        let orphan = upload(
+            blob.run_attachment_writer(&identity, EventId::new_v7(), 0, 64)
+                .unwrap(),
+        )
+        .await;
+        let mut batch = WriteBatch::new(scope);
+        batch.attachments = vec![RunAttachment {
+            identity,
+            attachment: pointed.clone(),
+            seq: 1,
+            received_at: Timestamp::now(),
+        }];
+        stores.storage.write(batch).await.unwrap();
+
+        // An example blob a revision points to, and one of a write that
+        // never committed.
+        let dataset = db
+            .meta
+            .datasets()
+            .create(
+                &scope,
+                NewDataset {
+                    name: "sweep".to_owned(),
+                    ..NewDataset::default()
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let example = ExampleId::new_v7();
+        let kept = upload(
+            blob.example_attachment_writer(&scope, dataset, example, uuid::Uuid::now_v7(), 0, 64)
+                .unwrap(),
+        )
+        .await;
+        let abandoned = upload(
+            blob.example_attachment_writer(&scope, dataset, example, uuid::Uuid::now_v7(), 0, 64)
+                .unwrap(),
+        )
+        .await;
+        let change = ExampleChange::Create(NewExample {
+            id: example,
+            created_at: None,
+            inputs: ExampleValue::Inline("{}".to_owned()),
+            outputs: None,
+            metadata: serde_json::Map::new(),
+            splits: vec!["base".to_owned()],
+            source_run_id: None,
+            attachments: BTreeMap::from([("a".to_owned(), kept.clone())]),
+        });
+        db.meta
+            .examples()
+            .write(
+                &scope,
+                vec![DatasetWrite {
+                    dataset_id: dataset,
+                    changes: vec![change],
+                }],
+            )
+            .await
+            .unwrap();
+
+        // Within the grace period nothing is deleted.
+        let past = Timestamp::now().saturating_add_micros(-60_000_000);
+        assert_eq!(sweep(&stores, past).await, 0);
+        let future = Timestamp::now().saturating_add_micros(60_000_000);
+        assert_eq!(sweep(&stores, future).await, 2);
+        let mut left: Vec<String> = Vec::new();
+        for kind in OrphanKind::ALL {
+            let keys: Vec<String> = blob.stale_blobs(kind, future).try_collect().await.unwrap();
+            left.extend(keys);
+        }
+        left.sort();
+        let mut expected = vec![pointed.blob_key, kept.blob_key];
+        expected.sort();
+        assert_eq!(left, expected);
+        assert!(!left.contains(&orphan.blob_key) && !left.contains(&abandoned.blob_key));
+        // A second sweep finds nothing more.
+        assert_eq!(sweep(&stores, future).await, 0);
+        ch.drop().await;
         db.drop().await;
     }
 }

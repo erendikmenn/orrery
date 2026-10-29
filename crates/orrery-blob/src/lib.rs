@@ -15,6 +15,7 @@ mod attachment;
 mod error;
 mod http;
 pub mod keys;
+pub mod orphans;
 mod payload;
 pub mod signed_url;
 mod store;

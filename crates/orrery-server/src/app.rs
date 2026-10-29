@@ -9,7 +9,8 @@
 //! roles that run it, the notification listener, which wakes the job
 //! queue's waiting leases and keeps the caches in step with the other
 //! processes, and in the `worker` and `all` roles the
-//! periodic loops (the lease reaper, the queue depth). Shutdown first ends
+//! periodic loops (the lease reaper, the queue depth, the orphaned-blob
+//! sweep). Shutdown first ends
 //! the queue's long polls, stops the loops, lets ingest write the updates
 //! it deferred, flushes the archive and trace writers together, then
 //! stops the listener and closes the Postgres pool.
@@ -139,8 +140,14 @@ impl App {
             state.clone(),
             notifications.subscribe(),
         ));
-        let loops = matches!(config.role, Role::All | Role::Worker)
-            .then(|| Loops::start(state.queue(), LoopConfig::default()));
+        let loops = matches!(config.role, Role::All | Role::Worker).then(|| {
+            let stores = crate::background::Stores {
+                storage: Arc::clone(state.storage()),
+                meta: meta.clone(),
+                blob: state.blob().clone(),
+            };
+            Loops::start(state.queue(), stores, LoopConfig::default())
+        });
         Ok(Self {
             state,
             storage,

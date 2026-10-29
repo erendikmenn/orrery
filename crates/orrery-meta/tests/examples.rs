@@ -1011,3 +1011,56 @@ async fn deeply_nested_metadata_reads_back_at_every_version() {
     assert_eq!(example.metadata, nested_object(500));
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_uploads_a_revision_points_to_are_found() {
+    let db = TestDb::new().await;
+    let meta = &db.meta;
+    let scope = db.scope().await;
+    let qa = dataset(meta, &scope, "qa").await;
+    let (a, b) = (ExampleId::new_v7(), ExampleId::new_v7());
+    let (offloaded, attached, unused) = (
+        uuid::Uuid::now_v7(),
+        uuid::Uuid::now_v7(),
+        uuid::Uuid::now_v7(),
+    );
+    let ws = scope.workspace_id();
+    let pointer: BlobPointer = format!(
+        "orrery-blob:v1:70000:{}:examples/{ws}/{qa}/{a}/{offloaded}/inputs.json.zst",
+        "d".repeat(64),
+    )
+    .parse()
+    .unwrap();
+    let mut example = new_example(a, "{}", &[]);
+    example.inputs = ExampleValue::Offloaded(pointer);
+    example.attachments = BTreeMap::from([(
+        "img".to_owned(),
+        attachment(
+            "img",
+            &format!("examples/{ws}/{qa}/{a}/{attached}/attachments/0"),
+        ),
+    )]);
+    write(meta, &scope, qa, vec![ExampleChange::Create(example)])
+        .await
+        .unwrap();
+
+    let asked = [(a, offloaded), (a, attached), (a, unused), (b, offloaded)];
+    let found = meta
+        .examples()
+        .referenced_uploads(&scope, &asked)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found.contains(&(a, offloaded)) && found.contains(&(a, attached)));
+    // Another workspace sees none of them.
+    let other = db.scope().await;
+    assert!(
+        meta.examples()
+            .referenced_uploads(&other, &asked)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.drop().await;
+}

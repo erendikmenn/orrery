@@ -701,6 +701,35 @@ async fn identities_attachments_and_missing_runs() {
     assert_eq!(names, [("a.txt", 7), ("b.txt", 10)]);
     assert_eq!(detail.attachments[0].blake3, HASH);
     assert_eq!(detail.attachments[0].blob_key, "attachments/x/a.txt/2");
+    // The orphan sweep's lookup sees every version's key, and only the
+    // runs and workspace asked about.
+    let keys: Vec<String> = ["a.txt/1", "a.txt/2", "b.txt/1", "c.txt/1"]
+        .iter()
+        .map(|k| format!("attachments/x/{k}"))
+        .collect();
+    let mut referenced: Vec<String> = db
+        .storage
+        .referenced_attachment_keys(&scope, &[run], &keys)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    referenced.sort();
+    assert_eq!(referenced, keys[..3].to_vec());
+    let elsewhere = db
+        .storage
+        .referenced_attachment_keys(&scope, &[other.run_id], &keys)
+        .await
+        .unwrap();
+    assert!(elsewhere.is_empty());
+    let other_scope = self::scope();
+    assert!(
+        db.storage
+            .referenced_attachment_keys(&other_scope, &[run], &keys)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // Many runs at once: attachments by run, unknown keys and a known
     // run id under another trace are absent.
     let many = db

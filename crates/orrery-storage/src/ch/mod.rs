@@ -432,6 +432,19 @@ impl Storage for ClickHouseStorage {
             .await
     }
 
+    async fn referenced_attachment_keys(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+        keys: &[String],
+    ) -> Result<std::collections::HashSet<String>, StorageError> {
+        self.bounded(
+            "referenced_attachment_keys",
+            self.read_attachment_keys(scope, run_ids, keys),
+        )
+        .await
+    }
+
     async fn create_feedback(
         &self,
         scope: &WorkspaceScope,

@@ -260,6 +260,9 @@ pub struct Metrics {
     /// Jobs deferred, or LLM calls refused, because a rate-limit bucket
     /// had no room.
     pub queue_rate_limited: Counter,
+    /// Orphaned blobs the sweep deleted, by kind (`run_attachment`,
+    /// `example`).
+    pub blob_orphans_deleted: Family<KindLabels, Counter>,
     /// Ends of leases and user actions, by kind and outcome.
     pub queue_job_outcomes: Family<JobOutcomeLabels, Counter>,
     /// Queued and leased jobs of every workspace, by kind and status
@@ -318,6 +321,7 @@ impl Metrics {
             queue_leased_jobs: Family::default(),
             queue_empty_leases: Counter::default(),
             queue_rate_limited: Counter::default(),
+            blob_orphans_deleted: Family::default(),
             queue_job_outcomes: Family::default(),
             queue_jobs: Family::default(),
             llm_calls: Family::default(),
@@ -511,6 +515,11 @@ impl Metrics {
             "queue_rate_limited",
             "Jobs deferred or LLM calls refused by a rate-limit bucket",
             metrics.queue_rate_limited.clone(),
+        );
+        registry.register(
+            "blob_orphans_deleted",
+            "Orphaned blobs (from crashed writes) the sweep deleted, by kind",
+            metrics.blob_orphans_deleted.clone(),
         );
         registry.register(
             "queue_job_outcomes",

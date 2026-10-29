@@ -16,6 +16,8 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 clap.workspace = true
+# The orphaned-blob sweep streams the blob store's listing.
+futures-util.workspace = true
 getrandom.workspace = true
 # The HTTP server's connections, with a header read timeout and a bounded
 # graceful shutdown (what axum::serve runs on, already in the build).
@@ -40,6 +42,7 @@ tokio = { workspace = true, features = ["sync", "fs", "process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
@@ -47,6 +50,7 @@ rustix.workspace = true
 [dev-dependencies]
 orrery-meta = { workspace = true, features = ["testing"] }
 orrery-queue = { workspace = true, features = ["testing"] }
+orrery-storage = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tower = { workspace = true, features = ["util"] }

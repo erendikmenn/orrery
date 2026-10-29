@@ -142,7 +142,7 @@ the SDKs reach it, end-to-end tests.
 | Evaluators, rules, annotation queues | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
-| The `worker` role's loops: the lease reaper and the queue depth gauges (also in the `all` role) | Built |
+| The `worker` role's loops: the lease reaper, the queue depth gauges and the orphaned-blob sweep (also in the `all` role) | Built |
 | The `worker` role's rule scheduler and experiment orchestration | Planned |
 | Local mode's supervised worker (`ORRERY_WORKER_COMMAND`: an ephemeral worker token, a scrubbed environment, restarts with backoff, the forwarded shutdown) | Built |
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check` | Built |
@@ -237,7 +237,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | `all` | Every role below in one process | One machine (local mode) |
 | `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets and examples; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
-| `worker` | Background loops: the lease reaper (every 5 s) and the queue depth gauges (every 15 s), which the `all` role runs too (planned: online rule scheduler, experiment orchestration; later retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
+| `worker` | Background loops: the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), which the `all` role runs too (planned: online rule scheduler, experiment orchestration; later retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
 Every role is stateless: all durable state is in ClickHouse, Postgres and the
 blob store. In a split deployment the load balancer routes by path prefix
@@ -1601,7 +1601,9 @@ plus blob lifecycle rules).
     `archive_group_records`, `archive_segment_bytes`,
     `archive_segment_duration_seconds`, `archive_buffered_bytes`,
     `blob_operations_total{operation, outcome}`,
-    `blob_operation_duration_seconds{operation}`;
+    `blob_operation_duration_seconds{operation}`,
+    `blob_orphans_deleted_total{kind}` (`run_attachment`, `example`: blobs
+    of crashed writes the `worker` role's sweep deleted);
   - Postgres: `postgres_pool_connections{state}` (idle, busy),
     `postgres_pool_max_connections`;
   - job queue: `queue_lease_duration_seconds` (one lease transaction),
