@@ -1,0 +1,536 @@
+//! Human reviews and SDK queue membership over real Postgres/ClickHouse.
+#![allow(
+    clippy::expect_used,
+    clippy::disallowed_methods,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::too_many_lines
+)]
+mod support;
+
+use axum::{
+    Router,
+    http::{Method, StatusCode},
+};
+use orrery_core::ids::RunId;
+use serde_json::{Value, json};
+use support::{Fixture, ago, ended, request, root_run, send};
+
+async fn call(
+    f: &Fixture,
+    router: &Router,
+    method: Method,
+    uri: &str,
+    body: Option<&Value>,
+    status: StatusCode,
+) -> Value {
+    let answer = send(router, request(method, uri, Some(&f.key), body)).await;
+    assert_eq!(answer.status, status, "{uri}: {}", answer.body);
+    answer.body
+}
+async fn run(f: &Fixture, router: &Router, name: &str) -> Value {
+    let id = RunId::new_v7();
+    f.ingest_batch(router,&json!({"post":[ended(root_run(id,ago(10),name,"answer","chain"),5,&json!({"answer":"yes"}),None)]})).await;
+    call(
+        f,
+        router,
+        Method::GET,
+        &format!("/api/v1/runs/{id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await
+}
+async fn config(f: &Fixture, router: &Router, key: &str) {
+    call(
+        f,
+        router,
+        Method::PUT,
+        &format!("/api/v1/feedback-configs/{key}"),
+        Some(&json!({"config":{"type":"continuous","min":0,"max":1}})),
+        StatusCode::OK,
+    )
+    .await;
+}
+async fn queue(f: &Fixture, router: &Router, name: &str) -> String {
+    let value=call(f,router,Method::POST,"/api/v1/annotation-queues",Some(&json!({"name":name,"rubric_items":[{"feedback_key":"quality","is_required":true},{"feedback_key":"notes"}]})),StatusCode::CREATED).await;
+    value["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn reviews_validate_all_scores_and_correct_run_and_thread_feedback() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = run(&f, &router, "reviews").await;
+    config(&f, &router, "quality").await;
+    config(&f, &router, "notes").await;
+    let id = queue(&f, &router, "reviews").await;
+    let base = format!("/api/v1/annotation-queues/{id}");
+    let items=call(&f,&router,Method::POST,&format!("{base}/items"),Some(&json!({"items":[{"target_kind":"run","run_id":run["id"]},{"target_kind":"thread","project_id":run["project_id"],"thread_id":"conversation"}]})),StatusCode::CREATED).await;
+    let filtered = call(&f, &router, Method::POST, &format!("{base}/items"), Some(&json!({
+        "run_filter": {"project_ids": [run["project_id"]], "time_range": {"from": ago(20), "to": ago(0)}, "root_only": true}, "max_items": 1
+    })), StatusCode::CREATED).await;
+    assert_eq!(filtered["items"][0]["id"], items["items"][0]["id"]);
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items"),
+        Some(&json!({"run_ids": [run["id"], RunId::new_v7()]})),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let item = items["items"][0]["id"].as_str().unwrap();
+    let thread = items["items"][1]["id"].as_str().unwrap();
+    let next = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/next"),
+        Some(&json!({"reviewer":"Alice"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(next["id"], item);
+    assert_eq!(next["reserved_by"], "Alice");
+    let next = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/next"),
+        Some(&json!({"reviewer":"Bob"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(next["id"], thread);
+    let uri = format!("{base}/items/{item}/submit");
+    call(&f,&router,Method::POST,&uri,Some(&json!({"status":"completed","reviewer":"Bob","scores":[{"key":"quality","score":true}]})),StatusCode::CONFLICT).await;
+    for scores in [
+        json!([]),
+        json!([{"key":"quality","score":0.5},{"key":"notes","score":2}]),
+        json!([{"key":"quality","score":true},{"key":"quality","score":false}]),
+        json!([{"key":"foreign","score":1}]),
+    ] {
+        call(
+            &f,
+            &router,
+            Method::POST,
+            &uri,
+            Some(&json!({"status":"completed","reviewer":"Alice","scores":scores})),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let feedback_uri = format!("/api/v1/feedback?run_id={}", run["id"].as_str().unwrap());
+    assert!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &feedback_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let review=call(&f,&router,Method::POST,&uri,Some(&json!({"status":"completed","reviewer":"Alice","scores":[{"key":"quality","score":0.5},{"key":"notes","score":1}]})),StatusCode::OK).await;
+    assert_eq!(review["item"]["status"], "completed");
+    assert_eq!(review["item"]["reserved_by"], Value::Null);
+    assert_eq!(review["feedback"][0]["source_user_name"], "Alice");
+    assert!(
+        review["feedback"][0]["source_user_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("api-key:")
+    );
+    assert_eq!(
+        review["feedback"][0]["source_metadata"],
+        json!({"queue_id":id,"item_id":item})
+    );
+    let corrected=call(&f,&router,Method::POST,&uri,Some(&json!({"status":"completed","reviewer":"Carol","scores":[{"key":"quality","score":true}]})),StatusCode::OK).await;
+    assert_eq!(corrected["feedback"][0]["id"], review["feedback"][0]["id"]);
+    assert_eq!(
+        corrected["feedback"][0]["created_at"],
+        review["feedback"][0]["created_at"]
+    );
+    assert_eq!(corrected["feedback"][0]["source_user_name"], "Carol");
+    assert_eq!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &feedback_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let threaded=call(&f,&router,Method::POST,&format!("{base}/items/{thread}/submit"),Some(&json!({"status":"completed","reviewer":"Bob","scores":[{"key":"quality","score":true}]})),StatusCode::OK).await;
+    assert_eq!(threaded["feedback"][0]["target"], "thread");
+    assert_eq!(threaded["feedback"][0]["thread_id"], "conversation");
+    assert_eq!(threaded["feedback"][0]["run_id"], Value::Null);
+    let threaded_uri = format!(
+        "/api/v1/feedback?project_id={}&thread_id=conversation",
+        run["project_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &threaded_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let progress = call(&f, &router, Method::GET, &base, None, StatusCode::OK).await;
+    assert_eq!(
+        progress["item_counts"],
+        json!({"pending":0,"completed":2,"skipped":0,"reserved":0})
+    );
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &base,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &feedback_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        "/api/v1/feedback-configs/quality",
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn review_and_example_copy_work_with_one_metadata_connection() {
+    use orrery_api::{ApiConfig, AppParts, AppState};
+    use std::sync::Arc;
+    let f = Fixture::new().await;
+    let mut config = f.pg.config.clone();
+    config.max_connections = 1;
+    let meta = orrery_meta::MetaStore::new(orrery_meta::connect(&config).await.unwrap());
+    let router = orrery_api::router(AppState::new(AppParts {
+        storage: Arc::new(f.ch.storage.clone()),
+        meta: meta.clone(),
+        blob: f.blob.clone(),
+        archive: Arc::clone(&f.archive),
+        auth: Arc::clone(&f.auth),
+        api: Some(ApiConfig::default()),
+        ingest: Some(f.ingest.clone()),
+        url_signer: None,
+        public_url: None,
+    }));
+    let run = run(&f, &router, "one-connection").await;
+    for key in ["quality", "notes"] {
+        self::config(&f, &router, key).await;
+    }
+    let id = queue(&f, &router, "copy").await;
+    let dataset = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/datasets",
+        Some(&json!({"name":"copies"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let base = format!("/api/v1/annotation-queues/{id}");
+    let added = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items"),
+        Some(&json!({"run_ids":[run["id"]]})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let item = added["items"][0]["id"].as_str().unwrap();
+    let body = json!({"status":"completed","scores":[{"key":"quality","score":true}],"add_to_dataset_id":dataset["id"]});
+    for _ in 0..2 {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            call(
+                &f,
+                &router,
+                Method::POST,
+                &format!("{base}/items/{item}/submit"),
+                Some(&body),
+                StatusCode::OK,
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let copies = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!(
+            "/api/v1/datasets/{}/examples",
+            dataset["id"].as_str().unwrap()
+        ),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(copies["items"].as_array().unwrap().len(), 1);
+    assert_eq!(copies["items"][0]["outputs"], json!({"answer":"yes"}));
+    drop(router);
+    meta.close().await;
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn sdk_adapters_and_filters_keep_foreign_ids_hidden() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = run(&f, &router, "sdk-queue").await;
+    let config = json!({"feedback_key":"quality","feedback_config":{"type":"continuous","min":0,"max":1},"is_lower_score_better":true});
+    let original = call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback-configs",
+        Some(&config),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(original["is_enforced"], true);
+    let repeated=call(&f,&router,Method::POST,"/langsmith/feedback-configs",Some(&json!({"feedback_key":"quality","feedback_config":{"type":"continuous","min":0,"max":1}})),StatusCode::OK).await;
+    assert_eq!(repeated, original);
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback-configs",
+        Some(&json!({"feedback_key":"quality","feedback_config":{"type":"freeform"}})),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let patched = call(
+        &f,
+        &router,
+        Method::PATCH,
+        "/langsmith/feedback-configs",
+        Some(&json!({"feedback_key":"quality","is_lower_score_better":false})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(patched["feedback_config"], original["feedback_config"]);
+    assert_eq!(patched["is_lower_score_better"], false);
+    let queue = call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/annotation-queues",
+        Some(&json!({"name":"sdk","rubric_items":[{"feedback_key":"quality"}]})),
+        StatusCode::OK,
+    )
+    .await;
+    let id = queue["id"].as_str().unwrap();
+    let base = format!("/langsmith/annotation-queues/{id}");
+    call(&f,&router,Method::POST,&format!("{base}/runs/by-key"),Some(&json!([{"run_id":run["id"],"session_id":run["project_id"],"start_time":run["start_time"]}])),StatusCode::OK).await;
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/runs"),
+        Some(&json!([run["id"]])),
+        StatusCode::OK,
+    )
+    .await;
+    let listed = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("{base}/runs?status=needs_my_review&limit=1"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["id"], run["id"]);
+    let member = listed[0]["queue_run_id"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &format!("{base}/run/0"),
+            None,
+            StatusCode::OK
+        )
+        .await["queue_run_id"],
+        member
+    );
+    assert_eq!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &format!("{base}/size"),
+            None,
+            StatusCode::OK
+        )
+        .await,
+        json!({"size":1})
+    );
+    call(
+        &f,
+        &router,
+        Method::PATCH,
+        &base,
+        Some(&json!({"description":"updated"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        call(&f, &router, Method::GET, &base, None, StatusCode::OK).await["name"],
+        "sdk"
+    );
+    let other =
+        f.pg.meta
+            .workspaces()
+            .create(f.organization, "other")
+            .await
+            .unwrap();
+    let other_key =
+        f.pg.meta
+            .api_keys()
+            .create(&other.scope(), "other", None)
+            .await
+            .unwrap();
+    for (method, path, body) in [
+        (Method::GET, base.clone(), None),
+        (Method::PATCH, base.clone(), Some(json!({"name":"stolen"}))),
+        (Method::DELETE, base.clone(), None),
+        (Method::GET, format!("{base}/runs"), None),
+        (
+            Method::POST,
+            format!("{base}/runs"),
+            Some(json!([run["id"]])),
+        ),
+        (Method::GET, format!("{base}/run/0"), None),
+        (Method::DELETE, format!("{base}/runs/{member}"), None),
+        (Method::GET, format!("/api/v1/annotation-queues/{id}"), None),
+        (
+            Method::POST,
+            format!("/api/v1/annotation-queues/{id}/items/next"),
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/annotation-queues/{id}/items/{member}/submit"),
+            Some(json!({"status":"skipped"})),
+        ),
+    ] {
+        let answer = send(
+            &router,
+            request(method, &path, Some(other_key.key.expose()), body.as_ref()),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_FOUND,
+            "{path}: {}",
+            answer.body
+        );
+    }
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/runs"),
+        Some(&json!([])),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    // JS's camelCase config is enforced on direct creates.
+    let feedback = json!({"run_id":run["id"],"key":"js-config","score":2,"feedbackConfig":{"type":"continuous","min":0,"max":1}});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback",
+        Some(&feedback),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let feedback = json!({"run_id":run["id"],"key":"js-config","score":true,"feedbackConfig":{"type":"continuous","min":0,"max":1}});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/feedback",
+        Some(&feedback),
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("{base}/runs/{member}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &base,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        "/langsmith/feedback-configs?feedback_key=quality",
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    f.drop().await;
+}

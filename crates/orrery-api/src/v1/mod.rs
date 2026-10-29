@@ -1,12 +1,11 @@
 //! orrery's own API, mounted at `/api/v1` (`api/openapi.yaml`).
 //!
-//! Every operation of the contract is routed: implemented ones by their
-//! handlers, the others (annotation queues) by
-//! [`not_implemented`], which
-//! answers 501 with an `Error` body. [`operations`] lists them all, so a test can hold the router to
+//! Every operation of the contract is routed to its handler.
+//! [`operations`] lists them all, so a test can hold the router to
 //! the contract. Unknown paths under the prefix are 404, known paths with
 //! another method 405, both with an `Error` body.
 
+pub(crate) mod annotations;
 pub mod api_keys;
 pub mod credentials;
 pub mod datasets;
@@ -97,11 +96,6 @@ impl Routes {
         self.add(method, path, handler, true)
     }
 
-    /// An operation of a later milestone.
-    fn later(self, method: &Method, path: &'static str) -> Self {
-        self.add(method, path, not_implemented, false)
-    }
-
     /// The operations `group` adds.
     fn with(self, group: fn(Self) -> Self) -> Self {
         group(self)
@@ -172,16 +166,7 @@ fn table() -> Routes {
         )
         .serve(post, "/experiments/compare", experiments::compare)
         .with(evaluator_routes)
-        .later(get, "/annotation-queues")
-        .later(post, "/annotation-queues")
-        .later(get, "/annotation-queues/{queue_id}")
-        .later(put, "/annotation-queues/{queue_id}")
-        .later(delete, "/annotation-queues/{queue_id}")
-        .later(get, "/annotation-queues/{queue_id}/items")
-        .later(post, "/annotation-queues/{queue_id}/items")
-        .later(get, "/annotation-queues/{queue_id}/items/next")
-        .later(delete, "/annotation-queues/{queue_id}/items/{item_id}")
-        .later(post, "/annotation-queues/{queue_id}/items/{item_id}/submit")
+        .with(annotation_routes)
         .with(credential_routes)
         .serve(get, "/api-keys", api_keys::list)
         .serve(post, "/api-keys", api_keys::create)
@@ -189,6 +174,54 @@ fn table() -> Routes {
         .serve(get, "/model-prices", model_prices::list)
         .serve(post, "/model-prices", model_prices::create)
         .with(job_routes)
+}
+
+/// Annotation queue CRUD, membership and reviews.
+fn annotation_routes(routes: Routes) -> Routes {
+    let (get, post, put, delete) = (&Method::GET, &Method::POST, &Method::PUT, &Method::DELETE);
+    routes
+        .serve(get, "/annotation-queues", annotations::settings::list)
+        .serve(post, "/annotation-queues", annotations::settings::create)
+        .serve(
+            get,
+            "/annotation-queues/{queue_id}",
+            annotations::settings::get,
+        )
+        .serve(
+            put,
+            "/annotation-queues/{queue_id}",
+            annotations::settings::replace,
+        )
+        .serve(
+            delete,
+            "/annotation-queues/{queue_id}",
+            annotations::settings::delete,
+        )
+        .serve(
+            get,
+            "/annotation-queues/{queue_id}/items",
+            annotations::items::list,
+        )
+        .serve(
+            post,
+            "/annotation-queues/{queue_id}/items",
+            annotations::items::add,
+        )
+        .serve(
+            post,
+            "/annotation-queues/{queue_id}/items/next",
+            annotations::items::next,
+        )
+        .serve(
+            delete,
+            "/annotation-queues/{queue_id}/items/{item_id}",
+            annotations::items::remove,
+        )
+        .serve(
+            post,
+            "/annotation-queues/{queue_id}/items/{item_id}/submit",
+            annotations::reviews::submit,
+        )
 }
 
 /// The evaluator and evaluator rule operations.
@@ -344,15 +377,6 @@ pub fn routes() -> Router<AppState> {
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed);
     Router::new().nest(PREFIX, api)
-}
-
-/// The answer to an operation of a later milestone.
-pub async fn not_implemented() -> Response {
-    ApiError::new(
-        ErrorCode::NotImplemented,
-        "this endpoint is not implemented yet",
-    )
-    .into_response()
 }
 
 async fn not_found() -> Response {

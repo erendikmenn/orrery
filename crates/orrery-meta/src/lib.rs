@@ -24,6 +24,7 @@
 //! is always a `&'static str` (sqlx 0.9 refuses other strings without an
 //! explicit `AssertSqlSafe`), and every value is a bind parameter.
 
+pub mod annotations;
 mod api_keys;
 mod bootstrap;
 mod credentials;
@@ -47,6 +48,10 @@ mod tenancy;
 pub mod testing;
 mod worker_tokens;
 
+pub use annotations::{
+    AnnotationItem, AnnotationQueue, AnnotationQueues, ItemCounts, ItemFilter, ItemTarget,
+    QueueFilter, QueueSettings, RubricItem,
+};
 pub use api_keys::{
     API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeys, CreatedApiKey, KeyRejection, StoredApiKey,
 };
@@ -160,7 +165,9 @@ mod tests {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
         assert_eq!(
             versions,
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            [
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            ]
         );
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());

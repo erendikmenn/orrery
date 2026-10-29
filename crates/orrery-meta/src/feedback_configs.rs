@@ -215,6 +215,60 @@ impl<'a> FeedbackConfigs<'a> {
             ))
     }
 
+    /// Creates a config only when absent or canonically identical. A
+    /// conflicting config returns None without altering either field.
+    /// Omitting direction preserves it on an existing key.
+    pub async fn create_if_same(
+        &self,
+        scope: &WorkspaceScope,
+        key: &str,
+        config: &FeedbackConfig,
+        direction: Option<bool>,
+    ) -> Result<Option<StoredFeedbackConfig>, MetaError> {
+        let row: Option<ConfigRow> = sqlx::query_as(concat!(
+            "INSERT INTO feedback_configs AS c (workspace_id, feedback_key, config, is_lower_score_better) \
+             VALUES ($1,$2,$3::jsonb,COALESCE($4,false)) \
+             ON CONFLICT (workspace_id,feedback_key) DO UPDATE \
+               SET is_lower_score_better=COALESCE($4,c.is_lower_score_better), \
+                   modified_at=CASE WHEN $4 IS NOT NULL AND $4 IS DISTINCT FROM c.is_lower_score_better THEN clock_timestamp() ELSE c.modified_at END \
+               WHERE c.config=excluded.config RETURNING ", config_columns!()))
+            .bind(scope.workspace_id().as_uuid()).bind(key).bind(config.to_json().to_string()).bind(direction)
+            .fetch_optional(self.pool).await?;
+        row.map(StoredFeedbackConfig::try_from).transpose()
+    }
+
+    /// Atomically patches only supplied properties of an existing config.
+    pub async fn patch(
+        &self,
+        scope: &WorkspaceScope,
+        key: &str,
+        config: Option<&FeedbackConfig>,
+        direction: Option<bool>,
+    ) -> Result<Option<StoredFeedbackConfig>, MetaError> {
+        let row: Option<ConfigRow> = sqlx::query_as(concat!(
+            "UPDATE feedback_configs SET config=COALESCE($3::jsonb,config), \
+             is_lower_score_better=COALESCE($4,is_lower_score_better), modified_at=clock_timestamp() \
+             WHERE workspace_id=$1 AND feedback_key=$2 RETURNING ",config_columns!()))
+            .bind(scope.workspace_id().as_uuid()).bind(key).bind(config.map(|c|c.to_json().to_string())).bind(direction)
+            .fetch_optional(self.pool).await?;
+        row.map(StoredFeedbackConfig::try_from).transpose()
+    }
+
+    /// Pins configs while an annotation review writes feedback. Stable
+    /// ordering prevents conflicting config updates from inverting locks.
+    pub async fn lock_many_with(
+        conn: &mut sqlx::PgConnection,
+        scope: &WorkspaceScope,
+        keys: &[String],
+    ) -> Result<Vec<StoredFeedbackConfig>, MetaError> {
+        let rows: Vec<ConfigRow> = sqlx::query_as(concat!("SELECT ",config_columns!(),
+            " FROM feedback_configs WHERE workspace_id=$1 AND feedback_key=ANY($2) ORDER BY feedback_key FOR SHARE"))
+            .bind(scope.workspace_id().as_uuid()).bind(keys).fetch_all(conn).await?;
+        rows.into_iter()
+            .map(StoredFeedbackConfig::try_from)
+            .collect()
+    }
+
     /// Deletes the config of `key`; `false` if it has none. A config that
     /// an annotation queue rubric uses is not deleted:
     /// [`MetaError::Conflict`] naming [`FEEDBACK_CONFIG_IN_USE_CONSTRAINT`].

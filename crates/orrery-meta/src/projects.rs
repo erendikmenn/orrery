@@ -428,6 +428,18 @@ impl<'a> Projects<'a> {
         .try_into()
     }
 
+    /// Checks and share-locks a live project using the caller's transaction.
+    /// Annotation reviews use this without acquiring a second connection.
+    pub async fn exists_with(
+        conn: &mut sqlx::PgConnection,
+        scope: &WorkspaceScope,
+        id: ProjectId,
+    ) -> Result<bool, MetaError> {
+        let row: Option<Uuid> = sqlx::query_scalar("SELECT id FROM projects WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE")
+            .bind(scope.workspace_id().as_uuid()).bind(id.as_uuid()).fetch_optional(conn).await?;
+        Ok(row.is_some())
+    }
+
     /// The live project `id`.
     pub async fn get(
         &self,

@@ -123,6 +123,14 @@ uuid_id!(
     ExampleId
 );
 uuid_id!(
+    /// An annotation queue.
+    AnnotationQueueId
+);
+uuid_id!(
+    /// One annotation queue membership and review.
+    AnnotationItemId
+);
+uuid_id!(
     /// An API key (its record; the key itself is never stored).
     ApiKeyId
 );

@@ -66,6 +66,12 @@ def post(endpoint: str, path: str, body: object, *, key: str | None = None) -> A
     return _request(endpoint, "POST", path, body, key=key)
 
 
+def put(endpoint: str, path: str, body: object, *, key: str | None = None) -> Any:
+    """``PUT /api/v1{path}`` with a JSON body."""
+    __tracebackhide__ = True
+    return _request(endpoint, "PUT", path, body, key=key)
+
+
 def delete(endpoint: str, path: str, *, key: str | None = None) -> Any:
     """``DELETE /api/v1{path}`` (with the API key ``key``, if given)."""
     return _request(endpoint, "DELETE", path, key=key)

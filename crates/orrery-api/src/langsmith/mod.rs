@@ -19,9 +19,11 @@
 //! "multipart is not supported" and give it up for good, and put the
 //! `detail` in their exception messages.
 
+pub mod annotations;
 pub mod datasets;
 pub mod examples;
 pub mod feedback;
+pub mod feedback_configs;
 pub mod info;
 pub mod ingest;
 pub mod legacy_examples;
@@ -52,6 +54,14 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     let mut router = Router::new().route("/langsmith/info", get(info::info));
     if state.api().is_some() {
         router = router
+            .route(
+                "/langsmith/feedback-configs",
+                get(feedback_configs::list)
+                    .post(feedback_configs::create)
+                    .patch(feedback_configs::update)
+                    .delete(feedback_configs::delete),
+            )
+            .merge(annotations::routes())
             .route(
                 "/langsmith/sessions",
                 get(sessions::list).post(sessions::create),

@@ -981,6 +981,7 @@ async fn every_response_matches_the_contract() {
     );
 
     datasets(&r, root, attached).await;
+    annotations(&r, root).await;
     experiments(&f, &r).await;
     jobs(&f, &r).await;
     credentials(&f, &r).await;
@@ -2320,4 +2321,121 @@ async fn evaluators(f: &Fixture, r: &Recorder, root: RunId) {
     );
     r.ok(post.clone(), "/evaluators", "/evaluators", Some(&judge))
         .await;
+}
+
+/// Annotation queue settings, membership, reservation and review responses.
+async fn annotations(r: &Recorder, run: RunId) {
+    let queue = r
+        .ok(
+            Method::POST,
+            "/annotation-queues",
+            "/annotation-queues",
+            Some(&json!({
+                "name": "contract-reviews", "rubric_instructions": "Review the answer",
+                "rubric_items": [{"feedback_key": "verdict", "is_required": true}],
+                "reservation_seconds": 60
+            })),
+        )
+        .await;
+    let id = queue["id"].as_str().unwrap();
+    let route = "/annotation-queues/{queue_id}";
+    let uri = format!("/annotation-queues/{id}");
+    r.ok(
+        Method::GET,
+        "/annotation-queues",
+        "/annotation-queues?limit=1",
+        None,
+    )
+    .await;
+    r.ok(Method::GET, route, &uri, None).await;
+    r.ok(Method::PUT, route, &uri, Some(&json!({"name": "contract-reviews-updated", "description": null,
+        "rubric_items": [{"feedback_key": "verdict", "description": "Pass or fail", "is_required": true}]}))).await;
+    assert_eq!(
+        r.status(
+            Method::DELETE,
+            "/feedback-configs/{feedback_key}",
+            "/feedback-configs/verdict",
+            None
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    let member_route = "/annotation-queues/{queue_id}/items";
+    let member_uri = format!("{uri}/items");
+    let members = r
+        .ok(
+            Method::POST,
+            member_route,
+            &member_uri,
+            Some(&json!({"run_ids": [run]})),
+        )
+        .await;
+    let item = members["items"][0]["id"].as_str().unwrap();
+    r.ok(
+        Method::GET,
+        member_route,
+        &format!("{member_uri}?status=pending"),
+        None,
+    )
+    .await;
+    let next_route = "/annotation-queues/{queue_id}/items/next";
+    let next_uri = format!("{member_uri}/next");
+    let reserved = r
+        .ok(
+            Method::POST,
+            next_route,
+            &next_uri,
+            Some(&json!({"reviewer": "Alice"})),
+        )
+        .await;
+    assert_eq!(reserved["id"], item);
+    assert_eq!(
+        r.status(
+            Method::POST,
+            next_route,
+            &next_uri,
+            Some(&json!({"reviewer": "Bob"}))
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let submit_route = "/annotation-queues/{queue_id}/items/{item_id}/submit";
+    let submit_uri = format!("{member_uri}/{item}/submit");
+    assert_eq!(r.status(Method::POST, submit_route, &submit_uri, Some(&json!({"status": "completed", "reviewer": "Bob", "scores": [{"key": "verdict", "score": true}]}))).await, StatusCode::CONFLICT);
+    assert_eq!(
+        r.status(
+            Method::POST,
+            submit_route,
+            &submit_uri,
+            Some(&json!({"status": "completed", "reviewer": "Alice"}))
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let submitted = r.ok(Method::POST, submit_route, &submit_uri, Some(&json!({"status": "completed", "reviewer": "Alice", "scores": [{"key": "verdict", "score": true, "value": "Pass"}]}))).await;
+    assert_eq!(submitted["feedback"][0]["source_type"], "app");
+    assert_eq!(submitted["feedback"][0]["source_metadata"]["queue_id"], id);
+    r.ok(Method::GET, route, &uri, None).await;
+    assert_eq!(
+        r.status(Method::POST, next_route, &next_uri, None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(
+            Method::DELETE,
+            "/annotation-queues/{queue_id}/items/{item_id}",
+            &format!("{member_uri}/{item}"),
+            None
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(Method::DELETE, route, &uri, None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(Method::GET, route, &uri, None).await,
+        StatusCode::NOT_FOUND
+    );
 }

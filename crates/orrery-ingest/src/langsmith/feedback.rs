@@ -37,6 +37,25 @@ fn string(value: Option<Value>, field: &'static str) -> Result<Option<String>, O
     }
 }
 
+/// Both installed SDK spellings, with conflicts rejected canonically.
+fn config_alias(object: &mut Map<String, Value>) -> Result<Option<Value>, OpError> {
+    let snake = take(object, "feedback_config");
+    let camel = take(object, "feedbackConfig");
+    if let (Some(snake), Some(camel)) = (&snake, &camel) {
+        let parse = |value| {
+            orrery_core::feedback_config::FeedbackConfig::from_json(value)
+                .map_err(|_| OpError::new("feedback_config", "must be a valid feedback config"))
+        };
+        if parse(snake)? != parse(camel)? {
+            return Err(OpError::new(
+                "feedback_config",
+                "aliases must describe the same config",
+            ));
+        }
+    }
+    Ok(snake.or(camel))
+}
+
 /// Decodes a feedback object. `known_id` is the id the transport names
 /// (the part name); a different body `id` is an error.
 pub fn decode_feedback(
@@ -73,7 +92,7 @@ pub fn decode_feedback(
     entry.value = take(&mut object, "value");
     entry.comment = string(take(&mut object, "comment"), "comment")?;
     entry.correction = take(&mut object, "correction");
-    entry.feedback_config = take(&mut object, "feedback_config");
+    entry.feedback_config = config_alias(&mut object)?;
     entry.comparative_experiment_id = uuid(
         take(&mut object, "comparative_experiment_id"),
         "comparative_experiment_id",
@@ -172,6 +191,25 @@ mod tests {
         assert_eq!(entry.source_run_id, Some(evaluator));
         assert!(entry.is_error);
         assert_eq!(entry.comment.as_deref(), Some("fine"));
+    }
+
+    #[test]
+    fn feedback_config_aliases_must_agree() {
+        let run = RunId::new_v7();
+        let id = FeedbackId::new_v7();
+        let config = json!({"type":"continuous","min":0,"max":1});
+        for spelling in ["feedbackConfig", "feedback_config"] {
+            let entry = decode_feedback(
+                object(json!({"id":id,"run_id":run,"key":"q",spelling:config})),
+                None,
+            )
+            .unwrap();
+            assert_eq!(entry.feedback_config, Some(config.clone()));
+        }
+        let entry = decode_feedback(object(json!({"id":id,"run_id":run,"key":"q","feedbackConfig":config,"feedback_config":config})),None).unwrap();
+        assert_eq!(entry.feedback_config, Some(config.clone()));
+        let error = decode_feedback(object(json!({"id":id,"run_id":run,"key":"q","feedbackConfig":config,"feedback_config":{"type":"freeform"}})),None).unwrap_err();
+        assert_eq!(error.field, "feedback_config");
     }
 
     #[test]

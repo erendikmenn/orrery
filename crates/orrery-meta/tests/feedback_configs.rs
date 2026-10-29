@@ -181,3 +181,70 @@ async fn a_config_in_a_rubric_cannot_be_deleted() {
     assert_eq!(configs.list(&scope, &all()).await.unwrap().len(), 1);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn sdk_creates_and_partial_updates_are_atomic() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let other = db.scope().await;
+    let first = config(&json!({"type":"continuous","min":0,"max":1}));
+    let different = config(&json!({"type":"freeform"}));
+    let mut tasks = tokio::task::JoinSet::new();
+    for choice in [first.clone(), different.clone()] {
+        let meta = db.meta.clone();
+        tasks.spawn(async move {
+            meta.feedback_configs()
+                .create_if_same(&scope, "race", &choice, Some(true))
+                .await
+                .unwrap()
+        });
+    }
+    let mut winners = 0;
+    while let Some(result) = tasks.join_next().await {
+        winners += usize::from(result.unwrap().is_some());
+    }
+    assert_eq!(winners, 1);
+    let current = db
+        .meta
+        .feedback_configs()
+        .get_many(&scope, &["race".to_owned()])
+        .await
+        .unwrap()
+        .remove(0);
+    let repeated = db
+        .meta
+        .feedback_configs()
+        .create_if_same(&scope, "race", &current.config, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current, repeated);
+    let changed = db
+        .meta
+        .feedback_configs()
+        .patch(&scope, "race", None, Some(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.config, current.config);
+    assert!(!changed.is_lower_score_better);
+    let changed = db
+        .meta
+        .feedback_configs()
+        .patch(&scope, "race", Some(&different), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.config, different);
+    assert!(!changed.is_lower_score_better);
+    assert!(
+        db.meta
+            .feedback_configs()
+            .patch(&other, "race", Some(&first), Some(true))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.drop().await;
+}

@@ -163,7 +163,7 @@ async fn payload_value(
 
 /// The run's `dotted_order`: stored, else derived from its trace's tree,
 /// else `""`.
-async fn dotted_order(
+pub(crate) async fn dotted_order(
     state: &AppState,
     scope: &WorkspaceScope,
     summary: &RunSummary,

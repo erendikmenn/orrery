@@ -83,7 +83,7 @@ pub fn feedback_json(feedback: &Feedback) -> Value {
 }
 
 /// The answer of a failed write.
-fn failed(err: FeedbackError) -> ApiError {
+pub(crate) fn failed(err: FeedbackError) -> ApiError {
     match err {
         FeedbackError::Invalid(invalid) | FeedbackError::Unfit(invalid) => {
             ApiError::invalid(&invalid)

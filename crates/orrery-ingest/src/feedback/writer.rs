@@ -558,6 +558,16 @@ impl FeedbackWriter {
         self.file(scope, &mut entry, received_at, true).await?;
         self.check_fits(scope, &entry).await?;
         let _held = self.locks.lock(scope, entry.id).await;
+        self.write_entry(scope, entry, received_at).await
+    }
+
+    /// Writes an already validated entry; its caller serializes the id.
+    async fn write_entry(
+        &self,
+        scope: &WorkspaceScope,
+        mut entry: NewFeedback,
+        received_at: Timestamp,
+    ) -> Result<Feedback, FeedbackError> {
         entry.written = Some(FeedbackStamp {
             at: received_at,
             version: self.version(),
@@ -571,6 +581,80 @@ impl FeedbackWriter {
         let row = write.feedback.clone();
         self.commit(scope, record, vec![write]).await?;
         Ok(row)
+    }
+
+    /// Writes a bounded annotation review under the caller's queue/item
+    /// transaction. All validation uses that connection, including shared
+    /// config/project locks, so a pool with one connection cannot deadlock.
+    /// The caller marks the item only after every durable write succeeds.
+    pub async fn create_review(
+        &self,
+        tx: &mut orrery_meta::Transaction<'_>,
+        scope: &WorkspaceScope,
+        mut entries: Vec<NewFeedback>,
+    ) -> Result<Vec<Feedback>, FeedbackError> {
+        use orrery_core::feedback::FeedbackSourceType;
+        use orrery_meta::{FeedbackConfigs, Projects};
+        use std::collections::{BTreeSet, HashMap};
+
+        if entries.len() > 100 {
+            return Err(FeedbackError::Invalid(ValidationError::new(
+                "scores",
+                "at most 100 entries",
+            )));
+        }
+        let mut projects = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        for entry in &entries {
+            entry.validate().map_err(FeedbackError::Invalid)?;
+            if entry.source_type != FeedbackSourceType::App || entry.feedback_config.is_some() {
+                return Err(FeedbackError::Invalid(ValidationError::new(
+                    "scores",
+                    "reviews use existing configs and app feedback",
+                )));
+            }
+            projects.insert(entry.project_id.ok_or(FeedbackError::UnknownProject)?);
+            keys.insert(entry.key.clone());
+        }
+        for project in &projects {
+            if !Projects::exists_with(tx, scope, *project).await? {
+                return Err(FeedbackError::UnknownProject);
+            }
+        }
+        let keys: Vec<String> = keys.into_iter().collect();
+        let configs: HashMap<String, _> = FeedbackConfigs::lock_many_with(tx, scope, &keys)
+            .await?
+            .into_iter()
+            .map(|row| (row.feedback_key, row.config))
+            .collect();
+        let received_at = Timestamp::now();
+        let unknown = check_hints(&mut entries, received_at, self.window, |id| {
+            std::future::ready(Ok(projects.contains(&id)))
+        })
+        .await?;
+        if !unknown.is_empty() {
+            return Err(FeedbackError::UnknownProject);
+        }
+        for entry in &entries {
+            let config = configs.get(&entry.key).ok_or_else(|| {
+                FeedbackError::Invalid(ValidationError::new(
+                    "key",
+                    "review key has no feedback config",
+                ))
+            })?;
+            config
+                .check(entry.score, entry.value.as_ref())
+                .map_err(FeedbackError::Unfit)?;
+        }
+        let mut written = Vec::with_capacity(entries.len());
+        for entry in entries {
+            // The cross-process queue/item lock serializes these ids. Do
+            // not acquire process-local stripe locks while holding a
+            // pooled connection: ordinary feedback updates can hold a
+            // stripe while waiting for a metadata connection.
+            written.push(self.write_entry(scope, entry, received_at).await?);
+        }
+        Ok(written)
     }
 
     /// orrery's `PATCH /feedback/{id}`.

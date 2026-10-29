@@ -2,6 +2,7 @@
 
 use sqlx::PgPool;
 
+use crate::annotations::AnnotationQueues;
 use crate::api_keys::ApiKeys;
 use crate::credentials::ProviderCredentials;
 use crate::datasets::Datasets;
@@ -38,6 +39,11 @@ impl MetaStore {
     /// A store over `pool` (see [`crate::connect`]).
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// Annotation queues, their rubric and review items.
+    pub const fn annotation_queues(&self) -> AnnotationQueues<'_> {
+        AnnotationQueues::new(&self.pool)
     }
 
     /// The connection pool, for the job queue, which shares it.

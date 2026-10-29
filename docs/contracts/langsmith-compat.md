@@ -718,7 +718,7 @@ ones that run ingest):
   otherwise; a batched part that does not fit is dropped and counted
   (`invalid_feedback`), the rest of its request stored. Invalid feedback
   is never stored with a flag. JS 0.11.2 sends the config as
-  `feedbackConfig`; the milestone 2b extension below adds that alias.
+  `feedbackConfig`; both spellings are accepted as described below.
 - `GET /feedback/{id}`: **200** `Feedback` with `run_id` and `trace_id`
   always present (`null` for project-level feedback), `session_id` (the
   project, also resolved through the run for unfiled entries),
@@ -744,7 +744,7 @@ ones that run ingest):
 
 ### 6.1 Feedback config management (P1)
 
-**Milestone 2b contract extension: decided; implementation follows this contract commit.**
+**Served in milestone 2b; exercised through both pinned SDKs.**
 
 Sources: Python `client.py › create_feedback_config, list_feedback_configs,
 update_feedback_config, delete_feedback_config`; JS `client.js ›
@@ -1255,7 +1255,7 @@ totals.
 
 ## 10. Annotation queues (P1)
 
-**Milestone 2b contract extension: decided; implementation follows this contract commit.**
+**Served in milestone 2b; exercised through both pinned SDKs.**
 
 Sources: Python `client.py` annotation queue methods and JS `client.js`
 `createAnnotationQueue`, `readAnnotationQueue`, `listAnnotationQueues`,
