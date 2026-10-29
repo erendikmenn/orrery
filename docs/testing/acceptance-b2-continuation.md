@@ -600,3 +600,27 @@ Postgres connection returned macOS error 49; the identical retry passed.
 116 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 520 cases; `just registry`: passed.
 No product finding in this batch.
+
+## Batch 20: SDK parent fallback and explicit identity refusal
+
+Two real-SDK cases verify an unknown parent does not create a phantom run or
+borrow another trace, and a contradictory explicit root identity is refused
+without changing the existing root. Later parent creation and a child completion
+keep the child's original trace. Native orphan dotted_order is null; the
+LangSmith read surface synthesizes a placeholder-parent path. An initial test
+assumed a single-segment SDK path; that unsupported assumption was corrected.
+
+Newly both-polarity P0 criteria (3; cumulative 131): CMP-006, ING-021,
+ING-020. No product finding.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 20 (+131 cumulative) | P0 | 74 | 28 | 243 | 63 |
+| Batch 20 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh -k 'acceptance_unknown_parent or acceptance_conflicting_root'`:
+2 passed, followed by 12 JavaScript passes.
+Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 400 passed, 1 platform skip,
+118 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 522 cases; `just registry`: passed.
