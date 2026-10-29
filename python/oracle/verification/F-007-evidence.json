@@ -1,0 +1,59 @@
+{
+  "scenario": "feedback",
+  "title": "F-007",
+  "seed": "2026102900",
+  "lane": "local-w3",
+  "commit": "04bad346d38dc6440fd0117ea7e4c73289bc9889",
+  "workspace_id": "01a188fd-24a5-7871-9c4e-43b28fa481e6",
+  "verdict": "known_divergence",
+  "first_failing_boundary": null,
+  "spec_refs": [
+    "data-model.md#10-feedback"
+  ],
+  "known_checks": [
+    {
+      "layer": "L6",
+      "title": "orrery reads",
+      "boundary": "state\u2192orrery read",
+      "status": "known_divergence",
+      "expected": "2026-10-29T18:47:33.828479Z",
+      "observed": "2026-10-29T18:47:34.010633Z",
+      "diff": [
+        {
+          "path": "",
+          "op": "replace",
+          "expected": "2026-10-29T18:47:33.828479Z",
+          "observed": "2026-10-29T18:47:34.010633Z"
+        }
+      ],
+      "note": "F-007: recreated feedback created_at /api/v1",
+      "ms": null,
+      "artifacts": []
+    },
+    {
+      "layer": "L7",
+      "title": "LangSmith reads",
+      "boundary": "state\u2192LangSmith read",
+      "status": "known_divergence",
+      "expected": "2026-10-29T18:47:33.828479Z",
+      "observed": "2026-10-29T18:47:34.010633Z",
+      "diff": [
+        {
+          "path": "",
+          "op": "replace",
+          "expected": "2026-10-29T18:47:33.828479Z",
+          "observed": "2026-10-29T18:47:34.010633Z"
+        }
+      ],
+      "note": "F-007: recreated feedback created_at /langsmith",
+      "ms": null,
+      "artifacts": []
+    }
+  ],
+  "source_report_sha256": "d53efac41a5c623128739c8ddb18fedd8cc09e1d437ef3afe13cf006b008d2b1",
+  "volume_known_report_integrity": {
+    "legacy_report_fail_verdict_only_F007": 1159,
+    "reports_verified": 3282,
+    "known_divergence_verdict": 2123
+  }
+}
