@@ -115,3 +115,32 @@ make only this test's rows eligible or expired.
 set -a; source deploy/.env; set +a
 cargo test --workspace --locked --test acceptance_model -- --ignored
 ```
+
+## Worker settings and finding B2-WRK-001
+
+Twelve parameterized Python unit cases verify all six numeric worker setting
+ranges at both endpoints, immediately outside each endpoint, and with fractional
+or boolean text. Errors name the setting and do not expose the fake worker token.
+This adds both polarities for LIM-053 at its required PU layer.
+
+**B2-WRK-001 (WRK-018): malformed usage escapes the proxy adapter.** A 200 chat
+completion with otherwise valid `choices` and one of these usage values raises
+a raw exception instead of the documented nonretryable `FatalError`:
+
+- `{"prompt_tokens": "not-a-number"}`: `ValueError`;
+- `[1]`: `AttributeError`;
+- `{"completion_tokens": {"invalid": 1}}`: `TypeError`.
+
+Reproducer: `ProxyProvider.chat()` with the local `httpx.MockTransport` in
+`python/worker/tests/test_acceptance_worker.py`. No real provider is contacted.
+All three cases are `xfail(strict=True)` naming B2-WRK-001 and restricted to
+those exception types. They have **no passing assertion mappings**; an eventual
+fix makes them XPASS and fails the suite until the marker is removed. This
+finding concerns adapter error classification; worker process failure, retry,
+or secret disclosure is not claimed.
+
+```sh
+uv run --directory python --locked pytest worker/tests/test_acceptance_worker.py -rx
+```
+
+Result: 12 passed, 3 expected failures. Product code is unchanged.
