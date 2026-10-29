@@ -800,3 +800,105 @@ fn lim043_default_scheduler_pages_and_timers() {
     assert_eq!(config.settle_horizon, Duration::from_secs(120));
     assert_eq!(orrery_core::rule::MAX_DATASET_EXPERIMENTS, 1000);
 }
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim043_scan_pages_default_and_lowered_retain_the_next_run() {
+    for page in [500, 3] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        let rows: Vec<_> = (0..=page)
+            .map(|_| ended(f.scope, f.project, Timestamp::now()).1)
+            .collect();
+        f.write(rows).await;
+        let scheduler = f.scheduler(SchedulerConfig {
+            page_size: page,
+            max_pages: 1,
+            ..SchedulerConfig::default()
+        });
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.jobs(rule).await.len(), page as usize);
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await.len(), page as usize + 1);
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.jobs(rule).await.len(), page as usize + 1);
+        f.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim043_settle_horizon_default_and_lowered_cursor_bounds() {
+    for seconds in [120, 3] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        // Seed explicit historical cursors, not a claim that PostgreSQL time advanced.
+        sqlx::query("UPDATE evaluator_rules SET watermark = now(), settle_watermark = now() - interval '300 seconds' WHERE id = $1")
+            .bind(rule.as_uuid()).execute(f.meta().pool()).await.unwrap();
+        let now = Timestamp::now();
+        let (older, old) = ended(
+            f.scope,
+            f.project,
+            now.saturating_add_micros(-(seconds + 1) * 1_000_000),
+        );
+        let (younger, young) = ended(
+            f.scope,
+            f.project,
+            now.saturating_add_micros(-(seconds - 1) * 1_000_000),
+        );
+        f.write(vec![old, young]).await;
+        let scheduler = f.scheduler(SchedulerConfig {
+            settle_horizon: Duration::from_secs(u64::try_from(seconds).unwrap()),
+            ..SchedulerConfig::default()
+        });
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await, HashSet::from([older]));
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await, HashSet::from([older, younger]));
+        f.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim043_running_scheduler_default_and_lowered_tick() {
+    for interval in [Duration::from_secs(2), Duration::from_millis(100)] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let scheduler = tokio::spawn(
+            f.scheduler(SchedulerConfig {
+                tick_interval: interval,
+                ..SchedulerConfig::default()
+            })
+            .run(stopped),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while f
+            .meta()
+            .evaluator_rules()
+            .get(&f.scope, rule)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_tick_at
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let began = std::time::Instant::now();
+        let (id, row) = ended(f.scope, f.project, Timestamp::now());
+        f.write(vec![row]).await;
+        while f.jobs(rule).await.is_empty() {
+            assert!(began.elapsed() < interval + Duration::from_secs(3));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(began.elapsed() >= interval.saturating_sub(Duration::from_millis(300)));
+        assert_eq!(f.evaluated(rule).await, HashSet::from([id]));
+        stop.send(true).unwrap();
+        scheduler.await.unwrap();
+        f.drop().await;
+    }
+}
