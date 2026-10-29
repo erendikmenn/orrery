@@ -747,3 +747,26 @@ Python ruff check, ruff format --check and mypy: passed.
 121 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 533 cases; `just registry`: passed.
 No product finding in this batch.
+
+## Batch 26: required-name merge-patch finding
+
+**B2-API-001 / API-010:** native project and dataset PATCH accepts
+`{"name":null,"description":"must-not-apply"}` with 200 and persists the
+sibling description. API-010 requires null on a non-nullable field to return
+400; the name schemas are non-nullable strings. Both refusal cases are strict
+xfails. Valid nullable-description controls pass and preserve omitted names.
+These Python BB repros supplement, not replace, required unit/integration
+coverage. No product code changed; no passing negative mapping is claimed.
+
+Repro: `scripts/e2e.sh --runxfail -k acceptance_merge_patch_nullability_boundary`.
+The initial unmarked run produced 2 passed, 2 failed; each failure reports
+status 200 and stored_description `must-not-apply`. The recorded strict-xfail
+run (`scripts/e2e.sh -k acceptance_merge_patch_nullability_boundary`) produced
+2 passed, 2 xfailed, followed by 14 JavaScript passes.
+
+No closure; cumulative 150. Coverage remains P0 65 positive-only,
+26 negative-only, 262 both, 55 none; P1 100/22/61/106.
+Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+125 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 537 cases; `just registry`: passed.
