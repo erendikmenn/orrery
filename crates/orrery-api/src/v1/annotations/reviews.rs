@@ -273,6 +273,11 @@ pub async fn submit(
     }
     let reviewer = items::reviewer(&tenant, body.reviewer.clone())?;
     let (mut tx, settings) = settings::locked(&state, tenant.scope(), queue).await?;
+    if let Some(dataset) = body.add_to_dataset_id
+        && !orrery_meta::Datasets::lock_live_with(&mut tx, tenant.scope(), dataset).await?
+    {
+        return Err(ApiError::not_found("dataset"));
+    }
     let item = AnnotationQueues::item_with(&mut tx, tenant.scope(), queue, item)
         .await?
         .ok_or_else(|| ApiError::not_found("annotation item"))?;

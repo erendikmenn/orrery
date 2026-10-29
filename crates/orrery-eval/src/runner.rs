@@ -132,6 +132,19 @@ impl ExperimentRunner {
             .await?
             .remove(&runner.project_id)
             .unwrap_or_default();
+        if !ExperimentRunners::dataset_live_with(tx, runner).await? {
+            ExperimentRunners::advance_with(tx, &scope, runner.project_id, None, true).await?;
+            if counts.targets.active() == 0 && counts.evaluations.active() == 0 {
+                ExperimentRunners::set_state_with(
+                    tx,
+                    &scope,
+                    runner.project_id,
+                    RunnerState::Finished,
+                )
+                .await?;
+            }
+            return Ok(());
+        }
         let mut free = runner
             .max_concurrency
             .saturating_sub(u32::try_from(counts.targets.active()).unwrap_or(u32::MAX));
@@ -254,7 +267,10 @@ impl ExperimentRunner {
             )
             .await?;
         let completed = self.queue.complete_with(&mut tx, fence, result).await?;
-        if target && locked.state == RunnerState::Running {
+        if target
+            && locked.state == RunnerState::Running
+            && ExperimentRunners::dataset_live_with(&mut tx, &locked).await?
+        {
             let example_id = job
                 .payload
                 .get("example")

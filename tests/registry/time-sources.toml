@@ -840,8 +840,8 @@ controls = "Dataset modified/deleted and tag updated timestamps."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
   { function = "update", line = 510, code = "modified_at = now() \\" },
-  { function = "delete", line = 539, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
-  { function = "put_tag", line = 712, code = "SET version = excluded.version, updated_at = now() \\" },
+  { function = "delete", line = 550, code = "\"UPDATE datasets SET deleted_at = now(), modified_at = now() \\" },
+  { function = "put_tag", line = 723, code = "SET version = excluded.version, updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1048,19 +1048,19 @@ sites = [
   { function = "db_now", line = 105, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
   { function = "heartbeat", line = 138, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
   { function = "complete_with", line = 241, code = "finished_at = now(), updated_at = now() \\" },
-  { function = "fail_with", line = 284, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
-  { function = "fail_with", line = 288, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
-  { function = "fail_with", line = 289, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
-  { function = "fail_with", line = 291, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
-  { function = "cancel_with", line = 330, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
-  { function = "cancel_with", line = 331, code = "updated_at = now() \\" },
-  { function = "retry_with", line = 368, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
-  { function = "retry_with", line = 370, code = "updated_at = now() \\" },
-  { function = "reap", line = 400, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
-  { function = "reap", line = 442, code = "retry_delay(" },
-  { function = "reap", line = 453, code = "run_after = CASE WHEN u.retry THEN now() + make_interval(secs => u.delay) \\" },
-  { function = "reap", line = 455, code = "finished_at = CASE WHEN u.retry THEN NULL ELSE now() END, \\" },
-  { function = "reap", line = 458, code = "lease_reserved = false, updated_at = now() \\" },
+  { function = "fail_with", line = 289, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
+  { function = "fail_with", line = 293, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
+  { function = "fail_with", line = 294, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
+  { function = "fail_with", line = 296, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
+  { function = "cancel_with", line = 335, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
+  { function = "cancel_with", line = 336, code = "updated_at = now() \\" },
+  { function = "retry_with", line = 383, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
+  { function = "retry_with", line = 385, code = "updated_at = now() \\" },
+  { function = "reap", line = 414, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
+  { function = "reap", line = 456, code = "retry_delay(" },
+  { function = "reap", line = 467, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
+  { function = "reap", line = 469, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
+  { function = "reap", line = 472, code = "lease_reserved = false, updated_at = now() \\" },
 ]
 
 [[source]]

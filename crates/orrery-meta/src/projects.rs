@@ -711,8 +711,8 @@ impl<'a> Projects<'a> {
     }
 
     /// Deletes the live project `id` (its name becomes free); `false` if
-    /// there is no such project. Its runs are deleted from the trace store
-    /// separately.
+    /// there is no such project. The deletion fence stops dependent work;
+    /// trace/blob history is retained.
     pub async fn delete(&self, scope: &WorkspaceScope, id: ProjectId) -> Result<bool, MetaError> {
         let result = sqlx::query(
             "UPDATE projects SET deleted_at = now(), updated_at = now() \

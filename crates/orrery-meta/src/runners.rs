@@ -451,6 +451,19 @@ impl<'a> ExperimentRunners<'a> {
         Ok(())
     }
 
+    /// Whether the pinned dataset is live, share-locked against deletion
+    /// for the rest of this refill transaction.
+    pub async fn dataset_live_with(
+        conn: &mut PgConnection,
+        runner: &Runner,
+    ) -> Result<bool, MetaError> {
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM datasets WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL FOR SHARE"
+        ).bind(runner.dataset_id.as_uuid()).bind(runner.workspace_id.as_uuid())
+            .fetch_optional(conn).await?;
+        Ok(id.is_some())
+    }
+
     /// Sets the state of experiment `id`: `running` clears its end,
     /// `finished` and `cancelled` set it to now.
     pub async fn set_state_with(

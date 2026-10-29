@@ -337,7 +337,7 @@ async fn states_the_walk_and_the_lock() {
     assert!(later_cutoff >= newer_cutoff);
     older.commit().await.unwrap();
 
-    // A deleted project shows in the walk, for the tick to cancel.
+    // Deletion cancels the runner before acknowledging, without a tick.
     assert!(
         db.meta
             .projects()
@@ -346,8 +346,16 @@ async fn states_the_walk_and_the_lock() {
             .unwrap()
     );
     let due = runners.due(10).await.unwrap();
-    let deleted = due.iter().find(|d| d.project_id == b.project_id).unwrap();
-    assert!(deleted.project_deleted);
+    assert!(due.iter().all(|d| d.project_id != b.project_id));
+    assert_eq!(
+        runners
+            .get(&scope, b.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        RunnerState::Cancelled
+    );
 
     // Other workspaces see nothing of it.
     let other_scope = db.scope().await;

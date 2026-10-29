@@ -637,3 +637,73 @@ async fn required_categorical_and_freeform_items_need_typed_answers() {
     }
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deleted_project_items_are_hidden_and_submission_has_no_feedback_side_effect() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = run(&f, &router, "deleted-annotation-project").await;
+    config(&f, &router, "quality").await;
+    config(&f, &router, "notes").await;
+    let id = queue(&f, &router, "deleted-project").await;
+    let base = format!("/api/v1/annotation-queues/{id}");
+    let items = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items"),
+        Some(&json!({"items":[{"target_kind":"run","run_id":run["id"]}]})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let item = items["items"][0]["id"].as_str().unwrap();
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{}", run["project_id"].as_str().unwrap()),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/next"),
+        Some(&json!({})),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let listed = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("{base}/items"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["items"], json!([]));
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/{item}/submit"),
+        Some(&json!({"status":"completed","scores":[{"key":"quality","score":1}]})),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let feedback = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/feedback?run_id={}", run["id"].as_str().unwrap()),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(feedback["items"], json!([]));
+    f.drop().await;
+}
