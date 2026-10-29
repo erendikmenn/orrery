@@ -987,3 +987,33 @@ P1 remains 100/22/61/106.
 `cargo test --workspace --locked`, `just registry`, and
 `uv run --directory python pytest tools/tests/test_registry.py`: passed.
 No product finding.
+
+## Batch 35: evaluator definition limits
+
+Four unit tests and 26 HTTP boundary cases cover evaluator names/descriptions,
+code source/time/memory/feedback keys, judge message count/total template bytes,
+model/temperature/completion tokens, and output property count/name/enum count.
+Accepted values round-trip exactly; every adjacent invalid replacement returns
+400 and leaves the complete prior revision unchanged. Judge credentials are
+fake test credentials and no provider request is made.
+
+Decision: the source length lower bound also requires a valid top-level
+`evaluate` declaration. The positive control uses that minimal declaration;
+an empty source is refused. A one-byte source cannot satisfy both constraints.
+Rust schema fixtures explicitly order their Value map keys lexically; schema
+property-order behavior is not claimed by this boundary batch.
+
+Newly both-polarity P0 criterion (1; cumulative 166): LIM-042.
+P0: 57 positive-only, 24 negative-only, 278 both, 49 none.
+P1 remains 100/22/61/106.
+`cargo test -p orrery-core --test acceptance_evaluator_limits`: 4 passed.
+`scripts/e2e.sh -k acceptance_evaluator_boundary`: 26 passed, then 14 JavaScript passes.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, Python ruff check, ruff format --check, mypy,
+and `just registry`: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+157 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 569.
+An intermediate unit fixture expected insertion order from a sorted JSON Value
+map and an over-specific error prefix; both test expectations were corrected.
+A concurrent registry check saw the unit file while being edited; rerunning
+after registration passed. No product finding.
