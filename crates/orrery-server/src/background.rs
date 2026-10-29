@@ -1,6 +1,10 @@
 //! The periodic loops of the `worker` and `all` roles
 //! (`docs/architecture.md` section 9).
 //!
+//! - **The rule scheduler** (`orrery_eval::Scheduler`) scans the
+//!   enabled evaluator rules' new runs and backfills and enqueues their
+//!   jobs, while this process holds the scheduler lock (one leader at a
+//!   time; the others retry the lock).
 //! - **The lease reaper** requeues the jobs whose lease expired (with a
 //!   backoff, or fails them once their attempts are spent), pass after
 //!   pass while a pass fills its batch.
@@ -47,6 +51,8 @@ pub(crate) struct LoopConfig {
     /// How old an unreferenced blob must be before the sweep deletes it:
     /// far longer than any write takes.
     pub orphan_grace: Duration,
+    /// The rule scheduler's tuning.
+    pub scheduler: orrery_eval::SchedulerConfig,
 }
 
 impl Default for LoopConfig {
@@ -56,6 +62,7 @@ impl Default for LoopConfig {
             depth_interval: Duration::from_secs(15),
             sweep_interval: Duration::from_secs(3_600),
             orphan_grace: Duration::from_secs(24 * 3_600),
+            scheduler: orrery_eval::SchedulerConfig::default(),
         }
     }
 }
@@ -81,6 +88,12 @@ impl Loops {
     /// Starts the loops over `queue` and `stores`.
     pub(crate) fn start(queue: &JobQueue, stores: Stores, config: LoopConfig) -> Self {
         let (stop, stopped) = watch::channel(false);
+        let scheduler = orrery_eval::Scheduler::new(
+            stores.meta.clone(),
+            queue.clone(),
+            Arc::clone(&stores.storage),
+            config.scheduler,
+        );
         let sweeper = {
             let grace = config.orphan_grace;
             every(config.sweep_interval, stopped.clone(), move || {
@@ -109,12 +122,14 @@ impl Loops {
                 }
             })
         };
+        let scheduler = scheduler.run(stop.subscribe());
         Self {
             stop,
             tasks: vec![
                 tokio::spawn(reaper),
                 tokio::spawn(depth),
                 tokio::spawn(sweeper),
+                tokio::spawn(scheduler),
             ],
         }
     }

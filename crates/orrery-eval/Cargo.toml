@@ -1,0 +1,28 @@
+[package]
+name = "orrery-eval"
+description = "Evaluation orchestration for orrery: evaluate_run jobs and the rule scheduler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+orrery-core.workspace = true
+orrery-meta.workspace = true
+orrery-queue.workspace = true
+orrery-storage.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+orrery-meta = { workspace = true, features = ["testing"] }
+orrery-queue = { workspace = true, features = ["testing"] }
+orrery-storage = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

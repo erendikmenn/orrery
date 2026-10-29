@@ -15,6 +15,7 @@ publish = false
 orrery-api = { path = "crates/orrery-api" }
 orrery-blob = { path = "crates/orrery-blob" }
 orrery-core = { path = "crates/orrery-core" }
+orrery-eval = { path = "crates/orrery-eval" }
 orrery-ingest = { path = "crates/orrery-ingest" }
 orrery-llm = { path = "crates/orrery-llm" }
 orrery-meta = { path = "crates/orrery-meta" }

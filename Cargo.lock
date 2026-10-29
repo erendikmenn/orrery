@@ -1939,6 +1939,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "orrery-eval"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "orrery-core",
+ "orrery-meta",
+ "orrery-queue",
+ "orrery-storage",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "orrery-ingest"
 version = "0.1.0"
 dependencies = [
@@ -2044,6 +2060,7 @@ dependencies = [
  "orrery-api",
  "orrery-blob",
  "orrery-core",
+ "orrery-eval",
  "orrery-ingest",
  "orrery-llm",
  "orrery-meta",

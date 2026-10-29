@@ -217,6 +217,7 @@ flowchart LR
 | `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, the LLM proxy, UI assets |
 | `crates/orrery-llm` | Outbound LLM calls of the LLM proxy ([ADR 0013](adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md)): the egress policy, a connector that resolves, checks every address and connects to a checked one, and a bounded OpenAI-compatible client (hyper, rustls on ring, the system's roots) |
 | `crates/orrery-queue` | Postgres-backed job queue: enqueue, fair rate-limited lease, completion, retries, reaper, job keys, LLM call accounting; on `orrery-meta`'s pool and notifications |
+| `crates/orrery-eval` | Evaluation orchestration ([ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)): the `evaluate_run` jobs of rules, dry runs and experiments (payload, grants, rate limits) and the rule scheduler; it issues no SQL of its own |
 | `crates/orrery-server` | The `orrery` binary: CLI, configuration, role selection, wiring, shutdown |
 | `python/worker` | `orrery-worker`: leases jobs, runs LLM-as-judge and code evaluators, writes feedback and evaluator runs through the orrery API |
 | `python/e2e` | End-to-end tests with the real `langsmith` and OpenTelemetry SDKs |
@@ -237,7 +238,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | `all` | Every role below in one process | One machine (local mode) |
 | `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets and examples; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
-| `worker` | Background loops: the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), which the `all` role runs too (planned: online rule scheduler, experiment orchestration; later retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
+| `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), which the `all` role runs too (planned: experiment orchestration; later retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
 Every role is stateless: all durable state is in ClickHouse, Postgres and the
 blob store. In a split deployment the load balancer routes by path prefix
@@ -1630,6 +1631,14 @@ plus blob lifecycle rules).
     error: `egress_denied`, `connect_failed`, `timeout`, `too_large`,
     `protocol_error`, `bad_header`) and
     `llm_call_duration_seconds{caller}` (calls the provider answered);
+  - rule scheduler ([section 5.4](#54-online-evaluator-job)):
+    `rule_scheduler_leader` (1 in the process that leads),
+    `rule_ticks_total{outcome}` (`ok`, `error`),
+    `rule_tick_duration_seconds`,
+    `rule_runs_scanned_total{pass}` and `rule_jobs_enqueued_total{pass}`
+    (`fresh`, `settle`, `backfill`), and `rule_watermark_lag_seconds`
+    (the most lagging enabled rule's fresh cursor at the last tick: its
+    grace period and a tick when it keeps up);
   - `build_info{version, role}`.
 
   A family without labels is listed from the first scrape (at 0); one

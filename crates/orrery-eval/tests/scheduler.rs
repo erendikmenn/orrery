@@ -1,0 +1,644 @@
+//! The rule scheduler against real ClickHouse and Postgres
+//! (`docs/adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md`):
+//! no missed and no duplicate jobs across restarts, concurrent schedulers,
+//! late updates within the grace period and rows that become visible
+//! late; deterministic sampling; dataset rules; resumable backfills held
+//! back by the queue's depth.
+
+// Test code: failures panic.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+// The scenarios read best as one block each.
+#![allow(clippy::too_many_lines)]
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use orrery_core::dataset::DataType;
+use orrery_core::evaluator::EvaluatorConfig;
+use orrery_core::ids::{
+    EventId, ExampleId, ProjectId, RequestId, RuleId, RunId, TraceId, WorkspaceScope,
+};
+use orrery_core::job::{JobKind, Priority};
+use orrery_core::rule::{RuleTarget, sampled};
+use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity, event_time};
+use orrery_core::time::Timestamp;
+use orrery_eval::{Scheduler, SchedulerConfig};
+use orrery_meta::testing::TestDatabase;
+use orrery_meta::{
+    BackfillStatus, EvaluatorWrite, ExperimentDataset, MetaStore, NewDataset, NewProject, RuleWrite,
+};
+use orrery_queue::{Job, JobFilter, JobQueue, QueueConfig};
+use orrery_storage::testing::TestClickHouse;
+use orrery_storage::{Storage, WriteBatch};
+use serde_json::json;
+
+struct Fixture {
+    ch: TestClickHouse,
+    pg: TestDatabase,
+    queue: JobQueue,
+    scope: WorkspaceScope,
+    project: ProjectId,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let ch = TestClickHouse::create().await;
+        let pg = TestDatabase::create().await;
+        let name = format!("ws-{}", uuid::Uuid::now_v7().simple());
+        let org = pg.meta.organizations().create(&name).await.unwrap();
+        let workspace = pg.meta.workspaces().create(org.id, &name).await.unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let scope = workspace.scope();
+        let project = pg
+            .meta
+            .projects()
+            .create(&scope, NewProject::named("p"))
+            .await
+            .unwrap()
+            .id;
+        let queue = JobQueue::new(pg.meta.pool().clone(), QueueConfig::default());
+        Self {
+            ch,
+            pg,
+            queue,
+            scope,
+            project,
+        }
+    }
+
+    fn meta(&self) -> &MetaStore {
+        &self.pg.meta
+    }
+
+    fn scheduler(&self, config: SchedulerConfig) -> Scheduler {
+        Scheduler::new(
+            self.pg.meta.clone(),
+            self.queue.clone(),
+            Arc::new(self.ch.storage.clone()) as Arc<dyn Storage>,
+            config,
+        )
+    }
+
+    async fn evaluator(&self) -> orrery_core::ids::EvaluatorId {
+        let config: EvaluatorConfig = serde_json::from_value(json!({"kind": "code", "config": {
+            "source": "def evaluate(run, example):\n    return {'score': 1}\n"}}))
+        .unwrap();
+        self.meta()
+            .evaluators()
+            .create(
+                &self.scope,
+                &EvaluatorWrite {
+                    name: format!("e-{}", uuid::Uuid::now_v7().simple()),
+                    description: None,
+                    config,
+                    provider_credential_id: None,
+                    feedback_keys: vec!["k".to_owned()],
+                },
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn rule(&self, target: RuleTarget, grace: u32, rate: f64) -> RuleId {
+        let evaluator = self.evaluator().await;
+        self.meta()
+            .evaluator_rules()
+            .create(
+                &self.scope,
+                &RuleWrite {
+                    name: "r".to_owned(),
+                    evaluator_id: evaluator,
+                    enabled: true,
+                    target,
+                    filter: None,
+                    sampling_rate: rate,
+                    grace_seconds: grace,
+                },
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn write(&self, events: Vec<RunEvent>) {
+        self.ch
+            .storage
+            .write(WriteBatch::of_events(self.scope, events))
+            .await
+            .unwrap();
+    }
+
+    /// Every job of `rule`.
+    async fn jobs(&self, rule: RuleId) -> Vec<Job> {
+        let filter = JobFilter {
+            rule_id: Some(rule),
+            ..JobFilter::default()
+        };
+        let mut jobs = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = self
+                .queue
+                .list(&self.scope, &filter, 200, cursor.as_deref())
+                .await
+                .unwrap();
+            jobs.extend(page.items);
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return jobs,
+            }
+        }
+    }
+
+    /// The runs `rule`'s jobs evaluate, checking that none is evaluated
+    /// twice.
+    async fn evaluated(&self, rule: RuleId) -> HashSet<RunId> {
+        let jobs = self.jobs(rule).await;
+        let runs: Vec<RunId> = jobs
+            .iter()
+            .map(|job| job.payload["run"]["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        let unique: HashSet<RunId> = runs.iter().copied().collect();
+        assert_eq!(unique.len(), runs.len(), "a run was evaluated twice");
+        for job in &jobs {
+            assert_eq!(job.kind.as_str(), JobKind::EVALUATE_RUN);
+        }
+        unique
+    }
+
+    async fn drop(self) {
+        self.ch.drop().await;
+        self.pg.drop().await;
+    }
+}
+
+/// An event of run `run` of `project` received at `received`.
+fn event(
+    scope: WorkspaceScope,
+    project: ProjectId,
+    run: RunId,
+    start: Timestamp,
+    kind: EventKind,
+    received: Timestamp,
+    fields: RunFields,
+) -> RunEvent {
+    let request_id = RequestId::new_v7();
+    let identity = RunIdentity {
+        workspace_id: scope.workspace_id(),
+        project_id: project,
+        trace_id: TraceId::from_uuid(run.as_uuid()),
+        run_id: run,
+        start_time: start,
+    };
+    RunEvent {
+        event_time: event_time(kind, start, fields.end_time, None, received),
+        identity,
+        event_id: EventId::derive(request_id, 0),
+        seq: u64::try_from(received.as_micros()).unwrap(),
+        kind,
+        received_at: received,
+        source: EventSource::Langsmith,
+        request_id,
+        fields,
+    }
+}
+
+/// A root run that started and ended, received at `received`.
+fn ended(scope: WorkspaceScope, project: ProjectId, received: Timestamp) -> (RunId, RunEvent) {
+    let run = RunId::new_v7();
+    let start = received.saturating_add_micros(-1_000_000);
+    let fields = RunFields {
+        name: Some("root".to_owned()),
+        end_time: Some(received),
+        ..RunFields::default()
+    };
+    (
+        run,
+        event(
+            scope,
+            project,
+            run,
+            start,
+            EventKind::Start,
+            received,
+            fields,
+        ),
+    )
+}
+
+fn quick() -> SchedulerConfig {
+    SchedulerConfig {
+        page_size: 2,
+        max_pages: 50,
+        settle_horizon: Duration::from_secs(3),
+        ..SchedulerConfig::default()
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 1, 1.0).await;
+    let now = Timestamp::now();
+    let mut expected = HashSet::new();
+    let mut events = Vec::new();
+    for _ in 0..5 {
+        let (run, event) = ended(f.scope, f.project, now);
+        expected.insert(run);
+        events.push(event);
+    }
+    // Not evaluated: an open run, a child run, a run a job wrote.
+    let open = RunId::new_v7();
+    events.push(event(
+        f.scope,
+        f.project,
+        open,
+        now,
+        EventKind::Start,
+        now,
+        RunFields::default(),
+    ));
+    let mut child = ended(f.scope, f.project, now).1;
+    child.fields.parent_run_id = Some(RunId::new_v7());
+    events.push(child);
+    let mut written = ended(f.scope, f.project, now).1;
+    written.fields.metadata = Some(BTreeMap::from([(
+        "orrery_job_id".to_owned(),
+        "j".to_owned(),
+    )]));
+    events.push(written);
+    f.write(events).await;
+
+    // Within the grace period nothing is enqueued.
+    let scheduler = f.scheduler(quick());
+    scheduler.tick().await.unwrap();
+    assert!(f.jobs(rule).await.is_empty());
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let report = scheduler.tick().await.unwrap();
+    assert_eq!(report.jobs_enqueued, 5);
+    assert_eq!(f.evaluated(rule).await, expected);
+    let jobs = f.jobs(rule).await;
+    assert!(jobs.iter().all(|j| j.priority == Priority::Interactive));
+    assert!(jobs.iter().all(|j| j.rule_id == Some(rule)));
+
+    // A restarted scheduler continues after the last page.
+    let restarted = f.scheduler(quick());
+    assert_eq!(restarted.tick().await.unwrap().jobs_enqueued, 0);
+    assert_eq!(f.jobs(rule).await.len(), 5);
+
+    // Two schedulers at once enqueue each new run once.
+    let later = Timestamp::now();
+    let mut events = Vec::new();
+    for _ in 0..9 {
+        let (run, event) = ended(f.scope, f.project, later);
+        expected.insert(run);
+        events.push(event);
+    }
+    // The open run ends.
+    events.push(event(
+        f.scope,
+        f.project,
+        open,
+        now,
+        EventKind::End,
+        later,
+        RunFields {
+            end_time: Some(later),
+            ..RunFields::default()
+        },
+    ));
+    expected.insert(open);
+    f.write(events).await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let (a, b) = tokio::join!(scheduler.tick(), restarted.tick());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.jobs_enqueued + b.jobs_enqueued, 10);
+    assert_eq!(f.evaluated(rule).await, expected);
+
+    // The settle scan rescans the same runs later and enqueues nothing.
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    let settled = scheduler.tick().await.unwrap();
+    assert!(settled.runs_scanned >= 15, "{settled:?}");
+    assert_eq!(settled.jobs_enqueued, 0);
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.settle.received_at > later);
+    assert_eq!(stored.jobs_enqueued, 15);
+    assert!(stored.last_tick_at.is_some());
+    assert_eq!(stored.last_error, None);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn late_updates_wait_for_the_grace_and_late_rows_are_settled() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 2, 1.0).await;
+    let scheduler = f.scheduler(quick());
+
+    // A run that keeps changing is enqueued once it has been quiet for
+    // the grace period, once.
+    let started = Timestamp::now();
+    let (run, end) = ended(f.scope, f.project, started);
+    f.write(vec![end.clone()]).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let late = Timestamp::now();
+    f.write(vec![event(
+        f.scope,
+        f.project,
+        run,
+        end.identity.start_time,
+        EventKind::Update,
+        late,
+        RunFields {
+            tags: Some(vec!["late".to_owned()]),
+            ..RunFields::default()
+        },
+    )])
+    .await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    // 2.3 s after the end, 1.3 s after the late update: not yet.
+    scheduler.tick().await.unwrap();
+    assert!(f.jobs(rule).await.is_empty());
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    scheduler.tick().await.unwrap();
+    assert_eq!(f.evaluated(rule).await, HashSet::from([run]));
+    // An update after the grace period does not enqueue it again.
+    f.write(vec![event(
+        f.scope,
+        f.project,
+        run,
+        end.identity.start_time,
+        EventKind::Update,
+        Timestamp::now(),
+        RunFields {
+            tags: Some(vec!["later".to_owned()]),
+            ..RunFields::default()
+        },
+    )])
+    .await;
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
+    scheduler.tick().await.unwrap();
+    assert_eq!(f.jobs(rule).await.len(), 1);
+
+    // A row that becomes visible after the fresh cursor passed its
+    // receive time (a slow write, a deferred update) is found by the
+    // settle scan.
+    let behind = Timestamp::now().saturating_add_micros(-2_500_000);
+    let fresh = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap()
+        .fresh;
+    assert!(fresh.received_at > behind, "the fresh cursor passed it");
+    let (slow, row) = ended(f.scope, f.project, behind);
+    f.write(vec![row]).await;
+    scheduler.tick().await.unwrap();
+    assert!(!f.evaluated(rule).await.contains(&slow));
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    scheduler.tick().await.unwrap();
+    assert!(f.evaluated(rule).await.contains(&slow));
+    assert_eq!(f.jobs(rule).await.len(), 2);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn sampling_picks_the_runs_the_hash_picks() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 0.5).await;
+    let now = Timestamp::now();
+    let mut events = Vec::new();
+    let mut picked = HashSet::new();
+    for _ in 0..40 {
+        let (run, event) = ended(f.scope, f.project, now);
+        if sampled(rule, run, 0.5) {
+            picked.insert(run);
+        }
+        events.push(event);
+    }
+    assert!(!picked.is_empty() && picked.len() < 40);
+    f.write(events).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let scheduler = f.scheduler(SchedulerConfig {
+        page_size: 7,
+        ..quick()
+    });
+    scheduler.tick().await.unwrap();
+    assert_eq!(f.evaluated(rule).await, picked);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn dataset_rules_follow_every_experiment_with_its_examples() {
+    let f = Fixture::new().await;
+    let dataset = f
+        .meta()
+        .datasets()
+        .create(
+            &f.scope,
+            NewDataset {
+                name: "d".to_owned(),
+                description: None,
+                data_type: DataType::Kv,
+                inputs_schema: None,
+                outputs_schema: None,
+                transformations: None,
+                metadata: serde_json::Map::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut experiments = Vec::new();
+    for name in ["x1", "x2"] {
+        let mut project = NewProject::named(name);
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        experiments.push(
+            f.meta()
+                .projects()
+                .create(&f.scope, project)
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+    let now = Timestamp::now();
+    let mut examples = HashMap::new();
+    let mut events = Vec::new();
+    for experiment in &experiments {
+        let (run, mut event) = ended(f.scope, *experiment, now);
+        let example = ExampleId::new_v7();
+        event.fields.reference_example_id = Some(example);
+        examples.insert(run, (example, *experiment));
+        events.push(event);
+    }
+    // A run of another project is not the dataset's.
+    events.push(ended(f.scope, f.project, now).1);
+    f.write(events).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.scheduler(quick()).tick().await.unwrap();
+    let jobs = f.jobs(rule).await;
+    assert_eq!(jobs.len(), 2);
+    for job in jobs {
+        let run: RunId = job.payload["run"]["id"].as_str().unwrap().parse().unwrap();
+        let (example, experiment) = examples[&run];
+        assert_eq!(job.payload["example"]["id"], json!(example));
+        assert_eq!(job.payload["example"]["dataset_id"], json!(dataset.id));
+        assert_eq!(job.experiment_id, Some(experiment));
+        assert_eq!(job.priority, Priority::Experiment);
+    }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn backfills_walk_past_runs_in_chunks_resume_and_wait_for_the_queue() {
+    let f = Fixture::new().await;
+    // Ten runs received an hour ago, started over the hour before.
+    let hour_ago = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    let mut events = Vec::new();
+    let mut all = HashSet::new();
+    for i in 0..10_i64 {
+        let received = hour_ago.saturating_add_micros(i * 1_000);
+        let (run, mut event) = ended(f.scope, f.project, received);
+        event.identity.start_time = hour_ago.saturating_add_micros(-i * 60_000_000);
+        all.insert(run);
+        events.push(event);
+    }
+    f.write(events).await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    // Online scans start now: they do not see the past.
+    let config = SchedulerConfig {
+        backfill_page: 3,
+        backfill_pages: 1,
+        backfill_queue_limit: 5,
+        ..quick()
+    };
+    let scheduler = f.scheduler(config);
+    scheduler.tick().await.unwrap();
+    assert!(f.jobs(rule).await.is_empty());
+
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            hour_ago.saturating_add_micros(-7_200_000_000),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    scheduler.tick().await.unwrap();
+    assert_eq!(f.jobs(rule).await.len(), 3);
+    scheduler.tick().await.unwrap();
+    assert_eq!(f.jobs(rule).await.len(), 6);
+    // Six queued backfill jobs: past the limit, the backfill waits.
+    scheduler.tick().await.unwrap();
+    assert_eq!(f.jobs(rule).await.len(), 6);
+    let jobs = f.jobs(rule).await;
+    assert!(jobs.iter().all(|j| j.priority == Priority::Backfill));
+
+    // A restarted scheduler with room resumes where it stopped.
+    let restarted = f.scheduler(SchedulerConfig {
+        backfill_queue_limit: 100,
+        ..config
+    });
+    for _ in 0..4 {
+        restarted.tick().await.unwrap();
+    }
+    assert_eq!(f.evaluated(rule).await, all);
+    let backfill = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap()
+        .backfill
+        .unwrap();
+    assert_eq!(backfill.status, BackfillStatus::Done);
+    assert_eq!(backfill.jobs_enqueued, 10);
+    assert_eq!(backfill.runs_scanned, 10);
+    // A second backfill of the same runs enqueues nothing new.
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            hour_ago.saturating_add_micros(-7_200_000_000),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    for _ in 0..5 {
+        restarted.tick().await.unwrap();
+    }
+    assert_eq!(f.jobs(rule).await.len(), 10);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn one_of_several_running_schedulers_leads_and_enqueues() {
+    let f = Fixture::new().await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let config = SchedulerConfig {
+        tick_interval: Duration::from_millis(100),
+        leader_retry: Duration::from_millis(100),
+        ..quick()
+    };
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let runners: Vec<_> = (0..3)
+        .map(|_| tokio::spawn(f.scheduler(config).run(stopped.clone())))
+        .collect();
+    let mut expected = HashSet::new();
+    for _ in 0..5 {
+        let mut events = Vec::new();
+        for _ in 0..4 {
+            let (run, event) = ended(f.scope, f.project, Timestamp::now());
+            expected.insert(run);
+            events.push(event);
+        }
+        f.write(events).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let mut found = HashSet::new();
+    for _ in 0..50 {
+        found = f.evaluated(rule).await;
+        if found == expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(found, expected);
+    stop.send(true).unwrap();
+    for runner in runners {
+        tokio::time::timeout(Duration::from_secs(10), runner)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    f.drop().await;
+}

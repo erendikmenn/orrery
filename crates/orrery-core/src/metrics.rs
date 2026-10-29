@@ -161,6 +161,13 @@ pub struct CallerLabels {
     pub caller: &'static str,
 }
 
+/// A rule scan's pass: `fresh`, `settle` or `backfill`.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct PassLabels {
+    /// The pass.
+    pub pass: &'static str,
+}
+
 /// The labels of the build info.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct BuildLabels {
@@ -273,6 +280,19 @@ pub struct Metrics {
     /// Durations of outbound LLM calls that reached the provider, by
     /// caller.
     pub llm_call_duration: HistogramFamily<CallerLabels>,
+    /// Whether this process leads the rule scheduler (0 or 1).
+    pub rule_scheduler_leader: Gauge,
+    /// Rule scheduler ticks, by outcome (`ok`, `error`).
+    pub rule_ticks: Family<OutcomeLabels, Counter>,
+    /// Rule scheduler tick durations.
+    pub rule_tick_duration: Histogram,
+    /// Runs the rule scans read, by pass.
+    pub rule_runs_scanned: Family<PassLabels, Counter>,
+    /// Jobs the rule scans enqueued, by pass.
+    pub rule_jobs_enqueued: Family<PassLabels, Counter>,
+    /// How far the most lagging enabled rule's fresh cursor was behind the
+    /// present at the last tick, in seconds.
+    pub rule_watermark_lag: Gauge,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -326,6 +346,12 @@ impl Metrics {
             queue_jobs: Family::default(),
             llm_calls: Family::default(),
             llm_call_duration: Family::new_with_constructor(seconds),
+            rule_scheduler_leader: Gauge::default(),
+            rule_ticks: Family::default(),
+            rule_tick_duration: seconds(),
+            rule_runs_scanned: Family::default(),
+            rule_jobs_enqueued: Family::default(),
+            rule_watermark_lag: Gauge::default(),
             registry: Registry::default(),
         };
         registry.register(
@@ -541,6 +567,38 @@ impl Metrics {
             "Durations of outbound LLM calls that reached the provider",
             Unit::Seconds,
             metrics.llm_call_duration.clone(),
+        );
+        registry.register(
+            "rule_scheduler_leader",
+            "Whether this process leads the rule scheduler",
+            metrics.rule_scheduler_leader.clone(),
+        );
+        registry.register(
+            "rule_ticks",
+            "Rule scheduler ticks by outcome",
+            metrics.rule_ticks.clone(),
+        );
+        registry.register_with_unit(
+            "rule_tick_duration",
+            "Durations of rule scheduler ticks",
+            Unit::Seconds,
+            metrics.rule_tick_duration.clone(),
+        );
+        registry.register(
+            "rule_runs_scanned",
+            "Runs the rule scans read, by pass",
+            metrics.rule_runs_scanned.clone(),
+        );
+        registry.register(
+            "rule_jobs_enqueued",
+            "Jobs the rule scans enqueued, by pass",
+            metrics.rule_jobs_enqueued.clone(),
+        );
+        registry.register_with_unit(
+            "rule_watermark_lag",
+            "How far the most lagging rule's fresh cursor was behind at the last tick",
+            Unit::Seconds,
+            metrics.rule_watermark_lag.clone(),
         );
         Self {
             registry,
