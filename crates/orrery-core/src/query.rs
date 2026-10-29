@@ -17,6 +17,8 @@ use crate::time::Timestamp;
 pub const MAX_QUERY_PROJECTS: usize = 50;
 /// The most runs one changed-runs query returns.
 pub const MAX_CHANGED_RUNS: u32 = 10_000;
+/// The most projects one changed-runs query reads.
+pub const MAX_CHANGED_PROJECTS: usize = 1_000;
 
 /// A half-open range `[from, to)` of run `start_time`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,8 +199,8 @@ impl ChangedRunsCursor {
 /// watermarks, live views and zombie sweeps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangedRunsQuery {
-    /// The project.
-    pub project_id: ProjectId,
+    /// The projects (1 to [`MAX_CHANGED_PROJECTS`]).
+    pub project_ids: Vec<ProjectId>,
     /// Runs whose latest event was received after this time (exclusive).
     pub since: Timestamp,
     /// ... and at or before this time (inclusive), if given: rules leave a
@@ -215,8 +217,13 @@ pub struct ChangedRunsQuery {
 impl ChangedRunsQuery {
     /// The runs of `project_id` changed after `since`, at most `limit`.
     pub fn new(project_id: ProjectId, since: Timestamp, limit: u32) -> Self {
+        Self::of_projects(vec![project_id], since, limit)
+    }
+
+    /// The runs of `project_ids` changed after `since`, at most `limit`.
+    pub fn of_projects(project_ids: Vec<ProjectId>, since: Timestamp, limit: u32) -> Self {
         Self {
-            project_id,
+            project_ids,
             since,
             until: None,
             filter: None,
@@ -227,6 +234,12 @@ impl ChangedRunsQuery {
 
     /// Checks the query.
     pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.project_ids.is_empty() || self.project_ids.len() > MAX_CHANGED_PROJECTS {
+            return Err(ValidationError::new(
+                "project_ids",
+                format!("must name 1 to {MAX_CHANGED_PROJECTS} projects"),
+            ));
+        }
         if !(1..=MAX_CHANGED_RUNS).contains(&self.limit) {
             return Err(ValidationError::new(
                 "limit",
@@ -316,6 +329,11 @@ mod tests {
         query.limit = 0;
         assert!(query.validate().is_err());
         query.limit = MAX_CHANGED_RUNS + 1;
+        assert!(query.validate().is_err());
+        query.limit = 1;
+        query.project_ids.clear();
+        assert_eq!(query.validate().unwrap_err().field, "project_ids");
+        query.project_ids = vec![project; MAX_CHANGED_PROJECTS + 1];
         assert!(query.validate().is_err());
     }
 }

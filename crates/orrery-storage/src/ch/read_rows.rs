@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::error::StorageError;
 
 /// The columns of [`SummaryRow`], selected from `runs_merged` or
-/// `runs_changed`.
+/// `runs_changed_in`.
 pub(crate) const SUMMARY_COLUMNS: &str = "run_id, trace_id, project_id, parent_run_id, \
     is_root, name, run_type, status, start_time, end_time, latency_ms, first_token_time, \
     dotted_order, thread_id, reference_example_id, model, provider, tags, metadata, \

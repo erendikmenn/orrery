@@ -413,7 +413,7 @@ API in `orrery-core` from the trace's runs.
 | `has_start` | a LangSmith create was received |
 | `event_count` | number of events (including duplicates) |
 | `first_event_time`, `last_event_time` | min / max `event_time` |
-| `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks, live views and zombie sweeps select by `last_received_at` through `runs_changed` ([5.6](#56-implementation-in-clickhouse)), so clock skew cannot hide runs |
+| `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks, live views and zombie sweeps select by `last_received_at` through `runs_changed_in` ([5.6](#56-implementation-in-clickhouse)), so clock skew cannot hide runs |
 | `last_heartbeat_at` | max `event_time` of heartbeat events (the producer's time, for display), NULL without one |
 | `last_heartbeat_received_at` | max `received_at` of heartbeat events, NULL without one. Zombie detection uses it, so a producer clock running behind cannot make a live run look dead, and one running ahead cannot hide a dead one (tested). |
 | `depth` | the run's depth in the trace tree: 0 for a root; a run whose parent has not arrived hangs under a placeholder for it (for a LangSmith run, a placeholder for every missing ancestor its `dotted_order` names, with that segment's start time), so a LangSmith run's depth is always its number of `dotted_order` segments minus one and an OTLP run's is the length of its parent chain, placeholders included |
@@ -451,7 +451,11 @@ API in `orrery-core` from the trace's runs.
   first selects the keys of rows with `last_received_at > since` from the raw
   `runs` table, pruned by a minmax skip index, then merges only those runs
   through the primary key, so the cost follows the number of changed runs,
-  not the project's history (tested with 100,000 runs). A start-time bound
+  not the project's history (tested with 100,000 runs).
+  `runs_changed_in(workspace_id, project_ids, since)` (migration 0010) does
+  the same for up to 1,000 projects at once, which the changed-runs read
+  of the `Storage` trait uses (a dataset rule scans every experiment of its
+  dataset in one read; tested to find what `runs_changed` finds). A start-time bound
   would miss runs that started long ago and ended just now, which is the
   long-running worker case.
 - **Caveat:** ClickHouse's `argMax` skips rows whose *argument* is NULL. For

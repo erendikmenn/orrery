@@ -683,6 +683,50 @@ async fn changed_runs_follow_the_receive_watermark() {
         db.storage.changed_runs(&scope, &filtered).await,
         Err(StorageError::Invalid(_))
     ));
+    // Several projects at once (dataset rules): a run of a second project
+    // joins the receive order; a project without changes adds nothing.
+    let second = ProjectId::new_v7();
+    let (trace, run) = common::root();
+    let mut elsewhere = identity(scope, trace, run, long_ago);
+    elsewhere.project_id = second;
+    let other_end = event(
+        elsewhere,
+        EventKind::End,
+        4,
+        received(0),
+        RunFields {
+            name: Some("other project".to_owned()),
+            end_time: Some(received(0)),
+            ..RunFields::default()
+        },
+    );
+    db.storage
+        .write(WriteBatch::of_events(scope, vec![other_end]))
+        .await
+        .unwrap();
+    let both =
+        ChangedRunsQuery::of_projects(vec![project(), second, ProjectId::new_v7()], watermark, 100);
+    let names: Vec<_> = db
+        .storage
+        .changed_runs(&scope, &both)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name.unwrap())
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert_eq!(names[2], "run 7");
+    assert!(names.contains(&"other project".to_owned()));
+    let only_second = ChangedRunsQuery::new(second, watermark, 100);
+    assert_eq!(
+        db.storage
+            .changed_runs(&scope, &only_second)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
     // Everything since an older watermark; nothing for another workspace.
     let all = ChangedRunsQuery::new(project(), received(-7_200), 100);
     assert_eq!(

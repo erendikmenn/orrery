@@ -62,6 +62,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(7, "run_flags", "0007_run_flags.sql"),
     migration!(8, "feedback_v2", "0008_feedback_v2.sql"),
     migration!(9, "drop_feedback", "0009_drop_feedback.sql"),
+    migration!(10, "runs_changed_in", "0010_runs_changed_in.sql"),
 ];
 
 /// Statements that copy rows into a `ReplacingMergeTree` table: running

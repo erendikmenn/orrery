@@ -219,11 +219,12 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &RunQuery,
     ) -> Result<RunPage, StorageError>;
 
-    /// The runs of a project that received an event after `query.since`
-    /// (and at or before `query.until`), in receive order, whatever their
-    /// start time: a run that started long ago and ended just now is
-    /// found. Serves rule watermarks, live views and zombie sweeps. Filters
-    /// may not use full-text search here.
+    /// The runs of one or more projects (up to
+    /// [`orrery_core::query::MAX_CHANGED_PROJECTS`]) that received an
+    /// event after `query.since` (and at or before `query.until`), in
+    /// receive order, whatever their start time: a run that started long
+    /// ago and ended just now is found. Serves rule scans, live views and
+    /// zombie sweeps. Filters may not use full-text search here.
     async fn changed_runs(
         &self,
         scope: &WorkspaceScope,

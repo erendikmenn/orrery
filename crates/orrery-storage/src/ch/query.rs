@@ -1,6 +1,6 @@
 //! Runs queries (filters, full-text search, sort, keyset pagination) and
 //! the changed-runs query, over the merged state (`runs_merged`,
-//! `runs_changed`).
+//! `runs_changed_in`).
 
 use orrery_core::filter::{CompareOp, FilterValue, RunField, RunFilter};
 use orrery_core::ids::WorkspaceScope;
@@ -424,15 +424,16 @@ impl ClickHouseStorage {
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit)));
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS} FROM runs_changed(workspace_id = {{ws:UUID}}, \
-               project_id = {{project:UUID}}, since = {{since:DateTime64(6, 'UTC')}}) \
+            "SELECT {SUMMARY_COLUMNS} FROM runs_changed_in(workspace_id = {{ws:UUID}}, \
+               project_ids = {{projects:Array(UUID)}}, since = {{since:DateTime64(6, 'UTC')}}) \
              WHERE {} ORDER BY last_received_at, start_time, run_id LIMIT {limit}",
             conditions.join(" AND "),
         );
+        let projects: Vec<String> = query.project_ids.iter().map(ToString::to_string).collect();
         let rows = params
             .apply(self.client.query_raw(&sql))
             .param("ws", scope.workspace_id().as_uuid().to_string())
-            .param("project", query.project_id.to_string())
+            .param("projects", projects)
             .param("since", view_time(query.since))
             .fetch_all::<SummaryRow>()
             .await

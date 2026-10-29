@@ -237,6 +237,7 @@ async fn migrations_apply_once_and_reject_edited_history() {
             "run_events",
             "runs",
             "runs_changed",
+            "runs_changed_in",
             "runs_merged",
             "runs_mv",
             "trace_runs",
@@ -1110,6 +1111,7 @@ async fn run_and_trace_lookups_prune_the_runs_table() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+#[allow(clippy::too_many_lines)]
 async fn changed_runs_are_found_without_scanning_the_project() {
     let db = TestDb::new().await;
     let ws = Uuid::new_v4();
@@ -1189,6 +1191,26 @@ async fn changed_runs_are_found_without_scanning_the_project() {
     assert_eq!(
         db.rows(&found, &with_since).await,
         db.rows(&expected, &with_since).await
+    );
+    // The view of several projects finds the same runs for one.
+    let several = db
+        .client
+        .query_raw(
+            "SELECT count() FROM runs_changed_in(workspace_id = {ws:UUID}, \
+             project_ids = {projects:Array(UUID)}, since = {since:DateTime64(6, 'UTC')})",
+        )
+        .param("ws", ws.to_string())
+        .param(
+            "projects",
+            vec![PROJECT.to_owned(), uuid::Uuid::now_v7().to_string()],
+        )
+        .param("since", since)
+        .fetch_one::<u64>()
+        .await
+        .unwrap();
+    assert_eq!(
+        json!({"n": several}),
+        db.rows(&expected, &with_since).await[0]
     );
 
     // The key scan reads a few granules, not the project's history.
