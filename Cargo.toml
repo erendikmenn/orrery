@@ -16,6 +16,7 @@ orrery-api = { path = "crates/orrery-api" }
 orrery-blob = { path = "crates/orrery-blob" }
 orrery-core = { path = "crates/orrery-core" }
 orrery-ingest = { path = "crates/orrery-ingest" }
+orrery-llm = { path = "crates/orrery-llm" }
 orrery-meta = { path = "crates/orrery-meta" }
 orrery-queue = { path = "crates/orrery-queue" }
 orrery-storage = { path = "crates/orrery-storage" }
@@ -41,6 +42,7 @@ tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "sig
 tokio-util = { version = "0.7.20", default-features = false, features = ["io"] }
 tonic = { version = "0.14", default-features = false }
 tower = "0.5"
+tower-service = "0.3.3"
 
 # OpenTelemetry protocol types (prost-generated)
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }

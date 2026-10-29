@@ -53,6 +53,7 @@ crates/
   orrery-meta/      metadata store (Postgres, sqlx migrations)
   orrery-blob/      blob store (object_store: local FS now, S3 later)
   orrery-ingest/    LangSmith-compatible and OTLP ingestion
+  orrery-llm/       outbound LLM calls of the LLM proxy (egress policy, client)
   orrery-api/       HTTP API (axum)
   orrery-queue/     Postgres-backed job queue
   orrery-server/    the `orrery` binary (role selection, wiring)
