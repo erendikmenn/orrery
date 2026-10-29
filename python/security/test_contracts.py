@@ -54,3 +54,54 @@ def test_inventory_is_deterministic_and_has_both_surfaces() -> None:
     assert len({op.label for op in first}) == len(first)
     assert len(first) > 120
     assert all(isinstance(op, Operation) and op.source for op in first)
+
+
+def test_native_operation_table_agrees_in_both_directions() -> None:
+    """Separate agreement check; the generator above never reads this table."""
+    import re
+
+    from security.contracts import ROOT
+
+    source = (ROOT / "crates/orrery-api/src/v1/mod.rs").read_text()
+    served = {
+        (method.upper(), "/api/v1" + path)
+        for method, path in re.findall(
+            r'\.serve\(\s*(get|post|put|patch|delete),\s*"([^"]+)"', source
+        )
+    }
+    documented = {(op.method, op.path) for op in inventory() if op.path.startswith("/api/v1/")}
+    assert served == documented
+
+
+def test_langsmith_router_agrees_in_both_directions() -> None:
+    import re
+
+    from security.contracts import ROOT
+
+    source = "\n".join(
+        path.read_text()
+        for path in (ROOT / "crates/orrery-api/src").rglob("*.rs")
+        if "/tests/" not in str(path)
+    )
+    source = source.replace(
+        "crate::otlp::http::LANGSMITH_TRACES_PATH", '"/langsmith/otel/v1/traces"'
+    )
+    source = source.replace("attachments::ATTACHMENT_ROUTE", '"/langsmith/attachments/{token}"')
+    served: set[tuple[str, str]] = set()
+    for match in re.finditer(r'\.route\(\s*"(/langsmith/[^"*]+)"\s*,', source):
+        start = match.end()
+        depth, end = 1, start
+        while depth and end < len(source):
+            depth += (source[end] == "(") - (source[end] == ")")
+            end += 1
+        path = match[1].replace("{session_id}", "{project_id}")
+        served.update(
+            (method.upper(), path)
+            for method in re.findall(r"\b(get|post|patch|delete|put)\(", source[start:end])
+        )
+    documented = {
+        (op.method, op.path)
+        for op in inventory()
+        if op.path.startswith("/langsmith/") and not op.p2
+    }
+    assert served == documented

@@ -70,6 +70,11 @@ IDENTIFIERS = {
 # Prose documents these as intentionally unimplemented P2 surfaces (§7.2, §9,
 # §10.1). They stay in the inventory, with an explicit 501 oracle.
 P2_FRAGMENTS = (
+    "/settings",
+    "/datasets/comparative",
+    "/runs/rules",
+    "/feedback/tokens",
+    "/insights",
     "/share",
     "/public/",
     "/runs/stats",
@@ -166,6 +171,11 @@ def canonical(path: str) -> str:
 
 
 def compat(markdown: str) -> list[Operation]:
+    markdown = markdown.replace("/sessions/{experiment id}", "/sessions/{id}")
+    # §4.9 explicitly describes the HTTP protobuf exporter rather than spelling
+    # METHOD /path. Its standard HTTP method is POST (OTLP contract §11.3).
+    if "exports spans with the OTLP/HTTP protobuf exporter to" in markdown:
+        markdown += "\nPOST /otel/v1/traces\n"
     found: dict[tuple[str, str], Operation] = {}
     pattern = (
         r"\b((?:GET|POST|PATCH|PUT|DELETE)(?:\|(?:GET|POST|PATCH|PUT|DELETE))*) (/[^\s`?\[),;]+)"
@@ -193,7 +203,9 @@ def compat(markdown: str) -> list[Operation]:
                 "docs/contracts/langsmith-compat.md:"
                 + str(markdown[: match.start()].count(chr(10)) + 1),
                 public=path in ("/info", "/attachments/{token}"),
-                p2=any(fragment in path for fragment in P2_FRAGMENTS),
+                p2=any(fragment in path for fragment in P2_FRAGMENTS)
+                or (method == "DELETE" and path == "/runs/{run_id}")
+                or path == "/datasets/{dataset_id}/runs",
             )
     missing = LS_QUERIES.keys() - found.keys()
     if missing:
