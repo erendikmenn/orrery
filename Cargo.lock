@@ -1862,6 +1862,7 @@ dependencies = [
  "multer",
  "orrery-blob",
  "orrery-core",
+ "orrery-eval",
  "orrery-ingest",
  "orrery-llm",
  "orrery-meta",

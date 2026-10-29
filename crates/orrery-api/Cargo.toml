@@ -17,6 +17,7 @@ hyper.workspace = true
 multer.workspace = true
 orrery-blob.workspace = true
 orrery-core.workspace = true
+orrery-eval.workspace = true
 orrery-ingest.workspace = true
 orrery-llm.workspace = true
 orrery-meta.workspace = true

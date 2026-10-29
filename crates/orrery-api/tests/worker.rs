@@ -300,7 +300,17 @@ async fn job_keys_act_only_within_their_grants_and_lease() {
         FeedbackId::for_job(idempotency, "correct").to_string()
     );
     assert_eq!(written.body["source_type"], "model");
+    // Its source run is the root of the job's own trace.
+    assert_eq!(
+        written.body["source_run_id"],
+        RunId::for_job(idempotency).to_string()
+    );
+    assert_eq!(
+        written.body["source_metadata"]["__run"]["run_id"],
+        RunId::for_job(idempotency).to_string()
+    );
     for body in [
+        json!({"run_id": run, "key": "correct", "source_run_id": uuid::Uuid::now_v7()}),
         json!({"run_id": other_run, "key": "correct", "score": 1}),
         json!({"run_id": run, "key": "correct", "id": uuid::Uuid::now_v7()}),
         json!({"project_id": uuid::Uuid::now_v7(), "key": "correct"}),

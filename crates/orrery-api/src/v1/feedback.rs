@@ -189,7 +189,9 @@ impl FeedbackCreate {
 impl FeedbackCreate {
     /// The feedback a leased job may write (ADR 0014): on a run its grants
     /// name, with the job's deterministic id for the key (the id defaults
-    /// to it; another is refused), as model feedback.
+    /// to it; another is refused), as model feedback whose source run is
+    /// the root of the job's own trace when it may write one (it defaults
+    /// to it; another is refused).
     fn for_job(mut self, job: &JobAccess) -> Result<Self, ApiError> {
         let forbidden = || ApiError::new(ErrorCode::Forbidden, "the job key does not allow this");
         let run = self.run_id.ok_or_else(forbidden)?;
@@ -199,6 +201,12 @@ impl FeedbackCreate {
         let id = FeedbackId::for_job(&job.idempotency_key, &self.key);
         if self.id.is_some_and(|given| given != id) {
             return Err(forbidden());
+        }
+        if let Some(root) = job.grants.trace_root() {
+            if self.source_run_id.is_some_and(|given| given != root) {
+                return Err(forbidden());
+            }
+            self.source_run_id = Some(root);
         }
         self.id = Some(id);
         self.source_type = Some(FeedbackSourceType::Model);

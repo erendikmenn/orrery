@@ -1,8 +1,8 @@
 //! orrery's own API, mounted at `/api/v1` (`api/openapi.yaml`).
 //!
 //! Every operation of the contract is routed: implemented ones by their
-//! handlers, the others (the next milestones' experiment runner,
-//! evaluators, rules and annotation queues) by [`not_implemented`], which
+//! handlers, the others (the experiment runner and annotation queues) by
+//! [`not_implemented`], which
 //! answers 501 with an `Error` body. [`operations`] lists them all, so a test can hold the router to
 //! the contract. Unknown paths under the prefix are 404, known paths with
 //! another method 405, both with an `Error` body.
@@ -10,6 +10,7 @@
 pub mod api_keys;
 pub mod credentials;
 pub mod datasets;
+pub mod evaluators;
 pub mod examples;
 pub mod experiments;
 pub mod extract;
@@ -19,6 +20,7 @@ pub mod jobs;
 pub mod model_prices;
 pub mod projects;
 pub mod proxy;
+pub mod rules;
 pub mod runs;
 pub mod threads;
 pub mod traces;
@@ -158,20 +160,7 @@ fn table() -> Routes {
         .later(post, "/experiments")
         .serve(get, "/experiments/{experiment_id}", experiments::get)
         .serve(post, "/experiments/compare", experiments::compare)
-        .later(get, "/evaluators")
-        .later(post, "/evaluators")
-        .later(post, "/evaluators/test")
-        .later(get, "/evaluators/{evaluator_id}")
-        .later(put, "/evaluators/{evaluator_id}")
-        .later(delete, "/evaluators/{evaluator_id}")
-        .later(get, "/evaluators/{evaluator_id}/revisions/{revision}")
-        .later(get, "/evaluator-rules")
-        .later(post, "/evaluator-rules")
-        .later(get, "/evaluator-rules/{rule_id}")
-        .later(put, "/evaluator-rules/{rule_id}")
-        .later(delete, "/evaluator-rules/{rule_id}")
-        .later(post, "/evaluator-rules/{rule_id}/backfill")
-        .later(get, "/evaluator-rules/{rule_id}/stats")
+        .with(evaluator_routes)
         .later(get, "/annotation-queues")
         .later(post, "/annotation-queues")
         .later(get, "/annotation-queues/{queue_id}")
@@ -189,6 +178,30 @@ fn table() -> Routes {
         .serve(get, "/model-prices", model_prices::list)
         .serve(post, "/model-prices", model_prices::create)
         .with(job_routes)
+}
+
+/// The evaluator and evaluator rule operations.
+fn evaluator_routes(routes: Routes) -> Routes {
+    let (get, post, put, delete) = (&Method::GET, &Method::POST, &Method::PUT, &Method::DELETE);
+    routes
+        .serve(get, "/evaluators", evaluators::list)
+        .serve(post, "/evaluators", evaluators::create)
+        .serve(post, "/evaluators/test", evaluators::test)
+        .serve(get, "/evaluators/{evaluator_id}", evaluators::get)
+        .serve(put, "/evaluators/{evaluator_id}", evaluators::replace)
+        .serve(delete, "/evaluators/{evaluator_id}", evaluators::delete)
+        .serve(
+            get,
+            "/evaluators/{evaluator_id}/revisions/{revision}",
+            evaluators::revision,
+        )
+        .serve(get, "/evaluator-rules", rules::list)
+        .serve(post, "/evaluator-rules", rules::create)
+        .serve(get, "/evaluator-rules/{rule_id}", rules::get)
+        .serve(put, "/evaluator-rules/{rule_id}", rules::replace)
+        .serve(delete, "/evaluator-rules/{rule_id}", rules::delete)
+        .serve(post, "/evaluator-rules/{rule_id}/backfill", rules::backfill)
+        .serve(get, "/evaluator-rules/{rule_id}/stats", rules::stats)
 }
 
 /// The provider credential operations.

@@ -984,6 +984,7 @@ async fn every_response_matches_the_contract() {
     experiments(&f, &r).await;
     jobs(&f, &r).await;
     credentials(&f, &r).await;
+    evaluators(&f, &r, root).await;
 
     // Every operation of a later milestone answers 501.
     for operation in orrery_api::v1::operations() {
@@ -1871,4 +1872,366 @@ fn nested_and_composed_schemas_are_strict_too() {
     full["inputs"] = json!({"value": {"q": 1}, "offloaded": false});
     full["unknown"] = json!(1);
     assert!(contract.validate("d", &detail, &full).is_err());
+}
+
+/// Evaluators, their revisions and dry run, and evaluator rules with
+/// their backfills and statistics.
+async fn evaluators(f: &Fixture, r: &Recorder, root: RunId) {
+    let (get, post, put, delete) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
+    let addr = support::fake_provider().await;
+    let credential = r
+        .ok(
+            post.clone(),
+            "/provider-credentials",
+            "/provider-credentials",
+            Some(
+                &json!({"name": "judge credential", "base_url": format!("http://{addr}/v1"),
+                         "api_key": "sk-judge"}),
+            ),
+        )
+        .await;
+    let credential = credential["id"].as_str().unwrap().to_owned();
+    let judge = json!({
+        "name": "correctness",
+        "description": "grades answers",
+        "kind": "llm_judge",
+        "config": {
+            "messages": [{"role": "user", "content": "Grade {{outputs}} for {{inputs}}"}],
+            "output_schema": {"type": "object", "properties": {
+                "reasoning": {"type": "string"},
+                "correct": {"type": "boolean"}}},
+            "comment_field": "reasoning",
+            "model": "fake/model",
+            "max_tokens": 64
+        },
+        "provider_credential_id": credential
+    });
+    let route = "/evaluators";
+    let created = r.ok(post.clone(), route, route, Some(&judge)).await;
+    assert_eq!(created["revision"], 1);
+    assert_eq!(created["feedback_keys"], json!(["correct"]));
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        r.status(post.clone(), route, route, Some(&judge)).await,
+        StatusCode::CONFLICT
+    );
+    let mut bad = judge.clone();
+    bad["config"]["messages"][0]["content"] = json!("{{input}}");
+    let refused = r.call(post.clone(), route, route, Some(&bad), None).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused.body["error"]["details"]["field"],
+        "config.messages[0].content"
+    );
+    let mut foreign = judge.clone();
+    foreign["name"] = json!("other");
+    foreign["provider_credential_id"] = json!(uuid::Uuid::now_v7());
+    assert_eq!(
+        r.status(post.clone(), route, route, Some(&foreign)).await,
+        StatusCode::NOT_FOUND
+    );
+    let code = json!({"name": "length", "kind": "code", "feedback_keys": ["length"],
+                      "config": {"source": "def evaluate(run, example):\n    return {'score': 1}\n",
+                                 "timeout_seconds": 5}});
+    let code = r.ok(post.clone(), route, route, Some(&code)).await;
+    assert_eq!(code["config"]["memory_mb"], 512);
+    r.ok(get.clone(), route, route, None).await;
+
+    let item = "/evaluators/{evaluator_id}";
+    let uri = format!("/evaluators/{id}");
+    r.ok(get.clone(), item, &uri, None).await;
+    let missing = format!("/evaluators/{}", uuid::Uuid::now_v7());
+    assert_eq!(
+        r.status(get.clone(), item, &missing, None).await,
+        StatusCode::NOT_FOUND
+    );
+    let mut next = judge.clone();
+    next["config"]["max_tokens"] = json!(32);
+    let replaced = r.ok(put.clone(), item, &uri, Some(&next)).await;
+    assert_eq!(replaced["revision"], 2);
+    let mut kind = judge.clone();
+    kind["kind"] = json!("code");
+    kind["config"] = json!({"source": "def evaluate(run, example): pass"});
+    kind["provider_credential_id"] = Value::Null;
+    kind["feedback_keys"] = json!(["k"]);
+    assert_eq!(
+        r.status(put.clone(), item, &uri, Some(&kind)).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        r.status(put.clone(), item, &missing, Some(&next)).await,
+        StatusCode::NOT_FOUND
+    );
+    let revision = "/evaluators/{evaluator_id}/revisions/{revision}";
+    let first = r
+        .ok(get.clone(), revision, &format!("{uri}/revisions/1"), None)
+        .await;
+    assert_eq!(first["config"]["max_tokens"], 64);
+    assert_eq!(
+        r.status(get.clone(), revision, &format!("{uri}/revisions/9"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // A dry run: a worker that answers with the feedback it would write.
+    let token = f.pg.meta.worker_tokens().create("evaluator").await.unwrap();
+    let token = token.token.expose().clone();
+    let worker = {
+        let router = r.router.clone();
+        let token = token.clone();
+        tokio::spawn(async move {
+            let lease = format!("{}/worker/jobs/lease", orrery_api::v1::PREFIX);
+            let body = json!({"worker_id": "judge", "kinds": ["evaluate_run"],
+                              "wait_seconds": 10});
+            let answer = send(
+                &router,
+                request(Method::POST, &lease, Some(&token), Some(&body)),
+            )
+            .await;
+            let job = answer.body["jobs"][0].clone();
+            let key = job["job_key"].as_str().unwrap().to_owned();
+            let reference = &job["payload"]["evaluator"];
+            let read = format!(
+                "{}/evaluators/{}/revisions/{}",
+                orrery_api::v1::PREFIX,
+                reference["id"].as_str().unwrap(),
+                reference["revision"]
+            );
+            let revision = send(&router, request(Method::GET, &read, Some(&key), None)).await;
+            let other = format!(
+                "{}/evaluators/{}/revisions/1",
+                orrery_api::v1::PREFIX,
+                reference["id"].as_str().unwrap()
+            );
+            let forbidden = send(&router, request(Method::GET, &other, Some(&key), None)).await;
+            let complete = format!(
+                "{}/worker/jobs/{}/complete",
+                orrery_api::v1::PREFIX,
+                job["id"].as_str().unwrap()
+            );
+            let result = json!({"worker_id": "judge", "attempt": job["attempts"], "result": {
+                "feedback_ids": [], "evaluator_run_id": job["payload"]["evaluator_run_id"],
+                "feedback": [{"key": "correct", "score": true, "value": null,
+                              "comment": "fine", "is_error": false}]}});
+            let done = send(
+                &router,
+                request(Method::POST, &complete, Some(&token), Some(&result)),
+            )
+            .await;
+            (revision, forbidden, done.status)
+        })
+    };
+    let test = "/evaluators/test";
+    let ran = r
+        .ok(
+            post.clone(),
+            test,
+            test,
+            Some(&json!({"evaluator_id": id, "run_id": root, "wait_seconds": 20})),
+        )
+        .await;
+    assert_eq!(ran["status"], "succeeded", "{ran}");
+    assert_eq!(ran["result"]["feedback"][0]["key"], "correct");
+    assert_eq!(ran["kind"], "evaluate_run");
+    let (revision_read, forbidden, done) = worker.await.unwrap();
+    assert_eq!(
+        revision_read.status,
+        StatusCode::OK,
+        "{}",
+        revision_read.body
+    );
+    assert_eq!(revision_read.body["revision"], 2);
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    assert_eq!(done, StatusCode::OK);
+    // Nobody leases this one: it is still queued when the wait ends.
+    let mut draft = judge.clone();
+    draft["name"] = json!("draft");
+    let queued = r
+        .call(
+            post.clone(),
+            test,
+            test,
+            Some(&json!({"evaluator": draft, "run_id": root, "wait_seconds": 0})),
+            None,
+        )
+        .await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
+    assert!(queued.body["payload"]["evaluator"]["definition"]["config_json"].is_string());
+    for body in [
+        json!({"run_id": root}),
+        json!({"evaluator_id": id, "evaluator": judge, "run_id": root}),
+        json!({"evaluator_id": id, "run_id": root, "dataset_id": uuid::Uuid::now_v7()}),
+        json!({"evaluator_id": id, "run_id": root, "wait_seconds": 61}),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), test, test, Some(&body)).await,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    for body in [
+        json!({"evaluator_id": uuid::Uuid::now_v7(), "run_id": root}),
+        json!({"evaluator_id": id, "run_id": uuid::Uuid::now_v7()}),
+    ] {
+        assert_eq!(
+            r.status(post.clone(), test, test, Some(&body)).await,
+            StatusCode::NOT_FOUND,
+            "{body}"
+        );
+    }
+
+    // Rules.
+    let run = r
+        .ok(
+            get.clone(),
+            "/runs/{run_id}",
+            &format!("/runs/{root}"),
+            None,
+        )
+        .await;
+    let project = run["project_id"].as_str().unwrap().to_owned();
+    let route = "/evaluator-rules";
+    let rule = json!({"name": "online", "evaluator_id": id, "target_kind": "project",
+                      "project_id": project, "sampling_rate": 0.5,
+                      "filter": {"op": "eq", "field": "run_type", "value": "llm"}});
+    let created = r.ok(post.clone(), route, route, Some(&rule)).await;
+    assert_eq!(created["grace_seconds"], 10);
+    assert_eq!(created["backfill"], Value::Null);
+    let rule_id = created["id"].as_str().unwrap().to_owned();
+    for (field, value) in [
+        ("sampling_rate", json!(0)),
+        ("grace_seconds", json!(3601)),
+        ("dataset_id", json!(uuid::Uuid::now_v7())),
+        ("filter", json!({"op": "search", "query": "x"})),
+        ("target_kind", json!("experiment")),
+    ] {
+        let mut bad = rule.clone();
+        bad[field] = value;
+        assert_eq!(
+            r.status(post.clone(), route, route, Some(&bad)).await,
+            StatusCode::BAD_REQUEST,
+            "{field}"
+        );
+    }
+    for (field, value) in [
+        ("evaluator_id", json!(uuid::Uuid::now_v7())),
+        ("project_id", json!(uuid::Uuid::now_v7())),
+    ] {
+        let mut bad = rule.clone();
+        bad[field] = value;
+        assert_eq!(
+            r.status(post.clone(), route, route, Some(&bad)).await,
+            StatusCode::NOT_FOUND,
+            "{field}"
+        );
+    }
+    r.ok(get.clone(), route, route, None).await;
+    let listed = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("{route}?project_id={project}&evaluator_id={id}"),
+            None,
+        )
+        .await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        r.status(get.clone(), route, &format!("{route}?project_id=x"), None)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let item = "/evaluator-rules/{rule_id}";
+    let uri = format!("/evaluator-rules/{rule_id}");
+    r.ok(get.clone(), item, &uri, None).await;
+    let missing = format!("/evaluator-rules/{}", uuid::Uuid::now_v7());
+    assert_eq!(
+        r.status(get.clone(), item, &missing, None).await,
+        StatusCode::NOT_FOUND
+    );
+    let mut disabled = rule.clone();
+    disabled["enabled"] = json!(false);
+    disabled["filter"] = Value::Null;
+    let replaced = r.ok(put.clone(), item, &uri, Some(&disabled)).await;
+    assert_eq!(replaced["enabled"], false);
+    assert_eq!(replaced["filter"], Value::Null);
+    assert_eq!(
+        r.status(put.clone(), item, &missing, Some(&disabled)).await,
+        StatusCode::NOT_FOUND
+    );
+    let backfill = "/evaluator-rules/{rule_id}/backfill";
+    let started = r
+        .ok(
+            post.clone(),
+            backfill,
+            &format!("{uri}/backfill"),
+            Some(&json!({"start_time": "2026-10-01T00:00:00Z"})),
+        )
+        .await;
+    assert_eq!(started["backfill"]["status"], "running");
+    for body in [
+        json!({"start_time": "2099-01-01T00:00:00Z"}),
+        json!({"start_time": "2020-01-01T00:00:00Z"}),
+        json!({"start_time": "2026-10-01T00:00:00Z", "end_time": "2099-01-01T00:00:00Z"}),
+    ] {
+        assert_eq!(
+            r.status(
+                post.clone(),
+                backfill,
+                &format!("{uri}/backfill"),
+                Some(&body)
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        r.status(
+            post.clone(),
+            backfill,
+            &format!("{missing}/backfill"),
+            Some(&json!({"start_time": "2026-10-01T00:00:00Z"}))
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let stats = "/evaluator-rules/{rule_id}/stats";
+    let read = r
+        .ok(get.clone(), stats, &format!("{uri}/stats"), None)
+        .await;
+    assert_eq!(read["jobs"]["queued"], 0);
+    assert_eq!(read["backfill"]["status"], "running");
+    assert_eq!(
+        r.status(get.clone(), stats, &format!("{missing}/stats"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        r.status(delete.clone(), item, &uri, None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(delete.clone(), item, &uri, None).await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Deleting an evaluator frees its name; its revisions are gone for
+    // users.
+    let item = "/evaluators/{evaluator_id}";
+    let uri = format!("/evaluators/{id}");
+    assert_eq!(
+        r.status(delete.clone(), item, &uri, None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.status(delete.clone(), item, &uri, None).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        r.status(get.clone(), revision, &format!("{uri}/revisions/1"), None)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    r.ok(post.clone(), "/evaluators", "/evaluators", Some(&judge))
+        .await;
 }
