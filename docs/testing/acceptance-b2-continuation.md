@@ -1040,3 +1040,21 @@ P1 remains 100/22/61/106.
 Python ruff check, ruff format --check, mypy, and `just registry`: passed.
 `uv run --directory python pytest`: 408 passed, 1 platform skip,
 158 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 570.
+
+## Batch 37: checked DNS addresses are used once
+
+A controlled resolver returns the local test provider on its first call and
+an unbound address on any subsequent call. The real LLM HTTP client receives
+the expected provider JSON with exactly one resolver invocation and one request.
+A separate client with no allowlist refuses a mixed public/private DNS answer
+and leaves the provider request counter unchanged. The server task is aborted
+and joined; its port is 42101. No external provider or new dependency is used.
+
+Newly both-polarity P0 criterion (1; cumulative 168): LLM-010.
+P0: 57 positive-only, 22 negative-only, 280 both, 49 none.
+P1 remains 100/22/61/106.
+`cargo test -p orrery-llm --test acceptance_dns`: 1 passed.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, `just registry`, and
+`uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
+No product finding.
