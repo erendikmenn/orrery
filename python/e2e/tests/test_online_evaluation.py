@@ -176,6 +176,15 @@ def _evaluator_run(endpoint: str, key: str, feedback: dict[str, Any]) -> dict[st
     in the ``evaluators`` project whose trace holds the judge's call."""
     source = feedback["source_run_id"]
     assert source is not None
+    # Feedback validation precedes the final trace. A visible feedback entry
+    # is not a completion barrier for the rest of the job's writes.
+    _wait(
+        "the evaluator job's terminal outcome",
+        lambda: (
+            api.get(endpoint, f"/jobs/{feedback['extra']['job_id']}", key=key)["status"]
+            in {"succeeded", "failed"}
+        ),
+    )
     run = api.get(endpoint, f"/runs/{source}", key=key)
     assert run["run_type"] == "chain"
     project = api.get(endpoint, f"/projects/{run['project_id']}", key=key)

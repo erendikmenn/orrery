@@ -94,7 +94,10 @@ error feedback in aggregates. If feedback validation rejects any returned
 result, the worker replaces partial successes with deterministic error
 entries for every declared key before failing the job. The attempt trace
 and logical root outcome are emitted after this validation, so they report
-the rejection too. If the server also refuses error entries or is unreachable,
+the rejection too. Feedback and trace writes are separate operations; consumers
+that need the final trace and reconciled feedback wait for the job's terminal
+outcome, not merely the first visible feedback entry. If the server also refuses
+error entries or is unreachable,
 that write failure remains visible rather than claiming reconciliation succeeded.
 
 Dry-run feedback previews retain every key and score but shorten comments
