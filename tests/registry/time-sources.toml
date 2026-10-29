@@ -1292,17 +1292,17 @@ criterion_ids = ["QRY-015", "OPS-010"]
 controls = "CH server max_execution_time and an independent three-second client read deadline; connect5s, TCP keepalive60s, idle pool2s; query latency metrics."
 test_control = "ClickHouseConfig.query_timeout and ReadLimits.deadline independently control server/client limits; endpoints can stall. Network constants fixed, real-time Tokio/std timers."
 sites = [
-  { function = "<module>", line = 71, code = "pub query_timeout: Duration," },
-  { function = "local", line = 126, code = "query_timeout: Duration::from_secs(30)," },
-  { function = "bounded", line = 228, code = "let execution = self.config.query_timeout + self.config.query_timeout / 5;" },
-  { function = "timed", line = 252, code = "let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {" },
-  { function = "timed", line = 262, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 617, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 624, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 625, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 629, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 640, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 641, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 72, code = "pub query_timeout: Duration," },
+  { function = "local", line = 127, code = "query_timeout: Duration::from_secs(30)," },
+  { function = "bounded", line = 229, code = "let execution = self.config.query_timeout + self.config.query_timeout / 5;" },
+  { function = "timed", line = 253, code = "let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {" },
+  { function = "timed", line = 263, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 618, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 625, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 626, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 630, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 641, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 642, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]

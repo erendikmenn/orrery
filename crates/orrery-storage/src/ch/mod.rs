@@ -8,6 +8,7 @@
 mod cursor;
 mod experiments;
 mod feedback;
+mod quantiles;
 mod query;
 mod read_rows;
 mod rollup;
