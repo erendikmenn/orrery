@@ -127,11 +127,12 @@ const NEXT_JOB: &str = "SELECT id FROM jobs \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED";
 
-// A lease also stores its job key's hash (migration 0010); any 32 bytes
-// stand in for it here.
+// A lease also stores its job key's hash (migration 0010; any 32 bytes
+// stand in for it here) and the job's first lease (migration 0015).
 const LEASE_JOB: &str = "UPDATE jobs SET status = 'leased', locked_by = $2, \
      locked_until = now() + interval '30 seconds', attempts = attempts + 1, \
-     lease_key_sha256 = sha256(id::text::bytea), updated_at = now() \
+     lease_key_sha256 = sha256(id::text::bytea), updated_at = now(), \
+     first_leased_at = coalesce(first_leased_at, now()) \
      WHERE id = $1";
 
 #[tokio::test]
@@ -508,7 +509,8 @@ const LEASE_JOBS: &str = "SELECT id FROM jobs \
 
 const MARK_LEASED: &str = "UPDATE jobs SET status = 'leased', locked_by = $2, \
      locked_until = now() + interval '30 seconds', attempts = attempts + 1, \
-     lease_key_sha256 = sha256(id::text::bytea), updated_at = now() \
+     lease_key_sha256 = sha256(id::text::bytea), updated_at = now(), \
+     first_leased_at = coalesce(first_leased_at, now()) \
      WHERE id = ANY($1)";
 
 const BUMP_GROUPS: &str = "UPDATE job_groups SET last_leased_at = clock_timestamp() \

@@ -31,6 +31,7 @@ pub fn job_json(job: &Job) -> Value {
         "max_attempts": job.max_attempts,
         "run_after": job.run_after,
         "locked_until": job.locked_until,
+        "first_leased_at": job.first_leased_at,
         "idempotency_key": job.idempotency_key,
         "last_error": job.last_error,
         "result": job.result,

@@ -64,6 +64,8 @@ pub struct Job {
     pub updated_at: Timestamp,
     /// When it finished.
     pub finished_at: Option<Timestamp>,
+    /// When it was first leased (kept across attempts).
+    pub first_leased_at: Option<Timestamp>,
 }
 
 /// A `jobs` row.
@@ -90,6 +92,7 @@ pub(crate) struct JobRow {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
+    first_leased_at: Option<DateTime<Utc>>,
 }
 
 fn timestamp(value: DateTime<Utc>) -> Timestamp {
@@ -133,6 +136,7 @@ impl TryFrom<JobRow> for Job {
             created_at: timestamp(row.created_at),
             updated_at: timestamp(row.updated_at),
             finished_at: row.finished_at.map(timestamp),
+            first_leased_at: row.first_leased_at.map(timestamp),
         })
     }
 }

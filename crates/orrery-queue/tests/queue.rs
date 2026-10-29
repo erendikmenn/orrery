@@ -742,3 +742,134 @@ async fn waiting_leases_wake_on_notifications_and_deferred_jobs() {
     notifications.shutdown().await;
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_job_keeps_its_first_lease_and_a_rule_sees_its_jobs() {
+    let db = TestDatabase::create().await;
+    let q = queue(&db);
+    let ws = workspace(&db.meta).await;
+
+    // The first lease's time is kept by later leases.
+    let [enqueued] = q.enqueue(&ws, &[job("first")]).await.unwrap()[..] else {
+        panic!("one job")
+    };
+    let queued = q.get(&ws, enqueued.id).await.unwrap().unwrap();
+    assert_eq!(queued.first_leased_at, None);
+    let leased = q.lease(&lease("w", 1)).await.unwrap();
+    let first = leased[0].job.first_leased_at.expect("set by the lease");
+    q.expire_lease(enqueued.id).await;
+    assert_eq!(q.reap().await.unwrap(), 1);
+    q.make_eligible(enqueued.id).await;
+    let again = q.lease(&lease("w", 1)).await.unwrap();
+    assert_eq!(again[0].job.attempts, 2);
+    assert_eq!(again[0].job.first_leased_at, Some(first));
+
+    // A rule's jobs: counted by status, its backfill's depth, cancelled.
+    let config: orrery_core::evaluator::EvaluatorConfig =
+        serde_json::from_value(json!({"kind": "code", "config": {
+            "source": "def evaluate(run, example):\n    return {}\n"}}))
+        .unwrap();
+    let evaluator = db
+        .meta
+        .evaluators()
+        .create(
+            &ws,
+            &orrery_meta::EvaluatorWrite {
+                name: "e".to_owned(),
+                description: None,
+                config,
+                provider_credential_id: None,
+                feedback_keys: vec!["k".to_owned()],
+            },
+        )
+        .await
+        .unwrap();
+    let project = db
+        .meta
+        .projects()
+        .create(&ws, orrery_meta::NewProject::named("p"))
+        .await
+        .unwrap();
+    let rule = db
+        .meta
+        .evaluator_rules()
+        .create(
+            &ws,
+            &orrery_meta::RuleWrite {
+                name: "r".to_owned(),
+                evaluator_id: evaluator.id,
+                enabled: true,
+                target: orrery_core::rule::RuleTarget::Project(project.id),
+                filter: None,
+                sampling_rate: 1.0,
+                grace_seconds: 10,
+            },
+        )
+        .await
+        .unwrap();
+    let ruled = |key: &str, priority: Priority| {
+        let mut job = job(key);
+        job.rule_id = Some(rule.id);
+        job.priority = priority;
+        job
+    };
+    q.enqueue(
+        &ws,
+        &[
+            ruled("online", Priority::Interactive),
+            ruled("old-1", Priority::Backfill),
+            ruled("old-2", Priority::Backfill),
+        ],
+    )
+    .await
+    .unwrap();
+    let failing = q.lease(&lease("w", 1)).await.unwrap();
+    assert_eq!(failing[0].job.idempotency_key, "online");
+    q.fail(
+        &fence("w", &failing[0].job),
+        &Failure {
+            error: "evaluator error: the judge's answer is not valid JSON".to_owned(),
+            retryable: false,
+            retry_after: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stats = q.rule_stats(&ws, rule.id).await.unwrap();
+    assert_eq!(
+        (stats.queued, stats.queued_backfill, stats.failed),
+        (2, 2, 1)
+    );
+    assert_eq!(
+        stats.last_error.as_deref(),
+        Some("evaluator error: the judge's answer is not valid JSON")
+    );
+    assert!(stats.last_error_at.is_some());
+    assert_eq!(
+        q.queued_rule_jobs(&ws, rule.id, Priority::Backfill)
+            .await
+            .unwrap(),
+        2
+    );
+    let other = workspace(&db.meta).await;
+    assert_eq!(q.rule_stats(&other, rule.id).await.unwrap().failed, 0);
+
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    assert_eq!(
+        orrery_queue::cancel_rule_jobs_with(&mut tx, &other, &[rule.id])
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        orrery_queue::cancel_rule_jobs_with(&mut tx, &ws, &[rule.id])
+            .await
+            .unwrap(),
+        2
+    );
+    tx.commit().await.unwrap();
+    let stats = q.rule_stats(&ws, rule.id).await.unwrap();
+    assert_eq!((stats.queued, stats.cancelled, stats.failed), (0, 2, 1));
+    db.drop().await;
+}

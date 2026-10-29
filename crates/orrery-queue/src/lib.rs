@@ -29,7 +29,7 @@ macro_rules! job_columns {
     () => {
         "id, workspace_id, kind, payload, status, priority, attempts, max_attempts, run_after, \
          locked_until, idempotency_key, last_error, result, prompt_tokens, completion_tokens, \
-         llm_calls, rule_id, experiment_id, created_at, updated_at, finished_at"
+         llm_calls, rule_id, experiment_id, created_at, updated_at, finished_at, first_leased_at"
     };
 }
 
@@ -42,6 +42,7 @@ mod keys;
 mod lease;
 mod lifecycle;
 mod model;
+mod rules;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -61,6 +62,7 @@ pub use crate::model::{
     JobPage, LEASE_RANGE, LeaseRequest, LeasedJob, MAX_ERROR_LEN, MAX_IDEMPOTENCY_KEY_LEN,
     MAX_LEASE_JOBS, MAX_LEASE_WAIT, NewJob,
 };
+pub use crate::rules::{RuleJobStats, cancel_rule_jobs_with};
 
 /// Tuning of the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
