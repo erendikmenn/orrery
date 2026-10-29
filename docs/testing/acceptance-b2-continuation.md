@@ -51,3 +51,28 @@ just registry
 
 The first two commands passed 3 and 1 integration cases respectively; the three
 crypto cases run in the workspace unit suite. No product finding in this batch.
+
+## Batch 2: provider transport and proxy separation
+
+Two real-store/router cases use owned local HTTP providers on 42090/42091.
+They verify exact 256-byte response acceptance and 257-byte refusal, a response
+body that stalls beyond the deadline, 307 redirects without a follow-up call,
+401/500 status mapping with provider-body canaries absent, and the unchanged
+successful JSON with stored 3/2 token usage. Forwarded nested/custom request
+fields are checked; job credentials and unrelated caller headers cannot reach
+the provider. The direct connection-test route succeeds through the same
+allowlisted provider. Both provider tasks are aborted and awaited before cleanup.
+
+Newly both-polarity P0 criteria (6; cumulative 15): LLM-003, LLM-004,
+LLM-006, LLM-007, LLM-008, LLM-013. This is integration evidence, not
+controlled public DNS/TLS or chaos coverage.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 2 (+15 cumulative) | P0 | 137 | 52 | 127 | 92 |
+| Batch 2 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-api --test acceptance_proxy -- --ignored`: 2 passed.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry`: passed.
+No product finding in this batch.
