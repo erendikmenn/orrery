@@ -525,3 +525,57 @@ mod tests {
         db.drop().await;
     }
 }
+
+#[cfg(test)]
+mod security_limits {
+    use super::{LoopConfig, every};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    #[tokio::test(start_paused = true)]
+    async fn lim041_050_periodic_defaults_and_lowered_clock_boundaries() {
+        let config = LoopConfig::default();
+        assert_eq!(config.reap_interval, Duration::from_secs(5));
+        assert_eq!(config.depth_interval, Duration::from_secs(15));
+        assert_eq!(config.sweep_interval, Duration::from_secs(3600));
+        assert_eq!(config.orphan_grace, Duration::from_secs(86400));
+        for interval in [
+            config.reap_interval,
+            config.depth_interval,
+            config.sweep_interval,
+            Duration::from_millis(50),
+        ] {
+            let (stop, stopped) = watch::channel(false);
+            let count = Arc::new(AtomicUsize::new(0));
+            let ticks = Arc::clone(&count);
+            let task = tokio::spawn(every(interval, stopped, move || {
+                ticks.fetch_add(1, Ordering::SeqCst);
+                async {}
+            }));
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            tokio::time::advance(
+                interval
+                    .checked_sub(Duration::from_millis(1))
+                    .expect("positive interval"),
+            )
+            .await;
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+            stop.send(true).expect("timer task is alive");
+            task.await.expect("timer stops cleanly");
+            tokio::time::advance(interval).await;
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+        }
+    }
+}
