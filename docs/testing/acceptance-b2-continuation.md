@@ -725,3 +725,25 @@ Cargo fmt --all --check, workspace clippy --all-targets --locked with
 -D warnings, and cargo test --workspace --locked: passed.
 `just registry`: passed; registry tests: 27 passed.
 No product finding.
+
+## Batch 25: malformed native resource identifiers
+
+Three new black-box cases exercise text, a UUID with one invalid hex digit and
+numeric path IDs across GET/PATCH/DELETE. Each receives a shaped 404 and leaves
+the existing dataset identical. The existing exact-1-MiB/one-byte-over JSON
+admission case also supplies API-006's missing valid boundary control.
+
+Newly both-polarity P0 criteria (2; cumulative 150): API-008, API-006.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| +150 cumulative / Batch 25 | P0 | 65 | 26 | 262 | 55 |
+| +150 cumulative / Batch 25 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh -k 'acceptance_malformed_path_ids or acceptance_native_json_byte_boundary'`:
+4 passed, followed by 14 JavaScript passes.
+Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+121 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 533 cases; `just registry`: passed.
+No product finding in this batch.
