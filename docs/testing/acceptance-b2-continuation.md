@@ -1085,3 +1085,33 @@ both new cases. `cargo fmt --all --check`,
 `cargo test --workspace --locked`, `just registry`, and
 `uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
 No product finding.
+
+## Batch 39: payload representation and reviewed storage controls
+
+A new real-store API test replaces a small inline output with a large offloaded
+output, then an empty inline object. The offloaded detail has exact byte size
+and no inline value/pointer. Returning inline removes size/preview/pointer
+fields; full-payload reads return the new value at each stage, with unchanged
+identity and inputs.
+
+Assertion review adds two missing mappings to existing tests: the thread fixture
+repeats every child's token total on its chain, but the asserted total stays 30
+instead of 60; the filesystem payload test reads exact bounded bytes before and
+after corrupting/restoring the compressed object and checks size/hash independently.
+These mappings cover those clauses only, not every embedding/cost variant or
+an exhaustive memory-exhaustion campaign.
+
+Newly both-polarity P0 criteria (3; cumulative 175): OFF-007, THR-006, SEC-010.
+
+| Continuation closures | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 175 | P0 | 55 | 18 | 287 | 48 |
+| 175 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/test-integration.sh acceptance_payload_variants`: 1 passed.
+`scripts/test-integration.sh threads_group_turns_with_model_totals_and_feedback`: 1 passed.
+The filesystem corruption test passed in `cargo test --workspace --locked`.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, `just registry`, and
+`uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
+No product finding.
