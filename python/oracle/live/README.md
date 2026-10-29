@@ -51,3 +51,11 @@ uv run --project python/oracle/live ruff format --check python/oracle/live
 uv run --project python/oracle/live mypy --config-file python/oracle/live/pyproject.toml python/oracle/live/src
 uv run --project python/oracle/live pytest python/oracle/live/tests
 ```
+
+`provenance.json` records the git revision and SHA-256 of the independent model,
+live adapter, SQL, schema pin, lockfile and written contracts. It is captured before
+sending campaign operations. Mapping-rule versions other than v1 stop comparison
+at the archive boundary. A supplemental server may be selected with `--endpoint`;
+only loopback HTTP endpoints in the 3xxxx range are accepted. This permits separate
+per-process metric measurements while using disjoint workspaces in the same owned
+compose project. It never selects the shared default-port instance.

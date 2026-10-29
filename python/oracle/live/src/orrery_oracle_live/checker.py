@@ -57,9 +57,11 @@ class Checker:
         directory: Path,
         seed: str,
         policy: Policy = DEFAULT_POLICY,
+        revision: str = "unspecified",
     ) -> None:
         self.driver, self.probes, self.directory, self.seed = driver, probes, directory, seed
         self.policy = policy
+        self.revision = revision
         self.merge_policy = MergePolicy(has_start=policy.has_start)
         self.predictions: list[Prediction] = []
         self.checks: list[LayerCheck] = []
@@ -125,18 +127,22 @@ class Checker:
                     "protocol": request.protocol,
                     "path": request.path,
                     "count": len(ops),
+                    "mapping_rules": 1,
                     "encoding": request.headers.get("content-encoding"),
                 },
                 {
                     "protocol": archived.protocol,
                     "path": archived.path,
                     "count": envelope.seq_count,
+                    "mapping_rules": envelope.mapping_rules,
                     "encoding": archived.content_encoding,
                 },
                 "C1/C2/O9 archive",
             )
         except (ValueError, OSError) as error:
             self.check(2, "one valid matching archive and envelope", str(error), "C1/C2/O9 archive")
+            return self.finish(answer, workspace)
+        if envelope.mapping_rules != 1:
             return self.finish(answer, workspace)
         touched: set[tuple[str, str]] = set()
         for index, op in enumerate(ops):
@@ -199,6 +205,7 @@ class Checker:
                 workspace_id=workspace,
                 seed=self.seed,
                 lane="T5-local",
+                commit=self.revision,
                 spec_refs=(
                     "data-model.md#53-the-rule",
                     "data-model.md#84-raw-event-archive",

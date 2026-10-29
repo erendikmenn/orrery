@@ -130,6 +130,8 @@ def normalize(
     *,
     error_encoding: Literal["json", "raw"] = "json",
 ) -> Prediction:
+    if envelope.mapping_rules != 1:
+        raise ValueError("unsupported mapping rules version; update the independent model")
     fields = op.fields
     values: dict[str, Json] = {}
     source: Literal["langsmith", "otlp"] = "langsmith" if op.kind != "span" else "otlp"

@@ -23,6 +23,7 @@ from .drivers import Driver, Operation, Request, Transport, langsmith, object_js
 from .normalize import iso
 from .policy import DEFAULT_POLICY, Policy
 from .probes import Probes
+from .provenance import capture
 from .stack import STATE
 
 TRANSPORTS = ("single", "batch", "multipart", "gzip", "zstd", "otlp-json", "otlp-protobuf")
@@ -55,6 +56,9 @@ class Campaign:
         ):
             raise ValueError("live campaign endpoint must be loopback HTTP on a 3xxxx port")
         self.endpoint = endpoint
+        provenance = capture()
+        self.revision = str(provenance["revision"])
+        (directory / "provenance.json").write_text(dumps(provenance) + "\n")
         self.probes = Probes(STATE / "blobs")
         self.probes.validate_schema()
         self.driver = Driver(endpoint, directory / "setup.jsonl", "setup")
@@ -115,7 +119,12 @@ class TracingMachine(RuleBasedStateMachine):
             campaign.endpoint, self.directory / "ledger.jsonl", f"sequence-{self.number}"
         )
         self.checker = Checker(
-            self.driver, campaign.probes, self.directory, str(campaign.seed), campaign.policy
+            self.driver,
+            campaign.probes,
+            self.directory,
+            str(campaign.seed),
+            campaign.policy,
+            campaign.revision,
         )
         self.sent: list[tuple[Request, str]] = []
 

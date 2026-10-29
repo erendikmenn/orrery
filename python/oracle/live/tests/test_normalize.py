@@ -30,3 +30,12 @@ def test_null_array_is_unset_physical_array_and_time_clamps():
 def test_complete_json_preview_uses_existing_g1_semantic_policy():
     assert stored({"outputs_preview": '{"cost":1e-6}'}) == {"outputs_preview": '{"cost":0.000001}'}
     assert stored({"outputs_preview": '{"partial":'}) == {"outputs_preview": '{"partial":'}
+
+
+def test_unknown_mapping_rules_cannot_silently_use_v1():
+    import pytest
+
+    rid = UUID("00000000-0000-4000-8000-000000000001")
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=2)
+    with pytest.raises(ValueError, match="unsupported mapping rules"):
+        normalize(Operation("post", {}), env, 0)
