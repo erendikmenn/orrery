@@ -54,6 +54,18 @@ is the deterministic merge of its events ([section 5](#5-merge-semantics)).
 
 ### 3.1 Run identity
 
+Shared timestamp inputs accept RFC 3339 offsets and compatibility naive UTC
+`YYYY-MM-DDTHH:MM:SS[.digits]` (surrounding whitespace is trimmed). Naive values
+never use the host timezone. Fractional precision finer than one microsecond is
+discarded toward the containing microsecond, including before the Unix epoch
+(`1969-12-31T23:59:59.999999999Z` becomes epoch microsecond -1).
+This parser is shared by run/feedback timestamps, native timestamp request fields
+(including query ranges and filters), and LangSmith timestamp reads/writes.
+Dataset `as_of` additionally retains its separately documented tag/version and
+Python datetime grammar; this rule does not redefine that grammar. Emitted
+instants carry UTC `Z` and six fractional digits. OTLP's unsigned nanoseconds
+use integer division by 1,000; LangSmith numeric timestamps remain epoch milliseconds.
+
 Every event carries the run identity, and it is **immutable** for a run:
 
 | Field | Type | Source |
