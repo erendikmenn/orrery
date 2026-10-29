@@ -35,3 +35,28 @@ Pricing is per-event and uses supplied price-row snapshots. Cache refresh timing
 price administration, and repricing replay are not implemented by this pure core.
 Rollups require already resolved unique rows per run ID and include all root-trace
 contributors; non-root sums apply the documented UUID-order cap and parent limit.
+
+## Live adapter choices (B-1 part 2)
+
+- **L1: missing OTLP ancestor time (data-model 5.5, 6).** The contracts
+  require placeholders and a derived dotted order, but do not assign a start
+  time to a missing OTLP parent. The live model defaults to the earliest
+  direct child's start time, shared by all siblings. `--missing-parent-time
+  current_child` exposes the alternative. Neither value is learned from SQL.
+- **G2 in the live runner (data-model 5.1, 5.5).** `--has-start langsmith`
+  retains the core's default; `--has-start all_starts` selects the documented
+  alternative. The default campaign reports the difference, not a silent pass.
+- **G1 in complete previews (data-model 4.1, 5.6, 8.1).** When the whole preview
+  is valid JSON, its key order and numeric spelling compare semantically, just
+  like inline payloads. Truncated previews and offload bytes remain exact;
+  generated threshold cases contain strings, avoiding number-spelling ambiguity.
+- **Error payload representation (data-model 4.1, 8.1).** The live runner
+  exposes the existing core choice with `--error-encoding json|raw`; `json`
+  remains the default. The campaign's synthetic error case passes that default.
+
+Adapter corrections found during bring-up are documented in the live findings;
+none changes the independent core's merge rule. In particular, an absent
+array's physical storage is `[]` with its `_set` flag zero, multipart numbering
+follows main-part arrival order (LangSmith 4.4), and native run detail may retain
+NULL OTLP dotted order (data-model 6 only promises derivation on trace and
+LangSmith reads).

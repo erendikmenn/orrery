@@ -20,3 +20,34 @@ Additional dependency licenses: Hypothesis MPL-2.0, sortedcontainers Apache-2.0,
 asyncpg Apache-2.0, opentelemetry-proto Apache-2.0, protobuf BSD-3-Clause,
 types-protobuf Apache-2.0. httpx BSD-3-Clause and the core's dependencies were
 already approved. The nested lockfile pins transitive versions independently.
+
+## Running and reproducing
+
+```
+uv run --project python/oracle/live orrery-oracle-live run --sequences 500 --steps 12 --seed 20261029
+uv run --project python/oracle/live orrery-oracle-live replay path/to/step-1.plan.json --output python/oracle/.campaign/repro
+uv run --project python/oracle/live orrery-oracle-live minimize path/to/step-1.plan.json --signature 'L3:C3/C4 raw event conservation:/attributes' --output python/oracle/.campaign/minimized
+```
+
+Discovery records every failing step as JSON + static HTML, keeps the entire
+request/operation/answer/observation ledger, and continues so a known finding
+cannot prevent 500 sequences from running. `summary.json` counts actual completed
+nonempty sequences and requests; it also records each first failing operation
+plan. `--strict` raises at the first divergent step and enables Hypothesis's
+native shrinking. The explicit minimizer additionally deletes operations and
+simplifies their parameters while retaining the same invariant and diff paths.
+Replays allocate fresh identities and rebase producer times to the current clock;
+the relative ordering/skew and exact resends are preserved. No API key is needed.
+
+Defaults follow the oracle's written gap policies. `--has-start all_starts`,
+`--missing-parent-time current_child`, and `--error-encoding raw` expose alternatives.
+Every report states the policy used. Changing policies is not a product fix.
+
+Verification for this nested workspace (in addition to the root `just check`):
+
+```
+uv run --project python/oracle/live ruff check python/oracle/live
+uv run --project python/oracle/live ruff format --check python/oracle/live
+uv run --project python/oracle/live mypy --config-file python/oracle/live/pyproject.toml python/oracle/live/src
+uv run --project python/oracle/live pytest python/oracle/live/tests
+```

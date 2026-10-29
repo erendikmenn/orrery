@@ -1,0 +1,280 @@
+"""Declared tracing subset, derived solely from data-model 3-9 and LS 4.
+
+Unknown wire fields are rejected instead of silently claiming model coverage.
+Server-assigned fields come only from a validated archive envelope.
+"""
+
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Literal
+from uuid import UUID
+
+from orrery_oracle.model.canonical import Json, dumps, loads
+from orrery_oracle.model.events import (
+    Envelope,
+    Event,
+    Identity,
+    event_kind,
+    make_event,
+    timestamp_us,
+)
+from orrery_oracle.model.ids import EPOCH, otel_ids, parse_dotted_order
+from orrery_oracle.model.offload import (
+    PAYLOAD_FIELDS,
+    Payload,
+    metadata_index,
+    offload,
+    utf8_preview,
+)
+from orrery_oracle.model.usage import langsmith_usage, otel_usage
+
+from .drivers import Operation, object_json
+
+SCALARS = (
+    "name",
+    "run_type",
+    "parent_run_id",
+    "dotted_order",
+    "reference_example_id",
+    "thread_id",
+    "model",
+    "provider",
+)
+JSON_FIELDS = ("usage_details", "attributes", "links")
+NUMBERS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "prompt_cost",
+    "completion_cost",
+    "total_cost",
+)
+TIMES = (
+    "start_time",
+    "end_time",
+    "first_token_time",
+    "event_time",
+    "received_at",
+    "first_event_time",
+    "last_event_time",
+    "first_received_at",
+    "last_received_at",
+    "last_heartbeat_at",
+    "last_heartbeat_received_at",
+)
+
+
+def iso(microseconds: int) -> str:
+    return (
+        (EPOCH + timedelta(microseconds=microseconds))
+        .isoformat(timespec="microseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def timestamp(value: Json) -> int:
+    if not isinstance(value, str | int) or isinstance(value, bool):
+        raise ValueError("expected wire timestamp")
+    return timestamp_us(value)
+
+
+@dataclass(frozen=True)
+class Prediction:
+    event: Event
+    payloads: dict[str, Payload]
+
+    def row(self) -> dict[str, Json]:
+        event = self.event
+        identity = event.identity
+        result: dict[str, Json] = {
+            key: None
+            for key in (
+                *SCALARS,
+                *JSON_FIELDS,
+                *NUMBERS,
+                "end_time",
+                "first_token_time",
+                *PAYLOAD_FIELDS,
+                *(key + "_ref" for key in PAYLOAD_FIELDS),
+            )
+        }
+        result.update({"tags": [], "tags_set": 0, "metadata": {}, "metadata_set": 0})
+        result.update(event.values)
+        for field, empty in (("tags", []), ("metadata", {})):
+            if result.get(field) is None:
+                result[field] = empty
+        result.update(
+            {
+                "workspace_id": str(identity.workspace_id),
+                "project_id": str(identity.project_id),
+                "trace_id": str(identity.trace_id),
+                "run_id": str(identity.run_id),
+                "start_time": identity.start_us,
+                "event_id": str(event.event_id),
+                "request_id": str(event.request_id),
+                "seq": event.seq,
+                "received_at": event.received_us,
+                "event_time": event.event_us,
+                "kind": event.kind,
+                "source": event.source,
+            }
+        )
+        return result
+
+
+def normalize(
+    op: Operation,
+    envelope: Envelope,
+    index: int,
+    *,
+    error_encoding: Literal["json", "raw"] = "json",
+) -> Prediction:
+    fields = op.fields
+    values: dict[str, Json] = {}
+    source: Literal["langsmith", "otlp"] = "langsmith" if op.kind != "span" else "otlp"
+    if source == "langsmith":
+        supported = {
+            "id",
+            "trace_id",
+            "session_id",
+            "start_time",
+            "end_time",
+            "tags",
+            *SCALARS,
+            *PAYLOAD_FIELDS,
+        }
+        if fields.keys() - supported:
+            raise ValueError(
+                "outside declared LangSmith model subset: " + str(fields.keys() - supported)
+            )
+        dotted = str(fields["dotted_order"])
+        parts = parse_dotted_order(dotted)
+        identity = Identity(
+            envelope.workspace_id,
+            UUID(str(fields["session_id"])),
+            UUID(str(fields["trace_id"])),
+            UUID(str(fields["id"])),
+            parts[-1].start_us,
+        )
+        values.update(
+            {key: fields[key] for key in (*SCALARS, "tags", *PAYLOAD_FIELDS) if key in fields}
+        )
+        if fields.get("end_time") is not None:
+            values["end_time"] = timestamp(fields["end_time"])
+        extra = fields.get("extra")
+        if isinstance(extra, dict):
+            metadata = extra.get("metadata")
+            if isinstance(metadata, dict):
+                values["metadata"] = metadata_index(metadata)
+                values["model"] = metadata.get("ls_model_name")
+                values["provider"] = metadata.get("ls_provider")
+        values.update(langsmith_usage(fields.get("outputs"), extra))
+    else:
+        attributes: dict[str, Json] = {}
+        attrs = fields.get("attributes", [])
+        if not isinstance(attrs, list):
+            raise ValueError("attributes must be an array")
+        for item in attrs:
+            entry = object_json(item)
+            attr_value = object_json(entry["value"])
+            if "stringValue" in attr_value:
+                attributes[str(entry["key"])] = attr_value["stringValue"]
+            elif "intValue" in attr_value:
+                attributes[str(entry["key"])] = int(str(attr_value["intValue"]))
+            else:
+                raise ValueError("outside declared OTLP attribute subset")
+        trace, run, parent = otel_ids(
+            bytes.fromhex(str(fields["traceId"])),
+            bytes.fromhex(str(fields["spanId"])),
+            bytes.fromhex(str(fields.get("parentSpanId", ""))),
+        )
+        identity = Identity(
+            envelope.workspace_id,
+            UUID(str(attributes["langsmith.trace.session_id"])),
+            trace,
+            run,
+            int(str(fields["startTimeUnixNano"])) // 1000,
+        )
+        values.update(
+            {
+                "name": fields.get("name", ""),
+                "run_type": attributes.get("langsmith.span.kind", "chain"),
+                "parent_run_id": str(parent) if parent else None,
+                "metadata": {},
+                "extra": {"metadata": {}},
+            }
+        )
+        if int(str(fields.get("endTimeUnixNano", "0"))):
+            values["end_time"] = int(str(fields["endTimeUnixNano"])) // 1000
+        for field, attr in (("inputs", "input"), ("outputs", "output")):
+            value = attributes.get(attr + ".value")
+            if isinstance(value, str):
+                decoded = (
+                    loads(value)
+                    if attributes.get(attr + ".mime_type") == "application/json"
+                    else value
+                )
+                values[field] = decoded if isinstance(decoded, dict) else {attr: decoded}
+        raw_attrs: dict[str, Json] = {
+            key: utf8_preview(value.encode(), 8192) if isinstance(value, str) else value
+            for key, value in attributes.items()
+        }
+        raw: dict[str, Json] = {"kind": "unspecified"}
+        if raw_attrs:
+            raw["span"] = raw_attrs
+        truncated: list[Json] = [
+            key
+            for key, value in attributes.items()
+            if isinstance(value, str) and len(value.encode()) > 8192
+        ]
+        if truncated:
+            raw["truncated"] = {"span": sorted(truncated, key=str)}
+        values["attributes"] = raw
+        values.update(otel_usage(attributes))
+    kind = event_kind(source, create=op.kind == "post", has_end=values.get("end_time") is not None)
+    # Construct identity/event id before deriving the offload key.
+    preliminary = make_event(identity, envelope, index, kind, source, values)
+    payloads: dict[str, Payload] = {}
+    for key in PAYLOAD_FIELDS:
+        value = values.get(key)
+        if value is not None:
+            payload = offload(
+                value, identity, str(preliminary.event_id), key, error_encoding=error_encoding
+            )
+            payloads[key] = payload
+            values[key], values[key + "_ref"] = (
+                payload.text,
+                str(payload.pointer) if payload.pointer else None,
+            )
+    for key in ("metadata", "tags"):
+        values[key + "_set"] = int(values.get(key) is not None)
+    for key in JSON_FIELDS:
+        if values.get(key) is not None:
+            values[key] = dumps(values[key])
+    return Prediction(make_event(identity, envelope, index, kind, source, values), payloads)
+
+
+def stored(row: dict[str, Json]) -> dict[str, Json]:
+    """Physical timestamp/JSON representation only; no production normalization logic."""
+    result = dict(row)
+    for key in TIMES:
+        value = result.get(key)
+        if isinstance(value, str):
+            result[key] = timestamp_us(value.replace(" ", "T") + ("Z" if "T" not in value else ""))
+    # Canonical ordering/numeric spelling are an explicit G1 gap; compare JSON semantically.
+    for key in (
+        *JSON_FIELDS,
+        *PAYLOAD_FIELDS,
+        "inputs_preview",
+        "outputs_preview",
+        "error_preview",
+    ):
+        value = result.get(key)
+        if isinstance(value, str) and result.get(key + "_ref") is None:
+            with suppress(ValueError):  # error may be raw under the explicit policy.
+                result[key] = dumps(loads(value))
+    for key in ("has_start", "is_root"):
+        if key in result:
+            result[key] = bool(result[key])
+    return result
