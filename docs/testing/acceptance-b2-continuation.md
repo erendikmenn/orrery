@@ -624,3 +624,27 @@ Python ruff check, ruff format --check and mypy: passed.
 `uv run --directory python pytest`: 400 passed, 1 platform skip,
 118 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 522 cases; `just registry`: passed.
+
+## Batch 21: executable compiler and contract policy audits
+
+Seven compiler fixtures exercise each documented production panic prohibition
+using the workspace's actual lint levels, inherited by every crate, with
+`-Dwarnings` and the repository Clippy configuration. Each safe alternative
+produces a metadata artifact; each forbidden construct emits its specific lint
+and no artifact. A contract CLI audit accepts the real OpenAPI document and
+rejects a copy missing an operationId, checking the diagnostic and original
+file preservation.
+
+Newly both-polarity P0 criteria (2; cumulative 133): CFG-016, API-018.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 21 (+133 cumulative) | P0 | 74 | 28 | 245 | 61 |
+| Batch 21 | P1 | 100 | 22 | 61 | 106 |
+
+`uv run --directory python pytest tools/tests/test_acceptance_compiler_policy.py tools/tests/test_acceptance_contract_audit.py`:
+8 passed. Python ruff check, ruff format --check and mypy: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+118 e2e deselected, 3 strict F-008 expected failures.
+Importlib collection: 530 cases; `just registry`: passed.
+No product finding.
