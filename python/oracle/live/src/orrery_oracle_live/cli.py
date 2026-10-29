@@ -26,7 +26,7 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=12)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--signature")
-    parser.add_argument("--has-start", choices=["langsmith", "all_starts"], default="langsmith")
+    parser.add_argument("--has-start", choices=["langsmith", "all_starts"], default="all_starts")
     parser.add_argument(
         "--missing-parent-time",
         choices=["earliest_child", "current_child"],

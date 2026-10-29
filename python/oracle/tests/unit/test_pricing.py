@@ -94,7 +94,7 @@ def test_otel_usage_aliases_fallback_and_details():
     assert result["completion_cost"] == D("0.2")
     assert result["usage_details"]["input_token_details"] == {"cache_read": 2}
     assert result["usage_details"]["output_token_details"] == {"reasoning": 1}
-    assert token_count(3.0) is None
+    assert token_count(3.0, integral_floats=False) is None
     assert token_count(3.0, integral_floats=True) == 3
 
 

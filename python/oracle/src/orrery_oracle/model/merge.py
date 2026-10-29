@@ -15,7 +15,7 @@ from .offload import PAYLOAD_FIELDS
 class MergePolicy:
     """Spec: data-model.md#55-derived-fields"""
 
-    has_start: Literal["langsmith", "all_starts"] = "langsmith"
+    has_start: Literal["langsmith", "all_starts"] = "all_starts"
     event_count: Literal["rows", "distinct_ids"] = "rows"
 
 
@@ -116,28 +116,83 @@ def merge_all(
     return {identity: merge(group, policy) for identity, group in groups.items()}
 
 
+def select_identities(rows: Iterable[MergedRun]) -> dict[str, MergedRun]:
+    """Select start-bearing then most recently received identity (O4/C2).
+
+    Final ties select the lexicographically smallest full identity.
+    Spec: data-model.md#55-derived-fields
+    """
+
+    def _rank(row: MergedRun) -> tuple[int, int, bytes, bytes, bytes, bytes, int]:
+        identity = row.identity
+        received = row.derived.get("last_received_at", 0)
+        assert isinstance(received, int)
+        return (
+            -int(bool(row.derived.get("has_start"))),
+            -received,
+            identity.workspace_id.bytes,
+            identity.project_id.bytes,
+            identity.trace_id.bytes,
+            identity.run_id.bytes,
+            identity.start_us,
+        )
+
+    result: dict[str, MergedRun] = {}
+    for row in sorted(rows, key=_rank):
+        result.setdefault(str(row.identity.run_id), row)
+    return result
+
+
+def forest_parents(trace: Iterable[MergedRun]) -> tuple[dict[str, str | None], set[str]]:
+    """Render O4's forest without modifying stored parent relations.
+
+    The returned anomaly set identifies every member of a repaired cycle.
+    Spec: data-model.md#6-dotted_order
+    """
+    rows = select_identities(trace)
+    parents = {
+        key: str(row.values["parent_run_id"]) if row.values.get("parent_run_id") else None
+        for key, row in rows.items()
+    }
+    anomalies: set[str] = set()
+    done: set[str] = set()
+    for start in rows:
+        chain: list[str] = []
+        positions: dict[str, int] = {}
+        node: str | None = start
+        while node in parents and node not in done:
+            assert node is not None
+            if node in positions:
+                cycle = chain[positions[node] :]
+                anomalies.update(cycle)
+                root = min(cycle, key=lambda key: (rows[key].identity.start_us, UUID(key).bytes))
+                parents[root] = None
+                break
+            positions[node] = len(chain)
+            chain.append(node)
+            node = parents[node]
+        done.update(chain)
+    return parents, anomalies
+
+
 def depth(run: MergedRun, trace: Iterable[MergedRun]) -> int:
-    """Count a missing parent as a placeholder; refuse cycles as an unresolved spec gap.
+    """Count placeholders and use the deterministic O4 forest for cycles.
 
     Spec: data-model.md#55-derived-fields
     """
     dotted = run.values.get("dotted_order")
     if isinstance(dotted, str):
         return len(parse_dotted_order(dotted)) - 1
-    by_id = {
-        str(row.identity.run_id): row
+    rows = [
+        row
         for row in trace
         if row.identity.workspace_id == run.identity.workspace_id
         and row.identity.trace_id == run.identity.trace_id
-    }
-    seen = {str(run.identity.run_id)}
-    parent = run.values.get("parent_run_id")
+    ]
+    parents, _ = forest_parents([*rows, run])
+    parent = parents.get(str(run.identity.run_id))
     result = 0
-    while isinstance(parent, str):
-        if parent in seen:
-            raise ValueError("spec gap: cycle in parent chain")
-        seen.add(parent)
+    while parent is not None:
         result += 1
-        ancestor = by_id.get(parent)
-        parent = ancestor.values.get("parent_run_id") if ancestor else None
+        parent = parents.get(parent)
     return result

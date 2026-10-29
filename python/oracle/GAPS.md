@@ -1,71 +1,36 @@
-# Contract gaps and oracle policies
+# Resolved contract gaps and oracle policies
 
-These choices are provisional oracle configuration, not product requirements.
-The coordinator resolves gaps in contracts/ADRs before dependent campaign assertions
-can count as exact behavior evidence. No production sources were consulted.
+The coordinator accepted these decisions in
+[spec-gap-proposals.md, Decisions](../../docs/testing/spec-gap-proposals.md#decisions-2026-10-29).
+RESOLVED describes the specification, not deployment or campaign coverage. Historical
+policy switches remain available explicitly; defaults now select the accepted policy.
+No production source or tests were consulted.
 
-| ID | Contract section | Choice and configuration |
+| Gap | Status / decision ID | Default and coverage |
 | --- | --- | --- |
-| G1 | data-model 4.1, 8.1; langsmith-compat 2.5 | Key order, number spelling/range, negative zero and duplicate keys are unspecified. `CanonicalPolicy` defaults to sorted keys, exact arbitrary-size integers and Decimal decimal numbers, preserved decimal representation, last duplicate key wins. Set `sort_keys=False`, `numbers="normalize"`, or `duplicate_keys="reject"` explicitly. Nonfinite Python numbers are rejected; JSON `1e400` stays exact. Number/key-sensitive byte comparisons are policy evidence; use string-only cases for threshold guarantees. |
-| G2 | data-model 5.1, 5.5 | `has_start` says a LangSmith create; OTLP open-span starts are ambiguous. The merge policy defaults to LangSmith-only, with an explicit all-starts option. |
-| O1 | langsmith-compat 4.2; data-model 3.1 | Naive timestamps and fractional microseconds have no specified interpretation. This core requires offsets and truncates sub-microsecond timestamp fractions. Callers can normalize explicitly before supplying integer microseconds. |
+| G1 | RESOLVED — D1 / IO G1, §5 | Sorted Unicode keys, compact UTF-8, last duplicate wins; decoded numbers retain their exact wire lexeme, including negative zero, exponent spelling and arbitrarily large integers. Python-created numeric objects have only their Python spelling available. |
+| G2 | RESOLVED — D6 / IO G2, §17 | Every normalized start counts, including OTLP. Historical `langsmith` policy remains explicit. |
+| G3 | RESOLVED — D6 / IO G3, §27 | Metadata index: 1,024 UTF-8 bytes cut before a partial scalar. |
+| G8 | RESOLVED — D6 / IO G8, §28 | List preview: 2,048 Unicode scalar values; offload preview: 8,192 UTF-8 bytes. |
+| O1 | RESOLVED — oracle O1, §18 | Compatibility run timestamps accept naive UTC; truncate to the containing microsecond. Dataset timestamp parsing remains a separate surface. |
+| O2 | RESOLVED — oracle O2, §6 | Physical row event counts may increase on replay; customer values and time extrema remain invariant. |
+| O3 | RESOLVED — oracle O3, §19 | Error offload uses quoted JSON string bytes. |
+| O4 | RESOLVED — oracle O4, §9 | Select start-bearing then most recently received identity; break each cycle at smallest `(start_time, run_id)`, retain raw parents and report cycle members. Final full-identity ties use ascending lexical order, an explicit oracle choice because the decision does not name a direction. |
+| O5 | RESOLVED — oracle O5, §7 | Ascending Unicode detail keys, greedy consumption, per-component half-up rounding. |
+| O6 | RESOLVED — oracle O6, §26 | Rust regex remains the product contract. The independent portable subset raises unsupported cases; these do not count as matching coverage. |
+| O7 | RESOLVED — oracle O7, §8 | Both protocols accept finite integral counts in UInt64; overflowing derived totals are absent, valid parts retained. |
+| L1 | RESOLVED — oracle L1, §23 | Missing OTLP parents use earliest direct child time for provisional ordering only. |
+| L2 buckets | RESOLVED — D6 / IO G6, §22 | Require dense UTC epoch-aligned buckets intersecting the requested range; empty rates/costs are null. |
+| L2 threads | RESOLVED — oracle L2, §24 | Maximum known end among selected root turns. |
+| IO G4 | RESOLVED — D6 / IO G4, §21 | Portable bottom-8,192 SHA-256 sampling is accepted. Exact predictions above 8,192 remain explicitly unsupported here, as the decision permits until implementation. |
+| IO G5 | RESOLVED — D6 / IO G5, §20 | SHA-256 of ASCII domain plus raw rule/run UUID bytes; first eight digest bytes big-endian, binary64 division by 2^64, strict comparison. |
+| IO G7 | RESOLVED — D6 / IO G7, §25 | ASCII letters/digits and all non-ASCII scalars form tokens; ASCII punctuation delimits. Search coverage remains limited to the existing live adapter. |
 
-The core accepts **resolved identity and normalized snapshots**. It does not yet
-predict project resolution, multipart decoding, protocol attribute normalization,
-duplicate-create rejection, or live transport behavior. Those belong to later B-1
-models and drivers. Server-assigned values are observed from the archive; live
-callers must invoke `Envelope.validate_observation` with their measured interval
-and the previous block's inclusive end for the same process/node, before adoption.
+The other accepted decisions govern HTTP authorization, dependency deletion, job
+retention, annotation/runner behavior and timing. New domain models cite those
+contracts and record their actual exercised subset in their coverage report.
+D9 remains a scheduled v1 parity gap after the backend campaign, not a waived feature.
 
-| ID | Contract section | Choice and configuration |
-| --- | --- | --- |
-| G3 | data-model 4.1 | Metadata index truncation unit is unspecified. `metadata_index(unit="bytes")` defaults to 1,024 UTF-8 bytes cut at a character boundary; `unit="codepoints"` is available. |
-| G8 | data-model 5.6 vs OpenAPI preview descriptions | `list_preview` defaults to 2,048 code points; `unit="utf16"` supports reporting the alternate interpretation. The blob preview is unambiguously 8,192 UTF-8 bytes. |
-| O2 | data-model 5.3–5.5, 8.4; IO I5 | `event_count` includes duplicates, but replay is also said to change no read. `MergePolicy(event_count="rows")` counts physical rows (default); `"distinct_ids"` counts immutable event IDs. Field winners are idempotent under both policies. |
-| O3 | data-model 8.1 and 4.1 | The offload rule calls every field canonical JSON, but `error` is a string. `offload(error_encoding="json")` uses quoted JSON (default); `"raw"` measures the string's UTF-8 bytes. This is not an ingest assertion until settled. |
-| O4 | data-model 5.5, 6 | Cycles and multiple conflicting identities in a parent chain have no specified tree behavior. `depth` rejects cycles as a spec gap; callers must resolve conflicting identities before trace calculations. Merge itself groups by the full immutable identity. |
-
-| ID | Contract section | Choice and configuration |
-| --- | --- | --- |
-| O5 | data-model 9, greedy detail pricing | Detail maps have no traversal order when counts overlap. `PricingPolicy(detail_order="sorted")` defaults to lexicographic price keys; `"insertion"` uses the supplied row order. Rounding is half-up in both modes, but the contract does not distinguish rounding each detail/base component from rounding each whole input/output part. `rounding="per_component"` defaults to rounding each amount; `"per_part"` sums exact components first. Tests with disjoint counts and exact nanodollar amounts are policy-independent. |
-| O6 | data-model 9, model_pattern | Python and Rust regex engines differ. The default matcher accepts only the explicitly documented portable subset in `pattern_matches`; unsupported patterns raise instead of guessing. `choose_price` and `price_event` accept a caller-provided independently verified matcher. Compiled-size validation and the full Rust regex language are out of this core's scope. |
-| O7 | data-model 9, token counts | OTLP explicitly accepts integral floats; LangSmith is silent. `langsmith_usage(integral_floats=False)` defaults to integers only and offers the alternate setting. Counts outside UInt64 are dropped; a derived total overflowing UInt64 raises a spec gap rather than silently wrapping. |
-
-Pricing is per-event and uses supplied price-row snapshots. Cache refresh timing,
-price administration, and repricing replay are not implemented by this pure core.
-Rollups require already resolved unique rows per run ID and include all root-trace
-contributors; non-root sums apply the documented UUID-order cap and parent limit.
-
-## Live adapter choices (B-1 part 2)
-
-- **L1: missing OTLP ancestor time (data-model 5.5, 6).** The contracts
-  require placeholders and a derived dotted order, but do not assign a start
-  time to a missing OTLP parent. The live model defaults to the earliest
-  direct child's start time, shared by all siblings. `--missing-parent-time
-  current_child` exposes the alternative. Neither value is learned from SQL.
-- **G2 in the live runner (data-model 5.1, 5.5).** `--has-start langsmith`
-  retains the core's default; `--has-start all_starts` selects the documented
-  alternative. The default campaign reports the difference, not a silent pass.
-- **G1 in complete previews (data-model 4.1, 5.6, 8.1).** When the whole preview
-  is valid JSON, its key order and numeric spelling compare semantically, just
-  like inline payloads. Truncated previews and offload bytes remain exact;
-  generated threshold cases contain strings, avoiding number-spelling ambiguity.
-- **Error payload representation (data-model 4.1, 8.1).** The live runner
-  exposes the existing core choice with `--error-encoding json|raw`; `json`
-  remains the default. The campaign's synthetic error case passes that default.
-
-Adapter corrections found during bring-up are documented in the live findings;
-none changes the independent core's merge rule. In particular, an absent
-array's physical storage is `[]` with its `_set` flag zero, multipart numbering
-follows main-part arrival order (LangSmith 4.4), and native run detail may retain
-NULL OTLP dotted order (data-model 6 only promises derivation on trace and
-LangSmith reads).
-
-- **L2: aggregate empty/boundary choices (OpenAPI `StatsBucket`, `ThreadSummary`;
-  campaign G6).** Stats buckets use UTC epoch alignment and accept either omitted
-  or returned empty buckets. Empty error rates default to NULL (`stats` exposes
-  `empty_error_rate`). Thread `last_end_time` defaults to the maximum known end
-  over its turns; `threads(end_policy="last_turn")` exposes the other reading.
-  Neither the alignment/empty-bucket rule nor the last-end choice is completely
-  specified by those schemas. Exact R-7 quantiles above 8,192 values are refused,
-  since the contract promises a sample there and leaves the sampling hash open.
+Server-generated observations (timestamps, ids and leases) must be validated before
+adoption. A model passing against itself is not live evidence. Accepted policies that
+the server has not implemented are product divergences, never silently relaxed.
