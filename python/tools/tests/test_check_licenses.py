@@ -128,3 +128,106 @@ def test_every_pnpm_project_needs_installed_node_modules(tmp_path: Path) -> None
         (tmp_path / directory).mkdir(parents=True)
     with pytest.raises(checker.NotInstalledError, match="js/e2e/node_modules"):
         list(checker.pnpm_packages(tmp_path, "js-e2e", "js/e2e"))
+
+
+@pytest.mark.parametrize(("name", "license_id"), [("numpy", "0BSD"), ("Pillow", "MIT-CMU")])
+def test_test_only_exceptions_never_apply_to_runtime_or_other_packages(
+    name: str, license_id: str
+) -> None:
+    package = checker.Package
+    assert checker.check([package("python", name, "1", license_id, test_only=True)]) == []
+    for ecosystem, candidate, test_only in [
+        ("python", name, False),
+        ("python", "another-package", True),
+        ("rust", name, True),
+    ]:
+        assert checker.check([package(ecosystem, candidate, "1", license_id, test_only)])
+    assert checker.check([package("python", name, "1", "GPL-3.0-only", True)])
+
+
+@pytest.mark.parametrize("license_id", ["CDLA-Permissive-2.0", "CC-BY-4.0", "ODC-BY-1.0"])
+def test_data_licenses_are_not_code_exceptions(license_id: str) -> None:
+    assert not checker.allowed(license_id)
+    assert checker.check([checker.Package("python", "numpy", "1", license_id, True)])
+
+
+def write_scope_lock(tmp_path: Path, extra: str = "") -> Path:
+    (tmp_path / "pyproject.toml").write_text('[build-system]\nrequires = ["builder"]\n')
+    (tmp_path / "worker").mkdir()
+    (tmp_path / "worker/pyproject.toml").write_text('[project]\nname = "worker"\n')
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_text(
+        """
+[manifest.dependency-groups]
+test = [{name = "converter"}]
+dev = [{name = "lint"}]
+[[package]]
+name = "worker"
+version = "1"
+source = {editable = "worker"}
+dependencies = [{name = "http"}]
+"""
+        + extra
+        + """
+[[package]]
+name = "converter"
+version = "1"
+dependencies = [{name = "numpy"}, {name = "pillow"}, {name = "http"}]
+[[package]]
+name = "numpy"
+version = "2"
+[[package]]
+name = "pillow"
+version = "3"
+[[package]]
+name = "http"
+version = "1"
+[[package]]
+name = "lint"
+version = "1"
+"""
+    )
+    return lockfile
+
+
+def test_scope_includes_transitive_test_dependencies_but_excludes_shared_runtime(
+    tmp_path: Path,
+) -> None:
+    lockfile = write_scope_lock(tmp_path)
+    assert checker.test_only_packages(lockfile) == {
+        ("converter", "1"),
+        ("numpy", "2"),
+        ("pillow", "3"),
+    }
+
+
+@pytest.mark.parametrize("group", ["dev-dependencies.dev", "optional-dependencies"])
+def test_general_dev_and_optional_runtime_paths_override_test_scope(
+    tmp_path: Path, group: str
+) -> None:
+    section = (
+        "[package.dev-dependencies]"
+        if group == "dev-dependencies.dev"
+        else "[package.optional-dependencies]"
+    )
+    lockfile = write_scope_lock(tmp_path, section + '\ndev = [{name = "numpy"}]\n')
+    assert ("numpy", "2") not in checker.test_only_packages(lockfile)
+
+
+def test_build_dependency_cannot_receive_test_exception(tmp_path: Path) -> None:
+    lockfile = write_scope_lock(tmp_path)
+    with lockfile.open("a") as stream:
+        stream.write(
+            '\n[[package]]\nname = "builder"\nversion = "1"\ndependencies = [{name = "numpy"}]\n'
+        )
+    assert ("numpy", "2") not in checker.test_only_packages(lockfile)
+
+
+def test_missing_local_manifest_and_broken_graph_fail_closed(tmp_path: Path) -> None:
+    lockfile = write_scope_lock(tmp_path)
+    lockfile.write_text(lockfile.read_text().replace('{name = "numpy"}', '{name = "missing"}'))
+    with pytest.raises(ValueError, match="unresolved"):
+        checker.test_only_packages(lockfile)
+    (tmp_path / "worker/pyproject.toml").unlink()
+    with pytest.raises(FileNotFoundError):
+        checker.test_only_packages(lockfile)

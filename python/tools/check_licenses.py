@@ -3,7 +3,7 @@
 Usage: python tools/check_licenses.py <repository root>
 
 The policy is ADR 0009 (an allowlist of permissive licenses) plus the
-exceptions recorded in ADR 0011. Four package sets are checked:
+exceptions recorded in ADR 0011 and ADR 0018. Four package sets are checked:
 
 - Rust: every package with a source in `cargo metadata --locked` (its SPDX
   `license` field; a crate with only a license file fails).
@@ -25,6 +25,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,10 @@ PACKAGE_EXCEPTIONS = {
     ("ui", "isbot"): "Unlicense",
     ("python", "typing-extensions"): "PSF-2.0",
 }
+
+# ADR 0018: these are never global or shipped-code exceptions.
+TEST_PACKAGE_EXCEPTIONS = {"numpy": "0BSD", "pillow": "MIT-CMU"}
+TEST_ONLY_GROUPS = frozenset({"test", "e2e"})
 
 # Trove classifiers ("License :: OSI Approved :: <name>") and free-text
 # License fields seen in the lockfiles, mapped to SPDX ids. A license that is
@@ -181,6 +186,7 @@ class Package:
     name: str
     version: str
     license: str | None
+    test_only: bool = False
 
 
 def check(packages: Iterable[Package]) -> list[str]:
@@ -189,6 +195,8 @@ def check(packages: Iterable[Package]) -> list[str]:
     for package in packages:
         label = f"{package.ecosystem}: {package.name} {package.version}"
         exception = PACKAGE_EXCEPTIONS.get((package.ecosystem, normalize(package.name)))
+        if package.ecosystem == "python" and package.test_only:
+            exception = TEST_PACKAGE_EXCEPTIONS.get(normalize(package.name), exception)
         if package.license is None:
             problems.append(f"{label}: no SPDX license information")
             continue
@@ -215,12 +223,86 @@ def rust_packages(repo: Path) -> Iterator[Package]:
             yield Package("rust", package["name"], package["version"], package["license"])
 
 
-def python_packages() -> Iterator[Package]:
+def test_only_packages(lockfile: Path) -> set[tuple[str, str]]:
+    """Prove scope from uv's resolved graph, conservatively across all markers.
+
+    All versions/extras of a name share reachability: ambiguous resolutions can
+    deny an exception but cannot accidentally grant one. Missing graph edges or
+    local manifests fail closed, rather than trusting an installed package name.
+    """
+    lock = tomllib.loads(lockfile.read_text())
+    packages = lock["package"]
+    graph: dict[str, set[str]] = {}
+    test_roots: set[str] = set()
+    other_roots: set[str] = set()
+
+    def groups(entries: dict[str, list[dict[str, str]]]) -> None:
+        for group, dependencies in entries.items():
+            roots = test_roots if group in TEST_ONLY_GROUPS else other_roots
+            roots.update(normalize(dep["name"]) for dep in dependencies)
+
+    groups(lock.get("manifest", {}).get("dependency-groups", {}))
+    for package in packages:
+        name = normalize(package["name"])
+        edges = graph.setdefault(name, set())
+        edges.update(normalize(dep["name"]) for dep in package.get("dependencies", []))
+        for dependencies in package.get("optional-dependencies", {}).values():
+            edges.update(normalize(dep["name"]) for dep in dependencies)
+        groups(package.get("dev-dependencies", {}))
+        source = package.get("source", {})
+        local = next(
+            (source[key] for key in ("editable", "virtual", "directory") if key in source), None
+        )
+        if local is not None:
+            other_roots.add(name)
+            manifest = tomllib.loads((lockfile.parent / local / "pyproject.toml").read_text())
+            for requirement in manifest.get("build-system", {}).get("requires", []):
+                match = re.match(r"[A-Za-z0-9_.-]+", requirement)
+                if match is None:
+                    raise ValueError("invalid build-system requirement")
+                # Build requirements can be absent from uv.lock. If present,
+                # their entire graph must be excluded from the exception.
+                other_roots.add(normalize(match[0]))
+    # A virtual workspace root can declare build requirements too.
+    root = tomllib.loads(lockfile.with_name("pyproject.toml").read_text())
+    for requirement in root.get("build-system", {}).get("requires", []):
+        match = re.match(r"[A-Za-z0-9_.-]+", requirement)
+        if match is None:
+            raise ValueError("invalid build-system requirement")
+        other_roots.add(normalize(match[0]))
+
+    def closure(roots: set[str]) -> set[str]:
+        seen: set[str] = set()
+        pending = list(roots)
+        while pending:
+            name = pending.pop()
+            if name not in seen:
+                seen.add(name)
+                pending.extend(graph.get(name, set()))
+        return seen
+
+    # A malformed graph must not grant exceptions through missing dependencies.
+    if any(dep not in graph for edges in graph.values() for dep in edges):
+        raise ValueError("uv.lock contains an unresolved dependency")
+    if not test_roots <= graph.keys():
+        raise ValueError("uv.lock contains an unresolved test-group dependency")
+    names = closure(test_roots) - closure(other_roots)
+    return {(normalize(p["name"]), p["version"]) for p in packages if normalize(p["name"]) in names}
+
+
+def python_packages(lockfile: Path) -> Iterator[Package]:
+    test_only = test_only_packages(lockfile)
     for distribution in importlib.metadata.distributions():
         name = distribution.metadata["Name"]
         if normalize(name).startswith("orrery-"):
             continue
-        yield Package("python", name, distribution.version, python_license(distribution.metadata))
+        yield Package(
+            "python",
+            name,
+            distribution.version,
+            python_license(distribution.metadata),
+            (normalize(name), distribution.version) in test_only,
+        )
 
 
 class NotInstalledError(RuntimeError):
@@ -269,10 +351,10 @@ def main(argv: list[str]) -> int:
         return 2
     repo = Path(argv[1]).resolve()
     try:
-        packages = [*rust_packages(repo), *python_packages()]
+        packages = [*rust_packages(repo), *python_packages(repo / "python/uv.lock")]
         for ecosystem, directory in PNPM_PROJECTS:
             packages.extend(pnpm_packages(repo, ecosystem, directory))
-    except NotInstalledError as error:
+    except (NotInstalledError, OSError, ValueError, KeyError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     problems = check(packages)
@@ -286,7 +368,7 @@ def main(argv: list[str]) -> int:
         for ecosystem in ("rust", "python", *(label for label, _ in PNPM_PROJECTS))
     }
     summary = ", ".join(f"{count} {ecosystem}" for ecosystem, count in counts.items())
-    print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011)")
+    print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011, ADR 0018)")
     return 0
 
 
