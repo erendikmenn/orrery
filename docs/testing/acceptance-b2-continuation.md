@@ -1115,3 +1115,28 @@ The filesystem corruption test passed in `cargo test --workspace --locked`.
 `cargo test --workspace --locked`, `just registry`, and
 `uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
 No product finding.
+
+## Batch 40: independent archive/event identity readback
+
+Two live HTTP cases send batch and reordered multipart requests to a private
+real binary with its own blob root. A small test helper independently decodes
+the documented zstd/big-endian archive framing. Direct real ClickHouse reads
+then check every event ID against Python hashlib SHA-1 UUIDv5 and every sequence
+against the envelope base plus wire index. Multipart begins with a patch before
+its post. Both protocols preserve all four operations and final outputs.
+
+A repeated client x-request-id is echoed for correlation, while archive IDs
+remain distinct server UUIDv7s. Fake body request/event IDs and sequence values
+do not affect stored identity. The helper owns/reaps its process and uses
+HTTP 42104 / gRPC 42105; no new dependencies or product changes.
+
+Newly both-polarity P0 criteria (2; cumulative 177): ING-010, ING-053.
+These are HTTP/real-store assertion mappings; the inventory records BB and
+does not claim an independent replay campaign or all required-layer executions.
+P0: 54 positive-only, 18 negative-only, 289 both, 47 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k acceptance_client_request_id`: 2 passed, then 14 JavaScript passes.
+Python ruff check, ruff format --check, mypy, and `just registry`: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+160 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 572.
+No product finding.
