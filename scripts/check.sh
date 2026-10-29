@@ -32,6 +32,8 @@ install_deps() {
 
 lint() {
   require cargo uv pnpm
+  step "security: pinned actionlint and zizmor"
+  uv run --directory python --locked python tools/security_tools.py workflows
   step "rust: cargo fmt --check"
   cargo fmt --all --check
   step "rust: cargo clippy"
