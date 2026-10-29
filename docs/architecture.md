@@ -741,9 +741,20 @@ sequenceDiagram
   browser (Braintrust hit browser memory limits doing this client side).
   Rows, aggregates, the derived experiment status and their limits are
   specified in [data model section 11](contracts/data-model.md#11-datasets-examples-and-experiments).
-- orrery's runner (`POST /api/v1/experiments`) needs the job queue and the
-  eval worker; it answers 501 until they exist (next milestone), and
-  experiments come from the SDK's `evaluate()` meanwhile.
+- **orrery's runner (decided, [ADR 0017](adr/0017-orrery-s-experiment-runner.md)).**
+  `POST /api/v1/experiments` pins a dataset version, the target and its
+  evaluators' revisions, creates the experiment project and its runner
+  row, and keeps at most `max_concurrency` target jobs of the experiment
+  queued or leased: refills (at creation, at each target job's completion
+  or failure, and on the `worker` role's orchestration tick) take the next
+  (example, repetition) items from a cursor under the runner row's lock.
+  A target run has a deterministic id, starts at its job's first lease and
+  is written once its attempt's outcome is known (a transient failure
+  writes nothing; a target error is an errored run and a result). The
+  completion of a target job enqueues the experiment's evaluator jobs for
+  its run in the same transaction. The runner's state (`running`,
+  `finished`, `cancelled`) and progress come from its jobs; experiments
+  can be cancelled and their failed items retried.
 - **Target kinds (decided).** v1's runner has one target kind: an
   OpenAI-compatible chat target (a message template whose variables come
   from the example's inputs, a model, a provider credential and call

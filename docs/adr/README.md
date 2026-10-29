@@ -25,6 +25,7 @@ current design as a whole is described in
 | [0014](0014-worker-tokens-and-lease-bound-job-keys.md) | Worker tokens and lease-bound job keys | Accepted |
 | [0015](0015-local-mode-supervises-the-python-worker.md) | Local mode supervises the Python worker | Accepted |
 | [0016](0016-evaluator-revisions-rules-and-the-rule-scheduler.md) | Evaluator revisions, rules and the rule scheduler | Accepted |
+| [0017](0017-orrery-s-experiment-runner.md) | orrery's experiment runner | Accepted |
 
 ## Writing a new ADR
 
