@@ -4,6 +4,7 @@ evaluator errors, transient failures and dry runs end."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 from typing import Any
@@ -273,3 +274,27 @@ async def test_unicode_dry_run_results_fit_the_aggregate_completion_byte_limit()
     assert [entry["key"] for entry in result["feedback"]] == keys
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 65_536
     assert len(json.dumps(result).encode("utf-8")) <= 65_536
+
+
+async def test_rule_and_runner_evaluations_keep_distinct_provenance() -> None:
+    orrery = Orrery()
+    rule = leased(experiment_id="experiment")
+    runner = dataclasses.replace(
+        leased(rule_id=None, experiment_id="experiment"),
+        id="runner-job",
+        idempotency_key="experiment:experiment:run:x:evaluator:e1",
+    )
+    for job in (rule, runner, rule, runner):
+        await run(orrery, LLM('{"reasoning": "right", "correct": true}'), job)
+    first_rule, first_runner, retry_rule, retry_runner = orrery.feedback
+    assert first_rule["extra"]["job_id"] != first_runner["extra"]["job_id"]
+    assert first_rule["extra"] == retry_rule["extra"]
+    assert first_runner["extra"] == retry_runner["extra"]
+    assert first_rule["run_id"] == first_runner["run_id"] == RUN
+    assert first_rule["extra"]["evaluator"] == first_runner["extra"]["evaluator"]
+    assert first_rule["extra"]["trigger"] == "rule"
+    assert first_rule["extra"]["rule_id"] == "r1"
+    assert first_runner["extra"]["trigger"] == "runner"
+    assert "rule_id" not in first_runner["extra"]
+    assert first_runner["extra"]["experiment_id"] == "experiment"
+    assert first_rule["extra"]["experiment_id"] == "experiment"

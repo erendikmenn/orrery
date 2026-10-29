@@ -130,7 +130,9 @@ with distinct deterministic feedback IDs and their own
 idempotency keys and origin metadata. Direct attachments pin a revision;
 rules retain their own revision, filter, sampling and timing policy.
 Silently deduplicating them would discard one of those policies. Only
-direct evaluations count toward the runner's progress and completion.
+direct evaluations count toward the runner's progress and completion. Feedback
+source metadata records `trigger` (`rule`, `runner` or `manual`), `job_id`,
+the pinned evaluator ID/revision, and applicable `rule_id`/`experiment_id`.
 
 Runner ownership is explicit on jobs (`runner_owned`), not inferred from
 `rule_id IS NULL`: deleting a rule clears that foreign key on historical

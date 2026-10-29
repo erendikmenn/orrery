@@ -134,6 +134,13 @@ def _feedback_body(
     }
     if payload.get("rule_id"):
         extra["rule_id"] = payload["rule_id"]
+        extra["trigger"] = "rule"
+    elif payload.get("experiment_id"):
+        extra["trigger"] = "runner"
+    else:
+        extra["trigger"] = "manual"
+    if payload.get("experiment_id"):
+        extra["experiment_id"] = payload["experiment_id"]
     if result.is_error:
         extra["error"] = True
     body: dict[str, Any] = {
