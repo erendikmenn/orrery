@@ -1381,7 +1381,12 @@ JS SDK at the versions above and cover, against a real orrery:
    automatically requests attachments when the target accepts an
    `attachments` argument (there is no `include_attachments` keyword on
    `evaluate`); JS 0.11.2 uses `includeAttachments: true` and passes them
-   as the second target argument, `{attachments}`.
+   as the second target argument, `{attachments}`. Python's two-repetition
+   contract test uses `max_concurrency=1`: the pinned SDK shares a reader
+   between repetitions and rewinds it after each target; concurrent reads
+   can observe an exhausted stream. JS repetitions run concurrently. Both
+   tests download a 70 KiB attachment and verify target outputs and example
+   references through the SDK.
 11. JSON edge cases from both SDKs: a string with a lone surrogate (JS, cut
    by UTF-16 index) and a NUL character (Python) in run inputs, example
    inputs and metadata; the other operations of the same batch are stored,
