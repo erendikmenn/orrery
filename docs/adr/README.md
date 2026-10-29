@@ -20,6 +20,7 @@ current design as a whole is described in
 | [0009](0009-dependency-license-policy-and-private-first-repo.md) | Dependency license policy and a private-first repository | Accepted; open question decided by [0011](0011-license-exceptions-and-automated-license-checks.md) |
 | [0010](0010-checked-in-contracts.md) | Checked-in contracts for the LangSmith surface, the data model and the API | Accepted |
 | [0011](0011-license-exceptions-and-automated-license-checks.md) | License exceptions for isbot and typing_extensions, and automated license checks | Accepted |
+| [0012](0012-dataset-schemas-are-stored-not-enforced-yet.md) | Dataset schemas and transformations are stored, not enforced, for now | Accepted |
 
 ## Writing a new ADR
 

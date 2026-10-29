@@ -956,7 +956,8 @@ archives and stores them; the processes that serve the API serve both.
 ### 6.9 Datasets, examples and experiments
 
 - **Datasets** (Postgres): name, description, data type, optional input and
-  output JSON schemas.
+  output JSON schemas (stored, not enforced yet:
+  [ADR 0012](adr/0012-dataset-schemas-are-stored-not-enforced-yet.md)).
 - **Versions:** every write to a dataset bumps its version (a monotonic integer
   with a timestamp). Example rows are immutable revisions with
   `[version_from, version_to)`; reading "as of" version or time `V` selects the

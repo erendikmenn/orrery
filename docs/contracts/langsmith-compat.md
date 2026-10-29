@@ -783,6 +783,13 @@ Rules (the processes that serve the API serve these routes, `all` and
   counts the examples at the latest version, `session_count` the live
   experiments on the dataset and `last_session_start_time` is the newest
   of their start times.
+- **Schemas and transformations are stored, not enforced** (a divergence
+  from LangSmith, [ADR 0012](../adr/0012-dataset-schemas-are-stored-not-enforced-yet.md)):
+  examples are not checked against `inputs_schema_definition` and
+  `outputs_schema_definition`, a schema change does not check the
+  existing examples (LangSmith answers 400 naming those that do not
+  match), schemas are accepted on every `data_type`, and
+  `transformations` are never applied.
 - A name is 1 to 1,024 bytes without NUL. A body or query value that does
   not parse, an unknown `data_type`, or schemas that are not JSON objects
   are **422**; an unknown dataset id is **404**, a malformed one **422**

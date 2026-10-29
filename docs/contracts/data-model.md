@@ -863,7 +863,9 @@ experiment (as in LangSmith, which locates runs by the same fields).
 
 - **Dataset** (Postgres `datasets`): name (unique among the workspace's
   live datasets), description, `data_type` (`kv`, `llm`, `chat`), optional
-  input/output JSON schemas, LangSmith's `transformations` (kept as sent),
+  input/output JSON schemas and LangSmith's `transformations` (stored and
+  returned as sent, not enforced or applied yet:
+  [ADR 0012](../adr/0012-dataset-schemas-are-stored-not-enforced-yet.md)),
   metadata, `latest_version` (0 until the first example write). A delete
   is soft: the name is free again, experiments keep their link, and
   neither the dataset nor its examples are readable any more.
