@@ -218,3 +218,111 @@ a fresh master key on every invocation, so a credential test cannot reuse the
 default workspace's old wrapped key. The test now creates a fresh workspace
 before storing its fake credential. All 29 new ingest/limit/OTLP/dataset cases
 passed together after that correction, followed by all 12 JS SDK tests.
+
+## Final scope and remaining work
+
+This increment adds 62 runner-discovered cases: 14 Rust integration tests,
+33 live HTTP/SDK cases and 15 Python worker unit cases. Of these, 59 pass and
+3 are strict expected failures for B2-WRK-001. The registry now inventories
+1,272 tests. No runtime code or dependency changed.
+
+Assertion presence before and after this increment:
+
+| Priority | Total | Positive only before → after | Negative only before → after | Both before → after | None before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P0 | 408 | 143 → 145 | 59 → 59 | 96 → 112 | 110 → 92 |
+| P1 | 289 | 98 → 100 | 21 → 22 | 56 → 61 | 114 → 106 |
+
+**B-2 is not fully closed.** These are clause-presence counts, not completed
+criteria. Both polarities do not prove every clause or every Verify layer.
+The execution-evidence gate still reports all 408 P0 and 289 P1 criteria
+missing because no full campaign acceptance result set is submitted. Existing
+coverage and the new tests must not be relabeled as that stronger result.
+
+Not added here: exhaustive cross-tenant route families, black-box malformed
+HTTP/gRPC grammar, controlled-DNS/TLS cases, power-cut and restart durability,
+CLI replay/digest drills, load/soak limits, complete cost/feedback/experiment/
+evaluator/annotation behavior matrices, or all missing negative clauses.
+AQ-001 and RUN-001 are conditional pre-implementation placeholders; their
+features are now implemented, so this increment does not invent 501 assertions.
+
+The following eligible criteria still have **no mapped assertion** (this is
+not a complete missing-clause list; regenerate `just registry` and inspect
+`target/registry/matrix.json` for all single-polarity and missing-layer details):
+
+- **P0 (80)**: API-008, API-015, API-018, API-019, AQ-001, CFG-002, CFG-016, CFG-017, CFG-019, CMP-001, CMP-002, CMP-004, CMP-005, CMP-006, CMP-007, CMP-008, CMP-011, CMP-013, CMP-025, CMP-028, CMP-030, CMP-040, CMP-041, CMP-042, CMP-049, CMP-050, CMP-060, CMP-061, CMP-062, CMP-063, CMP-066, FAM-001, FAM-002, FAM-003, FAM-004, FAM-005, GOV-001, GOV-002, GOV-003, GOV-004, GOV-005, GOV-006, GOV-007, GOV-008, ING-003, ING-053, ING-058, LIM-002, LIM-003, LIM-004, LIM-005, LIM-006, LIM-007, LIM-008, LIM-009, LIM-011, LIM-013, LIM-039, LIM-040, LIM-042, LIM-043, MRG-001, OFF-010, OFF-013, OFF-017, OFF-018, OFF-020, OFF-022, OPS-003, OPS-013, OPS-014, OPS-019, OTLP-049, QUE-008, RUN-001, RUN-002, SEC-007, SEC-008, TEN-014, TEN-020.
+- **P1 (95)**: API-017, AQ-002, AQ-004, AQ-008, CFG-015, CMP-003, CMP-009, CMP-012, CMP-014, CMP-015, CMP-016, CMP-017, CMP-018, CMP-019, CMP-020, CMP-021, CMP-022, CMP-023, CMP-024, CMP-027, CMP-029, CMP-043, CMP-044, CMP-045, CMP-046, CMP-047, CMP-048, CMP-052, CMP-064, CMP-065, CMP-067, CST-022, DST-017, DST-020, DST-033, DST-037, DST-039, EVL-029, EXP-020, EXP-022, FAM-006, FBK-026, GOV-009, GOV-010, LIM-010, LIM-017, LIM-018, LIM-019, LIM-020, LIM-021, LIM-022, LIM-023, LIM-024, LIM-025, LIM-029, LIM-030, LIM-031, LIM-032, LIM-033, LIM-034, LIM-035, LIM-036, LIM-037, LIM-041, LIM-044, LIM-046, LIM-047, LIM-048, LIM-049, LIM-050, LIM-052, LLM-016, LLM-017, MRG-027, OFF-005, OFF-021, OFF-026, OFF-027, OFF-028, OFF-036, OFF-037, OFF-038, OFF-039, OPS-017, OTLP-013, QRY-033, QRY-043, QRY-044, QUE-010, QUE-025, SEC-009, SEC-011, THR-005, THR-008, WRK-026.
+
+### Decision-affected exclusions
+
+All 99 criterion IDs referenced as affected in `spec-gap-proposals.md`
+(including ranges), plus the F-GRANT/F-DEL families, were skipped. Existing
+assertions on them were not edited. These are the excluded IDs:
+
+- AQ-003, AQ-005, AQ-006, AQ-007.
+- BYK-002, BYK-008, BYK-012.
+- CST-001, CST-002, CST-003, CST-006, CST-008, CST-011, CST-015, CST-017, CST-018.
+- DST-018, DST-019.
+- EVL-006, EVL-007, EVL-015, EVL-016, EVL-017, EVL-019, EVL-027, EVL-028, EVL-030.
+- EXP-004, EXP-005, EXP-009, EXP-013, EXP-014.
+- FBK-002, FBK-003, FBK-007, FBK-022.
+- ING-040, ING-041.
+- LIM-014, LIM-015, LIM-016, LIM-051.
+- LLM-002.
+- MRG-002, MRG-003, MRG-004, MRG-012, MRG-013, MRG-014, MRG-017, MRG-018, MRG-019, MRG-021, MRG-023, MRG-024, MRG-025, MRG-026, MRG-031, MRG-033, MRG-034, MRG-039, MRG-040.
+- OFF-001, OFF-006.
+- QRY-009.
+- QUE-001, QUE-012, QUE-013, QUE-015, QUE-020, QUE-021, QUE-026.
+- RUN-003, RUN-004, RUN-005, RUN-006, RUN-007.
+- SEC-013.
+- STA-001, STA-002, STA-003, STA-004, STA-006, STA-009.
+- TEN-004, TEN-005, TEN-006, TEN-009, TEN-011, TEN-012, TEN-013, TEN-021.
+- THR-001, THR-002, THR-003, THR-004, THR-007.
+- WRK-008, WRK-009.
+
+### Verification record
+
+All commands below were run from this acceptance worktree. `deploy/.env`
+selects `COMPOSE_PROJECT_NAME=orrery-w2`, ClickHouse 42123/42000, Postgres
+42432, S3 42333, HTTP 42484/42485 and gRPC 42317/42318. Role-specific child
+servers use 42080/42081. No main-checkout build or write was performed.
+
+- `scripts/test-integration.sh --test-threads=2`: all 282 integration tests
+  passed against real ClickHouse, Postgres and SeaweedFS.
+- `scripts/e2e.sh e2e/tests/test_acceptance_ingest.py e2e/tests/test_acceptance_limits.py e2e/tests/test_acceptance_otlp.py e2e/tests/test_acceptance_datasets.py`:
+  29 passed, then all 12 existing JS SDK tests passed.
+- `scripts/e2e.sh e2e/tests/test_acceptance_roles.py`: 4 passed, then all
+  12 existing JS SDK tests passed; all four child binaries exited cleanly.
+- `uv run --directory python --locked pytest worker tools/tests/test_registry.py`:
+  143 passed, one existing Linux-only skip, three B2-WRK-001 expected failures.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked`: passed before Rust test commits (501
+  unit/doc tests; integration tests are deliberately ignored by that command).
+- `uv run --directory python --locked ruff check`, `uv run --directory python --locked ruff format --check`,
+  `uv run --directory python --locked mypy`, and relevant pytest package suites:
+  passed before Python test commits.
+- `just registry`: passed; the before/after table above comes from its reviewed
+  assertion inventory, not from test-name inference.
+
+- `just check`: passed after all test additions, including formatting, lint,
+  type checking, license/security audits, unit tests and Rust/UI builds.
+- Runner discovery was refreshed with these commands, all successful:
+
+  ```sh
+  cargo test --workspace --locked -- --list > target/registry-cargo-list.txt 2>&1
+  uv run --directory python --locked pytest --collect-only -q -o addopts='--import-mode=importlib --strict-markers' > target/registry-pytest-list.txt 2>&1
+  node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --test --test-name-pattern='^$' --test-reporter=tap js/e2e/tests/*.test.mjs > target/registry-node-list.txt 2>&1
+  pnpm --dir ui exec vitest list --json > target/registry-vitest-list.json
+  uv run --directory python --locked python -m tools.registry verify-discovery --cargo-list ../target/registry-cargo-list.txt --pytest-list ../target/registry-pytest-list.txt --node-list ../target/registry-node-list.txt --vitest-list ../target/registry-vitest-list.json
+  ```
+
+  The discovery audit passed: cargo 783, pytest 476, node 12, vitest 1.
+- `docker compose -p orrery-w2 -f deploy/docker-compose.yml down -v`:
+  removed the isolated stack and its volumes. Subsequent project-label checks
+  found no containers or volumes; `lsof` found no listeners on any of the ten
+  isolated database, S3, e2e or role-test ports. All started child servers were
+  terminated and reaped.
+- `git diff --check`: passed.
+
+No claim is made that the entire existing Python e2e suite was run; the exact
+selected files and the script's JS follow-up are listed above.

@@ -149,7 +149,12 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,210** runner-discovered cases in
+The counts in this section describe the baseline before campaign B-2. See
+[the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
+for its additions, findings, exclusions and before/after table; `just registry`
+always reports the current inventory.
+
+The pre-B-2 [existing-tests/](existing-tests/) baseline records **1,210** runner-discovered cases in
 the root test suites: 769 Rust, 428 pytest (including 49 e2e), 12 Node e2e and
 one UI test. The body review maps 847 tests and retains 363 with empty mappings.
 The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
