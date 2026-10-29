@@ -404,3 +404,29 @@ Validation:
 An initial collection command omitted the repository's importlib mode and
 encountered duplicate test module names; rerunning with that configured mode
 passed. No product finding in this batch.
+
+## Batch 14: tenant-scope compiler policy audit
+
+Three compile/refusal cases invoke the installed clippy-driver with the actual
+orrery-api clippy.toml and this worktree's built Rust dependencies. Each allowed
+parameter-only fixture emits metadata; each unapproved scope constructor fails
+with its exact disallowed-method diagnostic and no artifact; an explicit allow
+annotation compiles. This tests all three configured guards, not every handler's
+data flow. The audit skips explicitly if Clippy or built dependencies are absent;
+all three ran here. It uses no new dependency and never invokes nested Cargo.
+
+Newly both-polarity P0 criterion: TEN-014 (cumulative 100).
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 newly closed | P0 | 84 | 31 | 212 | 81 |
+| 100 newly closed | P1 | 100 | 22 | 61 | 106 |
+
+`uv run --directory python pytest tools/tests/test_acceptance_tenant_audit.py`:
+3 passed. `uv run --directory python ruff check`,
+`uv run --directory python ruff format --check`,
+`uv run --directory python mypy`: passed.
+`uv run --directory python pytest`: 400 passed, 1 platform skip,
+107 e2e deselected, 3 strict F-008 expected failures.
+Collection with importlib mode: 511 cases; `just registry`: passed.
+No product finding in this batch.
