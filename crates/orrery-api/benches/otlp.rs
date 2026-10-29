@@ -19,6 +19,10 @@
 //! cargo bench -p orrery-api --bench otlp
 //! ```
 //!
+//! With `ORRERY_BENCH_SINGLE_SPAN` set, each export carries one `chat`
+//! span instead, as an SDK's simple span processor sends them (one export
+//! per ended span): the cost of a request rather than of a span.
+//!
 //! Settings: `ORRERY_BENCH_CONCURRENCY` (`1,16,64`), `ORRERY_BENCH_REQUESTS`
 //! (exports per client, 20), `ORRERY_BENCH_SERVER_THREADS` (8),
 //! `ORRERY_BENCH_CLIENT_THREADS` (4). Connection: `ORRERY_CLICKHOUSE_*`,
@@ -127,35 +131,37 @@ struct Export {
     compressed: Bytes,
 }
 
-fn export(rng: &mut Rng) -> Export {
+fn export(rng: &mut Rng, single: bool) -> Export {
     let now = Timestamp::now();
     let mut spans = Vec::with_capacity(TRACES * 2);
-    for _ in 0..TRACES {
+    for _ in 0..(if single { 1 } else { TRACES }) {
         let (trace, root, child) = (trace_id(), span_id(), span_id());
         let input =
             json!([{"role": "user", "parts": [{"type": "text", "content": rng.text(512)}]}]);
         let output = json!([{"role": "assistant", "parts": [{"type": "text", "content": rng.text(512)}],
             "finish_reason": "stop"}]);
-        spans.push(span(
-            trace,
-            root,
-            None,
-            "invoke_agent helper",
-            now.saturating_add_micros(-2_000_000),
-            Some(now),
-            attributes(&[
-                ("gen_ai.operation.name", json!("invoke_agent")),
-                ("gen_ai.agent.name", json!("helper")),
-                (
-                    "gen_ai.conversation.id",
-                    json!(format!("conv-{}", rng.next() % 1000)),
-                ),
-            ]),
-        ));
+        if !single {
+            spans.push(span(
+                trace,
+                root,
+                None,
+                "invoke_agent helper",
+                now.saturating_add_micros(-2_000_000),
+                Some(now),
+                attributes(&[
+                    ("gen_ai.operation.name", json!("invoke_agent")),
+                    ("gen_ai.agent.name", json!("helper")),
+                    (
+                        "gen_ai.conversation.id",
+                        json!(format!("conv-{}", rng.next() % 1000)),
+                    ),
+                ]),
+            ));
+        }
         spans.push(span(
             trace,
             child,
-            Some(root),
+            (!single).then_some(root),
             "chat bench-model",
             now.saturating_add_micros(-1_500_000),
             Some(now),
@@ -339,7 +345,9 @@ fn main() {
         (ch, pg, archive, ingest, key, http_addr, grpc_addr)
     });
 
-    println!("## OTLP ingest (512 spans per export, gzip)\n");
+    let single = std::env::var_os("ORRERY_BENCH_SINGLE_SPAN").is_some();
+    let spans_per_export = if single { 1 } else { TRACES * 2 };
+    println!("## OTLP ingest ({spans_per_export} spans per export, gzip)\n");
     println!(
         "| Transport | Clients | Exports | Seconds | Exports/s | Spans/s | Message MB/s | Sent MB/s | p50 ms | p99 ms |"
     );
@@ -350,7 +358,7 @@ fn main() {
         for &clients_n in &concurrency {
             let exports: Arc<Vec<Export>> = Arc::new(
                 (0..clients_n * per_client)
-                    .map(|_| export(&mut rng))
+                    .map(|_| export(&mut rng, single))
                     .collect(),
             );
             let (url, name) = match transport {
@@ -387,7 +395,7 @@ fn main() {
                 "| {name} | {clients_n} | {} | {seconds:.2} | {:.1} | {:.0} | {:.1} | {:.1} | {:.1} | {:.1} |",
                 exports.len(),
                 exports.len() as f64 / seconds,
-                (exports.len() * TRACES * 2) as f64 / seconds,
+                (exports.len() * spans_per_export) as f64 / seconds,
                 message as f64 / seconds / 1e6,
                 sent as f64 / seconds / 1e6,
                 percentile(&latencies, 50.0).as_secs_f64() * 1e3,

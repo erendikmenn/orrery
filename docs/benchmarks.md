@@ -374,6 +374,39 @@ Two runs; their throughput differed by under 3 %. The second:
   once per request, which would bring OTLP events close to LangSmith's
   width; the raw archive keeps every value either way.
 
+### Single-span exports (2026-10-29)
+
+An SDK's simple span processor (and some agent frameworks) export each
+span as it ends: one request per span. `ORRERY_BENCH_SINGLE_SPAN=1` makes
+every export one `chat` span (with its attributes and messages, 1.6 KB of
+protobuf):
+
+```sh
+ORRERY_BENCH_SINGLE_SPAN=1 ORRERY_BENCH_CONCURRENCY=1,16,64,256 \
+  ORRERY_BENCH_REQUESTS=50 cargo bench -p orrery-api --bench otlp
+```
+
+One run, on the machine above while it was shared with other work (load
+average 6 to 11):
+
+| Transport | Clients | Exports | Spans/s | p50 ms | p99 ms |
+| --- | --- | --- | --- | --- | --- |
+| OTLP/HTTP protobuf | 1 | 50 | 92 | 10.5 | 36.1 |
+| OTLP/HTTP protobuf | 16 | 800 | 321 | 49.5 | 81.4 |
+| OTLP/HTTP protobuf | 64 | 3,200 | 688 | 89.5 | 175.7 |
+| OTLP/HTTP protobuf | 256 | 12,800 | 2,435 | 84.5 | 520.0 |
+| OTLP/gRPC | 1 | 50 | 94 | 10.7 | 14.0 |
+| OTLP/gRPC | 16 | 800 | 305 | 51.6 | 85.3 |
+| OTLP/gRPC | 64 | 3,200 | 775 | 69.6 | 177.1 |
+| OTLP/gRPC | 256 | 12,800 | 2,860 | 71.1 | 513.3 |
+
+- **A request costs about 10 ms alone and is acknowledged after its
+  group commits**, so throughput grows with concurrent exporters (about
+  2,400 to 2,900 spans/s at 256) while each waits 50 to 90 ms. One span
+  per request is 50 times slower per span than 512-span batches; the
+  batch span processor, which every SDK defaults to, is the setting to
+  recommend, and nothing in orrery needs to change for single-span
+  exporters at these rates.
 
 ## Query API over HTTP
 
