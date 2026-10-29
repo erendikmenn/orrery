@@ -356,8 +356,14 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
         .await
         .unwrap();
     replayer.shutdown().await;
-    assert_eq!(report.records, 18, "{report:?}");
-    assert_eq!(report.written, 17, "{report:?}");
+    assert_eq!(report.records, 26, "{report:?}");
+    assert_eq!(report.written, 18, "{report:?}");
+    assert_eq!(
+        report
+            .skipped
+            .get("feedback is materialized in companion records"),
+        Some(&7)
+    );
     assert_eq!(report.duplicates, 1, "{report:?}");
     assert!(report.failed.is_empty(), "{report:?}");
 
