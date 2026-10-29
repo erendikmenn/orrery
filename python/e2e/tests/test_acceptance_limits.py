@@ -67,6 +67,7 @@ def test_acceptance_request_id_boundary(orrery_endpoint: str, length: int) -> No
     with httpx.Client(base_url=orrery_endpoint, timeout=30) as http:
         response = http.get("/healthz", headers={"x-request-id": chosen})
         assert response.status_code == 200
+        assert response.text == "ok"
         returned = response.headers["x-request-id"]
         if length == 128:
             assert returned == chosen
@@ -81,6 +82,11 @@ def test_acceptance_credential_test_bounds_never_enqueue_invalid_work(
 ) -> None:
     """LIM-038/BYK-013: connection-test bounds through the real job admission API."""
     with httpx.Client(base_url=orrery_endpoint, timeout=30) as http:
+        workspace = http.post(
+            "/api/v1/workspaces", json={"name": ls.unique_project("acceptance-byok")}
+        )
+        assert workspace.status_code == 201
+        http.headers["x-workspace-id"] = workspace.json()["id"]
         credential = http.post(
             "/api/v1/provider-credentials",
             json={
