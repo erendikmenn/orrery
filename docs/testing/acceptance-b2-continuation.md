@@ -1058,3 +1058,30 @@ P1 remains 100/22/61/106.
 `cargo test --workspace --locked`, `just registry`, and
 `uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
 No product finding.
+
+## Batch 38: dependency refusal and public info
+
+Two new real-store fault tests verify healthy project readback, then close the
+metadata pool and evict the key cache. Native, LangSmith and OTLP HTTP all return
+503 with Retry-After and exact sanitized bodies; database names, URLs, host,
+SQL and pool error text are absent. A separate test confirms all three readiness
+checks are unavailable (closed metadata pool, reserved non-listening ClickHouse
+endpoint, a private blob root replaced with a file), yet `/langsmith/info`
+returns its identical capability body before and after ingest shutdown.
+
+The unavailable clients model dependency loss without stopping shared test
+containers. This batch does not claim the gRPC auth path, memory-budget
+exhaustion, or a concurrent shutdown storm. All fault resources are private,
+ports stay in range, the filesystem fault is removed, and stores are closed.
+
+Newly both-polarity P0 criteria (4; cumulative 172): TEN-010, API-004,
+API-012, ING-003. Positive controls are the valid healthy reads/capability body;
+negative controls are the shaped dependency refusals and unchanged public info.
+P0: 57 positive-only, 19 negative-only, 284 both, 48 none.
+P1 remains 100/22/61/106.
+`scripts/test-integration.sh acceptance_ --test-threads=4`: 47 passed, including
+both new cases. `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, `just registry`, and
+`uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
+No product finding.
