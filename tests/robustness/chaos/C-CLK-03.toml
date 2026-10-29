@@ -2,7 +2,7 @@ schema_version = 1
 id = "C-CLK-03"
 description = "orrery clock steps back 10 min, then forward 1 h, under load (H6 test clock; variant b: whole stack in a Lima VM with `date -s`)"
 expected_behavior = "`seq` stays increasing per process (hybrid clock bump); **probe H-01**: rule cursors are persisted at `now \u2212 grace`; after a backward step, runs received in the next 10 min carry `last_received_at` below both cursors and may never be scanned; after a forward step beyond the 120 s settle horizon, runs received before the step and visible after it may be skipped"
-topology = "T3"
+topology = "not implemented; scenario description records required topology"
 coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.

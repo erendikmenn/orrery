@@ -2,7 +2,7 @@ schema_version = 1
 id = "C-WK-06"
 description = "fake provider faults: latency above `ORRERY_LLM_TIMEOUT_MS` (504), 429 with `Retry-After: 30` (job deferred \u2265 30 s, \u2264 1 h), 500 (502, retried), 400 (422, error feedback, job `failed` without retry, ADR 0016), body > 8 MiB (502), redirect (outcome `redirected`, not followed), invalid JSON answer (evaluator error feedback), `json_schema` refusal (one JSON-mode retry)"
 expected_behavior = "each outcome visible in `orrery_llm_calls_total{caller,outcome}`, the job's `last_error`, the rule stats"
-topology = "T3"
+topology = "not implemented; scenario description records required topology"
 coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.

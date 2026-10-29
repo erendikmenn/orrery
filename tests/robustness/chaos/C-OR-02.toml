@@ -2,7 +2,7 @@ schema_version = 1
 id = "C-OR-02"
 description = "SIGKILL at **failpoints** (H5): `ingest.archive_done_insert_pending`, `ingest.insert_done_archive_pending`, `ingest.both_done_before_response`, `ingest.deferred_queue_nonempty` (H-03), `feedback.archived_before_insert`, `datasets.blobs_written_before_commit`, `scheduler.page_read_before_enqueue`, `queue.lease_locked_before_commit`, `proxy.provider_answered_before_settle`, `shutdown.flushing_buffers`, `replay.mid_workspace`"
 expected_behavior = "each point has its own expected outcome, e.g. archive done + insert pending: not acknowledged, archived, appears after replay only (I3 difference set); proxy answered before settle: bucket correction lost, reservation returned when the lease ends"
-topology = "T3"
+topology = "not implemented; scenario description records required topology"
 coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.

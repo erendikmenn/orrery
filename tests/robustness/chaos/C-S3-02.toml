@@ -2,7 +2,7 @@ schema_version = 1
 id = "C-S3-02"
 description = "Toxiproxy latency 1 s on S3"
 expected_behavior = "group commits slower, 429 when budgets fill, zero loss"
-topology = "T3"
+topology = "split roles, one ingest, S3, TCP store proxies"
 coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.

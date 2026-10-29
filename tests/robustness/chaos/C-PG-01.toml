@@ -2,7 +2,7 @@ schema_version = 1
 id = "C-PG-01"
 description = "`docker stop` Postgres 60 s"
 expected_behavior = "ingest with cached keys (10 s) and cached projects (60 s) continues; uncached key \u2192 503 never 401; a new project name \u2192 503; datasets, feedback configs, credentials \u2192 503; leases fail and workers back off; scheduler loses the advisory lock (`orrery_rule_scheduler_leader` 0)"
-topology = "T3"
+topology = "split roles, one ingest, S3, TCP store proxies"
 coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.

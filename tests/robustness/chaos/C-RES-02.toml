@@ -2,7 +2,7 @@ schema_version = 1
 id = "C-RES-02"
 description = "10,000 workspaces sending one request a minute"
 expected_behavior = "archive segments and writer groups per workspace; memory of per-workspace caches bounded"
-topology = "T3"
+topology = "not implemented; scenario description records required topology"
 coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
 recovery_deadline_s = 30
 # RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.

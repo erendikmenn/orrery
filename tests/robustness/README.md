@@ -6,7 +6,9 @@ The assigned worktree uses `COMPOSE_PROJECT_NAME=orrery-w5` and host ports
 45000–45999. Default campaign projects retain their separate 30000–39999 range.
 The runner owns only resources with its exact project label. Every run creates
 fresh databases, builds the current test images, and destroys its volumes.
-No product runtime code or provider calls are involved.
+No product runtime code or provider calls are involved. This overlay has one
+ingest process and is not the RB T3 topology: it has no Caddy, second ingest,
+separate metrics listener or pair of Python evaluator workers.
 
 ```sh
 scripts/robustness.sh C-CH-01 --seed 1
