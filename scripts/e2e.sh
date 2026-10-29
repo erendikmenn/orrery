@@ -20,8 +20,8 @@
 # credentials stored through the second; the tests store them in the fresh
 # workspace only, whose data keys are shredded when the suite ends.
 #
-# Tests that call an LLM read OPENROUTER_API_KEY from the environment and skip
-# cleanly when it is not set.
+# LLM tests use the shared OpenAI / Anthropic / OpenRouter fixture and skip
+# cleanly when all eligible keys are missing or exhausted (ADR 0008).
 #
 # Like scripts/test-integration.sh, it reads deploy/.env when present, so
 # changed compose ports and passwords reach the containers, orrery and the

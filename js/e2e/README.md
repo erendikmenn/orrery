@@ -10,7 +10,15 @@ pnpm --dir js/e2e install --frozen-lockfile
 ORRERY_E2E_ENDPOINT=http://127.0.0.1:8484 pnpm --dir js/e2e test
 ```
 
-They use Node's built-in test runner and nothing but the SDK. Every
+They use Node's built-in test runner and the SDK. Every
 `LANGSMITH_*` and `LANGCHAIN_*` variable is removed before the SDK loads
 (`tests/clean-env.mjs`), so a LangSmith key in your shell is never sent.
 Without `ORRERY_E2E_ENDPOINT` the tests are skipped.
+
+The LLM experiment uses the shared Python provider policy through
+`lib/providers.mjs`; it requires `uv` and the locked Python e2e environment.
+Selection is OpenAI, Anthropic, then OpenRouter, advancing only for explicit
+quota/credit exhaustion. Set `ORRERY_TEST_LLM_PROVIDER` to pin the provider and
+`ORRERY_TEST_MODEL` to override its model. Missing/exhausted providers skip the
+experiment; other failures remain failures. Public provider/model names are
+reported; API keys stay in the environment of the provider subprocess.
