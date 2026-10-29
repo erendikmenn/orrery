@@ -8,6 +8,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from orrery_oracle.model.canonical import dumps as canonical_dumps
 from orrery_oracle.report.render_html import render
 from orrery_oracle.report.trace_report import TraceReport, compare
 
@@ -149,7 +150,7 @@ def sample(name: str, seed: int, output: Path, origin: dict[str, Any]) -> dict[s
         commit=origin["commit"],
         spec_refs=(machine.spec, "data-model.md#84-raw-event-archive"),
     )
-    (directory / "trace-report.json").write_text(json.dumps(report.to_json(), indent=2) + "\n")
+    (directory / "trace-report.json").write_text(canonical_dumps(report.to_json()) + "\n")
     (directory / "trace-report.html").write_text(render(report))
     return {
         "machine": name,
