@@ -1359,8 +1359,11 @@ groups). Aging (ordering by `run_after` plus an offset per class) bounds
 that wait but lets a large experiment burst, once aged, delay new online
 jobs; weighted shares per class avoid both but complicate the lease. v1
 keeps strict classes, and the starvation is measured rather than
-designed away ([benchmarks](benchmarks.md)); a policy change is a new
-ADR backed by such measurements.
+designed away ([benchmarks](benchmarks.md#job-queue): an interactive
+backlog that outgrew 8 workers for 10 s held the same workspace's
+backfill jobs for 41 s, until it drained, while another workspace's
+backfill jobs were done within 0.3 s); a policy change is a new ADR
+backed by such measurements.
 
 ## 10. Evaluators
 

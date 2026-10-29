@@ -27,7 +27,11 @@ testing = []
 [dev-dependencies]
 orrery-meta = { workspace = true, features = ["testing"] }
 orrery-queue = { path = ".", features = ["testing"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[[bench]]
+name = "queue"
+harness = false
 
 [lints]
 workspace = true

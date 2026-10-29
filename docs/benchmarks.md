@@ -8,8 +8,9 @@ real ClickHouse, of LangSmith ingest over HTTP
 ([below](#cost-computation-at-ingest)), of token and cost rollups
 ([below](#token-and-cost-rollups)), of feedback reads
 ([below](#feedback)), of dataset and example reads
-([below](#datasets-and-examples)) and of experiment lists and
-comparisons ([below](#experiments)). They are a baseline for the physical
+([below](#datasets-and-examples)), of experiment lists and
+comparisons ([below](#experiments)) and of the job queue
+([below](#job-queue)). They are a baseline for the physical
 layout of [data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)
 and the write path of [architecture 5.1](architecture.md#51-langsmith-sdk-ingest),
 not a promise for other hardware: rerun them after changing the schema, the
@@ -879,3 +880,102 @@ about 70 records a second, one at a time, each record its own insert. It
 rebuilt the same 7,042 runs, with one event more than the original 7,464
 (a repeated event, which changes no merged field; not traced further).
 Parallel replay per workspace is a later optimization.
+
+## Job queue
+
+### How to run
+
+```sh
+just dev-up
+cargo bench -p orrery-queue --bench queue
+```
+
+The benchmark ([`benches/queue.rs`](../crates/orrery-queue/benches/queue.rs))
+runs workers as concurrent tasks of one process sharing one Postgres pool
+of 10 connections (the default `ORRERY_DATABASE_MAX_CONNECTIONS`), as the
+worker API of one `api` process does. Each worker leases one job at a
+time (`max_jobs` 1) and completes it at once, so the numbers are the
+queue's own cost per job (a lease and a completion, two transactions).
+Each scenario gets a fresh `orrery_it_<uuid>` database, dropped at the
+end. Settings: `ORRERY_BENCH_POOL` (10), `ORRERY_BENCH_THREADS` (8),
+`ORRERY_BENCH_SCENARIOS` (`1,2,3,4,5`).
+
+### Environment (2026-10-29)
+
+The machine of the runs above, Postgres 18.6 (`postgres:18-alpine`, the
+compose defaults), Rust 1.94.0, `bench` profile. The machine was shared
+with other work during these runs (load average about 5), and the
+throughput of repeated runs varied by up to 40 %; the shapes below held
+in every run.
+
+### Results
+
+**Throughput**: 20,000 jobs over 16 workspaces.
+
+| Workers | Seconds | Jobs/s | Lease p50 ms | Lease p99 ms | Complete p50 ms | Complete p99 ms | Empty leases while queued |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 14.8 | 1,350 | 2.9 | 9.1 | 2.0 | 5.4 | 0 |
+| 32 | 12.2 | 1,634 | 9.2 | 22.0 | 8.2 | 20.8 | 0 |
+| 128 | 15.1 | 1,327 | 39.3 | 369.9 | 37.8 | 429.2 | 0 |
+
+Across four runs: 730 to 1,350 jobs/s with 8 workers, 950 to 1,830 with
+32 and 990 to 1,630 with 128.
+
+**Two-tenant fairness**: workspace A enqueues 5,000 jobs, then B 200;
+32 workers. B's 200 jobs were done 0.31 s in, among the first 448
+completions: B had 45 % of the completions while it had jobs (46 % in
+another run; 50 % is an even split).
+
+**Single-tenant backlog**: 10,000 jobs in one workspace.
+
+| Workers | Jobs/s | Lease calls | Empty leases while queued | Lease p50 ms | Lease p99 ms |
+| --- | --- | --- | --- | --- | --- |
+| 32 | 986 | 10,000 | 0 | 12.4 | 43.3 |
+| 128 | 1,177 | 10,000 | 0 | 38.6 | 71.8 |
+
+**Rate-limited backlog**: workspace A holds 2,000 jobs limited to 120
+requests a minute (one credential), B 2,000 unlimited jobs; 32 workers
+long-poll 5 s and every job makes one LLM call's accounting (reserve,
+report usage) before it completes, for 20 s. A got 160 jobs: the bucket's
+120, then 2.0 a second, its refill rate. B's 2,000 were done after 2.6 s.
+Workers made 2,274 lease calls (114 a second, 114 of them empty, nearly
+all after B was done); lease p50 8 ms.
+
+**Strict priority**: 8 workers; one workspace holds 100 backfill jobs and
+an interactive backlog that a producer grows by 500 jobs every 100 ms or
+so for 10 s (42,000 in all, faster than the workers drain them), another
+workspace holds 100 backfill jobs. The first workspace's backfill jobs
+waited until its last interactive job was leased (41 s, none in the first
+10 s); the other workspace's were all done within 0.26 s.
+
+### Findings and decisions
+
+- **A throttled workspace held up the others** (found by this benchmark,
+  fixed before the runs above). Leases took the first group's jobs and came
+  back empty when its bucket was empty, and that group stayed first in the
+  round-robin: every lease deferred one of its jobs, and B's 2,000
+  unlimited jobs took the whole 20 s (206 done) behind A's 120/min
+  backlog. Leases now fall through to the next group, move throttled
+  groups to the back, and defer a throttled job's queued siblings on the
+  same buckets with it (up to 500): B is done in under 3 s and A gets
+  exactly its rate.
+- **No empty leases while jobs are queued**, from 8 to 128 workers, in
+  one workspace or many: only job rows are locked, with `SKIP LOCKED`, and
+  the group rows are bumped with `SKIP LOCKED` too.
+- **The pool is the limit.** Throughput stays at 1,000 to 1,800 jobs/s
+  from 8 to 128 workers while latency grows with the workers: with 10
+  connections, 128 workers queue for a connection (lease p50 39 ms, of
+  which the transaction is a few). One `api` process's queue ceiling is
+  far above what LLM-bound evaluation jobs need (a job takes seconds);
+  a deployment with many worker processes adds `api` processes or
+  connections.
+- **Fairness across workspaces is close to even** (45 to 46 % for the
+  smaller tenant against 50 %): the round-robin is by `last_leased_at`,
+  read without locking, so concurrent leases sometimes pick the same
+  group.
+- **Strict priority starves within a workspace, by design**
+  ([ADR 0004](adr/0004-postgres-for-metadata-and-the-job-queue.md), [architecture section 9](architecture.md#9-job-queue-rate-limiting-and-fairness)):
+  a workspace whose interactive or online work never runs out never runs
+  its backfills, while other workspaces' backfills are untouched. If that
+  matters later, architecture section 9 weighs aging against weighted
+  shares; either is a new ADR.
