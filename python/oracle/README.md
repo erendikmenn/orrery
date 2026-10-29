@@ -47,3 +47,11 @@ matrix/JUnit reports, and mutation drills remain for later campaign work. The
 normalized model snapshots in this demonstration are hand-authored; L0 wire bytes
 are retained but their decoding into snapshots is not yet verified. Unobserved
 layers stay `unchecked`, and a report with missing evidence cannot become `pass`.
+
+## Live tracing campaign
+
+The separately locked [live runner](live/README.md) drives real LangSmith and OTLP
+HTTP ingestion, probes storage read-only, and compares it with this model. See
+[coverage](live/COVERAGE.md), [findings and minimal repros](live/FINDINGS.md), and
+[verification](live/VERIFICATION.md). The live package does not import production
+code. Its dependencies and generated evidence stay inside `python/oracle`.
