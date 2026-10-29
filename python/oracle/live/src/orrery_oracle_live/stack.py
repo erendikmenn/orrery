@@ -1,0 +1,135 @@
+"""Disposable stack ownership; never operate on the developer's compose project."""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[5]
+STATE = ROOT / "python/oracle/.campaign"
+PROJECT = "orrery-oracle"
+PORTS = (38123, 39000, 35432, 38333, 38484, 34317)
+
+
+def environment() -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("ORRERY_", "AWS_", "COMPOSE_"))
+        and not any(word in key for word in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+    }
+    env.update(
+        {
+            "COMPOSE_PROJECT_NAME": PROJECT,
+            "ORRERY_CLICKHOUSE_HTTP_PORT": "38123",
+            "ORRERY_CLICKHOUSE_NATIVE_PORT": "39000",
+            "ORRERY_POSTGRES_PORT": "35432",
+            "ORRERY_S3_PORT": "38333",
+            "ORRERY_CLICKHOUSE_DB": "orrery",
+            "ORRERY_POSTGRES_DB": "orrery",
+            "ORRERY_CLICKHOUSE_URL": "http://127.0.0.1:38123",
+            "ORRERY_DATABASE_URL": "postgres://orrery:orrery-dev@127.0.0.1:35432/orrery",
+            "ORRERY_LISTEN": "127.0.0.1:38484",
+            "ORRERY_OTLP_GRPC_LISTEN": "127.0.0.1:34317",
+            "ORRERY_BLOB_URL": "file://" + str(STATE / "blobs"),
+            "ORRERY_AUTH": "local",
+            "ORRERY_ROLE": "all",
+            "ORRERY_LOG_FORMAT": "json",
+            "ORRERY_WRITER_FLUSH_INTERVAL_MS": "25",
+            "HOSTNAME": "oracle-campaign",
+        }
+    )
+    return env
+
+
+def compose(*args: str) -> None:
+    command = [
+        "docker",
+        "compose",
+        "--project-name",
+        PROJECT,
+        "--env-file",
+        "/dev/null",
+        "-f",
+        str(ROOT / "deploy/docker-compose.yml"),
+        *args,
+    ]
+    subprocess.run(command, cwd=ROOT, env=environment(), check=True)
+
+
+def start() -> None:
+    STATE.mkdir(parents=True, exist_ok=True)
+    if (STATE / "server.pid").exists():
+        raise RuntimeError("owned server PID exists; stop this stack first")
+    for port in PORTS:
+        if not 30000 <= port <= 39999:
+            raise RuntimeError("campaign port outside 3xxxx")
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", port))
+    compose("up", "-d", "--wait")
+    try:
+        with (STATE / "server.log").open("ab") as log:
+            child = subprocess.Popen(
+                [str(ROOT / "target/debug/orrery"), "--role", "all"],
+                cwd=ROOT,
+                env=environment(),
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
+        (STATE / "server.pid").write_text(str(child.pid))
+        with httpx.Client(trust_env=False) as client:
+            for _ in range(120):
+                if child.poll() is not None:
+                    raise RuntimeError("orrery exited; inspect campaign server log")
+                try:
+                    if client.get("http://127.0.0.1:38484/readyz").status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.5)
+            else:
+                raise RuntimeError("orrery readiness deadline exceeded")
+        (STATE / "stack.json").write_text(
+            json.dumps(
+                {
+                    "project": PROJECT,
+                    "pid": child.pid,
+                    "endpoint": "http://127.0.0.1:38484",
+                    "ports": PORTS,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+    except BaseException:
+        stop()
+        raise
+
+
+def stop() -> None:
+    pid_file = STATE / "server.pid"
+    if pid_file.exists():
+        pid = int(pid_file.read_text())
+        command = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        if command:
+            if not command.startswith(str(ROOT / "target/debug/orrery") + " "):
+                raise RuntimeError("PID ownership mismatch; refusing to signal")
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(60):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.5)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        pid_file.unlink()
+    compose("down", "-v", "--remove-orphans")
