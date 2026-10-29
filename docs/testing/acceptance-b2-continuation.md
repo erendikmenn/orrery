@@ -430,3 +430,34 @@ Newly both-polarity P0 criterion: TEN-014 (cumulative 100).
 107 e2e deselected, 3 strict F-008 expected failures.
 Collection with importlib mode: 511 cases; `just registry`: passed.
 No product finding in this batch.
+
+## Batch 15: decoding and memory boundaries
+
+Three unit cases and one real-store multipart case cover eight waiters on an
+exhausted budget, reservation recovery, the 8 MiB zstd window and its next
+representable 9 MiB value, and JSON depth 1,000 versus 1,001. The zstd frame
+header is inspected independently; unrestricted zstd decodes the rejected
+larger-window frame, so this tests the configured window policy rather than
+corrupt bytes. A 1,000-level object input reads back exactly, while the
+1,001-level operation is absent and its valid neighbor survives.
+
+Newly both-polarity P0 criteria (3; cumulative 103): LIM-007, LIM-008,
+LIM-011. Budget and zstd cases are unit evidence, not HTTP/gRPC mapping or
+sustained-load evidence. Nesting integration covers run inputs, not feedback
+or example payloads.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 15 (+103 cumulative) | P0 | 84 | 31 | 215 | 78 |
+| Batch 15 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-ingest --test acceptance_decode_limits`: 3 passed.
+`cargo test -p orrery-ingest --test acceptance_nesting -- --ignored`: 1 passed,
+isolated environment sourced.
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry`: passed.
+The full existing integration suite,
+`scripts/test-integration.sh --test-threads=2`, also passed **308 cases**;
+it started before this batch's nesting case was added, which was run separately.
+No product finding in these four cases.
