@@ -79,7 +79,7 @@ impl MetaError {
 impl From<sqlx::Error> for MetaError {
     fn from(err: sqlx::Error) -> Self {
         if let sqlx::Error::Database(db) = &err {
-            if matches!(db.code().as_deref(), Some("40001" | "40P01")) {
+            if matches!(db.code().as_deref(), Some("40001" | "40P01" | "55P03")) {
                 return Self::Unavailable(err);
             }
             let constraint = db.constraint().map(str::to_owned);

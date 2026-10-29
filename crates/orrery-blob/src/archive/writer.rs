@@ -554,6 +554,7 @@ mod tests {
                 seq_count: 1,
                 mapping_rules: 1,
                 rejected_feedback: Vec::new(),
+                feedback_materialized: false,
             },
             body: Bytes::copy_from_slice(body),
         }

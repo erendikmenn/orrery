@@ -34,6 +34,7 @@ mod error;
 mod evaluators;
 mod examples;
 mod feedback_configs;
+mod feedback_locks;
 mod json;
 mod leader;
 mod model_prices;
@@ -80,6 +81,7 @@ pub use feedback_configs::{
     FEEDBACK_CONFIG_IN_USE_CONSTRAINT, FeedbackConfigFilter, FeedbackConfigs,
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
 };
+pub use feedback_locks::lock_feedback_with;
 pub use leader::{LeaderLock, RULE_SCHEDULER_LOCK};
 pub use model_prices::{
     MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,

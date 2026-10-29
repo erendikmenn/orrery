@@ -282,16 +282,25 @@ fn newest(rows: &mut Vec<Feedback>) -> Option<Feedback> {
 /// error).
 fn locations(
     identities: Vec<crate::storage::StoredIdentity>,
-) -> HashMap<RunId, (ProjectId, Timestamp, bool)> {
-    let mut found: HashMap<RunId, (ProjectId, Timestamp, bool)> = HashMap::new();
+) -> HashMap<RunId, crate::storage::StoredIdentity> {
+    let rank = |stored: &crate::storage::StoredIdentity| {
+        let id = stored.identity;
+        orrery_core::run::identity_preference(
+            id.project_id,
+            id.trace_id,
+            id.run_id,
+            id.start_time,
+            stored.has_start,
+            stored.last_received_at,
+        )
+    };
+    let mut found: HashMap<RunId, crate::storage::StoredIdentity> = HashMap::new();
     for stored in identities {
-        let identity = stored.identity;
-        let entry = (identity.project_id, identity.start_time, stored.has_start);
-        match found.get(&identity.run_id) {
-            Some((_, _, true)) => {}
-            _ => {
-                found.insert(identity.run_id, entry);
-            }
+        if found
+            .get(&stored.identity.run_id)
+            .is_none_or(|kept| rank(&stored) > rank(kept))
+        {
+            found.insert(stored.identity.run_id, stored);
         }
     }
     found
@@ -323,6 +332,25 @@ impl ClickHouseStorage {
         rows.into_iter().map(FeedbackRow::into_feedback).collect()
     }
 
+    /// First retained filing, including tombstones hidden by ordinary FINAL
+    /// reads. New writers serialize IDs and preserve these fields forever.
+    async fn first_feedback(
+        &self,
+        scope: &WorkspaceScope,
+        ids: &[FeedbackId],
+    ) -> Result<Vec<Feedback>, StorageError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let rows = self.client.query_raw(&format!("SELECT {COLUMNS} FROM {TABLE} \
+            WHERE workspace_id = {{ws:UUID}} AND id IN {{ids:Array(UUID)}} \
+            ORDER BY created_at, version, toString(project_id), run_start_time, toString(run_id), toString(id) LIMIT 1 BY id"))
+            .param("ws",scope.workspace_id().to_string()).param("ids",ids)
+            .fetch_all::<FeedbackRow>().await.map_err(|e|classify(&e))?;
+        rows.into_iter().map(FeedbackRow::into_feedback).collect()
+    }
+
     /// Fills `project_id` of unfiled run feedback from the run's stored
     /// identity, for display.
     async fn resolve_projects(
@@ -343,7 +371,7 @@ impl ClickHouseStorage {
             entry.project_id = entry
                 .run_id
                 .and_then(|run| found.get(&run))
-                .map(|(project, _, _)| *project);
+                .map(|stored| stored.identity.project_id);
         }
         Ok(())
     }
@@ -382,19 +410,32 @@ impl ClickHouseStorage {
                 .map_err(|e| StorageError::Invalid(e.within(&format!("[{index}]"))))?;
         }
         let ids: Vec<FeedbackId> = entries.iter().map(|e| e.id).collect();
-        let mut filed: HashMap<FeedbackId, Feedback> = HashMap::new();
-        for row in self.current_feedback(scope, &ids).await? {
-            // The newest row's filing, when an id was filed twice.
-            if filed
-                .get(&row.id)
-                .is_none_or(|kept| kept.version < row.version)
-            {
-                filed.insert(row.id, row);
+        let mut filed: HashMap<FeedbackId, Feedback> = self
+            .first_feedback(scope, &ids)
+            .await?
+            .into_iter()
+            .map(|row| (row.id, row))
+            .collect();
+        let mut legacy: HashMap<FeedbackId, Feedback> = HashMap::new();
+        if entries.iter().any(|e| e.legacy_filing) {
+            for row in self.current_feedback(scope, &ids).await? {
+                if legacy
+                    .get(&row.id)
+                    .is_none_or(|kept| kept.version < row.version)
+                {
+                    legacy.insert(row.id, row);
+                }
             }
         }
         let runs: Vec<RunId> = entries
             .iter()
-            .filter(|e| !filed.contains_key(&e.id))
+            .filter(|e| {
+                if e.legacy_filing {
+                    !legacy.contains_key(&e.id)
+                } else {
+                    !filed.contains_key(&e.id)
+                }
+            })
             .filter_map(|e| e.run_id)
             .collect();
         let found = locations(self.run_identities(scope, &runs).await?);
@@ -404,6 +445,7 @@ impl ClickHouseStorage {
             .reserve(u32::try_from(entries.len()).unwrap_or(u32::MAX));
         let mut rows = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate() {
+            let legacy_filing = entry.legacy_filing;
             let (at, version) = entry.written.map_or_else(
                 || {
                     let version = block
@@ -414,7 +456,11 @@ impl ClickHouseStorage {
                 |stamp| (stamp.at, stamp.version),
             );
             let mut row = entry.into_feedback(at, version)?;
-            if let Some(current) = filed.get(&row.id) {
+            if let Some(current) = if legacy_filing {
+                legacy.get(&row.id)
+            } else {
+                filed.get(&row.id)
+            } {
                 // The row is rewritten under the same sort key and
                 // partition: its target, filing and creation are kept.
                 row.run_id = current.run_id;
@@ -422,16 +468,27 @@ impl ClickHouseStorage {
                 row.project_id = current.project_id;
                 row.run_start_time = current.run_start_time;
                 row.created_at = current.created_at;
+                if !legacy_filing {
+                    row.trace_id = current.trace_id;
+                    row.thread_id.clone_from(&current.thread_id);
+                }
                 row.modified_at = row.modified_at.max(current.created_at);
             } else if row.target == FeedbackTarget::Run {
-                if let Some((project, start, _)) = row.run_id.and_then(|run| found.get(&run)) {
-                    row.project_id = Some(*project);
-                    row.run_start_time = Some(*start);
+                if let Some(stored) = row.run_id.and_then(|run| found.get(&run)) {
+                    row.project_id = Some(stored.identity.project_id);
+                    row.run_start_time = Some(stored.identity.start_time);
+                    if !legacy_filing {
+                        row.trace_id = Some(stored.identity.trace_id);
+                    }
                 }
             } else {
                 row.run_start_time = None;
             }
-            filed.insert(row.id, row.clone());
+            if legacy_filing {
+                legacy.insert(row.id, row.clone());
+            } else {
+                filed.insert(row.id, row.clone());
+            }
             rows.push(row);
         }
         Ok(rows)

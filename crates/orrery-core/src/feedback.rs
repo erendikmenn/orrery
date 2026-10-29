@@ -279,6 +279,10 @@ pub struct NewFeedback {
     /// choose it.
     #[serde(skip)]
     pub written: Option<FeedbackStamp>,
+    /// Historical raw archive replay (mapping versions 1–3) ignored tombstones
+    /// during create filing. Internal only; clients cannot select this policy.
+    #[serde(skip)]
+    pub legacy_filing: bool,
 }
 
 /// The time and version of a feedback write.
@@ -316,6 +320,7 @@ impl NewFeedback {
             extra: None,
             is_error: false,
             written: None,
+            legacy_filing: false,
         }
     }
 
@@ -691,6 +696,16 @@ mod tests {
 
     fn id(n: u128) -> FeedbackId {
         FeedbackId::from_uuid(Uuid::from_u128(n))
+    }
+
+    #[test]
+    fn callers_cannot_select_historical_filing() {
+        let entry = NewFeedback::new(FeedbackId::new_v7(), "quality");
+        let mut wire = serde_json::to_value(&entry).unwrap();
+        assert!(wire.get("legacy_filing").is_none());
+        wire["legacy_filing"] = json!(true);
+        let decoded: NewFeedback = serde_json::from_value(wire).unwrap();
+        assert!(!decoded.legacy_filing);
     }
 
     #[test]

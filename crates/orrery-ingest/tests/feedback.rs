@@ -262,6 +262,14 @@ async fn single_changes_are_checked_archived_stored_and_replayed() {
         ArchiveProtocol::LangsmithFeedback,
         ArchiveProtocol::LangsmithFeedbackDelete,
     ];
+    let raw_feedback = expected
+        .iter()
+        .filter(|p| **p != ArchiveProtocol::OrreryFeedback)
+        .count();
+    expected.extend(std::iter::repeat_n(
+        ArchiveProtocol::OrreryFeedback,
+        raw_feedback,
+    ));
     expected.sort_by_key(|p| p.as_str());
     assert_eq!(protocols, expected);
 
@@ -278,6 +286,12 @@ async fn single_changes_are_checked_archived_stored_and_replayed() {
     );
     let report = second.replay_workspace(scope.workspace_id()).await.unwrap();
     assert_eq!(report.written, 11, "{report:?}");
+    assert_eq!(
+        report
+            .skipped
+            .get("feedback is materialized in companion records"),
+        Some(&7)
+    );
     assert!(report.failed.is_empty(), "{report:?}");
     for id in [first, summary.id, doomed.id, gone] {
         let original = h.ch.storage.get_feedback(&scope, id).await.unwrap();

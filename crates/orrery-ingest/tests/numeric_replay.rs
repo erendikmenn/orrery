@@ -112,7 +112,11 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
         records.extend(h.blob.read_archive_segment(&segment).await.unwrap());
     }
     assert_eq!(records.len(), 4);
-    assert!(records.iter().all(|r| r.envelope.mapping_rules == 3));
+    assert!(
+        records
+            .iter()
+            .all(|r| r.envelope.mapping_rules == orrery_ingest::pipeline::MAPPING_RULES)
+    );
     for (version, expected) in [(3, exact), (2, exact), (1, legacy)] {
         let fresh = TestClickHouse::create().await;
         let replay = Ingest::start(

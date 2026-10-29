@@ -107,6 +107,7 @@ impl Ingest {
             }),
             replay: true,
             rejected_feedback: envelope.rejected_feedback,
+            feedback_materialized: envelope.feedback_materialized,
         };
         match protocol {
             ArchiveProtocol::LangsmithMultipart => {
@@ -158,6 +159,7 @@ impl Ingest {
             seq_count: request.pinned_seq.map_or(0, |seq| seq.count),
             mapping_rules: request.mapping_rules,
             rejected_feedback: Vec::new(),
+            feedback_materialized: request.feedback_materialized,
         };
         let writer = FeedbackWriter::new(
             Arc::clone(&inner.stores.storage),

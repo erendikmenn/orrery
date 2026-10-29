@@ -74,10 +74,10 @@ then the item is marked
 the two leaves the item pending and a retry overwrites the same entries.
 Project and feedback-config checks reuse the held Postgres connection;
 config rows are share-locked in key order until the feedback write and
-item update complete. The writer uses the cross-process queue/item lock
-instead of its process-local stripe locks here: taking another connection,
-or waiting on a stripe held by an update waiting for a connection, could
-deadlock a saturated pool.
+item update complete. The writer also acquires the cross-process feedback-ID stripes on this
+same transaction (ADR 0025). Reusing the connection avoids exhausting a
+single-connection pool while keeping first-write identity stable across
+native, LangSmith, multipart and annotation writers.
 
 Optional copying runs after the review transaction commits. Its UUIDv5
 includes queue, item and destination dataset. A copy failure can leave a
