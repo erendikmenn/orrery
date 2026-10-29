@@ -29,7 +29,7 @@ from orrery_worker.evaluators.results import EvaluatorError, FeedbackResult, err
 from orrery_worker.evaluators.sandbox import run_code
 from orrery_worker.job_api import JobApi
 from orrery_worker.jobs import FatalError, JobError, RetryableError
-from orrery_worker.llm import ProviderRefusedError
+from orrery_worker.llm import LeaseEndedError, ProviderRefusedError
 from orrery_worker.tracing import EvaluatorTrace, TracingLLM, now
 
 if TYPE_CHECKING:
@@ -215,10 +215,46 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
 
     if error is not None:
         results = errors_for(evaluator.feedback_keys, error)
-    outputs = {"results": [result.preview() for result in results]} if results else None
-    trace_error = error.detail if error is not None else (str(transient) if transient else None)
-    posts, patches = trace.batch(outputs, trace_error)
-    await api.ingest(posts, patches)
+
+    async def write_results() -> list[str]:
+        return [
+            await api.feedback(
+                _feedback_body(result, target, evaluator_run, evaluator, payload, job.id)
+            )
+            for result in results
+        ]
+
+    ids: list[str] = []
+    try:
+        if not dry_run and (transient is None or error is not None):
+            try:
+                ids = await write_results()
+            except (EvaluatorError, FatalError) as rejection:
+                if isinstance(rejection, LeaseEndedError):
+                    raise
+                error = (
+                    rejection
+                    if isinstance(rejection, EvaluatorError)
+                    else EvaluatorError("orrery refused the evaluator's feedback", str(rejection))
+                )
+                # A rejected result invalidates the whole evaluation. These
+                # deterministic entries also replace any earlier successes.
+                results = errors_for(evaluator.feedback_keys, error)
+                ids = await write_results()
+            if error is None:
+                returned = {result.key for result in results}
+                for key in evaluator.feedback_keys:
+                    if key not in returned:
+                        await api.remove_feedback(job.idempotency_key, key)
+    except JobError as failure:
+        transient = failure
+        raise
+    finally:
+        # Trace the outcome after feedback validation, once per attempt.
+        outputs = {"results": [result.preview() for result in results]} if results else None
+        trace_error = error.detail if error is not None else (str(transient) if transient else None)
+        posts, patches = trace.batch(outputs, trace_error)
+        await api.ingest(posts, patches)
     if transient is not None and error is None:
         raise transient
 
@@ -228,20 +264,10 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
             "evaluator_run_id": evaluator_run,
             "feedback": [result.preview() for result in results],
         }
-    ids = [
-        await api.feedback(
-            _feedback_body(result, target, evaluator_run, evaluator, payload, job.id)
-        )
-        for result in results
-    ]
     if error is not None:
         log.info(
             "evaluator error",
             extra={"job_id": job.id, "error": error.public, "feedback": len(ids)},
         )
         raise FatalError(f"evaluator error: {error.public}")
-    returned = {result.key for result in results}
-    for key in evaluator.feedback_keys:
-        if key not in returned:
-            await api.remove_feedback(job.idempotency_key, key)
     return {"feedback_ids": ids, "evaluator_run_id": evaluator_run}

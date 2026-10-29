@@ -56,3 +56,37 @@ async def test_success_removes_error_feedback_for_unreturned_keys() -> None:
     assert set(orrery.live) == {"kept"}
     assert orrery.live["kept"]["score"] == 1
     assert not orrery.live["kept"]["extra"].get("error")
+
+
+class RejectingFeedbackOrrery(FeedbackOrrery):
+    def __init__(self) -> None:
+        super().__init__()
+        self.evaluator["feedback_keys"] = ["kept", "absent", "unwritten"]
+        self.evaluator["config"] = {
+            "source": "def evaluate(run, example):\n"
+            "    return {'results': [{'key': 'kept', 'score': 1}, "
+            "{'key': 'absent', 'score': 2}]}\n"
+        }
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if (
+            request.method == "POST"
+            and request.url.path == "/api/v1/feedback"
+            and json.loads(request.content).get("score") == 2
+        ):
+            return httpx.Response(400, json={"error": {"code": "invalid_request"}})
+        return super().handle(request)
+
+
+async def test_rejected_feedback_replaces_partial_successes_with_errors_for_every_key() -> None:
+    orrery = RejectingFeedbackOrrery()
+    with pytest.raises(FatalError, match="refused"):
+        await run(orrery, LLM(""), leased())
+    assert set(orrery.live) == {"kept", "absent", "unwritten"}
+    for entry in orrery.live.values():
+        assert entry["extra"]["error"] is True
+        assert entry.get("score") is None
+        assert entry.get("value") is None
+    [batch] = orrery.batches
+    assert batch["patch"][0]["outputs"]["outcome"] == "error"
+    assert "error" in batch["post"][-1]

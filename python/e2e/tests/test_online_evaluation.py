@@ -507,3 +507,46 @@ def test_manual_evaluator_retry_replaces_the_logical_outcome(
     assert not feedback["is_error"]
     assert _feedback(endpoint, key, target, "absent") == []
     api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+
+
+def test_rejected_feedback_replaces_every_partial_result(
+    auth_orrery: tuple[str, str, str],
+) -> None:
+    endpoint, key, _ = auth_orrery
+    client = _client(endpoint, key)
+    project = _project(endpoint, key, "partial-feedback")
+    suffix = uuid.uuid4().hex[:8]
+    keys = [f"partial_{part}_{suffix}" for part in ("a", "b", "unwritten")]
+    for feedback_key in keys:
+        api.put(
+            endpoint,
+            f"/feedback-configs/{feedback_key}",
+            {"config": {"type": "continuous", "min": 0, "max": 1}},
+            key=key,
+        )
+    evaluator = _code(
+        endpoint,
+        key,
+        "def evaluate(run, example):\n"
+        f"    return {{'results': [{{'key': {keys[0]!r}, 'score': 1}}, "
+        f"{{'key': {keys[1]!r}, 'score': 2}}]}}\n",
+        keys,
+    )
+    rule = _rule(endpoint, key, evaluator, target_kind="project", project_id=project["id"])
+    [target] = _trace(client, project["name"], {"partial": "ok"})
+    failed = _wait(
+        "the feedback rejection to fail the job",
+        lambda: next(
+            (j for j in _jobs(endpoint, key, rule["id"]) if j["status"] == "failed"), None
+        ),
+    )
+    assert failed["attempts"] == 1
+    for feedback_key in keys:
+        [entry] = _feedback(endpoint, key, target, feedback_key)
+        assert entry["is_error"]
+        assert entry["score"] is None
+        assert entry["value"] is None
+    root = api.get(endpoint, f"/runs/{failed['payload']['evaluator_run_id']}", key=key)
+    assert root["outputs"]["value"]["outcome"] == "error"
+    api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+    client.close()

@@ -90,7 +90,12 @@ instead. On success, the worker removes its deterministic feedback entries
 for declared keys absent from the new result before completing the job.
 The removal is retryable and idempotent; it never deletes another job's
 feedback. Thus a manual retry returning fewer keys cannot leave stale
-error feedback in aggregates.
+error feedback in aggregates. If feedback validation rejects any returned
+result, the worker replaces partial successes with deterministic error
+entries for every declared key before failing the job. The attempt trace
+and logical root outcome are emitted after this validation, so they report
+the rejection too. If the server also refuses error entries or is unreachable,
+that write failure remains visible rather than claiming reconciliation succeeded.
 
 **Retry traces.** The deterministic evaluator root represents orchestration,
 with its latest `outputs.outcome` (`success` or `error`) and results/error
