@@ -1378,6 +1378,14 @@ backed by such measurements.
   runs) or to a dataset (offline: applied to runs of every experiment on that
   dataset). A rule can be backfilled over a past time range at backfill
   priority.
+- **Decided** ([ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)):
+  evaluators are versioned (jobs name the revision they evaluate with),
+  prompts use `{{ path }}` variables, the judge's output schema maps
+  each property to a feedback key, evaluator errors are error feedback
+  and failed jobs, rules scan with a fresh and a settle cursor, one
+  scheduler leads under an advisory lock while a per-page
+  compare-and-set keeps concurrent ones correct, and backfills are
+  chunked, resumable and held back by the queue's depth.
 - **Evaluator executions are traced:** each execution is a run tree (an
   evaluator chain run with the LLM call as a child, carrying token usage) in
   the workspace's `evaluators` project, the same project the SDK's
