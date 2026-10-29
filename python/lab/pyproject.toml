@@ -1,0 +1,27 @@
+[project]
+name = "orrery-lab"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+test = [
+  "langsmith==0.14.13",
+  "opentelemetry-sdk==1.45.1",
+  "opentelemetry-exporter-otlp-proto-http==1.45.1",
+  "langchain==1.4.7",
+  "langchain-openai==1.7.3",
+  "langgraph==1.2.18",
+  "openai-agents==0.20.0",
+  "llama-index-core==0.14.25",
+  "llama-index-llms-openai-like==0.8.1",
+  "pydantic-ai-slim[openai]==2.0.0",
+  "smolagents[openai]==1.26.0",
+  "openinference-instrumentation-openai-agents==2.6.0",
+  "openinference-instrumentation-llama-index==4.6.1",
+  "openinference-instrumentation-smolagents==0.1.43",
+]
+

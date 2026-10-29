@@ -354,7 +354,7 @@ class NotInstalledError(RuntimeError):
 
 
 # The pnpm projects of the repository: (ecosystem label, directory).
-PNPM_PROJECTS = (("ui", "ui"), ("js-e2e", "js/e2e"))
+PNPM_PROJECTS = (("ui", "ui"), ("js-e2e", "js/e2e"), ("js-lab", "js/lab"))
 
 
 def pnpm_packages(repo: Path, ecosystem: str, directory: str) -> Iterator[Package]:
@@ -390,6 +390,13 @@ def ui_packages(repo: Path) -> Iterator[Package]:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "--python-lock":
+        packages = list(python_packages(Path(argv[2])))
+        problems = check(packages)
+        for problem in problems:
+            print(problem)
+        print(f"lab licenses: {len(packages)} distributions, {len(problems)} violations")
+        return int(bool(problems))
     if len(argv) != 2:
         print("usage: check_licenses.py <repository root>", file=sys.stderr)
         return 2
@@ -406,6 +413,26 @@ def main(argv: list[str]) -> int:
     except (NotInstalledError, OSError, ValueError, KeyError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    lab = repo / "python/lab"
+    if lab.is_dir():
+        result = subprocess.run(
+            [
+                "uv",
+                "run",
+                "--project",
+                str(lab),
+                "--group",
+                "test",
+                "--locked",
+                "python",
+                str(Path(__file__).resolve()),
+                "--python-lock",
+                str(lab / "uv.lock"),
+            ],
+            check=False,
+        )
+        if result.returncode:
+            return result.returncode
     problems = check(packages)
     for problem in problems:
         print(problem)

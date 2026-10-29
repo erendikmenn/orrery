@@ -24,6 +24,9 @@ install_deps() {
   require uv pnpm
   step "python: uv sync"
   uv sync --directory python --locked
+  step "lab: isolated test dependencies"
+  uv sync --project python/lab --locked --group test
+  pnpm --dir js/lab install --frozen-lockfile
   step "ui: pnpm install"
   pnpm --dir ui install --frozen-lockfile
   step "js e2e: pnpm install"
