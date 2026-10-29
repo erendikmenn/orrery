@@ -106,3 +106,25 @@ impl TestDatabase {
         admin.close().await;
     }
 }
+
+/// Injects a real SQL error at annotation review finalization. Only available
+/// with the testing feature, in a fresh per-test database.
+pub async fn interrupt_annotation_review(meta: &MetaStore, enabled: bool) {
+    let statements: &[&str] = if enabled {
+        &[
+            "CREATE FUNCTION refuse_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected review interruption'; END $$",
+            "CREATE TRIGGER refuse_review BEFORE UPDATE ON annotation_queue_items FOR EACH ROW EXECUTE FUNCTION refuse_review()",
+        ]
+    } else {
+        &[
+            "DROP TRIGGER refuse_review ON annotation_queue_items",
+            "DROP FUNCTION refuse_review()",
+        ]
+    };
+    for statement in statements {
+        sqlx::query(*statement)
+            .execute(meta.pool())
+            .await
+            .expect("configure review interruption");
+    }
+}

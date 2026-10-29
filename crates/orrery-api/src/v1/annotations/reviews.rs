@@ -4,7 +4,7 @@ use super::{items, settings};
 use crate::v1::extract::{ApiJson, path_id};
 use crate::{
     auth::Tenant,
-    datasets::write::{self, Draft, DraftCreate, Upload},
+    datasets::write::{self, DraftCreate, Upload},
     error::ApiError,
     state::AppState,
 };
@@ -55,6 +55,8 @@ pub struct Submission {
     scores: Vec<Answer>,
     #[serde(default)]
     add_to_dataset_id: Option<DatasetId>,
+    #[serde(default)]
+    add_to_dataset: bool,
 }
 
 impl Submission {
@@ -65,7 +67,9 @@ impl Submission {
         if self.scores.len() > 100 {
             return Err(ValidationError::new("scores", "must contain at most 100 keys").into());
         }
-        if self.status == "skipped" && (!self.scores.is_empty() || self.add_to_dataset_id.is_some())
+        if self.status == "skipped"
+            && (!self.scores.is_empty()
+                || (self.add_to_dataset || self.add_to_dataset_id.is_some()))
         {
             return Err(ValidationError::new(
                 "scores",
@@ -73,7 +77,8 @@ impl Submission {
             )
             .into());
         }
-        if self.add_to_dataset_id.is_some() && item.target.run_id.is_none() {
+        if (self.add_to_dataset || self.add_to_dataset_id.is_some()) && item.target.run_id.is_none()
+        {
             return Err(ValidationError::new(
                 "add_to_dataset_id",
                 "only run items can become examples",
@@ -199,57 +204,37 @@ fn entries(
         .collect()
 }
 
-/// Optional example copying runs after the review transaction commits,
-/// so it never acquires a second metadata connection while holding one.
-/// A retry uses the same id and accepts an already-created copy.
+/// Prepare and write a copy on the review transaction; no second connection.
 async fn copy_example(
     state: &AppState,
-    scope: &WorkspaceScope,
+    tx: &mut Transaction<'_>,
+    upload: &mut Upload,
     queue: AnnotationQueueId,
     item: &AnnotationItem,
     dataset: DatasetId,
 ) -> Result<(), ApiError> {
     let name = format!("annotation:{queue}:{}/example:{dataset}", item.id);
     let id = ExampleId::from_uuid(Uuid::new_v5(&JOB_OUTPUT_NAMESPACE, name.as_bytes()));
-    if state
-        .meta()
-        .examples()
-        .get(scope, dataset, id, 0, true)
-        .await?
-        .is_some()
-    {
-        return Ok(());
-    }
     let mut draft = DraftCreate::new(id);
     draft.source_run_id = item.target.run_id;
     draft.source_trace_id = item.target.trace_id;
     draft.use_source_run_io = true;
     let mut reservation = state.read_budget().reservation();
-    match write::commit(
-        state,
-        Upload::new(*scope),
-        vec![(dataset, vec![Draft::Create(draft)])],
-        &mut reservation,
+    let example = write::prepare_create(state, upload, dataset, draft, &mut reservation)
+        .await
+        .map_err(crate::datasets::Failure::api)?;
+    orrery_meta::Examples::write_with(
+        tx,
+        upload.scope(),
+        vec![orrery_meta::DatasetWrite {
+            dataset_id: dataset,
+            changes: vec![orrery_meta::ExampleChange::Create(example)],
+        }],
     )
     .await
-    {
-        Ok(_) => Ok(()),
-        Err(error) => {
-            // Another identical submission may have completed this copy.
-            if error.code == ErrorCode::Conflict
-                && state
-                    .meta()
-                    .examples()
-                    .get(scope, dataset, id, 0, true)
-                    .await?
-                    .is_some()
-            {
-                Ok(())
-            } else {
-                Err(error.api())
-            }
-        }
-    }
+    .map_err(crate::datasets::Failure::from)
+    .map_err(crate::datasets::Failure::api)?;
+    Ok(())
 }
 
 /// `POST /annotation-queues/{queue_id}/items/{item_id}/submit`.
@@ -261,26 +246,44 @@ pub async fn submit(
 ) -> Result<Response, ApiError> {
     let queue: AnnotationQueueId = path_id(&queue, "annotation queue")?;
     let item: AnnotationItemId = path_id(&item, "annotation item")?;
-    if let Some(dataset) = body.add_to_dataset_id
-        && state
-            .meta()
-            .datasets()
-            .get(tenant.scope(), dataset)
-            .await?
-            .is_none()
-    {
-        return Err(ApiError::not_found("dataset"));
+    let mut upload = Upload::new(*tenant.scope());
+    let mut commit_attempted = false;
+    let result = submit_with(
+        &state,
+        &tenant,
+        queue,
+        item,
+        body,
+        &mut upload,
+        &mut commit_attempted,
+    )
+    .await;
+    if result.is_err() && !commit_attempted {
+        upload.discard(&state).await;
     }
-    let reviewer = items::reviewer(&tenant, body.reviewer.clone())?;
-    let (mut tx, settings) = settings::locked(&state, tenant.scope(), queue).await?;
-    if let Some(dataset) = body.add_to_dataset_id
-        && !orrery_meta::Datasets::lock_live_with(&mut tx, tenant.scope(), dataset).await?
-    {
-        return Err(ApiError::not_found("dataset"));
-    }
+    result
+}
+
+async fn submit_with(
+    state: &AppState,
+    tenant: &Tenant,
+    queue: AnnotationQueueId,
+    item: AnnotationItemId,
+    body: Submission,
+    upload: &mut Upload,
+    commit_attempted: &mut bool,
+) -> Result<Response, ApiError> {
+    let reviewer = items::reviewer(tenant, body.reviewer.clone())?;
+    let (mut tx, settings) = settings::locked(state, tenant.scope(), queue).await?;
     let item = AnnotationQueues::item_with(&mut tx, tenant.scope(), queue, item)
         .await?
         .ok_or_else(|| ApiError::not_found("annotation item"))?;
+    if item.status != "pending" {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "the item was already submitted",
+        ));
+    }
     if !AnnotationQueues::can_review_with(&mut tx, tenant.scope(), queue, item.id, &reviewer)
         .await?
     {
@@ -290,6 +293,22 @@ pub async fn submit(
         ));
     }
     body.validate(&settings, &item)?;
+    let destination = if body.add_to_dataset || body.add_to_dataset_id.is_some() {
+        Some(
+            body.add_to_dataset_id
+                .or(settings.settings.default_dataset_id)
+                .ok_or_else(|| {
+                    ValidationError::new("add_to_dataset_id", "a destination dataset is required")
+                })?,
+        )
+    } else {
+        None
+    };
+    if let Some(dataset) = destination
+        && !orrery_meta::Datasets::lock_write_with(&mut tx, tenant.scope(), dataset).await?
+    {
+        return Err(ApiError::not_found("dataset"));
+    }
     body.validate_required_answers(&mut tx, tenant.scope(), &settings)
         .await?;
     let feedback = entries(
@@ -299,6 +318,9 @@ pub async fn submit(
         &super::caller(tenant.principal()),
         body.scores,
     )?;
+    if let Some(dataset) = destination {
+        copy_example(state, &mut tx, upload, queue, &item, dataset).await?;
+    }
     let feedback = state
         .feedback()
         .create_review(&mut tx, tenant.scope(), feedback)
@@ -313,10 +335,8 @@ pub async fn submit(
         &body.status,
     )
     .await?;
+    *commit_attempted = true;
     tx.commit().await.map_err(MetaError::from)?;
-    if let Some(dataset) = body.add_to_dataset_id {
-        copy_example(&state, tenant.scope(), queue, &item, dataset).await?;
-    }
     let feedback: Vec<_> = feedback
         .iter()
         .map(crate::v1::feedback::feedback_json)
