@@ -363,12 +363,12 @@ impl Scheduler {
         rule: &Rule,
         context: &Context,
         run: &RunSummary,
+        dataset: Option<(DatasetId, Option<i64>)>,
         priority: Priority,
     ) -> Result<Option<NewJob>, EvalError> {
         if !sampled(rule.id, run.id, rule.sampling_rate) {
             return Ok(None);
         }
-        let dataset = context.datasets.get(&run.project_id).copied();
         let target = TargetRun::of(run, dataset);
         let origin = JobOrigin {
             rule_id: Some(rule.id),
@@ -464,7 +464,13 @@ impl Scheduler {
             };
             let mut jobs = Vec::new();
             for run in &runs {
-                if let Some(job) = Self::job_for(rule, context, run, Self::online_priority(rule))? {
+                if let Some(job) = Self::job_for(
+                    rule,
+                    context,
+                    run,
+                    context.datasets.get(&run.project_id).copied(),
+                    Self::online_priority(rule),
+                )? {
                     jobs.push(job);
                 }
             }
@@ -509,6 +515,37 @@ impl Scheduler {
                 .next_experiment(&rule.scope(), dataset, current)
                 .await?),
         }
+    }
+
+    async fn backfill_jobs(
+        &self,
+        rule: &Rule,
+        context: &Context,
+        project: Option<ProjectId>,
+        runs: &[RunSummary],
+    ) -> Result<Vec<NewJob>, EvalError> {
+        let scope = rule.scope();
+        // Backfills visit every experiment, including those outside
+        // the bounded online scan. Resolve this page independently.
+        let projects: Vec<_> = project.into_iter().collect();
+        let datasets = self
+            .meta
+            .projects()
+            .experiment_datasets(&scope, &projects)
+            .await?;
+        let mut jobs = Vec::new();
+        for run in runs {
+            if let Some(job) = Self::job_for(
+                rule,
+                context,
+                run,
+                datasets.get(&run.project_id).copied(),
+                Priority::Backfill,
+            )? {
+                jobs.push(job);
+            }
+        }
+        Ok(jobs)
     }
 
     /// A page or two of `rule`'s running backfill, while its queued
@@ -561,12 +598,7 @@ impl Scheduler {
                     }
                 }
             };
-            let mut jobs = Vec::new();
-            for run in &runs {
-                if let Some(job) = Self::job_for(rule, context, run, Priority::Backfill)? {
-                    jobs.push(job);
-                }
-            }
+            let jobs = self.backfill_jobs(rule, context, project, &runs).await?;
             let scanned = u64::try_from(runs.len()).unwrap_or(0);
             let mut tx = self
                 .meta
