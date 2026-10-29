@@ -144,3 +144,20 @@ uv run --directory python --locked pytest worker/tests/test_acceptance_worker.py
 ```
 
 Result: 12 passed, 3 expected failures. Product code is unchanged.
+
+## Native HTTP limits
+
+Eleven live HTTP cases pass for LIM-001, LIM-026, LIM-038 and LIM-045:
+1,048,576-byte JSON accepted versus one byte more refused with no dataset
+created; list limits 1/200 accepted versus 0/201/-1/noninteger refused;
+128-character request IDs retained versus empty/129-character IDs replaced;
+and credential connection-test token limits admitted at 1/4,096 and refused
+at 0/4,097/wrong type without adding jobs. Accepted credential-test values reach
+the private-address egress refusal, so no upstream provider is contacted.
+Only each parameter case's actual polarity is mapped.
+
+```sh
+scripts/e2e.sh e2e/tests/test_acceptance_limits.py
+```
+
+Result: 11 passed, followed by all 12 existing JS tests passing.
