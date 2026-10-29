@@ -151,5 +151,29 @@ addition to its framing budget.
 Repro: `just security live -q security/test_limit_envelopes.py`.
 The test constructs the framing independently, tests 65,536 then 65,537,
 and reads all stores. Its strict expected failure checks the exact statuses
-and observed mutation categories; extra mutations fail normally. It expires
+and observed mutation categories; changes outside those categories fail normally. It expires
 2026-11-28. Product code is unchanged; coordinator decision is pending.
+
+## Tenant timing follow-up: no valid quiet window (2026-10-29)
+
+After this worktree's builds and tests stopped and `orrery-w4` was removed,
+three read-only host samples failed the campaign quiet-machine precheck:
+
+| UTC | One-minute load | Highest other-container CPU | Build processes |
+| --- | ---: | ---: | --- |
+| 19:14:50 | 7.33 | 34.98% (`orrery-w5-clickhouse-1`) | None |
+| 19:17:07 | 6.55 | 91.95% (`orrery-w5-clickhouse-1`) | cargo and rustc |
+| 19:17:54 | 9.05 | 31.46% (`orrery-w5-clickhouse-1`) | cargo and rustc |
+
+AC power was present throughout. The requirements are one-minute load below
+2, other Compose projects below 5% CPU, and idle builds. Several independent
+projects exceeded the CPU criterion, and load stayed above the threshold for
+the whole sampled window. No other implementer's processes or containers were
+changed. `caffeinate` and the timing comparison were not started because the
+precheck failed; there is no new timing evidence or latency finding.
+
+Reproduction of the observations: `os.getloadavg()`, `pmset -g batt`,
+`docker stats --no-stream --format '{{.Name}} {{.CPUPerc}}'`, and
+`ps -axo comm`. The full samples are retained in ignored
+`target/security/quiet-window.json`. The permanent `just security timing`
+comparison remains available for a coordinator-provided idle window.

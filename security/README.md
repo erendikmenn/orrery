@@ -14,7 +14,8 @@ the campaign; shared CI timing is not treated as evidence.
 | `just security real-llm` | One tiny OpenRouter worker sample; clean skip without `OPENROUTER_API_KEY`; honors `ORRERY_TEST_MODEL` |
 | `just security timing` | Existence-timing measurements; run only on an idle machine |
 | `just security zap` | Pinned ZAP baseline and reviewed allowlist, with separate strict expected findings |
-| `just security nightly` | Ordinary gate, timing, tiny real-provider sample and ZAP |
+| `just security limits` | Default-size and lowered LIM boundary probes, real-store Rust regressions and full wall-clock deadlines |
+| `just security nightly` | Ordinary gate, heavy limits, tiny real-provider sample and ZAP; timing remains separate |
 
 Extra arguments go to pytest, for example `just security live -k lim011 -rx`.
 The Rust credential regressions still run in the ordinary live lane. Plain
@@ -33,7 +34,9 @@ Compose project. This is the implementer's allocated port range, overriding
 the generic campaign guard's 30000–39999 range for this suite.
 
 The two regular server processes use 44484/44485 (HTTP) and 44317/44318
-(gRPC) by default. The crash-isolated depth fixture adds 10 to those ports.
+(gRPC) by default. Heavy fixtures reserve offsets +10, +20, +30, +40 and +60 from those ports.
+The fake proxy provider uses 44506, TLS/relay probes 44508–44512, and HTTP
+connection/header probes 44496–44497. Run lanes sequentially.
 The local fake provider uses 44486 and the read-only ZAP bridge uses 44487;
 both can be overridden with `ORRERY_SECURITY_PROVIDER_PORT` and
 `ORRERY_SECURITY_ZAP_PORT` within the checked range. The server children do
@@ -95,14 +98,17 @@ claim; this branch's implementation session did not run the timing campaign.
 
 ### Input limits, attachments and secret canary
 
-The HTTP lane exercises raw bodies at a configured 1 MiB and decoded bodies
-at 2 MiB with identity/gzip/zstd, on single runs, batches and both OTLP HTTP
-paths; native JSON at its default 1 MiB; 16 operations and 128 multipart parts;
-JSON depth 1,000/1,001; 16 KiB filters; and 512-character/compiled-size regex
-budgets. Refusals require the exact status and unchanged stores. Lowered ingest
-settings isolate each limit from larger resource caps; these are not volume
-measurements of the default 64/256 MiB ingest settings or the full 53-row LIM
-family. Existing body/decoder unit checks continue to run in `just check`.
+The ordinary HTTP lane covers request, field, query, dataset, worker and
+payload boundaries. `just security limits` adds the full 64/256 MiB bodies,
+100,000 operations, 800,000 parts, 20,000 examples, release-depth tests,
+resource pressure, default wall-clock deadlines and real-store component
+regressions. CI runs this lane on its nightly schedule. Exact status and
+persistent-store readback are the rejection oracle; documented clamping,
+truncation and group flushing use their respective outcomes.
+
+[LIMITS.md](LIMITS.md) maps all 53 criteria to permanent evidence and explicitly
+lists sub-limit gaps. It is an inventory, not a claim of complete LIM acceptance.
+B3-F005/F006/F007 preserve three reproducible discrepancies without product fixes.
 
 Signed URL checks cover tampering, wrong signature, expiry including the exact
 boundary, wrong workspace, traversal/double-slash/encoded-dot keys, wrong blob
@@ -160,7 +166,14 @@ out-of-date warning, remain in `scanner.log` and the raw report.
 
 See [FINDINGS.md](FINDINGS.md) for reproducible failures. Strict expected
 failures never satisfy P0 acceptance or the zero-open-finding exit gates.
-The coordinator still needs independent review, the idle timing run, Linux
-and release-build depth verification, and the broader X5 conformance/grammar
-fuzzing volume and complete LIM-family expansion. Controlled-DNS/TLS SSRF
+The coordinator still needs independent review, the idle timing run when a
+quiet window is available, the remaining sub-limit evidence in LIMITS.md, and
+the broader X5 conformance/grammar fuzzing volume. macOS release and Linux H8
+depth classification is recorded in FINDINGS.md. Controlled-DNS/TLS SSRF
 campaigns and full sink/supply-chain campaigns are not claimed by this suite.
+
+## Follow-up verification
+
+[VERIFICATION.md](VERIFICATION.md) records the release probes, exact commands,
+final checks and development corrections. [LIMITS.md](LIMITS.md) inventories
+LIM-001–053 without treating partial compound-criterion coverage as complete.
