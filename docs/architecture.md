@@ -1284,6 +1284,14 @@ admission checks, not a promise to enable cross-origin browser access with CORS.
 
 ## 8. BYOK credential encryption
 
+Credential creation/rotation, connection tests (including worker enqueue), and
+proxy secret use require a configured master key. Its absence is 503
+`unavailable`, with no `Retry-After`: restoration is operator-controlled. A
+stored credential whose data key is shredded or cannot be unwrapped is 422.
+Failure precedes secret writes, test-job enqueue and provider calls. Metadata
+reads and credential deletion remain available without the key.
+
+
 Provider credentials (for example an OpenRouter API key) are encrypted at rest
 with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)):
 

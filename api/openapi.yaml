@@ -66,7 +66,8 @@ info:
       field), 413 (a JSON body over 1 MiB), 415 (a body not declared as
       JSON, `application/json` or another `+json` type), 429 and 503 (the
       server is overloaded or a store is unavailable; retry after
-      `Retry-After` seconds), 500, and 501 with code `not_implemented` (an
+      `Retry-After` seconds; missing master-key configuration is 503
+      without Retry-After because recovery requires an operator), 500, and 501 with code `not_implemented` (an
       operation this server version does not implement yet, or a process
       whose role does not serve the API: `ingest`, `worker`). An id in the
       path that is not a UUID names no resource: 404. Messages name what is
@@ -2121,7 +2122,11 @@ paths:
       tags: [Provider credentials]
       operationId: createProviderCredential
       summary: Store a provider credential
-      description: The secret is encrypted at rest (AES-256-GCM envelope) and can never be read back.
+      description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
+        The secret is encrypted at rest (AES-256-GCM envelope) and can never be read back.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -2143,6 +2148,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
+        '422':
+          $ref: '#/components/responses/CredentialUnusable'
   /provider-credentials/{credential_id}:
     parameters:
       - $ref: '#/components/parameters/CredentialIdPath'
@@ -2166,6 +2175,10 @@ paths:
       tags: [Provider credentials]
       operationId: updateProviderCredential
       summary: Update or rotate a provider credential
+      description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
       requestBody:
         required: true
         content:
@@ -2187,6 +2200,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
+        '422':
+          $ref: '#/components/responses/CredentialUnusable'
     delete:
       tags: [Provider credentials]
       operationId: deleteProviderCredential
@@ -2216,6 +2233,9 @@ paths:
       operationId: testProviderCredential
       summary: Test a provider credential
       description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
         Makes one minimal chat completion with the stored secret, through
         the same egress path as the LLM proxy (docs/adr/0013: an address
         the egress policy refuses fails the test). With `through_worker`,
@@ -2251,6 +2271,10 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
+        '422':
+          $ref: '#/components/responses/CredentialUnusable'
   /api-keys:
     get:
       tags: [API keys]
@@ -2668,6 +2692,9 @@ paths:
       operationId: proxyChatCompletion
       summary: Call the job's LLM through orrery
       description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
         An OpenAI-compatible chat completion for a leased job
         (docs/adr/0013): use `<orrery>/api/v1/worker/llm` as an
         OpenAI-compatible client's base URL and the job key as its API key.
@@ -2737,6 +2764,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
 components:
   securitySchemes:
     ApiKey:
@@ -2877,6 +2906,18 @@ components:
         $ref: '#/components/schemas/Timestamp'
 
   responses:
+    ConfigurationUnavailable:
+      description: Missing master-key configuration (unavailable). No Retry-After is supplied; an operator must restore configuration.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CredentialUnusable:
+      description: The stored credential cannot be decrypted (for example a shredded data key or missing wrapping key).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     BadRequest:
       description: The request is malformed or invalid.
       content:
