@@ -280,3 +280,30 @@ passed 3 cases with the isolated environment sourced.
 `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked`, and `just registry` passed.
 No product finding in this batch.
+
+## Batch 10: queue locks, tenant scheduling and shutdown
+
+Three real-Postgres cases hold both a job row and its fairness-group row locked
+while eight workers lease the sixteen unlocked jobs in two waves. Every
+attempt is unique, no lease is empty while unlocked eligible work remains,
+and the locked job keeps null ownership/key fields and attempt zero. Group
+updates are skipped until unlock. A replenished interactive backlog cannot
+starve another tenant's four backfills or overwrite its same-key payloads.
+Closing the queue interrupts eight pending long polls and preserves unrelated
+queued work.
+
+Newly both-polarity P0 criteria (7; cumulative 69): QUE-002, QUE-003,
+QUE-004, QUE-005, QUE-006, QUE-011, QUE-018. These are bounded integration
+controls; the 128-worker load and randomized-property clauses remain separate.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 10 (+69 cumulative) | P0 | 97 | 44 | 181 | 86 |
+| Batch 10 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-queue --test acceptance_scheduling -- --ignored`
+passed 3 cases with the isolated environment sourced.
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry` passed.
+No product finding in this batch.
