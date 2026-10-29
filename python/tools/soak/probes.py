@@ -279,6 +279,8 @@ def info_probe(
                 row["status"] = request(ports["ORRERY_INGEST_PORT"], "/langsmith/info")[0]
             except Exception as error:
                 row["transport_error"] = type(error).__name__
+                if isinstance(error, OSError):
+                    row["errno"] = error.errno
             append_json(output / "info.jsonl", row)
             stop.wait(interval)
     except Exception:
