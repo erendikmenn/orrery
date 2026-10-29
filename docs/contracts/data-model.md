@@ -368,7 +368,9 @@ last-writer-wins). The merge key is compared lexicographically:
   monotonic); equal `seq` too (two processes) → greater `event_id` in byte
   order wins (tested). A later `event_time` beats a greater `seq` (tested).
 - **Commutative and idempotent:** any delivery order, any duplication, any
-  replay of the same events gives the same state, before and after
+  replay of the same events preserves merged customer values, identity and
+  event/receive-time extrema. `event_count` counts physical rows and may
+  increase when replay appends duplicates. This holds before and after
   ClickHouse's background merges (tested over all 24 orders of 4 events,
   before and after `OPTIMIZE ... FINAL`).
 - **One key, one content:** an `event_id` identifies immutable content, so
@@ -396,7 +398,8 @@ last-writer-wins). The merge key is compared lexicographically:
 - **Duplicates:** a retried request is a new request (`request_id`, `seq`,
   `event_id`) with the same values: the state does not change, `event_count`
   grows (tested). A replayed archive record is byte-identical (same
-  `event_id` and `seq`) and also changes nothing. `POST /runs` for a run with
+  `event_id` and `seq`); it preserves merged values and time extrema, but
+  increases `event_count` when appended again. `POST /runs` for a run with
   a start event already stored returns 409; batch endpoints drop duplicate
   creates and succeed ([langsmith-compat.md 2.4](langsmith-compat.md#24-status-codes-the-sdks-rely-on)).
   Correctness never depends on duplicate detection.
@@ -645,7 +648,11 @@ recorded `mapping_rules` version and the model prices as of its
 `received_at` ([section 9](#9-tokens-and-cost)). A replay that changes values (a mapping fix, new rules, repricing, a
 schema change) writes into fresh tables, which replace the live ones once
 the replay has caught up (dual-writing new ingest meanwhile); it never
-appends changed events next to the originals.
+appends changed events next to the originals. A fresh target counts only the
+physical rows delivered to that target; replaying into an existing target may
+increase `event_count` without changing merged values, identity or time extrema.
+Create-conflict handling may suppress particular duplicate rows; replay correctness
+does not require storage-level physical deduplication.
 
 ## 9. Tokens and cost
 

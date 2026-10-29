@@ -3394,6 +3394,7 @@ components:
           type: [number, 'null']
         event_count:
           type: integer
+          description: Physical event rows, including duplicates; replay may increase this count without changing merged values or time extrema.
         last_event_time:
           $ref: '#/components/schemas/NullableTimestamp'
         last_received_at:
