@@ -234,15 +234,18 @@ class _Recording(requests.adapters.HTTPAdapter):
 
 
 def test_a_client_whose_info_failed_uses_the_legacy_json_endpoints(orrery_endpoint: str) -> None:
-    session = requests.Session()
-    client = Client(api_url=ls.langsmith_url(orrery_endpoint), api_key=None, session=session)
-    # The client mounts its own transport for http://; the longest prefix
-    # wins, so only GET /info fails.
+    # The transports are mounted before the client exists: its tracing
+    # thread reads GET /info as soon as it starts, and a read that got
+    # through first would cache the real flags. The client then mounts its
+    # own transport for http://; the longest prefix wins, so only GET /info
+    # fails.
     base = ls.langsmith_url(orrery_endpoint)
+    session = requests.Session()
     session.mount(f"{base}/info", _Unreachable())
     recording = _Recording(base)
     for prefix in ("/examples", "/v1/platform"):
         session.mount(f"{base}{prefix}", recording)
+    client = Client(api_url=base, api_key=None, session=session, auto_batch_tracing=False)
     # The failure is cached for the client's life: no multipart flag.
     assert not (client.info.instance_flags or {}).get("dataset_examples_multipart_enabled")
     dataset = client.create_dataset(_unique("legacy"))
