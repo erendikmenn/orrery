@@ -1,0 +1,89 @@
+"""Scripted worker: HTTP only, no worker implementation import or LLM calls."""
+
+import os
+import re
+import subprocess
+import threading
+import time
+from typing import Any, cast
+
+from ..stack import ROOT, environment
+from .common import Context
+
+_LOCK = threading.Lock()
+_LEASES: dict[str, dict[str, Any]] = {}
+
+
+def provision() -> None:
+    if "ORACLE_WORKER_TOKEN" in os.environ:
+        return
+    with _LOCK:
+        if "ORACLE_WORKER_TOKEN" in os.environ:
+            return
+        # Capture directly into the environment: never expose token output to reports.
+        os.environ["ORACLE_WORKER_TOKEN"] = subprocess.run(
+            [
+                str(ROOT / "target/debug/orrery"),
+                "admin",
+                "create-worker-token",
+                "--name",
+                "oracle-script",
+            ],
+            cwd=ROOT,
+            env=environment(),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        if (
+            len(re.findall(r"orrw_[a-zA-Z0-9]+_[a-zA-Z0-9_-]+", os.environ["ORACLE_WORKER_TOKEN"]))
+            != 1
+        ):
+            os.environ.pop("ORACLE_WORKER_TOKEN", None)
+            raise RuntimeError("worker token command did not return exactly one token")
+        os.environ["ORACLE_WORKER_TOKEN"] = cast(
+            re.Match[str],
+            re.search(r"orrw_[a-zA-Z0-9]+_[a-zA-Z0-9_-]+", os.environ["ORACLE_WORKER_TOKEN"]),
+        ).group(0)
+
+
+def lease(c: Context, identity: str) -> dict[str, Any]:
+    provision()
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        with _LOCK:
+            if identity in _LEASES:
+                return _LEASES.pop(identity)
+            rows = c.request(
+                "POST",
+                "/api/v1/worker/jobs/lease",
+                {
+                    "worker_id": "oracle-script",
+                    "kinds": ["evaluate_run"],
+                    "max_jobs": 32,
+                    "wait_seconds": 0,
+                    "lease_seconds": 60,
+                },
+                role="ORACLE_WORKER_TOKEN",
+            )["jobs"]
+            for row in rows:
+                _LEASES[row["id"]] = row
+                # Shared broker owns all lease slots until process exit.
+                c.secrets.discard(row["secret_role"])
+            if identity in _LEASES:
+                return _LEASES.pop(identity)
+        time.sleep(0.05)
+    c.check("eligible job leased within 8 seconds", True, False, 11)
+    raise AssertionError("unreachable")
+
+
+def call(
+    c: Context, job: dict[str, Any], action: str, body: dict[str, Any], status: int = 200
+) -> Any:
+    return c.request(
+        "POST",
+        f"/api/v1/worker/jobs/{job['id']}/{action}",
+        {"worker_id": "oracle-script", "attempt": job["attempts"], **body},
+        role="ORACLE_WORKER_TOKEN",
+        status=status,
+    )
