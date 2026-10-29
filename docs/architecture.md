@@ -1494,6 +1494,12 @@ backed by such measurements.
   **Open question:** network isolation for the v1 subprocess on Linux
   (namespaces/seccomp) and the timeline for the stronger sandbox.
 
+Evaluator retries keep attempt errors on separate child runs. The logical
+root's `outputs.outcome` records the latest evaluator outcome together with
+its results; its trace status records orchestration completion. This avoids
+leaving a successful retry with an un-clearable error from an earlier
+attempt (ADR 0016).
+
 ## 11. API surface
 
 ### 11.1 orrery API

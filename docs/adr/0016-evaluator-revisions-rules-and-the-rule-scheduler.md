@@ -88,6 +88,16 @@ unavailable) are retried; on the job's last attempt they are written as
 error feedback too. A dry run reports evaluator errors in its result
 instead.
 
+**Retry traces.** The deterministic evaluator root represents orchestration,
+with its latest `outputs.outcome` (`success` or `error`) and results/error
+replaced together on each attempt. Each attempt is a separate child run;
+its `error` records failure permanently. The root never writes an `error`
+field: null-ignoring run merges cannot clear it on automatic or manual
+retry. Its trace status describes completion of orchestration; the job
+status and `outputs.outcome` describe the evaluator's result. Historical
+roots written before this correction retain their original error under
+the append-only merge contract; this change does not rewrite that history.
+
 **Rules and cursors.** A rule evaluates runs that ended (status `success`
 or `error`), match its filter (`is_root = true` when it has none) and
 were not written by a job (`extra.metadata.orrery_job_id`), sampled by

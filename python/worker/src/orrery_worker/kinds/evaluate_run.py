@@ -164,11 +164,14 @@ async def _evaluate_run(ctx: JobContext) -> dict[str, Any]:
     target: dict[str, Any] = payload["run"]
     evaluator_run = str(payload["evaluator_run_id"])
     dry_run = bool(payload.get("dry_run"))
-    started = job.first_leased_at or now()
+    attempt_started = now()
+    started = job.first_leased_at or attempt_started
 
     evaluator = await _evaluator(api, payload["evaluator"])
     trace = EvaluatorTrace(
         run_id=evaluator_run,
+        attempt=job.attempt,
+        attempt_started=attempt_started,
         name=evaluator.name,
         started=started.astimezone(datetime.UTC),
         project=str(payload.get("evaluators_project") or "evaluators"),

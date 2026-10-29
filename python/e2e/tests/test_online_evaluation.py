@@ -457,3 +457,50 @@ def test_a_worker_killed_mid_job_is_requeued_and_its_feedback_written_once(
     assert entries[0]["id"] == str(expected)
     assert entries[0]["source_run_id"] == job["result"]["evaluator_run_id"]
     api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+
+
+def test_manual_evaluator_retry_replaces_the_logical_outcome(
+    auth_orrery: tuple[str, str, str],
+) -> None:
+    endpoint, key, _ = auth_orrery
+    client = _client(endpoint, key)
+    project = _project(endpoint, key, "retry-outcome")
+    evaluator = _code(
+        endpoint,
+        key,
+        "def evaluate(run, example):\n"
+        "    if run['outputs']['answer'] == 'fail':\n"
+        "        raise ValueError('attempt failed')\n"
+        "    return {'key': 'recovered', 'score': 1}\n",
+        ["recovered"],
+    )
+    rule = _rule(endpoint, key, evaluator, target_kind="project", project_id=project["id"])
+    [target] = _trace(client, project["name"], {"retry": "fail"})
+    failed = _wait(
+        "the failed evaluator job",
+        lambda: next(
+            (j for j in _jobs(endpoint, key, rule["id"]) if j["status"] == "failed"), None
+        ),
+    )
+    root_id = failed["payload"]["evaluator_run_id"]
+    first = api.get(endpoint, f"/runs/{root_id}", key=key)
+    assert first["outputs"]["value"]["outcome"] == "error"
+    client.update_run(target, outputs={"answer": "ok"})
+    client.flush()
+    _wait(
+        "the updated target",
+        lambda: api.get(endpoint, f"/runs/{target}", key=key)["outputs"]["value"]["answer"] == "ok",
+    )
+    api.post(endpoint, f"/jobs/{failed['id']}/retry", {}, key=key)
+    _wait(
+        "the successful retry",
+        lambda: api.get(endpoint, f"/jobs/{failed['id']}", key=key)["status"] == "succeeded",
+    )
+    root = api.get(endpoint, f"/runs/{root_id}", key=key)
+    assert root["status"] == "success"
+    assert root["outputs"]["value"]["outcome"] == "success"
+    assert "error" not in root["outputs"]["value"]
+    [feedback] = _feedback(endpoint, key, target, "recovered")
+    assert feedback["score"] == 1
+    assert not feedback["is_error"]
+    api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
