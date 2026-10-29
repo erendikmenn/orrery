@@ -1185,3 +1185,26 @@ P1 remains 100/22/61/106.
 `cargo test --workspace --locked`, `just registry`, and
 `uv run --directory python pytest tools/tests/test_registry.py`: passed (27 registry tests).
 No product finding.
+
+## Batch 43: log framing with client control characters
+
+New JSON/text process cases send newline, carriage-return, ANSI and fake-JSON
+strings in run/project/dataset names, metadata keys/values and tags, plus a
+fake-JSON request-ID header. Accepted values read back exactly. Evaluator names
+with controls are refused without changing the evaluator list. After shutdown,
+every JSON line parses with a timestamp and every text line retains its
+standard timestamp/level prefix; neither stream contains raw CR/ANSI bytes or
+an injected record. Created projects and datasets are deleted.
+
+Initial fixture correction: project/dataset names permit controls except NUL,
+while evaluator names reject controls. The test now checks each documented
+surface behavior rather than requiring the evaluator policy everywhere.
+No product finding.
+
+Newly both-polarity P0 criterion (1; cumulative 181): OPS-019.
+P0: 53 positive-only, 18 negative-only, 293 both, 44 none.
+P1 remains 100/22/61/106.
+`scripts/e2e.sh -k acceptance_client_control_characters`: 2 passed, then 14 JavaScript passes.
+Python ruff check, ruff format --check, mypy, and `just registry`: passed.
+`uv run --directory python pytest`: 408 passed, 1 platform skip,
+164 e2e deselected, 3 strict F-008 expected failures. Importlib collection: 576.
