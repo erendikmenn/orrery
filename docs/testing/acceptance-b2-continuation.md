@@ -1303,3 +1303,21 @@ Python ruff check, ruff format --check, mypy and `just registry`: passed.
 `uv run --directory python pytest`: 411 passed, 1 platform skip,
 168 e2e deselected, 5 strict expected failures. Importlib collection: 585.
 No product finding.
+
+## Batch 48: structured proxy log content
+
+A real local provider call through a leased job yields one JSON proxy log with
+the exact job ID, status, token counts and a nonnegative decimal latency.
+Persisted job usage agrees. Every captured trace-level record excludes the
+prompt, completion, provider-secret canary, worker token and job key.
+The provider task is aborted/joined and fixture databases dropped.
+
+Newly both-polarity P0 criterion (1; cumulative 190): LLM-015.
+P0: 51 positive-only, 17 negative-only, 302 both, 38 none.
+P1 remains 100/22/61/106.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry`: passed.
+`scripts/test-integration.sh acceptance_proxy_logs`: 1 passed.
+An initial fixture assumed numeric JSON for u128 latency; tracing emits a
+decimal string. The corrected assertion parses that string without changing
+the product or inventing a numeric-wire requirement. No product finding.
