@@ -94,3 +94,24 @@ After the ingest additions:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | P0 | 408 | 143 | 59 | 106 | 100 |
 | P1 | 289 | 99 | 22 | 58 | 110 |
+
+## Queue lifecycle model
+
+`crates/orrery-queue/tests/acceptance_model.rs` passes 12 deterministic seeds
+of 96 operations each against real Postgres (1,152 operations plus final
+completion checks). An independent five-state model predicts lease, heartbeat,
+retryable/nonretryable failure, cancellation, manual retry, expiry/reaping and
+wrong-worker completion. Every step reads the stored row, lease hash presence,
+reservation, holder and expiry, and checks every previously issued job key.
+Refused operations preserve the entire row. Final success cannot be overwritten,
+retried or cancelled. Every operation is exercised more than 100 times.
+
+The seed and step identify a reproducible failure. No new dependency was added;
+this is seeded integration coverage, not a claim of a shrinking property-test
+framework, load, or wall-clock boundary verification. Explicit test helpers
+make only this test's rows eligible or expired.
+
+```sh
+set -a; source deploy/.env; set +a
+cargo test --workspace --locked --test acceptance_model -- --ignored
+```
