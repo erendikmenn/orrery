@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import json
 import sys
 import tarfile
 from pathlib import Path
@@ -47,6 +48,39 @@ def test_archive_symlink_is_not_extracted() -> None:
     bundle = archive(symlink=True)
     with pytest.raises(ValueError, match="regular file"):
         security_tools.verified_binary(bundle, hashlib.sha256(bundle).hexdigest(), "scanner")
+
+
+def test_standalone_binary_is_verified_on_every_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "release-binary"
+    source.write_bytes(b"synthetic binary")
+    manifest = tmp_path / "tools.json"
+    host = f"{security_tools.platform.system()}-{security_tools.platform.machine()}"
+    manifest.write_text(
+        json.dumps(
+            {
+                "scanner": {
+                    "platforms": {
+                        host: {
+                            "url": source.as_uri(),
+                            "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                            "format": "binary",
+                        }
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(security_tools, "MANIFEST", manifest)
+    monkeypatch.setattr(security_tools, "CACHE", tmp_path / "cache")
+    executable = security_tools.tool("scanner")
+    assert executable.read_bytes() == source.read_bytes()
+    assert executable.stat().st_mode & 0o700 == 0o700
+    assert list(executable.parent.iterdir()) == [executable]
+    executable.write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        security_tools.tool("scanner")
 
 
 def test_scanner_environment_does_not_inherit_credentials(monkeypatch: pytest.MonkeyPatch) -> None:

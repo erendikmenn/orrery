@@ -16,7 +16,8 @@ and CI; unsupported platforms fail explicitly.
 
 Downloads and executables stay in ignored `target/security-tools/`. Every use
 checks the archive checksum and verifies the cached executable against the
-archive member. There is no system installation, compiler build or container
+archive member, or checks the executable's checksum for standalone downloads.
+There is no system installation, compiler build or container
 image. Updates require reviewing the upstream release/license and changing
 the version, URL and digest together. Download, integrity and tool failures
 fail the gate. Provider, application and GitHub credentials are removed from
@@ -96,38 +97,71 @@ advisories, yanked releases, forbidden crates and wildcard dependencies.
 Local path dependencies may omit versions. Duplicate crate versions warn:
 multiple semver generations are expected in independent upstream dependency
 graphs, and duplication by itself does not establish a security defect.
-There are no advisory ignores. Tool/download/query failures, malformed reports,
+Cargo-deny has no advisory ignores. Tool/download/query failures, malformed reports,
 missing summaries and inconsistent exit statuses fail the gate.
 
 The existing MIT-licensed pnpm 12.15.0, pinned in both `packageManager` fields,
 audits `ui/` and `js/e2e/`, including development dependencies. Every advisory
 severity is reported without blocking; registry/query failures still block.
-This establishes the requested JavaScript advisory baseline without silently
-performing dependency upgrades. Promotion of a severity to a blocking policy
-is a separate reviewed change. No audit command runs automatic fixes.
+OSV findings for those same lockfiles now block as described below; pnpm remains
+an additional registry report. No audit command runs automatic fixes.
 
-**Python audit remains blocked, not clean:** adding pip-audit 2.10.1 failed
-the existing license gate because its dependency chain
-`cyclonedx-python-lib -> py-serializable -> defusedxml 0.7.1` requires PSF-2.0.
-[pip-audit's dependency declaration](https://github.com/pypa/pip-audit/blob/v2.10.1/pyproject.toml)
-requires CycloneDX >=5; even that oldest supported generation requires
-defusedxml. The [defusedxml license](https://github.com/tiran/defusedxml/blob/v0.7.1/LICENSE)
-is outside ADR 0009's allowlist, and ADR 0011's PSF exception applies only to
-typing_extensions. The attempted dependency addition was removed. A reviewed,
-package-specific license exception is required before pip-audit can be added;
-no scanner downgrade, dependency omission or license-policy bypass is used.
-The audit command always emits a `blocked-license-policy` Python record, so a
-successful Rust/JS gate cannot be mistaken for a completed Python audit.
-The intended Python policy is report-only advisories with operational failures
-blocking, matching JavaScript; this is not implemented yet.
+### OSV lockfile gate
+
+`just audit` and the audit step of `just lint` run Google's external
+[OSV-Scanner 2.7.0](https://github.com/google/osv-scanner/releases/tag/v2.7.0),
+whose [Apache-2.0 license](https://github.com/google/osv-scanner/blob/v2.7.0/LICENSE)
+was verified at that tag. The committed binary SHA-256 pins for macOS arm64 and
+Linux x86_64 match both GitHub release metadata and the release's
+`osv-scanner_SHA256SUMS`. The same downloader used for gitleaks verifies the
+binary on every use. Only one executable copy is cached, avoiding an extra
+53 MiB download copy. It is not a Python, Rust or Node project dependency.
+pip-audit and its dependencies remain absent; no license exception was added.
+
+One invocation explicitly scans `python/uv.lock`, both pnpm lockfiles
+(`ui/` and `js/e2e/`), and both Cargo lockfiles (root and `harness/`). This
+includes locked development and transitive dependencies. No recursive source
+walk, dependency installation/resolution, call analysis or build-script
+execution is requested. OSV queries the live public vulnerability database;
+dependency names and versions are sent to that service. No offline database
+download is needed in CI. The fixed `osv-scanner.toml` overrides directory-local
+configs and contains no suppressions or package overrides.
+
+All OSV vulnerabilities block regardless of severity or fix availability,
+matching cargo-deny's vulnerability policy. Exit codes other than 0/1, malformed
+output, missing/duplicate/unexpected lockfile results, empty package sets and
+inconsistent result/exit statuses also block. `--all-packages` provides positive
+evidence that every required input was scanned; each report lists its package
+count. `--all-vulns` and disabled call analysis prevent reachability filtering.
+License checks remain exclusively with `check_licenses.py`.
+
+There is one exact false-positive classification, reviewed 2026-10-29:
+`crates.io / block-buffer / 0.10.4 / GHSA-qwgh-2vcv-g2f7`. The
+[maintainer's advisory](https://github.com/RustCrypto/utils/security/advisories/GHSA-qwgh-2vcv-g2f7)
+states `>=0.11.0,<0.12.1`, whereas the
+[OSV import](https://osv.dev/vulnerability/GHSA-qwgh-2vcv-g2f7) incorrectly starts
+at version 0. The [0.10.4 implementation](https://github.com/RustCrypto/utils/blob/block-buffer-v0.10.4/block-buffer/src/lib.rs)
+stores the cursor separately from the buffer, unlike the affected inline
+cursor implementation. The wrapper reports this tuple as `not_affected`;
+the scanner still returns it, and no package or advisory is globally ignored.
+Other versions and other advisories still block, with regression tests for
+both cases. Remove this classification when OSV corrects its affected range.
+
+The execution regression test calls the real checksum-verified OSV binary on
+copies of all five lockfiles, using a tiny temporary offline database with a
+synthetic Python advisory. It requires the entire audit gate to fail, then
+removes that advisory and requires success with all five inputs represented.
+Only the unrelated cargo-deny/pnpm commands are stubbed in that test. OSV
+queries require no network in the test after the initial binary download.
 
 Reduced machine-readable reports are rewritten under ignored
 `target/security-reports/` and printed in CI: check counts, advisory IDs,
 package names and severities, without raw source snippets or registry errors.
-Prior reports are deleted before each invocation. No additional CI artifact
-Action or container is needed. On macOS arm64, warm Rust/JS auditing measured
-2.88 seconds (3.64 seconds including the cargo-deny binary download with an
-already populated RustSec cache). Warm tree/history scanning took 1.56 seconds;
-workflow linting took 0.19 seconds. The four scanner binaries, archives and
-RustSec database occupy 84 MiB. These are local measurements, not Linux CI
+OSV's `osv.json` also records scanned sources and the exact false-positive
+classification. Prior reports (including the retired blocked Python record)
+are deleted before each invocation. No additional CI artifact Action or
+container is needed. On macOS arm64, warm auditing measured 4.68 seconds,
+versus 2.88 seconds before OSV (about 1.8 seconds added). Warm tree/history
+scanning took 1.56 seconds; workflow linting took 0.19 seconds. The five scanner
+binaries, archives and RustSec database occupy 137 MiB. These are local measurements, not Linux CI
 benchmarks; initial network/database population depends on runner connectivity.

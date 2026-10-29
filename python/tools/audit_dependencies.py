@@ -1,4 +1,4 @@
-"""Gate Rust advisories/bans and report JavaScript advisories without auto-fixes."""
+"""Gate lockfile vulnerabilities/Rust bans and report pnpm's additional advisories."""
 
 from __future__ import annotations
 
@@ -12,6 +12,17 @@ from typing import Any
 from security_tools import ROOT, atomic_write, clean_environment, tool
 
 REPORTS = ROOT / "target" / "security-reports"
+OSV_LOCKFILES = {
+    "python/uv.lock": "PyPI",
+    "ui/pnpm-lock.yaml": "npm",
+    "js/e2e/pnpm-lock.yaml": "npm",
+    "Cargo.lock": "crates.io",
+    "harness/Cargo.lock": "crates.io",
+}
+# The maintainer's affected range starts at 0.11.0; OSV imports an incorrect
+# introduced=0. Keep this exact tuple visible in reports, not an OSV suppression.
+# https://github.com/RustCrypto/utils/security/advisories/GHSA-qwgh-2vcv-g2f7
+OSV_NOT_AFFECTED = {("crates.io", "block-buffer", "0.10.4", "GHSA-qwgh-2vcv-g2f7")}
 
 
 def count(value: object) -> int:
@@ -76,6 +87,93 @@ def pnpm_report(output: str, returncode: int) -> dict[str, Any]:
     return {"status": "report-only", "vulnerabilities": counts, "findings": findings}
 
 
+def osv_text(value: object) -> str:
+    """Identifiers only; never echo free-form upstream diagnostic text."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_@./+!-]{1,200}", value):
+        raise ValueError("invalid OSV identifier")
+    return value
+
+
+def osv_report(output: str, returncode: int) -> dict[str, Any]:
+    report = json.loads(output)
+    if not isinstance(report, dict) or "error" in report or returncode not in (0, 1):
+        raise ValueError("OSV scan failed")
+    results = report["results"]
+    if not isinstance(results, list):
+        raise ValueError("invalid OSV results")
+    expected = {str((ROOT / name).resolve()): name for name in OSV_LOCKFILES}
+    seen = set()
+    sources = []
+    findings = []
+    not_affected = []
+    for result in results:
+        source = result["source"]
+        path = source["path"]
+        if source["type"] != "lockfile" or path not in expected or path in seen:
+            raise ValueError("unexpected or duplicate OSV source")
+        seen.add(path)
+        name = expected[path]
+        packages = result["packages"]
+        if not isinstance(packages, list) or not packages:
+            raise ValueError("OSV source has no packages")
+        sources.append({"path": name, "packages": len(packages)})
+        for entry in packages:
+            package = entry["package"]
+            ecosystem = osv_text(package["ecosystem"])
+            package_name = osv_text(package["name"])
+            version = osv_text(package["version"])
+            if ecosystem != OSV_LOCKFILES[name]:
+                raise ValueError("unexpected OSV ecosystem")
+            vulnerabilities = entry.get("vulnerabilities", [])
+            if not isinstance(vulnerabilities, list):
+                raise ValueError("invalid OSV vulnerabilities")
+            for vulnerability in vulnerabilities:
+                advisory_id = osv_text(vulnerability["id"])
+                finding = {
+                    "path": name,
+                    "ecosystem": ecosystem,
+                    "package": package_name,
+                    "version": version,
+                    "advisory_id": advisory_id,
+                }
+                if (ecosystem, package_name, version, advisory_id) in OSV_NOT_AFFECTED:
+                    not_affected.append(finding)
+                else:
+                    findings.append(finding)
+    if seen != set(expected):
+        raise ValueError("OSV omitted a required lockfile")
+    if (returncode == 1) != bool(findings or not_affected):
+        raise ValueError("OSV status does not match its findings")
+    return {
+        "status": "failed" if findings else "passed",
+        "sources": sources,
+        "findings": findings,
+        "not_affected": not_affected,
+    }
+
+
+def osv_scan() -> dict[str, Any]:
+    command = [
+        str(tool("osv-scanner")),
+        "scan",
+        "source",
+        "--format=json",
+        "--all-packages",
+        "--all-vulns",
+        "--no-resolve",
+        "--no-call-analysis=go",
+        "--no-call-analysis=rust",
+        "--config=" + str(ROOT / "osv-scanner.toml"),
+    ]
+    for name in OSV_LOCKFILES:
+        lockfile = ROOT / name
+        if not lockfile.is_file() or lockfile.is_symlink():
+            raise ValueError("OSV requires regular lockfiles")
+        command.extend(["--lockfile", str(lockfile)])
+    result = execute(command)
+    return osv_report(result.stdout, result.returncode)
+
+
 def execute(command: list[str]) -> subprocess.CompletedProcess[str]:
     # Query errors may include credentials from local client configuration. Never
     # echo raw stderr/stdout; validate and reduce the machine report first.
@@ -127,13 +225,9 @@ def audit() -> int:
     for name, directory in (("ui", "ui"), ("js-e2e", "js/e2e")):
         result = execute(["pnpm", "--dir", str(ROOT / directory), "audit", "--json"])
         save(name, pnpm_report(result.stdout, result.returncode))
-    save(
-        "python",
-        {
-            "status": "blocked-license-policy",
-            "reason": "pip-audit 2.10.1 requires defusedxml (PSF-2.0); see docs/supply-chain.md",
-        },
-    )
+    report = osv_scan()
+    save("osv", report)
+    failed |= report["status"] == "failed"
     return int(failed)
 
 
@@ -141,7 +235,7 @@ def main() -> int:
     started = time.monotonic()
     try:
         # Remove prior reports so an interrupted/failed run cannot look current.
-        for name in ("rust", "rust-harness", "ui", "js-e2e", "python"):
+        for name in ("rust", "rust-harness", "ui", "js-e2e", "python", "osv"):
             (REPORTS / f"{name}.json").unlink(missing_ok=True)
         return audit()
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

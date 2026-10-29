@@ -59,7 +59,7 @@ check:
 secrets:
     uv run --directory python --locked python tools/check_secrets.py
 
-# Check both Cargo workspaces and report JavaScript dependency advisories
+# Gate Rust bans and OSV lockfile vulnerabilities; report pnpm advisories
 audit:
     uv run --directory python --locked python tools/audit_dependencies.py
 

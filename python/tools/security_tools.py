@@ -27,9 +27,11 @@ def clean_environment() -> dict[str, str]:
     return {name: os.environ[name] for name in names if name in os.environ}
 
 
-def verified_binary(archive: bytes, checksum: str, member: str) -> bytes:
+def verified_binary(archive: bytes, checksum: str, member: str | None) -> bytes:
     if hashlib.sha256(archive).hexdigest() != checksum:
         raise ValueError("security tool archive checksum mismatch")
+    if member is None:
+        return archive
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
         entry = bundle.getmember(member)
         if not entry.isfile() or entry.size > 200 * 1024 * 1024:
@@ -61,7 +63,10 @@ def tool(name: str) -> Path:
     artifact = specification["platforms"][host]
     directory = CACHE / name / str(artifact["sha256"])
     directory.mkdir(parents=True, exist_ok=True)
-    archive_path = directory / "archive.tar.gz"
+    raw_binary = artifact.get("format") == "binary"
+    archive_path = directory / (name if raw_binary else "archive.tar.gz")
+    if archive_path.is_symlink():
+        raise ValueError("security tool download must not be a symlink")
     if archive_path.exists():
         archive = archive_path.read_bytes()
     else:
@@ -69,8 +74,10 @@ def tool(name: str) -> Path:
             archive = response.read(100 * 1024 * 1024 + 1)
         if len(archive) > 100 * 1024 * 1024:
             raise ValueError("security tool download exceeds 100 MiB")
-    binary = verified_binary(archive, artifact["sha256"], artifact["member"])
-    if not archive_path.exists():
+    binary = verified_binary(
+        archive, artifact["sha256"], None if raw_binary else artifact["member"]
+    )
+    if not raw_binary and not archive_path.exists():
         atomic_write(archive_path, archive, 0o600)
     executable = directory / name
     if executable.is_symlink():
