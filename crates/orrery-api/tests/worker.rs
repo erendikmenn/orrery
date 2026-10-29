@@ -213,6 +213,7 @@ async fn job_keys_act_only_within_their_grants_and_lease() {
         }),
         feedback_runs: vec![run],
         llm: None,
+        evaluator: None,
     };
     let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
     queue.enqueue(&f.scope, &[job]).await.unwrap();

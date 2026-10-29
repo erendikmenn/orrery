@@ -147,6 +147,10 @@ uuid_id!(
     WorkspaceKeyId
 );
 uuid_id!(
+    /// An evaluator.
+    EvaluatorId
+);
+uuid_id!(
     /// An evaluator rule.
     RuleId
 );

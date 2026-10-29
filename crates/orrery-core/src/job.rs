@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::api_key::RandomUnavailable;
 use crate::error::{ErrorCode, HasErrorCode, ValidationError};
-use crate::ids::{CredentialId, DatasetId, ExampleId, JobId, ProjectId, RunId, TraceId};
+use crate::ids::{
+    CredentialId, DatasetId, EvaluatorId, ExampleId, JobId, ProjectId, RunId, TraceId,
+};
 use crate::prefixed::{self, SECRET_HASH_LEN, SECRET_LEN};
 use crate::secret::{SecretBytes, SecretString};
 use crate::time::Timestamp;
@@ -247,6 +249,16 @@ pub struct LlmGrant {
     pub model: String,
 }
 
+/// The evaluator revision a job evaluates with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvaluatorGrant {
+    /// The evaluator.
+    pub evaluator_id: EvaluatorId,
+    /// Its revision.
+    pub revision: u32,
+}
+
 /// What a job's key allows, stored with the job when orrery enqueues it
 /// (`docs/adr/0014-worker-tokens-and-lease-bound-job-keys.md`). Anything
 /// it does not name is refused.
@@ -272,6 +284,9 @@ pub struct JobGrants {
     /// The LLM it may call through the proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<LlmGrant>,
+    /// The evaluator revision it may read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator: Option<EvaluatorGrant>,
 }
 
 impl JobGrants {
@@ -295,6 +310,21 @@ impl JobGrants {
     /// Whether the job may write feedback on run `run_id`.
     pub fn allows_feedback_on(&self, run_id: RunId) -> bool {
         self.feedback_runs.contains(&run_id)
+    }
+
+    /// Whether the job may read revision `revision` of evaluator
+    /// `evaluator_id`.
+    pub fn allows_evaluator(&self, evaluator_id: EvaluatorId, revision: u32) -> bool {
+        self.evaluator
+            .is_some_and(|grant| grant.evaluator_id == evaluator_id && grant.revision == revision)
+    }
+
+    /// The root run of the trace the job may write (its id is the trace
+    /// id): what the job's feedback names as its source run.
+    pub fn trace_root(&self) -> Option<RunId> {
+        self.trace
+            .as_ref()
+            .map(|grant| RunId::from_uuid(grant.trace_id.as_uuid()))
     }
 }
 
@@ -706,6 +736,21 @@ mod tests {
         assert!(!grants.allows_example(DatasetId::new_v7(), example));
         assert!(grants.allows_feedback_on(run));
         assert!(!grants.allows_trace(TraceId::new_v7()));
+        let evaluator = EvaluatorId::new_v7();
+        assert!(!grants.allows_evaluator(evaluator, 1));
+        let with_evaluator = JobGrants {
+            evaluator: Some(EvaluatorGrant {
+                evaluator_id: evaluator,
+                revision: 2,
+            }),
+            ..grants.clone()
+        };
+        assert!(with_evaluator.allows_evaluator(evaluator, 2));
+        assert!(!with_evaluator.allows_evaluator(evaluator, 1));
+        assert_eq!(
+            grants.trace_root().map(|r| r.as_uuid()),
+            grants.trace.as_ref().map(|t| t.trace_id.as_uuid())
+        );
         let json = serde_json::to_value(&grants).unwrap();
         assert_eq!(
             json["trace"]["project"],
