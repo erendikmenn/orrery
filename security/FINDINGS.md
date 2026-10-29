@@ -111,3 +111,25 @@ The tested product source is unchanged from `dc5e3dc`. The built H8 image ID was
 Runtime logs, individual observations and complete classification reports remain
 in `target/security/run-29a871d1-00d1-40a0-9f7d-68462ec4b467/` (macOS) and
 `target/security/run-c3e20fe5-ec97-44fe-8559-f14fa9a283a2/` (Linux), outside Git.
+
+## B3-F005: sessions offset exceeds the acceptance limit
+
+- Control: LIM-028; low severity, pagination/resource bound conformance.
+- Repro: `just security live -k 'lim028 and sessions' -rx`.
+- `GET /langsmith/sessions?offset=1000000` returns 200 as expected;
+  `offset=1000001` also returns 200 with `[]`, instead of the criterion's 422.
+- Confirmed in three separately started fixtures. No store changes observed.
+- The LC sessions section does not explicitly state the numeric offset cap;
+  the acceptance criterion does. The coordinator must reconcile that gap.
+  The strict exemption covers only this exact request/status/body discrepancy.
+
+## B3-F006: run-query id cardinality is not capped at 1,000
+
+- Control: LIM-030; medium severity, missing request-scope resource bound.
+- Repro: `just security live -k 'lim030_query_scope and id-1000' -rx`.
+- `POST /langsmith/runs/query` with a valid `session` and 1,000 distinct,
+  absent UUIDs in `id` returns 200. With 1,001 ids it still returns 200 and
+  an empty run page, instead of the documented 400.
+- Confirmed in three separately started fixtures; stores remain unchanged.
+  The strict exemption allows only this exact status/body discrepancy and
+  expires on 2026-11-28. Other errors or any store mutation still fail.
