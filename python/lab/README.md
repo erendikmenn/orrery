@@ -1,0 +1,134 @@
+# Framework lab
+
+This is a small local-mode B-5 lab, separate from the shipped Python worker.
+Dependencies are exact pins in the `test` group of `pyproject.toml`; the JS lab
+has its own development-only manifest and lock. `just check` installs and
+checks both dependency graphs. The repository's forbidden-dependency guard
+also scans these manifests and locks. No LiteLLM dependency or extra is used.
+
+## Run
+
+Create `deploy/.env` from `deploy/.env.example`, set
+`COMPOSE_PROJECT_NAME=orrery-w6`, and assign **every** database, S3, HTTP and
+gRPC host port to 46000–46999. The lab reserves 46600 for its provider gateway
+(`ORRERY_LAB_PROVIDER_PORT` overrides it). Never share this project with another
+running test stack. The script starts the databases, builds the server, runs
+`--role all` with its supervised evaluator worker, and removes its containers
+and volumes on exit. On macOS it prevents idle sleep for the script's lifetime.
+
+```sh
+uv sync --project python/lab --locked --group test
+pnpm --dir js/lab install --frozen-lockfile
+scripts/lab.sh --duration 1800 --interval 60 --budget 0.10
+```
+
+`--apps langchain,raw-otel,vercel` narrows the matrix. `--output target/lab/name`
+selects a new artifact directory. `--duration 1` executes one complete smoke
+cycle. `--continue-on-error` is for diagnosis: it records failed apps and still
+returns a failing status. Normal runs stop at the first failed app or observer.
+A cycle finishes before the next interval begins; the requested duration is a
+minimum, not a deadline that kills in-flight work. Final online evaluation
+settlement has an additional bounded 120-second wait.
+
+The parent uses the shared test provider policy (ADR 0008). Only that parent
+receives provider credentials. App children have the three provider keys
+removed and use a dummy credential against the loopback gateway. Framework
+socket connections are guarded to permit loopback only; OpenAI Agents' default
+cloud trace processors are replaced. This is verification of well-behaved SDK
+exporters, not an OS sandbox for hostile programs or subprocesses.
+
+## Applications and independent checks
+
+Each cycle rotates through synthetic orders 42, 43 and 44, with known statuses
+`shipped`, `pending` and `delivered`. The final answer must contain the expected
+status. Every application runs in a fresh process/project.
+
+| App | Work performed | Trace path |
+| --- | --- | --- |
+| `langchain` | Real tool-calling agent, order lookup, streamed answer | Native LangSmith callbacks |
+| `langgraph` | Researcher and writer nodes, memory checkpointer and thread ID | Native LangSmith callbacks |
+| `openai-agents` | Triage-to-specialist handoff, lookup function, bounded turns | OpenInference Agents → OTLP/HTTP |
+| `llamaindex` | Retrieval over three synthetic documents, deterministic local embedding, real model answer | OpenInference LlamaIndex → OTLP/HTTP |
+| `pydantic-ai` | Lookup tool and typed `Answer` result | Native GenAI → OTLP/HTTP |
+| `smolagents` | Bounded `ToolCallingAgent`, lookup and final answer | OpenInference smolagents → OTLP/HTTP |
+| `raw-otel` | Tool, streamed chat and a caught deterministic tool exception | Explicit GenAI attributes → OTLP/HTTP |
+| `vercel` | `generateText` and `streamText`, both checked against ground truth | Native experimental telemetry → OTLP/HTTP |
+
+LangSmith producers record their create/update payloads before transmission;
+the observer compares names, types, parent IDs, errors and complete inline
+inputs/outputs with `/api/v1/runs/{id}`. OTel producers retain the actual SDK
+spans independently of export, then compare IDs, parents, names, attributes,
+normalized content and emitted token counts. A second audit compares stored leaf-token totals directly with
+the gateway's independent provider usage, excluding ancestor rollups and nested
+framework wrappers. For Vercel, that audit explicitly uses preserved GenAI
+attributes because normalized fields are absent. Their trace skeletons must contain
+exactly the producer's IDs. Negative unit cases prove that corrupted content,
+parent links, token counts, missing errors and extra tree entries raise alarms.
+
+Vercel's native `ai.*` payloads are checked for preservation. Its emitted
+`gen_ai.usage.*` attributes are also retained, but without an operation name its
+runs currently classify as `chain`; this lab does **not** claim normalized
+Vercel input/output or LLM-token-total parity. Fractional timing attributes
+allow four machine epsilons of JSON round-trip error. Integer counts, strings,
+arrays and attribute names remain exact.
+
+The gateway sends genuine streamed provider requests and forwards their SSE
+bytes. It buffers the response to reconcile final usage before releasing it to
+the SDK. Streaming assembly is exercised; network first-token latency is not
+measured by this profile.
+
+## Controls, observers and accounting
+
+Pydantic AI 2.0.0 requires `genai-prices==0.0.62` here: newer releases add
+usage fields that this SDK silently discards. The isolated compatibility gate
+in `checks/usage.py` verifies a full OpenAI usage object through the real SDK
+parser, including zero-valued detail fields.
+
+The runner creates one real code evaluator and online project rule, an
+annotation queue, and a two-example LangSmith SDK experiment with exact-answer
+feedback. Every successfully reconciled app creates a control run. The queue
+observer adds, reserves and completes that run, while the online evaluator
+returns `lab_integrity = 1`. Each cycle checks readiness, zero failed jobs and
+exact queue completion counts. Final settlement requires one successful online
+job and exactly one positive feedback item per control run. These checks are
+separate from the app producer/API reconciliation.
+
+The gateway reserves a conservative charge before each external request, with
+at most 256 output tokens and a 64-KiB request body. It limits an app invocation
+to ten successful calls and USD 0.01; the default block limit is USD 0.10, with
+an absolute configurable ceiling of USD 12. Provider-reported prompt and output
+tokens settle the reservation. Missing usage retains the reservation and fails
+the call. Unknown model prices fail before external I/O. Transient 429/5xx retry
+the same provider; explicit quota/credit exhaustion alone advances the chain.
+
+The built-in `gpt-4o-mini` rates are USD 0.15/M input and USD 0.60/M output,
+from [OpenAI's model pricing](https://developers.openai.com/api/docs/models/gpt-4o-mini)
+(verified 2026-10-29). Cached-input discounts are intentionally ignored, so
+reported cost is a conservative usage-derived estimate, not an invoice. A
+provider's explicit `usage.cost` takes precedence. Other models require
+positive `ORRERY_LAB_INPUT_USD_PER_M` and `ORRERY_LAB_OUTPUT_USD_PER_M`; use
+conservative rates that cover every eligible fallback model, or pin the
+provider/model. No successful call is treated as free because pricing or usage
+is absent.
+
+Artifacts stay under ignored `target/lab/`: per-app result/log files,
+`usage.jsonl` containing actual provider/model, tokens and charge, and
+`report.json` containing outcomes, observer counts, elapsed time and spending.
+The failure path retains the usage-derived accounting and any conservative
+unsettled reservations. The server log is `target/lab/server.log`.
+
+## Boundaries
+
+CrewAI 1.15.33 remains outside the admitted environments. Its native OpenAI
+route avoids LiteLLM, but its required PDF stack includes pypdfium2 5.14.0
+with bundled FTL, IJG and libpng-2.0 notices, outside the authorized license
+list. The PSF-2.0/CNRI-Python amendment does not grant these additional licenses.
+CrewAI's own MIT license and the unreadable metadata of its companion packages
+were reviewed in the manual-license table; that does not admit its whole graph.
+
+This small profile covers the explicitly requested framework families except
+CrewAI. It does not claim the entire scenario catalog's X17 gate: split roles,
+multiple tenants, all 17 applications, cross-process graph resume, dual-protocol
+parity, chaos, replay auditors, resource drift thresholds, every O1–O6 observer,
+all I1–I25 invariants, official tutorial coverage or eight-hour soak runs remain
+separate campaign work. Synthetic fixture retrieval is not a quality benchmark.
