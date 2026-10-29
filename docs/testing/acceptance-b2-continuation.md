@@ -107,3 +107,33 @@ OTLP-015, OTLP-016, OTLP-014 and OTLP-017. Tables describe assertion presence.
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked`, and `just registry`: passed.
 No product finding in this batch.
+
+## Batch 4: CLI-provisioned deployment and public capabilities
+
+Three new live cases and extended checks in all four role cases verify a
+CLI-created workspace/key on an API-key deployment bound to `0.0.0.0:42082`
+(gRPC 42083), including a real Python SDK write/read, refusal of missing and
+malformed credentials, and a foreign project 404. Provider credential owner
+CRUD/test controls are paired with every foreign-route refusal and unchanged
+owner readback. Public info stays byte-for-value equivalent with invalid API,
+worker and Bearer credentials in every role; the exact documented capability
+payload is also checked in API-key mode. No provider call was added.
+
+Newly both-polarity P0 criteria (5; cumulative 34): TEN-020, BYK-019,
+ING-001, ING-002, ING-004. The CLI scenario is recorded at CLI; the other
+live listener assertions are BB. Both standalone child ports are terminated
+and reaped in a finally block. Test-authoring errors in the SDK argument order
+and URL slash were corrected before the passing run; neither is a product bug.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 4 (+34 cumulative) | P0 | 124 | 47 | 146 | 91 |
+| Batch 4 | P1 | 100 | 22 | 61 | 106 |
+
+`scripts/e2e.sh e2e/tests/test_acceptance_auth_cli.py e2e/tests/test_acceptance_roles.py`:
+7 passed, followed by all 12 existing JS SDK tests passing.
+`uv run --directory python --locked ruff check`,
+`uv run --directory python --locked ruff format --check`,
+`uv run --directory python --locked mypy`: passed.
+`uv run --directory python --locked pytest`: 390 passed, 1 existing Linux-only
+skip, 85 e2e deselected, 3 F-008 expected failures. `just registry`: passed.

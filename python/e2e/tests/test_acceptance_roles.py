@@ -56,6 +56,14 @@ def test_acceptance_info_is_served_by_every_role(orrery_endpoint: str, role: str
             assert response.json()["batch_ingest_config"]["size_limit"] == 100
             assert response.json()["batch_ingest_config"]["use_multipart_endpoint"] is True
             assert response.json()["instance_flags"]["zstd_compression_enabled"] is True
+            for rejected_auth in [
+                {"x-api-key": "invalid-key"},
+                {"authorization": "Bearer invalid-key"},
+                {"x-api-key": "orrw_invalid-worker-token"},
+            ]:
+                public = http.get("/langsmith/info", headers=rejected_auth)
+                assert public.status_code == 200
+                assert public.json() == response.json()
             # Unsupported role routes must still use the LangSmith error shape.
             missing = http.get("/langsmith/runs/00000000-0000-4000-8000-000000000001")
             assert missing.status_code == (404 if role in {"all", "ingest"} else 501)
