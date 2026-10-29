@@ -343,3 +343,30 @@ with the isolated environment sourced.
 `cargo fmt --all --check`,
 `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked`, and `just registry`: passed.
+
+## Batch 12: LangSmith ordering and malformed neighbors
+
+Five integration cases assert that reversed multipart post/patch order cannot
+restore start fields or route a patch to default; dotted-order timestamps beat
+a one-microsecond start discrepancy; null patches cannot clear stored fields
+or reopen a coalesced completed start. Conflicting duplicate creates and invalid
+neighbors cannot replace originals or hide valid runs, including a NUL-containing
+payload. Invalid UTF-8 is replaced with U+FFFD while a non-JSON neighbor alone
+is dropped. A duplicate single create archives both request bodies before
+returning conflict, without modifying the stored run.
+
+Newly both-polarity P0 criteria (12; cumulative 88): ING-005, ING-008,
+ING-016, ING-025, ING-027, ING-029, ING-032, ING-033, ING-035, ING-036,
+ING-039, ING-046.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 12 (+88 cumulative) | P0 | 86 | 40 | 200 | 82 |
+| Batch 12 | P1 | 100 | 22 | 61 | 106 |
+
+`cargo test -p orrery-ingest --test acceptance_langsmith -- --ignored`:
+5 passed with the isolated environment sourced.
+`cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `just registry`: passed.
+No product finding in this batch.
