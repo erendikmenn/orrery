@@ -10,6 +10,7 @@ status and the server's error code, never a body.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import httpx
@@ -164,3 +165,14 @@ class JobApi:
             )
         check(response, "writing feedback")
         return str(response.json()["id"])
+
+    async def remove_feedback(self, idempotency_key: str, key: str) -> None:
+        """Remove this job's output for an unreturned key, idempotently."""
+        namespace = uuid.UUID("6b1d3c6e-6f72-7265-7279-2d6665656462")
+        feedback_id = uuid.uuid5(namespace, f"{idempotency_key}/{key}")
+        try:
+            response = await self._api.delete(f"/feedback/{feedback_id}", params={"key": key})
+        except httpx.TransportError as error:
+            raise RetryableError(f"orrery is unreachable ({type(error).__name__})") from None
+        if response.status_code != 404:
+            check(response, "removing superseded feedback")

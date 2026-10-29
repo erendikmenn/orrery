@@ -108,6 +108,10 @@ async fn reviews_validate_all_scores_and_correct_run_and_thread_feedback() {
     let uri = format!("{base}/items/{item}/submit");
     call(&f,&router,Method::POST,&uri,Some(&json!({"status":"completed","reviewer":"Bob","scores":[{"key":"quality","score":true}]})),StatusCode::CONFLICT).await;
     for scores in [
+        json!([{"key":"quality"}]),
+        json!([{"key":"quality","score":null,"value":null,"comment":null}]),
+        json!([{"key":"quality","value":"not a continuous score"}]),
+        json!([{"key":"quality","comment":"comment only"}]),
         json!([]),
         json!([{"key":"quality","score":0.5},{"key":"notes","score":2}]),
         json!([{"key":"quality","score":true},{"key":"quality","score":false}]),
@@ -362,12 +366,24 @@ async fn sdk_adapters_and_filters_keep_foreign_ids_hidden() {
         &router,
         Method::POST,
         "/langsmith/annotation-queues",
-        Some(&json!({"name":"sdk","rubric_items":[{"feedback_key":"quality"}]})),
+        Some(&json!({"name":"sdk","rubric_items":[{"feedback_key":"quality","is_required":null}]})),
         StatusCode::OK,
     )
     .await;
     let id = queue["id"].as_str().unwrap();
     let base = format!("/langsmith/annotation-queues/{id}");
+    assert_eq!(queue["rubric_items"][0]["is_required"], false);
+    let updated = call(
+        &f,
+        &router,
+        Method::PATCH,
+        &base,
+        Some(&json!({"rubric_items":[{"feedback_key":"quality","is_required":null}]})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(updated["rubric_items"][0]["is_required"], false);
+
     call(&f,&router,Method::POST,&format!("{base}/runs/by-key"),Some(&json!([{"run_id":run["id"],"session_id":run["project_id"],"start_time":run["start_time"]}])),StatusCode::OK).await;
     call(
         &f,
@@ -532,5 +548,92 @@ async fn sdk_adapters_and_filters_keep_foreign_ids_hidden() {
         StatusCode::NO_CONTENT,
     )
     .await;
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn required_categorical_and_freeform_items_need_typed_answers() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let target = run(&f, &router, "required-types").await;
+    for (kind, definition, invalid, valid) in [
+        (
+            "categorical",
+            json!({"type":"categorical","categories":[{"value":0,"label":"no"},{"value":1,"label":"yes"}]}),
+            vec![
+                json!({}),
+                json!({"comment":"yes"}),
+                json!({"value":"unknown"}),
+            ],
+            vec![json!({"score":false}), json!({"value":"yes"})],
+        ),
+        (
+            "freeform",
+            json!({"type":"freeform"}),
+            vec![
+                json!({}),
+                json!({"value":null}),
+                json!({"comment":"  "}),
+                json!({"value":" "}),
+                json!({"correction":{"a":1}}),
+            ],
+            vec![
+                json!({"score":0}),
+                json!({"value":false}),
+                json!({"comment":"answer"}),
+            ],
+        ),
+    ] {
+        call(
+            &f,
+            &router,
+            Method::PUT,
+            &format!("/api/v1/feedback-configs/{kind}"),
+            Some(&json!({"config":definition})),
+            StatusCode::OK,
+        )
+        .await;
+        let queue = call(
+            &f,
+            &router,
+            Method::POST,
+            "/api/v1/annotation-queues",
+            Some(&json!({"name":kind,"rubric_items":[{"feedback_key":kind,"is_required":true}]})),
+            StatusCode::CREATED,
+        )
+        .await;
+        let base = format!(
+            "/api/v1/annotation-queues/{}",
+            queue["id"].as_str().unwrap()
+        );
+        let items = call(
+            &f,
+            &router,
+            Method::POST,
+            &format!("{base}/items"),
+            Some(&json!({"run_ids":[target["id"]]})),
+            StatusCode::CREATED,
+        )
+        .await;
+        let uri = format!(
+            "{base}/items/{}/submit",
+            items["items"][0]["id"].as_str().unwrap()
+        );
+        for (answers, status) in [(invalid, StatusCode::BAD_REQUEST), (valid, StatusCode::OK)] {
+            for mut answer in answers {
+                answer["key"] = json!(kind);
+                call(
+                    &f,
+                    &router,
+                    Method::POST,
+                    &uri,
+                    Some(&json!({"status":"completed","scores":[answer]})),
+                    status,
+                )
+                .await;
+            }
+        }
+    }
     f.drop().await;
 }

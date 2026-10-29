@@ -82,6 +82,8 @@ class EvaluatorTrace:
     project_id: str | None = None
     reference_example_id: str | None = None
     calls: list[Call] = field(default_factory=list)
+    attempt: int | None = None
+    attempt_started: datetime.datetime | None = None
 
     def batch(
         self, outputs: dict[str, Any] | None, error: str | None
@@ -154,6 +156,30 @@ class EvaluatorTrace:
             **project,
             "extra": extra,
         }
+        if self.attempt is not None:
+            # Attempt errors are immutable trace history. The logical
+            # root publishes its latest outcome as one replaceable payload,
+            # since a null/omitted error cannot clear a previous event.
+            attempt_id = uuid7()
+            attempt_started = self.attempt_started or self.started
+            attempt_run = {
+                **root,
+                "id": attempt_id,
+                "parent_run_id": self.run_id,
+                "dotted_order": root_order + "." + _segment(attempt_started, attempt_id),
+                "name": f"{self.name} attempt {self.attempt}",
+                "start_time": _iso(attempt_started),
+                "end_time": end["end_time"],
+            }
+            if outputs is not None:
+                attempt_run["outputs"] = outputs
+            if error is not None:
+                attempt_run["error"] = error
+            posts.append(attempt_run)
+            outputs = {**(outputs or {}), "outcome": "error" if error else "success"}
+            if error is not None:
+                outputs["error"] = error
+            error = None
         if outputs is not None:
             end["outputs"] = outputs
         if error is not None:

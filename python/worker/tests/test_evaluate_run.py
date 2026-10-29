@@ -155,7 +155,8 @@ async def test_a_judge_scores_the_run_traces_itself_and_writes_feedback() -> Non
     assert feedback["extra"]["evaluator"] == {"id": "e1", "revision": 2, "name": "correctness"}
     assert "error" not in feedback["extra"]
     [batch] = orrery.batches
-    root, call = batch["post"]
+    root, call, attempt = batch["post"]
+    assert attempt["parent_run_id"] == EVALUATOR_RUN
     assert root["id"] == EVALUATOR_RUN
     assert root["trace_id"] == EVALUATOR_RUN
     assert root["session_name"] == "evaluators"
@@ -186,7 +187,8 @@ async def test_an_invalid_answer_is_error_feedback_and_a_failed_job() -> None:
     [feedback] = orrery.feedback
     assert feedback["extra"]["error"] is True
     assert "I think it is right" in feedback["comment"]
-    assert "error" in orrery.batches[0]["patch"][0]
+    assert orrery.batches[0]["patch"][0]["outputs"]["outcome"] == "error"
+    assert "error" in orrery.batches[0]["post"][-1]
 
 
 async def test_transient_failures_retry_until_the_last_attempt() -> None:
@@ -225,3 +227,49 @@ async def test_feedback_that_does_not_fit_its_config_is_an_evaluator_error() -> 
     orrery = Orrery(feedback_status=400)
     with pytest.raises(FatalError):
         await run(orrery, LLM('{"reasoning": "r", "correct": false}'), leased())
+
+
+@pytest.mark.parametrize("failed_attempt", [1, 5])
+async def test_a_successful_retry_does_not_keep_the_previous_root_error(
+    failed_attempt: int,
+) -> None:
+    orrery = Orrery()
+    busy = RetryableError("temporary provider failure")
+    with pytest.raises(RetryableError if failed_attempt == 1 else FatalError):
+        await run(orrery, LLM("", busy), leased(attempt=failed_attempt))
+    await run(
+        orrery,
+        LLM('{"reasoning": "recovered", "correct": true}'),
+        leased(attempt=failed_attempt + 1, max_attempts=10),
+    )
+    # The canonical merge ignores omitted and null fields. Replaying the
+    # root updates must not retain an attempt's error after success.
+    root: dict[str, Any] = {}
+    for batch in orrery.batches:
+        for patch in batch["patch"]:
+            if patch["id"] == EVALUATOR_RUN:
+                root.update({key: value for key, value in patch.items() if value is not None})
+    assert root.get("error") is None
+    assert root["outputs"]["results"][0]["score"] is True
+
+
+async def test_unicode_dry_run_results_fit_the_aggregate_completion_byte_limit() -> None:
+    keys = [f"key_{index}" for index in range(20)]
+    definition = {
+        "name": "unicode",
+        "kind": "code",
+        "config_json": json.dumps(
+            {
+                "source": "def evaluate(run, example):\n"
+                f"    return {{'results': [{{'key': key, 'value': '😀' * 1500, "
+                f"'comment': '😀' * 1500}} for key in {keys!r}]}}\n"
+            }
+        ),
+        "feedback_keys": keys,
+    }
+    result = await run(
+        Orrery(), LLM(""), leased(evaluator={"definition": definition}, dry_run=True)
+    )
+    assert [entry["key"] for entry in result["feedback"]] == keys
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 65_536
+    assert len(json.dumps(result).encode("utf-8")) <= 65_536

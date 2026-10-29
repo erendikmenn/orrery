@@ -16,12 +16,15 @@ use axum::{
 use orrery_core::{
     error::{ErrorCode, ValidationError},
     feedback::{FeedbackSourceType, NewFeedback, Score},
+    feedback_config::FeedbackKind,
     ids::{
         AnnotationItemId, AnnotationQueueId, DatasetId, ExampleId, FeedbackId,
         JOB_OUTPUT_NAMESPACE, WorkspaceScope,
     },
 };
-use orrery_meta::{AnnotationItem, AnnotationQueue, AnnotationQueues, MetaError};
+use orrery_meta::{
+    AnnotationItem, AnnotationQueue, AnnotationQueues, FeedbackConfigs, MetaError, Transaction,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -105,6 +108,60 @@ impl Submission {
                 "every required rubric key must be present",
             )
             .into());
+        }
+        Ok(())
+    }
+}
+
+impl Submission {
+    async fn validate_required_answers(
+        &self,
+        tx: &mut Transaction<'_>,
+        scope: &WorkspaceScope,
+        queue: &AnnotationQueue,
+    ) -> Result<(), ApiError> {
+        if self.status != "completed" {
+            return Ok(());
+        }
+        let keys: Vec<_> = queue
+            .settings
+            .rubric_items
+            .iter()
+            .filter(|item| item.is_required)
+            .map(|item| item.feedback_key.clone())
+            .collect();
+        let configs = FeedbackConfigs::lock_many_with(tx, scope, &keys).await?;
+        for config in configs {
+            let answer = self
+                .scores
+                .iter()
+                .find(|answer| answer.key == config.feedback_key);
+            let answered = answer.is_some_and(|answer| {
+                let value = answer.value.as_ref().is_some_and(|value| match value {
+                    Value::Null => false,
+                    Value::String(text) => !text.trim().is_empty(),
+                    _ => true,
+                });
+                match config.config.kind {
+                    FeedbackKind::Continuous => answer.score.is_some(),
+                    FeedbackKind::Categorical => answer.score.is_some() || value,
+                    FeedbackKind::Freeform => {
+                        answer.score.is_some()
+                            || value
+                            || answer
+                                .comment
+                                .as_ref()
+                                .is_some_and(|text| !text.trim().is_empty())
+                    }
+                }
+            });
+            if !answered {
+                return Err(ValidationError::new(
+                    "scores",
+                    "every required rubric key must have an answer of its configured type",
+                )
+                .into());
+            }
         }
         Ok(())
     }
@@ -228,6 +285,8 @@ pub async fn submit(
         ));
     }
     body.validate(&settings, &item)?;
+    body.validate_required_answers(&mut tx, tenant.scope(), &settings)
+        .await?;
     let feedback = entries(
         queue,
         &item,

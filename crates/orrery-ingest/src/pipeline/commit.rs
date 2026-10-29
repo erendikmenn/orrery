@@ -334,18 +334,24 @@ impl Inner {
     /// trace store took it; archiving the retry keeps the archive complete
     /// (replay drops a second create of a run, as ingest does).
     pub(super) async fn archive_conflict(&self, request: &InFlight, seq: SeqBlock) -> IngestError {
-        if request.replay {
-            return IngestError::Conflict;
-        }
-        match self
-            .stores
-            .archive
-            .append_urgent(archive_record(request, seq, Vec::new()))
-            .await
+        if !request.replay
+            && let Err(err) = self
+                .stores
+                .archive
+                .append_urgent(archive_record(request, seq, Vec::new()))
+                .await
         {
-            Ok(_) => IngestError::Conflict,
-            Err(err) => IngestError::from(err),
+            return IngestError::from(err);
         }
+        self.counters.duplicates(1);
+        record_operations(
+            request.protocol,
+            &IngestOutcome {
+                duplicates: 1,
+                ..IngestOutcome::default()
+            },
+        );
+        IngestError::Conflict
     }
 
     /// Offloads, archives and writes a request, then records what it

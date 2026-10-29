@@ -6,6 +6,27 @@
 
 use std::collections::BTreeMap;
 
+use bytes::Bytes;
+use hyper::header::{HeaderValue, InvalidHeaderValue};
+use orrery_core::secret::SecretString;
+
+/// The `Bytes` owner keeps the header storage zeroizing until its last clone
+/// is dropped. Passing a `String` directly to `HeaderValue` would lose that owner.
+struct Bearer(SecretString);
+
+impl AsRef<[u8]> for Bearer {
+    fn as_ref(&self) -> &[u8] {
+        self.0.expose().as_bytes()
+    }
+}
+
+pub(crate) fn authorization(secret: &SecretString) -> Result<HeaderValue, InvalidHeaderValue> {
+    let owner = Bearer(SecretString::new(format!("Bearer {}", secret.expose())));
+    let mut header = HeaderValue::from_maybe_shared(Bytes::from_owner(owner))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 /// The most extra headers.
 pub const MAX_HEADERS: usize = 32;
 /// The longest header name.

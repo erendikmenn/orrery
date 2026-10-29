@@ -354,3 +354,99 @@ impl OwnedKeyId for LocalKeyWrapper {
         orrery_core::crypto::KeyWrapper::current_key_id(self).to_owned()
     }
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn decrypt_reads_routing_and_secret_from_one_snapshot() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let keys = wrapper(1, &[]);
+    let original = db
+        .meta
+        .provider_credentials()
+        .create(&scope, new("snapshot", "fake-before"), &keys)
+        .await
+        .unwrap();
+    let armed = Arc::new(AtomicBool::new(false));
+    let read = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    // Pause the first read's connection release. With a one-connection
+    // pool, a second query cannot start until the concurrent PATCH commits.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_release({
+            let armed = Arc::clone(&armed);
+            let read = Arc::clone(&read);
+            let resume = Arc::clone(&resume);
+            move |_, _| {
+                let pause = armed.swap(false, Ordering::SeqCst);
+                let read = Arc::clone(&read);
+                let resume = Arc::clone(&resume);
+                Box::pin(async move {
+                    if pause {
+                        read.notify_one();
+                        resume.notified().await;
+                    }
+                    Ok(true)
+                })
+            }
+        })
+        .connect_with(db.pool().connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let reader = orrery_meta::MetaStore::new(pool.clone());
+    armed.store(true, Ordering::SeqCst);
+    let id = original.id;
+    let task = tokio::spawn(async move {
+        reader
+            .provider_credentials()
+            .decrypt(&scope, id, &wrapper(1, &[]))
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), read.notified())
+        .await
+        .unwrap();
+    db.meta
+        .provider_credentials()
+        .update(
+            &scope,
+            id,
+            CredentialUpdate {
+                base_url: Some("https://new.example/v1".to_owned()),
+                extra_headers: Some(BTreeMap::from([("X-Routing".to_owned(), "new".to_owned())])),
+                api_key: Some(SecretString::new("fake-after".to_owned())),
+                ..CredentialUpdate::default()
+            },
+            &keys,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    resume.notify_one();
+    let used = task.await.unwrap().unwrap().unwrap();
+    let consistent = if used.credential.base_url == original.base_url {
+        used.api_key.expose() == "fake-before"
+            && used.credential.extra_headers == original.extra_headers
+    } else {
+        used.api_key.expose() == "fake-after"
+            && used
+                .credential
+                .extra_headers
+                .get("X-Routing")
+                .map(String::as_str)
+                == Some("new")
+    };
+    pool.close().await;
+    db.drop().await;
+    assert!(
+        consistent,
+        "a call must never combine routing and a secret from different versions"
+    );
+}

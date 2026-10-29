@@ -74,12 +74,12 @@ const MARK_LEASED: &str = concat!(
 
 /// The most queued jobs of a group one deferral moves along with the job
 /// whose bucket lacks room: they draw from the same buckets, so they
-/// could not be leased before it either.
+/// require the same token estimate and could not be leased before it either.
 pub(crate) const SIBLINGS: i64 = 500;
 
 const DEFER: &str = "UPDATE jobs SET run_after = $3, updated_at = now() \
      WHERE id IN (SELECT id FROM jobs \
-                  WHERE fairness_key = $1 AND rate_limit_keys = $2 \
+                  WHERE fairness_key = $1 AND rate_limit_keys = $2 AND estimated_units = $5 \
                     AND status = 'queued' AND run_after < $3 \
                   ORDER BY priority, run_after, id LIMIT $4 FOR UPDATE SKIP LOCKED)";
 
@@ -128,7 +128,7 @@ async fn reserve(
         reserved.took = locked.iter().map(|job| (job.id, false)).collect();
         return Ok(reserved);
     }
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
     let now = Timestamp::from_micros(now.timestamp_micros());
@@ -147,10 +147,10 @@ async fn reserve(
         }
     }
     buckets::store(tx, &buckets).await?;
-    let mut done: HashSet<&[String]> = HashSet::new();
+    let mut done: HashSet<(&[String], i32)> = HashSet::new();
     for (job, until) in deferred {
         reserved.throttled = true;
-        if !done.insert(job.rate_limit_keys.as_slice()) {
+        if !done.insert((job.rate_limit_keys.as_slice(), job.estimated_units)) {
             continue;
         }
         let moved = sqlx::query(DEFER)
@@ -158,6 +158,7 @@ async fn reserve(
             .bind(&job.rate_limit_keys)
             .bind(until)
             .bind(SIBLINGS)
+            .bind(job.estimated_units)
             .execute(&mut *tx)
             .await?
             .rows_affected();

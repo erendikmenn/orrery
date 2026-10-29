@@ -75,7 +75,12 @@ async fn completion_and_failure_roll_back_with_the_surrounding_transaction() {
         .await
         .unwrap();
     tx.rollback().await.unwrap();
-    assert!(q.job_access(&leased.key).await.unwrap().is_some());
+    assert!(
+        q.job_access(&leased.key, Some("token"))
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
         q.leased_job(&fence).await.unwrap().status,
         JobStatus::Leased
@@ -88,9 +93,19 @@ async fn completion_and_failure_roll_back_with_the_surrounding_transaction() {
     let mut tx = db.meta.pool().begin().await.unwrap();
     q.fail_with(&mut tx, &fence, &failure).await.unwrap();
     tx.rollback().await.unwrap();
-    assert!(q.job_access(&leased.key).await.unwrap().is_some());
+    assert!(
+        q.job_access(&leased.key, Some("token"))
+            .await
+            .unwrap()
+            .is_some()
+    );
     q.complete(&fence, &json!({})).await.unwrap();
-    assert!(q.job_access(&leased.key).await.unwrap().is_none());
+    assert!(
+        q.job_access(&leased.key, Some("token"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         q.leased_job(&fence).await,
         Err(QueueError::LeaseLost)
@@ -200,7 +215,12 @@ async fn cancellation_refunds_leases_revokes_keys_and_is_tenant_scoped() {
     );
     tx.rollback().await.unwrap();
     for job in &leased {
-        assert!(q.job_access(&job.key).await.unwrap().is_some());
+        assert!(
+            q.job_access(&job.key, Some("token"))
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
     let mut tx = db.meta.pool().begin().await.unwrap();
     assert_eq!(
@@ -211,7 +231,12 @@ async fn cancellation_refunds_leases_revokes_keys_and_is_tenant_scoped() {
     );
     tx.commit().await.unwrap();
     for job in &leased {
-        assert!(q.job_access(&job.key).await.unwrap().is_none());
+        assert!(
+            q.job_access(&job.key, Some("token"))
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
     assert_eq!(
         q.experiment_stats(&scope, &[project]).await.unwrap()[&project]

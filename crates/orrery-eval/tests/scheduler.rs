@@ -279,7 +279,7 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
 
     // Within the grace period nothing is enqueued.
     let scheduler = f.scheduler(quick());
-    scheduler.tick().await.unwrap();
+    let first = scheduler.tick().await.unwrap();
     assert!(f.jobs(rule).await.is_empty());
     tokio::time::sleep(Duration::from_millis(1_300)).await;
     let report = scheduler.tick().await.unwrap();
@@ -291,8 +291,15 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
 
     // A restarted scheduler continues after the last page.
     let restarted = f.scheduler(quick());
-    assert_eq!(restarted.tick().await.unwrap().jobs_enqueued, 0);
+    let resumed = restarted.tick().await.unwrap();
+    assert_eq!(resumed.jobs_enqueued, 0);
     assert_eq!(f.jobs(rule).await.len(), 5);
+
+    // Advance the settle cursor over the first cohort before the second
+    // cohort exists. Progress must not depend on which tick did the work.
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    let early_settled = restarted.tick().await.unwrap();
+    assert_eq!(early_settled.jobs_enqueued, 0);
 
     // Two schedulers at once enqueue each new run once.
     let later = Timestamp::now();
@@ -326,7 +333,11 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
     // The settle scan rescans the same runs later and enqueues nothing.
     tokio::time::sleep(Duration::from_millis(3_200)).await;
     let settled = scheduler.tick().await.unwrap();
-    assert!(settled.runs_scanned >= 15, "{settled:?}");
+    let scanned: u64 = [&first, &report, &resumed, &early_settled, &a, &b, &settled]
+        .iter()
+        .map(|tick| tick.runs_scanned)
+        .sum();
+    assert!(scanned >= 15, "cumulative runs scanned: {scanned}");
     assert_eq!(settled.jobs_enqueued, 0);
     let stored = f
         .meta()
@@ -641,4 +652,84 @@ async fn one_of_several_running_schedulers_leads_and_enqueues() {
             .unwrap();
     }
     f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn backfill_keeps_examples_beyond_the_online_experiment_limit() {
+    let f = Fixture::new().await;
+    let dataset = f
+        .meta()
+        .datasets()
+        .create(
+            &f.scope,
+            NewDataset {
+                name: "old-experiment".to_owned(),
+                description: None,
+                data_type: DataType::Kv,
+                inputs_schema: None,
+                outputs_schema: None,
+                transformations: None,
+                metadata: serde_json::Map::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut oldest = None;
+    for i in 0..=orrery_core::rule::MAX_DATASET_EXPERIMENTS {
+        let mut project = NewProject::named(format!("experiment-{i}"));
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        let project = f.meta().projects().create(&f.scope, project).await.unwrap();
+        oldest.get_or_insert(project.id);
+    }
+    let oldest = oldest.unwrap();
+    let online = f
+        .meta()
+        .projects()
+        .experiments_of(
+            &f.scope,
+            dataset.id,
+            orrery_core::rule::MAX_DATASET_EXPERIMENTS,
+        )
+        .await
+        .unwrap();
+    assert!(!online.contains(&oldest));
+    let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    let (_, mut event) = ended(f.scope, oldest, past);
+    let example = ExampleId::new_v7();
+    event.fields.reference_example_id = Some(example);
+    f.write(vec![event]).await;
+    let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            past.saturating_add_micros(-2_000_000),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let report = f
+        .scheduler(SchedulerConfig {
+            backfill_pages: 1,
+            ..quick()
+        })
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(report.failed, 0);
+    let jobs = f.jobs(rule).await;
+    assert_eq!(jobs.len(), 1);
+    let actual = (
+        jobs[0].payload.get("example").cloned().unwrap_or_default(),
+        jobs[0].experiment_id,
+    );
+    f.drop().await;
+    assert_eq!(actual.0["id"], json!(example));
+    assert_eq!(actual.0["dataset_id"], json!(dataset.id));
+    assert_eq!(actual.1, Some(oldest));
 }

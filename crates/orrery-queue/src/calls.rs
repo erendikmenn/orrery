@@ -53,9 +53,10 @@ impl JobQueue {
         } else if !row.rate_limit_keys.is_empty() {
             let mut locked = buckets::lock(&mut tx, &row.rate_limit_keys).await?;
             if !locked.is_empty() {
-                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
-                    .fetch_one(&mut *tx)
-                    .await?;
+                let now: chrono::DateTime<chrono::Utc> =
+                    sqlx::query_scalar("SELECT clock_timestamp()")
+                        .fetch_one(&mut *tx)
+                        .await?;
                 let now = Timestamp::from_micros(now.timestamp_micros());
                 if let Err(retry_after) =
                     buckets::take_all(&mut locked, &row.rate_limit_keys, units, now)
@@ -84,6 +85,23 @@ impl JobQueue {
         reservation: &CallReservation,
         usage: CallUsage,
     ) -> Result<(), QueueError> {
+        let mut retries = 0;
+        loop {
+            let result = self.finish_call_once(reservation, usage).await;
+            if retries < 2 && result.as_ref().err().is_some_and(definitely_aborted) {
+                retries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(10 * retries)).await;
+                continue;
+            }
+            return result;
+        }
+    }
+
+    async fn finish_call_once(
+        &self,
+        reservation: &CallReservation,
+        usage: CallUsage,
+    ) -> Result<(), QueueError> {
         let reserved = f64::from(reservation.tokens);
         let (prompt, completion, calls) = match usage {
             CallUsage::Reported {
@@ -94,6 +112,12 @@ impl JobQueue {
             CallUsage::None => (0, 0, 0),
         };
         let mut tx = self.pool().begin().await?;
+        // Completion, cancellation and the reaper also acquire the job
+        // before its buckets. Settlement must use that same order.
+        sqlx::query("SELECT id FROM jobs WHERE id = $1 FOR UPDATE")
+            .bind(reservation.job_id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
         let correction = match usage {
             CallUsage::Reported { .. } => {
                 #[allow(clippy::cast_precision_loss)]
@@ -108,9 +132,10 @@ impl JobQueue {
         {
             let mut locked = buckets::lock(&mut tx, &reservation.keys).await?;
             if !locked.is_empty() {
-                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
-                    .fetch_one(&mut *tx)
-                    .await?;
+                let now: chrono::DateTime<chrono::Utc> =
+                    sqlx::query_scalar("SELECT clock_timestamp()")
+                        .fetch_one(&mut *tx)
+                        .await?;
                 let now = Timestamp::from_micros(now.timestamp_micros());
                 buckets::adjust_all(
                     &mut locked,
@@ -141,4 +166,12 @@ impl JobQueue {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// Retry only errors for which Postgres guarantees rollback. A transport
+/// failure during COMMIT is ambiguous and must not double-charge usage.
+fn definitely_aborted(error: &QueueError) -> bool {
+    matches!(error,
+        QueueError::Store(orrery_meta::MetaError::Database(sqlx::Error::Database(db)))
+            if matches!(db.code().as_deref(), Some("40P01" | "40001")))
 }

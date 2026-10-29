@@ -20,6 +20,7 @@ this run (``scripts/e2e.sh`` shreds its data keys at the end).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import signal
@@ -175,6 +176,15 @@ def _evaluator_run(endpoint: str, key: str, feedback: dict[str, Any]) -> dict[st
     in the ``evaluators`` project whose trace holds the judge's call."""
     source = feedback["source_run_id"]
     assert source is not None
+    # Feedback validation precedes the final trace. A visible feedback entry
+    # is not a completion barrier for the rest of the job's writes.
+    _wait(
+        "the evaluator job's terminal outcome",
+        lambda: (
+            api.get(endpoint, f"/jobs/{feedback['extra']['job_id']}", key=key)["status"]
+            in {"succeeded", "failed"}
+        ),
+    )
     run = api.get(endpoint, f"/runs/{source}", key=key)
     assert run["run_type"] == "chain"
     project = api.get(endpoint, f"/projects/{run['project_id']}", key=key)
@@ -457,3 +467,130 @@ def test_a_worker_killed_mid_job_is_requeued_and_its_feedback_written_once(
     assert entries[0]["id"] == str(expected)
     assert entries[0]["source_run_id"] == job["result"]["evaluator_run_id"]
     api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+
+
+@pytest.mark.parametrize("keys", [["recovered"], ["recovered", "absent"]])
+def test_manual_evaluator_retry_replaces_the_logical_outcome(
+    auth_orrery: tuple[str, str, str],
+    keys: list[str],
+) -> None:
+    endpoint, key, _ = auth_orrery
+    client = _client(endpoint, key)
+    project = _project(endpoint, key, "retry-outcome")
+    evaluator = _code(
+        endpoint,
+        key,
+        "def evaluate(run, example):\n"
+        "    if run['outputs']['answer'] == 'fail':\n"
+        "        raise ValueError('attempt failed')\n"
+        "    return {'key': 'recovered', 'score': 1}\n",
+        keys,
+    )
+    rule = _rule(endpoint, key, evaluator, target_kind="project", project_id=project["id"])
+    [target] = _trace(client, project["name"], {"retry": "fail"})
+    failed = _wait(
+        "the failed evaluator job",
+        lambda: next(
+            (j for j in _jobs(endpoint, key, rule["id"]) if j["status"] == "failed"), None
+        ),
+    )
+    root_id = failed["payload"]["evaluator_run_id"]
+    first = api.get(endpoint, f"/runs/{root_id}", key=key)
+    assert first["outputs"]["value"]["outcome"] == "error"
+    client.update_run(target, outputs={"answer": "ok"})
+    client.flush()
+    _wait(
+        "the updated target",
+        lambda: api.get(endpoint, f"/runs/{target}", key=key)["outputs"]["value"]["answer"] == "ok",
+    )
+    api.post(endpoint, f"/jobs/{failed['id']}/retry", {}, key=key)
+    _wait(
+        "the successful retry",
+        lambda: api.get(endpoint, f"/jobs/{failed['id']}", key=key)["status"] == "succeeded",
+    )
+    root = api.get(endpoint, f"/runs/{root_id}", key=key)
+    assert root["status"] == "success"
+    assert root["outputs"]["value"]["outcome"] == "success"
+    assert "error" not in root["outputs"]["value"]
+    [feedback] = _feedback(endpoint, key, target, "recovered")
+    assert feedback["score"] == 1
+    assert not feedback["is_error"]
+    assert _feedback(endpoint, key, target, "absent") == []
+    api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+
+
+def test_rejected_feedback_replaces_every_partial_result(
+    auth_orrery: tuple[str, str, str],
+) -> None:
+    endpoint, key, _ = auth_orrery
+    client = _client(endpoint, key)
+    project = _project(endpoint, key, "partial-feedback")
+    suffix = uuid.uuid4().hex[:8]
+    keys = [f"partial_{part}_{suffix}" for part in ("a", "b", "unwritten")]
+    for feedback_key in keys:
+        api.put(
+            endpoint,
+            f"/feedback-configs/{feedback_key}",
+            {"config": {"type": "continuous", "min": 0, "max": 1}},
+            key=key,
+        )
+    evaluator = _code(
+        endpoint,
+        key,
+        "def evaluate(run, example):\n"
+        f"    return {{'results': [{{'key': {keys[0]!r}, 'score': 1}}, "
+        f"{{'key': {keys[1]!r}, 'score': 2}}]}}\n",
+        keys,
+    )
+    rule = _rule(endpoint, key, evaluator, target_kind="project", project_id=project["id"])
+    [target] = _trace(client, project["name"], {"partial": "ok"})
+    failed = _wait(
+        "the feedback rejection to fail the job",
+        lambda: next(
+            (j for j in _jobs(endpoint, key, rule["id"]) if j["status"] == "failed"), None
+        ),
+    )
+    assert failed["attempts"] == 1
+    for feedback_key in keys:
+        [entry] = _feedback(endpoint, key, target, feedback_key)
+        assert entry["is_error"]
+        assert entry["score"] is None
+        assert entry["value"] is None
+    root = api.get(endpoint, f"/runs/{failed['payload']['evaluator_run_id']}", key=key)
+    assert root["outputs"]["value"]["outcome"] == "error"
+    api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+    client.close()
+
+
+def test_unicode_dry_run_completes_with_bounded_preview_bytes(
+    auth_orrery: tuple[str, str, str],
+) -> None:
+    endpoint, key, _ = auth_orrery
+    client = _client(endpoint, key)
+    project = _project(endpoint, key, "unicode-preview")
+    [target] = _trace(client, project["name"], {"unicode": "ok"})
+    keys = [f"unicode_{index}" for index in range(20)]
+    evaluator = _code(
+        endpoint,
+        key,
+        "def evaluate(run, example):\n"
+        f"    return {{'results': [{{'key': k, 'score': 1, 'value': '😀' * 1500, "
+        f"'comment': '😀' * 1500}} for k in {keys!r}]}}\n",
+        keys,
+    )
+    try:
+        tested = api.post(
+            endpoint,
+            "/evaluators/test",
+            {"evaluator_id": evaluator, "run_id": str(target), "wait_seconds": 60},
+            key=key,
+        )
+        assert tested["status"] == "succeeded", tested["last_error"]
+        assert tested["attempts"] == 1
+        assert [item["key"] for item in tested["result"]["feedback"]] == keys
+        assert len(json.dumps(tested["result"]).encode("utf-8")) <= 65_536
+        assert all(item["score"] == 1 for item in tested["result"]["feedback"])
+        assert _feedback(endpoint, key, target, keys[0]) == []
+    finally:
+        api.delete(endpoint, f"/evaluators/{evaluator}", key=key)
+        client.close()

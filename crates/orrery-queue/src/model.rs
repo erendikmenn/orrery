@@ -262,7 +262,7 @@ impl Holder {
     pub const MAX_WORKER_ID_LEN: usize = 128;
 
     /// The holder `<token>/<worker_id>`: `token` names the worker token
-    /// (its id, or `local` for local mode's ephemeral one), `worker_id` is
+    /// (its id, or `local:<prefix>` for the ephemeral local token), `worker_id` is
     /// the worker process's own id (1 to 128 characters of letters,
     /// digits and `._:@/-`).
     pub fn new(token: &str, worker_id: &str) -> Result<Self, ValidationError> {

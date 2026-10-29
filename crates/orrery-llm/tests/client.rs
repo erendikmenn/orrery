@@ -241,3 +241,42 @@ async fn the_policy_refuses_what_resolves_to_private_addresses() {
     // Nothing reached the provider.
     assert!(seen.0.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_connect_deadline_includes_a_stalled_tls_handshake() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let stall = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let _held = stream;
+        std::future::pending::<()>().await;
+    });
+    let client = LlmClient::with_resolver(
+        EgressPolicy::new(&["127.0.0.1".to_owned()], false).unwrap(),
+        LlmConfig {
+            connect_timeout: Duration::from_millis(100),
+            timeout: Duration::from_secs(2),
+            max_response_bytes: 1024,
+        },
+        Arc::new(orrery_llm::SystemResolver),
+        Roots::Empty,
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let answer = client
+        .chat_completion(ChatCall {
+            base_url: &Url::parse(&format!("https://{address}/v1")).unwrap(),
+            api_key: &SecretString::new("fake-stalled-tls".to_owned()),
+            extra_headers: &BTreeMap::new(),
+            body: Bytes::from_static(b"{}"),
+        })
+        .await;
+    let elapsed = started.elapsed();
+    stall.abort();
+    let _ = stall.await;
+    assert!(matches!(answer, Err(CallError::Connect)), "{answer:?}");
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "connect took {elapsed:?}"
+    );
+}

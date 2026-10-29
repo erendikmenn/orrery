@@ -344,7 +344,7 @@ pub async fn delete(
 }
 
 /// `CredentialTest`.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 pub struct CredentialTest {
     #[serde(default)]
     model: Option<String>,
@@ -352,6 +352,16 @@ pub struct CredentialTest {
     through_worker: bool,
     #[serde(default = "sixteen")]
     max_tokens: u32,
+}
+
+impl Default for CredentialTest {
+    fn default() -> Self {
+        Self {
+            model: None,
+            through_worker: false,
+            max_tokens: sixteen(),
+        }
+    }
 }
 
 const fn sixteen() -> u32 {
@@ -521,4 +531,19 @@ async fn enqueue_check(
         .ok_or_else(|| ApiError::not_found("job"))?;
     tracing::info!(credential = %credential.id, job = %job.id, "credential check queued");
     Ok((StatusCode::ACCEPTED, Json(job_json(&job))).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CredentialTest;
+
+    #[test]
+    fn absent_and_empty_test_bodies_have_the_same_defaults() {
+        let absent = CredentialTest::default();
+        let empty: CredentialTest = serde_json::from_str("{}").expect("empty test body");
+        assert_eq!(absent.max_tokens, empty.max_tokens);
+        assert_eq!(absent.max_tokens, 16);
+        assert_eq!(absent.model, empty.model);
+        assert_eq!(absent.through_worker, empty.through_worker);
+    }
 }

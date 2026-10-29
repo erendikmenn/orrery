@@ -44,7 +44,13 @@ see actual token usage per call instead of trusting a worker's report.
 - **Decryption stays in Rust.** The proxy decrypts the credential for the
   call (AES-256-GCM, RustCrypto `aes-gcm` with key schedules zeroized),
   holds the plaintext in zeroized buffers only while the request is sent,
-  and adds it as the provider's `Authorization` header. Prompts,
+  and adds it as the provider's `Authorization` header. Its header storage
+  retains a zeroizing owner through `Bytes` and `HeaderValue`, including
+  validation failures and connection failures. Hyper's HTTP serialization
+  and rustls/OS transport buffers may make additional copies; their APIs do
+  not expose those buffers for application-controlled zeroization. This
+  guarantee covers the secret and owned header, not every transport copy.
+  Prompts,
   completions and keys are never logged, archived, stored or traced;
   error messages and metrics carry only categories and status codes.
 - **Egress policy.** A credential's base URL must be `https://`, without
@@ -58,10 +64,16 @@ see actual token usage per call instead of trusting a worker's report.
   rebinding cannot swap it), TLS verifies the host name, and redirects
   are never followed. `http://` is accepted only in local mode and only
   for an allowlisted host (a gateway on the developer's machine).
+  Native IPv6 is limited to `2000::/3`, minus special-purpose exclusions,
+  following the [IANA address-space registry](https://www.iana.org/assignments/ipv6-address-space).
+  Mapped, translated, 6to4 and well-known NAT64 addresses inherit the
+  embedded IPv4 destination's restrictions. Deprecated IPv4-compatible
+  `::/96` addresses remain denied, including compatible public IPv4 addresses.
 - **Bounded calls.** Connect and total timeouts
   (`ORRERY_LLM_CONNECT_TIMEOUT_MS`, `ORRERY_LLM_TIMEOUT_MS`), a request
   body limit and a response size cap (`ORRERY_LLM_MAX_RESPONSE_BYTES`);
-  streaming (`stream: true`) is refused in v1, so every response is one
+  the connect deadline covers trust loading, DNS, TCP and the entire TLS
+  handshake. Streaming (`stream: true`) is refused in v1, so every response is one
   bounded JSON document whose usage the proxy can read.
 - **Rate limits and usage.** A lease reserves one request and the job's
   estimated tokens in its credential's buckets

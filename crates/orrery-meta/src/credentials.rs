@@ -442,6 +442,8 @@ impl<'a> ProviderCredentials<'a> {
     ) -> Result<Option<UsableCredential>, MetaError> {
         #[derive(sqlx::FromRow)]
         struct SecretRow {
+            #[sqlx(flatten)]
+            credential: CredentialRow,
             secret_ciphertext: Vec<u8>,
             secret_nonce: Vec<u8>,
             master_key_id: String,
@@ -450,11 +452,10 @@ impl<'a> ProviderCredentials<'a> {
             key_id: Uuid,
         }
         let workspace = scope.workspace_id();
-        let Some(credential) = self.get(scope, id).await? else {
-            return Ok(None);
-        };
-        let row: SecretRow = sqlx::query_as(
-            "SELECT c.secret_ciphertext, c.secret_nonce, k.master_key_id, k.wrapped_key, \
+        // Routing metadata and ciphertext must belong to the same snapshot:
+        // a concurrent PATCH may rotate both the destination and its secret.
+        let row: Option<SecretRow> = sqlx::query_as(
+            "SELECT c.*, k.master_key_id, k.wrapped_key, \
                  k.nonce, k.id AS key_id \
              FROM provider_credentials c \
              JOIN workspace_keys k ON k.id = c.workspace_key_id AND k.workspace_id = c.workspace_id \
@@ -462,8 +463,12 @@ impl<'a> ProviderCredentials<'a> {
         )
         .bind(workspace.as_uuid())
         .bind(id.as_uuid())
-        .fetch_one(self.pool)
+        .fetch_optional(self.pool)
         .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let credential = row.credential.try_into()?;
         let key = KeyRow {
             id: row.key_id,
             master_key_id: row.master_key_id,

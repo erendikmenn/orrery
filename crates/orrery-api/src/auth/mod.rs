@@ -284,10 +284,10 @@ pub struct Authenticator {
     /// Checks job keys against their jobs.
     queue: JobQueue,
     /// The hash of local mode's ephemeral worker token, if it has one.
-    local_worker: Option<[u8; 32]>,
+    local_worker: Option<(String, [u8; 32])>,
 }
 
-/// Who calls the worker API: the worker token's id, or `local` for local
+/// Who calls the worker API: the worker token's id, or `local:<prefix>` for local
 /// mode's ephemeral token. Leases record it, so another fleet's worker
 /// never matches them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,7 +296,7 @@ pub struct WorkerIdentity {
 }
 
 impl WorkerIdentity {
-    /// The token's reference (its id, or `local`).
+    /// The token's reference (its id, or `local:<prefix>`).
     pub fn token(&self) -> &str {
         &self.token
     }
@@ -328,7 +328,7 @@ impl Authenticator {
     /// worker's credential (`docs/adr/0015-local-mode-supervises-the-python-worker.md`).
     #[must_use]
     pub fn with_local_worker_token(mut self, token: &WorkerToken) -> Self {
-        self.local_worker = Some(token.secret_sha256());
+        self.local_worker = Some((format!("local:{}", token.prefix()), token.secret_sha256()));
         self
     }
 
@@ -389,7 +389,12 @@ impl Authenticator {
         let key = JobKey::parse_str(text).map_err(|_| AuthError::InvalidKey)?;
         let access = self
             .queue
-            .job_access(&key)
+            .job_access(
+                &key,
+                self.local_worker
+                    .as_ref()
+                    .map(|(issuer, _)| issuer.as_str()),
+            )
             .await?
             .ok_or(AuthError::InvalidKey)?;
         if requested.is_some_and(|workspace| workspace != access.workspace_id) {
@@ -415,9 +420,11 @@ impl Authenticator {
     ) -> Result<WorkerIdentity, AuthError> {
         let text = credential.ok_or(AuthError::InvalidWorkerToken)?;
         let token = WorkerToken::parse_str(text).map_err(|_| AuthError::InvalidWorkerToken)?;
-        if self.local_worker.is_some_and(|hash| token.verify(&hash)) {
+        if let Some((issuer, hash)) = &self.local_worker
+            && token.verify(hash)
+        {
             return Ok(WorkerIdentity {
-                token: "local".to_owned(),
+                token: issuer.clone(),
             });
         }
         let now = Instant::now();

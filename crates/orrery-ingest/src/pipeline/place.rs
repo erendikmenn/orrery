@@ -237,7 +237,7 @@ impl Inner {
             request,
             seq,
         };
-        Ok(known.place_all(candidates, projects, &created_ids))
+        known.place_all(candidates, projects, &created_ids)
     }
 }
 
@@ -252,7 +252,7 @@ impl Known<'_> {
         candidates: Vec<Candidate>,
         projects: Vec<ResolvedProject>,
         created_ids: &HashSet<RunId>,
-    ) -> Vec<Placed> {
+    ) -> Result<Vec<Placed>, IngestError> {
         let mut placed: Vec<Option<Placed>> = Vec::with_capacity(candidates.len());
         let mut creates = Vec::new();
         let mut updates = Vec::new();
@@ -278,7 +278,7 @@ impl Known<'_> {
                     };
                 if ready {
                     if let Some(slot) = placed.get_mut(position) {
-                        *slot = Some(self.place(candidate, project));
+                        *slot = Some(self.place(candidate, project)?);
                     }
                 } else {
                     waiting.push((position, candidate, project));
@@ -291,10 +291,10 @@ impl Known<'_> {
         }
         for (position, candidate, project) in updates {
             if let Some(slot) = placed.get_mut(position) {
-                *slot = Some(self.place(candidate, project));
+                *slot = Some(self.place(candidate, project)?);
             }
         }
-        placed.into_iter().flatten().collect()
+        Ok(placed.into_iter().flatten().collect())
     }
 
     /// The identity of `parent` as this request's create placed it, in
@@ -316,11 +316,15 @@ impl Known<'_> {
     }
 
     /// Places one candidate.
-    fn place(&mut self, candidate: Candidate, project: ResolvedProject) -> Placed {
+    fn place(
+        &mut self,
+        candidate: Candidate,
+        project: ResolvedProject,
+    ) -> Result<Placed, IngestError> {
         let run_id = candidate.head.id;
         let mut project = match project {
             Some(Ok(project)) => Some(project),
-            Some(Err(reason)) => return Placed::Dropped(Dropped::new(reason, Some(run_id))),
+            Some(Err(reason)) => return Ok(Placed::Dropped(Dropped::new(reason, Some(run_id)))),
             None => None,
         };
         let cached = self.cached.get(&run_id).copied();
@@ -361,13 +365,30 @@ impl Known<'_> {
                     project = project.or(Some(stored.identity.project_id));
                     identity::from_stored(stored, parent_run_id)
                 } else {
-                    return Placed::Dropped(Dropped::new(RejectReason::UnknownRun, Some(run_id)));
+                    return Ok(Placed::Dropped(Dropped::new(
+                        RejectReason::UnknownRun,
+                        Some(run_id),
+                    )));
                 }
             }
         };
+        // Input hints are insufficient: an update without dotted_order
+        // takes its identity from a create, the cache or storage. Authorize
+        // that resolved identity before any event is archived or written.
+        if self
+            .request
+            .job_trace
+            .as_ref()
+            .is_some_and(|grant| placement.trace_id != grant.trace_id)
+        {
+            return Err(IngestError::Forbidden("a resolved run of another trace"));
+        }
         let (earliest, latest) = self.window;
         if placement.start_time < earliest || placement.start_time > latest {
-            return Placed::Dropped(Dropped::new(RejectReason::OutOfWindow, Some(run_id)));
+            return Ok(Placed::Dropped(Dropped::new(
+                RejectReason::OutOfWindow,
+                Some(run_id),
+            )));
         }
         if project.is_none() {
             project = self.project_of_run(run_id, cached, &placement);
@@ -378,14 +399,14 @@ impl Known<'_> {
                     .entry(run_id)
                     .or_insert_with(|| placement.clone());
                 if !self.created.insert(run_id) || cached.is_some_and(|c| c.has_start) {
-                    return Placed::Duplicate(run_id);
+                    return Ok(Placed::Duplicate(run_id));
                 }
                 EventKind::Start
             }
             OpKind::Patch if candidate.fields.end_time.is_some() => EventKind::End,
             OpKind::Patch => EventKind::Update,
         };
-        self.event(candidate, kind, placement, project)
+        Ok(self.event(candidate, kind, placement, project))
     }
 
     /// The event of a placed candidate, or its deferred event when its

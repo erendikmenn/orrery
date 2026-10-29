@@ -485,6 +485,17 @@ async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
         StatusCode::UNAUTHORIZED
     );
 
+    // Ingest awaits the archive's group commit, so the secrecy assertion
+    // below must inspect a flushed segment, not an empty directory.
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::root_run(
+            orrery_core::ids::RunId::new_v7(), support::ago(5),
+            "archive-secrecy", "archive-proof", "chain"
+        )]}),
+    )
+    .await;
+
     // The key is nowhere: not in log lines, metrics, jobs or files.
     let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("LLM call proxied"), "nothing was logged");
@@ -498,6 +509,30 @@ async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
         let text = format!("{:?} {:?} {:?}", job.payload, job.result, job.last_error);
         assert!(!text.contains(KEY), "{text}");
     }
+    let segments = f
+        .blob
+        .list_archive_segments(f.scope.workspace_id())
+        .await
+        .unwrap();
+    let mut archived = 0;
+    for segment in &segments {
+        let records = f.blob.read_archive_segment(segment).await.unwrap();
+        assert!(!records.is_empty(), "empty archive segment");
+        for record in records {
+            let _: Value = serde_json::from_slice(&record.body).expect("archive JSON decodes");
+            assert!(
+                !record
+                    .body
+                    .windows(KEY.len())
+                    .any(|bytes| bytes == KEY.as_bytes())
+            );
+            archived += 1;
+        }
+    }
+    assert!(
+        archived > 0,
+        "secrecy check must inspect actual archive records"
+    );
     let mut files = vec![f.blob_dir().to_path_buf()];
     while let Some(path) = files.pop() {
         if path.is_dir() {

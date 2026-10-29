@@ -185,7 +185,11 @@ async fn worker(
                 attempt: job.job.attempts,
             };
             if behaviour.call {
-                let access = queue.job_access(&job.key).await.unwrap().unwrap();
+                let access = queue
+                    .job_access(&job.key, Some("bench"))
+                    .await
+                    .unwrap()
+                    .unwrap();
                 let reservation = queue.begin_call(&access).await.unwrap();
                 let usage = CallUsage::Reported {
                     prompt_tokens: 5,

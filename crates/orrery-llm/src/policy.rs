@@ -170,16 +170,23 @@ fn public_v6(addr: Ipv6Addr) -> bool {
         return public_v4(v4);
     }
     let [s0, s1, s2, _, _, _, s6, s7] = addr.segments();
-    // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) carry an IPv4 address.
+    // IPv4-translated (::ffff:0:0:0/96), NAT64 and 6to4 carry IPv4
+    // destinations too. Deprecated IPv4-compatible ::/96 stays denied.
+    if in_v6(addr, Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96) {
+        return public_v4(embedded(s6, s7));
+    }
     if in_v6(addr, Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96) {
         return public_v4(embedded(s6, s7));
     }
     if s0 == 0x2002 {
         return public_v4(embedded(s1, s2));
     }
-    !DENIED_V6
-        .iter()
-        .any(|(net, prefix)| in_v6(addr, Ipv6Addr::from(*net), *prefix))
+    // IANA allocates native global unicast only from 2000::/3. The
+    // remaining unicast space is reserved, not implicitly public.
+    in_v6(addr, Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0), 3)
+        && !DENIED_V6
+            .iter()
+            .any(|(net, prefix)| in_v6(addr, Ipv6Addr::from(*net), *prefix))
 }
 
 /// Whether `addr` is a public unicast address.

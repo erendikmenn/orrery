@@ -51,7 +51,9 @@ lease it belongs to ended.
   by the lease, in the same statement that marks it leased. A presented
   key is checked against the row every time, with no cache: the secret in
   constant time, then that the job is still leased with that attempt
-  before `locked_until`. So a key stops working the moment its lease
+  before `locked_until`, and that its issuing worker token has not been
+  revoked. This issuer check bypasses the worker authentication cache, so
+  revocation ends job-key authority immediately. So a key stops working the moment its lease
   ends: on completion, failure, cancellation, expiry or a new lease of
   the job. Any process with Postgres can check a key; there is no signing
   key to share.
@@ -65,12 +67,26 @@ lease it belongs to ended.
   unless they are among those a job needs, and those check the grants
   before reading or writing anything, so a job key cannot learn whether
   something outside its grants exists. A job key acts only in its job's
-  workspace; another workspace's ids are 404 like for any key.
+  workspace; another workspace's ids are 404 like for any key. Trace
+  writes check both supplied hints and the fully resolved trace identity
+  (including cache/storage fallback for PATCHes without `dotted_order`).
+  A forbidden resolved identity rejects the whole request before archiving
+  or writing any of its run events, across single, batch and multipart ingest.
+- **Feedback reconciliation.** A job key may also delete its own deterministic
+  feedback through `DELETE /api/v1/feedback/{id}?key=<feedback key>`. The
+  server checks the id derived from that key and the job's idempotency key
+  before any lookup, then checks that stored feedback targets a granted
+  run. A missing or mismatched key is 403; a missing owned entry is 404.
+  This lets a successful retry remove stale entries without granting
+  general feedback reads or deletes.
 - **Local mode** provisions the supervised worker's token itself
   ([ADR 0015](0015-local-mode-supervises-the-python-worker.md)): an
   ephemeral token that exists only in the memory of the `all` process
   and the worker's environment, never in Postgres, accepted only by that
-  process.
+  process. Its lease issuer is `local:<public token prefix>`, not a shared
+  `local` identity. Job keys issued by that token are accepted only by the
+  process currently accepting that same ephemeral token; replacement or
+  process restart ends their authority even before lease expiry.
 
 ## Consequences
 

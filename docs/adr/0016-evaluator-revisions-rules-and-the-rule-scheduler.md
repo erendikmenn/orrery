@@ -86,7 +86,35 @@ the evaluator, so feedback statistics count them, and the job ends
 them. Transient failures (provider 429 and 5xx, timeouts, orrery being
 unavailable) are retried; on the job's last attempt they are written as
 error feedback too. A dry run reports evaluator errors in its result
-instead.
+instead. On success, the worker removes its deterministic feedback entries
+for declared keys absent from the new result before completing the job.
+The removal is retryable and idempotent; it never deletes another job's
+feedback. Thus a manual retry returning fewer keys cannot leave stale
+error feedback in aggregates. If feedback validation rejects any returned
+result, the worker replaces partial successes with deterministic error
+entries for every declared key before failing the job. The attempt trace
+and logical root outcome are emitted after this validation, so they report
+the rejection too. Feedback and trace writes are separate operations; consumers
+that need the final trace and reconciled feedback wait for the job's terminal
+outcome, not merely the first visible feedback entry. If the server also refuses
+error entries or is unreachable,
+that write failure remains visible rather than claiming reconciliation succeeded.
+
+Dry-run feedback previews retain every key and score but shorten comments
+and value text to a 48 KiB aggregate serialized budget, including JSON
+escaping. This leaves space for completion metadata under the 64 KiB job
+result limit. A permanent completion rejection is reported as a terminal
+job failure with the response status/code, rather than left to lease expiry.
+
+**Retry traces.** The deterministic evaluator root represents orchestration,
+with its latest `outputs.outcome` (`success` or `error`) and results/error
+replaced together on each attempt. Each attempt is a separate child run;
+its `error` records failure permanently. The root never writes an `error`
+field: null-ignoring run merges cannot clear it on automatic or manual
+retry. Its trace status describes completion of orchestration; the job
+status and `outputs.outcome` describe the evaluator's result. Historical
+roots written before this correction retain their original error under
+the append-only merge contract; this change does not rewrite that history.
 
 **Rules and cursors.** A rule evaluates runs that ended (status `success`
 or `error`), match its filter (`is_root = true` when it has none) and

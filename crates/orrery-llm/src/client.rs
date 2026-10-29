@@ -27,7 +27,7 @@ use rustls::RootCertStore;
 use url::Url;
 
 use crate::connector::{ConnectError, Resolve, SafeConnector, SystemResolver};
-use crate::headers::forbidden_header;
+use crate::headers::{authorization, forbidden_header};
 use crate::policy::{EgressError, EgressPolicy};
 
 /// Limits of outbound calls.
@@ -168,7 +168,7 @@ impl LlmClient {
             Roots::Native => orrery_tls::Roots::Native,
             Roots::Empty => orrery_tls::Roots::Custom(Arc::new(RootCertStore::empty())),
         };
-        let https = LazyHttpsConnector::new(connector, roots, false);
+        let https = LazyHttpsConnector::new(connector, roots, false, config.connect_timeout);
         let client = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(32)
@@ -213,10 +213,10 @@ impl LlmClient {
             let value = HeaderValue::try_from(value.as_str()).map_err(|_| CallError::BadHeader)?;
             headers.insert(name, value);
         }
-        let mut authorization = HeaderValue::try_from(format!("Bearer {}", call.api_key.expose()))
-            .map_err(|_| CallError::BadHeader)?;
-        authorization.set_sensitive(true);
-        headers.insert(AUTHORIZATION, authorization);
+        headers.insert(
+            AUTHORIZATION,
+            authorization(call.api_key).map_err(|_| CallError::BadHeader)?,
+        );
 
         let started = Instant::now();
         let limit = self.config.max_response_bytes;

@@ -78,6 +78,7 @@ serde_path_to_error = "0.1.20"
 memchr = "2.8"
 # Model price patterns (linear-time matching, no look-around; already
 # used by tracing-subscriber).
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "zeroize"] }
 regex = "1.13"
 chrono = { version = "0.4.45", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
