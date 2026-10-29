@@ -142,7 +142,8 @@ the SDKs reach it, end-to-end tests.
 | Evaluators, rules, annotation queues | Planned (501); Postgres schema built |
 | Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
 | Worker API (lease with long polls, heartbeat, complete, fail; worker tokens), job keys and their grants on the run, trace, example, feedback and LangSmith ingest endpoints, `/api/v1/jobs` (list, read, retry, cancel) | Built |
-| The `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
+| The `worker` role's loops: the lease reaper and the queue depth gauges (also in the `all` role) | Built |
+| The `worker` role's rule scheduler and experiment orchestration | Planned |
 | Local mode's supervised worker (`ORRERY_WORKER_COMMAND`: an ephemeral worker token, a scrubbed environment, restarts with backoff, the forwarded shutdown) | Built |
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check` | Built |
 | The evaluator and runner job kinds of the worker (`evaluate_run`, `run_experiment_target`) | Planned |
@@ -236,7 +237,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | `all` | Every role below in one process | One machine (local mode) |
 | `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets and examples; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers (planned), UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
-| `worker` | Background loops (planned: online rule scheduler, experiment orchestration, lease reaper; later retention and zombie detection). Today the role serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
+| `worker` | Background loops: the lease reaper (every 5 s) and the queue depth gauges (every 15 s), which the `all` role runs too (planned: online rule scheduler, experiment orchestration; later retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
 Every role is stateless: all durable state is in ClickHouse, Postgres and the
 blob store. In a split deployment the load balancer routes by path prefix
@@ -1303,8 +1304,10 @@ its secret's SHA-256 with the lease. Workers extend leases with heartbeats;
 heartbeats, completions and failures are fenced by the lease's holder
 (the worker token and the worker's id) and attempt number, so a call of an
 expired attempt changes nothing (409). The reaper (`JobQueue::reap`, safe
-to run in every process at once) requeues expired leases after the backoff
-of their attempt, or fails jobs without attempts left. Failures retry
+to run in every process at once; the `worker` and `all` roles run it every
+5 s, pass after pass while a pass fills its batch of 500) requeues expired
+leases after the backoff of their attempt, or fails jobs without attempts
+left. Failures retry
 with exponential backoff (1 s doubling to 15 minutes, equal jitter),
 honoring a provider `Retry-After` reported by the worker (at most an
 hour); a non-retryable error or exhausted `max_attempts` marks the job
@@ -1590,8 +1593,9 @@ plus blob lifecycle rules).
     `queue_rate_limited_total` (jobs deferred and calls refused by a
     bucket), `queue_job_outcomes_total{kind, outcome}` (`succeeded`,
     `failed`, `retried`, `expired`, `cancelled`) and
-    `queue_jobs{kind, status}` (queued and leased jobs, sampled); `kind`
-    is a kind this version knows, else `other`;
+    `queue_jobs{kind, status}` (queued and leased jobs, sampled every
+    15 s by the `worker` and `all` roles; no series in the others); `kind` is a kind
+    this version knows, else `other`;
   - outbound LLM calls: `llm_calls_total{caller, outcome}` (`caller`
     `proxy` or `credential_test`; `outcome` `ok`,
     `provider_rate_limited`, `provider_error`, `provider_rejected`,
@@ -1604,8 +1608,7 @@ plus blob lifecycle rules).
   No label takes a tenant, project, run or trace id, or any other value
   without a bound set by the code: one tenant could otherwise create series
   without limit. Per-workspace views belong in orrery's own API, not in
-  metrics. Planned with the job queue: queue depth per kind, lease latency,
-  job outcomes, rate-limit waits and failed jobs.
+  metrics.
 - **Traces (planned):** orrery's own spans can be exported over OTLP to an external
   endpoint (off by default). orrery never sends its own traces into the same
   instance by default, to avoid feedback loops.

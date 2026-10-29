@@ -2046,6 +2046,7 @@ dependencies = [
  "orrery-ingest",
  "orrery-llm",
  "orrery-meta",
+ "orrery-queue",
  "orrery-storage",
  "rustix",
  "rustls",

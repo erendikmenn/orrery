@@ -8,6 +8,7 @@
 
 pub mod admin;
 mod app;
+mod background;
 pub mod config;
 pub mod openrouter;
 pub mod replay;

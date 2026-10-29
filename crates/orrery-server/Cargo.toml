@@ -32,6 +32,7 @@ orrery-core.workspace = true
 orrery-ingest.workspace = true
 orrery-llm.workspace = true
 orrery-meta.workspace = true
+orrery-queue.workspace = true
 orrery-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -45,6 +46,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 orrery-meta = { workspace = true, features = ["testing"] }
+orrery-queue = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tower = { workspace = true, features = ["util"] }

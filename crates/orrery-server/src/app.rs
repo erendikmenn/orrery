@@ -6,11 +6,12 @@
 //! reports it). Then the first tenant is bootstrapped if
 //! `ORRERY_BOOTSTRAP_API_KEY` is set, local mode resolves its default
 //! workspace, and the archive writer starts, then LangSmith ingest in the
-//! roles that run it, and the notification listener, which wakes the job
-//! queue's waiting leases. Shutdown first ends the queue's long polls,
-//! lets ingest write the updates it deferred, flushes the archive and
-//! trace writers together, then stops the listener and closes the
-//! Postgres pool.
+//! roles that run it, the notification listener, which wakes the job
+//! queue's waiting leases, and in the `worker` and `all` roles the
+//! periodic loops (the lease reaper, the queue depth). Shutdown first ends
+//! the queue's long polls, stops the loops, lets ingest write the updates
+//! it deferred, flushes the archive and trace writers together, then
+//! stops the listener and closes the Postgres pool.
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use orrery_meta::{KeyBootstrap, MetaStore, Notifications};
 use orrery_storage::{ClickHouseStorage, Storage as _};
 
 use crate::Role;
+use crate::background::{LoopConfig, Loops};
 use crate::config::{AuthMode, Config};
 
 /// The running process's stores and writers.
@@ -34,6 +36,8 @@ pub(crate) struct App {
     ingest: Option<Ingest>,
     meta: MetaStore,
     notifications: Notifications,
+    /// The periodic loops of the `worker` and `all` roles.
+    loops: Option<Loops>,
 }
 
 /// A blob store error with its backend diagnostic, which names paths and
@@ -129,6 +133,8 @@ impl App {
         // process's waiting leases.
         let notifications = Notifications::start(meta.pool().clone());
         tokio::spawn(state.queue().clone().follow(notifications.subscribe()));
+        let loops = matches!(config.role, Role::All | Role::Worker)
+            .then(|| Loops::start(state.queue(), LoopConfig::default()));
         Ok(Self {
             state,
             storage,
@@ -136,6 +142,7 @@ impl App {
             ingest,
             meta,
             notifications,
+            loops,
         })
     }
 
@@ -148,6 +155,9 @@ impl App {
     /// record and trace write, then closes the Postgres pool. Returns how
     /// many buffered records and writes could not be stored.
     pub(crate) async fn shutdown(self) -> usize {
+        if let Some(loops) = self.loops {
+            loops.stop().await;
+        }
         if let Some(ingest) = &self.ingest {
             ingest.shutdown().await;
         }
