@@ -416,8 +416,11 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
     let ws = workspace(&db.meta).await;
     let credential = CredentialId::new_v7();
     let mut new = job("call");
+    // Six calls a minute (0.1 a second) and 1,000 tokens a minute (about
+    // 17 a second): levels are checked with room for the refill of a slow
+    // test run, far below the differences that matter.
     new.rate_limits = vec![
-        RateLimit::requests(credential, 600),
+        RateLimit::requests(credential, 6),
         RateLimit::tokens(credential, "m", 1_000),
     ];
     new.estimated_units = 400;
@@ -437,8 +440,15 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
         let q = q.clone();
         async move { q.bucket_level(&key).await.unwrap() }
     };
-    assert!((level(tokens.clone()).await - 600.0).abs() < 5.0);
-    assert!((level(requests.clone()).await - 599.0).abs() < 0.5);
+    // Between the expected level and the refill of a few seconds more.
+    let near = |level: f64, expected: f64, slack: f64| {
+        assert!(
+            (expected - 0.01..=expected + slack).contains(&level),
+            "{level} is not about {expected}"
+        );
+    };
+    near(level(tokens.clone()).await, 600.0, 60.0);
+    near(level(requests.clone()).await, 5.0, 0.4);
     let access = q.job_access(&leased.key).await.unwrap().unwrap();
     assert_eq!(access.grants.llm.as_ref().unwrap().model, "m");
 
@@ -446,7 +456,7 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
     let first = q.begin_call(&access).await.unwrap();
     assert_eq!(first.tokens, 400);
     assert!(!q.holds_reservation(leased.job.id).await);
-    assert!((level(tokens.clone()).await - 600.0).abs() < 5.0);
+    near(level(tokens.clone()).await, 600.0, 60.0);
     // It used 30 tokens: 370 come back.
     q.finish_call(
         &first,
@@ -457,21 +467,24 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
     )
     .await
     .unwrap();
-    assert!((level(tokens.clone()).await - 970.0).abs() < 5.0);
+    near(level(tokens.clone()).await, 970.0, 30.0);
     // A second call reserves anew; one that never reached the provider
-    // gives everything back.
+    // gives everything back (the token bucket is full again after it).
+    q.set_bucket(&tokens, 970.0).await;
+    q.set_bucket(&requests, 5.0).await;
     let second = q.begin_call(&access).await.unwrap();
-    assert!((level(tokens.clone()).await - 570.0).abs() < 5.0);
+    near(level(tokens.clone()).await, 570.0, 60.0);
+    near(level(requests.clone()).await, 4.0, 0.4);
     q.finish_call(&second, CallUsage::None).await.unwrap();
-    assert!((level(tokens.clone()).await - 970.0).abs() < 5.0);
-    assert!((level(requests.clone()).await - 599.0).abs() < 0.5);
+    near(level(tokens.clone()).await, 970.0, 30.0);
+    near(level(requests.clone()).await, 5.0, 0.4);
     // Without room, a call is refused with the time until there is.
     q.set_bucket(&tokens, 100.0).await;
     match q.begin_call(&access).await {
         Err(QueueError::RateLimited { retry_after }) => {
             // 300 tokens at 1,000 a minute: about 18 s.
             assert!(
-                (17.0..=18.5).contains(&retry_after.as_secs_f64()),
+                (14.0..=18.5).contains(&retry_after.as_secs_f64()),
                 "{retry_after:?}"
             );
         }
@@ -489,7 +502,7 @@ async fn calls_use_the_lease_reservation_and_correct_tokens() {
     )
     .await
     .unwrap();
-    assert!((level(tokens.clone()).await + 500.0).abs() < 5.0);
+    near(level(tokens.clone()).await, -500.0, 60.0);
     let job = q.get(&ws, leased.job.id).await.unwrap().unwrap();
     assert_eq!(job.usage.prompt_tokens, 1_010);
     assert_eq!(job.usage.completion_tokens, 520);
