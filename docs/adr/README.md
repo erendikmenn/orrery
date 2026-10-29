@@ -26,6 +26,7 @@ current design as a whole is described in
 | [0015](0015-local-mode-supervises-the-python-worker.md) | Local mode supervises the Python worker | Accepted |
 | [0016](0016-evaluator-revisions-rules-and-the-rule-scheduler.md) | Evaluator revisions, rules and the rule scheduler | Accepted |
 | [0017](0017-orrery-s-experiment-runner.md) | orrery's experiment runner | Accepted |
+| [0018](0018-annotation-queue-reservations-and-reviews.md) | Annotation queue reservations and reviews | Accepted |
 | [0019](0019-lazy-system-trust-for-outbound-http.md) | Lazy system trust for outbound HTTP | Accepted |
 
 ## Writing a new ADR

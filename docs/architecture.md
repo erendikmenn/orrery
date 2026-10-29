@@ -1046,6 +1046,15 @@ condition, a value) in both APIs. Single feedback changes (LangSmith's
 `/feedback`, orrery's `/api/v1/feedback`) go through one writer that checks,
 archives and stores them; the processes that serve the API serve both.
 
+Annotation queues will use expiring reviewer reservations and serialized
+submissions ([ADR 0018](adr/0018-annotation-queue-reservations-and-reviews.md)).
+The queue row is locked before an item, including when renewing a reviewer's
+existing reservation. Submission validates the complete review before writing
+feedback with deterministic ids, then records completion; a retry can repair a
+failure between the trace and metadata stores. Reviewer names are supplied
+identities until user accounts exist, with the authenticated caller recorded
+separately. Deleting a queue removes its rubric and items, preserving feedback.
+
 ### 6.9 Datasets, examples and experiments
 
 - **Datasets** (Postgres): name, description, data type, optional input and
