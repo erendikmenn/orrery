@@ -65,6 +65,9 @@ jobs:
         run: scripts/check.sh
       - name: Permanent security controls (same as `just security`)
         run: scripts/security.sh live -q --junitxml=../target/security/junit.xml
+      - name: Nightly default-size security limit boundaries
+        if: github.event_name == 'schedule'
+        run: scripts/security.sh limits -q --junitxml=../target/security/limits.xml
       - name: Nightly pinned passive security scan
         if: github.event_name == 'schedule'
         run: scripts/security.sh zap

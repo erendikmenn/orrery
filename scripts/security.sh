@@ -12,8 +12,8 @@ case "$lane" in
   real-llm)
     exec uv run --directory python --locked pytest security/test_real_judge.py --security-real-llm "$@"
     ;;
-  live|timing|zap|nightly) ;;
-  *) echo 'usage: scripts/security.sh [unit|live|timing|zap|nightly|real-llm] [pytest args]' >&2; exit 2 ;;
+  live|limits|timing|zap|nightly) ;;
+  *) echo 'usage: scripts/security.sh [unit|live|limits|timing|zap|nightly|real-llm] [pytest args]' >&2; exit 2 ;;
 esac
 
 # CI has no deploy/.env. Install only the documented throwaway settings, with
@@ -51,10 +51,37 @@ credential_regressions() {
     --test credentials --test caches -- --ignored --test-threads=3
 }
 
+limit_regressions() {
+  # Linux needs enough descriptors for the full 16,384-connection boundary.
+  # macOS runs the lowered case; its shared ephemeral range has only 16,384 ports.
+  if [[ "$(uname -s)" == Linux ]]; then ulimit -n 40000; fi
+  cargo test --locked --workspace --lib
+  cargo test --locked -p orrery-llm --test client -- --include-ignored --test-threads=2
+  cargo test --locked -p orrery-core -p orrery-blob -p orrery-ingest \
+    -p orrery-queue -p orrery-storage -p orrery-api -p orrery-server \
+    --test security_limits -- --include-ignored --test-threads=1
+  cargo test --locked -p orrery-ingest --test langsmith --test pricing -- --ignored --test-threads=2
+  cargo test --locked -p orrery-storage --test writer --test stats --test experiments \
+    --test rollups --test feedback -- --ignored --test-threads=2
+  cargo test --locked -p orrery-api --test langsmith_reads --test health --test experiments -- --ignored --test-threads=2
+  cargo test --locked -p orrery-queue --test queue -- --ignored --test-threads=2
+  cargo test --locked -p orrery-eval --test scheduler -- --include-ignored --test-threads=2
+}
+
+if [[ "$lane" == limits || "$lane" == nightly ]]; then
+  cargo build --locked --release -p orrery-server
+fi
+
 case "$lane" in
   live)
     uv run --directory python --locked pytest security --security-live "$@"
     credential_regressions
+    ;;
+  limits)
+    limit_files=()
+    for path in python/security/test_limit*.py; do limit_files+=("${path#python/}"); done
+    uv run --directory python --locked pytest "${limit_files[@]}" --security-live --security-heavy "$@"
+    limit_regressions
     ;;
   timing)
     uv run --directory python --locked pytest security/test_timing.py --security-live --security-timing "$@"
@@ -63,8 +90,9 @@ case "$lane" in
     uv run --directory python --locked python -m security.zap
     ;;
   nightly)
-    uv run --directory python --locked pytest security --security-live --security-timing --security-real-llm "$@"
+    uv run --directory python --locked pytest security --security-live --security-heavy --security-real-llm "$@"
     credential_regressions
+    limit_regressions
     uv run --directory python --locked python -m security.zap
     ;;
 esac
