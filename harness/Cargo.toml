@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["orrery-loadgen"]
+members = ["orrery-loadgen", "orrery-faultproxy"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,6 +24,7 @@ opentelemetry-proto = { version = "0.33", default-features = false, features = [
 prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+socket2 = "0.6"
 tokio = { version = "1.48", features = ["full"] }
 uuid = "1.18"
 

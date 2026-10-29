@@ -1,7 +1,7 @@
 # Campaign Rust harness
 
 This is an independent Cargo workspace: the root workspace, crates and default
-`just check` are unchanged. The load generator does not link an orrery crate. Rust 1.94 and
+`just check` are unchanged. Neither binary links an orrery crate. Rust 1.94 and
 the root workspace's no-panic/pedantic lint policy apply here too.
 
 ```sh
@@ -15,7 +15,7 @@ uv run --directory python --locked python -c 'from pathlib import Path; from too
 The license command applies the repository allowlist to **all transitive harness
 dependencies**. The separate lockfile is not implicitly covered by root `just
 lint`. Dependencies use the existing Rust stack plus `hdrhistogram`
-(MIT/Apache-2.0).
+(MIT/Apache-2.0) and `socket2` (MIT OR Apache-2.0).
 
 ## Load generator
 
@@ -121,3 +121,10 @@ profiles, patches, feedback, attachments, read mixes, gRPC, invalid-operation
 mixes, captured SDK byte-shape comparisons and H2's canonical audit integration
 remain campaign extensions. No claims of performance gates or no-loss audit are
 made by generating traffic alone.
+
+## Fault proxy
+
+[`orrery-faultproxy`](orrery-faultproxy/README.md) controls latency, bandwidth,
+connection drop/reset and reversible traffic cuts through a loopback HTTP API.
+Its policy updates affect active and new TCP connections; it never parses or
+logs database, S3 or TLS payloads. See its README for the control API and limits.

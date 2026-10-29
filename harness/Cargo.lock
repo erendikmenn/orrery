@@ -738,6 +738,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "orrery-faultproxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tokio",
+]
+
+[[package]]
 name = "orrery-loadgen"
 version = "0.1.0"
 dependencies = [
