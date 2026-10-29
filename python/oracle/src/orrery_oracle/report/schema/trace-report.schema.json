@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "orrery trace-the-input report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "scenario", "title", "seed", "lane", "commit", "workspace_id", "inputs", "layers", "verdict", "first_failing_boundary", "repro", "spec_refs", "policies"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "scenario": {"type": "string"},
+    "title": {"type": "string"},
+    "seed": {"type": "string"},
+    "lane": {"type": "string"},
+    "commit": {"type": "string"},
+    "workspace_id": {"type": "string"},
+    "inputs": {"type": "array", "items": {"type": "object"}},
+    "layers": {
+      "type": "array", "minItems": 16,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["layer", "title", "boundary", "status", "expected", "observed", "diff", "note", "ms", "artifacts"],
+        "properties": {
+          "layer": {"type": "string", "pattern": "^L([0-9]|1[0-5])$"},
+          "title": {"type": "string"},
+          "boundary": {"type": "string"},
+          "status": {"enum": ["pass", "fail", "unchecked", "spec_gap"]},
+          "expected": {}, "observed": {},
+          "diff": {
+            "type": "array", "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["path", "op"],
+              "properties": {"path": {"type": "string"}, "op": {"enum": ["add", "remove", "replace"]}, "expected": {}, "observed": {}}
+            }
+          },
+          "note": {"type": "string"},
+          "ms": {"type": ["number", "null"], "minimum": 0},
+          "artifacts": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "verdict": {"enum": ["pass", "fail", "incomplete", "spec_gap"]},
+    "first_failing_boundary": {"type": ["string", "null"]},
+    "repro": {
+      "type": "object", "additionalProperties": false,
+      "required": ["oplog", "command", "mode"],
+      "properties": {"oplog": {"type": "string"}, "command": {"type": "string"}, "mode": {"const": "offline"}}
+    },
+    "spec_refs": {"type": "array", "items": {"type": "string"}},
+    "policies": {"type": "object"}
+  }
+}

@@ -5,6 +5,9 @@ description = "Independent contract-derived reference model for orrery"
 requires-python = ">=3.12"
 dependencies = ["blake3>=1.0.11", "zstandard>=0.25.0"]
 
+[project.scripts]
+orrery-oracle = "orrery_oracle.cli:main"
+
 [build-system]
 requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
