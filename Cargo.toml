@@ -126,6 +126,8 @@ must_use_candidate = "allow"
 expect_used = "warn"
 indexing_slicing = "warn"
 panic = "warn"
+# Slicing a str panics off a character boundary: use get().
+string_slice = "warn"
 todo = "warn"
 unimplemented = "warn"
 unreachable = "warn"
