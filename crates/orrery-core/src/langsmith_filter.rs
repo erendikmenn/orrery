@@ -141,14 +141,17 @@ fn lex(text: &str) -> Result<Vec<Token>, ValidationError> {
                     let continues = c.is_ascii_alphanumeric()
                         || c == '.'
                         || ((c == '-' || c == '+')
-                            && (i == start || text[..i].ends_with(['e', 'E'])));
+                            && (i == start
+                                || text.get(..i).is_some_and(|t| t.ends_with(['e', 'E']))));
                     if !continues {
                         break;
                     }
                     end = i + c.len_utf8();
                     chars.next();
                 }
-                let number = text[start..end]
+                let number = text
+                    .get(start..end)
+                    .unwrap_or_default()
                     .parse::<f64>()
                     .ok()
                     .filter(|n| n.is_finite())
@@ -164,7 +167,9 @@ fn lex(text: &str) -> Result<Vec<Token>, ValidationError> {
                     end = i + 1;
                     chars.next();
                 }
-                tokens.push(Token::Ident(text[start..end].to_owned()));
+                tokens.push(Token::Ident(
+                    text.get(start..end).unwrap_or_default().to_owned(),
+                ));
             }
             _ => return Err(invalid(format!("unexpected character at byte {start}"))),
         }
@@ -275,7 +280,9 @@ impl Parser<'_> {
 /// An identifier as quoted back in an error (identifiers hold only ASCII
 /// letters, digits and `_`).
 fn quoted(ident: &str) -> String {
-    let cut = &ident[..ident.len().min(MAX_QUOTED_IDENT)];
+    let cut = ident
+        .get(..ident.len().min(MAX_QUOTED_IDENT))
+        .unwrap_or(ident);
     format!("`{cut}`")
 }
 

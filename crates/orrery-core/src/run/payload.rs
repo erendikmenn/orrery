@@ -256,14 +256,14 @@ pub fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    &text[..end]
+    text.get(..end).unwrap_or(text)
 }
 
 /// The first `max_chars` characters (Unicode code points) of `text`, as
 /// ClickHouse `substringUTF8(text, 1, max_chars)` returns them.
 pub fn truncate_chars(text: &str, max_chars: usize) -> &str {
     match text.char_indices().nth(max_chars) {
-        Some((end, _)) => &text[..end],
+        Some((end, _)) => text.get(..end).unwrap_or(text),
         None => text,
     }
 }

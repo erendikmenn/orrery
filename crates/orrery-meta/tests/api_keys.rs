@@ -43,7 +43,7 @@ async fn created_keys_authenticate_and_store_no_secret() {
     assert_eq!(keys.lookup(wrong.prefix()).await.unwrap(), None);
 
     // Neither the key nor its secret is anywhere in the row.
-    let secret = &created.key.expose()[17..];
+    let secret = created.key.expose().get(17..).unwrap();
     let row: String = sqlx::query_scalar("SELECT row_to_json(api_keys)::text FROM api_keys")
         .fetch_one(db.pool())
         .await

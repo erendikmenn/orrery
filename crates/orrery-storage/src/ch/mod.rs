@@ -662,20 +662,21 @@ pub(crate) fn classify(err: &clickhouse::error::Error) -> StorageError {
 /// (`Code: 62. DB::Exception: ... (SYNTAX_ERROR) (version ...)`).
 fn exception_code(message: &str) -> (Option<u32>, Option<&str>) {
     let code = message.split_once("Code: ").and_then(|(_, rest)| {
-        let digits: &str = &rest[..rest
+        let end = rest
             .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len())];
+            .unwrap_or(rest.len());
+        let digits: &str = rest.get(..end).unwrap_or_default();
         digits.parse().ok()
     });
     let before_version = message
         .rfind("(version")
-        .map_or(message, |end| &message[..end]);
+        .map_or(message, |end| message.get(..end).unwrap_or(message));
     let name = before_version
         .trim_end()
         .strip_suffix(')')
         .and_then(|rest| {
             let start = rest.rfind('(')? + 1;
-            let name = &rest[start..];
+            let name = rest.get(start..)?;
             (!name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
                 .then_some(name)
         });

@@ -210,7 +210,9 @@ mod tests {
             let parsed = ApiKey::parse(&text).unwrap();
             assert_eq!(parsed.prefix(), generated.prefix());
             assert_eq!(parsed.secret(), generated.secret());
-            assert!(!format!("{generated:?}").contains(&text.expose()[PREFIX_LEN + 1..]));
+            assert!(
+                !format!("{generated:?}").contains(text.expose().get(PREFIX_LEN + 1..).unwrap())
+            );
         }
     }
 
@@ -219,7 +221,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..200 {
             let key = ApiKey::generate().unwrap();
-            seen.extend(key.prefix()[4..].chars());
+            seen.extend(key.prefix().get(4..).unwrap().chars());
         }
         assert_eq!(seen.len(), 32, "{seen:?}");
     }

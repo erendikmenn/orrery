@@ -179,7 +179,7 @@ mod tests {
     const CHILD: &str = "20261027T174424932511Z01a17e76-9c65-7000-8000-000000000002";
 
     fn run(text: &str) -> RunId {
-        text[22..].parse().unwrap()
+        text.get(22..).unwrap().parse().unwrap()
     }
 
     fn head(kind: OpKind, id: RunId) -> OpHead {

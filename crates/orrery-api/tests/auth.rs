@@ -170,7 +170,11 @@ async fn wrong_unknown_and_malformed_keys_are_401() {
     let real = ApiKey::parse_str(&f.key_a).unwrap();
     let other_secret = ApiKey::generate().unwrap().to_key_string();
     // The real prefix with another secret.
-    let wrong = format!("{}{}", real.prefix(), &other_secret.expose()[16..]);
+    let wrong = format!(
+        "{}{}",
+        real.prefix(),
+        other_secret.expose().get(16..).unwrap()
+    );
     let unknown = ApiKey::generate().unwrap().to_key_string().expose().clone();
 
     for key in [wrong.as_str(), unknown.as_str(), "orr_nope", "not a key"] {
@@ -181,7 +185,7 @@ async fn wrong_unknown_and_malformed_keys_are_401() {
         let (status, body) = send(&router, "/langsmith/whoami", &[("x-api-key", key)]).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{key}");
         assert_eq!(body, json!({"detail": "invalid API key"}));
-        assert!(!body.to_string().contains(&key[4..]));
+        assert!(!body.to_string().contains(key.get(4..).unwrap()));
     }
     // No key at all.
     let (status, body) = send(&router, "/api/v1/whoami", &[]).await;

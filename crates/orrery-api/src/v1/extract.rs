@@ -51,7 +51,7 @@ fn is_json(headers: &HeaderMap) -> bool {
 fn without_value(message: &str) -> String {
     let message = message
         .rfind(" at line ")
-        .map_or(message, |end| &message[..end]);
+        .map_or(message, |end| message.get(..end).unwrap_or(message));
     for prefix in ["invalid type", "invalid value", "unknown variant"] {
         if message.starts_with(prefix) {
             return match message.split_once(", expected ") {
