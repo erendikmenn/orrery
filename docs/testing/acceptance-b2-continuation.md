@@ -370,3 +370,37 @@ ING-039, ING-046.
 `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked`, and `just registry`: passed.
 No product finding in this batch.
+
+## Batch 13: live wire controls and SDK pagination
+
+Eleven Python e2e cases cover identity/gzip/zstd multipart over chunked HTTP,
+including truncated envelopes/streams with absent-run readback; valid current
+and near-future timestamps on all three LangSmith write surfaces; a real SDK
+query requesting 500 runs that traverses capped pages without losing or
+duplicating any of 102 records; and authenticated gzip/zstd OTLP JSON on both
+HTTP routes with the correct workspace and project headers. The data is local
+and synthetic; these tests make no provider calls.
+
+Newly both-polarity P0 criteria (11; cumulative 99): ING-006, ING-011,
+ING-012, ING-013, ING-023, ING-055, QRY-039, OTLP-003, OTLP-006,
+OTLP-008, OTLP-010. Positive single/batch controls are mapped only to the
+applicable parameter cases. SDK pagination is E2E-PY; HTTP controls are BB.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 13 (+99 cumulative) | P0 | 84 | 31 | 211 | 82 |
+| Batch 13 | P1 | 100 | 22 | 61 | 106 |
+
+Validation:
+`scripts/e2e.sh -k 'acceptance_compressed_multipart or acceptance_valid_ingest_controls or acceptance_sdk_large_limit or acceptance_otlp_compressed_valid'`:
+11 passed, followed by 12 JavaScript SDK passes.
+`uv run --directory python ruff check`,
+`uv run --directory python ruff format --check`,
+`uv run --directory python mypy`: passed.
+`uv run --directory python pytest`: 397 passed, 1 platform skip,
+107 e2e deselected, 3 strict expected failures for F-008.
+`uv run --directory python pytest --collect-only -q -o addopts='' --import-mode=importlib`:
+508 discovered; `just registry`: passed.
+An initial collection command omitted the repository's importlib mode and
+encountered duplicate test module names; rerunning with that configured mode
+passed. No product finding in this batch.
