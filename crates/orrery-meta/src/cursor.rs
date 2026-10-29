@@ -17,7 +17,7 @@ const VERSION: &str = "m1";
 
 /// The key of the last row of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Cursor {
+pub struct Cursor {
     /// The row's `created_at`.
     pub created_at: Timestamp,
     /// The row's id.
@@ -26,7 +26,7 @@ pub(crate) struct Cursor {
 
 impl Cursor {
     /// The opaque text form.
-    pub(crate) fn encode(self) -> String {
+    pub fn encode(self) -> String {
         URL_SAFE_NO_PAD.encode(format!(
             "{VERSION}:{}:{}",
             self.created_at.as_micros(),
@@ -35,7 +35,7 @@ impl Cursor {
     }
 
     /// Parses a cursor that [`Cursor::encode`] produced.
-    pub(crate) fn decode(text: &str) -> Result<Self, MetaError> {
+    pub fn decode(text: &str) -> Result<Self, MetaError> {
         if text.is_empty() || text.len() > MAX_CURSOR_LEN {
             return Err(MetaError::InvalidCursor);
         }
@@ -61,7 +61,7 @@ impl Cursor {
 
 /// Splits `rows` (fetched with one extra row) into a page of at most
 /// `limit` rows and the cursor of the next page.
-pub(crate) fn paginate<T>(
+pub fn paginate<T>(
     mut rows: Vec<T>,
     limit: u32,
     key: impl Fn(&T) -> Cursor,

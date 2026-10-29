@@ -115,6 +115,32 @@ pub struct StateLabels {
     pub state: &'static str,
 }
 
+/// A job kind label alone.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct KindLabels {
+    /// A known job kind, or `other` (`JobKind::metric_label`).
+    pub kind: &'static str,
+}
+
+/// The labels of a job outcome.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct JobOutcomeLabels {
+    /// A known job kind, or `other`.
+    pub kind: &'static str,
+    /// `succeeded`, `failed`, `retried` (a retryable failure queued again),
+    /// `expired` (a lease the reaper requeued) or `cancelled`.
+    pub outcome: &'static str,
+}
+
+/// The labels of the queue's depth.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct JobStateLabels {
+    /// A known job kind, or `other`.
+    pub kind: &'static str,
+    /// `queued` or `leased`.
+    pub status: &'static str,
+}
+
 /// The labels of the build info.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct BuildLabels {
@@ -205,6 +231,20 @@ pub struct Metrics {
     pub postgres_connections: Family<StateLabels, Gauge>,
     /// The Postgres pool's size limit.
     pub postgres_max_connections: Gauge,
+    /// Duration of each lease transaction (not the long poll's waits).
+    pub queue_lease_duration: Histogram,
+    /// Jobs leased, by kind.
+    pub queue_leased_jobs: Family<KindLabels, Counter>,
+    /// Lease requests that returned no job after waiting.
+    pub queue_empty_leases: Counter,
+    /// Jobs deferred, or LLM calls refused, because a rate-limit bucket
+    /// had no room.
+    pub queue_rate_limited: Counter,
+    /// Ends of leases and user actions, by kind and outcome.
+    pub queue_job_outcomes: Family<JobOutcomeLabels, Counter>,
+    /// Queued and leased jobs of every workspace, by kind and status
+    /// (sampled by the worker role).
+    pub queue_jobs: Family<JobStateLabels, Gauge>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -249,6 +289,12 @@ impl Metrics {
             blob_duration: Family::new_with_constructor(seconds),
             postgres_connections: Family::default(),
             postgres_max_connections: Gauge::default(),
+            queue_lease_duration: seconds(),
+            queue_leased_jobs: Family::default(),
+            queue_empty_leases: Counter::default(),
+            queue_rate_limited: Counter::default(),
+            queue_job_outcomes: Family::default(),
+            queue_jobs: Family::default(),
             registry: Registry::default(),
         };
         registry.register(
@@ -417,6 +463,37 @@ impl Metrics {
             "postgres_pool_max_connections",
             "The Postgres pool's size limit",
             metrics.postgres_max_connections.clone(),
+        );
+        registry.register_with_unit(
+            "queue_lease_duration",
+            "Duration of each lease transaction",
+            Unit::Seconds,
+            metrics.queue_lease_duration.clone(),
+        );
+        registry.register(
+            "queue_leased_jobs",
+            "Jobs leased by kind",
+            metrics.queue_leased_jobs.clone(),
+        );
+        registry.register(
+            "queue_empty_leases",
+            "Lease requests that returned no job after waiting",
+            metrics.queue_empty_leases.clone(),
+        );
+        registry.register(
+            "queue_rate_limited",
+            "Jobs deferred or LLM calls refused by a rate-limit bucket",
+            metrics.queue_rate_limited.clone(),
+        );
+        registry.register(
+            "queue_job_outcomes",
+            "Ends of leases and user actions by kind and outcome",
+            metrics.queue_job_outcomes.clone(),
+        );
+        registry.register(
+            "queue_jobs",
+            "Queued and leased jobs by kind and status",
+            metrics.queue_jobs.clone(),
         );
         Self {
             registry,

@@ -1,0 +1,144 @@
+//! Rate limits and usage of LLM calls through the proxy
+//! (`docs/adr/0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md`).
+//!
+//! A lease reserves one call (one request, the job's estimated tokens) in
+//! its buckets. [`JobQueue::begin_call`] uses that reservation for the
+//! lease's first call and reserves anew for later ones (or refuses with
+//! [`QueueError::RateLimited`] until the buckets refill);
+//! [`JobQueue::finish_call`] corrects the token buckets with what the
+//! provider reported and adds it to the job's usage.
+
+use orrery_core::job::RateUnit;
+use orrery_core::metrics::metrics;
+use orrery_core::time::Timestamp;
+
+use crate::JobQueue;
+use crate::buckets;
+use crate::error::QueueError;
+use crate::model::{CallReservation, CallUsage, JobAccess};
+
+#[derive(sqlx::FromRow)]
+struct CallRow {
+    current: bool,
+    lease_reserved: bool,
+    rate_limit_keys: Vec<String>,
+    estimated_units: i32,
+}
+
+impl JobQueue {
+    /// Reserves the rate limits of one LLM call of the lease `access`
+    /// belongs to: [`QueueError::LeaseLost`] when the lease ended, and
+    /// [`QueueError::RateLimited`] when a bucket has no room.
+    pub async fn begin_call(&self, access: &JobAccess) -> Result<CallReservation, QueueError> {
+        let mut tx = self.pool().begin().await?;
+        let row: Option<CallRow> = sqlx::query_as(
+            "SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \
+                 lease_reserved, rate_limit_keys, estimated_units \
+             FROM jobs WHERE id = $1 FOR UPDATE",
+        )
+        .bind(access.job_id.as_uuid())
+        .bind(i32::try_from(access.attempt).unwrap_or(-1))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let row = row.ok_or(QueueError::LeaseLost)?;
+        if !row.current {
+            return Err(QueueError::LeaseLost);
+        }
+        let units = u32::try_from(row.estimated_units).unwrap_or(0);
+        if row.lease_reserved {
+            sqlx::query("UPDATE jobs SET lease_reserved = false WHERE id = $1")
+                .bind(access.job_id.as_uuid())
+                .execute(&mut *tx)
+                .await?;
+        } else if !row.rate_limit_keys.is_empty() {
+            let mut locked = buckets::lock(&mut tx, &row.rate_limit_keys).await?;
+            if !locked.is_empty() {
+                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let now = Timestamp::from_micros(now.timestamp_micros());
+                if let Err(retry_after) =
+                    buckets::take_all(&mut locked, &row.rate_limit_keys, units, now)
+                {
+                    metrics().queue_rate_limited.inc();
+                    return Err(QueueError::RateLimited { retry_after });
+                }
+                buckets::store(&mut tx, &locked).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(CallReservation {
+            job_id: access.job_id,
+            tokens: units,
+            keys: row.rate_limit_keys,
+        })
+    }
+
+    /// Settles a call: corrects the token buckets by the difference
+    /// between the reservation and the reported usage, gives the whole
+    /// reservation back when no call reached the provider, and adds the
+    /// usage to the job's totals. Runs whether or not the lease is still
+    /// current: the call happened.
+    pub async fn finish_call(
+        &self,
+        reservation: &CallReservation,
+        usage: CallUsage,
+    ) -> Result<(), QueueError> {
+        let reserved = f64::from(reservation.tokens);
+        let (prompt, completion, calls) = match usage {
+            CallUsage::Reported {
+                prompt_tokens,
+                completion_tokens,
+            } => (prompt_tokens, completion_tokens, 1),
+            CallUsage::Unknown => (0, 0, 1),
+            CallUsage::None => (0, 0, 0),
+        };
+        let mut tx = self.pool().begin().await?;
+        let correction = match usage {
+            CallUsage::Reported { .. } => {
+                #[allow(clippy::cast_precision_loss)]
+                let used = prompt.saturating_add(completion) as f64;
+                Some((Some(RateUnit::Tokens), reserved - used))
+            }
+            CallUsage::Unknown => None,
+            CallUsage::None => Some((None, reserved)),
+        };
+        if let Some((only, tokens)) = correction
+            && !reservation.keys.is_empty()
+        {
+            let mut locked = buckets::lock(&mut tx, &reservation.keys).await?;
+            if !locked.is_empty() {
+                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let now = Timestamp::from_micros(now.timestamp_micros());
+                buckets::adjust_all(
+                    &mut locked,
+                    &reservation.keys,
+                    only,
+                    |unit| match unit {
+                        RateUnit::Requests => 1.0,
+                        RateUnit::Tokens => tokens,
+                    },
+                    now,
+                );
+                buckets::store(&mut tx, &locked).await?;
+            }
+        }
+        if calls > 0 {
+            sqlx::query(
+                "UPDATE jobs SET prompt_tokens = prompt_tokens + $2, \
+                     completion_tokens = completion_tokens + $3, llm_calls = llm_calls + 1, \
+                     updated_at = now() \
+                 WHERE id = $1",
+            )
+            .bind(reservation.job_id.as_uuid())
+            .bind(i64::try_from(prompt).unwrap_or(i64::MAX))
+            .bind(i64::try_from(completion).unwrap_or(i64::MAX))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}

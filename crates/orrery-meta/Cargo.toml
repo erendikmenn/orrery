@@ -14,6 +14,9 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+# The notification listener's task and its broadcast to subscribers.
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
 uuid.workspace = true
 
 [features]

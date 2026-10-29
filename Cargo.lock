@@ -1895,12 +1895,25 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "orrery-queue"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "orrery-core",
+ "orrery-meta",
+ "orrery-queue",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "orrery-server"

@@ -1,0 +1,373 @@
+//! A lease's life after the lease: heartbeats, completion and failure
+//! (fenced by holder and attempt), and what users and the reaper do to
+//! jobs: cancel, retry, requeue expired leases.
+//!
+//! Whenever a lease ends with its rate-limit reservation unused (no LLM
+//! call took it), the reservation goes back to the buckets in the same
+//! transaction.
+
+use std::time::Duration;
+
+use orrery_core::ids::{JobId, WorkspaceScope};
+use orrery_core::job::{JobStatus, random_jitter, retry_delay};
+use orrery_core::metrics::{JobOutcomeLabels, metrics};
+use orrery_core::time::Timestamp;
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::JobQueue;
+use crate::buckets;
+use crate::error::QueueError;
+use crate::model::{Failure, Fence, Job, JobRow, MAX_ERROR_LEN};
+
+/// The largest result a job keeps, as JSON text.
+pub const MAX_RESULT_BYTES: usize = 64 * 1024;
+
+/// The lease state of a locked job row.
+#[derive(sqlx::FromRow)]
+struct JobLock {
+    status: String,
+    kind: String,
+    attempts: i32,
+    max_attempts: i32,
+    locked_by: Option<String>,
+    lease_reserved: bool,
+    rate_limit_keys: Vec<String>,
+    estimated_units: i32,
+}
+
+impl JobLock {
+    fn status(&self) -> Result<JobStatus, QueueError> {
+        JobStatus::parse(&self.status).ok_or(QueueError::Corrupt("an unknown status"))
+    }
+
+    fn holds(&self, fence: &Fence) -> bool {
+        self.status == "leased"
+            && self.locked_by.as_deref() == Some(fence.holder.as_str())
+            && u32::try_from(self.attempts).ok() == Some(fence.attempt)
+    }
+
+    fn kind_label(&self) -> &'static str {
+        orrery_core::job::JobKind::new(&self.kind).map_or("other", |kind| kind.metric_label())
+    }
+}
+
+/// Counts a job's outcome.
+fn outcome(kind: &'static str, outcome: &'static str) {
+    metrics()
+        .queue_job_outcomes
+        .get_or_create(&JobOutcomeLabels { kind, outcome })
+        .inc();
+}
+
+/// Locks job `id` (of `workspace`, when scoped).
+async fn lock(
+    conn: &mut PgConnection,
+    id: Uuid,
+    workspace: Option<Uuid>,
+) -> Result<JobLock, QueueError> {
+    let row: Option<JobLock> = sqlx::query_as(
+        "SELECT status, kind, attempts, max_attempts, locked_by, lease_reserved, \
+             rate_limit_keys, estimated_units \
+         FROM jobs WHERE id = $1 AND ($2::uuid IS NULL OR workspace_id = $2) FOR UPDATE",
+    )
+    .bind(id)
+    .bind(workspace)
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.ok_or(QueueError::NotFound)
+}
+
+/// Gives a lease's unused reservation back to its buckets.
+async fn release_reservation(conn: &mut PgConnection, job: &JobLock) -> Result<(), QueueError> {
+    if !job.lease_reserved || job.rate_limit_keys.is_empty() {
+        return Ok(());
+    }
+    let mut locked = buckets::lock(conn, &job.rate_limit_keys).await?;
+    let now = db_now(conn).await?;
+    let units = u32::try_from(job.estimated_units).unwrap_or(0);
+    buckets::adjust_all(
+        &mut locked,
+        &job.rate_limit_keys,
+        None,
+        |unit| buckets::amount(unit, units),
+        now,
+    );
+    buckets::store(conn, &locked).await
+}
+
+async fn db_now(conn: &mut PgConnection) -> Result<Timestamp, QueueError> {
+    let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(Timestamp::from_micros(now.timestamp_micros()))
+}
+
+/// An error message cut to [`MAX_ERROR_LEN`] bytes on a character boundary.
+fn cut(error: &str) -> String {
+    let mut end = error.len().min(MAX_ERROR_LEN);
+    while !error.is_char_boundary(end) {
+        end -= 1;
+    }
+    error
+        .get(..end)
+        .unwrap_or_default()
+        .replace('\0', "\u{fffd}")
+}
+
+impl JobQueue {
+    /// Extends the lease of `fence` to `extend` from now.
+    pub async fn heartbeat(
+        &self,
+        fence: &Fence,
+        extend: Duration,
+    ) -> Result<Timestamp, QueueError> {
+        let until: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "UPDATE jobs SET locked_until = now() + make_interval(secs => $4), updated_at = now() \
+             WHERE id = $1 AND status = 'leased' AND locked_by = $2 AND attempts = $3 \
+             RETURNING locked_until",
+        )
+        .bind(fence.job_id.as_uuid())
+        .bind(fence.holder.as_str())
+        .bind(i32::try_from(fence.attempt).unwrap_or(i32::MAX))
+        .bind(extend.as_secs_f64())
+        .fetch_optional(self.pool())
+        .await?;
+        match until {
+            Some(until) => Ok(Timestamp::from_micros(until.timestamp_micros())),
+            None => Err(self.fence_failure(fence.job_id).await),
+        }
+    }
+
+    /// Why a fenced update matched nothing: no such job, or not its lease.
+    async fn fence_failure(&self, job: JobId) -> QueueError {
+        let exists: Result<Option<i32>, sqlx::Error> =
+            sqlx::query_scalar("SELECT 1 FROM jobs WHERE id = $1")
+                .bind(job.as_uuid())
+                .fetch_optional(self.pool())
+                .await;
+        match exists {
+            Ok(Some(_)) => QueueError::LeaseLost,
+            Ok(None) => QueueError::NotFound,
+            Err(err) => err.into(),
+        }
+    }
+
+    /// Ends the lease of `fence` with the job succeeded and `result`.
+    pub async fn complete(&self, fence: &Fence, result: &Value) -> Result<Job, QueueError> {
+        let text = serde_json::to_string(result).map_err(|_| QueueError::Corrupt("result"))?;
+        if text.len() > MAX_RESULT_BYTES {
+            return Err(orrery_core::error::ValidationError::new(
+                "result",
+                format!("must be at most {MAX_RESULT_BYTES} bytes of JSON"),
+            )
+            .into());
+        }
+        let mut tx = self.pool().begin().await?;
+        let job = lock(&mut tx, fence.job_id.as_uuid(), None).await?;
+        if !job.holds(fence) {
+            return Err(QueueError::LeaseLost);
+        }
+        release_reservation(&mut tx, &job).await?;
+        let row: JobRow = sqlx::query_as(concat!(
+            "UPDATE jobs SET status = 'succeeded', result = $2, locked_by = NULL, \
+                 locked_until = NULL, lease_key_sha256 = NULL, lease_reserved = false, \
+                 finished_at = now(), updated_at = now() \
+             WHERE id = $1 RETURNING ",
+            job_columns!()
+        ))
+        .bind(fence.job_id.as_uuid())
+        .bind(result)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        outcome(job.kind_label(), "succeeded");
+        Job::try_from(row)
+    }
+
+    /// Ends the lease of `fence` with a failure: queued again after the
+    /// backoff when it is retryable and the job has attempts left, else
+    /// failed.
+    pub async fn fail(&self, fence: &Fence, failure: &Failure) -> Result<Job, QueueError> {
+        let mut tx = self.pool().begin().await?;
+        let job = lock(&mut tx, fence.job_id.as_uuid(), None).await?;
+        if !job.holds(fence) {
+            return Err(QueueError::LeaseLost);
+        }
+        release_reservation(&mut tx, &job).await?;
+        let retry = failure.retryable && job.attempts < job.max_attempts;
+        let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());
+        let row: JobRow = sqlx::query_as(concat!(
+            "UPDATE jobs SET \
+                 status = CASE WHEN $2 THEN 'queued' ELSE 'failed' END, \
+                 run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \
+                 finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \
+                 last_error = $4, locked_by = NULL, locked_until = NULL, \
+                 lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \
+             WHERE id = $1 RETURNING ",
+            job_columns!()
+        ))
+        .bind(fence.job_id.as_uuid())
+        .bind(retry)
+        .bind(delay.as_secs_f64())
+        .bind(cut(&failure.error))
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        outcome(job.kind_label(), if retry { "retried" } else { "failed" });
+        Job::try_from(row)
+    }
+
+    /// Cancels a queued or leased job of the workspace (its lease ends at
+    /// once); [`QueueError::Conflict`] for a finished one.
+    pub async fn cancel(&self, scope: &WorkspaceScope, id: JobId) -> Result<Job, QueueError> {
+        let mut tx = self.pool().begin().await?;
+        let workspace = Some(scope.workspace_id().as_uuid());
+        let job = lock(&mut tx, id.as_uuid(), workspace).await?;
+        if job.status()?.is_finished() {
+            return Err(QueueError::Conflict("the job has finished"));
+        }
+        release_reservation(&mut tx, &job).await?;
+        let row: JobRow = sqlx::query_as(concat!(
+            "UPDATE jobs SET status = 'cancelled', locked_by = NULL, locked_until = NULL, \
+                 lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \
+                 updated_at = now() \
+             WHERE id = $1 RETURNING ",
+            job_columns!()
+        ))
+        .bind(id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        outcome(job.kind_label(), "cancelled");
+        Job::try_from(row)
+    }
+
+    /// Queues a failed or cancelled job of the workspace again now, with
+    /// [`crate::QueueConfig::manual_retry_attempts`] more attempts than it
+    /// has made; [`QueueError::Conflict`] for any other state.
+    pub async fn retry(&self, scope: &WorkspaceScope, id: JobId) -> Result<Job, QueueError> {
+        let mut tx = self.pool().begin().await?;
+        let workspace = Some(scope.workspace_id().as_uuid());
+        let job = lock(&mut tx, id.as_uuid(), workspace).await?;
+        if !matches!(job.status()?, JobStatus::Failed | JobStatus::Cancelled) {
+            return Err(QueueError::Conflict(
+                "only a failed or cancelled job can be retried",
+            ));
+        }
+        let more = i32::try_from(self.inner.config.manual_retry_attempts).unwrap_or(1);
+        let row: JobRow = sqlx::query_as(concat!(
+            "UPDATE jobs SET status = 'queued', run_after = now(), \
+                 max_attempts = attempts + $2, result = NULL, finished_at = NULL, \
+                 updated_at = now() \
+             WHERE id = $1 RETURNING ",
+            job_columns!()
+        ))
+        .bind(id.as_uuid())
+        .bind(more.max(1))
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Job::try_from(row)
+    }
+
+    /// Requeues up to [`crate::QueueConfig::reap_batch`] jobs whose lease
+    /// expired (after the backoff of their attempt), or fails those
+    /// without attempts left; returns how many it handled. Safe to run in
+    /// every process at once (expired rows are taken with `SKIP LOCKED`).
+    pub async fn reap(&self) -> Result<usize, QueueError> {
+        #[derive(sqlx::FromRow)]
+        struct Expired {
+            id: Uuid,
+            kind: String,
+            attempts: i32,
+            max_attempts: i32,
+            lease_reserved: bool,
+            rate_limit_keys: Vec<String>,
+            estimated_units: i32,
+        }
+        let mut tx = self.pool().begin().await?;
+        let expired: Vec<Expired> = sqlx::query_as(
+            "SELECT id, kind, attempts, max_attempts, lease_reserved, rate_limit_keys, \
+                 estimated_units \
+             FROM jobs WHERE status = 'leased' AND locked_until < now() \
+             ORDER BY locked_until LIMIT $1 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(i64::from(self.inner.config.reap_batch))
+        .fetch_all(&mut *tx)
+        .await?;
+        if expired.is_empty() {
+            tx.rollback().await?;
+            return Ok(0);
+        }
+        for job in expired.iter().filter(|job| job.lease_reserved) {
+            let locked = JobLock {
+                status: "leased".to_owned(),
+                kind: job.kind.clone(),
+                attempts: job.attempts,
+                max_attempts: job.max_attempts,
+                locked_by: None,
+                lease_reserved: true,
+                rate_limit_keys: job.rate_limit_keys.clone(),
+                estimated_units: job.estimated_units,
+            };
+            release_reservation(&mut tx, &locked).await?;
+        }
+        let ids: Vec<Uuid> = expired.iter().map(|job| job.id).collect();
+        let retry: Vec<bool> = expired
+            .iter()
+            .map(|job| job.attempts < job.max_attempts)
+            .collect();
+        let delays: Vec<f64> = expired
+            .iter()
+            .map(|job| {
+                retry_delay(
+                    u32::try_from(job.attempts).unwrap_or(1),
+                    None,
+                    random_jitter(),
+                )
+                .as_secs_f64()
+            })
+            .collect();
+        sqlx::query(
+            "UPDATE jobs j SET \
+                 status = CASE WHEN u.retry THEN 'queued' ELSE 'failed' END, \
+                 run_after = CASE WHEN u.retry THEN now() + make_interval(secs => u.delay) \
+                                  ELSE j.run_after END, \
+                 finished_at = CASE WHEN u.retry THEN NULL ELSE now() END, \
+                 last_error = 'the lease expired before the job finished', \
+                 locked_by = NULL, locked_until = NULL, lease_key_sha256 = NULL, \
+                 lease_reserved = false, updated_at = now() \
+             FROM unnest($1::uuid[], $2::bool[], $3::float8[]) AS u(id, retry, delay) \
+             WHERE j.id = u.id",
+        )
+        .bind(&ids)
+        .bind(&retry)
+        .bind(&delays)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        for (job, retried) in expired.iter().zip(&retry) {
+            let kind = orrery_core::job::JobKind::new(&job.kind)
+                .map_or("other", |kind| kind.metric_label());
+            outcome(kind, if *retried { "expired" } else { "failed" });
+        }
+        Ok(expired.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_are_cut_on_a_character_boundary() {
+        assert_eq!(cut("short"), "short");
+        let long = "é".repeat(MAX_ERROR_LEN);
+        let kept = cut(&long);
+        assert!(kept.len() <= MAX_ERROR_LEN);
+        assert!(kept.chars().all(|c| c == 'é'));
+        assert_eq!(cut("a\0b"), "a\u{fffd}b");
+    }
+}

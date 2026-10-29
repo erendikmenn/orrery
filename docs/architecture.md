@@ -138,7 +138,8 @@ the SDKs reach it, end-to-end tests.
 | Experiments: the SDK's `evaluate()` and `aevaluate()` end to end (sessions on a dataset version, the final PATCH, `evaluate()` on an existing experiment), orrery's `GET /api/v1/experiments`, `GET /api/v1/experiments/{id}` and `POST /api/v1/experiments/compare` with aggregates and a derived status | Built |
 | orrery's experiment runner (`POST /api/v1/experiments`) and the orrery-side LLM judge of contract test 6 | Planned (501): needs the job queue and the eval worker |
 | Evaluators, rules, annotation queues, provider credentials | Planned (501); Postgres schema built |
-| Job queue (`orrery-queue`), worker API, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the crate is a stub, the worker API answers 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
+| Job queue (`orrery-queue`: enqueue, fair and rate-limited leases with job keys, heartbeats, completion, failures with backoff, cancel, retry, the reaper, LLM call accounting, wake-ups) | Built |
+| Worker API, `/api/v1/jobs`, the `worker` role's loops (rule scheduler, lease reaper, experiments) | Planned: the worker API and jobs answer 501, and the `worker` role serves only `/healthz`, `/readyz` and `/metrics` |
 | Python eval worker (`python/worker`) | Planned (a stub package) |
 | UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
@@ -208,7 +209,7 @@ flowchart LR
 | `crates/orrery-blob` | `BlobStore` over `object_store`: payload offload, attachments, raw archive segments, signed attachment URLs |
 | `crates/orrery-ingest` | LangSmith-compatible and OTLP decoding, attribute normalization, offload, archive, group commit |
 | `crates/orrery-api` | axum routers: orrery API (`/api/v1`), LangSmith-compatible reads and management, worker API, UI assets |
-| `crates/orrery-queue` | Postgres-backed job queue: enqueue, fair rate-limited lease, completion, retries, reaper |
+| `crates/orrery-queue` | Postgres-backed job queue: enqueue, fair rate-limited lease, completion, retries, reaper, job keys, LLM call accounting; on `orrery-meta`'s pool and notifications |
 | `crates/orrery-server` | The `orrery` binary: CLI, configuration, role selection, wiring, shutdown |
 | `python/worker` | `orrery-worker`: leases jobs, runs LLM-as-judge and code evaluators, writes feedback and evaluator runs through the orrery API |
 | `python/e2e` | End-to-end tests with the real `langsmith` and OpenTelemetry SDKs |
@@ -1192,13 +1193,27 @@ workers reach it only through the worker API ([ADR 0004](adr/0004-postgres-for-m
 Hatchet: keyed rate limits with token-weighted units, round-robin fairness
 across groups, retries that honor `Retry-After`, idempotent results.
 
-**`jobs` table** (`crates/orrery-meta/migrations/0004_job_queue.sql`):
-`id`, `workspace_id`, `kind` (`evaluate_run`, `run_experiment_target`, ...),
-`payload` (JSON), `status` (`queued`, `leased`, `succeeded`, `failed`,
-`cancelled`), `priority`, `fairness_key` (references `job_groups`),
-`rate_limit_keys`, `estimated_units`, `attempts`, `max_attempts`,
-`run_after`, `locked_by`, `locked_until`, `idempotency_key` (unique per
-workspace), `last_error`, `result`, timestamps.
+**`jobs` table** (`crates/orrery-meta/migrations/0004_job_queue.sql` and
+`0010_job_leases.sql`):
+`id`, `workspace_id`, `kind` (`evaluate_run`, `run_experiment_target`,
+`credential_check`, ...), `payload` (JSON), `grants` (what its job key
+allows, [ADR 0014](adr/0014-worker-tokens-and-lease-bound-job-keys.md)),
+`status` (`queued`, `leased`, `succeeded`, `failed`, `cancelled`),
+`priority`, `fairness_key` (references `job_groups`), `rate_limit_keys`,
+`estimated_units`, `attempts`, `max_attempts`, `run_after`, `locked_by`,
+`locked_until`, `lease_key_sha256` (the current lease's job key),
+`lease_reserved`, `idempotency_key` (unique per workspace), `last_error`,
+`result`, the usage of its LLM calls (`prompt_tokens`,
+`completion_tokens`, `llm_calls`), `rule_id`, `experiment_id`, timestamps.
+
+`orrery-queue` (built: `JobQueue` over the metadata store's pool) is the
+only code that issues these statements; its integration tests run every
+one of them against real Postgres (`crates/orrery-queue/tests/queue.rs`).
+Enqueueing is one `INSERT ... SELECT FROM unnest(...) ON CONFLICT
+(workspace_id, idempotency_key) DO NOTHING` per call (up to 10,000 jobs,
+returning existing ids for taken keys), after upserting the jobs' groups
+and their rate-limit buckets with the latest limits of their credentials,
+and can join the caller's transaction (`enqueue_with`).
 
 **Lease (one transaction):** only job rows are locked with `SKIP LOCKED`;
 a group row is never held for the transaction, so concurrent leases of one
@@ -1226,13 +1241,40 @@ has the statements; `postgres_schema.rs` runs them with eight concurrent
 workers draining one tenant's backlog (no empty lease, every job leased
 once) and checks the round-robin between tenants.
 
-**Lifecycle:** workers extend leases with heartbeats; the `worker` role's
-reaper requeues expired leases. On completion the worker reports actual token
-usage, and the bucket is corrected by the difference. Failures retry with
-exponential backoff and jitter, honoring a provider `Retry-After` reported by
-the worker; a non-retryable error or exhausted `max_attempts` marks the job
-`failed`, visible in the API for manual retry. The lease endpoint long-polls (up to 20 s), woken by
-`LISTEN/NOTIFY` with a polling fallback.
+**Lifecycle:** each lease generates a fresh job key per job and stores
+its secret's SHA-256 with the lease. Workers extend leases with heartbeats;
+heartbeats, completions and failures are fenced by the lease's holder
+(the worker token and the worker's id) and attempt number, so a call of an
+expired attempt changes nothing (409). The reaper (`JobQueue::reap`, safe
+to run in every process at once) requeues expired leases after the backoff
+of their attempt, or fails jobs without attempts left. Failures retry
+with exponential backoff (1 s doubling to 15 minutes, equal jitter),
+honoring a provider `Retry-After` reported by the worker (at most an
+hour); a non-retryable error or exhausted `max_attempts` marks the job
+`failed`, visible in the API for manual retry, which queues it again with
+three more attempts than it has made (attempt numbers never repeat, so
+fencing holds). Users cancel `queued` and `leased` jobs; a cancelled
+lease's key stops working at once.
+
+**Rate-limit accounting:** a lease takes one call's worth from each of
+a job's buckets (one request; `estimated_units` tokens) and marks the
+job `lease_reserved`. The job's first call through the LLM proxy uses
+that reservation; later calls of the lease reserve again (or are refused
+with the time until the bucket refills). After each call the token
+buckets are corrected by the reservation minus the provider's reported
+usage (a call that never reached the provider gives everything back),
+and the usage is added to the job. A lease that ends with its
+reservation unused (completion, failure, cancellation, expiry) gives it
+back in the same transaction.
+
+**Waiting:** the lease long-polls (up to 20 s). A trigger on `jobs`
+notifies `orrery_jobs` with the job's kind whenever a job becomes
+eligible now (enqueued, retried); every process listens
+(`orrery_meta::Notifications`, one connection of the pool) and wakes its
+waiting leases. A lease that found nothing sleeps until the next
+notification, the earliest `run_after` of a deferred job of its kinds,
+or the polling fallback (5 s), whichever comes first. Closing the queue
+at shutdown ends every long poll at once.
 
 Hot bucket rows serialize leases per provider key. This is acceptable at v1
 volumes and is the first thing to revisit at SaaS scale.
@@ -1485,6 +1527,14 @@ plus blob lifecycle rules).
     `blob_operation_duration_seconds{operation}`;
   - Postgres: `postgres_pool_connections{state}` (idle, busy),
     `postgres_pool_max_connections`;
+  - job queue: `queue_lease_duration_seconds` (one lease transaction),
+    `queue_leased_jobs_total{kind}`, `queue_empty_leases_total` (lease
+    requests that returned nothing after waiting),
+    `queue_rate_limited_total` (jobs deferred and calls refused by a
+    bucket), `queue_job_outcomes_total{kind, outcome}` (`succeeded`,
+    `failed`, `retried`, `expired`, `cancelled`) and
+    `queue_jobs{kind, status}` (queued and leased jobs, sampled); `kind`
+    is a kind this version knows, else `other`;
   - `build_info{version, role}`.
 
   No label takes a tenant, project, run or trace id, or any other value

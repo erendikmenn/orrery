@@ -25,13 +25,14 @@
 
 mod api_keys;
 mod bootstrap;
-mod cursor;
+pub mod cursor;
 mod datasets;
 mod error;
 mod examples;
 mod feedback_configs;
 mod json;
 mod model_prices;
+pub mod notify;
 mod projects;
 mod rows;
 mod store;
@@ -62,6 +63,7 @@ pub use feedback_configs::{
 pub use model_prices::{
     MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,
 };
+pub use notify::{JOBS_CHANNEL, Notice, Notifications};
 pub use projects::{
     DATASET_VERSION_KEY, DEFAULT_PROJECT_NAME, ENDED_AT_KEY, ExperimentDataset, NewProject,
     PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,
@@ -126,7 +128,7 @@ mod tests {
     #[test]
     fn migrations_are_embedded_in_order() {
         let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         for migration in MIGRATOR.iter() {
             assert!(!migration.sql.as_str().trim().is_empty());
         }

@@ -127,8 +127,11 @@ const NEXT_JOB: &str = "SELECT id FROM jobs \
      LIMIT 1 \
      FOR UPDATE SKIP LOCKED";
 
+// A lease also stores its job key's hash (migration 0010); any 32 bytes
+// stand in for it here.
 const LEASE_JOB: &str = "UPDATE jobs SET status = 'leased', locked_by = $2, \
-     locked_until = now() + interval '30 seconds', attempts = attempts + 1, updated_at = now() \
+     locked_until = now() + interval '30 seconds', attempts = attempts + 1, \
+     lease_key_sha256 = sha256(id::text::bytea), updated_at = now() \
      WHERE id = $1";
 
 #[tokio::test]
@@ -440,6 +443,51 @@ async fn skip_locked_dequeue_hands_each_job_to_one_worker() {
     db.drop().await;
 }
 
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn only_a_lease_holds_a_job_key_and_a_reservation() {
+    let db = TestDb::new().await;
+    let ws = db.workspace().await;
+    let job = db.enqueue(ws, "keyed", 1).await.unwrap();
+    // A queued job holds neither.
+    let err = sqlx::query("UPDATE jobs SET lease_key_sha256 = sha256('x'::bytea) WHERE id = $1")
+        .bind(job)
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("jobs_lease_key_check"), "{err}");
+    let err = sqlx::query("UPDATE jobs SET lease_reserved = true WHERE id = $1")
+        .bind(job)
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("jobs_lease_reserved_check"),
+        "{err}"
+    );
+    // A leased job always holds its key's hash.
+    sqlx::query(LEASE_JOB)
+        .bind(job)
+        .bind("worker")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let err = sqlx::query("UPDATE jobs SET lease_key_sha256 = NULL WHERE id = $1")
+        .bind(job)
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("jobs_lease_key_check"), "{err}");
+    let hash: Vec<u8> = sqlx::query_scalar("SELECT lease_key_sha256 FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(hash.len(), 32);
+
+    db.drop().await;
+}
+
 // The documented lease (0004_job_queue.sql, steps 1, 2 and 4; bucket debits
 // are stood in for by a short sleep inside the transaction).
 const LEASE_GROUPS: &str = "SELECT g.fairness_key FROM job_groups g \
@@ -455,7 +503,8 @@ const LEASE_JOBS: &str = "SELECT id FROM jobs \
      FOR UPDATE SKIP LOCKED";
 
 const MARK_LEASED: &str = "UPDATE jobs SET status = 'leased', locked_by = $2, \
-     locked_until = now() + interval '30 seconds', attempts = attempts + 1, updated_at = now() \
+     locked_until = now() + interval '30 seconds', attempts = attempts + 1, \
+     lease_key_sha256 = sha256(id::text::bytea), updated_at = now() \
      WHERE id = ANY($1)";
 
 const BUMP_GROUPS: &str = "UPDATE job_groups SET last_leased_at = clock_timestamp() \
@@ -590,7 +639,7 @@ async fn a_late_completion_from_an_expired_attempt_is_fenced_off() {
         async move {
             sqlx::query(
                 "UPDATE jobs SET status = 'succeeded', locked_by = NULL, locked_until = NULL, \
-                 finished_at = now(), updated_at = now() \
+                 lease_key_sha256 = NULL, finished_at = now(), updated_at = now() \
                  WHERE id = $1 AND status = 'leased' AND locked_by = $2 AND attempts = $3",
             )
             .bind(job)
@@ -607,7 +656,8 @@ async fn a_late_completion_from_an_expired_attempt_is_fenced_off() {
     // expires and the reaper requeues the job; W leases it again (attempt 2).
     assert_eq!(lease(&db.pool, "worker-w", 1).await, [job]);
     sqlx::query(
-        "UPDATE jobs SET status = 'queued', locked_by = NULL, locked_until = NULL WHERE id = $1",
+        "UPDATE jobs SET status = 'queued', locked_by = NULL, locked_until = NULL, \
+         lease_key_sha256 = NULL WHERE id = $1",
     )
     .bind(job)
     .execute(&db.pool)

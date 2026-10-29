@@ -6,5 +6,28 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+chrono.workspace = true
+orrery-core.workspace = true
+# The pool, the notifications and the error classification it shares
+# with the metadata store; only this crate issues the queue's SQL.
+orrery-meta.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[features]
+# Statements the tests and benchmarks use to set up and inspect queue
+# state (`orrery_queue::testing`).
+testing = []
+
+[dev-dependencies]
+orrery-meta = { workspace = true, features = ["testing"] }
+orrery-queue = { path = ".", features = ["testing"] }
+tokio.workspace = true
+
 [lints]
 workspace = true
