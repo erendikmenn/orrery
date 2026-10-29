@@ -139,6 +139,18 @@ def native(document: dict[str, Any]) -> list[Operation]:
             for raw in item.get("parameters", []) + definition.get("parameters", []):
                 param = resolve(raw, document)
                 location, name = param["in"], param["name"]
+                schema = resolve(param.get("schema", {}), document)
+                item_schema = resolve(schema.get("items", {}), document)
+                if (
+                    location == "query"
+                    and not resource(name)
+                    and (
+                        name.endswith(("_id", "_ids"))
+                        or schema.get("format") == "uuid"
+                        or item_schema.get("format") == "uuid"
+                    )
+                ):
+                    raise ValueError(f"unclassified contract query identifier: {path} {name}")
                 if location == "path" and name != "field" and not resource(name):
                     raise ValueError(f"unclassified contract path parameter: {path} {name}")
                 if location in ("path", "query") and (kind := resource(name)):

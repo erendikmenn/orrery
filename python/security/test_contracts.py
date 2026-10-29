@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 
+import pytest
 import yaml
 
 from security.contracts import COMPAT, OPENAPI, Operation, compat, inventory, native
@@ -105,3 +106,16 @@ def test_langsmith_router_agrees_in_both_directions() -> None:
         if op.path.startswith("/langsmith/") and not op.p2
     }
     assert served == documented
+
+
+def test_a_new_uuid_query_cannot_silently_escape_the_matrix() -> None:
+    document = yaml.safe_load(OPENAPI.read_text())
+    document["paths"]["/new"] = {
+        "get": {
+            "parameters": [
+                {"in": "query", "name": "new_owner", "schema": {"type": "string", "format": "uuid"}}
+            ]
+        }
+    }
+    with pytest.raises(ValueError, match="unclassified contract query identifier"):
+        native(document)
