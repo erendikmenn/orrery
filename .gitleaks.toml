@@ -1,0 +1,9 @@
+title = "orrery source and history secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Obviously fake local development password, never a deployed credential"
+regexTarget = "secret"
+regexes = ['''^orrery-dev$''']

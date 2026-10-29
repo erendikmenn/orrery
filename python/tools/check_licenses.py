@@ -3,10 +3,12 @@
 Usage: python tools/check_licenses.py <repository root>
 
 The policy is ADR 0009 (an allowlist of permissive licenses) plus the
-exceptions recorded in ADR 0011. Four package sets are checked:
+exceptions recorded in ADR 0011. Five package sets are checked:
 
 - Rust: every package with a source in `cargo metadata --locked` (its SPDX
   `license` field; a crate with only a license file fails).
+- Rust harness: the same check in the independent harness/ workspace, using
+  its own Cargo.lock and reporting violations as rust-harness.
 - Python: every distribution installed in the current environment, which
   `uv run --locked` syncs from python/uv.lock (PEP 639 `License-Expression`,
   else the license classifiers, else a short `License` field).
@@ -202,7 +204,10 @@ def check(packages: Iterable[Package]) -> list[str]:
     return problems
 
 
-def rust_packages(repo: Path) -> Iterator[Package]:
+RUST_PROJECTS = (("rust", "."), ("rust-harness", "harness"))
+
+
+def rust_packages(repo: Path, ecosystem: str = "rust") -> Iterator[Package]:
     output = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked"],
         cwd=repo,
@@ -212,7 +217,7 @@ def rust_packages(repo: Path) -> Iterator[Package]:
     ).stdout
     for package in json.loads(output)["packages"]:
         if package["source"] is not None:
-            yield Package("rust", package["name"], package["version"], package["license"])
+            yield Package(ecosystem, package["name"], package["version"], package["license"])
 
 
 def python_packages() -> Iterator[Package]:
@@ -269,7 +274,12 @@ def main(argv: list[str]) -> int:
         return 2
     repo = Path(argv[1]).resolve()
     try:
-        packages = [*rust_packages(repo), *python_packages()]
+        packages = [
+            package
+            for ecosystem, directory in RUST_PROJECTS
+            for package in rust_packages(repo / directory, ecosystem)
+        ]
+        packages.extend(python_packages())
         for ecosystem, directory in PNPM_PROJECTS:
             packages.extend(pnpm_packages(repo, ecosystem, directory))
     except NotInstalledError as error:
@@ -283,7 +293,11 @@ def main(argv: list[str]) -> int:
         return 1
     counts = {
         ecosystem: sum(1 for p in packages if p.ecosystem == ecosystem)
-        for ecosystem in ("rust", "python", *(label for label, _ in PNPM_PROJECTS))
+        for ecosystem in (
+            *(label for label, _ in RUST_PROJECTS),
+            "python",
+            *(label for label, _ in PNPM_PROJECTS),
+        )
     }
     summary = ", ".join(f"{count} {ecosystem}" for ecosystem, count in counts.items())
     print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011)")

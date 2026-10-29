@@ -55,6 +55,18 @@ build:
 check:
     scripts/check.sh
 
+# Scan the source tree and full Git history with the pinned gitleaks CLI
+secrets:
+    uv run --directory python --locked python tools/check_secrets.py
+
+# Gate Rust bans and OSV lockfile vulnerabilities; report pnpm advisories
+audit:
+    uv run --directory python --locked python tools/audit_dependencies.py
+
+# Run an isolated split-stack robustness scenario and preserve its manifest
+robustness *args:
+    scripts/robustness.sh {{ args }}
+
 # Start the UI dev server
 ui-dev:
     pnpm --dir ui dev

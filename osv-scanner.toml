@@ -1,0 +1,4 @@
+# Applied explicitly to every lockfile; directory-local overrides are ignored.
+# All vulnerability findings block. No package or advisory suppressions.
+IgnoredVulns = []
+PackageOverrides = []

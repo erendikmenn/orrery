@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["orrery-loadgen", "orrery-faultproxy"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0.100"
+axum = "0.8.9"
+blake3 = "1.8"
+bytes = "1.12"
+chrono = "0.4.45"
+clap = { version = "4.6", features = ["derive", "env"] }
+hdrhistogram = { version = "7.5.4", default-features = false }
+http-body-util = "0.1.5"
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "http2", "tokio"] }
+http = "1.5"
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+socket2 = "0.6"
+tokio = { version = "1.48", features = ["full"] }
+uuid = "1.18"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+# No panics on untrusted input: production code returns errors instead.
+# Test code may panic (clippy.toml allows these in #[test] functions and
+# #[cfg(test)] modules; integration tests, benchmarks and test-support
+# modules allow them at their top).
+expect_used = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+# Slicing a str panics off a character boundary: use get().
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"

@@ -1,0 +1,15 @@
+# Shared by the root and harness workspaces. License policy remains in
+# python/tools/check_licenses.py; only advisories and bans run here.
+[advisories]
+db-path = "target/security-tools/advisory-db"
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [{ name = "litellm", reason = "Provider calls use the thin adapter" }]

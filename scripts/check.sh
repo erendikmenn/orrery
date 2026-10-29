@@ -32,10 +32,19 @@ install_deps() {
 
 lint() {
   require cargo uv pnpm
+  step "security: pinned actionlint and zizmor"
+  uv run --directory python --locked python tools/security_tools.py workflows
+  step "security: forbidden dependency guard"
+  uv run --directory python --locked python tools/check_dependencies.py
   step "rust: cargo fmt --check"
   cargo fmt --all --check
   step "rust: cargo clippy"
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  step "harness: cargo fmt --check"
+  cargo fmt --manifest-path harness/Cargo.toml --all --check
+  step "harness: cargo clippy"
+  cargo clippy --manifest-path harness/Cargo.toml --workspace --all-targets --locked \
+    --target-dir "${CARGO_TARGET_DIR:-target}" -- -D warnings
   step "python: ruff check"
   uv run --directory python --locked ruff check
   step "python: ruff format --check"
@@ -50,12 +59,17 @@ lint() {
   uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
   step "deps: license policy (ADR 0009, ADR 0011)"
   uv run --directory python --locked python tools/check_licenses.py ..
+  step "deps: RustSec/bans and OSV lockfile gates; pnpm advisory reports"
+  uv run --directory python --locked python tools/audit_dependencies.py
 }
 
 unit_tests() {
   require cargo uv pnpm
   step "rust: cargo test"
   cargo test --workspace --locked
+  step "harness: cargo test"
+  cargo test --manifest-path harness/Cargo.toml --workspace --locked \
+    --target-dir "${CARGO_TARGET_DIR:-target}"
   step "python: pytest"
   uv run --directory python --locked pytest
   step "ui: vitest"
