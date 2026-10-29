@@ -321,3 +321,62 @@ async fn empty_split_finishes_without_jobs_and_project_deletion_cancels_work() {
     assert!(queue.lease(&request()).await.unwrap().is_empty());
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn naturally_expired_runner_reports_do_not_complete_fail_or_refill() {
+    let (db, queue, runner, scope, config) = setup().await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    runner.tick().await.unwrap();
+    let mut lease = request();
+    lease.lease_for = Duration::from_secs(10);
+    let leased = queue.lease(&lease).await.unwrap().remove(0);
+    let before = queue.get(&scope, leased.job.id).await.unwrap();
+    let stats_before = queue
+        .experiment_stats(&scope, &[config.project_id])
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(10_100)).await;
+    let complete = runner
+        .complete(
+            &fence(&leased.job),
+            &json!({"run_id":leased.job.payload["run_id"]}),
+        )
+        .await;
+    let fail = runner
+        .fail(
+            &fence(&leased.job),
+            &Failure {
+                error: "late".into(),
+                retryable: false,
+                retry_after: None,
+            },
+        )
+        .await;
+    let after = queue.get(&scope, leased.job.id).await.unwrap();
+    let stats_after = queue
+        .experiment_stats(&scope, &[config.project_id])
+        .await
+        .unwrap();
+    db.drop().await;
+    assert!(matches!(
+        complete,
+        Err(orrery_eval::EvalError::Queue(
+            orrery_queue::QueueError::LeaseLost
+        ))
+    ));
+    assert!(matches!(
+        fail,
+        Err(orrery_eval::EvalError::Queue(
+            orrery_queue::QueueError::LeaseLost
+        ))
+    ));
+    assert_eq!(before, after);
+    assert_eq!(
+        stats_before, stats_after,
+        "expired reports must not refill targets or enqueue evaluations"
+    );
+}

@@ -598,3 +598,90 @@ async fn ephemeral_job_keys_require_the_same_live_local_issuer() {
         "rotating the ephemeral token left its job key active"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn natural_expiry_rejects_reports_without_reviving_the_job_key() {
+    use orrery_queue::{Holder, LeaseRequest};
+    use std::time::Duration;
+
+    let f = Fixture::new().await;
+    let router = f.router();
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let kind = JobKind::new(JobKind::CREDENTIAL_CHECK).unwrap();
+    queue
+        .enqueue(&f.scope, &[NewJob::new(kind.clone(), "natural-expiry")])
+        .await
+        .unwrap();
+    let issuer =
+        f.pg.meta
+            .worker_tokens()
+            .create("expiry-fleet")
+            .await
+            .unwrap();
+    let leased = queue
+        .lease(&LeaseRequest {
+            holder: Holder::new(&issuer.record.id.to_string(), "expiry-worker").unwrap(),
+            kinds: vec![kind],
+            max_jobs: 1,
+            lease_for: Duration::from_secs(10),
+            wait: Duration::ZERO,
+        })
+        .await
+        .unwrap()
+        .remove(0);
+    let before = queue.get(&f.scope, leased.job.id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10_100)).await;
+    let job_key = leased.key.to_key_string();
+    let mut statuses = Vec::new();
+    for action in [None, Some("heartbeat"), Some("complete"), Some("fail")] {
+        if let Some(action) = action {
+            let body = json!({"worker_id":"expiry-worker", "attempt":leased.job.attempts,
+                "extend_seconds":60, "result":{}, "error":"late failure", "retryable":false});
+            statuses.push(
+                send(
+                    &router,
+                    request(
+                        Method::POST,
+                        &format!("/api/v1/worker/jobs/{}/{action}", leased.job.id),
+                        Some(issuer.token.expose()),
+                        Some(&body),
+                    ),
+                )
+                .await
+                .status,
+            );
+        }
+        statuses.push(
+            send(
+                &router,
+                request(
+                    Method::GET,
+                    &format!("/api/v1/runs/{}", RunId::new_v7()),
+                    Some(job_key.expose()),
+                    None,
+                ),
+            )
+            .await
+            .status,
+        );
+    }
+    let after = queue.get(&f.scope, leased.job.id).await.unwrap();
+    f.drop().await;
+    assert_eq!(
+        statuses,
+        vec![
+            StatusCode::UNAUTHORIZED,
+            StatusCode::CONFLICT,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::CONFLICT,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::CONFLICT,
+            StatusCode::UNAUTHORIZED
+        ]
+    );
+    assert_eq!(
+        before, after,
+        "expired reports must have no persisted effect"
+    );
+}
