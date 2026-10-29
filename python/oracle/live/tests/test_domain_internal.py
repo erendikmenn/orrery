@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 from orrery_oracle_live.domains.common import Context, Divergence
-from orrery_oracle_live.domains.internal import feedback_archive, metadata
+from orrery_oracle_live.domains.internal import feedback_archive, feedback_rows, metadata
 from orrery_oracle_live.probes import Probes
 
 from orrery_oracle.model.queue import JobModel
@@ -57,6 +57,19 @@ def test_accepted_feedback_requires_an_archive_record(tmp_path, monkeypatch):
     try:
         with pytest.raises(Divergence, match="has archive record"):
             feedback_archive(context, probes)
+    finally:
+        probes.close()
+        context.close()
+
+
+def test_raw_feedback_selection_retains_deletions(tmp_path, monkeypatch):
+    context = Context("http://oracle.invalid", 1)
+    probes = Probes(tmp_path)
+    old = {"id": "same", "version": 1, "is_deleted": 0}
+    deleted = {"id": "same", "version": 2, "is_deleted": 1}
+    monkeypatch.setattr(probes, "clickhouse", lambda *args, **kwargs: [deleted, old, deleted])
+    try:
+        assert feedback_rows(context, probes) == [deleted]
     finally:
         probes.close()
         context.close()

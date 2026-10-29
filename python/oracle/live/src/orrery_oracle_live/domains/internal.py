@@ -17,6 +17,22 @@ from ..probes import Probes
 from .common import Context
 
 
+def feedback_rows(c: Context, probes: Probes, workspace: str | None = None) -> list[Any]:
+    """Select maximum versions independently; FINAL can hide deletion markers."""
+    latest: dict[str, Any] = {}
+    versions: dict[tuple[str, int], Any] = {}
+    for row in probes.clickhouse("domain_feedback", workspace=workspace or c.workspace):
+        identity = str(row["id"])
+        version = int(str(row["version"]))
+        pair = (identity, version)
+        if pair in versions:
+            c.check("same feedback version has identical content", versions[pair], row, 3)
+        versions[pair] = row
+        if identity not in latest or version > latest[identity]["version"]:
+            latest[identity] = row
+    return [latest[identity] for identity in sorted(latest)]
+
+
 def metadata(c: Context, probes: Probes, machine: Any) -> None:
     snapshot = json.loads(str(probes.postgres("domain_metadata", UUID(c.workspace))[0]["snapshot"]))
     name = machine.name
@@ -35,7 +51,7 @@ def metadata(c: Context, probes: Probes, machine: Any) -> None:
             ],
             5,
         )
-        rows = probes.clickhouse("domain_feedback", workspace=c.workspace)
+        rows = feedback_rows(c, probes)
         expected = {
             identity: {
                 "id": identity,
@@ -156,7 +172,7 @@ def metadata(c: Context, probes: Probes, machine: Any) -> None:
                 [row["id"] for row in scoped["datasets"]],
                 5,
             )
-            feedback = probes.clickhouse("domain_feedback", workspace=tenant["workspace"])
+            feedback = feedback_rows(c, probes, tenant["workspace"])
             c.check(
                 "SQL reused feedback id remains tenant scoped",
                 [[tenant["feedback"], tenant["canary"]]],

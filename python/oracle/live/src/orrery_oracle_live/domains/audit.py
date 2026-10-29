@@ -14,7 +14,7 @@ from orrery_oracle.report.trace_report import TraceReport, compare
 from ..probes import Probes
 from ..stack import ROOT, STATE, environment
 from .common import Context, Divergence
-from .internal import feedback_archive, metadata, metric_delta, metrics
+from .internal import feedback_archive, feedback_rows, metadata, metric_delta, metrics
 from .runner import MACHINES
 
 
@@ -35,7 +35,7 @@ def provenance() -> dict[str, Any]:
 
 
 def replay_sample(c: Context, probes: Probes, directory: Path) -> None:
-    before = probes.clickhouse("domain_feedback", workspace=c.workspace)
+    before = feedback_rows(c, probes)
     segments = {
         str(p): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in (STATE / "blobs/archive/v1" / c.workspace).rglob("*.seg.zst")
@@ -57,7 +57,7 @@ def replay_sample(c: Context, probes: Probes, directory: Path) -> None:
     # This isolated replay has no credential inputs or external provider calls.
     (directory / "replay.log").write_bytes(result.stdout + result.stderr)
     c.check("sample replay exits successfully", 0, result.returncode, 14)
-    after = probes.clickhouse("domain_feedback", workspace=c.workspace)
+    after = feedback_rows(c, probes)
     c.check("replay preserves every selected feedback storage column", before, after, 14)
     c.check(
         "replay never archives itself",
