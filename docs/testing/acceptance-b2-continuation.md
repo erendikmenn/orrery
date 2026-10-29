@@ -503,3 +503,34 @@ the suite until the marker is removed.
 `uv run --directory python pytest`: 400 passed, 1 platform skip,
 109 e2e deselected, 3 strict F-008 expected failures.
 Importlib collection: 513 cases; `just registry`: passed.
+
+## Batch 17: reviewed existing auth and credential assertions
+
+A source review found seven missing polarity annotations in six existing tests.
+The tests already assert the relevant refusal or recovery controls, so this
+batch corrects evidence rather than adding redundant tests. In particular:
+existing bootstrap keys are ignored without creating a new key; credential
+table scans exclude a canary; metadata reads succeed with decryption unavailable;
+shredded credentials recover only after a new secret/data key; valid worker
+tokens lease before revocation; and configuration debug/summary output excludes
+credential canaries. Notes identify the precise covered clauses and limits
+(two scanned tables, not the complete all-table audit; configuration output,
+not every log sink). No decision-affected mapping is added.
+
+Newly both-polarity P0 criteria (7; cumulative 110): TEN-015, BYK-005,
+BYK-007, BYK-016, WRK-006, KEY-010, OPS-006. These are reviewed inventory
+corrections, not seven new tests.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 17 (+110 cumulative) | P0 | 81 | 28 | 222 | 77 |
+| Batch 17 | P1 | 100 | 22 | 61 | 106 |
+
+The unchanged Rust cases passed in the full 308-case integration run and
+workspace unit suite recorded above.
+`just registry` and
+`uv run --directory python pytest tools/tests/test_registry.py` (27 passed)
+validate the evidence change.
+`uv run --directory python ruff check`,
+`uv run --directory python ruff format --check`, and
+`uv run --directory python mypy`: passed.
