@@ -160,3 +160,46 @@ or full worker black-box result is inferred. WRK-018 still has finding F-008.
 7 passed. `uv run --directory python --locked pytest worker tools/tests/test_registry.py`:
 150 passed, 1 existing skip, 3 F-008 expected failures. Ruff check/format,
 mypy and `just registry` passed. No new product finding in this batch.
+
+## Batch 6: configured ingest admission boundaries
+
+Eleven live cases run a separate server on 42086/42087 with a one-MiB raw and
+decoded cap and two-operation cap. Single/batch/OTLP HTTP requests at exactly
+the byte cap succeed with immediate stored-run readback; one more byte fails
+with the correct surface error and no run, including chunked transfer. Gzip
+expansion has the same boundary. The gRPC test counts its five-byte frame header
+and verifies RESOURCE_EXHAUSTED plus absent-run readback one byte beyond it.
+Sixteen multipart parts are accepted; seventeen refuse the main operation too.
+
+Two integration cases additionally check two/three real operations in JSON and
+multipart, tiny protobuf spans counted before ID validation, and exact remaining
+decode-budget room versus one additional JSON value. The latter accounts for
+the documented implementation's one-MiB reservation step; an initial test setup
+that assumed byte-granular reservations was corrected, not reported as a bug.
+The refusal has no archive; the admitted invalid operation has its raw body in
+one acknowledged archive record. No missing U or alternate compression layer is
+inferred from these I/BB cases.
+
+Newly both-polarity P0 criteria (5; cumulative 43): LIM-002, LIM-003,
+LIM-004, LIM-005, LIM-006.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 6 (+43 cumulative) | P0 | 123 | 44 | 155 | 86 |
+| Batch 6 | P1 | 100 | 22 | 61 | 106 |
+
+- `scripts/e2e.sh e2e/tests/test_acceptance_ingest_limits.py`: 11 passed,
+  followed by 12 JS SDK tests passing.
+- `cargo test -p orrery-ingest --test acceptance_admission -- --ignored`:
+  2 passed against real stores.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked`: passed.
+- Ruff check/format, mypy and `just registry`: passed.
+- `uv run --directory python --locked pytest`: 397 passed, 1 existing
+  Linux-only skip, 96 e2e deselected, 3 F-008 expected failures.
+- **Full existing Python e2e suite:** `scripts/e2e.sh` passed 95 Python
+  cases with one opt-in benchmark skip, followed by all 12 JS SDK tests.
+  This includes existing tiny real OpenRouter calls. Both script-owned
+  processes and all per-test children were stopped by their cleanup handlers.
+
+No new product finding in this batch.
