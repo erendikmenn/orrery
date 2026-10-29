@@ -173,7 +173,7 @@ Code, comments, commit messages and repository docs are written in English.
 - **UI:** vitest (Playwright later).
 - **End-to-end:** drive real SDKs against a running orrery. Real LLM calls
   must use the shared Python/JS test provider chain: OpenAI (`OPENAI_API_KEY`,
-  `https://api.openai.com/v1`, `gpt-4.1-nano`), Anthropic (`ANTHROPIC_API_KEY`,
+  `https://api.openai.com/v1`, `gpt-4o-mini`), Anthropic (`ANTHROPIC_API_KEY`,
   `https://api.anthropic.com/v1/`, `claude-haiku-5-5`), then OpenRouter
   (`OPENROUTER_API_KEY`, `https://openrouter.ai/api/v1`,
   `anthropic/claude-haiku-5.5`). Advance only on explicit exhausted quota,

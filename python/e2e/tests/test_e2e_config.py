@@ -7,7 +7,7 @@ from orrery_e2e.secrets import SecretText
 def test_default_model_is_used_without_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ORRERY_TEST_MODEL", raising=False)
     monkeypatch.setattr(providers.chain, "selected", providers.PROVIDERS[0])
-    assert llm_model() == "gpt-4.1-nano"
+    assert llm_model() == "gpt-4o-mini"
 
 
 def test_model_override_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:

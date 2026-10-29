@@ -29,7 +29,7 @@ class Provider:
 
 
 PROVIDERS = (
-    Provider("openai", "https://api.openai.com/v1", "gpt-4.1-nano", "OPENAI_API_KEY"),
+    Provider("openai", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY"),
     Provider("anthropic", "https://api.anthropic.com/v1", "claude-haiku-5-5", "ANTHROPIC_API_KEY"),
     Provider(
         "openrouter",

@@ -50,7 +50,7 @@ Tests are layered, and each layer uses real dependencies:
   these tests are the compatibility contract.
 - **Real LLM calls use an ordered provider chain** (amended 2026-10-29,
   campaign decision D16): OpenAI (`OPENAI_API_KEY`,
-  `https://api.openai.com/v1`, `gpt-4.1-nano`), then Anthropic
+  `https://api.openai.com/v1`, `gpt-4o-mini`), then Anthropic
   (`ANTHROPIC_API_KEY`, `https://api.anthropic.com/v1/`, `claude-haiku-5-5`),
   then OpenRouter (`OPENROUTER_API_KEY`, `https://openrouter.ai/api/v1`,
   `anthropic/claude-haiku-5.5`). Missing keys are unavailable candidates.
