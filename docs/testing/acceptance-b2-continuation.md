@@ -1,0 +1,53 @@
+# Campaign B-2 continuation
+
+This continues the approved increment in [acceptance-b2.md](acceptance-b2.md).
+The same 99 decision-affected IDs and F-GRANT/F-DEL families remain excluded.
+F-008 is the coordinator's identifier for B2-WRK-001 / WRK-018; the three
+strict expected failures remain until the product implementer's fix arrives.
+No product code is changed here.
+
+A criterion is counted as newly closed in the tables below when its reviewed
+assertion inventory gains its missing polarity. This does not assert that all
+clauses or Verify layers have campaign execution evidence. Positive controls
+and refusal/adversarial cases are mapped separately and only where asserted.
+
+## Batch 1: key lifecycle and envelope authentication
+
+Seven new cases cover expiry one microsecond before, exactly at and after the
+deadline; successful native/LangSmith/OTLP HTTP authentication; rejection of an
+expired key; one-time key disclosure; revocation without modifying unrelated
+keys; and real Postgres notifications for expiry/revocation/deletion. Last-use
+updates and rolled-back revocations have no notification within the observation
+window, and rollback preserves the row. The notification check is an integration
+test, not a proof about arbitrarily delayed messages.
+
+Cryptographic unit cases use independent fixed SHA-256 vectors, reject key
+lengths 31/33 (and 0/64), reject a wrong master/workspace, flip every byte of the
+wrapped key and nonce, and verify that swapping the nonces of two encryptions
+of the same secret cannot decrypt either ciphertext. All originals round-trip.
+No new dependency is required.
+
+Newly both-polarity P0 criteria (9): TEN-008, KEY-002, KEY-003, KEY-004,
+KEY-005, KEY-006, BYK-001, BYK-003, BYK-006.
+
+| Checkpoint | Priority | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Approved baseline | P0 | 145 | 59 | 112 | 92 |
+| Approved baseline | P1 | 100 | 22 | 61 | 106 |
+| Batch 1 (+9) | P0 | 139 | 56 | 121 | 92 |
+| Batch 1 | P1 | 100 | 22 | 61 | 106 |
+
+Validation commands (all run from the acceptance worktree, with the isolated
+`deploy/.env` sourced for direct integration commands):
+
+```sh
+cargo test -p orrery-api --test acceptance_key_lifecycle -- --ignored
+cargo test -p orrery-meta --test acceptance_key_notices -- --ignored
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+just registry
+```
+
+The first two commands passed 3 and 1 integration cases respectively; the three
+crypto cases run in the workspace unit suite. No product finding in this batch.
