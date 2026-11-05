@@ -311,6 +311,14 @@ functions: P2.
 A `post` (create) or `patch` (update) operation is a JSON object. Fields not
 listed are ignored (JS sends `child_runs: []`; future SDKs add more).
 
+Timestamp fields accept timezone-less
+`YYYY-MM-DDTHH:MM:SS[.digits]` as UTC, alongside RFC 3339 offsets and the
+separately specified epoch-millisecond numeric encoding. Surrounding whitespace
+is trimmed. Digits finer than microseconds are discarded to the containing
+microsecond (floor on the Unix timeline, including pre-epoch instants); output
+uses six fractional digits and `Z`. See [the shared timestamp
+contract](data-model.md#31-run-identity) for the other parser surfaces.
+
 | Field | Type on the wire | In post | In patch | Notes |
 | --- | --- | --- | --- | --- |
 | `id` | UUID string | always | always | Run id. UUIDv7 by default (`uuid7_from_datetime(start_time)`), UUIDv4 for evaluator runs; any UUID is valid. |
@@ -1438,13 +1446,3 @@ JS SDK at the versions above and cover, against a real orrery:
    readback; config create/list/update/delete, identical and conflicting
    creates, rubric-use deletion conflicts, and JS camelCase config on
    feedback creation with enforcement.
-
-### Timestamp compatibility precision
-
-The timestamp fields in §4.2 accept timezone-less
-`YYYY-MM-DDTHH:MM:SS[.digits]` as UTC, alongside RFC 3339 offsets and the
-separately specified epoch-millisecond numeric encoding. Surrounding whitespace
-is trimmed. Digits finer than microseconds are discarded to the containing
-microsecond (floor on the Unix timeline, including pre-epoch instants); output
-uses six fractional digits and `Z`. See [the shared timestamp
-contract](data-model.md#31-run-identity) for the other parser surfaces.
