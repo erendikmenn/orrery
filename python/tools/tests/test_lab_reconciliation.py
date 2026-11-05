@@ -100,6 +100,31 @@ def test_otlp_observer_rejects_loss_and_extra_runs(
     provider.shutdown()
 
 
+def test_otlp_observer_treats_an_empty_output_value_as_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    memory = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(memory))
+    with provider.get_tracer("observer-test").start_as_current_span("chat") as span:
+        span.set_attribute("output.value", "")
+        span.set_attribute("llm.output_messages.0.message.role", "assistant")
+    emitted = memory.get_finished_spans()[0]
+    actual: dict[str, Any] = {
+        "name": "chat",
+        "run_type": "llm",
+        "parent_run_id": None,
+        "attributes": {"span": dict(emitted.attributes or {})},
+        "error": None,
+        "outputs": {"offloaded": False, "value": {"messages": [{"role": "assistant"}]}},
+    }
+    tree = {"runs": [{"id": str(module.otlp.span_run_id(emitted))}]}
+    monkeypatch.setattr(module.api, "run", lambda endpoint, run_id: actual)
+    monkeypatch.setattr(module.api, "trace", lambda endpoint, trace_id: tree)
+    assert len(module.reconcile_otlp("http://unused", memory)) == 1
+    provider.shutdown()
+
+
 def test_app_egress_guard_rejects_external_connections(monkeypatch: pytest.MonkeyPatch) -> None:
     connected: list[Any] = []
     monkeypatch.setattr(socket.socket, "connect", lambda sock, address: connected.append(address))

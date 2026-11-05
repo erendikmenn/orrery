@@ -105,7 +105,8 @@ def reconcile_otlp(endpoint: str, memory: Any) -> list[dict[str, Any]]:
                 if key in attrs:
                     assert actual[field] == attrs[key], (span.name, field)
         for field in ("input", "output"):
-            if field + ".value" in attrs:
+            # An empty value is absent (data-model 4.1): a later source fills the field.
+            if attrs.get(field + ".value"):
                 value = attrs[field + ".value"]
                 if attrs.get(field + ".mime_type") == "application/json":
                     value = json.loads(value)
@@ -115,7 +116,8 @@ def reconcile_otlp(endpoint: str, memory: Any) -> list[dict[str, Any]]:
                     value = {"messages": value}
                 elif not isinstance(value, dict):
                     value = {field: value}
-                assert api.value(actual, field + "s") == value, (span.name, field)
+                stored = api.value(actual, field + "s")
+                assert stored == value, (span.name, field, str(value)[:300], str(stored)[:300])
         for field, key in (
             ("inputs", "gen_ai.input.messages"),
             ("outputs", "gen_ai.output.messages"),

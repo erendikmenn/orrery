@@ -17,7 +17,13 @@ from orrery_e2e import providers
 
 # USD per million tokens; conservative (no cached-input discount). An unknown
 # model needs explicit rates, never an inferred zero cost. Sources in README.
-RATES = {"gpt-4o-mini": ("0.15", "0.60")}
+# The chain's fallback models use the seed prices of migration 0007, so an
+# exhausted first provider does not stop a block for want of a price.
+RATES = {
+    "gpt-4o-mini": ("0.15", "0.60"),
+    "claude-haiku-5-5": ("0.10", "0.50"),
+    "anthropic/claude-haiku-5.5": ("0.10", "0.50"),
+}
 
 
 class Budget:
@@ -93,12 +99,21 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def outgoing(provider: providers.Provider, body: dict[str, Any]) -> dict[str, Any]:
+    """The request a provider accepts: its model, and no temperature for Anthropic,
+    whose compatible endpoint refuses it for the chain's model."""
+    request = {**body, "model": provider.model}
+    if provider.name == "anthropic":
+        request.pop("temperature", None)
+    return request
+
+
 def upstream(provider: providers.Provider, body: dict[str, Any]) -> tuple[int, bytes]:
     __tracebackhide__ = True
     try:
         request = urllib.request.Request(
             provider.base_url + "/chat/completions",
-            data=json.dumps({**body, "model": provider.model}).encode(),
+            data=json.dumps(outgoing(provider, body)).encode(),
             headers={
                 "Content-Type": "application/json",
                 "Authorization": "Bearer " + os.environ[provider.key_env],
@@ -111,6 +126,16 @@ def upstream(provider: providers.Provider, body: dict[str, Any]) -> tuple[int, b
             return error.code, error.read(65536)
     except Exception:
         raise RuntimeError("provider transport failed (details suppressed)") from None
+
+
+def describe(status: int, body: Any) -> str:
+    """A provider's refusal for the failure ledger. Authentication messages can
+    quote part of a key, so those keep only their type."""
+    error = body.get("error", {}) if isinstance(body, dict) else {}
+    if not isinstance(error, dict):
+        return "no error object"
+    kind = str(error.get("type") or error.get("code") or "unknown")
+    return kind if status in (401, 403) else f"{kind}: {str(error.get('message'))[:200]}"
 
 
 class Gateway(HTTPServer):
@@ -167,7 +192,7 @@ class Gateway(HTTPServer):
                 if (status == 429 or 500 <= status <= 599) and attempt < 3:
                     time.sleep(2**attempt)
                     continue
-                raise RuntimeError(f"{provider.name}: HTTP {status}; no fallback")
+                raise RuntimeError(f"{provider.name}: HTTP {status}; {describe(status, error)}")
         raise providers.NoProvider("no usable LLM provider")
 
 
@@ -202,7 +227,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             self.end_headers()
             self.wfile.write(raw)
-        except Exception:
+        except Exception as error:
+            with self.server.ledger.with_name("gateway-errors.jsonl").open("a") as out:
+                out.write(json.dumps({"error": type(error).__name__, "detail": str(error)}) + "\n")
             self.send_response(502)
             self.end_headers()
             self.wfile.write(b'{"error":{"message":"lab provider request failed or cap reached"}}')

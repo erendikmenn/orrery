@@ -117,17 +117,23 @@ the same provider; explicit quota/credit exhaustion alone advances the chain.
 
 The built-in `gpt-4o-mini` rates are USD 0.15/M input and USD 0.60/M output,
 from [OpenAI's model pricing](https://developers.openai.com/api/docs/models/gpt-4o-mini)
-(verified 2026-10-29). Cached-input discounts are intentionally ignored, so
-reported cost is a conservative usage-derived estimate, not an invoice. A
-provider's explicit `usage.cost` takes precedence. Other models require
-positive `ORRERY_LAB_INPUT_USD_PER_M` and `ORRERY_LAB_OUTPUT_USD_PER_M`; use
-conservative rates that cover every eligible fallback model, or pin the
-provider/model. No successful call is treated as free because pricing or usage
-is absent.
+(verified 2026-10-29). The two fallback models use the USD 0.10/M and 0.50/M of
+the seed prices in migration 0007, so a chain switch does not stop a block for
+want of a price. Cached-input discounts are intentionally ignored, so reported
+cost is a conservative usage-derived estimate, not an invoice. A provider's
+explicit `usage.cost` takes precedence. Other models require positive
+`ORRERY_LAB_INPUT_USD_PER_M` and `ORRERY_LAB_OUTPUT_USD_PER_M`. No successful
+call is treated as free because pricing or usage is absent.
+
+Anthropic's compatible endpoint refuses `temperature` for the chain's model, so
+the gateway drops it for that provider. Output limits are 128 tokens: its hidden
+reasoning can use up 40 tokens and leave an empty answer. A refused or capped
+request answers the app with 502 and writes its reason to `gateway-errors.jsonl`;
+authentication refusals keep only their type, since their text can quote a key.
 
 Artifacts stay under ignored `target/lab/`: per-app result/log files,
-`usage.jsonl` containing actual provider/model, tokens and charge, a copy of
-the server log, and `report.json` containing per-app outcomes, failures with
+`usage.jsonl` containing actual provider/model, tokens and charge,
+`gateway-errors.jsonl` when a request failed, a copy of the server log, and `report.json` containing per-app outcomes, failures with
 their reasons, alarms, drift samples, elapsed time and spending per
 provider/model. The failure path retains the usage-derived accounting and any
 conservative unsettled reservations.

@@ -29,7 +29,7 @@ def langchain_app(client: Any, project: str, provider: Any) -> str:
     _, gateway, model = environment()
     agent = create_agent(
         ChatOpenAI(
-            model=model, base_url=gateway, api_key="lab-local-only", max_tokens=80, streaming=True
+            model=model, base_url=gateway, api_key="lab-local-only", max_tokens=128, streaming=True
         ),
         [lookup_order],
     )
@@ -63,7 +63,7 @@ def langgraph_app(client: Any, project: str, provider: Any) -> str:
         answer: str
 
     _, gateway, model = environment()
-    llm = ChatOpenAI(model=model, base_url=gateway, api_key="lab-local-only", max_tokens=40)
+    llm = ChatOpenAI(model=model, base_url=gateway, api_key="lab-local-only", max_tokens=128)
 
     def researcher(state: State) -> dict[str, str]:
         return {
@@ -125,17 +125,17 @@ def agents_app(client: Any, project: str, provider: Any) -> str:
 
     specialist = Agent(
         name="Orders",
-        instructions="Use lookup_order then answer briefly.",
+        instructions="You handle orders. Call lookup_order, then state the order status.",
         model=llm,
         tools=[lookup_order],
-        model_settings=ModelSettings(max_tokens=80),
+        model_settings=ModelSettings(max_tokens=128),
     )
     triage = Agent(
         name="Triage",
         instructions="Transfer all order questions to Orders.",
         model=llm,
         handoffs=[specialist],
-        model_settings=ModelSettings(max_tokens=80),
+        model_settings=ModelSettings(max_tokens=128),
     )
     return str(Runner.run_sync(triage, QUESTION, max_turns=5).final_output)
 
@@ -153,7 +153,7 @@ def llamaindex_app(client: Any, project: str, provider: Any) -> str:
         embed_model=MockEmbedding(embed_dim=8),
     )
     llm = OpenAILike(
-        model=model, api_base=gateway, api_key="lab-local-only", is_chat_model=True, max_tokens=50
+        model=model, api_base=gateway, api_key="lab-local-only", is_chat_model=True, max_tokens=128
     )
     return str(
         index.as_query_engine(llm=llm, similarity_top_k=3).query(
@@ -176,7 +176,7 @@ def pydantic_app(client: Any, project: str, provider: Any) -> str:
     agent = Agent(
         OpenAIChatModel(model, provider=OpenAIProvider(base_url=gateway, api_key="lab-local-only")),
         output_type=Answer,
-        model_settings={"max_tokens": 80},
+        model_settings={"max_tokens": 128},
     )
 
     agent.instrument = InstrumentationSettings(tracer_provider=provider)
@@ -210,7 +210,7 @@ def smolagents_app(client: Any, project: str, provider: Any) -> str:
     agent = ToolCallingAgent(
         tools=[lookup_order],
         model=OpenAIServerModel(
-            model_id=model, api_base=gateway, api_key="lab-local-only", max_tokens=80
+            model_id=model, api_base=gateway, api_key="lab-local-only", max_tokens=128
         ),
         max_steps=3,
         verbosity_level=0,
@@ -233,7 +233,7 @@ def crewai_app(client: Any, project: str, provider: Any) -> str:
         provider="openai",
         base_url=gateway,
         api_key="lab-local-only",
-        max_tokens=80,
+        max_tokens=128,
         temperature=0,
     )
 
@@ -313,7 +313,7 @@ def raw_app(client: Any, project: str, provider: Any) -> str:
             for chunk in llm.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": "Copy the exact status label from: " + FACT}],
-                max_tokens=40,
+                max_tokens=128,
                 stream=True,
                 stream_options={"include_usage": True},
             ):

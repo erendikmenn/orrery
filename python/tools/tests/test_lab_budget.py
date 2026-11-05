@@ -109,3 +109,35 @@ def test_per_run_spend_cap_prevents_request() -> None:
     budget = module.Budget("1")
     with pytest.raises(RuntimeError, match="per-run spend cap"):
         budget.reserve({"messages": ["x" * 50000]}, "gpt-4o-mini")
+
+
+def test_every_chain_model_has_a_price() -> None:
+    budget = module.Budget("1")
+    for provider in module.providers.PROVIDERS:
+        incoming, outgoing = budget.rates(provider.default_model)
+        assert incoming > 0
+        assert outgoing > 0
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (400, {"error": {"type": "invalid_request", "message": "bad"}}, "invalid_request: bad"),
+        (401, {"error": {"type": "auth", "message": "key sk-canary"}}, "auth"),
+        (403, {"error": {"code": "denied", "message": "key sk-canary"}}, "denied"),
+        (400, {"error": "text"}, "no error object"),
+        (500, {}, "unknown: None"),
+    ],
+)
+def test_refusals_are_described_without_authentication_text(
+    status: int, body: dict[str, Any], expected: str
+) -> None:
+    assert module.describe(status, body) == expected
+
+
+@pytest.mark.parametrize(("name", "kept"), [("anthropic", False), ("openai", True)])
+def test_only_anthropic_loses_the_temperature(name: str, kept: bool) -> None:
+    provider = next(p for p in module.providers.PROVIDERS if p.name == name)
+    request = module.outgoing(provider, {"temperature": 0, "model": "caller"})
+    assert ("temperature" in request) is kept
+    assert request["model"] == provider.model

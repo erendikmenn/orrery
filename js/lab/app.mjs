@@ -30,7 +30,7 @@ const provider = new NodeTracerProvider({ spanProcessors: [
 ] });
 provider.register();
 const openai = createOpenAICompatible({ name: 'lab', baseURL: process.env.ORRERY_LAB_GATEWAY, apiKey: 'lab-local-only' });
-const options = { model: openai(process.env.ORRERY_LAB_MODEL), maxOutputTokens: 40, maxRetries: 0, experimental_telemetry: { isEnabled: true, recordInputs: true, recordOutputs: true, tracer: provider.getTracer('lab-vercel') } };
+const options = { model: openai(process.env.ORRERY_LAB_MODEL), maxOutputTokens: 128, maxRetries: 0, experimental_telemetry: { isEnabled: true, recordInputs: true, recordOutputs: true, tracer: provider.getTracer('lab-vercel') } };
 const plain = await generateText({ ...options, prompt: `Copy this status label exactly, with no explanation: ${fixture}` });
 const stream = streamText({ ...options, prompt: `Copy this status label exactly, with no explanation: ${fixture}` });
 let answer = '';
