@@ -1224,30 +1224,6 @@ idempotent operation. Queue provenance survives clearing mutable associations;
 older history whose association was already cleared cannot recover that missing
 identity retroactively.
 
-## 13. Open items
-
-- Whether to add a "settled runs" table and per-minute rollups for stats
-  (architecture open question 7); the merge rule above does not change.
-- Per-key merging of `metadata` and `tags` is not done in v1 (whole-field).
-- The OTLP attribute names of Langfuse and Traceloop were confirmed with
-  captured exports (Langfuse 5.0.4; Traceloop 0.62.4, whose OpenAI
-  instrumentation emits the current GenAI attributes while its Ollama
-  instrumentation still emits the indexed `gen_ai.prompt.{i}.*` form). A
-  correction is a new rule version, not a schema change.
-- Prices that depend on the prompt size (tiers) and per-request charges
-  are not modeled; the base per-token price applies.
-
-### Time authority clarification (campaign C1)
-
-Server receive time determines activity and the SDK experiment heuristic;
-Postgres time fences leases and reservations; monotonic time measures elapsed
-deadlines. The one-hour open-root and five-minute idle thresholds retain strict
-"less than" comparisons and late-event reopening. Heuristic `finished` is not
-an agent-termination guarantee. Scheduler grace determines eligibility, while
-cadence, backlog and provider scheduling determine actual execution latency.
-[ADR 0026](../adr/0026-domain-time-authority.md) defines clock skew and explicit
-backfill recovery for writes delayed beyond both scheduler cursors.
-
 ## 13. Portable quantile sampling v1
 
 Project statistics and experiment latency aggregates use
@@ -1291,3 +1267,27 @@ character counts once, while combining marks and each scalar of a ZWJ emoji
 sequence count separately and may be cut apart. Offloaded run payload previews
 remain limited to 8,192 UTF-8 bytes, cut before an incomplete scalar. Full-value
 reads retain their complete payloads.
+
+## 14. Open items
+
+- Whether to add a "settled runs" table and per-minute rollups for stats
+  (architecture open question 7); the merge rule above does not change.
+- Per-key merging of `metadata` and `tags` is not done in v1 (whole-field).
+- The OTLP attribute names of Langfuse and Traceloop were confirmed with
+  captured exports (Langfuse 5.0.4; Traceloop 0.62.4, whose OpenAI
+  instrumentation emits the current GenAI attributes while its Ollama
+  instrumentation still emits the indexed `gen_ai.prompt.{i}.*` form). A
+  correction is a new rule version, not a schema change.
+- Prices that depend on the prompt size (tiers) and per-request charges
+  are not modeled; the base per-token price applies.
+
+### Time authority clarification (campaign C1)
+
+Server receive time determines activity and the SDK experiment heuristic;
+Postgres time fences leases and reservations; monotonic time measures elapsed
+deadlines. The one-hour open-root and five-minute idle thresholds retain strict
+"less than" comparisons and late-event reopening. Heuristic `finished` is not
+an agent-termination guarantee. Scheduler grace determines eligibility, while
+cadence, backlog and provider scheduling determine actual execution latency.
+[ADR 0026](../adr/0026-domain-time-authority.md) defines clock skew and explicit
+backfill recovery for writes delayed beyond both scheduler cursors.
