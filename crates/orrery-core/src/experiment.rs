@@ -51,8 +51,8 @@ pub const MAX_FEEDBACK_PER_RUN: usize = 100;
 /// the example that would take it past them; a first example alone past
 /// them keeps its first entries only ([`ComparisonPage::feedback_truncated`]).
 pub const MAX_FEEDBACK_PER_PAGE: usize = 10_000;
-/// The characters of a compared feedback entry's comment returned, and the
-/// longest value (JSON text, bytes) returned whole; the entry itself has
+/// The Unicode scalar values of a compared feedback entry's comment returned,
+/// and the longest value (JSON text, bytes) returned whole; the entry itself has
 /// them in full.
 pub const FEEDBACK_PREVIEW_CHARS: usize = 500;
 /// The characters of a payload a comparison previews.
@@ -266,7 +266,7 @@ pub struct FeedbackEntry {
     /// Its value; `None` too when its JSON text is longer than
     /// [`FEEDBACK_PREVIEW_CHARS`] bytes.
     pub value: Option<Value>,
-    /// The first [`FEEDBACK_PREVIEW_CHARS`] characters of its comment.
+    /// The first [`FEEDBACK_PREVIEW_CHARS`] Unicode scalar values of its comment.
     pub comment: Option<String>,
     /// Whether the value or the comment was left out or cut.
     pub truncated: bool,

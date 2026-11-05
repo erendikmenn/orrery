@@ -4519,7 +4519,7 @@ components:
           description: Any JSON value; null also when its JSON text is longer than 500 bytes (`truncated`).
         comment:
           type: [string, 'null']
-          description: The first 500 characters of the comment.
+          description: The first 500 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the comment.
         truncated:
           type: boolean
           description: Whether the value was left out or the comment cut; `GET /feedback/{feedback_id}` returns them whole.

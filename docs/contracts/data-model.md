@@ -1147,11 +1147,11 @@ experiment (as in LangSmith, which locates runs by the same fields).
   - **Per experiment and row:** its root runs for that example, earliest
     first by start time and id (at most 100 per experiment and example),
     each with its status, outputs and error previews (the first 2,048
-    characters), latency, tokens and cost (its trace's totals, the root
+    Unicode scalar values), latency, tokens and cost (its trace's totals, the root
     run's rollup) and its feedback entries per key (newest first, at most
     50 per key and 100 per run, by key), with the evaluator run each came
-    from; an entry's comment is cut to its first 500 characters and its
-    value left out when its JSON text is longer than 500 bytes (flagged
+    from; an entry's comment is cut to its first 500 Unicode scalar values
+    and its value left out when its JSON text is longer than 500 bytes (flagged
     `truncated`; the entry itself has them whole). A page holds at most
     10,000 feedback entries: it stops before the example that would take
     it past them, and an example that alone has more is a page of its own
@@ -1285,7 +1285,8 @@ counts model runs under the usual root/count policy.
 
 The 2,048-scalar list, thread and comparison preview limit counts Unicode
 scalar values of the serialized JSON text, including quotes and escape
-characters. It does not count UTF-16 units or grapheme clusters: an astral
+characters. A comparison feedback entry's 500-scalar comment cut counts the
+same unit, on the comment text. It does not count UTF-16 units or grapheme clusters: an astral
 character counts once, while combining marks and each scalar of a ZWJ emoji
 sequence count separately and may be cut apart. Offloaded run payload previews
 remain limited to 8,192 UTF-8 bytes, cut before an incomplete scalar. Full-value
