@@ -1,106 +1,125 @@
-# Campaign B-5 admission report (2026-10-29)
+# Campaign B-5 admission and lab report
 
-Status: provider fixture migrated; framework applications and the timed lab
-are **not implemented or verified**. No 30-minute block was run.
+Status (2026-11-05): every requested framework family is admitted and runs in
+the lab, and one 30-minute block passed on commit `9c7c10b`. This is the small
+local profile described in [`python/lab/README.md`](../../python/lab/README.md),
+not the X17 gate.
 
-## Provider verification
+## Coverage
+
+| Family | App | Trace path |
+| --- | --- | --- |
+| LangChain | `langchain` | Native LangSmith callbacks |
+| LangGraph | `langgraph` | Native LangSmith callbacks |
+| OpenAI Agents SDK | `openai-agents` | OpenInference → OTLP/HTTP |
+| LlamaIndex | `llamaindex` | OpenInference → OTLP/HTTP |
+| CrewAI | `crewai` | OpenInference event listener → OTLP/HTTP |
+| Pydantic AI | `pydantic-ai` | Native GenAI → OTLP/HTTP |
+| smolagents | `smolagents` | OpenInference → OTLP/HTTP |
+| Raw OpenTelemetry GenAI | `raw-otel` | Explicit GenAI attributes → OTLP/HTTP |
+| Vercel AI SDK | `vercel` | Native telemetry → OTLP/HTTP |
+
+OpenInference is exercised through the four instrumented apps above. No
+LiteLLM package or extra is present; `check_dependencies.py` scans every lock.
+
+## Provider chain
 
 [ADR 0008](../adr/0008-testing-with-real-containers-and-openrouter.md) defines
 OpenAI → Anthropic → OpenRouter selection. The shared implementation is
-[`providers.py`](../../python/e2e/src/orrery_e2e/providers.py); Node delegates to
-it through [`providers.mjs`](../../js/e2e/lib/providers.mjs). Eleven unit cases
-exercise missing keys, explicit quota exhaustion, provider/model pins and
-bounded retries that never change providers for transient errors. Transport
-errors are sanitized, and provider configurations contain environment variable
-names rather than key values.
+[`providers.py`](../../python/e2e/src/orrery_e2e/providers.py); Node delegates
+to it through [`providers.mjs`](../../js/e2e/lib/providers.mjs). The default
+OpenAI model is `gpt-4o-mini`, because `gpt-4.1-nano` answered HTTP 404
+`model_not_found` with the available key.
 
-Python selects with a two-token probe at each LLM test's setup and records the
-provider/model in pytest properties and its terminal summary. SDK clients and
-BYOK credentials then stay bound to that selection for the test's lifetime.
-The Node bridge applies the chain to each completion. **Python SDK/BYOK calls
-that exhaust credits after setup do not automatically change providers or
-replay a test with side effects.** A future long-running lab must handle this
-boundary explicitly; fixture setup alone is not a continuous provider router.
-Anthropic/OpenRouter live behavior and mid-request exhaustion were not tested.
+Python e2e tests select a provider with a two-token probe at setup and stay
+bound to it for the test's lifetime, so a test that runs out of credit midway
+does not switch. The lab's gateway applies the chain to each call. That switch
+is covered by a unit test only: no provider ran out during any run below.
 
-The specified OpenAI default `gpt-4.1-nano` returned HTTP 404 with
-`model_not_found` using the available key, including its dated alias. This is
-not quota exhaustion and correctly fails without fallback. The default remains
-unchanged. OpenAI accepted the explicit override `gpt-4o-mini`:
+Each provider was also run live for one cycle, pinned with
+`ORRERY_TEST_LLM_PROVIDER`, on the last app revision:
+
+| Provider | Model | Apps passed |
+| --- | --- | --- |
+| OpenAI | `gpt-4o-mini` | 9 of 9 |
+| Anthropic | `claude-haiku-5-5` | 8 of 9 |
+| OpenRouter | `anthropic/claude-haiku-5.5` | 8 of 9 |
+
+`openai-agents` fails on both Claude routes before any trace is checked: the
+model does not complete the handoff and lookup, so the answer misses the
+fixture's status. It passed once in three Anthropic attempts and never on
+OpenRouter. A block that switched to a fallback provider would report it.
+
+## Dependency admission
+
+The shared lab environment and its pins are in
+[`pyproject.toml`](../../python/lab/pyproject.toml). OpenAI Agents 0.24.0 and
+Pydantic AI 2.63.0 need OpenAI SDK 3.x while LlamaIndex's integration needs
+SDK <3, so older Agents and Pydantic AI releases are pinned. The PSF-2.0 and
+CNRI-Python dependencies are admitted for test-only groups by
+[ADR 0020](../adr/0020-test-only-license-and-fixture-exceptions.md).
+
+CrewAI has its own lock in
+[`envs/crewai`](../../python/lab/envs/crewai/pyproject.toml), since its graph
+downgrades pydantic and mcp. It excludes `pdfplumber`, which keeps pypdfium2 and
+its unapproved bundled notices out. Nothing in CrewAI imports it at load time;
+only its PDF knowledge source does, and the lab does not use that. No license
+exception was added: the checker inspects the environment that results and
+finds 143 distributions and no violations. ADR 0020 records this.
+
+## The 30-minute block
 
 ```sh
-ORRERY_TEST_MODEL=gpt-4o-mini scripts/e2e.sh -x
+scripts/lab.sh --duration 1800 --interval 30 --budget 0.10 --continue-on-error \
+  --output target/lab/block-30m
 ```
 
-Result: **48 Python e2e passed**, one intentionally skipped opt-in
-`ORRERY_RUNNER_BENCHMARK` test; **12 Node e2e passed**. The stack used
-`COMPOSE_PROJECT_NAME=orrery-w6`, ClickHouse ports 46123/46900, Postgres 46432,
-S3 46333, HTTP 46484/46485 and gRPC 46317/46318. Existing native experiments,
-online evaluations and annotation tests ran; this is not evidence of a lab
-runner or a timed lab block.
+It ran for 1,897.7 s: 24 cycles, 216 app runs, 1,780 reconciled runs and 433
+provider calls, all on `openai/gpt-4o-mini`. Status: passed, with no failed app
+and no alarm.
 
-The migration also removed provider-specific price assumptions and compared
-OTLP's normalized model with the actual response model (OpenAI returns the
-dated `gpt-4o-mini-2024-07-18` alias). The reviewed registry retains 1,220
-root-suite cases, including 438 pytest cases. Pricing clause links no longer
-supported by the changed assertions were removed from that test.
+| App | Passed | Runs | Calls | Prompt tokens | Output tokens | USD |
+| --- | --- | --- | --- | --- | --- | --- |
+| `langchain` | 24/24 | 172 | 49 | 4,072 | 669 | 0.00101220 |
+| `langgraph` | 24/24 | 120 | 48 | 1,211 | 136 | 0.00026325 |
+| `openai-agents` | 24/24 | 288 | 72 | 7,368 | 921 | 0.00165780 |
+| `llamaindex` | 24/24 | 576 | 24 | 3,312 | 32 | 0.00051600 |
+| `pydantic-ai` | 24/24 | 96 | 48 | 4,896 | 712 | 0.00116160 |
+| `smolagents` | 24/24 | 168 | 48 | 46,162 | 712 | 0.00735150 |
+| `crewai` | 24/24 | 168 | 72 | 8,872 | 464 | 0.00160920 |
+| `raw-otel` | 24/24 | 96 | 24 | 648 | 315 | 0.00028620 |
+| `vercel` | 24/24 | 96 | 48 | 864 | 80 | 0.00017760 |
+| **Total** | **216/216** | **1,780** | **433** | **77,405** | **4,041** | **0.01403535** |
 
-## Framework dependency admission
+USD is derived from provider-reported usage, not taken from an invoice.
 
-Candidate environments were resolved and installed only for license inspection,
-using separate test dependency groups. No candidate manifest, lockfile or
-framework dependency was admitted to the repository. The existing worker and
-e2e environments retain their original dependency locks.
+Observers:
 
-The general candidate used these exact pins: LangChain 1.4.7,
-langchain-openai 1.7.3, LangGraph 1.2.18, OpenAI Agents 0.20.0,
-llama-index-core 0.14.25, llama-index-llms-openai-like 0.8.1,
-pydantic-ai-slim 2.0.0 (OpenAI extra), smolagents 1.26.0 (OpenAI extra),
-LangSmith 0.14.13 and OTel SDK/HTTP exporter 1.45.1. Its OpenInference
-instrumentations were openai-agents 2.6.0, llama-index 4.6.1 and smolagents
-0.1.43. The resolved graph contained 136 packages.
+- Control runs: 216 online evaluations succeeded with one positive feedback
+  each, and 216 annotation queue items were completed.
+- Readiness and failed jobs: checked each cycle, all clean.
+- Drift: 25 samples. No 5xx, failed ingest, rejected operation, memory budget
+  rejection or writer retry. Server RSS went from 49,600 KiB to 52,720 KiB,
+  peaking at 54,592 KiB. No memory budget was reserved at idle.
+- Final sweep: all 1,780 runs re-read unchanged, and all 216 usage audits
+  repeated with the same result.
+- Secret scan: 435 files, three provider keys, no hits.
+- Egress: no non-loopback connection attempt from any app.
 
-OpenAI Agents 0.24.0 and Pydantic AI 2.63.0 require OpenAI SDK 3.x, while
-LlamaIndex's selected OpenAI integration requires SDK <3. Compatible older
-Agents/Pydantic releases resolved the general candidate. CrewAI 1.15.33 also
-requires SDK <3 and was inspected in a separate 151-package candidate with
-OpenInference CrewAI 1.1.21, LangSmith 0.14.13 and OTel HTTP exporter 1.45.1.
-LiteLLM is an optional CrewAI extra and was not selected.
+A price row for `gpt-4o-mini` was added through the API during the block, as a
+one-off probe. In the cycle compared by hand, stored root costs equalled the
+gateway's usage-derived cost for the eight apps with normalized usage.
 
-The existing `python/tools/check_licenses.py` policy functions rejected the
-following installed general-candidate distributions:
+After the block the output limits rose to 128 tokens and the `openai-agents`
+specialist instructions changed. That revision ran one passing cycle on OpenAI,
+not a new block.
 
-| Distribution | Reported license | Dependency path |
-| --- | --- | --- |
-| greenlet 3.5.6 | MIT AND PSF-2.0 | LlamaIndex → SQLAlchemy asyncio → greenlet |
-| defusedxml 0.7.1 | PSF-2.0 | LlamaIndex → NLTK → defusedxml |
-| aiohappyeyeballs 2.7.1 | PSF-2.0 | LlamaIndex → aiohttp → aiohappyeyeballs |
-| regex 2026.9.29 | Apache-2.0 AND CNRI-Python | NLTK/tiktoken → regex |
-| smolagents 1.26.0 | No SPDX information recognized | Direct requirement |
-| tiktoken 0.14.0 | No SPDX information recognized | LangChain/Pydantic AI/LlamaIndex |
+## Findings
 
-The first four are policy rejections, not permission to bypass the license
-checker. The last two need license-file verification and metadata handling;
-missing recognized metadata alone does not establish a forbidden license.
-The CrewAI candidate additionally reported an unrecognized multi-license field
-for pypdfium2 5.14.0 and missing recognized metadata for crewai, crewai-core,
-crewai-cli 1.15.33 and cel-python 0.5.0; it also contains rejected
-`aiohappyeyeballs` and `regex` licenses.
-
-ADR 0020 admits test-only numpy/Pillow, not these additional licenses.
-AGENTS.md instructs implementers to stop when a rule blocks work rather than
-work around it. Therefore B-5 admission stopped before implementing the apps.
-No license exception, transitive-dependency suppression, or relaxed checker
-was introduced.
-
-## Outstanding work
-
-- Resolve dependency admission through the coordinator under the existing
-  policy; metadata-only findings still need verification against license files.
-- Implement and lock the Python and JS framework apps, independent producer
-  ledgers, transport checks and third-party telemetry/egress verification.
-- Implement `scripts/lab.sh`, continuous consistency observers, usage-derived
-  spending caps, rules, experiments and annotation traffic.
-- Handle quota exhaustion during long-running Python/BYOK workloads without
-  replaying side effects or misattributing the provider/model.
-- Run and report a real 30-minute block only after admission and implementation.
+| Id | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| LAB-1 | Medium | Vercel AI SDK native telemetry is not normalized. All 96 Vercel runs of the block are `chain`, including model spans, with null tokens and cost and no normalized content, although the spans carry `gen_ai.usage.*`. Trace, project and stats totals therefore leave out this traffic. No `ai.*` mapping exists in the contracts. | Open: decide on a mapping rule or a documented limitation |
+| LAB-2 | Low | The default test model has no seed price, so stored cost is null for all lab traffic unless a workspace row or `orrery admin sync-prices` provides one. This follows the contract, which seeds current models. | Open: the lab audits tokens, not cost |
+| LAB-3 | Medium | `audit_dependencies.py` does not scan the lab locks. Adding them fails the audit with 24 advisories: 16 for pydantic-ai-slim 2.0.0 and 8 for chromadb 1.5.9. Both are test-only and run against loopback and synthetic data. | Open: not suppressed, and the locks stay outside the gate until decided |
+| LAB-4 | Low | The contract's "first of" source order for `outputs` does not say that an empty value counts as absent, which the normalizer implements (`present` in `messages.rs`). | Open: contract wording |
+| LAB-5 | Unknown | The aborted block of 2026-10-29 ended on a 500 from `GET /api/v1/runs/{id}`. Its server log was overwritten, so the cause is unknown; it may coincide with the stack stopping. No 5xx occurred across this block's 1,780 runs. | Not reproduced; each block now keeps its server log |
