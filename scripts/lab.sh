@@ -28,6 +28,8 @@ ORRERY_WORKER_COMMAND='exec uv run --directory python --locked --quiet orrery-wo
   target/debug/orrery --role all --listen "127.0.0.1:$ORRERY_E2E_PORT" --otlp-grpc-listen "127.0.0.1:$ORRERY_E2E_GRPC_PORT" > target/lab/server.log 2>&1 &
 server_pid=$!
 export ORRERY_E2E_ENDPOINT="http://127.0.0.1:$ORRERY_E2E_PORT"
+export ORRERY_LAB_SERVER_PID="$server_pid"
+export ORRERY_LAB_SERVER_LOG="$PWD/target/lab/server.log"
 for _ in $(seq 1 100); do
   if curl -fsS "$ORRERY_E2E_ENDPOINT/readyz" >/dev/null 2>&1; then break; fi
   kill -0 "$server_pid"

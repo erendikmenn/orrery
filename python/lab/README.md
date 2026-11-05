@@ -25,8 +25,9 @@ scripts/lab.sh --duration 1800 --interval 60 --budget 0.10
 
 `--apps langchain,raw-otel,vercel` narrows the matrix. `--output target/lab/name`
 selects a new artifact directory. `--duration 1` executes one complete smoke
-cycle. `--continue-on-error` is for diagnosis: it records failed apps and still
-returns a failing status. Normal runs stop at the first failed app or observer.
+cycle. `--continue-on-error` keeps a block running: it records each failed app
+with its reason and each observer alarm, and still returns a failing status.
+Normal runs stop at the first failed app or observer.
 A cycle finishes before the next interval begins; the requested duration is a
 minimum, not a deadline that kills in-flight work. Final online evaluation
 settlement has an additional bounded 120-second wait.
@@ -95,6 +96,17 @@ exact queue completion counts. Final settlement requires one successful online
 job and exactly one positive feedback item per control run. These checks are
 separate from the app producer/API reconciliation.
 
+Three more observers look at the block as a whole. After every cycle the drift
+observer reads `/metrics` and the server's RSS; a rise in 5xx responses, failed
+ingest requests, rejected operations, memory budget rejections or writer
+retries is an alarm that names the labelled route, and memory still reserved at
+idle at the end is another. At the end a sweep re-reads every reconciled run and
+repeats its usage audit, so a run that changed or vanished after its first check
+is caught. A secret scan then searches the block's artifacts and server log for
+each provider key: plain, base64, base64url, URL-encoded, hex, JSON-escaped,
+split across lines, or a 12-character prefix. It reports file and encoding,
+never the match.
+
 The gateway reserves a conservative charge before each external request, with
 at most 256 output tokens and a 64-KiB request body. It limits an app invocation
 to ten successful calls and USD 0.01; the default block limit is USD 0.10, with
@@ -114,10 +126,11 @@ provider/model. No successful call is treated as free because pricing or usage
 is absent.
 
 Artifacts stay under ignored `target/lab/`: per-app result/log files,
-`usage.jsonl` containing actual provider/model, tokens and charge, and
-`report.json` containing outcomes, observer counts, elapsed time and spending.
-The failure path retains the usage-derived accounting and any conservative
-unsettled reservations. The server log is `target/lab/server.log`.
+`usage.jsonl` containing actual provider/model, tokens and charge, a copy of
+the server log, and `report.json` containing per-app outcomes, failures with
+their reasons, alarms, drift samples, elapsed time and spending per
+provider/model. The failure path retains the usage-derived accounting and any
+conservative unsettled reservations.
 
 ## Boundaries
 
