@@ -10,7 +10,7 @@ recovery_deadline_s = 30
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Requires HTTP-aware corruption, multipart or constrained filesystem fault instrumentation."
+blocked_reason = "Missing payload/offload fixture and HTTP-aware truncation/corruption controller."
 
 [load]
 kind = "single"
