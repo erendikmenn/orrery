@@ -221,17 +221,34 @@ passed together after that correction, followed by all 12 JS SDK tests.
 
 ## Final scope and remaining work
 
-This increment adds 62 runner-discovered cases: 14 Rust integration tests,
-33 live HTTP/SDK cases and 15 Python worker unit cases. Of these, 59 pass and
-3 are strict expected failures for B2-WRK-001. The registry now inventories
-1,272 tests. No runtime code or dependency changed.
+This section is the closing state of `campaign/acceptance`. The first increment
+above added 62 cases; [the continuation](acceptance-b2-continuation.md), batches
+1 to 51, added the rest. The sections above keep their own counts as a history.
 
-Assertion presence before and after this increment:
+The inventory grew from 1,210 to 1,458 runner-discovered tests: Rust 769 to 849,
+pytest 428 to 594 (e2e 49 to 177), Node 12 to 14, UI unchanged at 1. Of these,
+1,085 carry a reviewed mapping and 373 carry none. No runtime code or dependency
+changed; the only edit to a source file outside `tests/` declares the
+`#[cfg(test)]` module `place_acceptance` in `orrery-ingest`.
+
+Assertion presence before and after the whole branch:
 
 | Priority | Total | Positive only before → after | Negative only before → after | Both before → after | None before → after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| P0 | 408 | 143 → 145 | 59 → 59 | 96 → 112 | 110 → 92 |
+| P0 | 408 | 143 → 48 | 59 → 12 | 96 → 311 | 110 → 37 |
 | P1 | 289 | 98 → 100 | 21 → 22 | 56 → 61 | 114 → 106 |
+
+P1 changed only in the first increment: the continuation worked on P0 and has no
+P1 closure. The final counts split by whether a criterion was in scope. The
+decision-affected rows are the 99 IDs listed below plus CFG-002, FAM-004, FAM-005
+and FAM-006, which this branch deliberately left alone:
+
+| Priority | Scope | Total | Positive only | Negative only | Both | None |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| P0 | Eligible | 344 | 17 | 5 | 300 | 22 |
+| P0 | Decision-affected | 64 | 31 | 7 | 11 | 15 |
+| P1 | Eligible | 251 | 84 | 21 | 52 | 94 |
+| P1 | Decision-affected | 38 | 16 | 1 | 9 | 12 |
 
 **B-2 is not fully closed.** These are clause-presence counts, not completed
 criteria. Both polarities do not prove every clause or every Verify layer.
@@ -239,25 +256,57 @@ The execution-evidence gate still reports all 408 P0 and 289 P1 criteria
 missing because no full campaign acceptance result set is submitted. Existing
 coverage and the new tests must not be relabeled as that stronger result.
 
-Not added here: exhaustive cross-tenant route families, black-box malformed
-HTTP/gRPC grammar, controlled-DNS/TLS cases, power-cut and restart durability,
-CLI replay/digest drills, load/soak limits, complete cost/feedback/experiment/
-evaluator/annotation behavior matrices, or all missing negative clauses.
-AQ-001 and RUN-001 are conditional pre-implementation placeholders; their
-features are now implemented, so this increment does not invent 501 assertions.
+### Product findings
 
-The following eligible criteria still have **no mapped assertion** (this is
-not a complete missing-clause list; regenerate `just registry` and inspect
-`target/registry/matrix.json` for all single-polarity and missing-layer details):
+The branch records six findings across ten strict expected failures. A fix turns
+its cases into XPASS, which fails the suite until the marker is removed. None has
+a product fix on this branch and none has a passing mapping for the refused
+behaviour. The `e2e.sh` repros need this worktree's `deploy/.env`.
 
-- **P0 (80)**: API-008, API-015, API-018, API-019, AQ-001, CFG-002, CFG-016, CFG-017, CFG-019, CMP-001, CMP-002, CMP-004, CMP-005, CMP-006, CMP-007, CMP-008, CMP-011, CMP-013, CMP-025, CMP-028, CMP-030, CMP-040, CMP-041, CMP-042, CMP-049, CMP-050, CMP-060, CMP-061, CMP-062, CMP-063, CMP-066, FAM-001, FAM-002, FAM-003, FAM-004, FAM-005, GOV-001, GOV-002, GOV-003, GOV-004, GOV-005, GOV-006, GOV-007, GOV-008, ING-003, ING-053, ING-058, LIM-002, LIM-003, LIM-004, LIM-005, LIM-006, LIM-007, LIM-008, LIM-009, LIM-011, LIM-013, LIM-039, LIM-040, LIM-042, LIM-043, MRG-001, OFF-010, OFF-013, OFF-017, OFF-018, OFF-020, OFF-022, OPS-003, OPS-013, OPS-014, OPS-019, OTLP-049, QUE-008, RUN-001, RUN-002, SEC-007, SEC-008, TEN-014, TEN-020.
-- **P1 (95)**: API-017, AQ-002, AQ-004, AQ-008, CFG-015, CMP-003, CMP-009, CMP-012, CMP-014, CMP-015, CMP-016, CMP-017, CMP-018, CMP-019, CMP-020, CMP-021, CMP-022, CMP-023, CMP-024, CMP-027, CMP-029, CMP-043, CMP-044, CMP-045, CMP-046, CMP-047, CMP-048, CMP-052, CMP-064, CMP-065, CMP-067, CST-022, DST-017, DST-020, DST-033, DST-037, DST-039, EVL-029, EXP-020, EXP-022, FAM-006, FBK-026, GOV-009, GOV-010, LIM-010, LIM-017, LIM-018, LIM-019, LIM-020, LIM-021, LIM-022, LIM-023, LIM-024, LIM-025, LIM-029, LIM-030, LIM-031, LIM-032, LIM-033, LIM-034, LIM-035, LIM-036, LIM-037, LIM-041, LIM-044, LIM-046, LIM-047, LIM-048, LIM-049, LIM-050, LIM-052, LLM-016, LLM-017, MRG-027, OFF-005, OFF-021, OFF-026, OFF-027, OFF-028, OFF-036, OFF-037, OFF-038, OFF-039, OPS-017, OTLP-013, QRY-033, QRY-043, QRY-044, QUE-010, QUE-025, SEC-009, SEC-011, THR-005, THR-008, WRK-026.
+| Finding | Criterion | Wrong behaviour | Cases | Repro |
+| --- | --- | --- | ---: | --- |
+| B2-WRK-001 (F-008) | WRK-018 | Malformed `usage` in a 200 completion raises `ValueError`, `AttributeError` or `TypeError` from `ProxyProvider.chat()` instead of `FatalError` | 3 | `uv run --directory python --locked pytest worker/tests/test_acceptance_worker.py --runxfail` |
+| B2-LIM-001 (F-015) | LIM-009 | A 65,537-byte multipart envelope answers 202 and persists the run instead of 422 | 1 | `scripts/e2e.sh --runxfail -k acceptance_multipart_envelope_boundary` |
+| B2-API-001 | API-010 | Native project and dataset PATCH with `{"name":null,"description":"must-not-apply"}` answers 200 and persists the description instead of 400 | 2 | `scripts/e2e.sh --runxfail -k acceptance_merge_patch_nullability_boundary` |
+| B2-OPS-001 | OPS-004 | `CUSTOM /acceptance-not-a-route` with `x-request-id` answers an empty 404 without that header | 1 | `scripts/e2e.sh --runxfail -k acceptance_root_fallback_keeps_request_id` |
+| B2-GOV-001 | GOV-002 | `check_dependencies.check` accepts `litellm:latest` in a Dockerfile and a Compose file | 2 | `uv run --directory python --locked pytest tools/tests/test_acceptance_governance.py --runxfail -k forbidden_deployment` |
+| B2-RULE-001 | LIM-043 | A backfill ending 30 seconds in the future answers 202 and persists the end time, because the handler allows 60 seconds | 1 | `scripts/e2e.sh --runxfail -k acceptance_backfill_refuses_a_near_future` |
+
+Three of these criteria still count as both-polarity: WRK-018, OPS-004 and
+LIM-043 have other passing refusal clauses. The table above therefore does not
+mean they conform. API-010 and LIM-009 are positive-only, and GOV-002 has no
+mapped assertion.
+
+### Remaining gaps
+
+These eligible criteria still have **no mapped assertion**. This is not a complete
+missing-clause list; regenerate `just registry` and inspect
+`target/registry/matrix.json` for all single-polarity and missing-layer details.
+
+- **P0 (22)**: API-019, AQ-001, CFG-017, CFG-019, CMP-066, FAM-001, FAM-002, FAM-003, GOV-002, GOV-004, GOV-005, GOV-008, ING-058, LIM-013, LIM-039, OFF-010, OPS-013, OPS-014, OTLP-049, RUN-001, RUN-002, SEC-007.
+- **P1 (94)**: API-017, AQ-002, AQ-004, AQ-008, CFG-015, CMP-003, CMP-009, CMP-012, CMP-014, CMP-015, CMP-016, CMP-017, CMP-018, CMP-019, CMP-020, CMP-021, CMP-022, CMP-023, CMP-024, CMP-027, CMP-029, CMP-043, CMP-044, CMP-045, CMP-046, CMP-047, CMP-048, CMP-052, CMP-064, CMP-065, CMP-067, CST-022, DST-017, DST-020, DST-033, DST-037, DST-039, EVL-029, EXP-020, EXP-022, FBK-026, GOV-009, GOV-010, LIM-010, LIM-017, LIM-018, LIM-019, LIM-020, LIM-021, LIM-022, LIM-023, LIM-024, LIM-025, LIM-029, LIM-030, LIM-031, LIM-032, LIM-033, LIM-034, LIM-035, LIM-036, LIM-037, LIM-041, LIM-044, LIM-046, LIM-047, LIM-048, LIM-049, LIM-050, LIM-052, LLM-016, LLM-017, MRG-027, OFF-005, OFF-021, OFF-026, OFF-027, OFF-028, OFF-036, OFF-037, OFF-038, OFF-039, OPS-017, OTLP-013, QRY-033, QRY-043, QRY-044, QUE-010, QUE-025, SEC-009, SEC-011, THR-005, THR-008, WRK-026.
+
+Eligible criteria with one polarity:
+
+- **P0 negative only (5)**: EVL-012, OPS-016, OTLP-011, SEC-001, SEC-002.
+- **P0 positive only (17)**: API-010, CFG-012, EVL-010, EVL-013, EVL-031, ING-015, ING-056, LIM-009, OFF-011, OPS-007, OTLP-007, OTLP-020, OTLP-039, QRY-046, SEC-005, WRK-010, WRK-015.
+
+The P1 single-polarity rows (84 positive only, 21 negative only) are listed in
+the same matrix. AQ-001 and RUN-001 are conditional pre-implementation
+placeholders; their features are now implemented, so no 501 assertion is invented.
+The open P0 rows are mostly the family generators (FAM-001 to FAM-003), schema
+fuzzing and raw grammar (API-019, ING-058, OTLP-049) and chaos layers (CFG-017,
+CFG-019, CMP-066, LIM-039, OFF-010, OPS-013, OPS-014). Suites on
+`campaign/security` and `campaign/robustness-2` are outside this inventory, and
+nothing here claims or discounts them.
 
 ### Decision-affected exclusions
 
 All 99 criterion IDs referenced as affected in `spec-gap-proposals.md`
 (including ranges), plus the F-GRANT/F-DEL families, were skipped. Existing
-assertions on them were not edited. These are the excluded IDs:
+assertions on them were not edited. The continuation's decision-exclusion
+correction adds CFG-002 and FAM-005 (F-ROLE), and FAM-004 and FAM-006 expand
+the two families. These are the 99 IDs:
 
 - AQ-003, AQ-005, AQ-006, AQ-007.
 - BYK-002, BYK-008, BYK-012.
@@ -280,7 +329,33 @@ assertions on them were not edited. These are the excluded IDs:
 - THR-001, THR-002, THR-003, THR-004, THR-007.
 - WRK-008, WRK-009.
 
-### Verification record
+### Closing verification record
+
+Run from this worktree at `0fcdc32`, with `deploy/.env` selecting the isolated
+`orrery-w2` stack and ports 42000-42999:
+
+- `just check`: passed, including 411 pytest passed, 1 platform skip, 177 e2e
+  deselected, 5 strict expected failures, and 1 vitest case.
+- `just registry`: passed with the coverage table above.
+- Runner discovery (commands in the first-increment record below), then
+  `verify-discovery`: cargo 849, pytest 594, node 14, vitest 1.
+- `scripts/test-integration.sh --test-threads=2`: all 319 ignored workspace tests
+  passed against real ClickHouse, Postgres and SeaweedFS. This covers every crate
+  the branch's tests touch: `orrery-api`, `-blob`, `-core`, `-ingest`, `-llm`,
+  `-meta`, `-queue` and `-storage`, plus `orrery-server`.
+- `scripts/e2e.sh -k acceptance -rxX`: 123 passed, 5 strict expected failures
+  (B2-LIM-001, B2-API-001 twice, B2-OPS-001, B2-RULE-001), then all 14 JavaScript
+  SDK tests passed, including one real OpenRouter evaluation.
+- `uv run --directory python --locked pytest worker/tests/test_acceptance_worker.py tools/tests/test_acceptance_governance.py -rx`:
+  15 passed, 5 strict expected failures (B2-WRK-001 three times, B2-GOV-001 twice).
+- `docker compose -p orrery-w2 -f deploy/docker-compose.yml down -v`: removed the
+  stack; no container or volume of that project remains.
+
+The 49 pre-B-2 Python e2e tests are not selected by `-k acceptance` and were not
+run in this closing pass. The strict expected failures confirm that each finding
+still reproduces at this revision; `--runxfail` itself was not rerun here.
+
+### First-increment verification record
 
 All commands below were run from this acceptance worktree. `deploy/.env`
 selects `COMPOSE_PROJECT_NAME=orrery-w2`, ClickHouse 42123/42000, Postgres
