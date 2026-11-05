@@ -60,8 +60,10 @@ crates/
 python/
   worker/           `orrery-worker` package (eval worker, src layout)
   e2e/              end-to-end tests driving real SDKs against orrery
+  lab/              framework lab: real agent apps, gateway, block observers
   tools/            repository tooling (OpenAPI lint, license check)
 api/                openapi.yaml: the orrery API contract (/api/v1)
+js/                 Node end-to-end tests (e2e/) and the Vercel lab app (lab/)
 ui/                 React SPA (pnpm)
 deploy/             docker compose for local ClickHouse + Postgres
 scripts/            helper scripts (check.sh mirrors `just check`)
@@ -202,6 +204,7 @@ Code, comments, commit messages and repository docs are written in English.
 | `just test` | Unit tests: `cargo test`, pytest (without `e2e`), vitest. |
 | `just test-integration` | Starts the databases and the S3-compatible store, then runs Rust tests marked `#[ignore]` (`scripts/test-integration.sh`: `cargo test -- --ignored` with the S3 test's settings). |
 | `just e2e` | Starts the databases and `orrery --role all`, then runs `pytest -m e2e`. |
+| `just lab` | Starts an isolated stack and runs a timed block of the real framework apps with observers (`python/lab/README.md`, `scripts/lab.sh`); needs `deploy/.env` set for the `orrery-w6` project. |
 | `just dev-up` / `just dev-down` / `just dev-reset` | Start / stop / stop and wipe the local ClickHouse + Postgres. |
 | `just run` | Run `orrery --role all` locally (extra args go to orrery). |
 | `just ui-dev` | Start the Vite dev server. |
