@@ -156,9 +156,12 @@ Python and UI packages (`python/tools/check_licenses.py`); the general package
 exceptions are `isbot` (Unlicense) and `typing_extensions` (PSF-2.0), see
 [ADR 0011](docs/adr/0011-license-exceptions-and-automated-license-checks.md).
 [ADR 0020](docs/adr/0020-test-only-license-and-fixture-exceptions.md) additionally
-authorizes numpy (0BSD) and Pillow (MIT-CMU) in test-only dependency groups,
+authorizes numpy (0BSD), Pillow (MIT-CMU), PSF-2.0 and CNRI-Python
+in test-only dependency groups,
 CDLA-Permissive-2.0 downloaded test data, and CC-BY-4.0 / ODC-BY committed
 fixtures with a NOTICE. These exceptions never extend to shipped code.
+Unreadable license metadata needs a reviewed exact-version entry in
+`python/tools/manual_licenses.json`; a version change requires re-verification.
 
 ### Language
 
