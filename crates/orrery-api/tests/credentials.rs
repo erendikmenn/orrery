@@ -760,3 +760,43 @@ async fn proxy_validation_order_preserves_the_call_reservation() {
     assert_eq!(seen.0.lock().unwrap().len(), 1);
     f.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs containers: just test-integration"]
+async fn a_leased_job_outliving_its_credential_gets_422_naming_no_provider() {
+    let f = Fixture::new().await;
+    let seen = Seen::default();
+    let addr = provider(seen.clone()).await;
+    let router = app(&f, true);
+    let stored = credential(&f, &router, addr, "ok", None).await;
+    let uri = format!(
+        "/api/v1/provider-credentials/{}",
+        stored["id"].as_str().unwrap()
+    );
+    let queued = call(
+        &router,
+        Method::POST,
+        &format!("{uri}/test"),
+        &f.key,
+        Some(json!({"model": "fake/model", "through_worker": true, "max_tokens": 400})),
+    )
+    .await;
+    assert_eq!(queued.status, StatusCode::ACCEPTED, "{}", queued.body);
+    let (_token, jobs) = lease_all(&f, &router).await;
+    let key = jobs[0]["job_key"].as_str().unwrap().to_owned();
+
+    // A historical job does not hold the credential.
+    let deleted = call(&router, Method::DELETE, &uri, &f.key, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+
+    let message = json!({"messages": [{"role": "user", "content": "Reply with the word OK."}]});
+    let answer = proxy(&router, &key, message).await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        answer.body["error"]["details"]["provider_status"].is_null(),
+        "the worker reads this absence as an unusable credential: {}",
+        answer.body
+    );
+    assert!(seen.0.lock().unwrap().is_empty());
+    f.drop().await;
+}

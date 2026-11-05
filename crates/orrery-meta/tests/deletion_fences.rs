@@ -3,10 +3,14 @@
 mod common;
 
 use common::TestDb;
-use orrery_core::ids::{DatasetId, ProjectId, WorkspaceScope};
-use orrery_meta::{EvaluatorWrite, MetaError, NewDataset, NewProject};
+use orrery_core::ids::{DatasetId, ExampleId, ProjectId, WorkspaceScope};
+use orrery_meta::{
+    DatasetWrite, EvaluatorWrite, ExampleChange, ExampleValue, Examples, MetaError, NewDataset,
+    NewExample, NewProject, WriteError, WriteRejection,
+};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
+use std::collections::BTreeMap;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -219,6 +223,98 @@ async fn serialization_conflicts_are_retryable_and_roll_back_the_losing_operatio
             .unwrap()
             .name,
         "committed"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn dataset_deletion_and_example_commit_serialize_in_both_orders() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let create = |dataset, id| DatasetWrite {
+        dataset_id: dataset,
+        changes: vec![ExampleChange::Create(NewExample {
+            id,
+            created_at: None,
+            inputs: ExampleValue::Inline("{}".to_owned()),
+            outputs: None,
+            metadata: serde_json::Map::new(),
+            splits: vec!["base".to_owned()],
+            source_run_id: None,
+            attachments: BTreeMap::new(),
+        })],
+    };
+
+    // Deletion first: the waiting write sees the tombstone and leaves nothing.
+    let first = db
+        .meta
+        .datasets()
+        .create(
+            &scope,
+            NewDataset {
+                name: "delete-first".to_owned(),
+                ..NewDataset::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut deleting = db.pool().begin().await.unwrap();
+    sqlx::query("UPDATE datasets SET deleted_at=clock_timestamp() WHERE id=$1")
+        .bind(first.id.as_uuid())
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let (meta, id) = (db.meta.clone(), ExampleId::new_v7());
+    let write = create(first.id, id);
+    let mut writing = tokio::spawn(async move { meta.examples().write(&scope, vec![write]).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut writing)
+            .await
+            .is_err()
+    );
+    deleting.commit().await.unwrap();
+    assert!(matches!(
+        writing.await.unwrap(),
+        Err(WriteError::Rejected(WriteRejection::DatasetNotFound(_)))
+    ));
+    let examples: i64 = sqlx::query_scalar("SELECT count(*) FROM examples WHERE dataset_id=$1")
+        .bind(first.id.as_uuid())
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(examples, 0);
+
+    // Commit first: the write succeeds, then deletion hides what it wrote.
+    let second = db
+        .meta
+        .datasets()
+        .create(
+            &scope,
+            NewDataset {
+                name: "commit-first".to_owned(),
+                ..NewDataset::default()
+            },
+        )
+        .await
+        .unwrap();
+    let id = ExampleId::new_v7();
+    let mut committing = db.pool().begin().await.unwrap();
+    Examples::write_with(&mut committing, &scope, vec![create(second.id, id)])
+        .await
+        .unwrap();
+    let meta = db.meta.clone();
+    let mut deletion = tokio::spawn(async move { meta.datasets().delete(&scope, second.id).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut deletion)
+            .await
+            .is_err()
+    );
+    committing.commit().await.unwrap();
+    assert!(deletion.await.unwrap().unwrap());
+    assert_eq!(
+        db.meta.examples().dataset_of(&scope, id).await.unwrap(),
+        None
     );
     db.drop().await;
 }
