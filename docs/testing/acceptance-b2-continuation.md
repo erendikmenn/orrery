@@ -1369,3 +1369,32 @@ Rust fmt check, workspace clippy with -D warnings, workspace tests and
 `just registry`: passed.
 `scripts/test-integration.sh acceptance_local_workspace`: 1 passed.
 No product finding.
+
+## Batch 51: omitted control assertions
+
+No test or product code changes. Seven already-present assertions were read
+against their criterion text and added to the reviewed inventory, each at the
+test's actual layer and with its actual polarity:
+
+| Test | Criterion | Polarity | Asserted clause |
+| --- | --- | --- | --- |
+| `acceptance_proxy_logs_counts_without_prompt_completion_or_keys` | WRK-007 | positive | A current job key works as Bearer on the proxy route |
+| `api_keys_are_shown_once_listed_and_revoked_at_once` | API-014 | negative | A key listing holds no key field or generated secret |
+| `every_operation_of_the_contract_is_routed_once` | API-001 | negative | A duplicate route fails the cardinality check |
+| `acceptance_zstd_window_accepts_eight_mib_and_refuses_next_representable_window` | SEC-004 | positive | A frame at the 8 MiB window decodes completely |
+| `acceptance_otlp_generated_valid_messages_decode_to_their_values` | SEC-003 | positive | Generated valid protobuf decodes to its own values |
+| `local_mode_starts_in_the_default_workspace` | CFG-009 | positive | Startup succeeds with healthy metadata and blob stores |
+| `secrets_never_appear_in_debug_output_or_the_summary` | CFG-014 | positive | A valid URL resolves; its password stays out of the summary |
+
+These are controls for criteria that already had the other polarity. They do
+not satisfy other clauses or layers: API-014 stays an audit criterion, SEC-003
+needs the other fuzz targets, SEC-004 needs its black-box layer and CFG-009 its
+chaos layer. The CFG-014 note says the summary contains the sanitized value,
+because the test uses a substring check rather than whole-summary equality.
+
+Newly both-polarity P0 criteria (7; cumulative 199): API-001, API-014, CFG-009,
+CFG-014, SEC-003, SEC-004, WRK-007.
+P0: 48 positive-only, 12 negative-only, 311 both, 37 none.
+P1 remains 100/22/61/106.
+`just check`: passed, and `verify-discovery` matched cargo 849, pytest 594,
+node 14 and vitest 1. No product finding.
