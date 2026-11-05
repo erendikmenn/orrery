@@ -1,9 +1,9 @@
 # Framework lab
 
 This is a small local-mode B-5 lab, separate from the shipped Python worker.
-Dependencies are exact pins in the `test` group of `pyproject.toml`; the JS lab
-has its own development-only manifest and lock. `just check` installs and
-checks both dependency graphs. The repository's forbidden-dependency guard
+Dependencies are exact pins in the `test` group of `pyproject.toml`; CrewAI
+has its own lock in `envs/crewai`, and the JS lab has its own development-only
+manifest and lock. `just check` installs and checks all three dependency graphs. The repository's forbidden-dependency guard
 also scans these manifests and locks. No LiteLLM dependency or extra is used.
 
 ## Run
@@ -18,6 +18,7 @@ and volumes on exit. On macOS it prevents idle sleep for the script's lifetime.
 
 ```sh
 uv sync --project python/lab --locked --group test
+uv sync --project python/lab/envs/crewai --locked --group test
 pnpm --dir js/lab install --frozen-lockfile
 scripts/lab.sh --duration 1800 --interval 60 --budget 0.10
 ```
@@ -51,6 +52,7 @@ status. Every application runs in a fresh process/project.
 | `llamaindex` | Retrieval over three synthetic documents, deterministic local embedding, real model answer | OpenInference LlamaIndex → OTLP/HTTP |
 | `pydantic-ai` | Lookup tool and typed `Answer` result | Native GenAI → OTLP/HTTP |
 | `smolagents` | Bounded `ToolCallingAgent`, lookup and final answer | OpenInference smolagents → OTLP/HTTP |
+| `crewai` | Sequential crew: researcher with a lookup tool, writer with its context | OpenInference CrewAI event listener → OTLP/HTTP |
 | `raw-otel` | Tool, streamed chat and a caught deterministic tool exception | Explicit GenAI attributes → OTLP/HTTP |
 | `vercel` | `generateText` and `streamText`, both checked against ground truth | Native experimental telemetry → OTLP/HTTP |
 
@@ -119,16 +121,15 @@ unsettled reservations. The server log is `target/lab/server.log`.
 
 ## Boundaries
 
-CrewAI 1.15.33 remains outside the admitted environments. Its native OpenAI
-route avoids LiteLLM, but its required PDF stack includes pypdfium2 5.14.0
-with bundled FTL, IJG and libpng-2.0 notices, outside the authorized license
-list. The PSF-2.0/CNRI-Python amendment does not grant these additional licenses.
-CrewAI's own MIT license and the unreadable metadata of its companion packages
-were reviewed in the manual-license table; that does not admit its whole graph.
+CrewAI 1.15.33 runs on its native OpenAI route, so no LiteLLM is present. Its
+environment leaves out `pdfplumber`, which only its unused PDF knowledge source
+imports; that keeps pypdfium2 and its unapproved bundled notices out of the
+lock (ADR 0020). CrewAI's own telemetry, tracing and version check are off, and
+the egress guard would fail the app if any of them connected.
 
-This small profile covers the explicitly requested framework families except
-CrewAI. It does not claim the entire scenario catalog's X17 gate: split roles,
-multiple tenants, all 17 applications, cross-process graph resume, dual-protocol
-parity, chaos, replay auditors, resource drift thresholds, every O1–O6 observer,
-all I1–I25 invariants, official tutorial coverage or eight-hour soak runs remain
-separate campaign work. Synthetic fixture retrieval is not a quality benchmark.
+This small profile covers the requested framework families. It does not claim
+the entire scenario catalog's X17 gate: split roles, multiple tenants, all 17
+applications, cross-process graph resume, dual-protocol parity, chaos, replay
+auditors, resource drift thresholds, every O1–O6 observer, all I1–I25
+invariants, official tutorial coverage or eight-hour soak runs remain separate
+campaign work. Synthetic fixture retrieval is not a quality benchmark.

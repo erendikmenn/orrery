@@ -218,6 +218,68 @@ def smolagents_app(client: Any, project: str, provider: Any) -> str:
     return str(agent.run(QUESTION))
 
 
+def crewai_app(client: Any, project: str, provider: Any) -> str:
+    from crewai import LLM, Agent, Crew, Process, Task
+    from crewai.events.event_bus import crewai_event_bus
+    from crewai.tools import tool
+    from openinference.instrumentation.crewai import CrewAIInstrumentor
+
+    CrewAIInstrumentor().instrument(
+        tracer_provider=provider, use_event_listener=True, create_llm_spans=True
+    )
+    _, gateway, model = environment()
+    llm = LLM(
+        model=model,
+        provider="openai",
+        base_url=gateway,
+        api_key="lab-local-only",
+        max_tokens=80,
+        temperature=0,
+    )
+
+    @tool("lookup_order")
+    def lookup_order(order_id: int) -> str:
+        """Look up the status of an order by integer ID."""
+        assert order_id == ORDER_ID
+        return FACT
+
+    researcher = Agent(
+        role="Researcher",
+        goal="Find order facts with lookup_order",
+        backstory="You read the order system.",
+        tools=[lookup_order],
+        llm=llm,
+        max_iter=3,
+        verbose=False,
+    )
+    writer = Agent(
+        role="Writer",
+        goal="Repeat the status label you are given",
+        backstory="You copy labels exactly.",
+        llm=llm,
+        max_iter=2,
+        verbose=False,
+    )
+    research = Task(description=QUESTION, expected_output="The status label.", agent=researcher)
+    answer = Task(
+        description="Repeat the exact status label from the research.",
+        expected_output="The status label only.",
+        agent=writer,
+        context=[research],
+    )
+    crew = Crew(
+        agents=[researcher, writer],
+        tasks=[research, answer],
+        process=Process.sequential,
+        tracing=False,
+        verbose=False,
+    )
+    answer_text = str(crew.kickoff())
+    # The listener ends the crew span on an event-bus thread after kickoff returns.
+    assert crewai_event_bus.flush(timeout=30), "CrewAI event handlers did not finish"
+    return answer_text
+
+
 def raw_app(client: Any, project: str, provider: Any) -> str:
     from openai import OpenAI
 
@@ -279,5 +341,6 @@ APPS = {
     "llamaindex": llamaindex_app,
     "pydantic-ai": pydantic_app,
     "smolagents": smolagents_app,
+    "crewai": crewai_app,
     "raw-otel": raw_app,
 }

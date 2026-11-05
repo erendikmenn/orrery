@@ -23,6 +23,8 @@ from .audit_usage import audit
 from .gateway import Budget, Gateway
 
 ROOT = Path(__file__).resolve().parents[3]
+# CrewAI's dependency graph needs its own lock; every other Python app shares one.
+PROJECTS = {"crewai": "python/lab/envs/crewai"}
 
 
 def controls(endpoint: str) -> tuple[Any, dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -171,6 +173,9 @@ def main() -> int:
                     ORRERY_LAB_CASE=str(cycle % 3),
                     ORRERY_LAB_RESULT=str(path),
                     CREWAI_DISABLE_TELEMETRY="true",
+                    CREWAI_DISABLE_VERSION_CHECK="true",
+                    CREWAI_STORAGE_DIR=str(output / "crewai-storage"),
+                    CREWAI_TRACING_ENABLED="false",
                     OTEL_SDK_DISABLED="false",
                     HF_HUB_OFFLINE="1",
                     PYTHONPATH=str(ROOT / "python/lab") + os.pathsep + str(ROOT / "python/e2e/src"),
@@ -182,7 +187,7 @@ def main() -> int:
                         "uv",
                         "run",
                         "--project",
-                        "python/lab",
+                        PROJECTS.get(app, "python/lab"),
                         "--locked",
                         "--group",
                         "test",

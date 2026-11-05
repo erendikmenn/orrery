@@ -136,7 +136,11 @@ def reconcile_otlp(endpoint: str, memory: Any) -> list[dict[str, Any]]:
     # Trace skeletons contain exactly the emitted runs, independent of backend ordering.
     for trace_id in {s.context.trace_id for s in spans}:
         expected = {str(otlp.span_run_id(s)) for s in spans if s.context.trace_id == trace_id}
-        assert {r["id"] for r in api.trace(endpoint, uuid.UUID(int=trace_id))["runs"]} == expected
+        stored = {r["id"]: r for r in api.trace(endpoint, uuid.UUID(int=trace_id))["runs"]}
+        extra = [
+            (r.get("name"), r.get("status")) for key, r in stored.items() if key not in expected
+        ]
+        assert stored.keys() == expected, {"unexported": expected - stored.keys(), "extra": extra}
     return result
 
 
