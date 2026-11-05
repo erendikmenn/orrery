@@ -1,5 +1,5 @@
 //! The HTTP outcomes of deleting a dependency (data model 12.1, rows 3, 7, 8,
-//! 13 and 14) over real Postgres/ClickHouse.
+//! 10, 13 and 14) over real Postgres/ClickHouse.
 #![allow(
     clippy::expect_used,
     clippy::disallowed_methods,
@@ -15,6 +15,8 @@ use axum::{
     http::{Method, StatusCode},
 };
 use orrery_core::ids::RunId;
+use orrery_core::job::{EvaluatorGrant, JobGrants, JobKind};
+use orrery_queue::{JobQueue, NewJob, QueueConfig};
 use serde_json::{Value, json};
 use support::{Fixture, ago, ended, request, root_run, send};
 
@@ -330,5 +332,64 @@ async fn rubric_configs_are_fenced_and_queue_deletion_keeps_submitted_feedback()
     )
     .await;
     assert_eq!(feedback_of(&f, &router, &first).await, 1);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_leased_job_keeps_its_pinned_revision_after_the_evaluator_is_deleted() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let body = json!({"name": "pinned", "kind": "code", "feedback_keys": ["score"],
+        "config": {"source": "def evaluate(run, example):\n    return {'score': 1}\n"}});
+    let created = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/evaluators",
+        Some(&body),
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = created["id"].as_str().unwrap();
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), "pinned-revision");
+    job.grants = JobGrants {
+        evaluator: Some(EvaluatorGrant {
+            evaluator_id: id.parse().unwrap(),
+            revision: 1,
+        }),
+        ..JobGrants::default()
+    };
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+    let token = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let lease = json!({"worker_id": "w", "kinds": ["evaluate_run"], "wait_seconds": 0});
+    let token = token.token.expose().clone();
+    let leased = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/worker/jobs/lease",
+            Some(&token),
+            Some(&lease),
+        ),
+    )
+    .await;
+    assert_eq!(leased.status, StatusCode::OK, "{}", leased.body);
+    let key = leased.body["jobs"][0]["job_key"].as_str().unwrap();
+
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/evaluators/{id}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let uri = format!("/api/v1/evaluators/{id}/revisions/1");
+    let read = send(&router, request(Method::GET, &uri, Some(key), None)).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    call(&f, &router, Method::GET, &uri, None, StatusCode::NOT_FOUND).await;
     f.drop().await;
 }

@@ -149,10 +149,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,284** runner-discovered cases in
-the root test suites: 838 Rust, 433 pytest (including 51 e2e), 12 Node e2e and
-one UI test. The body review maps 883 tests and retains 401 with empty mappings.
-The accepted campaign decisions add 74 cases; those with no exact criterion
+[existing-tests/](existing-tests/) records **1,285** runner-discovered cases in
+the root test suites: 839 Rust, 433 pytest (including 51 e2e), 12 Node e2e and
+one UI test. The body review maps 884 tests and retains 401 with empty mappings.
+The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
 The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
 and two existing annotation tests gain mappings for their new assertions.
