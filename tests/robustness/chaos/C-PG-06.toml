@@ -10,7 +10,7 @@ recovery_deadline_s = 30
 deadline_source = "RB C-CH-01/02 or provisional harness policy"
 expected_client_statuses = [202, 409, 429, 503]
 transport_errors_allowed = false
-blocked_reason = "Requires a dedicated workload, instrumentation or topology; generic ingest cannot establish this scenario oracle."
+blocked_reason = "Missing four-process startup/pool saturation overlay with max_connections=30."
 
 [load]
 kind = "single"
