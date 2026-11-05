@@ -2718,9 +2718,11 @@ paths:
         (with the provider's `Retry-After`); 502 when the provider
         answered 5xx or could not be reached; 504 when it did not answer
         in time. 422 when the provider refused the request otherwise (its
-        status in `details.provider_status`, never its body) or the
-        credential's base URL is refused by the egress policy: retrying
-        will not help.
+        status in `details.provider_status`, never its body), or, with no
+        `details.provider_status`, when the credential is unusable: deleted,
+        undecryptable, or with a base URL the egress policy refuses. Retrying
+        will not help; the worker fails the job without a retry and records
+        error feedback for an evaluator's keys.
       security:
         - JobKey: []
       requestBody:

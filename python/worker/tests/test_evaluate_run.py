@@ -15,7 +15,7 @@ from fake_orrery import JOB_KEY
 
 from orrery_worker.jobs import FatalError, LeasedJob, RetryableError
 from orrery_worker.kinds.evaluate_run import evaluate_run
-from orrery_worker.llm import ChatResult, Usage
+from orrery_worker.llm import ChatResult, CredentialUnusableError, Usage
 from orrery_worker.registry import JobContext
 
 pytestmark = pytest.mark.anyio
@@ -203,6 +203,22 @@ async def test_transient_failures_retry_until_the_last_attempt() -> None:
         await run(orrery, LLM("", busy), leased(attempt=5))
     [feedback] = orrery.feedback
     assert feedback["extra"]["error"] is True
+
+
+async def test_an_unusable_credential_is_error_feedback_and_no_retry() -> None:
+    orrery = Orrery()
+    refused = CredentialUnusableError("the LLM proxy answered 422 (unprocessable)")
+    with pytest.raises(FatalError) as raised:
+        await run(orrery, LLM("", refused), leased(attempt=1))
+    assert not isinstance(raised.value, RetryableError)
+    assert "credential is unusable" in str(raised.value)
+    [feedback] = orrery.feedback
+    assert feedback["key"] == "correct"
+    assert feedback["extra"]["error"] is True
+    assert feedback["comment"] == str(refused)
+    [batch] = orrery.batches
+    assert batch["post"][-1]["error"] == str(refused)
+    assert batch["patch"][0]["outputs"]["outcome"] == "error"
 
 
 async def test_a_dry_run_reports_without_writing() -> None:
