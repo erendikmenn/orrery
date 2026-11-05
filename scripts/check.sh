@@ -26,6 +26,7 @@ install_deps() {
   uv sync --directory python --locked
   step "lab: isolated test dependencies"
   uv sync --project python/lab --locked --group test
+  uv sync --project python/lab/envs/crewai --locked --group test
   pnpm --dir js/lab install --frozen-lockfile
   step "ui: pnpm install"
   pnpm --dir ui install --frozen-lockfile

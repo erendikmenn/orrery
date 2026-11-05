@@ -355,6 +355,8 @@ class NotInstalledError(RuntimeError):
 
 # The pnpm projects of the repository: (ecosystem label, directory).
 PNPM_PROJECTS = (("ui", "ui"), ("js-e2e", "js/e2e"), ("js-lab", "js/lab"))
+# The isolated framework environments, each checked in its own locked venv.
+LAB_PROJECTS = ("python/lab", "python/lab/envs/crewai")
 
 
 def pnpm_packages(repo: Path, ecosystem: str, directory: str) -> Iterator[Package]:
@@ -413,8 +415,10 @@ def main(argv: list[str]) -> int:
     except (NotInstalledError, OSError, ValueError, KeyError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    lab = repo / "python/lab"
-    if lab.is_dir():
+    for directory in LAB_PROJECTS:
+        lab = repo / directory
+        if not lab.is_dir():
+            continue
         result = subprocess.run(
             [
                 "uv",

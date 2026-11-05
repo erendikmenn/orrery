@@ -70,3 +70,20 @@ extra is authorized by this amendment.
 
 This amendment unblocks dependency admission work; it does not claim that
 framework applications or a timed lab run have already passed verification.
+
+## Amendment: the CrewAI lab environment (2026-11-05)
+
+CrewAI 1.15.33 lists `pdfplumber` as a hard dependency, which brings in
+pypdfium2 5.14.0 with bundled FTL, IJG and libpng-2.0 notices. Those licenses
+are not on the allowlist and this ADR does not add them. The only import of
+`pdfplumber` in CrewAI is inside its PDF knowledge source, which the lab does
+not use, so `python/lab/envs/crewai` declares
+`exclude-dependencies = ["pdfplumber"]`. That removes `pdfplumber`,
+`pdfminer-six`, pypdfium2 and Pillow from the lock, and the license checker
+inspects the resulting environment like any other: 143 installed
+distributions, no violations.
+
+This is an environment that does not contain those packages, not a license
+exception. Using a CrewAI PDF feature in the lab would need a new decision.
+The environment stays test-only and has its own lock, so nothing changes for
+shipped code or for the other lab applications.
