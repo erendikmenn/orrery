@@ -38,6 +38,11 @@ def test_home_paths_emails_and_signatures_go() -> None:
         ("cd '/home/some.one/x'", "cd '/home/user/x'"),
         ("/home/dev/w/target/real-llm/sandbox/run-abc/calc.py", "/sandbox/calc.py"),
         ("/home/user/x", "/home/user/x"),
+        (
+            "/private/tmp/claude-501/-Users-someone-Projects-x/out",
+            "/private/tmp/claude-501/-home-user-Projects-x/out",
+        ),
+        ("/tmp/claude-1100/-home-dev-Projects-x/out", "/tmp/claude-1100/-home-user-Projects-x/out"),
     ],
 )
 def test_a_home_path_of_either_system_goes(value: str, clean: str) -> None:

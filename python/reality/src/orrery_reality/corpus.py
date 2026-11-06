@@ -33,7 +33,7 @@ from .artifacts import read_case
 from .budget import STATE
 from .orrery_api import Orrery
 from .predict import metric_counts, predict, summary
-from .scrub import EMAIL, HOME, PREFIXED, RUN_DIR
+from .scrub import EMAIL, ENCODED_HOME, HOME, PREFIXED, RUN_DIR
 
 CORPUS = Path(__file__).parents[2] / "corpus"
 PROOFS = STATE / "corpus"
@@ -41,7 +41,14 @@ WORKSPACE_HEADERS = ("x-workspace-id", "x-tenant-id")
 WORKSPACE_PLACEHOLDER = "<workspace>"
 # Stands in for the project id OTLP spans name; same length, so a replay can rebind it.
 PROJECT_PLACEHOLDER = "00000000-0000-4000-8000-00000000c0de"
-TEXT_PATTERNS = (RUN_DIR, HOME, EMAIL, PREFIXED, re.compile(r"\buser_[0-9A-Za-z]{12,}\b"))
+TEXT_PATTERNS = (
+    RUN_DIR,
+    HOME,
+    ENCODED_HOME,
+    EMAIL,
+    PREFIXED,
+    re.compile(r"\buser_[0-9A-Za-z]{12,}\b"),
+)
 # Attributes that name a person, an account or a session on a native export.
 SENSITIVE_ATTRIBUTES = (
     "client_request_id",
@@ -61,6 +68,7 @@ ALL_CHANNELS = ("langsmith", "otel", "native")
 SDK_CHANNELS = ("langsmith", "otel")
 FORBIDDEN = (
     re.compile(rb"/(?:Users|home)/"),
+    re.compile(rb"-(?:Users|home)-"),
     re.compile(rb"[\w.+-]+@(?!example\.invalid)[\w-]+\.[\w-]+"),
 )
 # Real runs chosen for what they exercise: tool edits and a third party's own export,

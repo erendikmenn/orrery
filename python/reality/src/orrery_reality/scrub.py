@@ -17,6 +17,8 @@ HEX_ID = re.compile(r"\b[0-9a-f]{32,64}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 RUN_DIR = re.compile(r"[^\s\"'`]*/target/real-llm/sandbox/run-[^/\s\"'`]+")
 HOME = re.compile(r"/(?:Users|home)/[^/\s\"'`]+")
+# A CLI names a project's directory after its path, with dashes for the slashes.
+ENCODED_HOME = re.compile(r"-(?:Users|home)-[^-/\s\"'`]+")
 DROPPED_KEYS = {"signature", "messaging_socket_path", "memory_paths"}
 ACCOUNT_ATTRIBUTES = ("user.", "organization.")
 DROPPED_STREAM = {"content_block_delta", "content_block_start", "content_block_stop"}
@@ -34,6 +36,7 @@ class Scrubber:
     def text(self, value: str) -> str:
         value = RUN_DIR.sub("/sandbox", value)
         value = HOME.sub("/home/user", value)
+        value = ENCODED_HOME.sub("-home-user", value)
         value = EMAIL.sub("user@example.invalid", value)
         value = HEX_ID.sub(self._name, value)
         return PREFIXED.sub(self._name, UUID.sub(self._name, value))

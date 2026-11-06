@@ -32,7 +32,16 @@ def body_with_secrets(home: str = HOME) -> bytes:
     ).encode()
 
 
-@pytest.mark.parametrize("home", [HOME, "/home/someone/Projects/thing", "/home/dev"])
+@pytest.mark.parametrize(
+    "home",
+    [
+        HOME,
+        "/home/someone/Projects/thing",
+        "/home/dev",
+        "/private/tmp/claude-501/-Users-someone-Projects-thing",
+        "/tmp/claude-1100/-home-dev-Projects-thing",
+    ],
+)
 def test_a_scrub_keeps_every_length_and_removes_the_values(home: str) -> None:
     body = body_with_secrets(home)
     scrubber = corpus.Scrubber([SESSION])
@@ -46,7 +55,10 @@ def test_a_scrub_keeps_every_length_and_removes_the_values(home: str) -> None:
     assert json.loads(clean)["id"].startswith("msg_")
 
 
-@pytest.mark.parametrize("text", [b"/Users/someone/x", b"/home/dev/x", b"a@mail.example"])
+@pytest.mark.parametrize(
+    "text",
+    [b"/Users/someone/x", b"/home/dev/x", b"-Users-someone-x", b"-home-dev-x", b"a@mail.example"],
+)
 def test_what_a_fixture_must_not_hold_is_found(text: bytes) -> None:
     assert any(pattern.search(text) for pattern in corpus.FORBIDDEN)
 
