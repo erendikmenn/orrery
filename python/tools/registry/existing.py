@@ -37,9 +37,10 @@ def test_source_files(root: Path) -> set[str]:
         for path in (root / "crates").rglob("*.rs")
         if re.search(r"#\[(?:(?:tokio|test_case)::)?test(?:\]|\()", path.read_text())
     }
+    python = root / "python"
     paths.update(
         path
-        for path in (root / "python").glob("*/tests/**/test_*.py")
+        for path in (*python.glob("*/tests/**/test_*.py"), *python.glob("security/test_*.py"))
         if re.search(r"(?:async )?def test_", path.read_text())
     )
     paths.update((root / "js/e2e/tests").glob("*.test.mjs"))

@@ -208,8 +208,8 @@ clean-room oracle evidence.
 source paths, SHA-256, function/range anchors, helper references, layers and
 links. Unknown criteria, missing notes, duplicate links or stale sources fail
 before output is written. It also compares the definition-file set with the
-current first-party Rust test attributes, Python `*/tests/test_*.py`, Node
-`js/e2e/tests/*.test.mjs`, and UI `*.test`/`*.spec` TypeScript files. This
+current first-party Rust test attributes, Python `*/tests/test_*.py` and
+`security/test_*.py`, Node `js/e2e/tests/*.test.mjs`, and UI `*.test`/`*.spec` TypeScript files. This
 conservative check detects added/removed files under those conventions; it is
 not a replacement for runner collection. New test frameworks or generated
 tests require extending discovery and reviewing the resulting inventory.

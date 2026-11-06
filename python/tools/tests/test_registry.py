@@ -428,3 +428,27 @@ def test_import_cli_writes_directory_and_preserves_owned_row_guard(
     storage.write_registry(directory, data)
     assert cli.main(args) == 1
     assert storage.read_registry(directory) == data
+
+
+def test_security_files_are_inside_the_file_inventory_and_the_discovery_filter(
+    tmp_path: Path,
+) -> None:
+    existing = importlib.import_module("tools.registry.existing")
+    discovery = importlib.import_module("tools.registry.discovery")
+    security = tmp_path / "python/security"
+    security.mkdir(parents=True)
+    (security / "test_cases.py").write_text("def test_case():\n    pass\n")
+    (security / "test_nothing.py").write_text("VALUE = 1\n")
+    (security / "helpers.py").write_text("def test_like_helper():\n    pass\n")
+    assert existing.test_source_files(tmp_path) == {"python/security/test_cases.py"}
+
+    name = "security/test_cases.py::test_case"
+    snapshots = {runner: tmp_path / runner for runner in ("cargo", "pytest", "node", "vitest")}
+    snapshots["cargo"].write_text("")
+    snapshots["node"].write_text("")
+    snapshots["vitest"].write_text("[]")
+    snapshots["pytest"].write_text(f"{name}\n")
+    record = {"runner": "pytest", "id": f"pytest:{name}", "name": name}
+    assert discovery.verify_discovery([record], snapshots, tmp_path)["pytest"] == 1
+    with pytest.raises(ValueError, match="pytest discovery differs"):
+        discovery.verify_discovery([], snapshots, tmp_path)
