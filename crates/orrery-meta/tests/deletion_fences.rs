@@ -182,6 +182,69 @@ async fn dataset_deletion_disables_rules_cancels_pending_work_and_fences_new_wor
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn experiment_deletion_cancels_queued_jobs_of_dataset_rules() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    group(db.pool(), &scope).await;
+    let dataset = db
+        .meta
+        .datasets()
+        .create(
+            &scope,
+            NewDataset {
+                name: "kept".into(),
+                ..NewDataset::default()
+            },
+        )
+        .await
+        .unwrap();
+    let experiment = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("experiment"))
+        .await
+        .unwrap();
+    let rule_id = rule(&db, &scope, None, Some(dataset.id)).await;
+    // A dataset rule's job on an experiment's run: not the runner's own.
+    let job: Uuid = sqlx::query_scalar("INSERT INTO jobs(workspace_id,kind,fairness_key,idempotency_key,rule_id,experiment_id) VALUES ($1,'evaluate_run',$2,$3,$4,$5) RETURNING id")
+        .bind(scope.workspace_id().as_uuid()).bind(scope.workspace_id().to_string())
+        .bind(Uuid::now_v7().to_string()).bind(rule_id).bind(experiment.id.as_uuid())
+        .fetch_one(db.pool()).await.unwrap();
+    assert!(
+        db.meta
+            .projects()
+            .delete(&scope, experiment.id)
+            .await
+            .unwrap()
+    );
+    let state: (String, Option<String>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT status,last_error,experiment_id,origin_experiment_id FROM jobs WHERE id=$1",
+    )
+    .bind(job)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        state,
+        (
+            "cancelled".into(),
+            Some("project_deleted".into()),
+            None,
+            Some(experiment.id.as_uuid())
+        )
+    );
+    // The rule itself is the dataset's, which lives on.
+    let enabled: bool = sqlx::query_scalar("SELECT enabled FROM evaluator_rules WHERE id=$1")
+        .bind(rule_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(enabled);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn serialization_conflicts_are_retryable_and_roll_back_the_losing_operation() {
     use orrery_core::error::{ErrorCode, HasErrorCode as _};
     let db = TestDb::new().await;
