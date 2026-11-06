@@ -75,6 +75,10 @@ robustness *args:
 lab *args:
     scripts/lab.sh {{ args }}
 
+# Run real Claude and Codex CLI traffic through an isolated stack (args go to orrery-reality; default is the pilot)
+reality *args:
+    scripts/reality.sh {{ args }}
+
 # Start the UI dev server
 ui-dev:
     pnpm --dir ui dev
