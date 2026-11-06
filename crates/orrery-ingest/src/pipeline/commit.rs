@@ -452,12 +452,15 @@ impl Inner {
         let record = (!request.replay).then(|| archive_record(&request, seq, rejected_feedback));
         // Dropping the wait leaves the group commits running, as a client
         // that disconnects does; the answer says nothing was acknowledged.
-        tokio::time::timeout(
-            self.config.commit_deadline,
-            Box::pin(self.write(record, batch, feedback)),
-        )
-        .await
-        .map_err(|_| IngestError::Unavailable("a store"))??;
+        // No client waits for a replay.
+        let deadline = (!request.replay).then_some(self.config.commit_deadline);
+        let write = Box::pin(self.write(record, batch, feedback));
+        match deadline {
+            Some(deadline) => tokio::time::timeout(deadline, write)
+                .await
+                .map_err(|_| IngestError::Unavailable("a store"))??,
+            None => write.await?,
+        }
         drop(request);
 
         for (run_id, entry) in cached {

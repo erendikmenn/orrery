@@ -130,7 +130,11 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
                 blob: h.blob.clone(),
                 archive: Arc::clone(&h.archive),
             },
-            IngestConfig::default(),
+            // No client waits for a replay, so no commit deadline applies.
+            IngestConfig {
+                commit_deadline: std::time::Duration::ZERO,
+                ..IngestConfig::default()
+            },
         );
         for record in &records {
             let mut recorded = record.clone();
