@@ -1133,3 +1133,145 @@ async fn lim051_status_thresholds_are_derived_through_the_api() {
     }
     f.drop().await;
 }
+
+/// A native experiment of `name` on `dataset`, with a credential of its own.
+async fn runner_body(f: &Fixture, router: &Router, dataset: &str, name: &str) -> Value {
+    let credential = call(
+        f,
+        router,
+        Method::POST,
+        "/api/v1/provider-credentials",
+        Some(&json!({
+            "name": format!("runner-{name}"), "base_url": "http://127.0.0.1:9/v1",
+            "api_key": "sk-fake-runner"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let target = json!({"kind": "chat_completion", "model": "fixture",
+        "provider_credential_id": credential["id"],
+        "messages": [{"role": "user", "content": "{{inputs.q}}"}]});
+    json!({"dataset_id": dataset, "name": name, "target": target})
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_taken_experiment_name_is_a_conflict_and_keeps_the_first_experiment() {
+    let f = Fixture::new().await;
+    let router = orrery_api::router(
+        f.state(orrery_api::ApiConfig::default())
+            .with_byok(support::local_byok()),
+    );
+    let (dataset_id, _) = dataset(&f, &router, &[2]).await;
+    let mut body = runner_body(&f, &router, &dataset_id, "taken").await;
+    let post = async |body: &Value, status| {
+        call(
+            &f,
+            &router,
+            Method::POST,
+            "/api/v1/experiments",
+            Some(body),
+            status,
+        )
+        .await
+    };
+    let first = post(&body, StatusCode::ACCEPTED).await;
+    let refused = post(&body, StatusCode::CONFLICT).await;
+    assert_eq!(refused["error"]["code"], "conflict");
+    let uri = format!("/api/v1/experiments?dataset_id={dataset_id}");
+    let listed = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], first["id"]);
+    // The dataset's name plus a random suffix never clashes.
+    body.as_object_mut().unwrap().remove("name");
+    let named = post(&body, StatusCode::ACCEPTED).await;
+    assert_ne!(named["name"], first["name"]);
+    let default = post(&body, StatusCode::ACCEPTED).await;
+    assert_ne!(default["name"], named["name"]);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn runner_and_sdk_experiments_list_and_compare_on_one_dataset() {
+    let f = Fixture::new().await;
+    let router = orrery_api::router(
+        f.state(orrery_api::ApiConfig::default())
+            .with_byok(support::local_byok()),
+    );
+    let (dataset_id, versions) = dataset(&f, &router, &[2]).await;
+    let mut examples = versions[0].clone();
+    examples.sort_by_key(|e| e.parse::<uuid::Uuid>().unwrap());
+    let body = runner_body(&f, &router, &dataset_id, "exp-runner").await;
+    let created = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments",
+        Some(&body),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let native = created["id"].as_str().unwrap().to_owned();
+    let sdk = experiment(&f, &router, "exp-sdk", &dataset_id, json!({})).await;
+    let mut posts = Vec::new();
+    target_run(
+        "exp-runner",
+        &examples[0],
+        30,
+        Some("native"),
+        10,
+        &mut posts,
+    );
+    target_run("exp-sdk", &examples[0], 20, Some("sdk"), 10, &mut posts);
+    target_run(
+        "exp-sdk",
+        &examples[1],
+        10,
+        Some("only-sdk"),
+        10,
+        &mut posts,
+    );
+    f.ingest_batch(&router, &json!({"post": posts})).await;
+
+    let uri = format!("/api/v1/experiments?dataset_id={dataset_id}");
+    let listed = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    let runner_of = |id: &str| {
+        let items = listed["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["id"] == id).unwrap();
+        item["runner"].as_str().map(str::to_owned)
+    };
+    assert_eq!(runner_of(&native).as_deref(), Some("orrery"));
+    assert_eq!(runner_of(&sdk).as_deref(), Some("sdk"));
+
+    let page = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments/compare",
+        Some(&json!({"experiment_ids": [native, sdk]})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(page["dataset_id"], dataset_id);
+    let row = |example: &str| {
+        let rows = page["rows"].as_array().unwrap();
+        rows.iter()
+            .find(|row| row["example_id"] == example)
+            .unwrap()
+            .clone()
+    };
+    let both = row(&examples[0]);
+    let answer = |row: &Value, id: &str| row["results"][id][0]["outputs_preview"].clone();
+    assert!(answer(&both, &native).as_str().unwrap().contains("native"));
+    assert!(answer(&both, &sdk).as_str().unwrap().contains("sdk"));
+    let alone = row(&examples[1]);
+    assert!(answer(&alone, &sdk).as_str().unwrap().contains("only-sdk"));
+    assert!(
+        alone["results"][&native]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    f.drop().await;
+}
