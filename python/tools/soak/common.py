@@ -23,6 +23,115 @@ PORT_NAMES = (
     "ORRERY_INGEST_PORT",
     "ORRERY_WORKER_PORT",
 )
+# A step name is built from these words only, so argv values such as SQL,
+# passwords or generated names cannot reach a manifest.
+STEP_WORDS = frozenset(
+    {
+        *ROLES,
+        "admin",
+        "bash",
+        "cargo",
+        "clickhouse",
+        "clickhouse-client",
+        "clickhouse-proxy",
+        "compose",
+        "create-api-key",
+        "create-organization",
+        "create-workspace",
+        "docker",
+        "down",
+        "exec",
+        "git",
+        "inspect",
+        "kill",
+        "logs",
+        "migrate",
+        "pause",
+        "pg_dump",
+        "pg_restore",
+        "postgres",
+        "postgres-proxy",
+        "ps",
+        "psql",
+        "replay",
+        "restart",
+        "run",
+        "rustc",
+        "s3",
+        "s3-proxy",
+        "scripts/lib/campaign-guard.sh",
+        "start",
+        "stop",
+        "unpause",
+        "up",
+        "update",
+        "version",
+        "volume",
+    }
+)
+# Fixed strings a failed step may print. A manifest gets the matching constant,
+# never the text around it: raw output can hold credentials and API keys.
+FAILURE_MARKERS = (
+    "cannot migrate the target ClickHouse database",
+    "ClickHouse migration failed",
+    "Postgres migration failed",
+    "cannot connect to Postgres",
+    "cannot open the blob store",
+    "cannot list the archive",
+    "cannot read the target database",
+    "already holds events of workspace",
+    "cannot load the model prices",
+    "cannot replay workspace",
+    "replayed writes could not be stored",
+    "campaign filesystem has less than 80 GiB free",
+    "is unavailable",
+    "port is already allocated",
+    "has active endpoints",
+    "No such container",
+    "is not running",
+    "no space left on device",
+    "UNKNOWN_DATABASE",
+    "TABLE_IS_READ_ONLY",
+    "Timeout exceeded",
+    "connection refused",
+    "Connection refused",
+    "connection reset",
+    "Connection reset",
+)
+
+
+class StepError(RuntimeError):
+    """A failed runner step; holds fixed text and numbers, never subprocess output."""
+
+    def __init__(self, step: str, exit_code: int | None, reason: str) -> None:
+        super().__init__(f"{step}: {reason}; raw output suppressed")
+        self.step = step
+        self.exit_code = exit_code
+        self.reason = reason
+
+
+def step_name(args: list[str]) -> str:
+    return " ".join(word for word in args if word in STEP_WORDS) or "unnamed step"
+
+
+def failure_reason(exit_code: int, output: str) -> str:
+    """Name a failure by a fixed marker, or by its exit code when none matches."""
+    for marker in FAILURE_MARKERS:
+        if marker in output:
+            return marker
+    if exit_code < 0:
+        return f"killed by signal {-exit_code}"
+    if exit_code > 128:
+        return f"exit status suggests signal {exit_code - 128}"
+    return "no known failure marker in the suppressed output"
+
+
+def failure_record(phase: str, error: BaseException) -> dict[str, Any]:
+    """What a manifest keeps of an error; only `StepError` fields are descriptive."""
+    record: dict[str, Any] = {"phase": phase, "category": type(error).__name__}
+    if isinstance(error, StepError):
+        record |= {"step": error.step, "exit_code": error.exit_code, "reason": error.reason}
+    return record
 
 
 def acknowledged(status: object) -> bool:
@@ -94,23 +203,31 @@ class Stack:
             "deploy/test/chaos.yml",
         ]
 
-    def command(self, args: list[str], *, timeout: float = 120) -> str:
-        result = subprocess.run(
-            args,
-            cwd=ROOT,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+    def command(self, args: list[str], *, timeout: float = 120, step: str | None = None) -> str:
+        name = step or step_name(args)
+        try:
+            result = subprocess.run(
+                args,
+                cwd=ROOT,
+                env=self.env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise StepError(name, None, f"timed out after {timeout:g} s") from None
         if result.returncode:
             # stderr can contain credentials or API-key creation output. Retain neither.
-            raise RuntimeError("subprocess failed; raw output suppressed")
+            raise StepError(
+                name,
+                result.returncode,
+                failure_reason(result.returncode, result.stdout + result.stderr),
+            )
         return result.stdout
 
-    def call(self, *args: str, timeout: float = 120) -> str:
-        return self.command([*self.compose, *args], timeout=timeout)
+    def call(self, *args: str, timeout: float = 120, step: str | None = None) -> str:
+        return self.command([*self.compose, *args], timeout=timeout, step=step)
 
     def assert_empty(self) -> None:
         for resource, command in (

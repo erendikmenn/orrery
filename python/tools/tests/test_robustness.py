@@ -12,7 +12,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from soak import conservation, probes
-from soak.common import Stack
+from soak.common import Stack, StepError, failure_reason, failure_record, step_name
+from soak.run import record_cleanup_failure
 
 
 def record(status: int | None, retry: int | None = None) -> dict[str, Any]:
@@ -151,6 +152,94 @@ def test_subprocess_failure_never_reflects_output(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(RuntimeError, match="raw output suppressed") as caught:
         Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"}).command(["false"])
     assert "synthetic-private-output" not in str(caught.value)
+
+
+def test_failed_step_records_name_exit_code_and_marker_without_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    private = "SYNTHETIC_PRIVATE_OUTPUT"
+
+    def failed(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        output = f"Error: cannot replay workspace {private}: {private}"
+        return subprocess.CompletedProcess([], 3, private, output)
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    with pytest.raises(StepError) as caught:
+        stack.call("run", "--rm", "--no-deps", "api", "replay", "--token", private)
+    assert failure_record("upgrade-restore", caught.value) == {
+        "phase": "upgrade-restore",
+        "category": "StepError",
+        "step": "docker compose run api replay",
+        "exit_code": 3,
+        "reason": "cannot replay workspace",
+    }
+    assert private not in str(caught.value)
+
+
+def test_timed_out_step_keeps_its_name_and_no_captured_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    private = "SYNTHETIC_PRIVATE_OUTPUT"
+
+    def expired(*args: Any, **kwargs: Any) -> None:
+        raise subprocess.TimeoutExpired(["docker", private], 5, output=private)
+
+    monkeypatch.setattr(subprocess, "run", expired)
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    with pytest.raises(StepError) as caught:
+        stack.call("stop", "ingest", private, timeout=5, step="stop roles")
+    record = failure_record("upgrade-restore", caught.value)
+    assert (record["step"], record["exit_code"]) == ("stop roles", None)
+    assert record["reason"] == "timed out after 5 s"
+    assert private not in json.dumps(record) + str(caught.value)
+
+
+def test_step_names_keep_only_fixed_words() -> None:
+    args = ["docker", "exec", "abc123", "psql", "--password", "s3cret", "SELECT 1", "down"]
+    assert step_name(args) == "docker exec psql down"
+    assert step_name(["/private/path", "s3cret"]) == "unnamed step"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "reason"),
+    [
+        (-9, "killed by signal 9"),
+        (137, "exit status suggests signal 9"),
+        (1, "no known failure marker in the suppressed output"),
+    ],
+)
+def test_unknown_output_is_never_a_reason(exit_code: int, reason: str) -> None:
+    assert failure_reason(exit_code, "SYNTHETIC_PRIVATE_OUTPUT") == reason
+
+
+def test_unexpected_error_text_stays_out_of_the_manifest() -> None:
+    record = failure_record("build", ValueError("SYNTHETIC_PRIVATE_OUTPUT"))
+    assert record == {"phase": "build", "category": "ValueError"}
+
+
+def test_cleanup_failure_after_a_verdict_is_a_recorded_error() -> None:
+    manifest: dict[str, Any] = {"result": "passed", "cleanup": "not-started"}
+    record_cleanup_failure(manifest, StepError("docker compose down", 1, "has active endpoints"))
+    assert manifest["result"] == "infrastructure_error"
+    assert manifest["result_before_cleanup"] == "passed"
+    assert manifest["cleanup"] == "failed"
+    assert manifest["error"] == manifest["cleanup_error"]
+    assert manifest["error"]["phase"] == "cleanup"
+    assert manifest["error"]["step"] == "docker compose down"
+
+
+def test_cleanup_failure_never_replaces_the_primary_error() -> None:
+    primary = failure_record("upgrade-restore", StepError("clickhouse drop", 1, "Timeout exceeded"))
+    manifest: dict[str, Any] = {"result": "infrastructure_error", "error": primary}
+    record_cleanup_failure(manifest, StepError("docker compose down", None, "timed out after 2 s"))
+    assert manifest["error"] == primary
+    assert "result_before_cleanup" not in manifest
+    assert manifest["cleanup_error"]["reason"] == "timed out after 2 s"
 
 
 def test_canary_read_timeout_does_not_reclassify_successful_write(
