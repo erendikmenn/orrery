@@ -106,7 +106,7 @@ class NumberApi(Api):
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith(f"/examples/{EXAMPLE}"):
-            body = '{"id":"%s","dataset_id":"d","inputs":{"x":%s}}' % (EXAMPLE, self.number)
+            body = f'{{"id":"{EXAMPLE}","dataset_id":"d","inputs":{{"x":{self.number}}}}}'
             return httpx.Response(200, content=body.encode())
         return super().handle(request)
 
