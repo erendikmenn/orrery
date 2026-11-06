@@ -58,7 +58,10 @@ SENSITIVE_ATTRIBUTES = (
 )
 ALL_CHANNELS = ("langsmith", "otel", "native")
 SDK_CHANNELS = ("langsmith", "otel")
-FORBIDDEN = (re.compile(rb"/Users/"), re.compile(rb"[\w.+-]+@(?!example\.invalid)[\w-]+\.[\w-]+"))
+FORBIDDEN = (
+    re.compile(rb"/(?:Users|home)/"),
+    re.compile(rb"[\w.+-]+@(?!example\.invalid)[\w-]+\.[\w-]+"),
+)
 # Real runs chosen for what they exercise: tool edits and a third party's own export,
 # offload with failing tools, a task that cannot finish, and the SDK's zstd shape.
 # A name with {tag} comes from the comparison being built. The others are kept as they are,

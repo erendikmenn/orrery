@@ -21,26 +21,34 @@ SESSION = "5767cf54-2c7c-4f47-b549-bb3133a68c05"
 RUN = "01a1b01c-869b-7134-8d34-ed178c48d701"
 
 
-def body_with_secrets() -> bytes:
+def body_with_secrets(home: str = HOME) -> bytes:
     return json.dumps(
         {
             "user.email": EMAIL,
-            "file_path": HOME + "/calc.py",
+            "file_path": home + "/calc.py",
             "session": SESSION,
             "id": "msg_01ABCDEFGH",
         }
     ).encode()
 
 
-def test_a_scrub_keeps_every_length_and_removes_the_values() -> None:
-    body = body_with_secrets()
+@pytest.mark.parametrize("home", [HOME, "/home/someone/Projects/thing", "/home/dev"])
+def test_a_scrub_keeps_every_length_and_removes_the_values(home: str) -> None:
+    body = body_with_secrets(home)
     scrubber = corpus.Scrubber([SESSION])
     scrubber.learn(json.loads(body))
     clean = scrubber.bytes(body)
     assert len(clean) == len(body)
-    for value in (EMAIL, "/Users/", SESSION, "msg_01ABCDEFGH"):
+    for value in (EMAIL, home, SESSION, "msg_01ABCDEFGH"):
         assert value.encode() not in clean
+    for pattern in corpus.FORBIDDEN:
+        assert not pattern.search(clean)
     assert json.loads(clean)["id"].startswith("msg_")
+
+
+@pytest.mark.parametrize("text", [b"/Users/someone/x", b"/home/dev/x", b"a@mail.example"])
+def test_what_a_fixture_must_not_hold_is_found(text: bytes) -> None:
+    assert any(pattern.search(text) for pattern in corpus.FORBIDDEN)
 
 
 def test_a_scrub_leaves_binary_framing_alone() -> None:

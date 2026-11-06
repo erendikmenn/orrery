@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from orrery_reality.scrub import Scrubber, scrub_rollout, scrub_spans, scrub_stream
 
 
@@ -26,6 +28,20 @@ def test_home_paths_emails_and_signatures_go() -> None:
         "other": "/home/user/y",
         "mail": "user@example.invalid",
     }
+
+
+@pytest.mark.parametrize(
+    ("value", "clean"),
+    [
+        ("/home/dev/Projects/x", "/home/user/Projects/x"),
+        ("/Users/someone/Projects/x", "/home/user/Projects/x"),
+        ("cd '/home/some.one/x'", "cd '/home/user/x'"),
+        ("/home/dev/w/target/real-llm/sandbox/run-abc/calc.py", "/sandbox/calc.py"),
+        ("/home/user/x", "/home/user/x"),
+    ],
+)
+def test_a_home_path_of_either_system_goes(value: str, clean: str) -> None:
+    assert Scrubber().text(value) == clean
 
 
 def test_stream_scrub_drops_token_deltas_and_keeps_usage(tmp_path: Path) -> None:
