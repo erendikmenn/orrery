@@ -17,4 +17,4 @@ pub mod runner;
 pub mod scheduler;
 
 pub use error::EvalError;
-pub use scheduler::{Scheduler, SchedulerConfig, TickReport};
+pub use scheduler::{Scheduler, SchedulerClock, SchedulerConfig, TickReport};

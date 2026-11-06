@@ -47,6 +47,10 @@ test:
 test-integration *args:
     scripts/test-integration.sh {{ args }}
 
+# Gate a merge result before it lands (args: the base, default the first parent)
+merge-gate *args:
+    scripts/merge-gate.sh {{ args }}
+
 # Run end-to-end tests against a freshly started orrery (args go to pytest)
 e2e *args:
     scripts/e2e.sh {{ args }}
@@ -87,3 +91,8 @@ ui-dev:
 run *args:
     ORRERY_WORKER_COMMAND="${ORRERY_WORKER_COMMAND-exec uv run --directory python --locked --quiet orrery-worker}" \
       cargo run --locked -p orrery-server -- --role all {{ args }}
+
+# Verify documented security controls on an isolated stack (unit/timing/zap/nightly lanes available)
+[positional-arguments]
+security *args:
+    scripts/security.sh "$@"

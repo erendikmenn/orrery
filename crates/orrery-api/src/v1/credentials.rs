@@ -68,8 +68,7 @@ pub fn credential_json(credential: &ProviderCredential) -> Value {
 /// The data key wrapper, or 503 when the process has no master key.
 pub fn keys(state: &AppState) -> Result<&dyn KeyWrapper, ApiError> {
     state.byok().keys.as_deref().ok_or_else(|| {
-        ApiError::new(
-            ErrorCode::Unavailable,
+        ApiError::configuration_unavailable(
             "provider credentials need ORRERY_MASTER_KEY, which this orrery is not configured with",
         )
     })
@@ -247,20 +246,20 @@ pub async fn get(
 /// `ProviderCredentialUpdate` (JSON Merge Patch).
 #[derive(Deserialize)]
 pub struct CredentialPatch {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     base_url: Option<String>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     default_model: Patch<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     extra_headers: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     requests_per_minute: Patch<u32>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     tokens_per_minute: Patch<u32>,
     /// Moved into a [`SecretString`] at once.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     api_key: Option<String>,
 }
 
@@ -409,9 +408,6 @@ pub async fn test(
     if !(1..=4_096).contains(&body.max_tokens) {
         return Err(invalid("max_tokens", "must be 1 to 4096"));
     }
-    if body.through_worker {
-        return enqueue_check(&state, tenant.scope(), &credential, &model, body.max_tokens).await;
-    }
     let keys = keys(&state)?;
     let usable = state
         .meta()
@@ -420,6 +416,9 @@ pub async fn test(
         .await
         .map_err(stored)?
         .ok_or_else(|| ApiError::not_found("credential"))?;
+    if body.through_worker {
+        return enqueue_check(&state, tenant.scope(), &credential, &model, body.max_tokens).await;
+    }
     let result = call_test(&state, &usable, &model, body.max_tokens).await?;
     Ok(Json(result).into_response())
 }

@@ -9,7 +9,8 @@
 //!   `{"detail": "..."}`.
 //!
 //! The status comes from the [`ErrorCode`]; 429 and 503 carry
-//! `Retry-After`. Messages never contain secrets or request bodies.
+//! `Retry-After`, except operator-controlled configuration failures.
+//! Messages never contain secrets or request bodies.
 
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -44,6 +45,7 @@ pub struct ApiError {
     pub message: String,
     /// Machine-readable details.
     pub details: Option<Map<String, Value>>,
+    retry_after: bool,
 }
 
 impl ApiError {
@@ -53,6 +55,15 @@ impl ApiError {
             code,
             message: message.into(),
             details: None,
+            retry_after: true,
+        }
+    }
+
+    /// 503 whose recovery requires operator configuration, with no guessed delay.
+    pub fn configuration_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            retry_after: false,
+            ..Self::new(ErrorCode::Unavailable, message)
         }
     }
 
@@ -136,6 +147,10 @@ impl From<MetaError> for ApiError {
             MetaError::Invalid { .. } => {
                 Self::new(ErrorCode::InvalidRequest, "a value is out of range")
             }
+            MetaError::NumberOutOfRange { field } => Self::invalid(&ValidationError::new(
+                field,
+                "holds a number outside the range of a 64-bit float",
+            )),
             other => Self::dependency(other.error_code(), "metadata store", &other),
         }
     }
@@ -154,7 +169,11 @@ impl IntoResponse for ApiError {
             Json(json!({ "error": Value::Object(error) })),
         )
             .into_response();
-        with_retry_after(self.code, response)
+        if self.retry_after {
+            with_retry_after(self.code, response)
+        } else {
+            response
+        }
     }
 }
 

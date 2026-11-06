@@ -863,7 +863,7 @@ async fn previews_come_from_the_revision_of_a_version() {
         ExampleId::new_v7(),
         ExampleId::new_v7(),
     );
-    let long = format!(r#"{{"q":"{}"}}"#, "é".repeat(3_000));
+    let long = format!(r#"{{"q":"{}"}}"#, "😀a\u{301}👩\u{200d}💻".repeat(1_000));
     let mut with_outputs = new_example(b, r#"{"q":"b"}"#, &[]);
     with_outputs.outputs = Some(ExampleValue::Inline(r#"{"a":1}"#.to_owned()));
     // v1: a and b; v2: a updated, b deleted; v3: c created.
@@ -1061,6 +1061,68 @@ async fn the_uploads_a_revision_points_to_are_found() {
             .await
             .unwrap()
             .is_empty()
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn caller_transaction_controls_revision_visibility_and_rollback() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let dataset = dataset(&db.meta, &scope, "transaction").await;
+    let id = ExampleId::new_v7();
+    let writes = || {
+        vec![DatasetWrite {
+            dataset_id: dataset,
+            changes: vec![ExampleChange::Create(new_example(id, "{}", &[]))],
+        }]
+    };
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    assert!(
+        orrery_meta::Datasets::lock_write_with(&mut tx, &scope, dataset)
+            .await
+            .unwrap()
+    );
+    let written = orrery_meta::Examples::write_with(&mut tx, &scope, writes())
+        .await
+        .unwrap();
+    assert_eq!(written[0].version, 1);
+    assert!(
+        db.meta
+            .examples()
+            .get(&scope, dataset, id, 0, true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.rollback().await.unwrap();
+    assert!(
+        db.meta
+            .examples()
+            .get(&scope, dataset, id, 0, true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    assert!(
+        orrery_meta::Datasets::lock_write_with(&mut tx, &scope, dataset)
+            .await
+            .unwrap()
+    );
+    let written = orrery_meta::Examples::write_with(&mut tx, &scope, writes())
+        .await
+        .unwrap();
+    assert_eq!(written[0].version, 1, "rollback does not consume a version");
+    tx.commit().await.unwrap();
+    assert!(
+        db.meta
+            .examples()
+            .get(&scope, dataset, id, 0, true)
+            .await
+            .unwrap()
+            .is_some()
     );
     db.drop().await;
 }

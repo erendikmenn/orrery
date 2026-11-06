@@ -45,6 +45,10 @@ enum Source {
     GenAiMessages(&'static str, Option<&'static str>),
     /// One attribute with a value, JSON text parsed.
     Value(&'static str),
+    /// One attribute of text, kept as text even when it reads as JSON.
+    Text(&'static str),
+    /// One attribute holding a list of JSON texts, each parsed.
+    JsonList(&'static str),
     /// One attribute on root spans only.
     RootValue(&'static str),
     /// Messages flattened under a prefix (`<prefix><i>.<field>`);
@@ -96,18 +100,48 @@ const OUTPUT_RULES: &[Source] = &[
     Source::Events(Direction::Output),
 ];
 
+/// The Vercel AI SDK's sources of `inputs`, after [`INPUT_RULES`].
+const AI_SDK_INPUT_RULES: &[Source] = &[
+    Source::Value("ai.prompt.messages"),
+    Source::Value("ai.prompt"),
+    Source::Value("ai.toolCall.args"),
+    Source::JsonList("ai.values"),
+    Source::Value("ai.value"),
+];
+
+/// The Vercel AI SDK's sources of `outputs`, after [`OUTPUT_RULES`].
+const AI_SDK_OUTPUT_RULES: &[Source] = &[
+    Source::Text("ai.response.text"),
+    Source::Value("ai.response.object"),
+    Source::Value("ai.response.toolCalls"),
+    Source::Value("ai.toolCall.result"),
+];
+
 /// The deepest path an indexed attribute name unflattens into; deeper
 /// segments stay part of the last key.
 const MAX_PATH_SEGMENTS: usize = 16;
 
 /// The span's inputs, if any source provides them.
 pub fn inputs(attributes: &Attributes, events: &[EventView<'_>], is_root: bool) -> Option<Json> {
-    first(INPUT_RULES, attributes, events, is_root, "input")
+    first(INPUT_RULES, attributes, events, is_root, "input").or_else(|| {
+        ai_sdk_rules()
+            .then(|| first(AI_SDK_INPUT_RULES, attributes, events, is_root, "input"))
+            .flatten()
+    })
 }
 
 /// The span's outputs, if any source provides them.
 pub fn outputs(attributes: &Attributes, events: &[EventView<'_>], is_root: bool) -> Option<Json> {
-    first(OUTPUT_RULES, attributes, events, is_root, "output")
+    first(OUTPUT_RULES, attributes, events, is_root, "output").or_else(|| {
+        ai_sdk_rules()
+            .then(|| first(AI_SDK_OUTPUT_RULES, attributes, events, is_root, "output"))
+            .flatten()
+    })
+}
+
+/// Whether the rules in force read the Vercel AI SDK's attributes.
+pub(crate) fn ai_sdk_rules() -> bool {
+    crate::json::mapping_rules() >= super::AI_SDK_RULES
 }
 
 fn first(
@@ -160,6 +194,14 @@ fn apply(
             Some(Json::Object(object))
         }
         Source::Value(name) => Some(wrap(json_value(present(attributes.get(name)?)?), key)),
+        Source::Text(name) => Some(single(key, present(attributes.get(name)?)?.clone())),
+        Source::JsonList(name) => match present(attributes.get(name)?)? {
+            Json::Array(items) => Some(single(
+                key,
+                Json::Array(items.iter().map(json_value).collect()),
+            )),
+            other => Some(wrap(json_value(other), key)),
+        },
         Source::RootValue(name) if is_root => {
             Some(wrap(json_value(present(attributes.get(name)?)?), key))
         }

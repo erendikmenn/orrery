@@ -3,8 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
-use orrery_core::run::{Attachment, RunDetail, RunIdentity};
+use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceScope};
+use orrery_core::run::{
+    Attachment, IdentityPreference, RunDetail, RunIdentity, identity_preference,
+};
 use orrery_core::time::Timestamp;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -47,7 +49,23 @@ struct IdentityRow {
     #[serde(with = "clickhouse::serde::uuid")]
     trace_id: Uuid,
     has_start: u8,
+    last_received_at: i64,
     dotted_order: Option<String>,
+}
+
+/// SQL equivalent of core `identity_preference` within one workspace. UUID
+/// text ordering is network-byte ordering, independent of ClickHouse UUID sorting.
+pub(super) const IDENTITY_ORDER: &str = "has_start DESC, last_received_at DESC, toString(project_id), toString(trace_id), toString(run_id), start_time";
+
+fn preference(row: &DetailRow) -> IdentityPreference {
+    identity_preference(
+        ProjectId::from_uuid(row.project_id),
+        TraceId::from_uuid(row.trace_id),
+        RunId::from_uuid(row.run_id),
+        Timestamp::from_micros(row.start_time),
+        row.has_start == 1,
+        Timestamp::from_micros(row.last_received_at),
+    )
 }
 
 impl ClickHouseStorage {
@@ -65,7 +83,7 @@ impl ClickHouseStorage {
             None => self
                 .client
                 .query_raw(
-                    "SELECT DISTINCT trace_id FROM runs \
+                    "SELECT DISTINCT trace_id FROM run_events \
                      WHERE workspace_id = {ws:UUID} AND run_id = {run:UUID}",
                 )
                 .param("ws", &workspace)
@@ -91,7 +109,7 @@ impl ClickHouseStorage {
                     "SELECT {DETAIL_COLUMNS} \
                      FROM trace_runs(workspace_id = {{ws:UUID}}, trace_id = {{trace:UUID}}) \
                      WHERE run_id = {{run:UUID}} \
-                     ORDER BY has_start DESC, last_received_at DESC, start_time DESC, project_id \
+                     ORDER BY {IDENTITY_ORDER} \
                      LIMIT 1"
                 ))
                 .param("ws", &workspace)
@@ -101,9 +119,9 @@ impl ClickHouseStorage {
                 .await
                 .map_err(|e| classify(&e))?;
             if let Some(row) = row
-                && best.as_ref().is_none_or(|b| {
-                    (row.has_start, row.last_received_at) > (b.has_start, b.last_received_at)
-                })
+                && best
+                    .as_ref()
+                    .is_none_or(|b| preference(&row) > preference(b))
             {
                 best = Some(row);
             }
@@ -175,7 +193,7 @@ impl ClickHouseStorage {
                 continue;
             }
             match best.get(&key) {
-                Some(kept) if kept.last_received_at >= row.last_received_at => {}
+                Some(kept) if preference(kept) >= preference(&row) => {}
                 _ => {
                     best.insert(key, row);
                 }
@@ -337,12 +355,12 @@ impl ClickHouseStorage {
         let rows = self
             .client
             .query_raw(
-                "SELECT project_id, start_time, run_id, any(trace_id) AS trace_id, \
-                        max(has_start) AS has_start, \
-                        argMaxIfMerge(dotted_order) AS dotted_order \
-                 FROM runs \
-                 WHERE workspace_id = {ws:UUID} AND run_id IN {ids:Array(UUID)} \
-                 GROUP BY project_id, start_time, run_id",
+                &format!("SELECT project_id, start_time, run_id, trace_id, \
+                        max(kind = 'start') AS has_start, max(received_at) AS last_received_at, \
+                        argMaxIf(dotted_order, (toUInt8(kind != 'heartbeat'), event_time, toUInt8(kind), seq, UUIDToNum(event_id)), isNotNull(dotted_order)) AS dotted_order \
+                 FROM run_events \
+                 WHERE workspace_id = {{ws:UUID}} AND run_id IN {{ids:Array(UUID)}} \
+                 GROUP BY project_id, start_time, trace_id, run_id ORDER BY {IDENTITY_ORDER}"),
             )
             .param("ws", scope.workspace_id().as_uuid().to_string())
             .param("ids", ids)
@@ -360,6 +378,7 @@ impl ClickHouseStorage {
                     start_time: Timestamp::from_micros(row.start_time),
                 },
                 has_start: row.has_start == 1,
+                last_received_at: Timestamp::from_micros(row.last_received_at),
                 dotted_order: row.dotted_order,
             })
             .collect())

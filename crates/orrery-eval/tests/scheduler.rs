@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use orrery_core::dataset::DataType;
@@ -28,7 +29,7 @@ use orrery_core::job::{JobKind, Priority};
 use orrery_core::rule::{RuleTarget, sampled};
 use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity, event_time};
 use orrery_core::time::Timestamp;
-use orrery_eval::{Scheduler, SchedulerConfig};
+use orrery_eval::{Scheduler, SchedulerClock, SchedulerConfig};
 use orrery_meta::testing::TestDatabase;
 use orrery_meta::{
     BackfillStatus, EvaluatorWrite, ExperimentDataset, MetaStore, NewDataset, NewProject, RuleWrite,
@@ -358,15 +359,12 @@ async fn each_run_is_enqueued_once_across_restarts_and_concurrent_schedulers() {
 async fn late_updates_wait_for_the_grace_and_late_rows_are_settled() {
     let f = Fixture::new().await;
     let rule = f.rule(RuleTarget::Project(f.project), 2, 1.0).await;
-    let scheduler = f.scheduler(quick());
-
-    // A run that keeps changing is enqueued once it has been quiet for
-    // the grace period, once.
-    let started = Timestamp::now();
-    let (run, end) = ended(f.scope, f.project, started);
+    let base = Timestamp::now();
+    let clock = Arc::new(ControlledClock::new(base));
+    let scheduler = f.scheduler(quick()).with_clock(clock.clone());
+    let (run, end) = ended(f.scope, f.project, base);
     f.write(vec![end.clone()]).await;
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    let late = Timestamp::now();
+    let late = base.saturating_add_micros(1_000_000);
     f.write(vec![event(
         f.scope,
         f.project,
@@ -380,36 +378,24 @@ async fn late_updates_wait_for_the_grace_and_late_rows_are_settled() {
         },
     )])
     .await;
-    tokio::time::sleep(Duration::from_millis(1_300)).await;
-    // 2.3 s after the end, 1.3 s after the late update: not yet.
+    clock.set(base.saturating_add_micros(2_999_999));
     scheduler.tick().await.unwrap();
-    assert!(f.jobs(rule).await.is_empty());
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert!(
+        f.jobs(rule).await.is_empty(),
+        "one microsecond before eligibility"
+    );
+    clock.set(base.saturating_add_micros(3_000_000));
     scheduler.tick().await.unwrap();
-    assert_eq!(f.evaluated(rule).await, HashSet::from([run]));
-    // An update after the grace period does not enqueue it again.
-    f.write(vec![event(
-        f.scope,
-        f.project,
-        run,
-        end.identity.start_time,
-        EventKind::Update,
-        Timestamp::now(),
-        RunFields {
-            tags: Some(vec!["later".to_owned()]),
-            ..RunFields::default()
-        },
-    )])
-    .await;
-    tokio::time::sleep(Duration::from_millis(2_200)).await;
+    assert_eq!(
+        f.evaluated(rule).await,
+        HashSet::from([run]),
+        "inclusive eligibility boundary"
+    );
+    clock.set(base.saturating_add_micros(3_000_001));
     scheduler.tick().await.unwrap();
     assert_eq!(f.jobs(rule).await.len(), 1);
 
-    // A row that becomes visible after the fresh cursor passed its
-    // receive time (a slow write, a deferred update) is found by the
-    // settle scan.
-    let behind = Timestamp::now().saturating_add_micros(-2_500_000);
-    let fresh = f
+    let before = f
         .meta()
         .evaluator_rules()
         .get(&f.scope, rule)
@@ -417,15 +403,57 @@ async fn late_updates_wait_for_the_grace_and_late_rows_are_settled() {
         .unwrap()
         .unwrap()
         .fresh;
-    assert!(fresh.received_at > behind, "the fresh cursor passed it");
+    clock.set(base.saturating_add_micros(-10_000_000));
+    scheduler.tick().await.unwrap();
+    let after = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap()
+        .fresh;
+    assert_eq!(after, before, "backward wall time must not rewind cursors");
+
+    // Fresh already passed this receive time, but settle has not.
+    let behind = base.saturating_add_micros(500_000);
     let (slow, row) = ended(f.scope, f.project, behind);
     f.write(vec![row]).await;
+    clock.set(base.saturating_add_micros(3_499_999));
     scheduler.tick().await.unwrap();
     assert!(!f.evaluated(rule).await.contains(&slow));
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    clock.set(base.saturating_add_micros(3_500_000));
     scheduler.tick().await.unwrap();
     assert!(f.evaluated(rule).await.contains(&slow));
-    assert_eq!(f.jobs(rule).await.len(), 2);
+
+    // Visibility after both cursors is outside the bounded settle guarantee.
+    clock.set(base.saturating_add_micros(20_000_000));
+    scheduler.tick().await.unwrap();
+    let (too_late, row) = ended(f.scope, f.project, base.saturating_add_micros(4_000_000));
+    f.write(vec![row]).await;
+    scheduler.tick().await.unwrap();
+    assert!(!f.evaluated(rule).await.contains(&too_late));
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            base.saturating_add_micros(-10_000_000),
+            base.saturating_add_micros(20_000_000),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    scheduler.tick().await.unwrap();
+    assert_eq!(
+        f.evaluated(rule).await,
+        HashSet::from([run, slow, too_late])
+    );
+    assert_eq!(
+        f.jobs(rule).await.len(),
+        3,
+        "backfill retains earlier identities"
+    );
     f.drop().await;
 }
 
@@ -732,4 +760,237 @@ async fn backfill_keeps_examples_beyond_the_online_experiment_limit() {
     assert_eq!(actual.0["id"], json!(example));
     assert_eq!(actual.0["dataset_id"], json!(dataset.id));
     assert_eq!(actual.1, Some(oldest));
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just security limits"]
+async fn lim043_backfill_default_and_lowered_page_and_queue_boundaries() {
+    for (page, cap) in [(200, 2000), (3, 6)] {
+        let f = Fixture::new().await;
+        let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+        let events = (0..=cap)
+            .map(|i| {
+                let (_, mut event) = ended(f.scope, f.project, past);
+                event.identity.start_time = past.saturating_add_micros(i);
+                event
+            })
+            .collect();
+        f.write(events).await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        let config = SchedulerConfig {
+            backfill_page: page,
+            backfill_pages: 1,
+            backfill_queue_limit: u64::try_from(cap).unwrap(),
+            ..quick()
+        };
+        let scheduler = f.scheduler(config);
+        scheduler.tick().await.unwrap();
+        assert!(f.jobs(rule).await.is_empty());
+        f.meta()
+            .evaluator_rules()
+            .start_backfill(
+                &f.scope,
+                rule,
+                past.saturating_add_micros(-1),
+                Timestamp::now(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        for step in 1..=cap / i64::from(page) {
+            scheduler.tick().await.unwrap();
+            assert_eq!(
+                f.jobs(rule).await.len(),
+                usize::try_from(step * i64::from(page)).unwrap()
+            );
+        }
+        let before = f.jobs(rule).await;
+        scheduler.tick().await.unwrap();
+        assert_eq!(
+            f.jobs(rule).await,
+            before,
+            "the first job beyond the cap stays unqueued"
+        );
+        f.queue.cancel(&f.scope, before[0].id).await.unwrap();
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.jobs(rule).await.len(), usize::try_from(cap + 1).unwrap());
+        f.drop().await;
+    }
+}
+
+#[test]
+fn lim043_default_scheduler_pages_and_timers() {
+    let config = SchedulerConfig::default();
+    assert_eq!(config.page_size, 500);
+    assert_eq!(config.backfill_page, 200);
+    assert_eq!(config.backfill_queue_limit, 2000);
+    assert_eq!(config.tick_interval, Duration::from_secs(2));
+    assert_eq!(config.settle_horizon, Duration::from_secs(120));
+    assert_eq!(orrery_core::rule::MAX_DATASET_EXPERIMENTS, 1000);
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim043_scan_pages_default_and_lowered_retain_the_next_run() {
+    for page in [500, 3] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        let rows: Vec<_> = (0..=page)
+            .map(|_| ended(f.scope, f.project, Timestamp::now()).1)
+            .collect();
+        f.write(rows).await;
+        let scheduler = f.scheduler(SchedulerConfig {
+            page_size: page,
+            max_pages: 1,
+            ..SchedulerConfig::default()
+        });
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.jobs(rule).await.len(), page as usize);
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await.len(), page as usize + 1);
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.jobs(rule).await.len(), page as usize + 1);
+        f.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim043_settle_horizon_default_and_lowered_cursor_bounds() {
+    for seconds in [120, 3] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        // Seed explicit historical cursors, not a claim that PostgreSQL time advanced.
+        sqlx::query("UPDATE evaluator_rules SET watermark = now(), settle_watermark = now() - interval '300 seconds' WHERE id = $1")
+            .bind(rule.as_uuid()).execute(f.meta().pool()).await.unwrap();
+        let now = Timestamp::now();
+        let (older, old) = ended(
+            f.scope,
+            f.project,
+            now.saturating_add_micros(-(seconds + 1) * 1_000_000),
+        );
+        let (younger, young) = ended(
+            f.scope,
+            f.project,
+            now.saturating_add_micros(-(seconds - 1) * 1_000_000),
+        );
+        f.write(vec![old, young]).await;
+        let scheduler = f.scheduler(SchedulerConfig {
+            settle_horizon: Duration::from_secs(u64::try_from(seconds).unwrap()),
+            ..SchedulerConfig::default()
+        });
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await, HashSet::from([older]));
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        scheduler.tick().await.unwrap();
+        assert_eq!(f.evaluated(rule).await, HashSet::from([older, younger]));
+        f.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim043_running_scheduler_default_and_lowered_tick() {
+    for interval in [Duration::from_secs(2), Duration::from_millis(100)] {
+        let f = Fixture::new().await;
+        let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let scheduler = tokio::spawn(
+            f.scheduler(SchedulerConfig {
+                tick_interval: interval,
+                ..SchedulerConfig::default()
+            })
+            .run(stopped),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while f
+            .meta()
+            .evaluator_rules()
+            .get(&f.scope, rule)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_tick_at
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let began = std::time::Instant::now();
+        let (id, row) = ended(f.scope, f.project, Timestamp::now());
+        f.write(vec![row]).await;
+        while f.jobs(rule).await.is_empty() {
+            assert!(began.elapsed() < interval + Duration::from_secs(3));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(began.elapsed() >= interval.saturating_sub(Duration::from_millis(300)));
+        assert_eq!(f.evaluated(rule).await, HashSet::from([id]));
+        stop.send(true).unwrap();
+        scheduler.await.unwrap();
+        f.drop().await;
+    }
+}
+
+#[derive(Debug)]
+struct ControlledClock {
+    wall: AtomicI64,
+    monotonic: AtomicU64,
+    step: AtomicU64,
+}
+
+impl ControlledClock {
+    fn new(now: Timestamp) -> Self {
+        Self {
+            wall: AtomicI64::new(now.as_micros()),
+            monotonic: AtomicU64::new(0),
+            step: AtomicU64::new(0),
+        }
+    }
+    fn set(&self, now: Timestamp) {
+        self.wall.store(now.as_micros(), Ordering::SeqCst);
+    }
+}
+impl SchedulerClock for ControlledClock {
+    fn wall(&self) -> Timestamp {
+        Timestamp::from_micros(self.wall.load(Ordering::SeqCst))
+    }
+    fn monotonic(&self) -> Duration {
+        Duration::from_secs(
+            self.monotonic
+                .fetch_add(self.step.load(Ordering::SeqCst), Ordering::SeqCst),
+        )
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn monotonic_budget_keeps_backlogged_rules_fair_across_wall_skew() {
+    let f = Fixture::new().await;
+    let first = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let second = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let base = Timestamp::now();
+    let (run, row) = ended(f.scope, f.project, base);
+    f.write(vec![row]).await;
+    let clock = Arc::new(ControlledClock::new(base.saturating_add_micros(10_000_000)));
+    clock.step.store(1, Ordering::SeqCst);
+    let scheduler = f
+        .scheduler(SchedulerConfig {
+            tick_budget: Duration::from_secs(2),
+            ..quick()
+        })
+        .with_clock(clock.clone());
+    assert_eq!(scheduler.tick().await.unwrap().rules, 1);
+    let first_jobs = f.jobs(first).await.len();
+    let second_jobs = f.jobs(second).await.len();
+    assert_eq!(
+        first_jobs + second_jobs,
+        1,
+        "one rule waits for the next tick"
+    );
+    // Wall time moves backward, while monotonic elapsed budget stays intact.
+    clock.set(base.saturating_add_micros(5_000_000));
+    assert_eq!(scheduler.tick().await.unwrap().rules, 1);
+    assert_eq!(f.evaluated(first).await, HashSet::from([run]));
+    assert_eq!(f.evaluated(second).await, HashSet::from([run]));
+    f.drop().await;
 }

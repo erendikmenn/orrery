@@ -73,9 +73,11 @@ pub struct PropertySchema {
     pub values: Option<Vec<String>>,
     /// The smallest number allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::json::deserialize_optional_f64")]
     pub minimum: Option<f64>,
     /// The largest number allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::json::deserialize_optional_f64")]
     pub maximum: Option<f64>,
 }
 

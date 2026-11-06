@@ -7,16 +7,11 @@ from typing import Any
 from orrery_e2e import api
 
 
-def leaf_usage(rows: list[dict[str, Any]], *, vercel: bool = False) -> tuple[int, int]:
+def leaf_usage(rows: list[dict[str, Any]]) -> tuple[int, int]:
     by_id = {row["id"]: row for row in rows}
     candidates: dict[str, tuple[int, int]] = {}
     for row in rows:
-        if vercel:
-            attrs = row["attributes"].get("span", {})
-            incoming = attrs.get("gen_ai.usage.input_tokens")
-            outgoing = attrs.get("gen_ai.usage.output_tokens")
-        else:
-            incoming, outgoing = row.get("prompt_tokens"), row.get("completion_tokens")
+        incoming, outgoing = row.get("prompt_tokens"), row.get("completion_tokens")
         if incoming is not None or outgoing is not None:
             assert isinstance(incoming, int)
             assert incoming >= 0
@@ -41,7 +36,7 @@ def leaf_usage(rows: list[dict[str, Any]], *, vercel: bool = False) -> tuple[int
 
 def audit(endpoint: str, result: dict[str, Any]) -> dict[str, Any]:
     rows = [api.run(endpoint, row["id"]) for row in result["runs"]]
-    actual = leaf_usage(rows, vercel=result["app"] == "vercel")
+    actual = leaf_usage(rows)
     expected = (
         sum(c["usage"]["prompt_tokens"] for c in result["calls"]),
         sum(c["usage"]["completion_tokens"] for c in result["calls"]),
@@ -50,5 +45,5 @@ def audit(endpoint: str, result: dict[str, Any]) -> dict[str, Any]:
     return {
         "prompt_tokens": actual[0],
         "completion_tokens": actual[1],
-        "path": "raw GenAI attributes" if result["app"] == "vercel" else "normalized fields",
+        "path": "normalized fields",
     }

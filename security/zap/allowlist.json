@@ -1,0 +1,27 @@
+{
+  "reviewed_on": "2026-10-29",
+  "reviewer": "Codex, campaign/security implementer (coordinator commit review pending)",
+  "rules": [
+    {
+      "id": "10021",
+      "path_pattern": "/(healthz|readyz|metrics|langsmith/info)",
+      "media_types": ["application/json", "text/plain", "application/openmetrics-text"],
+      "risk": "Low",
+      "reason": "Fixed monitoring/capability responses contain no rendered user HTML. Download nosniff is separately mandatory and tested; this exception does not cover attachments, trace data, or a future UI."
+    },
+    {
+      "id": "90004",
+      "path_pattern": "/(healthz|readyz|metrics|langsmith/info)",
+      "media_types": ["application/json", "text/plain", "application/openmetrics-text"],
+      "risk": "Low",
+      "reason": "COOP/COEP document isolation is not a v1 monitoring/capability API control; these are fixed JSON/text responses, never browsing contexts containing tenant data."
+    },
+    {
+      "id": "10049",
+      "path_pattern": "/(api/v1|langsmith)/.*",
+      "media_types": ["application/json"],
+      "risk": "Informational",
+      "reason": "ZAP's Non-Storable Content observation is expected for authenticated JSON APIs carrying Cache-Control: no-store. Informational cache observations are not a failed control."
+    }
+  ]
+}

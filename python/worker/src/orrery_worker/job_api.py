@@ -10,6 +10,8 @@ status and the server's error code, never a body.
 
 from __future__ import annotations
 
+import json
+import math
 import uuid
 from typing import Any
 
@@ -58,6 +60,27 @@ def check(response: httpx.Response, what: str) -> None:
     raise FatalError(message)
 
 
+def _finite(token: str) -> float:
+    value = float(token)
+    if math.isinf(value):
+        raise ValueError("a number outside the range of a float")
+    return value
+
+
+def decode(response: httpx.Response, what: str) -> Any:
+    """The JSON of an answer. orrery keeps number tokens exactly, so it can
+    hold numbers that Python's floats and integer parsing cannot, and such a
+    value can never be sent on: it fails here, the same on every attempt,
+    before any provider call."""
+    try:
+        return json.loads(response.content, parse_float=_finite)
+    except ValueError:
+        raise EvaluatorError(
+            f"{what}: it holds a number this worker cannot represent",
+            f"While {what}: a number is outside the range of a 64-bit float.",
+        ) from None
+
+
 class JobApi:
     """orrery's API with a job's key (``api``: its client, base URL
     ``<orrery>/api/v1``; ``url``: orrery's base URL)."""
@@ -72,7 +95,7 @@ class JobApi:
         except httpx.TransportError as error:
             raise RetryableError(f"orrery is unreachable ({type(error).__name__})") from None
         check(response, what)
-        return response.json()
+        return decode(response, what)
 
     async def evaluator(self, evaluator_id: str, revision: int) -> dict[str, Any]:
         """The evaluator revision (``EvaluatorRevision``)."""

@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::feedback::{NIL_PROJECT, NO_TIME, TABLE, add_stats, stats_sql};
 use super::read_rows::parse_status;
-use super::sql::{Params, Value};
+use super::sql::{MODEL_TOKEN_SUMS, Params, Value};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
 use crate::storage::MAX_TRACE_LOOKUP;
@@ -342,16 +342,15 @@ impl ClickHouseStorage {
         let from = params.time(query.range.from);
         let to = params.time(query.range.to);
         let source = merge.source(&projects, &from, &to);
-        // Percentiles as in project stats: a deterministic sample by run.
+        let latency =
+            super::quantiles::aggregate("latency_ms", "quantilesExactInclusive(0.5,0.99)");
+        let identity = super::quantiles::IDENTITY;
         let sql = format!(
             "SELECT project_id, \
                countIf(counted) AS run_count, \
                countIf(counted AND status = 'error') AS error_count, \
-               quantilesDeterministicIf(0.5, 0.99)(ifNull(latency_ms, 0), run_hash, \
-                 counted AND isNotNull(latency_ms)) AS latency, \
-               sumIf(ifNull(prompt_tokens, 0), is_model) AS prompt_tokens, \
-               sumIf(ifNull(completion_tokens, 0), is_model) AS completion_tokens, \
-               sumIf(ifNull(total_tokens, 0), is_model) AS total_tokens, \
+               {latency} AS latency, \
+               {MODEL_TOKEN_SUMS}, \
                sumIf(total_cost, is_model) AS total_cost, \
                uniqExactIf(reference_example_id, counted) AS example_count, \
                countIf(is_root = 1 AND status = 'pending') AS open_roots, \
@@ -360,7 +359,7 @@ impl ClickHouseStorage {
              FROM ( \
                SELECT project_id, status, is_root, latency_ms, prompt_tokens, \
                       completion_tokens, total_tokens, total_cost, reference_example_id, \
-                      last_received_at, end_time, cityHash64(run_id) AS run_hash, \
+                      last_received_at, end_time, {identity} AS sample_identity, \
                       (is_root = 1 AND isNotNull(reference_example_id)) AS counted, \
                       ifNull(run_type IN ('llm', 'embedding'), 0) AS is_model \
                FROM {source}) \
@@ -672,7 +671,11 @@ impl ClickHouseStorage {
     ) -> Result<ComparisonPage, StorageError> {
         query.validate()?;
         let keys = self
-            .heavy("compare_experiments", self.comparison_keys(scope, query))
+            .heavy(
+                "compare_experiments",
+                super::HeavyRead::Aggregate,
+                |store| async move { store.comparison_keys(scope, query).await },
+            )
             .await?;
         self.bounded(
             "compare_experiment_runs",

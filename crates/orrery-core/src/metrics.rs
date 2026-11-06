@@ -212,6 +212,8 @@ pub struct Metrics {
     pub ingest_rejected_operations: Family<ReasonLabels, Counter>,
     /// Feedback entries ingested with runs.
     pub ingest_feedback: Counter,
+    /// Deferred updates committed to the default project without a known run.
+    pub ingest_unresolved_project: Counter,
     /// Updates waiting for their run's project.
     pub ingest_deferred_updates: Gauge,
     /// Run events whose cost ingest computed from model prices.
@@ -275,6 +277,9 @@ pub struct Metrics {
     /// Queued and leased jobs of every workspace, by kind and status
     /// (sampled by the worker role).
     pub queue_jobs: Family<JobStateLabels, Gauge>,
+    /// Terminal jobs past the retention horizon still awaiting compaction
+    /// after the last compactor run, counted up to one million.
+    pub queue_compaction_backlog: Gauge,
     /// Outbound LLM calls, by caller and outcome.
     pub llm_calls: Family<LlmCallLabels, Counter>,
     /// Durations of outbound LLM calls that reached the provider, by
@@ -318,6 +323,7 @@ impl Metrics {
             ingest_operations: Family::default(),
             ingest_rejected_operations: Family::default(),
             ingest_feedback: Counter::default(),
+            ingest_unresolved_project: Counter::default(),
             ingest_deferred_updates: Gauge::default(),
             ingest_priced_events: Counter::default(),
             budget_bytes: Family::default(),
@@ -348,6 +354,7 @@ impl Metrics {
             blob_orphans_deleted: Family::default(),
             queue_job_outcomes: Family::default(),
             queue_jobs: Family::default(),
+            queue_compaction_backlog: Gauge::default(),
             llm_calls: Family::default(),
             llm_call_duration: Family::new_with_constructor(seconds),
             rule_scheduler_leader: Gauge::default(),
@@ -401,6 +408,11 @@ impl Metrics {
             "ingest_feedback",
             "Feedback entries ingested with runs",
             metrics.ingest_feedback.clone(),
+        );
+        registry.register(
+            "ingest_unresolved_project",
+            "Deferred updates committed to the default project without a known run",
+            metrics.ingest_unresolved_project.clone(),
         );
         registry.register(
             "ingest_deferred_updates",
@@ -557,6 +569,11 @@ impl Metrics {
             "queue_job_outcomes",
             "Ends of leases and user actions by kind and outcome",
             metrics.queue_job_outcomes.clone(),
+        );
+        registry.register(
+            "queue_compaction_backlog",
+            "Terminal jobs past the retention horizon awaiting compaction, up to one million",
+            metrics.queue_compaction_backlog.clone(),
         );
         registry.register(
             "queue_jobs",

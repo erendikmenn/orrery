@@ -4,11 +4,10 @@ use clap::Parser;
 use orrery_server::config::LogFormat;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let cli = orrery_server::Cli::parse();
     init_logging(cli.settings.log_format);
-    Box::pin(orrery_server::run(cli)).await
+    orrery_server::runtime()?.block_on(Box::pin(orrery_server::run(cli)))
 }
 
 /// Logs go to stderr, so command output on stdout (`orrery admin`) stays

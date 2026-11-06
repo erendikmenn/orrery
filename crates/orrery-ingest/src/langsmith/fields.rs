@@ -12,7 +12,7 @@ use orrery_core::ids::RunId;
 use orrery_core::run::{Payload, RunFields, RunType, metadata_index};
 use orrery_core::thread::thread_id_from_metadata;
 use orrery_core::time::Timestamp;
-use orrery_core::usage::usage_from_langsmith;
+use orrery_core::usage::usage_from_langsmith_with;
 use serde_json::{Map, Value};
 
 use crate::json::canonical;
@@ -75,7 +75,11 @@ pub fn normalize(op: RunOp) -> (OpHead, RunFields) {
             .and_then(non_empty_string);
     }
     if outputs.is_some() || extra.is_some() {
-        let usage = usage_from_langsmith(outputs.as_ref(), extra.as_ref());
+        let usage = usage_from_langsmith_with(
+            outputs.as_ref(),
+            extra.as_ref(),
+            crate::json::count_policy(),
+        );
         fields.tokens = usage.tokens;
         fields.cost = usage.cost;
         fields.usage_details = usage.details.as_ref().map(canonical);

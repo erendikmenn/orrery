@@ -125,6 +125,25 @@ pub struct Settings {
     )]
     pub clickhouse_query_timeout_ms: u64,
 
+    /// Client deadline for each trace-store read, including capacity waits.
+    #[arg(
+        long,
+        default_value_t = 3_000,
+        env = "ORRERY_TRACE_READ_TIMEOUT_MS",
+        global = true
+    )]
+    pub trace_read_timeout_ms: u64,
+
+    /// Client deadline for each aggregate over a range (statistics, totals,
+    /// experiment aggregates), including capacity waits.
+    #[arg(
+        long,
+        default_value_t = 36_000,
+        env = "ORRERY_TRACE_HEAVY_READ_TIMEOUT_MS",
+        global = true
+    )]
+    pub trace_heavy_read_timeout_ms: u64,
+
     /// The most memory one ClickHouse query of orrery may use, in bytes
     /// (`max_memory_usage`; grouping spills to disk past half of it).
     #[arg(
@@ -166,6 +185,16 @@ pub struct Settings {
         global = true
     )]
     pub database_max_connections: u32,
+
+    /// Postgres connections feedback writers hold their locks on, apart
+    /// from the pool: how many feedback writes run at once.
+    #[arg(
+        long,
+        default_value_t = orrery_meta::DEFAULT_FEEDBACK_LOCK_CONNECTIONS,
+        env = "ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS",
+        global = true
+    )]
+    pub database_feedback_lock_connections: u32,
 
     /// Blob store root (`file://` or `s3://`).
     #[arg(
@@ -219,6 +248,15 @@ pub struct Settings {
     #[arg(long, env = "ORRERY_BOOTSTRAP_API_KEY", hide_env_values = true, value_parser = secret, global = true)]
     pub bootstrap_api_key: Option<SecretString>,
 
+    /// Additional browser origins admitted by local HTTP listeners.
+    #[arg(
+        long,
+        env = "ORRERY_HTTP_ALLOWED_ORIGINS",
+        value_delimiter = ',',
+        global = true
+    )]
+    pub http_allowed_origins: Vec<String>,
+
     /// External base URL for links orrery returns.
     #[arg(long, env = "ORRERY_PUBLIC_URL", global = true)]
     pub public_url: Option<String>,
@@ -232,6 +270,16 @@ pub struct Settings {
     /// role, off otherwise).
     #[arg(long, env = "ORRERY_MIGRATE", global = true)]
     pub migrate: Option<bool>,
+
+    /// Terminal-job detail retention; receipts remain until workspace erasure.
+    #[arg(long, env = "ORRERY_JOB_RETENTION_DAYS", default_value_t = 30,
+        value_parser = clap::value_parser!(u32).range(1..=36500), global = true)]
+    pub job_retention_days: u32,
+
+    /// Enable only after every enqueueing process understands receipts.
+    #[arg(long, env = "ORRERY_JOB_COMPACTION_ENABLED", default_value_t = false,
+        action = clap::ArgAction::Set, global = true)]
+    pub job_compaction_enabled: bool,
 
     /// Storage writer: flush when the collected rows reach this count.
     #[arg(
@@ -436,6 +484,8 @@ pub struct Config {
     pub clickhouse: ClickHouseConfig,
     /// Metadata store.
     pub postgres: PostgresConfig,
+    /// Postgres connections feedback writers hold their locks on.
+    pub feedback_lock_connections: u32,
     /// Blob store root.
     pub blob_url: Url,
     /// OTLP gRPC listener (the `all` and `ingest` roles).
@@ -450,6 +500,8 @@ pub struct Config {
     pub auth: AuthMode,
     /// Key to register at first start.
     pub bootstrap_api_key: Option<SecretString>,
+    /// Additional normalized browser origins admitted in local mode.
+    pub http_allowed_origins: Vec<String>,
     /// External base URL (no trailing slash).
     pub public_url: Option<Url>,
     /// Attachment URL signing key (32 bytes); set in the `all` and `api`
@@ -463,6 +515,10 @@ pub struct Config {
     pub shutdown_timeout: Duration,
     /// Memory of the API's payload reads (`ORRERY_API_READ_BUFFER_BYTES`).
     pub api_read_buffer_bytes: usize,
+    /// Retention of terminal-job detail.
+    pub job_retention: Duration,
+    /// Rolling-upgrade gate for job detail compaction.
+    pub job_compaction_enabled: bool,
     /// The LLM proxy's egress allowlist.
     pub llm_allowed_hosts: Vec<String>,
     /// The LLM proxy's limits.
@@ -525,6 +581,7 @@ fn random_key() -> Result<SecretBytes, String> {
 
 impl Settings {
     /// Validates the settings into a [`Config`].
+    #[allow(clippy::too_many_lines)] // Collect every configuration problem before returning.
     pub fn resolve(self) -> Result<Config, ConfigError> {
         let mut problems = Problems::default();
 
@@ -549,6 +606,9 @@ impl Settings {
         }
         if !(1..=1_000).contains(&self.database_max_connections) {
             problems.add("ORRERY_DATABASE_MAX_CONNECTIONS must be between 1 and 1000");
+        }
+        if !(1..=1_000).contains(&self.database_feedback_lock_connections) {
+            problems.add("ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS must be between 1 and 1000");
         }
         let writer = self.writer_config(&mut problems);
         let ingest = self.ingest_config(&mut problems);
@@ -580,6 +640,11 @@ impl Settings {
             None => None,
         };
 
+        let http_allowed_origins = self.http_allowed_origins.iter().filter_map(|value| {
+            problems.check(crate::admission::origin(value).ok_or(()),
+                "ORRERY_HTTP_ALLOWED_ORIGINS must contain HTTP(S) origins without credentials, paths, queries or fragments")
+        }).collect();
+
         if !problems.0.is_empty() {
             return Err(ConfigError {
                 problems: problems.0,
@@ -608,6 +673,7 @@ impl Settings {
                 max_connections: self.database_max_connections,
                 acquire_timeout: Duration::from_secs(10),
             },
+            feedback_lock_connections: self.database_feedback_lock_connections,
             blob_url,
             otlp_grpc_listen: self.otlp_grpc_listen,
             metrics_listen: self.metrics_listen,
@@ -616,11 +682,14 @@ impl Settings {
             auth,
             bootstrap_api_key: self.bootstrap_api_key,
             public_url,
+            http_allowed_origins,
             url_signing_key,
             migrate_on_startup: self.migrate.unwrap_or(self.role == Role::All),
             ingest,
             shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms),
             api_read_buffer_bytes: self.api_read_buffer_bytes,
+            job_retention: Duration::from_secs(u64::from(self.job_retention_days) * 86400),
+            job_compaction_enabled: self.job_compaction_enabled,
             llm_allowed_hosts: self.llm_allowed_hosts,
             llm,
             worker_command,
@@ -715,6 +784,12 @@ impl Settings {
 
     /// The limits of ClickHouse reads.
     fn read_limits(&self, problems: &mut Problems) -> ReadLimits {
+        if !(1..=300_000).contains(&self.trace_read_timeout_ms) {
+            problems.add("ORRERY_TRACE_READ_TIMEOUT_MS must be between 1 and 300000");
+        }
+        if !(1..=300_000).contains(&self.trace_heavy_read_timeout_ms) {
+            problems.add("ORRERY_TRACE_HEAVY_READ_TIMEOUT_MS must be between 1 and 300000");
+        }
         if self.clickhouse_max_query_memory_bytes < 64 * 1024 * 1024 {
             problems.add("ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES must be at least 67108864");
         }
@@ -722,6 +797,8 @@ impl Settings {
             problems.add("ORRERY_CLICKHOUSE_HEAVY_READS must be between 1 and 256");
         }
         ReadLimits {
+            deadline: Duration::from_millis(self.trace_read_timeout_ms),
+            aggregate_deadline: Duration::from_millis(self.trace_heavy_read_timeout_ms),
             max_query_memory: self.clickhouse_max_query_memory_bytes,
             heavy_concurrency: self.clickhouse_heavy_reads,
             ..ReadLimits::default()
@@ -820,7 +897,10 @@ impl Settings {
     fn auth_mode(&self, problems: &mut Problems) -> AuthMode {
         let serves_grpc = matches!(self.role, Role::All | Role::Ingest);
         let loopback = self.listen.ip().is_loopback()
-            && (!serves_grpc || self.otlp_grpc_listen.ip().is_loopback());
+            && (!serves_grpc || self.otlp_grpc_listen.ip().is_loopback())
+            && self
+                .metrics_listen
+                .is_none_or(|addr| addr.ip().is_loopback());
         match self.auth {
             Some(AuthMode::Local) if !loopback => {
                 problems.add(
@@ -950,6 +1030,48 @@ mod tests {
     }
 
     #[test]
+    fn local_http_origins_are_validated_and_normalized() {
+        let config = resolve(&[
+            "--http-allowed-origins",
+            "http://localhost:4173,https://UI.example",
+        ])
+        .unwrap();
+        assert_eq!(
+            config.http_allowed_origins,
+            ["http://localhost:4173", "https://ui.example"]
+        );
+        for invalid in [
+            "null",
+            "https://ui.example/path",
+            "https://user@ui.example",
+            "https://ui.example?x",
+        ] {
+            assert!(resolve(&["--http-allowed-origins", invalid]).is_err());
+        }
+        assert!(resolve(&["--auth", "local", "--metrics-listen", "0.0.0.0:41486"]).is_err());
+    }
+
+    #[test]
+    fn trace_read_deadline_is_independent_and_bounded() {
+        let config = resolve(&["--trace-read-timeout-ms", "125"]).unwrap();
+        assert_eq!(config.clickhouse.reads.deadline, Duration::from_millis(125));
+        assert_eq!(config.clickhouse.query_timeout, Duration::from_secs(30));
+        assert_eq!(
+            config.clickhouse.reads.aggregate_deadline,
+            Duration::from_secs(36)
+        );
+        let config = resolve(&["--trace-heavy-read-timeout-ms", "60000"]).unwrap();
+        assert_eq!(
+            config.clickhouse.reads.aggregate_deadline,
+            Duration::from_secs(60)
+        );
+        for invalid in ["0", "300001"] {
+            assert!(resolve(&["--trace-read-timeout-ms", invalid]).is_err());
+            assert!(resolve(&["--trace-heavy-read-timeout-ms", invalid]).is_err());
+        }
+    }
+
+    #[test]
     fn local_defaults_resolve_in_the_all_role() {
         // Only meaningful when the environment does not override them.
         let config = resolve(&[]).unwrap();
@@ -1031,6 +1153,25 @@ mod tests {
         assert_eq!(ingest.body.max_body_bytes, 2 * 1024 * 1024);
         assert_eq!(ingest.max_start_age, Duration::from_secs(30 * 86_400));
         assert_eq!(ingest.buffer_wait, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn job_retention_requires_explicit_rollout_activation_and_bounded_days() {
+        let config = resolve(&[]).unwrap();
+        assert_eq!(config.job_retention, Duration::from_secs(30 * 86400));
+        assert!(!config.job_compaction_enabled);
+        let config = resolve(&[
+            "--job-retention-days",
+            "90",
+            "--job-compaction-enabled",
+            "true",
+        ])
+        .unwrap();
+        assert_eq!(config.job_retention, Duration::from_secs(90 * 86400));
+        assert!(config.job_compaction_enabled);
+        for days in ["0", "36501"] {
+            assert!(Cli::try_parse_from(["orrery", "--job-retention-days", days]).is_err());
+        }
     }
 
     #[test]

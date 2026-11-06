@@ -403,3 +403,318 @@ async fn experiments_are_aggregated_and_compared_per_example() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn comparison_previews_count_unicode_scalars() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let example = ExampleId::new_v7();
+    let text = "😀a\u{301}👩\u{200d}💻".repeat(1000);
+    let outputs = json!({"text": text}).to_string();
+    let error = serde_json::to_string(&text).unwrap();
+    let mut events = Vec::new();
+    root_events(
+        scope,
+        &Root {
+            project,
+            example: Some(example),
+            start: at(0),
+            millis: Some(5),
+            outputs: &outputs,
+            error: Some(&text),
+            tokens: 0,
+        },
+        &mut events,
+    );
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let query = ComparisonQuery {
+        experiments: ExperimentsQuery {
+            project_ids: vec![project],
+            range: range(),
+            feedback_keys: None,
+        },
+        cursor: None,
+        limit: 2,
+    };
+    let result = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let run = &result.rows[0].runs[0];
+    assert_eq!(
+        run.outputs_preview,
+        Some(outputs.chars().take(2048).collect())
+    );
+    assert_eq!(run.error_preview, Some(error.chars().take(2048).collect()));
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just security limits"]
+async fn lim036_comparison_run_page_and_per_example_boundaries() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let examples: Vec<_> = (1..=21)
+        .map(|i| ExampleId::from_uuid(Uuid::from_u128(i)))
+        .collect();
+    let query = ComparisonQuery {
+        experiments: ExperimentsQuery {
+            project_ids: vec![project],
+            range: range(),
+            feedback_keys: None,
+        },
+        cursor: None,
+        limit: 200,
+    };
+    let mut events = vec![];
+    for example in &examples[..20] {
+        for i in 0..100 {
+            root_events(
+                scope,
+                &Root {
+                    project,
+                    example: Some(*example),
+                    start: at(i),
+                    millis: Some(1),
+                    outputs: "{}",
+                    error: None,
+                    tokens: 0,
+                },
+                &mut events,
+            );
+        }
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let at_limit = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(at_limit.rows.len(), 20);
+    assert_eq!(
+        at_limit
+            .rows
+            .iter()
+            .map(|row| row.runs.len())
+            .sum::<usize>(),
+        2000
+    );
+    assert!(at_limit.next_cursor.is_none());
+    let mut extra = vec![];
+    // The 101st repetition cannot displace the first 100; the 2,001st
+    // eligible run must move to the next comparison page.
+    for example in [examples[0], examples[20]] {
+        root_events(
+            scope,
+            &Root {
+                project,
+                example: Some(example),
+                start: at(101),
+                millis: Some(1),
+                outputs: "{}",
+                error: None,
+                tokens: 0,
+            },
+            &mut extra,
+        );
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, extra))
+        .await
+        .unwrap();
+    let over = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(over.rows, at_limit.rows);
+    assert!(over.next_cursor.is_some());
+    let next = db
+        .storage
+        .compare_experiments(
+            &scope,
+            &ComparisonQuery {
+                cursor: over.next_cursor,
+                ..query
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.rows.len(), 1);
+    assert_eq!(next.rows[0].runs.len(), 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just security limits"]
+async fn lim036_feedback_key_run_and_preview_boundaries() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let mut events = vec![];
+    let (trace, run) = root_events(
+        scope,
+        &Root {
+            project,
+            example: Some(ExampleId::new_v7()),
+            start: at(0),
+            millis: Some(1),
+            outputs: "{}",
+            error: None,
+            tokens: 0,
+        },
+        &mut events,
+    );
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let query = ComparisonQuery {
+        experiments: ExperimentsQuery {
+            project_ids: vec![project],
+            range: range(),
+            feedback_keys: None,
+        },
+        cursor: None,
+        limit: 200,
+    };
+    let entries = ["a", "b"]
+        .into_iter()
+        .flat_map(|key| {
+            (0..50).map(move |_| {
+                let mut entry = on_run(run, trace, key, 1.0);
+                entry.comment = Some("ü".repeat(500));
+                entry.value = Some(json!("a".repeat(498))); // 500 JSON bytes including quotes.
+                entry
+            })
+        })
+        .collect();
+    db.storage.create_feedback(&scope, entries).await.unwrap();
+    let at_limit = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    let feedback = &at_limit.rows[0].runs[0].feedback;
+    assert_eq!(feedback["a"].len(), 50);
+    assert_eq!(feedback["b"].len(), 50);
+    assert!(feedback.values().flatten().all(|entry| !entry.truncated
+        && entry.comment.as_ref().unwrap().chars().count() == 500
+        && entry.value.as_ref().unwrap().to_string().len() == 500));
+    let mut over = on_run(run, trace, "a", 1.0);
+    over.comment = Some("ü".repeat(501));
+    over.value = Some(json!("a".repeat(499)));
+    let id = over.id;
+    db.storage
+        .create_feedback(&scope, vec![over, on_run(run, trace, "c", 1.0)])
+        .await
+        .unwrap();
+    let page = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    let feedback = &page.rows[0].runs[0].feedback;
+    assert_eq!(feedback.values().map(Vec::len).sum::<usize>(), 100);
+    assert_eq!(feedback["a"].len(), 50);
+    assert!(!feedback.contains_key("c"));
+    let preview = feedback["a"].iter().find(|entry| entry.id == id).unwrap();
+    assert!(preview.truncated);
+    assert!(preview.value.is_none());
+    assert_eq!(preview.comment.as_ref().unwrap().chars().count(), 500);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just security limits"]
+async fn lim036_feedback_page_10000_and_10001() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let mut events = vec![];
+    let mut feedback = vec![];
+    let mut last = None;
+    for i in 1..=101 {
+        let (trace, run) = root_events(
+            scope,
+            &Root {
+                project,
+                example: Some(ExampleId::from_uuid(Uuid::from_u128(i))),
+                start: at(0),
+                millis: Some(1),
+                outputs: "{}",
+                error: None,
+                tokens: 0,
+            },
+            &mut events,
+        );
+        if i <= 100 {
+            for key in ["a", "b"] {
+                for _ in 0..50 {
+                    feedback.push(on_run(run, trace, key, 1.0));
+                }
+            }
+        }
+        last = Some((trace, run));
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    for part in feedback.chunks(1000) {
+        db.storage
+            .create_feedback(&scope, part.to_vec())
+            .await
+            .unwrap();
+    }
+    let query = ComparisonQuery {
+        experiments: ExperimentsQuery {
+            project_ids: vec![project],
+            range: range(),
+            feedback_keys: None,
+        },
+        cursor: None,
+        limit: 200,
+    };
+    let at_limit = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(at_limit.rows.len(), 101);
+    assert!(at_limit.next_cursor.is_none());
+    let entries = |page: &orrery_core::experiment::ComparisonPage| {
+        page.rows
+            .iter()
+            .flat_map(|row| &row.runs)
+            .flat_map(|run| run.feedback.values())
+            .map(Vec::len)
+            .sum::<usize>()
+    };
+    assert_eq!(entries(&at_limit), 10000);
+    let (trace, run) = last.unwrap();
+    db.storage
+        .create_feedback(&scope, vec![on_run(run, trace, "a", 1.0)])
+        .await
+        .unwrap();
+    let over = db
+        .storage
+        .compare_experiments(&scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(over.rows.len(), 100);
+    assert_eq!(entries(&over), 10000);
+    assert!(over.next_cursor.is_some());
+    db.drop().await;
+}

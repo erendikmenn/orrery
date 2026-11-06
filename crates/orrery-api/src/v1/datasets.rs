@@ -192,7 +192,7 @@ pub async fn get(
 /// `DatasetUpdate` (JSON Merge Patch).
 #[derive(Deserialize)]
 pub struct DatasetPatch {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     name: Option<String>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     description: Patch<String>,
@@ -200,7 +200,7 @@ pub struct DatasetPatch {
     inputs_schema: Patch<Map<String, Value>>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     outputs_schema: Patch<Map<String, Value>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     metadata: Option<Map<String, Value>>,
 }
 

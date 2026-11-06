@@ -74,6 +74,12 @@ LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith
 Nothing orrery-specific is added under `/langsmith` except the download
 route of the attachment URLs it returns ([7.3](#73-attachment-urls));
 orrery's own API is `/api/v1` ([api/openapi.yaml](../../api/openapi.yaml)).
+Signed attachment downloads are mounted by `all`, `api` and `ingest` only
+when the process has a signing key. The `worker` role never mounts the route,
+even with an explicitly configured key; its LangSmith fallback returns 501.
+Native feedback creation is 201; LangSmith feedback creation is 200 with the
+stored feedback. The LangSmith feedback DELETE response is exactly 200 `{}`,
+and dataset DELETE is exactly 204 with no body.
 
 **Links printed by the SDK.** `utils.get_host_url` turns a localhost
 endpoint into `http://localhost` and builds UI links such as
@@ -101,7 +107,18 @@ The application-level distributed-tracing headers `langsmith-trace` and
 `baggage` are **never sent to the server**; see
 [section 4.8](#48-distributed-tracing-headers).
 
+Local HTTP admission follows [architecture section 7](../architecture.md#7-tenancy-and-auth):
+the actual Host/authority must match the configured listener or public authority.
+A supplied Origin must match a configured UI origin or explicit allowlist;
+`null` and other origins receive 403 before body processing, including multipart
+and preflight requests and requests with API keys. Native requests without
+Origin remain supported. Forwarded headers confer no authority.
+
 ### 2.2 Authentication
+
+Job keys cannot read tenant data through any LangSmith read endpoint: these
+requests return 403, including run detail and run queries. Their named-resource
+read grants apply only to the explicitly granted native API endpoints.
 
 - An invalid, revoked or expired key: **401** `{"detail": "..."}`.
 - A key for workspace A with `X-Tenant-Id` B: **403**. An `X-Tenant-Id`
@@ -126,7 +143,7 @@ request bodies in `detail`.
 | 2xx | success; bodies of run/feedback writes are not read | same | Writes of runs: **202** `{}`. Creates of sessions/datasets/examples return the created object (**200**). |
 | 404 | `LangSmithNotFoundError`; on `/runs/multipart` the client **permanently disables multipart** and falls back to `/runs/batch` (`_multipart_ingest_ops`; JS `drainAutoBatchQueue`) | same fallback | **Never return 404 from `/runs/multipart`** (not for unknown projects, not for unknown runs). Unimplemented endpoints return **501**, not 404. 404 only for a missing resource addressed by id. |
 | 409 | `LangSmithConflictError`; ignored on `POST /runs`, `/runs/batch` and `/runs/multipart` (treated as success!) | raised on non-batch `POST /runs` | `POST /runs` for an existing run: **409**. `POST /sessions` with a taken name (no `upsert`): **409** (`evaluate()` relies on it, see [section 8](#8-evaluate-and-aevaluate)). **Never 409 for `/runs/batch` or `/runs/multipart`**: the SDK would drop the whole batch silently; drop duplicate creates and return 202. |
-| 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). Never on `GET /info` ([section 3](#3-server-info-get-info)). 429 when the ingest memory budget has no room for a request within `ORRERY_INGEST_BUFFER_WAIT_MS` ([architecture 5.1](../architecture.md#51-langsmith-sdk-ingest)); 503 when a store is unavailable or shutting down. |
+| 408, 425, 429, 500, 502, 503, 504 | retried (urllib3 `Retry(total=3, backoff_factor=0.5, respect_retry_after_header=True)`; multipart/batch up to 3 attempts) | retried (p-retry, 6 attempts) | Backpressure: **429** or **503** with `Retry-After` (seconds). Never on `GET /info` ([section 3](#3-server-info-get-info)). 429 when the ingest memory budget has no room for a request within `ORRERY_INGEST_BUFFER_WAIT_MS` ([architecture 5.1](../architecture.md#51-langsmith-sdk-ingest)); 503 when a store is unavailable or shutting down, or has not confirmed a request's writes within 30 seconds. |
 | 413 | not retried; logged | not retried | Request (or decompressed body) too large, too many operations (`ORRERY_INGEST_MAX_OPERATIONS`) or parts, or more memory once decoded than the ingest budget. |
 | 422 | not retried; logged | on `/runs/multipart`, JS assumes the host rejected chunked uploads: it sets `multipartStreamingDisabled` for the life of the client (which also ends gzip, applied only to streamed bodies) and retries **once with a buffered body** (`client.js › _sendMultipartRequest`) | Only for a body that cannot be read at all (a broken multipart envelope, a corrupt compression stream, a zstd frame that asks for a window over 8 MiB, a `Content-Encoding` other than `gzip`, `zstd` or `identity`, a body that is not JSON). Never for chunked transfer encoding, never for one bad operation in a batch ([2.5](#25-validation-and-json-decoding)). |
 | 400 | `LangSmithError`, not retried | not retried | A request that parses but is invalid as a whole (an empty batch, a batch body that is not `{"post": [...], "patch": [...]}`, a multipart request without a boundary). Used instead of 422 on batch endpoints so JS keeps streaming. |
@@ -294,6 +311,14 @@ functions: P2.
 A `post` (create) or `patch` (update) operation is a JSON object. Fields not
 listed are ignored (JS sends `child_runs: []`; future SDKs add more).
 
+Timestamp fields accept timezone-less
+`YYYY-MM-DDTHH:MM:SS[.digits]` as UTC, alongside RFC 3339 offsets and the
+separately specified epoch-millisecond numeric encoding. Surrounding whitespace
+is trimmed. Digits finer than microseconds are discarded to the containing
+microsecond (floor on the Unix timeline, including pre-epoch instants); output
+uses six fractional digits and `Z`. See [the shared timestamp
+contract](data-model.md#31-run-identity) for the other parser surfaces.
+
 | Field | Type on the wire | In post | In patch | Notes |
 | --- | --- | --- | --- | --- |
 | `id` | UUID string | always | always | Run id. UUIDv7 by default (`uuid7_from_datetime(start_time)`), UUIDv4 for evaluator runs; any UUID is valid. |
@@ -417,9 +442,10 @@ Body: `multipart/form-data`. Part names (the `name` of each
   send at most a few hundred operations per batch. The SDK's own limit is 20 MiB per batch, but a single
   run with large attachments can exceed it. A zstd frame may use a window
   of at most 8 MiB (levels 1 to 19 do). The parser is fed one decoded
-  chunk at a time, and what it holds outside part data (a preamble, a
-  boundary, part headers) is at most 64 KiB: beyond that the body is
-  unreadable (**422**). An attachment's content type (with its
+  chunk at a time. The bytes before each part's data that are not part data
+  (a preamble, the line break and boundary, part headers through their blank
+  line) are at most 65,536, however the body is chunked: one byte more makes
+  the body unreadable (**422**). An attachment's content type (with its
   parameters) is at most 255 bytes, since it travels in the attachment's
   signed URLs; an attachment part with a longer one is dropped and
   counted (`invalid_part`).
@@ -589,7 +615,7 @@ list_projects, delete_project, _get_optional_tenant_id`; JS `createProject`,
 | `POST /sessions[?upsert=true]` | `{name, description, extra: {metadata?, …}, id?, reference_dataset_id?, num_examples?, num_repetitions?, evaluator_keys?, tag_value_ids?}`. Python sends a client `id`; JS does not. | **200** `TracerSession`. Name taken: **409** unless `upsert=true`, which updates and returns the existing project. `num_examples`, `num_repetitions`, `evaluator_keys` are transport-only progress hints (stored in `extra.__progress`); `tag_value_ids` is P2 and ignored. |
 | `GET /sessions/{id}?include_stats=…` | Python also sends `limit=1` | **200** `TracerSessionResult`; **404** unknown. |
 | `GET /sessions?name=&limit=1&include_stats=` | read by name, `has_project` | **200** JSON array (empty array, not 404, when no match: the SDK raises its own not-found). |
-| `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
+| `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` (at most 1,000,000, else **422**) | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
 | `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side), **except the reserved key `__progress`**, which orrery owns and keeps: `evaluate()`'s final PATCH sends `extra: {"metadata": …}` only (`_ExperimentManager._end` → `update_project(metadata=…)`), which would otherwise erase the progress hints and evaluator keys just when the comparison view needs them. A client value for `__progress` is ignored. |
 | `DELETE /sessions/{id}` | | **204**; the project disappears at once (its name is free again). Its runs are not deleted yet: they stay readable by run and trace id, outside every project query. |
 
@@ -688,7 +714,7 @@ Other endpoints:
 | `GET /feedback/{id}` | | **200** `Feedback` (`run_id`, `trace_id` keys required, may be `null`; `created_at`, `modified_at` required). |
 | `GET /feedback?run=&key=&source=&limit=&offset=` | `run`, `key`, `source` repeated; extra filters passed through `**kwargs` (`session`, `has_comment`, `has_score`, `level`, …) are P2 | **200** JSON array. |
 | `PATCH /feedback/{id}` | subset of `{score, value, correction, comment}` | **200**; omitted keys unchanged. |
-| `DELETE /feedback/{id}` | | **200**/**204**. |
+| `DELETE /feedback/{id}` | | **200** `{}`. |
 
 P2: `POST /feedback/tokens`, `GET /feedback/tokens`,
 `POST|GET /feedback/tokens/{token}` (presigned feedback).
@@ -788,7 +814,7 @@ methods and `_uploadExamplesMultipart`.
 | `GET /datasets/{id}` | Python adds `limit=1` | **200** `Dataset`; **404**. |
 | `GET /datasets?name=&limit=1` | read by name, `has_dataset` | **200** array (empty when absent). |
 | `GET /datasets?…` | `id` (repeated), `data_type`, `name`, `name_contains`, `metadata` (JSON string), `limit`, `offset` | **200** array. |
-| `DELETE /datasets/{id}` | | **200**/**204** (soft delete; experiments keep their link). |
+| `DELETE /datasets/{id}` | | **204**, empty body (soft delete; experiments keep their link). |
 | `PUT /datasets/{id}/tags` | `{as_of, tag}` | **200**; `as_of` resolves like a read: the tag points at the newest version created at or before `as_of` (**400** if there is none). The pytest plugin tags `dataset.modified_at` or an example's `modified_at`, which need not equal a version timestamp. |
 | `GET /datasets/{id}/versions?search=&limit=&offset=` | | **200** `[{tags, as_of}]`, newest first. |
 | `GET /datasets/{id}/version?as_of=` or `?tag=` | exactly one | **200** `{tags, as_of}`: the newest version at or before `as_of`, or the tagged one. |
@@ -1015,9 +1041,15 @@ token = base64url(payload) "." base64url(HMAC-SHA256(key, payload))
 payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>}
 ```
 
-- `{base}` is `ORRERY_PUBLIC_URL` when set, else the scheme and host of the
-  request that listed the attachment (the SDK just reached orrery there, so
-  it can reach the download too).
+- In local mode the request authority must pass admission even when a public
+  URL is configured; forwarded headers never supply a trusted URL base.
+- `{base}` is `ORRERY_PUBLIC_URL` when set. Otherwise, in local mode, it is the
+  scheme and host of the request that listed the attachment (the SDK just
+  reached orrery there, so it can reach the download too, and admission checked
+  that authority). In API-key mode the request never supplies it: `{base}` is the
+  HTTP listener's own origin, on loopback when it listens on every address, so
+  a deployment reached through another name sets `ORRERY_PUBLIC_URL`
+  ([ADR 0029](../adr/0029-attachment-url-origin-outside-local-mode.md)).
 - The HMAC key is `ORRERY_URL_SIGNING_KEY` (shared by every process of a
   deployment; local mode generates one at startup). The token binds the
   workspace and the blob key, expires after 1 hour, and is the only
@@ -1117,6 +1149,21 @@ deprecated), `POST /sessions/{id}/insights`.
 
 ## 9. Reading runs (P1)
 
+Every trace-store read has a monotonic deadline (default three seconds,
+`ORRERY_TRACE_READ_TIMEOUT_MS`), including time waiting for read capacity.
+Aggregates over a range (session statistics) have their own, longer one
+(default 36 seconds, `ORRERY_TRACE_HEAVY_READ_TIMEOUT_MS`), since their cost
+grows with the range. Expiry returns 503 with `Retry-After: 1`, including when
+ClickHouse accepts a connection but stops answering, which fails aggregates
+after about twice the shorter deadline. The same rule applies to native
+`/api/v1` trace-store reads. This is a per-storage-operation limit, not a total
+HTTP request budget for multiple dependencies. Ingest does not use these
+deadlines: looking up a run's identity for a write waits as long as the write.
+
+Missing and foreign project IDs in a run query's `session` list contribute no
+runs. Mixed lists return only accessible projects; if none are accessible the
+result is empty. Missing and foreign IDs are indistinguishable.
+
 | Endpoint | Source | Contract |
 | --- | --- | --- |
 | `GET /runs/{run_id}` | `client.py › read_run`; JS `readRun` | **200** `Run`: `id`, `name`, `run_type`, `start_time`, `end_time`, `inputs`, `outputs`, `error`, `extra`, `events`, `tags`, `trace_id`, `dotted_order`, `parent_run_id`, `parent_run_ids`, `session_id`, `reference_example_id`, `status`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_token_details`, `completion_token_details`, `prompt_cost`, `completion_cost`, `total_cost`, `first_token_time`, `feedback_stats`, `app_path`, `s3_urls` (attachments, [7.3](#73-attachment-urls)). Full payload values (offloaded ones fetched from the blob store). |
@@ -1145,8 +1192,9 @@ fields (a run whose end arrived before its start; every OTLP run stores no
 **`POST /runs/query` as implemented.**
 
 - **Scope.** `session` (one id or a list, at most 50) selects projects;
-  without it, `id` (at most 1,000), `trace` or `parent_run` name the runs,
-  and one of the four is required (400 otherwise). The trace store needs a
+  without it, `id`, `trace` or `parent_run` name the runs, and one of the
+  four is required (400 otherwise). `id` holds at most 1,000 runs, alone or
+  narrowing a `session` (400 otherwise). The trace store needs a
   start-time range: for sessions it runs from the earliest project's
   creation minus `ORRERY_INGEST_MAX_START_AGE_DAYS` (ingest refuses runs
   that started earlier) to now plus `ORRERY_INGEST_MAX_START_AHEAD_HOURS`;

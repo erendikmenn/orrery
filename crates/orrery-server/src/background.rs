@@ -39,6 +39,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
+/// How long one hourly compactor run may keep draining the backlog.
+const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);
+
 /// How often the loops run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoopConfig {
@@ -51,6 +54,9 @@ pub(crate) struct LoopConfig {
     /// How old an unreferenced blob must be before the sweep deletes it:
     /// far longer than any write takes.
     pub orphan_grace: Duration,
+    /// Terminal detail retention and the rolling-upgrade activation gate.
+    pub job_retention: Duration,
+    pub job_compaction_enabled: bool,
     /// The rule scheduler's tuning.
     pub scheduler: orrery_eval::SchedulerConfig,
 }
@@ -63,6 +69,8 @@ impl Default for LoopConfig {
             sweep_interval: Duration::from_secs(3_600),
             orphan_grace: Duration::from_secs(24 * 3_600),
             scheduler: orrery_eval::SchedulerConfig::default(),
+            job_retention: Duration::from_secs(30 * 86400),
+            job_compaction_enabled: false,
         }
     }
 }
@@ -123,6 +131,21 @@ impl Loops {
                 async move { reap(&queue).await }
             })
         };
+        let compactor = {
+            let queue = queue.clone();
+            every(Duration::from_secs(3600), stopped.clone(), move || {
+                let queue = queue.clone();
+                async move {
+                    if config.job_compaction_enabled
+                        && let Err(error) = queue
+                            .compact_backlog(config.job_retention, COMPACTION_BUDGET)
+                            .await
+                    {
+                        tracing::warn!(error = %error, "compacting terminal job detail failed");
+                    }
+                }
+            })
+        };
         let depth = {
             let queue = queue.clone();
             every(config.depth_interval, stopped, move || {
@@ -141,6 +164,7 @@ impl Loops {
                 tokio::spawn(runner),
                 tokio::spawn(reaper),
                 tokio::spawn(depth),
+                tokio::spawn(compactor),
                 tokio::spawn(sweeper),
                 tokio::spawn(scheduler),
             ],
@@ -523,5 +547,59 @@ mod tests {
         assert_eq!(sweep(&stores, future).await, 0);
         ch.drop().await;
         db.drop().await;
+    }
+}
+
+#[cfg(test)]
+mod security_limits {
+    use super::{LoopConfig, every};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    #[tokio::test(start_paused = true)]
+    async fn lim041_050_periodic_defaults_and_lowered_clock_boundaries() {
+        let config = LoopConfig::default();
+        assert_eq!(config.reap_interval, Duration::from_secs(5));
+        assert_eq!(config.depth_interval, Duration::from_secs(15));
+        assert_eq!(config.sweep_interval, Duration::from_secs(3600));
+        assert_eq!(config.orphan_grace, Duration::from_secs(86400));
+        for interval in [
+            config.reap_interval,
+            config.depth_interval,
+            config.sweep_interval,
+            Duration::from_millis(50),
+        ] {
+            let (stop, stopped) = watch::channel(false);
+            let count = Arc::new(AtomicUsize::new(0));
+            let ticks = Arc::clone(&count);
+            let task = tokio::spawn(every(interval, stopped, move || {
+                ticks.fetch_add(1, Ordering::SeqCst);
+                async {}
+            }));
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            tokio::time::advance(
+                interval
+                    .checked_sub(Duration::from_millis(1))
+                    .expect("positive interval"),
+            )
+            .await;
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+            stop.send(true).expect("timer task is alive");
+            task.await.expect("timer stops cleanly");
+            tokio::time::advance(interval).await;
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+        }
     }
 }

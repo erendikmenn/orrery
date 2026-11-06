@@ -7,6 +7,7 @@
 //! creates organizations, workspaces and API keys.
 
 pub mod admin;
+mod admission;
 mod app;
 mod background;
 pub mod config;
@@ -170,7 +171,10 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
     }
 
     let worker = local_worker(&config)?;
-    let app = App::start(&config, worker.as_ref().map(|worker| &worker.token)).await?;
+    let listeners = bind_all(&config).await?;
+    let listen = listeners.http.local_addr()?;
+    let links = link_base(&config, listen)?;
+    let app = App::start(&config, worker.as_ref().map(|worker| &worker.token), links).await?;
     // A supervised worker's stop comes first and takes a third of the
     // shutdown time; the servers share the rest as before.
     let worker_stop = match worker {
@@ -178,9 +182,8 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
         None => std::time::Duration::ZERO,
     };
     let budget = config.shutdown_timeout.saturating_sub(worker_stop);
-    let listeners = bind_all(&config).await?;
     // Started once the listener is bound, so its first lease connects.
-    let worker_url = worker_url(listeners.http.local_addr()?);
+    let worker_url = worker_url(listen);
     let supervisor = Arc::new(tokio::sync::Mutex::new(
         worker.map(|worker| worker.start(worker_url, worker_stop)),
     ));
@@ -194,7 +197,14 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
             queue.close();
         }
     };
-    let served = serve_all(listeners, app.state(), drain_time(budget), on_shutdown).await;
+    let served = serve_all(
+        listeners,
+        app.state(),
+        &config,
+        drain_time(budget),
+        on_shutdown,
+    )
+    .await;
     // A server that failed ends without the signal: stop the worker here.
     stop_worker(&supervisor).await;
 
@@ -256,6 +266,25 @@ async fn stop_worker(supervisor: &tokio::sync::Mutex<Option<supervisor::Supervis
     if let Some(running) = running {
         running.stop().await;
     }
+}
+
+/// The base of the links this process returns (ADR 0029): the configured
+/// public URL; else, outside local mode, the listener's own origin, since
+/// nothing admits the authority of a request there. `None` in local mode,
+/// where a link takes the admitted request's scheme and host.
+fn link_base(config: &Config, listen: std::net::SocketAddr) -> anyhow::Result<Option<url::Url>> {
+    if config.public_url.is_some() {
+        return Ok(config.public_url.clone());
+    }
+    if config.auth == config::AuthMode::Local {
+        return Ok(None);
+    }
+    if !listen.ip().is_loopback() {
+        tracing::warn!(
+            "ORRERY_PUBLIC_URL is not set: attachment URLs name this listener, which clients reaching orrery through another name cannot use"
+        );
+    }
+    Ok(Some(url::Url::parse(&worker_url(listen))?))
 }
 
 /// The URL the supervised worker reaches this process at: the HTTP
@@ -335,6 +364,7 @@ async fn bind_all(config: &Config) -> anyhow::Result<Listeners> {
 async fn serve_all(
     listeners: Listeners,
     state: orrery_api::AppState,
+    config: &Config,
     drain: std::time::Duration,
     on_shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
@@ -353,18 +383,19 @@ async fn serve_all(
             let _ = stop.send(true);
         })
     };
-    let metrics_router = orrery_api::observe::metrics_router(state.clone());
-    let (main_router, metrics_router) = match metrics_listener {
-        // /metrics on its own listener, off the public one.
-        Some(listener) => (
-            orrery_api::router(state.clone()),
-            Some((listener, metrics_router)),
-        ),
-        None => (
-            orrery_api::router(state.clone()).merge(metrics_router),
-            None,
-        ),
-    };
+    let (main_router, metrics_router) = split_metrics_routes(
+        orrery_api::router(state.clone()),
+        orrery_api::observe::metrics_router(state.clone()),
+        metrics_listener.is_some(),
+    );
+    let metrics_router = metrics_listener.zip(metrics_router);
+    let main_router = admission::protect(main_router, config, listener.local_addr()?);
+    let metrics_router = metrics_router
+        .map(|(listener, router)| {
+            let router = admission::protect(router, config, listener.local_addr()?);
+            Ok::<_, std::io::Error>((listener, router))
+        })
+        .transpose()?;
     let metrics = {
         let stop_rx = stop_rx.clone();
         async move {
@@ -452,6 +483,36 @@ async fn shutdown_signal() {
     }
 }
 
+/// The stack of the runtime's threads. Decoding and encoding JSON recurse once
+/// per level, up to `orrery_core::json::MAX_DEPTH`, with a frame size that
+/// depends on the build: an unoptimized one came close to, and once exceeded,
+/// Tokio's default of 2 MiB, which aborts the whole process.
+pub const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// The runtime every role runs on.
+///
+/// # Errors
+/// When the operating system refuses its threads or its I/O driver.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(THREAD_STACK_BYTES)
+        .build()
+}
+
+/// A dedicated metrics listener removes the route from the main listener.
+fn split_metrics_routes(
+    main: axum::Router,
+    metrics: axum::Router,
+    dedicated: bool,
+) -> (axum::Router, Option<axum::Router>) {
+    if dedicated {
+        (main, Some(metrics))
+    } else {
+        (main.merge(metrics), None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::Router;
@@ -462,6 +523,64 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn runtime_threads_have_room_beyond_the_default_stack() {
+        /// Recurses until `target` bytes of stack below `top` are in use.
+        #[inline(never)]
+        fn descend(top: usize, target: usize) -> usize {
+            let frame = std::hint::black_box([0_u8; 256]);
+            let used = top.abs_diff(std::ptr::from_ref(&frame).addr());
+            if used >= target {
+                used
+            } else {
+                descend(top, target).max(usize::from(std::hint::black_box(frame)[0]))
+            }
+        }
+        // Past Tokio's default of 2 MiB, which would abort this test.
+        let target = 3 * 1024 * 1024;
+        let runtime = runtime().unwrap();
+        let used = runtime
+            .block_on(runtime.spawn(async move {
+                let top = 0_u8;
+                descend(std::ptr::from_ref(&top).addr(), target)
+            }))
+            .unwrap();
+        assert!(used >= target);
+    }
+
+    #[test]
+    fn links_never_take_their_origin_from_a_request_outside_local_mode() {
+        let listen = "0.0.0.0:41484".parse().unwrap();
+        let config = |args: &[&str]| {
+            let mut all = vec!["orrery"];
+            all.extend_from_slice(args);
+            Cli::try_parse_from(all)
+                .unwrap()
+                .settings
+                .resolve()
+                .unwrap()
+        };
+        let keys = config(&["--auth", "api-key"]);
+        assert_eq!(
+            link_base(&keys, listen).unwrap().unwrap().as_str(),
+            "http://127.0.0.1:41484/"
+        );
+        let public = config(&[
+            "--auth",
+            "api-key",
+            "--public-url",
+            "https://orrery.example",
+        ]);
+        assert_eq!(
+            link_base(&public, listen).unwrap().unwrap().as_str(),
+            "https://orrery.example/"
+        );
+        assert_eq!(
+            link_base(&config(&["--auth", "local"]), listen).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn cli_definition_is_valid() {
@@ -570,5 +689,35 @@ mod tests {
 
         stop_tx.send(()).unwrap();
         server.await.unwrap().unwrap();
+    }
+    #[tokio::test]
+    async fn metrics_routes_follow_the_selected_listener() {
+        for dedicated in [false, true] {
+            let (main, metrics) = split_metrics_routes(
+                liveness(),
+                Router::new().route("/metrics", axum::routing::get(|| async { "metrics" })),
+                dedicated,
+            );
+            let response = main
+                .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                if dedicated {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::OK
+                }
+            );
+            assert_eq!(metrics.is_some(), dedicated);
+            if let Some(metrics) = metrics {
+                let response = metrics
+                    .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+        }
     }
 }

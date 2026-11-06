@@ -280,7 +280,12 @@ impl JobQueue {
             return Err(QueueError::LeaseLost);
         }
         release_reservation(&mut *conn, &job).await?;
-        let retry = failure.retryable && job.attempts < job.max_attempts;
+        let dependency: Option<String> =
+            sqlx::query_scalar("SELECT job_dependency_error(j) FROM jobs j WHERE id = $1")
+                .bind(fence.job_id.as_uuid())
+                .fetch_one(&mut *conn)
+                .await?;
+        let retry = failure.retryable && job.attempts < job.max_attempts && dependency.is_none();
         let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());
         let row: JobRow = sqlx::query_as(concat!(
             "UPDATE jobs SET \
@@ -295,7 +300,7 @@ impl JobQueue {
         .bind(fence.job_id.as_uuid())
         .bind(retry)
         .bind(delay.as_secs_f64())
-        .bind(cut(&failure.error))
+        .bind(dependency.unwrap_or_else(|| cut(&failure.error)))
         .fetch_one(&mut *conn)
         .await?;
         Job::try_from(row)
@@ -357,10 +362,32 @@ impl JobQueue {
         id: JobId,
     ) -> Result<Job, QueueError> {
         let workspace = Some(scope.workspace_id().as_uuid());
-        let job = lock(&mut *conn, id.as_uuid(), workspace).await?;
+        let job = match lock(&mut *conn, id.as_uuid(), workspace).await {
+            Err(QueueError::NotFound) => {
+                let receipt: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM job_receipts WHERE job_id = $1 AND workspace_id = $2 AND compacted)",
+                ).bind(id.as_uuid()).bind(workspace).fetch_one(&mut *conn).await?;
+                return Err(if receipt {
+                    QueueError::Conflict("job detail has been compacted")
+                } else {
+                    QueueError::NotFound
+                });
+            }
+            result => result?,
+        };
         if !matches!(job.status()?, JobStatus::Failed | JobStatus::Cancelled) {
             return Err(QueueError::Conflict(
                 "only a failed or cancelled job can be retried",
+            ));
+        }
+        let dependency: Option<String> =
+            sqlx::query_scalar("SELECT job_dependency_error(j) FROM jobs j WHERE id = $1")
+                .bind(id.as_uuid())
+                .fetch_one(&mut *conn)
+                .await?;
+        if dependency.is_some() {
+            return Err(QueueError::Conflict(
+                "a job with a deleted dependency cannot be retried",
             ));
         }
         let more = i32::try_from(self.inner.config.manual_retry_attempts).unwrap_or(1);
@@ -386,7 +413,6 @@ impl JobQueue {
         #[derive(sqlx::FromRow)]
         struct Expired {
             id: Uuid,
-            kind: String,
             attempts: i32,
             max_attempts: i32,
             lease_reserved: bool,
@@ -395,7 +421,7 @@ impl JobQueue {
         }
         let mut tx = self.pool().begin().await?;
         let expired: Vec<Expired> = sqlx::query_as(
-            "SELECT id, kind, attempts, max_attempts, lease_reserved, rate_limit_keys, \
+            "SELECT id, attempts, max_attempts, lease_reserved, rate_limit_keys, \
                  estimated_units \
              FROM jobs WHERE status = 'leased' AND locked_until < now() \
              ORDER BY locked_until LIMIT $1 FOR UPDATE SKIP LOCKED",
@@ -447,28 +473,35 @@ impl JobQueue {
                 .as_secs_f64()
             })
             .collect();
-        sqlx::query(
+        let outcomes: Vec<(String, String)> = sqlx::query_as(
             "UPDATE jobs j SET \
-                 status = CASE WHEN u.retry THEN 'queued' ELSE 'failed' END, \
-                 run_after = CASE WHEN u.retry THEN now() + make_interval(secs => u.delay) \
+                 status = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN 'queued' ELSE 'failed' END, \
+                 run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \
                                   ELSE j.run_after END, \
-                 finished_at = CASE WHEN u.retry THEN NULL ELSE now() END, \
-                 last_error = 'the lease expired before the job finished', \
+                 finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \
+                 last_error = coalesce(job_dependency_error(j), 'the lease expired before the job finished'), \
                  locked_by = NULL, locked_until = NULL, lease_key_sha256 = NULL, \
                  lease_reserved = false, updated_at = now() \
              FROM unnest($1::uuid[], $2::bool[], $3::float8[]) AS u(id, retry, delay) \
-             WHERE j.id = u.id",
+             WHERE j.id = u.id RETURNING j.kind, j.status",
         )
         .bind(&ids)
         .bind(&retry)
         .bind(&delays)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
-        for (job, retried) in expired.iter().zip(&retry) {
-            let kind = orrery_core::job::JobKind::new(&job.kind)
-                .map_or("other", |kind| kind.metric_label());
-            record_outcome(kind, if *retried { "expired" } else { "failed" });
+        for (kind, status) in outcomes {
+            let kind =
+                orrery_core::job::JobKind::new(&kind).map_or("other", |kind| kind.metric_label());
+            record_outcome(
+                kind,
+                if status == "queued" {
+                    "expired"
+                } else {
+                    "failed"
+                },
+            );
         }
         Ok(expired.len())
     }

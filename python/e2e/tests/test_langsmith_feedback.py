@@ -82,7 +82,7 @@ def test_feedback_round_trips_through_both_paths(orrery_endpoint: str) -> None:
     assert second.score is True
     assert second.value == "yes"
     assert second.correction == {"answer": "4"}
-    assert second.trace_id is None
+    assert second.trace_id == run.trace_id
 
     listed = {f.id for f in client.list_feedback(run_ids=[run_id])}
     assert listed == {batched, direct}

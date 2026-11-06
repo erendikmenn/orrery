@@ -34,7 +34,7 @@ use super::{
     NewExample, StoredAttachment, attachments_column,
 };
 use crate::error::MetaError;
-use crate::json::object_without_nul;
+use crate::json::jsonb_object;
 use crate::rows::timestamp;
 
 /// The primary key of `examples`: an id taken in the workspace.
@@ -145,9 +145,20 @@ pub(super) async fn apply(
     scope: &WorkspaceScope,
     writes: Vec<DatasetWrite>,
 ) -> Result<Vec<WrittenVersion>, WriteError> {
+    let mut tx = pool.begin().await?;
+    let written = apply_with(&mut tx, scope, writes).await?;
+    tx.commit().await?;
+    Ok(written)
+}
+
+/// Applies within a caller-owned transaction; callers must roll it back on error.
+pub(super) async fn apply_with(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: &WorkspaceScope,
+    writes: Vec<DatasetWrite>,
+) -> Result<Vec<WrittenVersion>, WriteError> {
     let writes = merged(writes);
     check_shape(&writes)?;
-    let mut tx = pool.begin().await?;
     let mut dataset_ids: Vec<Uuid> = writes.iter().map(|w| w.dataset_id.as_uuid()).collect();
     dataset_ids.sort_unstable();
     let locked: Vec<(Uuid, i64)> = sqlx::query_as(
@@ -157,7 +168,7 @@ pub(super) async fn apply(
     )
     .bind(scope.workspace_id().as_uuid())
     .bind(&dataset_ids)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     let latest: HashMap<Uuid, i64> = locked.into_iter().collect();
     let mut written = Vec::with_capacity(writes.len());
@@ -165,9 +176,8 @@ pub(super) async fn apply(
         let Some(&version) = latest.get(&write.dataset_id.as_uuid()) else {
             return rejected(WriteRejection::DatasetNotFound(write.dataset_id));
         };
-        written.push(apply_one(&mut tx, scope, write, version + 1).await?);
+        written.push(apply_one(tx, scope, write, version + 1).await?);
     }
-    tx.commit().await?;
     Ok(written)
 }
 
@@ -371,31 +381,40 @@ impl RevisionArrays {
         self.outputs_refs.push(reference);
     }
 
-    fn create(&mut self, example: &NewExample) {
+    fn create(&mut self, example: &NewExample) -> Result<(), MetaError> {
         self.ids.push(example.id.as_uuid());
         let outputs = example.outputs.clone().map_or(Patch::Clear, Patch::Set);
         self.push_value(Some(&example.inputs), &outputs);
-        self.metadata
-            .push(Some(Json(object_without_nul(example.metadata.clone()))));
+        self.metadata.push(Some(Json(jsonb_object(
+            "metadata",
+            example.metadata.clone(),
+        )?)));
         self.splits.push(Some(Json(example.splits.clone())));
         self.source_runs
             .push(example.source_run_id.map(|id| id.as_uuid()));
         self.attachments
             .push(attachments_column(&example.attachments));
+        Ok(())
     }
 
-    fn update(&mut self, update: &ExampleUpdate, attachments: &BTreeMap<String, Attachment>) {
+    fn update(
+        &mut self,
+        update: &ExampleUpdate,
+        attachments: &BTreeMap<String, Attachment>,
+    ) -> Result<(), MetaError> {
         self.ids.push(update.id.as_uuid());
         self.push_value(update.inputs.as_ref(), &update.outputs);
         self.metadata.push(
             update
                 .metadata
                 .clone()
-                .map(|metadata| Json(object_without_nul(metadata))),
+                .map(|metadata| jsonb_object("metadata", metadata).map(Json))
+                .transpose()?,
         );
         self.splits.push(update.splits.clone().map(Json));
         self.source_runs.push(None);
         self.attachments.push(attachments_column(attachments));
+        Ok(())
     }
 }
 
@@ -473,14 +492,14 @@ async fn apply_one(
     if !plan.created.is_empty() {
         let mut rows = RevisionArrays::default();
         for example in &plan.created {
-            rows.create(example);
+            rows.create(example)?;
         }
         insert_created(tx, workspace, dataset, (version, created_at), &rows).await?;
     }
     if !plan.updated.is_empty() {
         let mut rows = RevisionArrays::default();
         for (update, attachments) in &plan.updated {
-            rows.update(update, attachments);
+            rows.update(update, attachments)?;
         }
         insert_updated(tx, workspace, dataset, (version, created_at), &rows).await?;
     }

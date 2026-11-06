@@ -51,9 +51,11 @@ pub struct ChatTarget {
     pub messages: Vec<MessageTemplate>,
     /// Sampling temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::json::deserialize_optional_f64")]
     pub temperature: Option<f64>,
     /// Nucleus sampling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::json::deserialize_optional_f64")]
     pub top_p: Option<f64>,
     /// The completion limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,6 +480,17 @@ mod tests {
         assert!(serde_json::from_value::<ExperimentTarget>(body.clone()).is_err());
         body.as_object_mut().unwrap().remove("response_format");
         assert!(serde_json::from_value::<ExperimentTarget>(body).is_ok());
+    }
+
+    #[test]
+    fn fractional_sampling_parameters_decode_through_tagged_targets() {
+        let body = format!(
+            r#"{{"kind":"chat_completion","provider_credential_id":"{}","model":"m","messages":[{{"role":"user","content":"q"}}],"temperature":0.25,"top_p":0.75}}"#,
+            CredentialId::new_v7()
+        );
+        let ExperimentTarget::ChatCompletion(target) = serde_json::from_str(&body).unwrap();
+        assert_eq!(target.temperature, Some(0.25));
+        assert_eq!(target.top_p, Some(0.75));
     }
 
     /// A change of a valid target that makes it invalid.

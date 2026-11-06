@@ -1,0 +1,65 @@
+{
+  "match": [
+    {
+      "pattern": "foo",
+      "text": "xfoobar",
+      "expected": true
+    },
+    {
+      "pattern": "^foo$",
+      "text": "xfoo",
+      "expected": false
+    },
+    {
+      "pattern": "^foo$",
+      "text": "foo\n",
+      "expected": false
+    },
+    {
+      "pattern": "(?m)^foo$",
+      "text": "x\nfoo\ny",
+      "expected": true
+    },
+    {
+      "pattern": "(?s)^a.b$",
+      "text": "a\nb",
+      "expected": true
+    },
+    {
+      "pattern": "^\\p{Greek}+$",
+      "text": "λΩ",
+      "expected": true
+    },
+    {
+      "pattern": "^\\w+$",
+      "text": "á",
+      "expected": true
+    },
+    {
+      "pattern": "(?i)^straße$",
+      "text": "STRASSE",
+      "expected": false
+    },
+    {
+      "pattern": "(?i)^k$",
+      "text": "K",
+      "expected": true
+    },
+    {
+      "pattern": "^a\\+b\\.c$",
+      "text": "a+b.c",
+      "expected": true
+    },
+    {
+      "pattern": "\\Afoo\\z",
+      "text": "foo\n",
+      "expected": false
+    }
+  ],
+  "reject": [
+    "a(?=b)",
+    "(?<=a)b",
+    "(a)\\1",
+    "(unclosed"
+  ]
+}

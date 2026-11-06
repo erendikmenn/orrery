@@ -1,0 +1,6 @@
+{
+  "expires": "2099-01-01",
+  "finding": "none",
+  "reason": "No finding is expected: B3-F004 (rules 10021 and 90004) is fixed, so any alert on these rules fails the lane as a new finding.",
+  "rules": []
+}

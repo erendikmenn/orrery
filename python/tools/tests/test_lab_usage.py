@@ -55,16 +55,6 @@ def test_usage_rejects_missing_negative_or_cyclic_counts(rows: list[dict[str, An
         module.leaf_usage(rows)
 
 
-def test_vercel_raw_usage_is_explicitly_distinct_from_normalized_usage() -> None:
-    rows = [row("x", None, None, None)]
-    rows[0]["attributes"] = {
-        "span": {"gen_ai.usage.input_tokens": 5, "gen_ai.usage.output_tokens": 2}
-    }
-    assert module.leaf_usage(rows, vercel=True) == (5, 2)
-    with pytest.raises(AssertionError, match="no usable"):
-        module.leaf_usage(rows)
-
-
 def test_usage_audit_rejects_provider_disagreement(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(module.api, "run", lambda *args: row("x", None, 7, 2))
     result = {

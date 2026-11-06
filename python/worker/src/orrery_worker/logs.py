@@ -4,7 +4,9 @@ Log records carry their context as ``extra`` fields; only the fields of
 :data:`FIELDS` are ever written (job ids, kinds, attempts, statuses), so
 a payload, a prompt, a completion or a key passed by mistake never reaches
 a log line. ``text`` writes ``key=value`` pairs after the message,
-``json`` one object per line.
+``json`` one object per line. Either way one event is one physical line:
+``text`` escapes control characters and line separators (CWE-117), since an
+error field can quote a remote answer.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 import sys
 
 FIELDS = (
@@ -29,6 +32,20 @@ FIELDS = (
 )
 
 
+_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_UNSAFE = re.compile("[\\\\\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _escape_character(match: re.Match[str]) -> str:
+    character = match.group()
+    return _ESCAPES.get(character) or f"\\u{ord(character):04x}"
+
+
+def _escaped(text: str) -> str:
+    """``text`` as part of one physical line, reversibly."""
+    return _UNSAFE.sub(_escape_character, text)
+
+
 def _fields(record: logging.LogRecord) -> dict[str, object]:
     return {name: getattr(record, name) for name in FIELDS if hasattr(record, name)}
 
@@ -38,9 +55,9 @@ class TextFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         time = datetime.datetime.fromtimestamp(record.created, datetime.UTC)
-        pairs = " ".join(f"{key}={value}" for key, value in _fields(record).items())
+        pairs = " ".join(f"{key}={_escaped(str(value))}" for key, value in _fields(record).items())
         line = f"{time.isoformat(timespec='milliseconds')} {record.levelname} {record.name}: "
-        return line + record.getMessage() + (f" {pairs}" if pairs else "")
+        return line + _escaped(record.getMessage()) + (f" {pairs}" if pairs else "")
 
 
 class JsonFormatter(logging.Formatter):

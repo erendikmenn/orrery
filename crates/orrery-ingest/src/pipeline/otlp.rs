@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use bytes::{Buf as _, Bytes};
 use futures_util::Stream;
 use orrery_blob::ArchiveProtocol;
-use orrery_core::ids::{EventId, ProjectId, WorkspaceScope};
+use orrery_core::ids::{EventId, ProjectId};
 use orrery_core::run::{EventSource, RunEvent, RunIdentity, event_time};
 use orrery_core::seq::SeqBlock;
 use prost::Message as _;
@@ -296,7 +296,10 @@ impl Inner {
             blocking(move || Ok(otlp_shape(&body, format))).await?
         };
         self.admit(&mut request, shape, value_bytes).await?;
-        let decoded = blocking(move || decode(&body, format)).await?;
+        let rules = request.mapping_rules;
+        let decoded =
+            blocking(move || crate::json::with_mapping_rules(rules, || decode(&body, format)))
+                .await?;
         let json_rejected: usize = decoded.json_rejected.iter().map(|r| r.count).sum();
         let total = decoded.spans.len() + json_rejected;
         if total == 0 {
@@ -352,12 +355,13 @@ impl Inner {
     /// Resolves each project a request's spans name once.
     async fn span_projects(
         &self,
-        scope: &WorkspaceScope,
-        header: Option<&str>,
+        request: &InFlight,
         spans: &[Result<NormalizedSpan, RejectedSpan>],
     ) -> Result<Vec<Result<ProjectId, RejectReason>>, IngestError> {
+        let scope = &request.scope;
+        let header = request.project_hint.as_deref();
         let mut by_id: HashMap<ProjectId, bool> = HashMap::new();
-        let mut by_name: HashMap<String, ProjectId> = HashMap::new();
+        let mut by_name: HashMap<String, Result<ProjectId, RejectReason>> = HashMap::new();
         let mut resolved = Vec::with_capacity(spans.len());
         for span in spans {
             let Ok(span) = span else {
@@ -392,11 +396,11 @@ impl Inner {
             let id = if let Some(id) = by_name.get(name) {
                 *id
             } else {
-                let id = self.projects.by_name(scope, name).await?;
+                let id = self.named_project(request, name).await?;
                 by_name.insert(name.to_owned(), id);
                 id
             };
-            resolved.push(Ok(id));
+            resolved.push(id);
         }
         Ok(resolved)
     }
@@ -408,9 +412,7 @@ impl Inner {
         seq: SeqBlock,
         spans: Vec<Result<NormalizedSpan, RejectedSpan>>,
     ) -> Result<Vec<Placed>, IngestError> {
-        let projects = self
-            .span_projects(&request.scope, request.project_hint.as_deref(), &spans)
-            .await?;
+        let projects = self.span_projects(request, &spans).await?;
         let earliest = request
             .received_at
             .saturating_sub(self.config.max_start_age);

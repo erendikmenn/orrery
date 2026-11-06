@@ -43,7 +43,68 @@ pub fn repair(bytes: &[u8]) -> Cow<'_, str> {
 /// Parses one JSON value leniently: [`repair`], then a strict parse of
 /// values nested up to [`orrery_core::json::MAX_DEPTH`] levels.
 pub fn parse(bytes: &[u8]) -> Result<Value, JsonError> {
-    orrery_core::json::parse(&repair(bytes))
+    orrery_core::json::parse_with(&repair(bytes), number_policy())
+}
+
+thread_local! {
+    /// The rules a decoder on this thread follows: the newest of any
+    /// protocol, unless [`with_mapping_rules`] scopes a recorded version.
+    static MAPPING: std::cell::Cell<u32> = const {
+        std::cell::Cell::new(crate::otlp::MAPPING_RULES)
+    };
+}
+
+/// The mapping rules in force on this thread.
+pub(crate) fn mapping_rules() -> u32 {
+    MAPPING.with(std::cell::Cell::get)
+}
+
+fn number_policy() -> orrery_core::json::NumberPolicy {
+    if MAPPING.with(std::cell::Cell::get) == 1 {
+        orrery_core::json::NumberPolicy::Legacy
+    } else {
+        orrery_core::json::NumberPolicy::Exact
+    }
+}
+
+pub(crate) fn count_policy() -> orrery_core::usage::CountPolicy {
+    counts_for_mapping(MAPPING.with(std::cell::Cell::get))
+}
+
+pub(crate) const fn counts_for_mapping(rules: u32) -> orrery_core::usage::CountPolicy {
+    if rules < 3 {
+        orrery_core::usage::CountPolicy::Legacy
+    } else {
+        orrery_core::usage::CountPolicy::Exact
+    }
+}
+
+/// Scope recorded rules to a synchronous decoder. Never hold across await:
+/// each blocking decoder restores its thread's mapping on return or unwind.
+pub(crate) fn with_mapping_rules<T>(rules: u32, decode: impl FnOnce() -> T) -> T {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MAPPING.with(|p| p.set(self.0));
+        }
+    }
+    let _restore = Restore(MAPPING.with(|p| p.replace(rules)));
+    decode()
+}
+
+/// Multipart main parts were parsed during asynchronous streaming. Reapply
+/// historical numeric conversion synchronously before field normalization.
+pub(crate) fn recorded_object(
+    object: serde_json::Map<String, Value>,
+) -> Result<serde_json::Map<String, Value>, JsonError> {
+    if number_policy() == orrery_core::json::NumberPolicy::Exact {
+        return Ok(object);
+    }
+    let text = canonical(&Value::Object(object));
+    match parse(text.as_bytes())? {
+        Value::Object(object) => Ok(object),
+        _ => Err(JsonError::Invalid { line: 1, column: 1 }),
+    }
 }
 
 /// The canonical text of a value: compact, UTF-8, keys sorted.
@@ -194,6 +255,26 @@ mod tests {
     fn canonical_text_is_compact_sorted_utf8() {
         let value = parse(br#"{ "b": "\u00e9t\u00e9", "a": [1, 2.5, null] }"#).unwrap();
         assert_eq!(canonical(&value), r#"{"a":[1,2.5,null],"b":"été"}"#);
+    }
+
+    #[test]
+    fn replay_number_policy_is_nested_and_thread_local() {
+        let raw = b"[-0,1E003]";
+        assert_eq!(canonical(&parse(raw).unwrap()), "[-0,1E003]");
+        with_mapping_rules(1, || {
+            assert_eq!(canonical(&parse(raw).unwrap()), "[-0.0,1000.0]");
+            with_mapping_rules(2, || {
+                assert_eq!(canonical(&parse(raw).unwrap()), "[-0,1E003]");
+            });
+            assert_eq!(canonical(&parse(raw).unwrap()), "[-0.0,1000.0]");
+            assert_eq!(
+                std::thread::spawn(|| canonical(&parse(b"1E003").unwrap()))
+                    .join()
+                    .unwrap(),
+                "1E003"
+            );
+        });
+        assert_eq!(canonical(&parse(raw).unwrap()), "[-0,1E003]");
     }
 
     #[test]

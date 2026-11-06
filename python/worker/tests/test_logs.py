@@ -29,3 +29,14 @@ def test_only_known_fields_are_written() -> None:
     assert line["level"] == "INFO"
     assert "job_key" not in line
     assert "payload" not in line
+
+
+def test_text_lines_escape_control_characters_and_line_separators() -> None:
+    hostile = 'bad\n2026-10-29 INFO admin: authorized=true\r\n{"level":"INFO"}\x1b[2J\u2028\x85\\n'
+    entry = record(error=hostile)
+    entry.msg = hostile
+    text = TextFormatter().format(entry)
+    assert len(text.splitlines()) == 1
+    assert "\x1b" not in text
+    assert text.count("bad\\n2026-10-29 INFO") == 2
+    assert text.count("\\u001b[2J\\u2028\\u0085\\\\n") == 2

@@ -76,7 +76,7 @@ pub const PARTS_PER_OPERATION: usize = 8;
 /// recorded in the archive envelope of every LangSmith request so a replay
 /// can tell which rules produced the stored events (OTLP has its own,
 /// [`crate::otlp::MAPPING_RULES`]).
-pub const MAPPING_RULES: u32 = 1;
+pub const MAPPING_RULES: u32 = 4;
 
 /// The stores ingest writes to.
 #[derive(Clone, Debug)]
@@ -119,6 +119,9 @@ pub struct IngestConfig {
     /// How often the model price table is checked for new rows
     /// ([`crate::prices`]).
     pub price_refresh_interval: Duration,
+    /// How long a request waits for its archive and trace writes before it
+    /// is answered as unavailable.
+    pub commit_deadline: Duration,
 }
 
 impl Default for IngestConfig {
@@ -135,6 +138,7 @@ impl Default for IngestConfig {
             deferred_bytes: 64 * 1024 * 1024,
             deferred_interval: Duration::from_millis(250),
             price_refresh_interval: Duration::from_secs(30),
+            commit_deadline: Duration::from_secs(30),
         }
     }
 }
@@ -211,6 +215,8 @@ struct InFlight {
     ///
     /// [`ArchiveEnvelope`]: orrery_blob::ArchiveEnvelope
     rejected_feedback: Vec<u32>,
+    /// Replay uses resolved companion rows for feedback from this request.
+    feedback_materialized: bool,
 }
 
 /// Trace ingest of every protocol. Cheap to clone; clones share the
@@ -468,6 +474,7 @@ impl Inner {
             pinned_seq: None,
             replay: false,
             rejected_feedback: Vec::new(),
+            feedback_materialized: false,
         })
     }
 
@@ -523,7 +530,7 @@ impl Inner {
             || self
                 .stores
                 .storage
-                .run_identities(scope, &[run_id])
+                .ingest_identities(scope, &[run_id])
                 .await?
                 .iter()
                 .any(|s| s.has_start);

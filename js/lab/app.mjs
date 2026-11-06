@@ -51,8 +51,14 @@ for (const span of spans) {
   assert.equal(run.name, span.name);
   assert.equal(run.parent_run_id, span.parentSpanContext ? id(span.parentSpanContext) : null);
   assertAttributes(run.attributes.span, span.attributes);
+  if (/\.do(Generate|Stream)$/.test(span.name)) {
+    assert.equal(run.run_type, 'llm', span.name);
+    assert.equal(run.prompt_tokens, span.attributes['gen_ai.usage.input_tokens'], span.name);
+    assert.equal(run.completion_tokens, span.attributes['gen_ai.usage.output_tokens'], span.name);
+    assert.ok(run.inputs.value.messages.length > 0 && run.outputs.value.output, span.name);
+  }
   runs.push({ id: run.id, parent_run_id: run.parent_run_id, run_type: run.run_type, error: !!run.error });
 }
 assert.equal(attempts.length, 0);
 await provider.shutdown();
-writeFileSync(process.env.ORRERY_LAB_RESULT, JSON.stringify({ app: 'vercel', project, case: fixture, answer, runs, egress_attempts: attempts, usage: [plain.usage, streamedUsage], mapping: 'Native ai.* attributes are preserved; portable normalized fields are checked by the Python GenAI apps.' }));
+writeFileSync(process.env.ORRERY_LAB_RESULT, JSON.stringify({ app: 'vercel', project, case: fixture, answer, runs, egress_attempts: attempts, usage: [plain.usage, streamedUsage], mapping: 'Native ai.* attributes are preserved and normalized by the OTLP mapping rules.' }));

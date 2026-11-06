@@ -117,6 +117,8 @@ pub struct ArchiveEnvelope {
     /// tell (a key's feedback config at the time), sorted: replay refuses
     /// the same ones.
     pub rejected_feedback: Vec<u32>,
+    /// Feedback is archived as resolved companion rows; raw replay skips it.
+    pub feedback_materialized: bool,
 }
 
 /// `positions` as a bitmap (bit `i % 8` of byte `i / 8` set for position
@@ -169,6 +171,13 @@ struct WireEnvelope {
     mapping_rules: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rejected_feedback: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    feedback_materialized: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicate takes a reference.
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl ArchiveEnvelope {
@@ -189,6 +198,7 @@ impl ArchiveEnvelope {
             seq_count: self.seq_count,
             mapping_rules: self.mapping_rules,
             rejected_feedback: encode_positions(&self.rejected_feedback),
+            feedback_materialized: self.feedback_materialized,
         };
         let json =
             serde_json::to_vec(&wire).map_err(|_| BlobError::Internal("envelope encoding"))?;
@@ -225,6 +235,7 @@ impl ArchiveEnvelope {
             seq_count: wire.seq_count,
             mapping_rules: wire.mapping_rules,
             rejected_feedback,
+            feedback_materialized: wire.feedback_materialized,
         })
     }
 }
@@ -355,6 +366,7 @@ mod tests {
             seq_count: 42,
             mapping_rules: 1,
             rejected_feedback: Vec::new(),
+            feedback_materialized: false,
         }
     }
 
@@ -395,6 +407,7 @@ mod tests {
         let all: Vec<u32> = (0..100_000).collect();
         let envelope = ArchiveEnvelope {
             rejected_feedback: all.clone(),
+            feedback_materialized: false,
             ..envelope(WorkspaceId::new_v7(), ArchiveProtocol::LangsmithMultipart)
         };
         let json = envelope.to_json().unwrap();
@@ -424,6 +437,7 @@ mod tests {
             ArchiveRecord {
                 envelope: ArchiveEnvelope {
                     rejected_feedback: vec![0, 7, 8, 99_999],
+                    feedback_materialized: false,
                     ..envelope(workspace, ArchiveProtocol::LangsmithMultipart)
                 },
                 body: Bytes::new(),
@@ -443,6 +457,20 @@ mod tests {
             decode(&encode(&[], 3).unwrap(), workspace)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn materialized_feedback_marker_is_optional_and_round_trips() {
+        let workspace = WorkspaceId::new_v7();
+        let mut original = envelope(workspace, ArchiveProtocol::LangsmithFeedback);
+        let legacy = original.to_json().unwrap();
+        assert!(!String::from_utf8_lossy(&legacy).contains("feedback_materialized"));
+        assert_eq!(ArchiveEnvelope::from_json(&legacy).unwrap(), original);
+        original.feedback_materialized = true;
+        assert_eq!(
+            ArchiveEnvelope::from_json(&original.to_json().unwrap()).unwrap(),
+            original
         );
     }
 

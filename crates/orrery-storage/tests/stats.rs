@@ -90,6 +90,47 @@ fn root_with_llm(
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn token_sums_saturate_instead_of_wrapping() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let mut events = Vec::new();
+    for (start, tokens) in [(0, u64::MAX), (60, u64::MAX), (120, u64::MAX), (180, 3_103)] {
+        let mut run = root_with_llm(scope, start, Some(100), false, None);
+        for event in &mut run {
+            if event.fields.run_type.is_some() && event.fields.parent_run_id.is_some() {
+                event.fields.tokens = TokenUsage {
+                    prompt_tokens: Some(tokens),
+                    completion_tokens: Some(1),
+                    total_tokens: Some(tokens),
+                };
+            }
+        }
+        events.extend(run);
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let query = StatsQuery {
+        from: at(0),
+        to: at(3_600),
+        interval: StatsInterval::OneHour,
+        root_only: true,
+    };
+    let stats = db
+        .storage
+        .project_stats(&scope, project(), &query)
+        .await
+        .unwrap();
+    assert_eq!(stats.totals.prompt_tokens, u64::MAX);
+    assert_eq!(stats.totals.total_tokens, u64::MAX);
+    assert_eq!(stats.totals.completion_tokens, 4);
+    assert_eq!(stats.buckets[0].prompt_tokens, u64::MAX);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 #[allow(clippy::too_many_lines)]
 async fn stats_bucket_counts_latencies_and_model_usage() {
     let db = TestDb::new().await;

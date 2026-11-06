@@ -63,16 +63,13 @@ inputs/outputs with `/api/v1/runs/{id}`. OTel producers retain the actual SDK
 spans independently of export, then compare IDs, parents, names, attributes,
 normalized content and emitted token counts. A second audit compares stored leaf-token totals directly with
 the gateway's independent provider usage, excluding ancestor rollups and nested
-framework wrappers. For Vercel, that audit explicitly uses preserved GenAI
-attributes because normalized fields are absent. Their trace skeletons must contain
+framework wrappers. Their trace skeletons must contain
 exactly the producer's IDs. Negative unit cases prove that corrupted content,
 parent links, token counts, missing errors and extra tree entries raise alarms.
 
-Vercel's native `ai.*` payloads are checked for preservation. Its emitted
-`gen_ai.usage.*` attributes are also retained, but without an operation name its
-runs currently classify as `chain`; this lab does **not** claim normalized
-Vercel input/output or LLM-token-total parity. Fractional timing attributes
-allow four machine epsilons of JSON round-trip error. Integer counts, strings,
+Vercel's native `ai.*` attributes are checked for preservation, and its model
+calls for their normalized type, tokens and content (OTLP mapping rules 5).
+Fractional timing attributes allow four machine epsilons of JSON round-trip error. Integer counts, strings,
 arrays and attribute names remain exact.
 
 The gateway sends genuine streamed provider requests and forwards their SSE

@@ -164,8 +164,39 @@ pub struct StoredIdentity {
     pub identity: RunIdentity,
     /// A start (LangSmith create) was received for it.
     pub has_start: bool,
+    /// Latest receive time of this immutable identity.
+    pub last_received_at: Timestamp,
     /// The merged `dotted_order`, when one is stored (LangSmith runs).
     pub dotted_order: Option<String>,
+}
+
+impl StoredIdentity {
+    /// The identity reads by run id show of each run in `identities`: the
+    /// one [`orrery_core::run::identity_preference`] selects (a run id
+    /// stored under conflicting identities is a producer error).
+    pub fn selected(identities: Vec<Self>) -> HashMap<RunId, Self> {
+        let rank = |stored: &Self| {
+            let id = stored.identity;
+            orrery_core::run::identity_preference(
+                id.project_id,
+                id.trace_id,
+                id.run_id,
+                id.start_time,
+                stored.has_start,
+                stored.last_received_at,
+            )
+        };
+        let mut found: HashMap<RunId, Self> = HashMap::new();
+        for stored in identities {
+            if found
+                .get(&stored.identity.run_id)
+                .is_none_or(|kept| rank(&stored) > rank(kept))
+            {
+                found.insert(stored.identity.run_id, stored);
+            }
+        }
+        found
+    }
 }
 
 /// Trace storage: run events, merged runs, traces, threads, stats and
@@ -309,6 +340,15 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
     /// updates that omit their identity, to place a child that names only
     /// its parent, and to detect duplicate creates.
     async fn run_identities(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<StoredIdentity>, StorageError>;
+
+    /// [`Storage::run_identities`] for a write: a request being
+    /// acknowledged waits as long as for its writes, not the user-read
+    /// deadline, which would turn a busy store into failed ingest.
+    async fn ingest_identities(
         &self,
         scope: &WorkspaceScope,
         run_ids: &[RunId],

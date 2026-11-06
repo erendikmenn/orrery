@@ -1,0 +1,27 @@
+schema_version = 1
+id = "C-CLK-05"
+description = "T3: `api` process 10 min ahead of another `api` process"
+expected_behavior = "signed attachment URLs minted on one and verified on the other expire early or late by the skew (`crates/orrery-blob/src/signed_url.rs`); API key `expires_at` decided differently per process"
+topology = "not implemented; scenario description records required topology"
+coverage = "single-create durability and archive audit; specialized scenario assertions remain in coverage gaps"
+recovery_deadline_s = 30
+# RB gives 30 s for C-CH-01/02; other rows lack a numeric bound.
+# Those use a provisional 30 s harness bound, not a new product contract.
+deadline_source = "RB C-CH-01/02 or provisional harness policy"
+expected_client_statuses = [202, 409, 429, 503]
+transport_errors_allowed = false
+blocked_reason = "Missing two API processes with independently controlled clocks and signed-URL/key expiry fixture."
+
+[load]
+kind = "single"
+rate = 5
+concurrency = 32
+
+[schedule]
+after_s = 5
+fault_s = 20
+recovery_load_s = 35
+
+[fault]
+action = "blocked"
+service = "none"

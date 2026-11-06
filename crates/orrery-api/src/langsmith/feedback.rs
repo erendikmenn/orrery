@@ -19,6 +19,7 @@ use axum::response::{IntoResponse as _, Response};
 use orrery_core::error::{ErrorCode, HasErrorCode as _};
 use orrery_core::feedback::{Feedback, FeedbackQuery, FeedbackSourceType};
 use orrery_core::ids::{FeedbackId, ProjectId, RunId};
+use orrery_core::json::set_exact;
 use orrery_ingest::feedback::{FeedbackError, FeedbackRequest, MAX_FEEDBACK_BODY};
 use serde_json::{Value, json};
 
@@ -32,7 +33,7 @@ pub const MAX_FEEDBACK_PAGE: u32 = 100;
 
 /// The LangSmith `Feedback` of a stored entry.
 pub fn feedback_json(feedback: &Feedback) -> Value {
-    json!({
+    let mut answer = json!({
         "id": feedback.id,
         "created_at": feedback.created_at,
         "modified_at": feedback.modified_at,
@@ -40,12 +41,9 @@ pub fn feedback_json(feedback: &Feedback) -> Value {
         "trace_id": feedback.trace_id,
         "key": feedback.key,
         "score": feedback.score,
-        "value": feedback.value,
         "comment": feedback.comment,
-        "correction": feedback.correction,
         "feedback_source": {
             "type": feedback.source_type.as_str(),
-            "metadata": feedback.source_metadata.clone().unwrap_or_else(|| json!({})),
             "user_id": feedback.source_user_id,
             "user_name": feedback.source_user_name,
         },
@@ -53,8 +51,16 @@ pub fn feedback_json(feedback: &Feedback) -> Value {
         "start_time": feedback.run_start_time,
         "comparative_experiment_id": feedback.comparative_experiment_id,
         "feedback_group_id": feedback.feedback_group_id,
-        "extra": feedback.extra,
-    })
+    });
+    set_exact(&mut answer, "value", feedback.value.as_ref());
+    set_exact(&mut answer, "correction", feedback.correction.as_ref());
+    set_exact(&mut answer, "extra", feedback.extra.as_ref());
+    if let Some(source) = answer.get_mut("feedback_source") {
+        let no_metadata = json!({});
+        let metadata = feedback.source_metadata.as_ref().unwrap_or(&no_metadata);
+        set_exact(source, "metadata", Some(metadata));
+    }
+    answer
 }
 
 /// The error answer of a failed change.

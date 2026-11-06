@@ -5,13 +5,38 @@
 //! (project `extra`, dataset and example metadata) have NUL replaced by
 //! U+FFFD, in strings and object keys alike
 //! (`docs/contracts/data-model.md` section 12).
+//!
+//! `jsonb` numbers are Postgres `numeric`: exponents are expanded to digits,
+//! so a token of a few bytes can become megabytes in every read, and it
+//! rejects others outright. These columns hold structural JSON (ADR 0024),
+//! so numbers bound for them are binary64, as they were before payloads kept
+//! their tokens; [`jsonb_value`] and [`jsonb_object`] refuse the others.
 
 use serde_json::{Map, Value};
 
+use crate::MetaError;
+
 const REPLACEMENT: &str = "\u{FFFD}";
 
+/// `value` as `field` of a `jsonb` column stores it.
+pub(crate) fn jsonb_value(field: &'static str, value: Value) -> Result<Value, MetaError> {
+    orrery_core::json::binary64_numbers(without_nul(value))
+        .ok_or(MetaError::NumberOutOfRange { field })
+}
+
+/// `map` as `field` of a `jsonb` column stores it.
+pub(crate) fn jsonb_object(
+    field: &'static str,
+    map: Map<String, Value>,
+) -> Result<Map<String, Value>, MetaError> {
+    match jsonb_value(field, Value::Object(map))? {
+        Value::Object(map) => Ok(map),
+        _ => Err(MetaError::Corrupt("a JSON object changed its type")),
+    }
+}
+
 /// `value` with every NUL character replaced by U+FFFD.
-pub(crate) fn without_nul(value: Value) -> Value {
+fn without_nul(value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(replace_nul(text)),
         Value::Array(items) => Value::Array(items.into_iter().map(without_nul).collect()),
@@ -21,7 +46,7 @@ pub(crate) fn without_nul(value: Value) -> Value {
 }
 
 /// `map` with every NUL character replaced by U+FFFD.
-pub(crate) fn object_without_nul(map: Map<String, Value>) -> Map<String, Value> {
+fn object_without_nul(map: Map<String, Value>) -> Map<String, Value> {
     map.into_iter()
         .map(|(key, value)| (replace_nul(key), without_nul(value)))
         .collect()

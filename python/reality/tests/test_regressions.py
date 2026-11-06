@@ -1,7 +1,8 @@
 """Product divergences real traffic found, kept red until the product changes.
 
 These need a running orrery (`just e2e`, or ORRERY_E2E_ENDPOINT). Strict xfail
-means a fix turns the test into a failure until its marker is removed.
+means a fix turns the test into a failure until its marker is removed, and the
+test then stays here as an ordinary regression.
 """
 
 import json
@@ -23,7 +24,6 @@ def endpoint() -> str:
 
 
 @pytest.mark.e2e
-@pytest.mark.xfail(strict=True, reason="RL-001: payload numbers are not kept exactly")
 def test_a_json_number_in_a_payload_keeps_its_value(endpoint: str) -> None:
     """data-model 4.1 and oracle G1: decoded numbers keep their exact wire spelling."""
     number = "0.018424799999999998"

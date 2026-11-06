@@ -1,4 +1,4 @@
-//! Ingest counters, for logs, tests and (later) the metrics endpoint
+//! Ingest counters, for logs, tests and the metrics endpoint
 //! (`docs/architecture.md` section 15): operations accepted and dropped
 //! (`orrery_ingest_rejected_operations_total{reason}`), duplicate creates,
 //! updates deferred until their run is known, and those written to the
@@ -82,6 +82,9 @@ impl IngestCounters {
     pub(crate) fn unresolved_project(&self, n: usize) {
         self.unresolved_project
             .fetch_add(n as u64, Ordering::Relaxed);
+        orrery_core::metrics::metrics()
+            .ingest_unresolved_project
+            .inc_by(n as u64);
     }
 
     pub(crate) fn feedback(&self, n: usize) {

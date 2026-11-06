@@ -934,12 +934,18 @@ const NEEDLE: &str = "lowerUTF8(replaceAll(replaceAll({q:String}, 'İ', 'I'), '�
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+#[allow(
+    clippy::invisible_characters,
+    clippy::unicode_not_nfc,
+    clippy::too_many_lines
+)]
 async fn full_text_search_is_case_insensitive_and_uses_the_index() {
     let db = TestDb::new().await;
     let ws = Uuid::new_v4();
     let english = Uuid::new_v4();
     let turkish = Uuid::new_v4();
     let german = Uuid::new_v4();
+    let unicode = Uuid::new_v4();
 
     db.insert_events(&[
         ev(ws, english, "end", START, 1).set("outputs", r#"{"text":"The Quick brown Fox"}"#),
@@ -948,6 +954,10 @@ async fn full_text_search_is_case_insensitive_and_uses_the_index() {
             r#"{"q":"Müşteri ŞİKAYET raporu: İSTANBUL ÇALIŞMA, ışık"}"#,
         ),
         ev(ws, german, "end", START, 3).set("outputs", r#"{"text":"ÜBER die Straße"}"#),
+        ev(ws, unicode, "end", START, 4).set(
+            "outputs",
+            r#"{"text":"A_b9!x–y x y 中文 😀 á Straße İı 👩‍💻 café"}"#,
+        ),
     ])
     .await;
     let name = |id: Uuid| {
@@ -955,13 +965,15 @@ async fn full_text_search_is_case_insensitive_and_uses_the_index() {
             "english"
         } else if id == turkish {
             "turkish"
-        } else {
+        } else if id == german {
             "german"
+        } else {
+            "unicode"
         }
     };
 
     // (needles, runs that contain all of them)
-    let cases: [(&str, &[Uuid]); 9] = [
+    let cases: [(&str, &[Uuid]); 29] = [
         ("quick fox", &[english]),
         ("QUICK FOX", &[english]),
         ("MÜŞTERİ şikayet", &[turkish]),
@@ -971,6 +983,26 @@ async fn full_text_search_is_case_insensitive_and_uses_the_index() {
         ("IŞIK", &[turkish]),
         ("über STRASSE", &[]),
         ("über straße", &[german]),
+        ("a", &[unicode]),
+        ("b9", &[unicode]),
+        ("a_b9", &[unicode]),
+        ("b", &[]),
+        ("x", &[]),
+        ("x y", &[]),
+        ("x–y", &[unicode]),
+        ("x y", &[unicode]),
+        ("中文", &[unicode]),
+        ("中", &[]),
+        ("😀", &[unicode]),
+        ("👩‍💻", &[unicode]),
+        ("👩", &[]),
+        ("á", &[unicode]),
+        ("á", &[]),
+        ("straße", &[german, unicode]),
+        ("strasse", &[]),
+        ("İI", &[unicode]),
+        ("café", &[unicode]),
+        ("cafe", &[]),
     ];
     for (needles, expected) in cases {
         let mut expected: Vec<&str> = expected.iter().map(|id| name(*id)).collect();

@@ -304,7 +304,7 @@ async fn deleting_a_rule_does_not_transfer_its_jobs_to_the_experiment_runner() {
     tx.commit().await.unwrap();
     assert_eq!(
         q.get(&scope, id).await.unwrap().unwrap().status,
-        JobStatus::Queued
+        JobStatus::Cancelled
     );
     db.drop().await;
 }

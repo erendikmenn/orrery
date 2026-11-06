@@ -260,10 +260,25 @@ async fn job_keys_act_only_within_their_grants_and_lease() {
         format!("/api/v1/datasets/{dataset}"),
         "/api/v1/api-keys".to_owned(),
         format!("/langsmith/runs/{run}"),
+        "/langsmith/sessions".to_owned(),
+        "/langsmith/datasets".to_owned(),
+        "/langsmith/examples".to_owned(),
+        "/langsmith/feedback".to_owned(),
     ] {
         let answer = get(uri.clone()).await;
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{uri}");
     }
+    let denied_query = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/runs/query",
+            Some(&key),
+            Some(&json!({"id": [run]})),
+        ),
+    )
+    .await;
+    assert_eq!(denied_query.status, StatusCode::FORBIDDEN);
     // In its own workspace only.
     let mut other_workspace = request(
         Method::GET,

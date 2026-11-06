@@ -16,7 +16,7 @@ known-first-party = ["orrery_worker", "orrery_e2e", "orrery_oracle", "orrery_rea
 # End-to-end tests need a running orrery and are deselected by default;
 # `scripts/e2e.sh` (or `just e2e`) starts one and runs `pytest -m e2e`.
 addopts = ["--import-mode=importlib", "--strict-markers", "-m", "not e2e"]
-testpaths = ["worker/tests", "e2e/tests", "tools/tests", "oracle/tests", "reality/tests"]
+testpaths = ["worker/tests", "e2e/tests", "tools/tests", "oracle/tests", "reality/tests", "security"]
 markers = [
     "e2e: needs a running orrery (run with `just e2e`)",
     "oracle: independent contract-model checks",
@@ -32,7 +32,7 @@ filterwarnings = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["worker/src", "e2e/src", "tools", "oracle/src", "reality/src"]
+files = ["worker/src", "e2e/src", "tools", "oracle/src", "reality/src", "security"]
 
 [dependency-groups]
 dev = [

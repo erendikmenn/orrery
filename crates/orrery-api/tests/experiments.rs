@@ -819,6 +819,72 @@ async fn deeply_nested_feedback_reads_back_everywhere() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn progress_reports_the_items_a_deleted_dataset_left_without_a_job() {
+    let f = Fixture::new().await;
+    let state = f
+        .state(orrery_api::ApiConfig::default())
+        .with_byok(support::local_byok());
+    let queue = state.queue().clone();
+    let router = orrery_api::router(state);
+    let (dataset_id, _) = dataset(&f, &router, &[3]).await;
+    let credential = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/provider-credentials",
+        Some(&json!({
+            "name":"stopped-provider", "base_url":"http://127.0.0.1:9/v1", "api_key":"sk-fake-stop"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let target = json!({"kind":"chat_completion", "provider_credential_id":credential["id"], "model":"fake",
+        "messages":[{"role":"user", "content":"{{inputs.q}}"}]});
+    let created = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments",
+        Some(&json!({"dataset_id":dataset_id, "name":"stopped", "target":target, "max_concurrency":1})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(created["progress"]["stop_reason"], Value::Null);
+    let id = created["id"].as_str().unwrap().to_owned();
+    let planned = created["progress"]["planned_runs"].as_u64().unwrap();
+    assert!(planned > 1);
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/datasets/{dataset_id}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    orrery_eval::runner::ExperimentRunner::new(f.pg.meta.clone(), queue)
+        .tick()
+        .await
+        .unwrap();
+    let read = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/experiments/{id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let progress = &read["progress"];
+    assert_eq!(progress["state"], "finished", "{progress}");
+    assert_eq!(progress["stop_reason"], "dataset_deleted");
+    assert_eq!(progress["pending_runs"], 0);
+    assert_eq!(progress["targets"]["failed"], planned);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn native_runner_validates_references_and_isolates_its_lifecycle_by_workspace() {
     let f = Fixture::new().await;
     let router = orrery_api::router(
@@ -974,5 +1040,96 @@ async fn native_runner_validates_references_and_isolates_its_lifecycle_by_worksp
         StatusCode::CONFLICT,
     )
     .await;
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim051_status_thresholds_are_derived_through_the_api() {
+    use orrery_core::ids::{EventId, ProjectId, RequestId, TraceId};
+    use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity};
+    use orrery_core::time::Timestamp;
+    use orrery_storage::{Storage, WriteBatch};
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (dataset_id, _) = dataset(&f, &router, &[1]).await;
+    for (open, boundary) in [(false, 300), (true, 3600)] {
+        for delta in [-1, 0, 1] {
+            let name = format!("status-{open}-{delta}");
+            let id = experiment(&f, &router, &name, &dataset_id, json!({})).await;
+            let project: ProjectId = id.parse().unwrap();
+            // Explicit historical fixture timestamps; no process/DB clock is changed.
+            sqlx::query(
+                "UPDATE projects SET created_at = now() - interval '2 hours' WHERE id = $1",
+            )
+            .bind(project.as_uuid())
+            .execute(f.pg.meta.pool())
+            .await
+            .unwrap();
+            let received = Timestamp::now().saturating_add_micros(-(boundary + delta) * 1_000_000);
+            let run = RunId::new_v7();
+            let event = RunEvent {
+                identity: RunIdentity {
+                    workspace_id: f.scope.workspace_id(),
+                    project_id: project,
+                    run_id: run,
+                    trace_id: TraceId::from_uuid(run.as_uuid()),
+                    start_time: received,
+                },
+                event_id: EventId::derive(RequestId::new_v7(), 0),
+                request_id: RequestId::new_v7(),
+                seq: 1,
+                kind: EventKind::Start,
+                event_time: received,
+                received_at: received,
+                source: EventSource::Langsmith,
+                fields: RunFields {
+                    name: Some(name),
+                    end_time: (!open).then_some(received),
+                    ..RunFields::default()
+                },
+            };
+            f.ch.storage
+                .write(WriteBatch::of_events(f.scope, vec![event]))
+                .await
+                .unwrap();
+            let before: String =
+                sqlx::query_scalar("SELECT row_to_json(p)::text FROM projects p WHERE id = $1")
+                    .bind(project.as_uuid())
+                    .fetch_one(f.pg.meta.pool())
+                    .await
+                    .unwrap();
+            let read = call(
+                &f,
+                &router,
+                Method::GET,
+                &format!("/api/v1/experiments/{id}"),
+                None,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(
+                read["status"],
+                if delta < 0 { "running" } else { "finished" }
+            );
+            let after: String =
+                sqlx::query_scalar("SELECT row_to_json(p)::text FROM projects p WHERE id = $1")
+                    .bind(project.as_uuid())
+                    .fetch_one(f.pg.meta.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(before, after);
+            assert_eq!(
+                f.ch.storage
+                    .get_run(&f.scope, run, None)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .summary
+                    .event_count,
+                1
+            );
+        }
+    }
     f.drop().await;
 }

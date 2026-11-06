@@ -66,6 +66,12 @@ def test_readback_requires_matching_identity(monkeypatch: pytest.MonkeyPatch) ->
     result = conservation.check_runs([present, wrong, absent], 30001, 0.05)
     assert result["readable"] == 1
     assert set(result["lost_acknowledged_runs"]) == {wrong, absent}
+    assert result["unattempted_runs"] == []
+    # Expiring before any read is incomplete measurement, not observed loss.
+    result = conservation.check_runs([present], 30001, 0)
+    assert result["lost_acknowledged_runs"] == []
+    assert result["unattempted_runs"] == [present]
+    assert result["readable"] == 0
 
 
 def test_canary_uses_the_contract_route_and_checks_known_output(
@@ -167,3 +173,11 @@ def test_cleanup_requires_no_project_resources(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(stack, "command", lambda _args: "remaining-id")
     with pytest.raises(RuntimeError, match="still owns"):
         stack.assert_empty()
+
+
+def test_diagnostic_evidence_never_contains_arbitrary_log_values() -> None:
+    synthetic = "SYNTHETIC_PRIVATE_LOG_VALUE"
+    result = probes.diagnostic_markers("Postgres error: SSLRequest " + synthetic)
+    assert result["Postgres error:"] == 1
+    assert result["SSLRequest"] == 1
+    assert synthetic not in json.dumps(result)

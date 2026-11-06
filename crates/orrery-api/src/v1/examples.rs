@@ -140,12 +140,14 @@ pub async fn list(
         )
         .await?;
     let items = examples_json(&state, &scope, page.items).await?;
-    Ok(Json(json!({
-        "items": items,
+    let mut body = json!({
         "version": version.version,
         "next_cursor": page.next_cursor,
-    }))
-    .into_response())
+    });
+    if let Some(fields) = body.as_object_mut() {
+        fields.insert("items".into(), Value::Array(items));
+    }
+    Ok(Json(body).into_response())
 }
 
 /// `ExampleWriteResult`.
@@ -183,8 +185,12 @@ async fn write(
 pub struct ExampleCreate {
     #[serde(default)]
     id: Option<ExampleId>,
+    #[serde(deserialize_with = "orrery_core::json::deserialize_object")]
     inputs: Map<String, Value>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_optional_object"
+    )]
     outputs: Option<Map<String, Value>>,
     #[serde(default)]
     metadata: Option<Map<String, Value>>,
@@ -359,13 +365,19 @@ pub async fn get(
 /// `ExampleUpdate` (JSON Merge Patch).
 #[derive(Deserialize)]
 pub struct ExamplePatch {
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_present_object"
+    )]
     inputs: Option<Map<String, Value>>,
-    #[serde(default, deserialize_with = "patch::deserialize")]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_patch_object"
+    )]
     outputs: Patch<Map<String, Value>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     metadata: Option<Map<String, Value>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     splits: Option<Vec<String>>,
 }
 

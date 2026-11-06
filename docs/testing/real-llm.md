@@ -79,7 +79,7 @@ No mock could show that, because the fixtures use round numbers.
 
 | Class | Finding | Evidence | What to do |
 | --- | --- | --- | --- |
-| Orrery bug | RL-001: a number changes value | Both `fix-calc` runs on Haiku fail at archive→events, both repros still exit 1 | Keep the wire spelling (product workflow) |
+| Orrery bug, since fixed | RL-001: a number changes value | Both `fix-calc` runs on Haiku failed at archive→events, before `0f73114` | Fixed: orrery keeps the wire spelling |
 | Contract gap | RL-003: a real exporter's model calls are not model runs | `big-output` on Luna: 55,921 tokens on the wire, 0 in model runs | Decide how to classify such spans |
 | Contract gap | RL-010: a real exporter sends who you are | `user.email` read back on 68 of 68 Claude native runs, 0 of 20,945 Codex ones | Decide whether attributes may hold personal data |
 | Contract gap | G2: the same number, spelled differently | `oracle-multipart` sends `1e-06`, orrery stores `1e-6`; the value is equal | Settle lexeme or value for stored payloads |
@@ -263,8 +263,8 @@ they say nothing about first-token latency.
 
 | ID | Kind | What happens | Evidence | Repro |
 | --- | --- | --- | --- | --- |
-| RL-001 | Product bug | A JSON number in a payload changes value on ingest: `0.018424799999999998` is stored and served as `0.0184248`, in `inputs` and `outputs` alike. Oracle G1 and data-model 4.1 keep the wire spelling. Real costs hit this because they are sums of binary doubles; on `0.0184248`-style values it is invisible, so it shows up on some runs only. The first failing boundary is archive→events. | `runs/pilot-final-fix-calc-claude-haiku-5-5/oracle-langsmith.json` | `python3 python/reality/repros/rl-001-json-number-digits.py <endpoint>` |
-| RL-002 | Product bug, low severity | `first_token_time` from `gen_ai.response.time_to_first_chunk` lands one microsecond early when the double is just below the stated value: 1.001 s is stored as 1,000,999 µs. Data-model 4.1 does not name a rounding rule; truncating drops a microsecond the producer stated. | `comparison-otel.json` of `fix-calc-gpt-6-luna` and `big-output-claude-haiku-5-5` | `python3 python/reality/repros/rl-002-first-token-microsecond.py <endpoint>` |
+| RL-001 | Product bug, fixed by `0f73114` | A JSON number in a payload changes value on ingest: `0.018424799999999998` is stored and served as `0.0184248`, in `inputs` and `outputs` alike. Oracle G1 and data-model 4.1 keep the wire spelling. Real costs hit this because they are sums of binary doubles; on `0.0184248`-style values it is invisible, so it shows up on some runs only. The first failing boundary was archive→events. Measured before the fix; a stack built from the merge of `5ba61bf` stores the wire spelling and the repro exits 0. | `runs/pilot-final-fix-calc-claude-haiku-5-5/oracle-langsmith.json` | `python3 python/reality/repros/rl-001-json-number-digits.py <endpoint>` |
+| RL-002 | Product bug, low severity | `first_token_time` from `gen_ai.response.time_to_first_chunk` lands one microsecond early when the double is just below the stated value: 1.001 s is stored as 1,000,999 µs. Data-model 4.1 does not name a rounding rule; truncating drops a microsecond the producer stated. The later "containing microsecond" rule of data-model 3.1 covers timestamp inputs and OTLP nanoseconds, not this attribute's seconds, and the repro still exits 1 on the merge of `5ba61bf`. | `comparison-otel.json` of `fix-calc-gpt-6-luna` and `big-output-claude-haiku-5-5` | `python3 python/reality/repros/rl-002-first-token-microsecond.py <endpoint>` |
 | RL-003 | Contract gap, needs a decision | A native span that reports a model call but has no `gen_ai.operation.name` is a `chain`, so its tokens reach no rollup. Codex's `handle_responses` sends `gen_ai.usage.*`; Claude's `claude_code.llm_request` sends `gen_ai.system` and `gen_ai.request.model` with tokens in `input_tokens`, `output_tokens`, `cache_read_tokens` and `cache_creation_tokens`. This follows run-type rule 6 of data-model 4.2, so it is not a bug against the contract. A user still sees zero tokens for a real run. | native table above; `runs/pilot-final-*/summary.json` | any `native` channel |
 | RL-004 | Oracle coverage gap | The oracle's live decoder refuses the real SDK's streamed zstd frames, which declare no content size. `recorder.operations_of` decompresses first, and the oracle is unchanged. | `python/reality/tests/test_recorder.py` | offline test |
 | RL-005 | Observation | `total_cost_usd` is not a Haiku price. The CLI warns `unrecognized_model` and reports `costBasis: unknown`, and the pilot's 0.0185334 equals 4 and 20 USD per million with a 0.2 cache read and an 8 one-hour cache write, exactly. With the cost removed, orrery's price for the same tokens is 0.00042867, which equals its seed row exactly. Orrery's arithmetic is right, and the two figures are not comparable. | `runs/pilot-final-fix-calc-claude-haiku-5-5/resend-*/comparison-langsmith.json` | `just reality resend <run_id> --drop-cost` |
@@ -276,9 +276,10 @@ they say nothing about first-token latency.
 | RL-010 | Contract gap, needs a decision | Claude's native export puts `user.email`, `user.id`, `user.account_id`, `user.account_uuid` and `organization.id` on every span. Orrery keeps span attributes as they arrive, so `GET /api/v1/runs/{id}` returns them. No contract text covers personal data in attributes. | `compare/final/states/*--claude-haiku-5-5--*--native.json` | any Claude `native` channel |
 | RL-011 | Observation | The LangSmith SDK enables compression in a background thread once `/info` has answered. An operation queued earlier goes out as plain multipart with create and update merged, a later one as zstd with both separate. Our adapters send a finished run in one burst, so the real channel is nearly always plain. | `pilot-final-fix-calc-claude-haiku-5-5/ledger-langsmith.jsonl`, `compare/final/twins/*--e2e-langsmith/` | `just reality compare` |
 
-RL-001 and RL-002 are strict xfails in `python/reality/tests/test_regressions.py`,
-confirmed against a stack at `74a6fb1`. Neither is fixed here. The evaluator path and
-the framework runs found no new product bug.
+RL-001 is an ordinary regression in `python/reality/tests/test_regressions.py`, passing
+against a stack built from the merge of `5ba61bf`. RL-002 is still a strict xfail there,
+confirmed on the same stack and first confirmed at `74a6fb1`. The evaluator path and the
+framework runs found no new product bug.
 
 ## Coverage gaps
 
@@ -307,7 +308,7 @@ with a reason per field. The oracle was not changed to fit any result.
   multipart and protobuf.
 - More than two runs per model and scenario, multi-turn sessions, and a run that failed
   as a whole: there are failing tools, not failing runs.
-- Fixes for RL-001 and RL-002, which belong to the product workflow.
+- A fix for RL-002, which belongs to the product workflow.
 
 ## Budget
 

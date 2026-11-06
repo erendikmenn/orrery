@@ -34,6 +34,7 @@ mod error;
 mod evaluators;
 mod examples;
 mod feedback_configs;
+mod feedback_locks;
 mod json;
 mod leader;
 mod model_prices;
@@ -80,6 +81,7 @@ pub use feedback_configs::{
     FEEDBACK_CONFIG_IN_USE_CONSTRAINT, FeedbackConfigFilter, FeedbackConfigs,
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
 };
+pub use feedback_locks::lock_feedback_with;
 pub use leader::{LeaderLock, RULE_SCHEDULER_LOCK};
 pub use model_prices::{
     MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,
@@ -96,7 +98,7 @@ pub use rules::{
     RULE_PROJECT_CONSTRAINT, Rule, RuleFilter, RuleWrite, ScanPass,
 };
 pub use runners::{DueRunner, ExperimentRunners, NewRunner, Runner};
-pub use store::{MetaStore, PoolStats};
+pub use store::{DEFAULT_FEEDBACK_LOCK_CONNECTIONS, MetaStore, PoolStats};
 
 /// A transaction of the metadata store: the crates above open one on
 /// [`MetaStore::pool`] and pass it to the `_with` functions of this crate
@@ -166,7 +168,8 @@ mod tests {
         assert_eq!(
             versions,
             [
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                24
             ]
         );
         for migration in MIGRATOR.iter() {

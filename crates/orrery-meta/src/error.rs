@@ -4,7 +4,9 @@
 //! [`MetaError::Conflict`], [`MetaError::MissingReference`] or
 //! [`MetaError::Invalid`] with the constraint's name, so callers can turn
 //! them into 409, 404 or 400 without parsing messages; connection failures
-//! become [`MetaError::Unavailable`]. Messages never contain stored values,
+//! become [`MetaError::Unavailable`], and so do the answers of a server that
+//! is starting, stopping or out of resources, a retryable state whichever
+//! step of a connection it shows at. Messages never contain stored values,
 //! credentials or the connection URL.
 
 use orrery_core::error::{ErrorCode, HasErrorCode};
@@ -35,6 +37,12 @@ pub enum MetaError {
     Invalid {
         /// The violated constraint.
         constraint: Option<String>,
+    },
+    /// A value for a `jsonb` column holds a number outside binary64.
+    #[error("{field} holds a number outside the range of a 64-bit float")]
+    NumberOutOfRange {
+        /// The field the value came in.
+        field: &'static str,
     },
     /// A cursor that this store did not issue.
     #[error("invalid cursor")]
@@ -76,10 +84,30 @@ impl MetaError {
     }
 }
 
+/// Whether SQLSTATE `code` says the request may succeed later: a
+/// serialization failure, deadlock or lock timeout, a lost connection (class
+/// 08), a server that is shutting down or starting up (57P01 to 57P03), or
+/// insufficient resources (class 53).
+fn retryable_sqlstate(code: &str) -> bool {
+    matches!(
+        code,
+        "40001" | "40P01" | "55P03" | "57P01" | "57P02" | "57P03"
+    ) || code.starts_with("08")
+        || code.starts_with("53")
+}
+
 impl From<sqlx::Error> for MetaError {
     fn from(err: sqlx::Error) -> Self {
         if let sqlx::Error::Database(db) = &err {
+            if db.code().is_some_and(|code| retryable_sqlstate(&code)) {
+                return Self::Unavailable(err);
+            }
             let constraint = db.constraint().map(str::to_owned);
+            // A value Postgres cannot hold (numeric_value_out_of_range) came
+            // from the client, whichever column it reached.
+            if db.code().as_deref() == Some("22003") {
+                return Self::Invalid { constraint };
+            }
             match db.kind() {
                 ErrorKind::UniqueViolation => return Self::Conflict { constraint },
                 ErrorKind::ForeignKeyViolation => return Self::MissingReference { constraint },
@@ -94,6 +122,9 @@ impl From<sqlx::Error> for MetaError {
             | sqlx::Error::PoolClosed
             | sqlx::Error::Io(_)
             | sqlx::Error::Tls(_)
+            // A connection whose bytes make no sense, like a server restarting
+            // answering an `SSLRequest` with an error message.
+            | sqlx::Error::Protocol(_)
             | sqlx::Error::WorkerCrashed => Self::Unavailable(err),
             err => Self::Database(err),
         }
@@ -105,7 +136,9 @@ impl HasErrorCode for MetaError {
         match self {
             Self::Conflict { .. } => ErrorCode::Conflict,
             Self::MissingReference { .. } => ErrorCode::NotFound,
-            Self::Invalid { .. } | Self::InvalidCursor => ErrorCode::InvalidRequest,
+            Self::Invalid { .. } | Self::NumberOutOfRange { .. } | Self::InvalidCursor => {
+                ErrorCode::InvalidRequest
+            }
             Self::Unavailable(_) => ErrorCode::Unavailable,
             Self::InvalidUrl
             | Self::RandomUnavailable

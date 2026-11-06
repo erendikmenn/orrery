@@ -10,7 +10,7 @@ use orrery_core::usage::Usd;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::sql::{Params, Value};
+use super::sql::{MODEL_TOKEN_SUMS, Params, Value};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::MAX_PROJECT_LOOKUP;
@@ -28,19 +28,12 @@ const LAST_START_PROJECTS_PER_QUERY: usize = 100;
 /// The aggregates of one bucket. `counted` selects the runs that are
 /// counted (roots only, or all), `is_model` the runs whose usage counts.
 ///
-/// Percentiles are linearly interpolated over a reservoir sample of 8,192
-/// values (exact below that). The sample is chosen by a hash of the run id
-/// (`quantileDeterministic`), not at random as `quantile` does, so the
-/// same runs always give the same percentiles.
+/// `$TOKENS` are [`MODEL_TOKEN_SUMS`]. Quantiles use the portable
+/// bottom-8,192 sample (data-model section 13).
 const AGGREGATES: &str = "countIf(counted) AS run_count, \
     countIf(counted AND status = 'error') AS error_count, \
-    quantilesDeterministicIf(0.5, 0.99)(ifNull(latency_ms, 0), run_hash, \
-      counted AND isNotNull(latency_ms)) AS latency, \
-    quantileDeterministicIf(0.5)(ifNull(first_token_ms, 0), run_hash, \
-      counted AND isNotNull(first_token_ms)) AS first_token_p50, \
-    sumIf(ifNull(prompt_tokens, 0), is_model) AS prompt_tokens, \
-    sumIf(ifNull(completion_tokens, 0), is_model) AS completion_tokens, \
-    sumIf(ifNull(total_tokens, 0), is_model) AS total_tokens, \
+    $LATENCY AS latency, $FIRST_TOKEN AS first_token_p50, \
+    $TOKENS, \
     sumIf(prompt_cost, is_model) AS prompt_cost, \
     sumIf(completion_cost, is_model) AS completion_cost, \
     sumIf(total_cost, is_model) AS total_cost";
@@ -241,12 +234,13 @@ impl ClickHouseStorage {
             Value::UInt(u64::try_from(query.interval.seconds()).unwrap_or(3_600)),
         );
         let (bucket, groups) = if by_bucket {
-            // Intervals are whole seconds, and toStartOfInterval returns a
-            // DateTime (seconds) for them.
+            // Floor signed microseconds explicitly: ClickHouse DateTime
+            // conversions lose pre-epoch values and intDiv truncates to zero.
+            let micros = "toUnixTimestamp64Micro(start_time)";
+            let width = format!("(toInt64({width}) * 1000000)");
             (
                 format!(
-                    "toInt64(toUnixTimestamp(toStartOfInterval(start_time, \
-                     toIntervalSecond({width})))) * 1000000"
+                    "(intDiv({micros}, {width}) - toInt64({micros} < 0 AND modulo({micros}, {width}) != 0)) * {width}"
                 ),
                 "GROUPING SETS ((bucket), ())",
             )
@@ -258,12 +252,23 @@ impl ClickHouseStorage {
         } else {
             "toUInt8(1)"
         };
+        let aggregates = AGGREGATES
+            .replace("$TOKENS", MODEL_TOKEN_SUMS)
+            .replace(
+                "$LATENCY",
+                &super::quantiles::aggregate("latency_ms", "quantilesExactInclusive(0.5,0.99)"),
+            )
+            .replace(
+                "$FIRST_TOKEN",
+                &super::quantiles::aggregate("first_token_ms", "quantileExactInclusive(0.5)"),
+            );
+        let identity = super::quantiles::IDENTITY;
         let sql = format!(
-            "SELECT {total} AS total, {bucket} AS bucket, {AGGREGATES} \
+            "SELECT {total} AS total, {bucket} AS bucket, {aggregates} \
              FROM ( \
                SELECT start_time, status, latency_ms, prompt_tokens, completion_tokens, \
                       total_tokens, prompt_cost, completion_cost, total_cost, \
-                      cityHash64(run_id) AS run_hash, \
+                      {identity} AS sample_identity, \
                       ({root_only} = 0 OR is_root = 1) AS counted, \
                       run_type IN ('llm', 'embedding') AS is_model, \
                       (toUnixTimestamp64Micro(first_token_time) \

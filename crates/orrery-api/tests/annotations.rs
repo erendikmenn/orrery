@@ -60,7 +60,7 @@ async fn queue(f: &Fixture, router: &Router, name: &str) -> String {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
-async fn reviews_validate_all_scores_and_correct_run_and_thread_feedback() {
+async fn reviews_validate_all_scores_and_accept_run_and_thread_items_once() {
     let f = Fixture::new().await;
     let router = f.router();
     let run = run(&f, &router, "reviews").await;
@@ -156,13 +156,22 @@ async fn reviews_validate_all_scores_and_correct_run_and_thread_feedback() {
         review["feedback"][0]["source_metadata"],
         json!({"queue_id":id,"item_id":item})
     );
-    let corrected=call(&f,&router,Method::POST,&uri,Some(&json!({"status":"completed","reviewer":"Carol","scores":[{"key":"quality","score":true}]})),StatusCode::OK).await;
-    assert_eq!(corrected["feedback"][0]["id"], review["feedback"][0]["id"]);
-    assert_eq!(
-        corrected["feedback"][0]["created_at"],
-        review["feedback"][0]["created_at"]
-    );
-    assert_eq!(corrected["feedback"][0]["source_user_name"], "Carol");
+    call(&f,&router,Method::POST,&uri,Some(&json!({"status":"completed","reviewer":"Carol","scores":[{"key":"quality","score":true}]})),StatusCode::CONFLICT).await;
+    let stored = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!(
+            "/api/v1/feedback/{}",
+            review["feedback"][0]["id"].as_str().unwrap()
+        ),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(stored["score"], 0.5);
+    assert_eq!(stored["source_user_name"], "Alice");
+    assert_eq!(stored["created_at"], review["feedback"][0]["created_at"]);
     assert_eq!(
         call(
             &f,
@@ -288,7 +297,7 @@ async fn review_and_example_copy_work_with_one_metadata_connection() {
     .await;
     let item = added["items"][0]["id"].as_str().unwrap();
     let body = json!({"status":"completed","scores":[{"key":"quality","score":true}],"add_to_dataset_id":dataset["id"]});
-    for _ in 0..2 {
+    for status in [StatusCode::OK, StatusCode::CONFLICT] {
         tokio::time::timeout(
             std::time::Duration::from_secs(8),
             call(
@@ -297,7 +306,7 @@ async fn review_and_example_copy_work_with_one_metadata_connection() {
                 Method::POST,
                 &format!("{base}/items/{item}/submit"),
                 Some(&body),
-                StatusCode::OK,
+                status,
             ),
         )
         .await
@@ -616,12 +625,19 @@ async fn required_categorical_and_freeform_items_need_typed_answers() {
             StatusCode::CREATED,
         )
         .await;
-        let uri = format!(
+        let mut uri = format!(
             "{base}/items/{}/submit",
             items["items"][0]["id"].as_str().unwrap()
         );
         for (answers, status) in [(invalid, StatusCode::BAD_REQUEST), (valid, StatusCode::OK)] {
             for mut answer in answers {
+                if status == StatusCode::OK {
+                    let fresh = call(&f, &router, Method::POST, &format!("{base}/items"), Some(&json!({"items":[{"target_kind":"thread","project_id":target["project_id"],"thread_id":uuid::Uuid::now_v7().to_string()}]})), StatusCode::CREATED).await;
+                    uri = format!(
+                        "{base}/items/{}/submit",
+                        fresh["items"][0]["id"].as_str().unwrap()
+                    );
+                }
                 answer["key"] = json!(kind);
                 call(
                     &f,
@@ -635,5 +651,276 @@ async fn required_categorical_and_freeform_items_need_typed_answers() {
             }
         }
     }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deleted_project_items_are_hidden_and_submission_has_no_feedback_side_effect() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = run(&f, &router, "deleted-annotation-project").await;
+    config(&f, &router, "quality").await;
+    config(&f, &router, "notes").await;
+    let id = queue(&f, &router, "deleted-project").await;
+    let base = format!("/api/v1/annotation-queues/{id}");
+    let items = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items"),
+        Some(&json!({"items":[{"target_kind":"run","run_id":run["id"]}]})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let item = items["items"][0]["id"].as_str().unwrap();
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{}", run["project_id"].as_str().unwrap()),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/next"),
+        Some(&json!({})),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let listed = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("{base}/items"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["items"], json!([]));
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/{item}/submit"),
+        Some(&json!({"status":"completed","scores":[{"key":"quality","score":1}]})),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let feedback = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/feedback?run_id={}", run["id"].as_str().unwrap()),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(feedback["items"], json!([]));
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn copies_require_opt_in_and_interrupted_submissions_retry_once() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    config(&f, &router, "quality").await;
+    config(&f, &router, "notes").await;
+    let first = run(&f, &router, "copy-recovery").await;
+    let second = run(&f, &router, "copy-recovery").await;
+    let id = queue(&f, &router, "copy-recovery").await;
+    let base = format!("/api/v1/annotation-queues/{id}");
+    let dataset = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/datasets",
+        Some(&json!({"name":"copy-recovery"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::PUT,
+        &base,
+        Some(&json!({"name":"copy-recovery","default_dataset_id":dataset["id"],"rubric_items":[{"feedback_key":"quality","is_required":true},{"feedback_key":"notes"}]})),
+        StatusCode::OK,
+    )
+    .await;
+    let added = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items"),
+        Some(&json!({"run_ids":[first["id"], second["id"]]})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let item = added["items"][0]["id"].as_str().unwrap();
+    let other = added["items"][1]["id"].as_str().unwrap();
+    let scores = json!([{"key":"quality","score":0.5}]);
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/{item}/submit"),
+        Some(&json!({"status":"completed","scores":scores})),
+        StatusCode::OK,
+    )
+    .await;
+    let examples_uri = format!(
+        "/api/v1/datasets/{}/examples",
+        dataset["id"].as_str().unwrap()
+    );
+    assert!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &examples_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let uri = format!("{base}/items/{other}/submit");
+    // Optional config validation happens after preparing the example revision;
+    // the shared transaction must roll that revision back without feedback.
+    call(&f, &router, Method::POST, &uri, Some(&json!({"status":"completed","add_to_dataset":true,"scores":[{"key":"quality","score":0.5},{"key":"notes","score":2}]})), StatusCode::BAD_REQUEST).await;
+    assert!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &examples_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let feedback_uri = format!("/api/v1/feedback?run_id={}", second["id"].as_str().unwrap());
+    assert!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &feedback_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // A real metadata failure after durable feedback simulates interruption at
+    // the cross-store boundary. No completed item or example may escape.
+    orrery_meta::testing::interrupt_annotation_review(&f.pg.meta, true).await;
+    let body = json!({"status":"completed","add_to_dataset":true,"scores":scores});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &uri,
+        Some(&body),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert!(
+        call(
+            &f,
+            &router,
+            Method::GET,
+            &examples_uri,
+            None,
+            StatusCode::OK
+        )
+        .await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let partial = call(
+        &f,
+        &router,
+        Method::GET,
+        &feedback_uri,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(partial["items"].as_array().unwrap().len(), 1);
+    let pending = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("{base}/items?status=pending"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(pending["items"][0]["id"], other);
+    orrery_meta::testing::interrupt_annotation_review(&f.pg.meta, false).await;
+
+    let (left, right) = tokio::join!(
+        send(
+            &router,
+            request(Method::POST, &uri, Some(&f.key), Some(&body))
+        ),
+        send(
+            &router,
+            request(Method::POST, &uri, Some(&f.key), Some(&body))
+        ),
+    );
+    let mut statuses = [left.status.as_u16(), right.status.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    let copied = call(
+        &f,
+        &router,
+        Method::GET,
+        &examples_uri,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(copied["items"].as_array().unwrap().len(), 1);
+    let feedback = call(
+        &f,
+        &router,
+        Method::GET,
+        &feedback_uri,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(feedback["items"].as_array().unwrap().len(), 1);
+    assert_eq!(feedback["items"][0]["id"], partial["items"][0]["id"]);
+    assert_eq!(
+        feedback["items"][0]["created_at"],
+        partial["items"][0]["created_at"]
+    );
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &uri,
+        Some(&json!({"status":"skipped"})),
+        StatusCode::CONFLICT,
+    )
+    .await;
     f.drop().await;
 }

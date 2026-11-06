@@ -42,6 +42,30 @@ use tokio::sync::watch;
 use crate::error::EvalError;
 use crate::jobs::{EvaluatorSpec, JobOrigin, TargetRun, evaluate_run};
 
+/// Independent clock domains used by scheduler eligibility and work budgets.
+/// This Rust boundary is injectable; it never changes Postgres lease time.
+pub trait SchedulerClock: std::fmt::Debug + Send + Sync {
+    /// Server wall time for eligibility and lag reporting.
+    fn wall(&self) -> Timestamp;
+    /// Monotonic elapsed duration from an arbitrary fixed origin.
+    fn monotonic(&self) -> Duration;
+}
+
+#[derive(Debug)]
+struct SystemSchedulerClock {
+    origin: Instant,
+}
+
+impl SchedulerClock for SystemSchedulerClock {
+    fn wall(&self) -> Timestamp {
+        Timestamp::now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.origin.elapsed()
+    }
+}
+
 /// Tuning of the scheduler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchedulerConfig {
@@ -119,6 +143,7 @@ pub struct Scheduler {
     queue: JobQueue,
     storage: Arc<dyn Storage>,
     config: SchedulerConfig,
+    clock: Arc<dyn SchedulerClock>,
 }
 
 /// What a rule's scans need besides the rule.
@@ -146,7 +171,18 @@ impl Scheduler {
             queue,
             storage,
             config,
+            clock: Arc::new(SystemSchedulerClock {
+                origin: Instant::now(),
+            }),
         }
+    }
+
+    /// Replaces only scheduler wall/elapsed clocks, for deterministic tests or
+    /// embedded orchestration. Database fencing and run-loop sleeps stay real.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn SchedulerClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Ticks every [`SchedulerConfig::tick_interval`] while this process
@@ -222,11 +258,11 @@ impl Scheduler {
     /// One tick over the enabled rules, least recently scanned first,
     /// within the tick budget.
     pub async fn tick(&self) -> Result<TickReport, EvalError> {
-        let started = Instant::now();
+        let started = self.clock.monotonic();
         let result = self.tick_rules(started).await;
         metrics()
             .rule_tick_duration
-            .observe(started.elapsed().as_secs_f64());
+            .observe(self.clock.monotonic().saturating_sub(started).as_secs_f64());
         metrics()
             .rule_ticks
             .get_or_create(&OutcomeLabels {
@@ -236,17 +272,17 @@ impl Scheduler {
         result
     }
 
-    async fn tick_rules(&self, started: Instant) -> Result<TickReport, EvalError> {
+    async fn tick_rules(&self, started: Duration) -> Result<TickReport, EvalError> {
         let rules = self
             .meta
             .evaluator_rules()
             .due(self.config.max_rules)
             .await?;
-        let now = Timestamp::now();
+        let now = self.clock.wall();
         let mut report = TickReport::default();
         let mut lag = 0_i64;
         for rule in rules {
-            if started.elapsed() >= self.config.tick_budget {
+            if self.clock.monotonic().saturating_sub(started) >= self.config.tick_budget {
                 break;
             }
             report.rules += 1;

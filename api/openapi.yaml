@@ -12,10 +12,12 @@ info:
     Conventions:
 
     - **Workspace scope.** Every resource belongs to one workspace. An API key
-      is scoped to one workspace and selects it. Callers that can act in
-      several workspaces (local mode, later user sessions) select one with the
-      `X-Workspace-Id` header; it is required for them and must match the
-      key's workspace otherwise. Ids are UUIDs and are unique per workspace.
+      is scoped to one workspace and selects it. `X-Workspace-Id` is optional:
+      omission selects the API key's workspace, or the default workspace in
+      keyless local mode. A supplied header must match the key's workspace;
+      keyless local mode may select only workspaces in its default organization.
+      A malformed supplied header is 400 on this API and 403 on the
+      LangSmith-compatible API. Ids are UUIDs and unique per workspace.
     - **Authentication.** `x-api-key: <key>` or `Authorization: Bearer <key>`.
       In local mode on a loopback address, requests without a key act in the
       default workspace. The worker API (`/worker/jobs/...`) takes a worker
@@ -53,6 +55,13 @@ info:
       on the last page. Cursors are opaque.
     - **Time.** Timestamps are RFC 3339 strings in UTC with microsecond
       precision. Durations are milliseconds.
+    - **Trace-store read deadline.** Each storage read, including waiting for
+      read capacity, has a three-second default monotonic deadline configured
+      by `ORRERY_TRACE_READ_TIMEOUT_MS`; aggregates over a range (statistics,
+      experiment aggregates) have a 36-second default configured by
+      `ORRERY_TRACE_HEAVY_READ_TIMEOUT_MS`. Expiry returns 503 (`unavailable`)
+      with `Retry-After: 1`, even if ClickHouse accepts connections but does
+      not answer. This bounds each storage operation, not the whole HTTP request.
     - **Updates.** `PATCH` bodies follow JSON Merge Patch (RFC 7396): an
       omitted field is unchanged, an explicit `null` clears a nullable field.
     - **Errors.** Non-2xx responses have an `Error` body. Besides the
@@ -61,7 +70,8 @@ info:
       field), 413 (a JSON body over 1 MiB), 415 (a body not declared as
       JSON, `application/json` or another `+json` type), 429 and 503 (the
       server is overloaded or a store is unavailable; retry after
-      `Retry-After` seconds), 500, and 501 with code `not_implemented` (an
+      `Retry-After` seconds; missing master-key configuration is 503
+      without Retry-After because recovery requires an operator), 500, and 501 with code `not_implemented` (an
       operation this server version does not implement yet, or a process
       whose role does not serve the API: `ingest`, `worker`). An id in the
       path that is not a UUID names no resource: 404. Messages name what is
@@ -333,6 +343,7 @@ paths:
       operationId: deleteProject
       summary: Delete a project
       description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
         Deletes the project: it disappears from lists and reads at once and
         its name is free again. Its runs, payloads and feedback are not
         deleted yet (the trace store has no run deletion in v1): they stay
@@ -822,7 +833,9 @@ paths:
       tags: [Feedback configs]
       operationId: deleteFeedbackConfig
       summary: Delete a feedback config
-      description: 409 while an annotation queue's rubric uses it.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        409 while an annotation queue's rubric uses it.
       responses:
         '204':
           description: Deleted.
@@ -929,7 +942,9 @@ paths:
       tags: [Datasets]
       operationId: deleteDataset
       summary: Delete a dataset
-      description: Soft delete; experiments keep their link to it.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        Soft delete; experiments keep their link to it.
       responses:
         '204':
           description: Deleted.
@@ -1566,6 +1581,7 @@ paths:
       operationId: deleteEvaluator
       summary: Delete an evaluator
       description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
         Soft delete: the name is free again, its rules are deleted and
         their queued jobs cancelled (leased ones finish), and a judge lets
         go of its provider credential.
@@ -1729,7 +1745,9 @@ paths:
       tags: [Evaluator rules]
       operationId: deleteEvaluatorRule
       summary: Delete an evaluator rule
-      description: Deletes the rule and cancels its queued jobs; leased ones finish, and its jobs stay listed.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        Deletes the rule and cancels its queued jobs; leased ones finish, and its jobs stay listed.
       responses:
         '204':
           description: Deleted.
@@ -1884,7 +1902,9 @@ paths:
       tags: [Annotation queues]
       operationId: deleteAnnotationQueue
       summary: Delete an annotation queue
-      description: Feedback already submitted is kept.
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        Feedback already submitted is kept.
       responses:
         '204':
           description: Deleted.
@@ -2043,7 +2063,12 @@ paths:
         Stores each rubric score as feedback (source type `app`, with the
         queue and item ids in the source metadata) on the item's run or
         thread, and marks the item completed or skipped. Required rubric keys
-        must be present unless the item is skipped.
+        must be present with valid typed answers unless the item is skipped.
+        Each item accepts one submission; completed or skipped items return
+        409 on repeat submissions without changing feedback or examples.
+        Validation failures commit no feedback, example or item-state writes.
+        An optional example and the item state commit together; interrupted
+        external feedback writes use deterministic IDs on a pending-item retry.
       requestBody:
         required: true
         content:
@@ -2101,7 +2126,11 @@ paths:
       tags: [Provider credentials]
       operationId: createProviderCredential
       summary: Store a provider credential
-      description: The secret is encrypted at rest (AES-256-GCM envelope) and can never be read back.
+      description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
+        The secret is encrypted at rest (AES-256-GCM envelope) and can never be read back.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -2123,6 +2152,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
+        '422':
+          $ref: '#/components/responses/CredentialUnusable'
   /provider-credentials/{credential_id}:
     parameters:
       - $ref: '#/components/parameters/CredentialIdPath'
@@ -2146,6 +2179,10 @@ paths:
       tags: [Provider credentials]
       operationId: updateProviderCredential
       summary: Update or rotate a provider credential
+      description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
       requestBody:
         required: true
         content:
@@ -2167,10 +2204,21 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
+        '422':
+          $ref: '#/components/responses/CredentialUnusable'
     delete:
       tags: [Provider credentials]
       operationId: deleteProviderCredential
       summary: Delete a provider credential
+      description: |
+        Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
+        Returns 409 while a live evaluator or running experiment configuration
+        references the credential. Finished/cancelled runner configurations and
+        historical job revisions alone do not prevent deletion. Deletion and
+        admission of a live reference serialize; a later proxy use of a removed
+        credential returns 422. Retrying a runner requires its credential again.
       responses:
         '204':
           description: Deleted.
@@ -2189,6 +2237,9 @@ paths:
       operationId: testProviderCredential
       summary: Test a provider credential
       description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
         Makes one minimal chat completion with the stored secret, through
         the same egress path as the LLM proxy (docs/adr/0013: an address
         the egress policy refuses fails the test). With `through_worker`,
@@ -2224,6 +2275,10 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
+        '422':
+          $ref: '#/components/responses/CredentialUnusable'
   /api-keys:
     get:
       tags: [API keys]
@@ -2416,6 +2471,11 @@ paths:
       tags: [Jobs]
       operationId: getJob
       summary: Get a job
+      description: |
+        Terminal detail is retained for 30 days by default (operator-configurable).
+        After compaction this lookup returns 404; a durable workspace receipt
+        retains the original identity, outcome and provenance. Re-enqueue of the
+        same idempotency key returns that identity without execution.
       responses:
         '200':
           description: The job.
@@ -2439,6 +2499,7 @@ paths:
         Queues the job again now, with three more attempts than it has
         made (attempt numbers never repeat, so leases stay fenced). Only a
         `failed` or `cancelled` job can be retried (409 otherwise).
+        Compacted job detail cannot be retried (409).
       responses:
         '200':
           description: The job, queued.
@@ -2635,14 +2696,22 @@ paths:
       operationId: proxyChatCompletion
       summary: Call the job's LLM through orrery
       description: |
+        Missing ORRERY_MASTER_KEY returns 503 unavailable without Retry-After;
+        an existing credential that cannot be decrypted returns 422. These
+        checks precede secret writes, test-job enqueue and provider calls.
         An OpenAI-compatible chat completion for a leased job
         (docs/adr/0013): use `<orrery>/api/v1/worker/llm` as an
         OpenAI-compatible client's base URL and the job key as its API key.
         orrery decrypts the credential the job's grants name, sends the
         request to the credential's base URL (with its extra headers) after
         checking the egress policy, and answers with the provider's JSON
-        response as is. `model` defaults to the job's model and must equal
-        it; `stream` must be absent or false. The provider's token usage is
+        response as is. Authenticate before request validation. `stream`
+        accepts absent, null or false; all other values return 400 before
+        model validation. `messages` must then be a nonempty array (400).
+        Absent/null `model` defaults to the job's model; a different model
+        or non-string non-null value is 403. When stream and model are both
+        invalid, 400 wins. These failures make no provider call and consume
+        no call reservation. The provider's token usage is
         added to the job's `usage` and corrects the credential's
         token bucket.
 
@@ -2651,9 +2720,11 @@ paths:
         (with the provider's `Retry-After`); 502 when the provider
         answered 5xx or could not be reached; 504 when it did not answer
         in time. 422 when the provider refused the request otherwise (its
-        status in `details.provider_status`, never its body) or the
-        credential's base URL is refused by the egress policy: retrying
-        will not help.
+        status in `details.provider_status`, never its body), or, with no
+        `details.provider_status`, when the credential is unusable: deleted,
+        undecryptable, or with a base URL the egress policy refuses. Retrying
+        will not help; the worker fails the job without a retry and records
+        error feedback for an evaluator's keys.
       security:
         - JobKey: []
       requestBody:
@@ -2704,6 +2775,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+        '503':
+          $ref: '#/components/responses/ConfigurationUnavailable'
 components:
   securitySchemes:
     ApiKey:
@@ -2844,6 +2917,18 @@ components:
         $ref: '#/components/schemas/Timestamp'
 
   responses:
+    ConfigurationUnavailable:
+      description: Missing master-key configuration (unavailable). No Retry-After is supplied; an operator must restore configuration.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CredentialUnusable:
+      description: The stored credential cannot be decrypted (for example a shredded data key or missing wrapping key).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     BadRequest:
       description: The request is malformed or invalid.
       content:
@@ -3334,16 +3419,18 @@ components:
             type: string
         metadata:
           type: object
-          description: The flattened metadata index (string values; others as JSON text, cut to 1 KiB). Exact metadata is in the run detail's `extra.metadata`.
+          description: The flattened metadata index (strings raw; other values as compact JSON text), limited to 1,024 UTF-8 bytes at a valid scalar boundary. Filters see this truncated text, which need not be valid JSON. Exact metadata stays in extra.metadata.
           additionalProperties:
             type: string
         inputs_preview:
           type: [string, 'null']
-          description: The first 2,048 characters of the inputs JSON.
+          description: The first 2,048 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the inputs JSON.
         outputs_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         error_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         prompt_tokens:
           type: [integer, 'null']
           description: |
@@ -3366,6 +3453,7 @@ components:
           type: [number, 'null']
         event_count:
           type: integer
+          description: Physical event rows, including duplicates; replay may increase this count without changing merged values or time extrema.
         last_event_time:
           $ref: '#/components/schemas/NullableTimestamp'
         last_received_at:
@@ -3475,13 +3563,22 @@ components:
 
     RunSkeleton:
       type: object
-      description: A payload-free run for trace trees.
+      description: A payload-free run in the deterministic trace forest; stored parent edges remain observable.
       required: [id, project_id, status, start_time, depth, placeholder]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
         parent_run_id:
           $ref: '#/components/schemas/NullableUuid'
+        rendered_parent_run_id:
+          $ref: '#/components/schemas/NullableUuid'
+          description: Parent in the displayed spanning forest; null at a repaired cycle root.
+        cycle:
+          type: boolean
+          description: This run belongs to a stored parent cycle, including a self-cycle.
+        identity_conflict:
+          type: boolean
+          description: Multiple immutable identities of this run competed within the requested trace.
         project_id:
           $ref: '#/components/schemas/Uuid'
         name:
@@ -3569,6 +3666,7 @@ components:
         last_start_time:
           $ref: '#/components/schemas/Timestamp'
         last_end_time:
+          description: Maximum known end among the selected root turns in the query start-time range; null only when none ended. A newest open turn does not erase it or imply thread completion.
           $ref: '#/components/schemas/NullableTimestamp'
         total_tokens:
           type: [integer, 'null']
@@ -3576,8 +3674,10 @@ components:
           type: [number, 'null']
         first_inputs_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         last_outputs_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         feedback_stats:
           description: Feedback on the thread and on its turns, per key.
           allOf:
@@ -3607,6 +3707,14 @@ components:
           $ref: '#/components/schemas/NextCursor'
 
     StatsBucket:
+      description: >-
+        Dense UTC Unix-epoch-aligned buckets for each interval intersecting
+        [from,to), including before the epoch. The first/last bucket start
+        names the full aligned interval; measurements are clipped to the
+        requested half-open range. Empty buckets have zero run/error/token
+        counts and null error rate, latency/first-token quantiles and costs.
+        Totals aggregate the selected runs directly: additive fields sum;
+        rates and percentiles are recomputed, never summed from buckets.
       type: object
       required: [start, run_count, error_count]
       properties:
@@ -3621,10 +3729,10 @@ components:
         latency_p50_ms:
           type: [number, 'null']
           description: >-
-            Median latency of the counted runs, linearly interpolated.
-            Exact up to 8,192 runs; above that, an estimate over a sample
-            of 8,192 of them chosen by a hash of the run id, so the same
-            runs always give the same value.
+            Median latency of the counted runs using R7 interpolation.
+            Exact through 8,192 non-null observations; above that use the
+            bottom-8,192 SHA-256 full-identity sample defined by
+            orrery/quantile-sample/v1 in docs/contracts/data-model.md section 13.
         latency_p99_ms:
           type: [number, 'null']
           description: >-
@@ -4133,6 +4241,11 @@ components:
         content:
           type: string
     ExperimentCreate:
+      description: |
+        Missing target template variables produce a non-retryable errored
+        target run/result without calling the provider. Direct runner and
+        rule evaluations are independent and have distinct deterministic
+        feedback identities and trigger provenance.
       type: object
       required: [dataset_id, target]
       properties:
@@ -4203,7 +4316,7 @@ components:
           description: error_count / run_count; null without runs.
         latency_p50_ms:
           type: [number, 'null']
-          description: Over the ended root runs counted (deterministic sample of 8,192 above that many).
+          description: Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation (data-model.md section 13).
         latency_p99_ms:
           type: [number, 'null']
         prompt_tokens:
@@ -4294,7 +4407,11 @@ components:
         state:
           type: string
           enum: [running, finished, cancelled]
-          description: '`finished` once every item ran and none of its own jobs (targets, its evaluators'' jobs) is queued or leased.'
+          description: '`finished` once every item ran, or its dataset was deleted (see `stop_reason`), and none of its own jobs (targets, its evaluators'' jobs) is queued or leased.'
+        stop_reason:
+          type: [string, 'null']
+          enum: [dataset_deleted, null]
+          description: Why items never ran. With `dataset_deleted`, each of them counts as a failed target.
         planned_runs:
           type: integer
           minimum: 0
@@ -4304,7 +4421,7 @@ components:
           minimum: 0
           description: Items whose target job is not enqueued yet (the window holds them back).
         targets:
-          description: Its target jobs by status.
+          description: Its target jobs by status, with the items a deleted dataset left without a job under `failed`.
           $ref: '#/components/schemas/ExperimentJobCounts'
         evaluations:
           description: Its evaluators' jobs by status (rules' jobs are not counted).
@@ -4410,7 +4527,7 @@ components:
           description: Any JSON value; null also when its JSON text is longer than 500 bytes (`truncated`).
         comment:
           type: [string, 'null']
-          description: The first 500 characters of the comment.
+          description: The first 500 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the comment.
         truncated:
           type: boolean
           description: Whether the value was left out or the comment cut; `GET /feedback/{feedback_id}` returns them whole.
@@ -4431,9 +4548,10 @@ components:
           $ref: '#/components/schemas/Timestamp'
         outputs_preview:
           type: [string, 'null']
-          description: The first 2,048 characters of the outputs' JSON text.
+          description: The first 2,048 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the outputs' JSON text.
         error_preview:
           type: [string, 'null']
+          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         latency_ms:
           type: [number, 'null']
         total_tokens:
@@ -4456,7 +4574,7 @@ components:
           $ref: '#/components/schemas/Uuid'
         inputs_preview:
           type: [string, 'null']
-          description: The first 2,048 characters of the example's inputs (JSON text) at the comparison's dataset version; null when the example is not in the dataset (or the dataset is deleted) and when the inputs are offloaded (over 64 KiB).
+          description: The first 2,048 Unicode scalar values (code points in valid UTF-8, not UTF-16 units or grapheme clusters) of the example's inputs (JSON text) at the comparison's dataset version; null when the example is not in the dataset (or the dataset is deleted) and when the inputs are offloaded (over 64 KiB).
         reference_outputs_preview:
           type: [string, 'null']
           description: Likewise for its reference outputs; also null without them.
@@ -5106,12 +5224,16 @@ components:
                 type: string
               correction:
                 description: Any JSON value.
+        add_to_dataset:
+          type: boolean
+          default: false
+          description: Explicitly opt in to copying, using add_to_dataset_id or the queue default. Missing both destinations is 400.
         add_to_dataset_id:
           description: |
-            Also copy the run to this dataset after committing its review.
-            A copy failure leaves the review completed; retrying the same
-            submission retries the copy with a deterministic example id.
-            Only completed run items can be copied.
+            Explicitly opt in to copying the run to this dataset. Overrides
+            the queue default. The example and review state commit together;
+            a repeat submission returns 409. Only completed run items can
+            be copied. A queue default alone never requests a copy.
           $ref: '#/components/schemas/Uuid'
 
     ProviderCredential:
@@ -5640,14 +5762,15 @@ components:
       description: An OpenAI chat completion request; fields other than `model` and `stream` are sent to the provider as they are.
       properties:
         model:
-          type: string
-          description: Must be the job's model; defaults to it.
+          type: [string, 'null']
+          description: Must be the job's model; absent/null defaults to it. A different model or non-string non-null value is 403 after stream/message validation.
         messages:
           type: array
           minItems: 1
           items:
             $ref: '#/components/schemas/JsonObject'
         stream:
-          type: boolean
-          enum: [false]
+          type: [boolean, 'null']
+          enum: [false, null]
+          description: Absent/null/false accepts a non-streaming call; every other value is 400 before model validation.
       additionalProperties: true

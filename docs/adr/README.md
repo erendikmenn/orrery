@@ -30,6 +30,21 @@ current design as a whole is described in
 | [0019](0019-lazy-system-trust-for-outbound-http.md) | Lazy system trust for outbound HTTP | Accepted |
 | [0020](0020-test-only-license-and-fixture-exceptions.md) | Test-only dependency and fixture license exceptions | Accepted; amends 0011 |
 
+| [0021](0021-local-http-admission.md) | Admit local HTTP by authority and browser origin | Accepted |
+
+| [0022](0022-dependency-deletion-fences.md) | Fence work when dependencies are deleted | Accepted |
+
+| [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted |
+
+| [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted |
+| [0025](0025-run-identity-and-trace-forest.md) | Select conflicting identities and render deterministic trace forests | Accepted |
+| [0026](0026-domain-time-authority.md) | Separate time authority, eligibility and scheduling latency | Accepted |
+
+| [0027](0027-portable-quantile-sampling.md) | Portable quantile sampling | Accepted |
+
+| [0028](0028-portable-search-tokenization.md) | Portable search tokenization | Accepted |
+| [0029](0029-attachment-url-origin-outside-local-mode.md) | Attachment URL origins outside local mode | Accepted |
+
 ## Writing a new ADR
 
 1. Copy the template below into `NNNN-kebab-case-title.md`, using the next

@@ -149,16 +149,17 @@ impl Score {
 
 impl<'de> Deserialize<'de> for Score {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Raw {
-            Bool(bool),
-            Number(f64),
-        }
-        match Raw::deserialize(deserializer)? {
-            Raw::Bool(b) => Ok(Self::Bool(b)),
-            Raw::Number(n) if n.is_finite() => Ok(Self::Number(n)),
-            Raw::Number(_) => Err(serde::de::Error::custom("score must be finite")),
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        match crate::json::parse(raw.get()).map_err(serde::de::Error::custom)? {
+            Value::Bool(value) => Ok(Self::Bool(value)),
+            Value::Number(number) => number
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map(Self::Number)
+                .ok_or_else(|| serde::de::Error::custom("score must be finite")),
+            _ => Err(serde::de::Error::custom(
+                "score must be a boolean or finite number",
+            )),
         }
     }
 }
@@ -191,10 +192,12 @@ pub struct Feedback {
     /// The score.
     pub score: Option<Score>,
     /// Any JSON value (for example a category).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub value: Option<Value>,
     /// A free-text comment.
     pub comment: Option<String>,
     /// A correction (any JSON value).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub correction: Option<Value>,
     /// Who produced it.
     pub source_type: FeedbackSourceType,
@@ -204,6 +207,7 @@ pub struct Feedback {
     pub source_user_name: Option<String>,
     /// Source metadata (JSON object; annotation queues put `queue_id` and
     /// `item_id` here).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub source_metadata: Option<Value>,
     /// The evaluator run that produced it.
     pub source_run_id: Option<RunId>,
@@ -212,8 +216,10 @@ pub struct Feedback {
     /// Pairwise feedback group.
     pub feedback_group_id: Option<Uuid>,
     /// How the key is interpreted (JSON object).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub feedback_config: Option<Value>,
     /// Free JSON object.
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub extra: Option<Value>,
     /// Flagged as an evaluator error.
     pub is_error: bool,
@@ -278,6 +284,10 @@ pub struct NewFeedback {
     /// choose it.
     #[serde(skip)]
     pub written: Option<FeedbackStamp>,
+    /// Historical raw archive replay (mapping versions 1–3) ignored tombstones
+    /// during create filing. Internal only; clients cannot select this policy.
+    #[serde(skip)]
+    pub legacy_filing: bool,
 }
 
 /// The time and version of a feedback write.
@@ -315,6 +325,7 @@ impl NewFeedback {
             extra: None,
             is_error: false,
             written: None,
+            legacy_filing: false,
         }
     }
 
@@ -398,13 +409,13 @@ pub struct FeedbackUpdate {
     #[serde(default, deserialize_with = "patch::deserialize")]
     pub score: Patch<Score>,
     /// New value.
-    #[serde(default, deserialize_with = "patch::deserialize")]
+    #[serde(default, deserialize_with = "crate::json::deserialize_patch_value")]
     pub value: Patch<Value>,
     /// New comment.
     #[serde(default, deserialize_with = "patch::deserialize")]
     pub comment: Patch<String>,
     /// New correction.
-    #[serde(default, deserialize_with = "patch::deserialize")]
+    #[serde(default, deserialize_with = "crate::json::deserialize_patch_value")]
     pub correction: Patch<Value>,
 }
 
@@ -693,6 +704,16 @@ mod tests {
     }
 
     #[test]
+    fn callers_cannot_select_historical_filing() {
+        let entry = NewFeedback::new(FeedbackId::new_v7(), "quality");
+        let mut wire = serde_json::to_value(&entry).unwrap();
+        assert!(wire.get("legacy_filing").is_none());
+        wire["legacy_filing"] = json!(true);
+        let decoded: NewFeedback = serde_json::from_value(wire).unwrap();
+        assert!(!decoded.legacy_filing);
+    }
+
+    #[test]
     fn scores_keep_their_type() {
         assert_eq!(
             serde_json::from_str::<Score>("true").unwrap(),
@@ -707,6 +728,10 @@ mod tests {
             Score::Number(1.0)
         );
         assert!(serde_json::from_str::<Score>("\"1\"").is_err());
+        assert!(serde_json::from_str::<Score>("1e400").is_err());
+        assert!(
+            serde_json::from_str::<Score>(r#"{"$serde_json::private::Number":"0.5"}"#).is_err()
+        );
         assert_eq!(serde_json::to_string(&Score::Bool(false)).unwrap(), "false");
         assert_eq!(serde_json::to_string(&Score::Number(0.25)).unwrap(), "0.25");
         assert_eq!(Score::from_stored(1.0, true), Score::Bool(true));

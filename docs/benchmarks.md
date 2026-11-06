@@ -1047,3 +1047,102 @@ the suite's fresh workspace key. The test cleans up its experiment, dataset,
 credential and fake server. The script stops its orrery processes and worker.
 The benchmark prints its measured duration, throughput and provider-call
 count as JSON and asserts that all 1,000 targets succeeded exactly once.
+
+
+## Campaign load gate status (2026-10-29)
+
+No new **M4 Max / OrbStack baseline** was admitted by the robustness-2 lane.
+Its idle precheck measured one-minute load **13.23**, **16 build processes**,
+and other Compose containers above **5% CPU** (maximum observed **19.76%**).
+AC power passed. Therefore median-of-three ingest, read-path and HTTP queue
+lease gates were not run on this shared, busy host. Existing benchmark tables
+remain historical measurements; correctness traffic at 1–5 requests/s cannot
+replace them. X9 still requires two consecutive idle nightly runs.
+
+[The preflight](../python/tools/robustness_preflight.py) records the evidence.
+[The comparator](../python/tools/compare_robustness.py) requires matching machine
+and workload configuration, both idle and correctness gates passing, and exactly
+three repetitions. It compares median throughput, p50 and p99 to the recorded
+baseline with an inclusive **±10%** band; deviations in either direction require
+review. A faster run is not silently adopted as a replacement baseline.
+
+Input format (illustrative values, **not measured baselines**):
+
+```json
+{
+  "machine": "M4 Max / OrbStack",
+  "configuration": {"scenario": "L-07", "clients": 64, "requests": 10000},
+  "idle_passed": true,
+  "correctness_passed": true,
+  "repetitions": [
+    {"throughput_ops_s": 1000, "p50_ms": 50, "p99_ms": 100},
+    {"throughput_ops_s": 1010, "p50_ms": 49, "p99_ms": 99},
+    {"throughput_ops_s": 990, "p50_ms": 51, "p99_ms": 101}
+  ]
+}
+```
+
+These admission booleans must come from retained precheck and correctness
+artifacts, not from assuming an idle machine or accepting successful HTTP
+responses without read/archive verification. Run timing lanes under
+`caffeinate -dimsu`; compare using:
+
+```sh
+uv run --directory python python tools/compare_robustness.py baseline.json current.json
+```
+
+The loadgen currently emits single, batch, multipart, OTLP JSON and OTLP HTTP
+protobuf traffic. Its chaos audit here is intentionally restricted to unique
+single creates. Compressed SDK framing, gRPC traffic, arbitrary read workloads
+and HTTP queue leases still need campaign ledger adapters before their new
+baselines can meet RB correctness requirements. The existing in-process queue
+bench is not an HTTP worker-lease baseline.
+
+## Review fix pass (2026-11-06)
+
+Changed queries and ingest after the campaign review. These runs share the
+machine with another orrery stack (load average 16 to 19 of 16 cores), so they
+compare with each other, not with the idle tables above; those tables were
+not rerun.
+
+`cargo bench -p orrery-core --bench json`, parse and serialize of 4 MiB of
+each shape, before and after the parser took plain strings and numbers without
+a serde pass:
+
+| Shape | Before MB/s | After MB/s |
+| --- | --- | --- |
+| Text | 705 | 691 |
+| Escaped strings | 305 | 299 |
+| Objects | 100 | 120 |
+| Floats | 135 | 296 |
+| Small integers | 48 | 99 |
+
+`ORRERY_BENCH_FEEDBACK=0 cargo bench -p orrery-api --bench query`, 1,000,000
+events, before and after selecting rollup identities by run first. The same
+query alone, as `roots` over every trace, went from 230 ms to 142 ms; without
+any identity selection it takes 114 ms, the price of never counting a run
+twice.
+
+| Query | Before p50 ms | After p50 ms |
+| --- | --- | --- |
+| Root runs over 1,500 total tokens, last 24 h | 153 | 133 |
+| Root runs over 1,500 total tokens, last 7 days | 365 | 248 |
+| Every run by total tokens, last 24 h | 630 | 425 |
+
+`cargo bench -p orrery-api --bench ingest` gained two kinds of rows. Multipart
+feedback, one request at a time, 13,000 to 14,000 entries a second at every
+size (it was 3,200 before companions were archived per chunk); the largest
+request stays well inside the 30 s commit deadline:
+
+| Entries per request | Seconds per request |
+| --- | --- |
+| 1,000 | 0.08 |
+| 5,000 | 0.36 |
+| 50,000 | 3.7 |
+| 99,000 | 7.6 |
+
+Number-heavy payloads (2 KB of integers and fractions per payload, 16 clients)
+ran at 1,138 operations a second with a p50 of 275 ms, the same as 60 KiB text
+payloads on this run: the group commit, not parsing, sets the pace. Single
+`POST /runs` from 256 clients ran 4 of 4 times without a single answer other
+than 202, at 515 to 999 requests a second; any other answer stops the benchmark.

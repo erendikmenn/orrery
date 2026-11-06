@@ -329,7 +329,7 @@ pub async fn backfill(
     let id: RuleId = path_id(&id, "rule")?;
     let now = Timestamp::now();
     let end = body.end_time.unwrap_or(now);
-    if end > now.saturating_add_micros(60_000_000) {
+    if end > now {
         return Err(invalid("end_time", "must not be in the future"));
     }
     if body.start_time >= end {

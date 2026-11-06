@@ -75,9 +75,9 @@
   },
   "01a1b01c-91dd-7bac-9e36-b9161f30fdf8": {
    "completion_tokens": 46,
-   "langsmith": "a20790d4ac81fdb2da665138bde044b0712ab1b2cc87cbb160e24430e4006c85",
+   "langsmith": "0615e59ecf59e0197f6bd7f94c94562f1a6b6d083615fa5a73377d479cbe416c",
    "name": "claude-haiku-5-5",
-   "native": "1e92e64b7606fde5b1e6fb4729017ae1972349e4d6e2cd28d32b48cae9180061",
+   "native": "42b68c060c1d4482040b850fcb5172f26174f108f0ca99023cb337fcd30ec4e7",
    "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
    "prompt_tokens": 3516,
    "run_type": "llm",
@@ -87,5 +87,5 @@
  },
  "stats": "f7d130c6ee0c61c9e0926d5f8d62a53809562ba151c01ea5b08c7e18d8ad0a50",
  "threads": "053f97864a0f11f5d12992ae205711a0cc383967b05d04602397e6185e20afae",
- "trees": "c4a7b284410d695dc56bd6b85c6803c9e4e1991ab7ffc79fcf43b43a5aa65fb9"
+ "trees": "f04a6c63d241e422b0176e90ad360d11e1f03e57009df97da24865bd6676e52d"
 }

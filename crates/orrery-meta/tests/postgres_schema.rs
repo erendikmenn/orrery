@@ -121,6 +121,134 @@ impl TestDb {
     }
 }
 
+/// Inserts a live rule on `column` (`project_id` or `dataset_id`), with a
+/// queued job, and tombstones `table`'s row `target` the way a binary from
+/// before the deletion fences did.
+async fn tombstone_under_a_rule(
+    db: &TestDb,
+    workspace: Uuid,
+    (table, column, target): (&str, &str, Uuid),
+) -> (Uuid, Uuid) {
+    let evaluator: Uuid = sqlx::query_scalar(
+        "INSERT INTO evaluators (workspace_id, name, kind, config, feedback_keys) \
+         VALUES ($1, $2, 'code', '{}', ARRAY['score']) RETURNING id",
+    )
+    .bind(workspace)
+    .bind(Uuid::new_v4().to_string())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let kind = column.trim_end_matches("_id");
+    let rule: Uuid = sqlx::query_scalar(AssertSqlSafe(format!(
+        "INSERT INTO evaluator_rules (workspace_id, evaluator_id, name, target_kind, {column}, \
+         watermark, settle_watermark) VALUES ($1, $2, 'old', '{kind}', $3, now(), now()) \
+         RETURNING id"
+    )))
+    .bind(workspace)
+    .bind(evaluator)
+    .bind(target)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO job_groups (fairness_key, workspace_id) VALUES ($1::text, $1) \
+         ON CONFLICT (fairness_key) DO NOTHING",
+    )
+    .bind(workspace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let job: Uuid = sqlx::query_scalar(
+        "INSERT INTO jobs (workspace_id, kind, fairness_key, idempotency_key, rule_id) \
+         VALUES ($1, 'evaluate_run', $1::text, $2, $3) RETURNING id",
+    )
+    .bind(workspace)
+    .bind(Uuid::new_v4().to_string())
+    .bind(rule)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let trigger = if table == "projects" {
+        "project_deletion_fence"
+    } else {
+        "dataset_deletion_fence"
+    };
+    for statement in [
+        format!("ALTER TABLE {table} DISABLE TRIGGER {trigger}"),
+        format!("UPDATE {table} SET deleted_at = now() WHERE id = '{target}'"),
+        format!("ALTER TABLE {table} ENABLE TRIGGER {trigger}"),
+    ] {
+        sqlx::query(AssertSqlSafe(statement))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    (rule, job)
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn dependencies_tombstoned_before_the_fences_disable_their_rules_on_upgrade() {
+    let db = TestDb::migrated_to(22).await;
+    let workspace = db.workspace().await;
+    let project: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (workspace_id, name) VALUES ($1, 'gone') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name) VALUES ($1, 'gone') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let live: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (workspace_id, name) VALUES ($1, 'live') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let of_project =
+        tombstone_under_a_rule(&db, workspace, ("projects", "project_id", project)).await;
+    let of_dataset =
+        tombstone_under_a_rule(&db, workspace, ("datasets", "dataset_id", dataset)).await;
+    // The upgrade must leave a rule of a live project alone. Its tombstone
+    // step is the only one undone here, so its job stays queued.
+    let of_live = tombstone_under_a_rule(&db, workspace, ("projects", "project_id", live)).await;
+    sqlx::query("UPDATE projects SET deleted_at = NULL WHERE id = $1")
+        .bind(live)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    MIGRATOR.run(&db.pool).await.unwrap();
+
+    for ((rule, job), enabled, status, reason) in [
+        (of_project, false, "cancelled", Some("project_deleted")),
+        (of_dataset, false, "cancelled", Some("dataset_deleted")),
+        (of_live, true, "queued", None),
+    ] {
+        let found: bool = sqlx::query_scalar("SELECT enabled FROM evaluator_rules WHERE id = $1")
+            .bind(rule)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(found, enabled);
+        let state: (String, Option<String>) =
+            sqlx::query_as("SELECT status, last_error FROM jobs WHERE id = $1")
+                .bind(job)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, (status.to_owned(), reason.map(str::to_owned)));
+    }
+    db.drop().await;
+}
+
 const NEXT_JOB: &str = "SELECT id FROM jobs \
      WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 \
      ORDER BY priority, run_after, id \
@@ -165,7 +293,9 @@ async fn migrations_apply_to_a_fresh_database() {
             "examples",
             "experiment_runners",
             "feedback_configs",
+            "job_audit",
             "job_groups",
+            "job_receipts",
             "jobs",
             "model_prices",
             "organizations",

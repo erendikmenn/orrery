@@ -5,6 +5,9 @@
 //! traces, threads, projects, experiments and stats count only model runs
 //! (`llm` and `embedding`): parent runs often repeat their child's usage.
 
+mod count;
+pub use count::CountPolicy;
+
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -182,6 +185,16 @@ pub fn counts_toward_totals(run_type: &str) -> bool {
 /// `outputs.llm_output.token_usage`. Negative or non-integer counts and
 /// negative or non-finite costs are dropped.
 pub fn usage_from_langsmith(outputs: Option<&Value>, extra: Option<&Value>) -> ExtractedUsage {
+    usage_from_langsmith_with(outputs, extra, CountPolicy::Exact)
+}
+
+/// Extract usage under the count conversion recorded by an archive mapping.
+pub fn usage_from_langsmith_with(
+    outputs: Option<&Value>,
+    extra: Option<&Value>,
+    policy: CountPolicy,
+) -> ExtractedUsage {
+    let count = |value| policy.langsmith(value);
     let usage_metadata = outputs
         .and_then(|o| o.get("usage_metadata"))
         .filter(|v| v.is_object())
@@ -225,11 +238,6 @@ pub fn usage_from_langsmith(outputs: Option<&Value>, extra: Option<&Value>) -> E
         },
         None => ExtractedUsage::default(),
     }
-}
-
-/// A token count: a non-negative JSON integer.
-fn count(value: Option<&Value>) -> Option<u64> {
-    value.and_then(Value::as_u64)
 }
 
 /// A cost: a non-negative, finite JSON number.
@@ -330,6 +338,15 @@ const LANGFUSE_TOTAL: [&str; 2] = ["total", "total_tokens"];
 /// `input_cost`, `output_cost`, `total_cost`), so both protocols read the
 /// same; it is `None` when the span reports no usage.
 pub fn usage_from_otel<'a>(attribute: impl Fn(&str) -> Option<&'a Value>) -> ExtractedUsage {
+    usage_from_otel_with(attribute, CountPolicy::Exact)
+}
+
+/// Extract OTLP usage with the recorded historical or current count policy.
+pub fn usage_from_otel_with<'a>(
+    attribute: impl Fn(&str) -> Option<&'a Value>,
+    policy: CountPolicy,
+) -> ExtractedUsage {
+    let lenient_count = |value| policy.otel(value);
     let first_count = |names: &[&str]| names.iter().find_map(|name| lenient_count(attribute(name)));
     let first_cost = |names: &[&str]| names.iter().find_map(|name| cost(attribute(name)));
     let langfuse_usage = json_object(attribute(otel_names::LANGFUSE_USAGE));
@@ -441,24 +458,32 @@ fn json_object(value: Option<&Value>) -> Option<serde_json::Map<String, Value>> 
     }
 }
 
-/// A token count from an OTLP attribute: a non-negative integer, or a
-/// float without fraction (JavaScript numbers) up to 2^53.
-fn lenient_count(value: Option<&Value>) -> Option<u64> {
-    const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
-    let value = value?;
-    value.as_u64().or_else(|| {
-        let float = value.as_f64()?;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        (float.is_finite() && float >= 0.0 && float.fract() == 0.0 && float <= MAX_EXACT)
-            .then_some(float as u64)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn count_overflow_keeps_parts_and_a_valid_explicit_total() {
+        for total in [None, Some(9)] {
+            let mut usage = json!({"usage_metadata":{"input_tokens":u64::MAX,"output_tokens":1}});
+            if let Some(n) = total {
+                usage["usage_metadata"]["total_tokens"] = json!(n);
+            }
+            let found = usage_from_langsmith(Some(&usage), None).tokens;
+            assert_eq!(found.prompt_tokens, Some(u64::MAX));
+            assert_eq!(found.completion_tokens, Some(1));
+            assert_eq!(found.total_tokens, total);
+        }
+        let usage =
+            crate::json::parse(r#"{"usage_metadata":{"input_tokens":3.0,"output_tokens":2e0}}"#)
+                .unwrap();
+        assert_eq!(
+            usage_from_langsmith(Some(&usage), None).tokens.total_tokens,
+            Some(5)
+        );
+    }
 
     #[test]
     fn usd_is_exact_fixed_point() {

@@ -144,6 +144,9 @@ impl From<MetaError> for Failure {
             MetaError::Invalid { .. } => {
                 Self::new(ErrorCode::InvalidRequest, "a value is out of range")
             }
+            MetaError::NumberOutOfRange { field } => {
+                Self::invalid(field, "holds a number outside the range of a 64-bit float")
+            }
             other => Self::dependency(other.error_code(), "metadata store", &other),
         }
     }

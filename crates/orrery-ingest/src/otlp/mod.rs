@@ -9,8 +9,8 @@
 //! - [`normalize`]: from a span to the fields of a run event, under the
 //!   mapping rules of [`MAPPING_RULES`] (ids, times, status, events,
 //!   links, raw attributes, and the attributes of the LangSmith,
-//!   OpenInference, `gen_ai`, Langfuse and Traceloop conventions:
-//!   [`messages`], [`metadata`]).
+//!   OpenInference, `gen_ai`, Langfuse, Traceloop and Vercel AI SDK
+//!   conventions: [`messages`], [`metadata`]).
 
 #[cfg(test)]
 mod fixtures;
@@ -26,7 +26,11 @@ pub mod value;
 /// The version of the OTLP mapping rules, recorded in the archive
 /// envelope of every OTLP request: a change to what an attribute maps to
 /// is a new version (`docs/contracts/data-model.md` sections 4.1 and 8.4).
-pub const MAPPING_RULES: u32 = 1;
+pub const MAPPING_RULES: u32 = 5;
+
+/// The first version of the mapping rules that reads the Vercel AI SDK's
+/// `ai.*` attributes.
+pub(crate) const AI_SDK_RULES: u32 = 5;
 
 /// How an OTLP/HTTP body is encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

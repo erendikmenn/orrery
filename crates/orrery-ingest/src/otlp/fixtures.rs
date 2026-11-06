@@ -397,3 +397,101 @@ fn langsmith_otel_exporter() {
         "exception"
     );
 }
+
+#[test]
+fn vercel_ai_sdk_native_telemetry() {
+    let spans = spans("vercel-ai");
+    let named_all = |name: &str| -> Vec<&NormalizedSpan> {
+        spans
+            .iter()
+            .filter(|span| span.fields.name.as_deref() == Some(name))
+            .collect()
+    };
+
+    // A plain call: the operation around it stays a chain, so the usage it
+    // repeats counts once, on the model call.
+    let call = named_all("ai.generateText.doGenerate")[0];
+    let operation = spans
+        .iter()
+        .find(|span| Some(span.run_id) == call.fields.parent_run_id)
+        .unwrap();
+    assert_eq!(run_type(call), "llm");
+    assert_eq!(run_type(operation), "chain");
+    assert_eq!(operation.fields.name.as_deref(), Some("ai.generateText"));
+    assert_eq!(operation.fields.tokens.prompt_tokens, None);
+    assert_eq!(operation.fields.model, None);
+    assert_eq!(call.fields.model.as_deref(), Some("stub-model-2026"));
+    assert_eq!(call.fields.provider.as_deref(), Some("lab.chat"));
+    assert_eq!(call.fields.tokens.prompt_tokens, Some(11));
+    assert_eq!(call.fields.tokens.completion_tokens, Some(2));
+    assert_eq!(call.fields.metadata.as_ref().unwrap()["team"], "lab");
+    let inputs = payload(call.fields.inputs.as_ref());
+    assert_eq!(inputs["messages"][0]["role"], "system");
+    assert_eq!(inputs["messages"][1]["role"], "user");
+    assert_eq!(
+        payload(call.fields.outputs.as_ref()),
+        json!({"output": "shipped"})
+    );
+    assert_eq!(
+        payload(operation.fields.inputs.as_ref()),
+        json!({"system": "Answer briefly.", "prompt": "Copy: shipped"})
+    );
+    assert_eq!(
+        payload(operation.fields.outputs.as_ref()),
+        json!({"output": "shipped"})
+    );
+
+    // Streaming, with the first token's time.
+    let streamed = named(&spans, "ai.streamText.doStream");
+    assert_eq!(run_type(streamed), "llm");
+    assert!(streamed.fields.first_token_time.unwrap() >= streamed.start_time);
+
+    // A tool call, and the step that asked for it.
+    let tool = named(&spans, "ai.toolCall");
+    assert_eq!(run_type(tool), "tool");
+    assert_eq!(payload(tool.fields.inputs.as_ref()), json!({"order": "A1"}));
+    assert_eq!(
+        payload(tool.fields.outputs.as_ref()),
+        json!({"order": "A1", "status": "shipped"})
+    );
+    let asked = named_all("ai.generateText.doGenerate")[1];
+    assert_eq!(
+        payload(asked.fields.outputs.as_ref())["output"][0]["toolName"],
+        "lookup"
+    );
+
+    // An embedding: its model from the SDK's attributes, its tokens as input.
+    let embedding = named(&spans, "ai.embed.doEmbed");
+    assert_eq!(run_type(embedding), "embedding");
+    assert_eq!(embedding.fields.model.as_deref(), Some("stub-embed"));
+    assert_eq!(embedding.fields.provider.as_deref(), Some("lab.embedding"));
+    assert_eq!(embedding.fields.tokens.prompt_tokens, Some(3));
+    assert_eq!(
+        payload(embedding.fields.inputs.as_ref()),
+        json!({"input": ["shipped"]})
+    );
+    assert_eq!(run_type(named(&spans, "ai.embed")), "chain");
+}
+
+#[test]
+fn records_of_earlier_rules_replay_without_the_ai_sdk_mapping() {
+    let path = format!(
+        "{}/fixtures/otlp/vercel-ai.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let decoded = json::decode(&std::fs::read(path).unwrap()).unwrap();
+    let spans: Vec<NormalizedSpan> = crate::json::with_mapping_rules(4, || {
+        normalize(&decoded.request)
+            .into_iter()
+            .map(|span| span.unwrap())
+            .collect()
+    });
+    let call = named(&spans, "ai.generateText.doGenerate");
+    assert_eq!(run_type(call), "chain");
+    assert_eq!(call.fields.inputs, None);
+    assert_eq!(call.fields.outputs, None);
+    assert!(!call.fields.metadata.as_ref().unwrap().contains_key("team"));
+    // What rules 4 read itself is unchanged.
+    assert_eq!(call.fields.model.as_deref(), Some("stub-model-2026"));
+    assert_eq!(run_type(named(&spans, "ai.toolCall")), "chain");
+}

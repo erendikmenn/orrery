@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use orrery_core::error::ErrorCode;
 use orrery_core::ids::WorkspaceId;
+use orrery_core::patch;
 use orrery_meta::{WORKSPACE_NAME_CONSTRAINT, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -125,7 +126,7 @@ pub async fn get(
 /// `WorkspaceUpdate`.
 #[derive(Deserialize)]
 pub struct WorkspaceUpdate {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     name: Option<String>,
 }
 

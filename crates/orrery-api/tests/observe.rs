@@ -13,7 +13,7 @@
 mod support;
 
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use orrery_api::ApiConfig;
 use orrery_api::observe::{REQUEST_ID, metrics_router};
 use orrery_core::ids::RunId;
@@ -26,6 +26,18 @@ fn sample(text: &str, series: &str) -> Option<f64> {
     text.lines()
         .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
         .and_then(|value| value.parse().ok())
+}
+
+/// The headers `docs/architecture.md` section 11.1 puts on every response.
+fn assert_hardened(headers: &HeaderMap, context: &str) {
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-embedder-policy", "require-corp"),
+    ] {
+        assert_eq!(headers.get(name).unwrap(), value, "{context}: {name}");
+    }
 }
 
 #[tokio::test]
@@ -61,6 +73,60 @@ async fn responses_echo_a_safe_request_id_or_a_fresh_one() {
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     assert!(answer.headers.contains_key(&REQUEST_ID));
 
+    fixture.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn unmatched_requests_echo_the_request_id_for_any_method() {
+    let fixture = Fixture::new().await;
+    // The composition of a process serving /metrics on its main listener:
+    // a merge must not drop the observed fallback.
+    let state = fixture.state(ApiConfig::default());
+    let router = orrery_api::router(state.clone()).merge(metrics_router(state));
+    let custom = Method::from_bytes(b"CUSTOM").unwrap();
+    for (method, path, status) in [
+        (custom.clone(), "/nowhere", StatusCode::NOT_FOUND),
+        (Method::GET, "/nowhere", StatusCode::NOT_FOUND),
+        (Method::DELETE, "/nowhere/deeper", StatusCode::NOT_FOUND),
+        (custom.clone(), "/healthz", StatusCode::METHOD_NOT_ALLOWED),
+        (Method::POST, "/healthz", StatusCode::METHOD_NOT_ALLOWED),
+        (custom.clone(), "/api/v1/nowhere", StatusCode::NOT_FOUND),
+        (custom, "/langsmith/nowhere", StatusCode::NOT_IMPLEMENTED),
+        (Method::GET, "/metrics", StatusCode::OK),
+    ] {
+        let mut sent = request(method.clone(), path, None, None);
+        sent.headers_mut()
+            .insert(REQUEST_ID, "fallback-id".parse().unwrap());
+        let answer = send(&router, sent).await;
+        assert_eq!(answer.status, status, "{method} {path}");
+        assert_eq!(
+            answer.headers.get(&REQUEST_ID).map(HeaderValue::as_bytes),
+            Some(b"fallback-id".as_slice()),
+            "{method} {path}"
+        );
+        assert_hardened(&answer.headers, &format!("{method} {path}"));
+    }
+    fixture.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn json_answers_and_errors_carry_the_hardening_headers() {
+    let fixture = Fixture::new().await;
+    let router = fixture.router();
+    let key = Some(fixture.key.as_str());
+    for (path, key, status) in [
+        ("/api/v1/projects", key, StatusCode::OK),
+        ("/api/v1/projects", None, StatusCode::UNAUTHORIZED),
+        ("/langsmith/info", None, StatusCode::OK),
+        ("/langsmith/sessions", None, StatusCode::UNAUTHORIZED),
+        ("/healthz", None, StatusCode::OK),
+    ] {
+        let answer = send(&router, request(Method::GET, path, key, None)).await;
+        assert_eq!(answer.status, status, "{path}");
+        assert_hardened(&answer.headers, path);
+    }
     fixture.drop().await;
 }
 
@@ -126,5 +192,42 @@ async fn metrics_count_requests_ingest_writes_and_reads() {
     }
     assert!(text.ends_with("# EOF\n"));
 
+    fixture.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn unresolved_project_fallback_is_exported_after_shutdown_flush() {
+    let fixture = Fixture::new().await;
+    let state = fixture.state(ApiConfig::default());
+    let router = orrery_api::router(state.clone()).merge(metrics_router(state));
+    let before = orrery_core::metrics::metrics()
+        .ingest_unresolved_project
+        .get();
+    let id = RunId::new_v7();
+    let start = ago(5);
+    fixture
+        .ingest_batch(
+            &router,
+            &json!({"post": [], "patch": [{
+                "id": id, "trace_id": id, "start_time": start,
+                "dotted_order": orrery_ingest::testing::dotted_order(None, start, id),
+                "end_time": ago(1), "outputs": {"ok": true}
+            }]}),
+        )
+        .await;
+    assert_eq!(fixture.ingest.counters().unresolved_project, 0);
+    fixture.ingest.shutdown().await;
+    assert_eq!(fixture.ingest.counters().unresolved_project, 1);
+    let answer = send(
+        &router,
+        Request::get("/metrics").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let text = String::from_utf8(answer.bytes).unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let before = before as f64;
+    assert!(sample(&text, "orrery_ingest_unresolved_project_total").unwrap() > before);
     fixture.drop().await;
 }

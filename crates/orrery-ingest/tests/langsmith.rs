@@ -171,16 +171,30 @@ async fn multipart_runs_round_trip_with_offload_attachments_and_feedback() {
         .list_archive_segments(h.scope.workspace_id())
         .await
         .unwrap();
-    assert_eq!(segments.len(), 1);
-    let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
-    assert_eq!(records.len(), 1);
-    let envelope = &records[0].envelope;
+    let mut records = Vec::new();
+    for segment in &segments {
+        records.extend(h.blob.read_archive_segment(segment).await.unwrap());
+    }
+    assert_eq!(records.len(), 2);
+    let record = records
+        .iter()
+        .find(|r| r.envelope.protocol == ArchiveProtocol::LangsmithMultipart)
+        .unwrap();
+    let envelope = &record.envelope;
+    assert!(envelope.feedback_materialized);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.envelope.protocol == ArchiveProtocol::OrreryFeedback)
+            .count(),
+        1
+    );
     assert_eq!(envelope.protocol, ArchiveProtocol::LangsmithMultipart);
     assert_eq!(envelope.content_encoding.as_deref(), Some("zstd"));
     // Four operations, then the feedback entry.
     assert_eq!(envelope.seq_count, 5);
     assert_eq!(envelope.path, "/langsmith/runs/multipart");
-    assert_eq!(&records[0].body[..], &raw[..]);
+    assert_eq!(&record.body[..], &raw[..]);
     h.drop().await;
 }
 
@@ -781,12 +795,22 @@ async fn updates_without_project_wait_for_their_create() {
     // An update whose run never appears goes to default at shutdown (or
     // after its window).
     assert!(h.run(never).await.is_none());
+    let before = orrery_core::metrics::metrics()
+        .ingest_unresolved_project
+        .get();
     h.ingest.shutdown().await;
     let run = h.run(never).await.unwrap();
     assert_eq!(run.summary.project_id, h.project("default").await.unwrap());
     let counters = h.ingest.counters();
     assert_eq!(counters.deferred, 2);
     assert_eq!(counters.unresolved_project, 1);
+    assert!(
+        orrery_core::metrics::metrics()
+            .ingest_unresolved_project
+            .get()
+            > before
+    );
+    assert!(orrery_core::metrics::encode().contains("orrery_ingest_unresolved_project_total"));
     h.drop().await;
 }
 
@@ -861,6 +885,74 @@ async fn oversized_and_unreadable_bodies_fail_as_a_whole() {
             .is_empty()
     );
     h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_request_stops_waiting_for_its_writes_at_the_commit_deadline() {
+    use orrery_blob::{ArchiveConfig, ArchiveWriter};
+    use orrery_core::error::{ErrorCode, HasErrorCode as _};
+    use orrery_storage::WriterConfig;
+    use orrery_storage::testing::TestClickHouse;
+
+    let ch = TestClickHouse::with_writer(WriterConfig::default()).await;
+    let pg = orrery_meta::testing::TestDatabase::create().await;
+    let tenant = pg.meta.ensure_local_tenant().await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope = tenant.workspace.scope();
+    let blob = orrery_blob::BlobStore::in_memory();
+    // An archive whose group commit stays silent for far longer than the test.
+    let archive = std::sync::Arc::new(ArchiveWriter::start(
+        blob.clone(),
+        ArchiveConfig {
+            flush_interval: Duration::from_secs(600),
+            ..ArchiveConfig::default()
+        },
+    ));
+    let deadline = Duration::from_millis(200);
+    let ingest = orrery_ingest::Ingest::start(
+        orrery_ingest::IngestStores {
+            storage: std::sync::Arc::new(ch.storage.clone()),
+            meta: pg.meta.clone(),
+            blob,
+            archive: std::sync::Arc::clone(&archive),
+        },
+        IngestConfig {
+            commit_deadline: deadline,
+            ..IngestConfig::default()
+        },
+    );
+    let create = json!({"post": [{
+        "id": RunId::new_v7().to_string(),
+        "start_time": rfc(now_minus(1)),
+        "name": "silent",
+    }]});
+    let started = std::time::Instant::now();
+    let error = ingest
+        .batch(
+            orrery_ingest::RequestInfo {
+                scope,
+                job_trace: None,
+                path: "/langsmith/runs/batch",
+                content_type: None,
+                content_encoding: None,
+                content_length: None,
+            },
+            chunked(&bytes(&create)),
+        )
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() >= deadline, "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(error.error_code(), ErrorCode::Unavailable, "{error}");
+    ingest.shutdown().await;
+    archive.shutdown().await;
+    ch.drop().await;
+    pg.drop().await;
 }
 
 #[tokio::test]
@@ -1204,9 +1296,24 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         .list_archive_segments(h.scope.workspace_id())
         .await
         .unwrap();
-    let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
-    assert_eq!(records[0].envelope.rejected_feedback, [1, 3, 5]);
-    assert_eq!(records[0].envelope.seq_count, 7);
+    let mut records = Vec::new();
+    for segment in &segments {
+        records.extend(h.blob.read_archive_segment(segment).await.unwrap());
+    }
+    let record = records
+        .iter()
+        .find(|r| r.envelope.protocol == ArchiveProtocol::LangsmithMultipart)
+        .unwrap();
+    assert_eq!(record.envelope.rejected_feedback, [1, 3, 5]);
+    assert_eq!(record.envelope.seq_count, 7);
+    assert!(record.envelope.feedback_materialized);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.envelope.protocol == ArchiveProtocol::OrreryFeedback)
+            .count(),
+        3
+    );
 
     // A replay refuses the same entries, even with the configs changed
     // since, and writes the same rows.
@@ -1229,7 +1336,7 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         .replay_workspace(h.scope.workspace_id())
         .await
         .unwrap();
-    assert_eq!(report.written, 1, "{report:?}");
+    assert_eq!(report.written, 4, "{report:?}");
     for id in &ids {
         let original = stored(*id).await;
         let replayed = fresh.storage.get_feedback(&h.scope, *id).await.unwrap();
@@ -1246,4 +1353,119 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
     second.shutdown().await;
     fresh.drop().await;
     h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim021_evicted_duplicate_only_increments_event_count() {
+    for capacity in [32, 64] {
+        let h = Harness::with_config(IngestConfig {
+            identity_cache_runs: capacity,
+            ..IngestConfig::default()
+        })
+        .await;
+        let start = now_minus(3);
+        let make = |id: RunId| {
+            json!({
+                "id": id.to_string(), "trace_id": id.to_string(),
+                "dotted_order": dotted_order(None, start, id), "start_time": rfc(start), "name": "retained",
+                "inputs": {"q": "unchanged"}
+            })
+        };
+        // Balanced deterministic UUID suffixes exercise every cache shard.
+        let base = uuid::Uuid::now_v7().as_u128() & !0xffff;
+        let next = |i: usize| RunId::from_uuid(uuid::Uuid::from_u128(base + i as u128));
+        let id = next(0);
+        let original = make(id);
+        let send = |posts: Vec<Value>| {
+            h.ingest.batch(
+                h.info("/langsmith/runs/batch", None, None),
+                chunked(&bytes(&json!({"post": posts}))),
+            )
+        };
+        send(vec![original.clone()]).await.unwrap();
+        send((1..capacity).map(|i| make(next(i))).collect())
+            .await
+            .unwrap();
+        let duplicate = send(vec![original.clone()]).await.unwrap();
+        assert_eq!(duplicate.duplicates, 1);
+        assert_eq!(h.run(id).await.unwrap().summary.event_count, 1);
+        // Populate a complete newer cache generation, then resend the old identity.
+        send((capacity..2 * capacity).map(|i| make(next(i))).collect())
+            .await
+            .unwrap();
+        let before = h.run(id).await.unwrap();
+        let duplicate = send(vec![original]).await.unwrap();
+        assert_eq!(duplicate.duplicates, 0);
+        assert_eq!(duplicate.accepted, 1);
+        let after = h.run(id).await.unwrap();
+        assert_eq!(after.summary.event_count, 2);
+        assert_eq!(after.summary.id, before.summary.id);
+        assert_eq!(after.summary.project_id, before.summary.project_id);
+        assert_eq!(after.summary.name, before.summary.name);
+        assert_eq!(after.inputs, before.inputs);
+        assert_eq!(
+            h.ch.storage
+                .run_identities(&h.scope, &[id])
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        h.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers and 60-second deferral: just security limits"]
+async fn lim022_elapsed_deferral_window_default_and_lowered_resolution() {
+    use orrery_ingest::{Ingest, IngestStores};
+    use std::sync::Arc;
+    for interval in [Duration::from_millis(250), Duration::from_millis(50)] {
+        let h = Harness::new().await;
+        let ingest = Ingest::start(
+            IngestStores {
+                storage: Arc::new(h.ch.storage.clone()),
+                meta: h.pg.meta.clone(),
+                blob: h.blob.clone(),
+                archive: Arc::clone(&h.archive),
+            },
+            IngestConfig {
+                deferred_interval: interval,
+                ..IngestConfig::default()
+            },
+        );
+        let id = RunId::new_v7();
+        let start = now_minus(3);
+        let patch = json!({"id": id.to_string(), "trace_id": id.to_string(),
+            "dotted_order": dotted_order(None, start, id), "end_time": rfc(now_minus(1)), "outputs": {"done": true}});
+        let began = std::time::Instant::now();
+        let result = ingest
+            .batch(
+                h.info("/langsmith/runs/batch", None, None),
+                chunked(&bytes(&json!({"patch": [patch]}))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.deferred, 1);
+        tokio::time::sleep(Duration::from_secs(59).saturating_sub(began.elapsed())).await;
+        assert!(
+            h.run(id).await.is_none(),
+            "deferred event persisted before its window"
+        );
+        loop {
+            if let Some(run) = h.run(id).await {
+                assert!(began.elapsed() >= Duration::from_secs(60));
+                assert_eq!(run.summary.project_id, h.project("default").await.unwrap());
+                assert_eq!(run.summary.event_count, 1);
+                assert!(run.outputs.is_some());
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(63));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(ingest.counters().unresolved_project, 1);
+        ingest.shutdown().await;
+        h.drop().await;
+    }
 }

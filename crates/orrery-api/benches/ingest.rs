@@ -13,9 +13,11 @@
 //! root and a child run, each with a post and a patch, per trace) with
 //! small payloads at several concurrency levels, requests of 20
 //! operations whose inputs and outputs sit just below and just above the
-//! 64 KiB offload threshold, and single operations (`POST /runs`, which
+//! 64 KiB offload threshold, single operations (`POST /runs`, which
 //! the SDKs send without batching, urgent in both group commits) from 64
-//! and 256 clients.
+//! and 256 clients, and multipart requests of feedback parts up to the
+//! documented limit. Any answer but 202 stops the benchmark, so the 256
+//! client row and the largest feedback request are gates as well.
 //!
 //! ```sh
 //! just dev-up
@@ -23,7 +25,8 @@
 //! ```
 //!
 //! Settings: `ORRERY_BENCH_CONCURRENCY` (`1,16,64`), `ORRERY_BENCH_REQUESTS`
-//! (requests per client, 30), `ORRERY_BENCH_SERVER_THREADS` (8),
+//! (requests per client, 30), `ORRERY_BENCH_ONLY` (only the scenarios
+//! whose name holds this text), `ORRERY_BENCH_SERVER_THREADS` (8),
 //! `ORRERY_BENCH_CLIENT_THREADS` (4), `ORRERY_BENCH_BLOB` (`file`: a
 //! temporary directory with the production `fsync` of every write;
 //! `memory`: an in-memory store, which isolates the cost of the
@@ -44,6 +47,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -143,6 +147,10 @@ struct Scenario {
     /// Traces per request (each is 4 operations); 0 for single
     /// operations (`POST /runs`).
     traces: usize,
+    /// Feedback parts per multipart request, instead of traces.
+    feedback: usize,
+    /// Payloads are arrays of numbers instead of text.
+    numbers: bool,
     /// Characters of text in each run's inputs and in its outputs.
     payload: usize,
     concurrency: usize,
@@ -151,7 +159,13 @@ struct Scenario {
 
 impl Scenario {
     const fn operations_per_request(&self) -> usize {
-        if self.traces == 0 { 1 } else { self.traces * 4 }
+        if self.feedback > 0 {
+            self.feedback
+        } else if self.traces == 0 {
+            1
+        } else {
+            self.traces * 4
+        }
     }
 }
 
@@ -183,10 +197,51 @@ fn single_body(rng: &mut Rng, scenario: Scenario) -> Body {
     }
 }
 
+/// A payload of about `bytes` bytes: the messages of a request, or an array
+/// of integers and fractions, as metrics and embeddings send.
+fn payload(rng: &mut Rng, scenario: Scenario, bytes: usize) -> serde_json::Value {
+    if !scenario.numbers {
+        return json!({"messages": [{"role": "user", "content": rng.text(bytes)}]});
+    }
+    let mut text = String::from("{\"values\":[0");
+    while text.len() < bytes {
+        let n = rng.next() % 1_000_000;
+        write!(text, ",{n},0.{n:06}").unwrap();
+    }
+    text.push_str("]}");
+    orrery_core::json::parse(&text).unwrap()
+}
+
+/// A multipart request of `entries` feedback parts on runs of no stored
+/// identity, as `create_feedback` sends them through the batch queue.
+fn feedback_body(entries: usize) -> Body {
+    let mut multipart = Multipart::new();
+    for _ in 0..entries {
+        let id = uuid::Uuid::now_v7();
+        multipart = multipart.json(
+            &format!("feedback.{id}"),
+            &json!({"id": id.to_string(), "run_id": RunId::new_v7().to_string(),
+                    "key": "quality", "score": 0.5}),
+        );
+    }
+    let content_type = multipart.content_type();
+    let decoded = multipart.finish();
+    Body {
+        path: "/langsmith/runs/multipart",
+        content_type,
+        content_encoding: Some("zstd"),
+        compressed: Bytes::from(zstd(&decoded)),
+        decoded_bytes: decoded.len(),
+    }
+}
+
 /// One SDK-like multipart request: `traces` traces of a chain root and an
 /// llm child, every run sent as a post (with inputs) and a patch (with
 /// outputs and token usage).
 fn body(rng: &mut Rng, scenario: Scenario) -> Body {
+    if scenario.feedback > 0 {
+        return feedback_body(scenario.feedback);
+    }
     if scenario.traces == 0 {
         return single_body(rng, scenario);
     }
@@ -213,7 +268,7 @@ fn body(rng: &mut Rng, scenario: Scenario) -> Body {
                 .json(&format!("post.{id}"), &main)
                 .json(
                     &format!("post.{id}.inputs"),
-                    &json!({"messages": [{"role": "user", "content": rng.text(scenario.payload)}]}),
+                    &payload(rng, scenario, scenario.payload),
                 )
                 .json(
                     &format!("post.{id}.extra"),
@@ -421,6 +476,8 @@ fn main() {
         scenarios.push(Scenario {
             name: "small payloads (0.5 KB text per field)",
             traces: 25,
+            feedback: 0,
+            numbers: false,
             payload: 512,
             concurrency: c,
             requests: c * per_client,
@@ -440,6 +497,8 @@ fn main() {
         scenarios.push(Scenario {
             name,
             traces: 5,
+            feedback: 0,
+            numbers: false,
             payload,
             concurrency: large,
             requests: large * per_client,
@@ -450,9 +509,36 @@ fn main() {
         scenarios.push(Scenario {
             name: "single operations (POST /runs, 0.5 KB inputs)",
             traces: 0,
+            feedback: 0,
+            numbers: false,
             payload: 512,
             concurrency: clients,
             requests: clients * per_client,
+        });
+    }
+
+    // Numbers cost the parser more per byte than text does.
+    scenarios.push(Scenario {
+        name: "number-heavy payloads (multipart, 2 KB of numbers per payload)",
+        traces: 5,
+        feedback: 0,
+        numbers: true,
+        payload: 2_048,
+        concurrency: 16,
+        requests: 16 * per_client,
+    });
+
+    // Under the documented 100,000 operations of a request, one at a time:
+    // the largest must fit the commit deadline.
+    for (requests, feedback) in [(8, 1_000), (2, 5_000), (1, 50_000), (1, 99_000)] {
+        scenarios.push(Scenario {
+            name: "batched feedback (multipart)",
+            traces: 0,
+            feedback,
+            numbers: false,
+            payload: 0,
+            concurrency: 1,
+            requests,
         });
     }
 
@@ -464,7 +550,8 @@ fn main() {
     let url: Arc<str> = format!("http://{addr}").into();
     let key: Arc<str> = key.into();
     let mut rng = Rng(0x0dd5_eed5_1234_5678);
-    for scenario in scenarios {
+    let only = std::env::var("ORRERY_BENCH_ONLY").unwrap_or_default();
+    for scenario in scenarios.into_iter().filter(|s| s.name.contains(&only)) {
         let bodies: Vec<Body> = (0..scenario.requests)
             .map(|_| body(&mut rng, scenario))
             .collect();

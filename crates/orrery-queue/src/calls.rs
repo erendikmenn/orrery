@@ -172,6 +172,7 @@ impl JobQueue {
 /// failure during COMMIT is ambiguous and must not double-charge usage.
 fn definitely_aborted(error: &QueueError) -> bool {
     matches!(error,
-        QueueError::Store(orrery_meta::MetaError::Database(sqlx::Error::Database(db)))
+        QueueError::Store(orrery_meta::MetaError::Database(sqlx::Error::Database(db))
+            | orrery_meta::MetaError::Unavailable(sqlx::Error::Database(db)))
             if matches!(db.code().as_deref(), Some("40P01" | "40001")))
 }

@@ -49,7 +49,7 @@ pub fn parse_batch(decoded: &[u8]) -> Result<Vec<BatchOp>, IngestError> {
         let items: Vec<&RawValue> = serde_json::from_str(list.get())
             .map_err(|_| IngestError::Invalid("post and patch must be arrays of runs"))?;
         for item in items {
-            let op = match orrery_core::json::parse(item.get()) {
+            let op = match json::parse(item.get().as_bytes()) {
                 Ok(Value::Object(map)) => Ok(map),
                 Ok(_) => Err(RejectReason::InvalidJson),
                 Err(err) => Err(RejectReason::of_json(&err)),

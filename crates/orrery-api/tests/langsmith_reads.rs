@@ -16,8 +16,10 @@ mod support;
 
 use axum::http::{Method, StatusCode};
 use orrery_core::feedback::{NewFeedback, Score};
-use orrery_core::ids::{FeedbackId, RunId};
-use orrery_storage::Storage as _;
+use orrery_core::ids::{EventId, FeedbackId, RequestId, RunId, TraceId};
+use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity};
+use orrery_core::time::Timestamp;
+use orrery_storage::{Storage as _, WriteBatch};
 use serde_json::{Value, json};
 use support::{Fixture, ago, request, send};
 
@@ -225,6 +227,15 @@ async fn sessions_are_created_read_listed_patched_and_deleted() {
         ));
     }
     assert_eq!(paged, ["list-3", "list-2", "list-1"]);
+    // The offset ceiling of every compatibility list.
+    for (offset, status) in [
+        (1_000_000, StatusCode::OK),
+        (1_000_001, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let uri = format!("/langsmith/sessions?offset={offset}");
+        let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+        assert_eq!(answer.status, status, "{uri}");
+    }
     let metadata = "%7B%22team%22%3A%22b%22%7D";
     let answer = send(
         &router,
@@ -406,6 +417,56 @@ fn assert_valid_runs(runs: &[Value]) {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn run_queries_name_at_most_1000_ids_with_or_without_a_session() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = RunId::new_v7();
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::root_run(run, ago(60), "id-cap", "root", "chain")]}),
+    )
+    .await;
+    let session =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "id-cap")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let ids = |count: usize| -> Vec<String> {
+        std::iter::once(run.to_string())
+            .chain((1..count).map(|_| RunId::new_v7().to_string()))
+            .collect()
+    };
+    for (count, status) in [(1_000, StatusCode::OK), (1_001, StatusCode::BAD_REQUEST)] {
+        for body in [
+            json!({"id": ids(count)}),
+            json!({"id": ids(count), "session": [session]}),
+        ] {
+            let answer = send(
+                &router,
+                request(
+                    Method::POST,
+                    "/langsmith/runs/query",
+                    Some(&f.key),
+                    Some(&body),
+                ),
+            )
+            .await;
+            assert_eq!(answer.status, status, "{count} ids");
+            if status == StatusCode::OK {
+                assert_eq!(answer.body["runs"][0]["id"], json!(run));
+            } else {
+                assert!(answer.body["detail"].as_str().unwrap().contains("1000"));
+            }
+        }
+    }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn runs_are_queried_like_list_runs() {
     use orrery_ingest::testing::otlp;
 
@@ -494,6 +555,40 @@ async fn runs_are_queried_like_list_runs() {
     let all = query_all(&router, key, &json!({"session": session, "limit": 2})).await;
     assert_eq!(all.len(), 7);
     assert_valid_runs(&all);
+    let other_workspace =
+        f.pg.meta
+            .workspaces()
+            .create(f.organization, "foreign-query")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let other_scope = other_workspace.scope();
+    let foreign =
+        f.pg.meta
+            .projects()
+            .create(&other_scope, orrery_meta::NewProject::named("foreign"))
+            .await
+            .unwrap();
+    let missing = uuid::Uuid::new_v4();
+    for ids in [
+        json!([foreign.id]),
+        json!([missing]),
+        json!([foreign.id, missing]),
+    ] {
+        assert!(
+            query_all(&router, key, &json!({"session": ids}))
+                .await
+                .is_empty()
+        );
+    }
+    let mixed = query_all(
+        &router,
+        key,
+        &json!({"session": [project.id, foreign.id, missing]}),
+    )
+    .await;
+    assert_eq!(ids_of(&mixed), ids_of(&all));
+
     let by_id: std::collections::HashMap<String, Value> = all
         .iter()
         .map(|r| (r["id"].as_str().unwrap().to_owned(), r.clone()))
@@ -892,5 +987,93 @@ async fn payload_reads_wait_for_room_in_the_read_budget() {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
     assert_eq!(state.read_budget().available(), 1 << 20);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_query_by_id_shows_the_same_identity_as_a_read_by_id() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = RunId::new_v7();
+    let start = ago(30);
+    // The create, and a producer's conflicting identity in another project.
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::root_run(run, start, "identity-first", "first", "llm")]}),
+    )
+    .await;
+    let projects = f.pg.meta.projects();
+    let winner = projects
+        .get_by_name(&f.scope, "identity-first")
+        .await
+        .unwrap()
+        .unwrap();
+    let loser = projects
+        .get_or_create(&f.scope, "identity-second")
+        .await
+        .unwrap();
+    let request_id = RequestId::new_v7();
+    let conflict = RunEvent {
+        event_time: start,
+        identity: RunIdentity {
+            workspace_id: f.scope.workspace_id(),
+            project_id: loser.id,
+            trace_id: TraceId::from_uuid(run.as_uuid()),
+            run_id: run,
+            start_time: ago(40),
+        },
+        event_id: EventId::derive(request_id, 0),
+        seq: f.ch.storage.seq_clock().next(),
+        kind: EventKind::Update,
+        received_at: Timestamp::now(),
+        source: EventSource::Langsmith,
+        request_id,
+        fields: RunFields {
+            name: Some("second".to_owned()),
+            ..RunFields::default()
+        },
+    };
+    f.ch.storage
+        .write(WriteBatch::of_events(f.scope, vec![conflict]))
+        .await
+        .unwrap();
+    let stored = f.ch.storage.run_identities(&f.scope, &[run]).await.unwrap();
+    assert_eq!(stored.len(), 2, "{stored:?}");
+
+    let read = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/langsmith/runs/{run}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(read.body["session_id"], json!(winner.id));
+    let query = |body: serde_json::Value| {
+        send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/runs/query",
+                Some(&f.key),
+                Some(&body),
+            ),
+        )
+    };
+    let by_id = query(json!({"id": [run]})).await;
+    assert_eq!(by_id.status, StatusCode::OK, "{}", by_id.body);
+    let runs = by_id.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["session_id"], json!(winner.id));
+    assert_eq!(runs[0]["name"], "first");
+
+    // A project-scoped query still shows each project's row in it.
+    let scoped = query(json!({"session": [loser.id], "id": [run]})).await;
+    let runs = scoped.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["session_id"], json!(loser.id));
     f.drop().await;
 }

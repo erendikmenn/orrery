@@ -319,7 +319,7 @@ async fn source_run(
 }
 
 /// A create made ready for the store.
-async fn prepare_create(
+pub(crate) async fn prepare_create(
     state: &AppState,
     upload: &mut Upload,
     dataset_id: DatasetId,

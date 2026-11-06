@@ -103,7 +103,8 @@ impl InferredRunType {
 /// 4. `traceloop.span.kind`, then Traceloop's `llm.request.type` (which its
 ///    model instrumentations set instead of `gen_ai.operation.name`);
 /// 5. `langfuse.observation.type`;
-/// 6. otherwise `chain`.
+/// 6. `ai.operationId` (the Vercel AI SDK's model and tool calls);
+/// 7. otherwise `chain`.
 pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> InferredRunType {
     let get = |name: &str| attribute(name).filter(|value| !value.is_empty());
 
@@ -170,7 +171,18 @@ pub fn infer_otlp_run_type<'a>(attribute: impl Fn(&str) -> Option<&'a str>) -> I
         };
         return InferredRunType::plain(run_type);
     }
-    InferredRunType::plain(RunType::CHAIN)
+    let run_type = match get("ai.operationId") {
+        Some(
+            "ai.generateText.doGenerate"
+            | "ai.streamText.doStream"
+            | "ai.generateObject.doGenerate"
+            | "ai.streamObject.doStream",
+        ) => RunType::LLM,
+        Some("ai.embed.doEmbed" | "ai.embedMany.doEmbed") => RunType::EMBEDDING,
+        Some("ai.toolCall") => RunType::TOOL,
+        _ => RunType::CHAIN,
+    };
+    InferredRunType::plain(run_type)
 }
 
 #[cfg(test)]

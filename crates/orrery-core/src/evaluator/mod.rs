@@ -135,6 +135,7 @@ pub struct LlmJudgeConfig {
     pub model: String,
     /// Sampling temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::json::deserialize_optional_f64")]
     pub temperature: Option<f64>,
     /// The completion limit ([`DEFAULT_MAX_TOKENS`] when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]

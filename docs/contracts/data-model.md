@@ -54,6 +54,18 @@ is the deterministic merge of its events ([section 5](#5-merge-semantics)).
 
 ### 3.1 Run identity
 
+Shared timestamp inputs accept RFC 3339 offsets and compatibility naive UTC
+`YYYY-MM-DDTHH:MM:SS[.digits]` (surrounding whitespace is trimmed). Naive values
+never use the host timezone. Fractional precision finer than one microsecond is
+discarded toward the containing microsecond, including before the Unix epoch
+(`1969-12-31T23:59:59.999999999Z` becomes epoch microsecond -1).
+This parser is shared by run/feedback timestamps, native timestamp request fields
+(including query ranges and filters), and LangSmith timestamp reads/writes.
+Dataset `as_of` additionally retains its separately documented tag/version and
+Python datetime grammar; this rule does not redefine that grammar. Emitted
+instants carry UTC `Z` and six fractional digits. OTLP's unsigned nanoseconds
+use integer division by 1,000; LangSmith numeric timestamps remain epoch milliseconds.
+
 Every event carries the run identity, and it is **immutable** for a run:
 
 | Field | Type | Source |
@@ -103,10 +115,11 @@ Every event carries the run identity, and it is **immutable** for a run:
   producer error; orrery never merges across identities and logs it. The
   same happens when a deferred update without project is written to
   `default` while its create went to its project. Reads by run id (run
-  detail, LangSmith `GET /runs/{id}`) and trace reads then all show the
-  same row: the one that holds the run's start, else the most recently
-  changed one. Project-scoped lists (runs queries, statistics) show each
-  project's row in that project.
+  detail, LangSmith `GET /runs/{id}`, a `POST /runs/query` by `id` without
+  `session`) and trace reads then all show the same row: the one that holds
+  the run's start, else the most recently changed one. Project-scoped lists
+  (runs queries with `session`, statistics) show each project's row in that
+  project.
 
 ### 3.2 Other identifiers
 
@@ -177,15 +190,15 @@ queries), **D** = `trace_runs` (trace and run detail).
 | `parent_run_id` | `Nullable(UUID)` | L D | `parent_run_id` | parent span id ([3.3](#33-otel-ids-and-langsmith-ids)) |
 | `dotted_order` | `Nullable(String)` | L D | `dotted_order` | none; derived at read time ([section 6](#6-dotted_order)) |
 | `end_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | `end_time` (ISO 8601 or epoch ms) | `end_time_unix_nano` (0, an open span: not provided) |
-| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` (RFC 3339, also as JSON text), else the start plus `gen_ai.response.time_to_first_chunk` seconds |
+| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` (RFC 3339, also as JSON text), else the start plus `gen_ai.response.time_to_first_chunk` seconds, else plus `ai.response.msToFirstChunk` milliseconds |
 | `reference_example_id` | `Nullable(UUID)` | L D | `reference_example_id` | `langsmith.reference_example_id`, `orrery.reference_example_id` |
 | `thread_id` | `Nullable(String)` | L D | [section 7](#7-threads) | [section 7](#7-threads) |
-| `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `langsmith.metadata.ls_model_name`, `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name` |
-| `provider` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_provider` | `langsmith.metadata.ls_provider`, `gen_ai.provider.name`, `gen_ai.system`, `llm.provider`, `llm.system` |
+| `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `langsmith.metadata.ls_model_name`, `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name`; on the model calls of [4.2](#42-run-types) rule 6, `ai.response.model`, `ai.model.id` |
+| `provider` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_provider` | `langsmith.metadata.ls_provider`, `gen_ai.provider.name`, `gen_ai.system`, `llm.provider`, `llm.system`; on those model calls, `ai.model.provider` |
 | `tags` + `tags_set` | `Array(LowCardinality(String))`, `UInt8` | L D | `tags` | `langsmith.span.tags`, `tag.tags`, `langfuse.trace.tags`: an array of strings, a JSON array as text, or comma-separated text (what the LangSmith exporter sends: `"a, b"`) |
-| `metadata` + `metadata_set` | `Map(LowCardinality(String), String)`, `UInt8` | L D | top-level keys of `extra.metadata`: string values raw, other values as compact JSON, each value cut to 1 KiB (a filter index; the exact value stays in `extra`) | the index of the assembled metadata: the keys of `langsmith.metadata.*`, `langfuse.observation.metadata.*`, `langfuse.trace.metadata.*` (Langfuse sends every value as JSON text, strings included; parsed), `traceloop.association.properties.*`, then the objects of OpenInference `metadata` (JSON text) and older Langfuse SDKs' `langfuse.observation.metadata` / `langfuse.trace.metadata`; for a key two sources set, the earlier wins. A span that names a model also gets `ls_model_name` and `ls_provider` (unless sent), an agent (4.2) `ls_agent = "true"`. Always provided. |
-| `inputs` + `inputs_ref` | `Nullable(String)` ×2 | D (L: `inputs_preview`) | `inputs` (JSON object) | the first of: `input.value` (parsed when `input.mime_type` is JSON, else `{"input": value}`); `gen_ai.input.messages` + `gen_ai.system_instructions` → `{"messages": [...], "system": [...]}`; `gen_ai.prompt` (the LangSmith exporter's inputs as JSON text; also GenAI ≤ 1.26); indexed `gen_ai.prompt.{i}.*` (Traceloop) / `llm.input_messages.{i}.*` (OpenInference, `message.` wrappers removed) → `{"messages": [...]}`; `langfuse.observation.input`; `langfuse.trace.input` (roots); `traceloop.entity.input`; `gen_ai.tool.call.arguments`; `gen_ai.retrieval.query.text` → `{"query": text}`; span events: `gen_ai.client.inference.operation.details` (its message attributes), `gen_ai.content.prompt` (`gen_ai.prompt`), else the `gen_ai.{system,user,assistant,tool}.message` events as messages. JSON text is parsed; an object is the payload, an array of objects with a `role` is `{"messages": [...]}`, anything else `{"input": value}` |
-| `outputs` + `outputs_ref` | `Nullable(String)` ×2 | D (L: `outputs_preview`) | `outputs` | likewise, with `{"output": value}`: `output.value`; `gen_ai.output.messages` → `{"messages": [...]}`; `gen_ai.completion`; indexed `gen_ai.completion.{i}.*` / `llm.output_messages.{i}.*`; OpenInference `retrieval.documents.{i}.document.*` → `{"documents": [...]}`; `gen_ai.retrieval.documents`; `langfuse.observation.output`; `langfuse.trace.output` (roots); `traceloop.entity.output`; `gen_ai.tool.call.result`; span events: operation details, `gen_ai.content.completion` (`gen_ai.completion`), else `gen_ai.choice` events as assistant messages |
+| `metadata` + `metadata_set` | `Map(LowCardinality(String), String)`, `UInt8` | L D | top-level keys of `extra.metadata`: string values raw, other values as compact JSON, each value limited to 1,024 UTF-8 bytes, cut before an incomplete Unicode scalar (a filter index; the exact value stays in `extra`). Filters compare this truncated index text, which need not remain valid JSON | the index of the assembled metadata: the keys of `langsmith.metadata.*`, `langfuse.observation.metadata.*`, `langfuse.trace.metadata.*` (Langfuse sends every value as JSON text, strings included; parsed), `traceloop.association.properties.*`, `ai.telemetry.metadata.*`, then the objects of OpenInference `metadata` (JSON text) and older Langfuse SDKs' `langfuse.observation.metadata` / `langfuse.trace.metadata`; for a key two sources set, the earlier wins. A span that names a model also gets `ls_model_name` and `ls_provider` (unless sent), an agent (4.2) `ls_agent = "true"`. Always provided. |
+| `inputs` + `inputs_ref` | `Nullable(String)` ×2 | D (L: `inputs_preview`) | `inputs` (JSON object) | the first of: `input.value` (parsed when `input.mime_type` is JSON, else `{"input": value}`); `gen_ai.input.messages` + `gen_ai.system_instructions` → `{"messages": [...], "system": [...]}`; `gen_ai.prompt` (the LangSmith exporter's inputs as JSON text; also GenAI ≤ 1.26); indexed `gen_ai.prompt.{i}.*` (Traceloop) / `llm.input_messages.{i}.*` (OpenInference, `message.` wrappers removed) → `{"messages": [...]}`; `langfuse.observation.input`; `langfuse.trace.input` (roots); `traceloop.entity.input`; `gen_ai.tool.call.arguments`; `gen_ai.retrieval.query.text` → `{"query": text}`; span events: `gen_ai.client.inference.operation.details` (its message attributes), `gen_ai.content.prompt` (`gen_ai.prompt`), else the `gen_ai.{system,user,assistant,tool}.message` events as messages; then the Vercel AI SDK's `ai.prompt.messages`, `ai.prompt`, `ai.toolCall.args`, `ai.values`, `ai.value`. JSON text is parsed; an object is the payload, an array of objects with a `role` is `{"messages": [...]}`, anything else `{"input": value}` |
+| `outputs` + `outputs_ref` | `Nullable(String)` ×2 | D (L: `outputs_preview`) | `outputs` | likewise, with `{"output": value}`: `output.value`; `gen_ai.output.messages` → `{"messages": [...]}`; `gen_ai.completion`; indexed `gen_ai.completion.{i}.*` / `llm.output_messages.{i}.*`; OpenInference `retrieval.documents.{i}.document.*` → `{"documents": [...]}`; `gen_ai.retrieval.documents`; `langfuse.observation.output`; `langfuse.trace.output` (roots); `traceloop.entity.output`; `gen_ai.tool.call.result`; span events: operation details, `gen_ai.content.completion` (`gen_ai.completion`), else `gen_ai.choice` events as assistant messages; then the Vercel AI SDK's `ai.response.text` (kept as text), `ai.response.object`, `ai.response.toolCalls`, `ai.toolCall.result` |
 | `error` + `error_ref` | `Nullable(String)` ×2 | D (L: `error_preview`) | `error` (string) | status `ERROR`: `status.message`, else `"<exception.type>: <exception.message>"` of the last `exception` span event, else `"error"` |
 | `events` + `events_ref` | `Nullable(String)` ×2 | D | `events` (JSON array) | span events as `[{"name", "time", "kwargs": <attributes>}]` |
 | `extra` + `extra_ref` | `Nullable(String)` ×2 | D | `extra` (full object, `metadata` included) | `{"metadata": <the assembled metadata>, "invocation_params": ...}`; `invocation_params` from `llm.invocation_parameters` or `langfuse.observation.model.parameters` (JSON objects), else the `gen_ai.request.*` attributes other than the model, prefix removed |
@@ -197,8 +210,20 @@ queries), **D** = `trace_runs` (trace and run detail).
 | `links` | `Nullable(String)` (JSON) | D | none | `[{"trace_id", "run_id", "attributes"}]` (ids mapped as in [3.3](#33-otel-ids-and-langsmith-ids); links with invalid ids are left out; long attribute strings cut as in `attributes`) |
 | attachments | `run_attachments` rows | | multipart `attachment.{run_id}.{name}` | none |
 
-- JSON text is canonical: re-serialized as compact UTF-8 JSON (no `\uXXXX`
-  escapes for non-ASCII), so full-text search sees the characters.
+- Canonical payload JSON is compact UTF-8 (no `\uXXXX` escapes for non-ASCII),
+  with object keys sorted in Unicode scalar order and the last duplicate key
+  winning. Valid JSON number tokens are preserved exactly: `-0`, `1.0`, `1E+0`,
+  extreme exponents and integers beyond UInt64 retain their spelling. NaN and
+  Infinity tokens are rejected. This is structural canonicalization, not
+  numeric equivalence. Schema-typed timestamps, counts, prices and OTLP numeric
+  attributes retain their own conversion rules. Postgres jsonb metadata is
+  structural JSON, not a lexical payload store: its numbers are integers or
+  binary64 floats (`1e-200000` reads back `0.0`, integers past UInt64 are
+  rounded), and a number outside binary64 such as `1e400` refuses the write
+  or filter, naming the field. Postgres `numeric` would expand it to digits or
+  reject it. See [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
+- In the source lists above, "first present" and "the first of" pass over a
+  source whose value is `null` or an empty string: it counts as absent.
 - The raw OTel attribute map is always kept in `attributes`, whatever the
   mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
@@ -206,7 +231,9 @@ queries), **D** = `trace_runs` (trace and run detail).
   in the archive envelope, so replay can use either the recorded or the
   current rules, under the replay rule in [8.4](#84-raw-event-archive).
   Explicit OpenInference attributes win over values inferred from
-  `gen_ai.*`, and LangSmith's (the SDK's own values) over both.
+  `gen_ai.*`, and LangSmith's (the SDK's own values) over both. The rules from
+  version 5 on read the Vercel AI SDK's `ai.*` attributes, which rank last; a
+  record of an earlier version replays without them.
 - Attribute values are read from the span; repeated keys keep their last
   value. Text that is not UTF-8 is decoded with U+FFFD (OTLP protobuf and
   JSON alike), so one bad string never refuses a request.
@@ -242,13 +269,28 @@ For OTLP spans the first rule that applies wins:
 5. `langfuse.observation.type`: `generation` → `llm`, `embedding` →
    `embedding`, `tool` → `tool`, `retriever` → `retriever`, anything else →
    `chain`.
-6. Otherwise `chain`.
+6. `ai.operationId` (the Vercel AI SDK): a model call
+   (`ai.generateText.doGenerate`, `ai.streamText.doStream`,
+   `ai.generateObject.doGenerate`, `ai.streamObject.doStream`) → `llm`;
+   `ai.embed.doEmbed`, `ai.embedMany.doEmbed` → `embedding`; `ai.toolCall` →
+   `tool`. The operations around them (`ai.generateText` and so on) repeat
+   their calls' usage as `ai.usage.*` and stay `chain`, so they count nothing
+   twice.
+7. Otherwise `chain`.
 
 ### 4.3 Full-text search
 
 - Indexed text: the `inputs`, `outputs` and `error` columns of `run_events`
   (the full canonical JSON when inline, the 8 KiB preview when offloaded),
   each through a ClickHouse text index (tokenizer `splitByNonAlpha`).
+- **Portable token boundaries v1:** ASCII letters and digits plus every
+  non-ASCII Unicode scalar form maximal tokens. ASCII non-alphanumerics
+  (including underscore) delimit. Non-ASCII punctuation, NBSP, combining marks,
+  CJK and emoji remain inside a token; this intentionally is not Unicode word
+  segmentation. Apply the fold below before splitting. Accents remain
+  significant, normalization does not combine decomposed sequences, and ß is
+  not `ss`. [ADR 0028](../adr/0028-portable-search-tokenization.md) records the
+  index compatibility requirement.
 - **Search fold:** the index is built on, and every query applies to both
   the column and the search text, the same expression:
   `lowerUTF8(replaceAll(replaceAll(x, 'İ', 'I'), 'ı', 'i'))` (with
@@ -293,8 +335,12 @@ For OTLP spans the first rule that applies wins:
 
 The kind enters the merge only through the merge key ([5.3](#53-the-rule)):
 heartbeats rank below other events, and at equal `event_time` an `end` beats
-an `update`, which beats a `start`. It also feeds `has_start` (a LangSmith
-create was received, used for 409 detection) and `last_heartbeat_at`.
+an `update`, which beats a `start`. It also feeds `has_start` (any normalized start was received, including
+an open OTLP span, used for LangSmith 409 detection) and `last_heartbeat_at`.
+
+A single LangSmith create colliding with an existing normalized start, including
+an open OTLP span with the same run ID, returns 409. An end-only OTLP span does
+not itself reserve the create; batch duplicate handling uses the same start flag.
 
 ### 5.2 Event time
 
@@ -362,7 +408,9 @@ last-writer-wins). The merge key is compared lexicographically:
   monotonic); equal `seq` too (two processes) → greater `event_id` in byte
   order wins (tested). A later `event_time` beats a greater `seq` (tested).
 - **Commutative and idempotent:** any delivery order, any duplication, any
-  replay of the same events gives the same state, before and after
+  replay of the same events preserves merged customer values, identity and
+  event/receive-time extrema. `event_count` counts physical rows and may
+  increase when replay appends duplicates. This holds before and after
   ClickHouse's background merges (tested over all 24 orders of 4 events,
   before and after `OPTIMIZE ... FINAL`).
 - **One key, one content:** an `event_id` identifies immutable content, so
@@ -390,7 +438,8 @@ last-writer-wins). The merge key is compared lexicographically:
 - **Duplicates:** a retried request is a new request (`request_id`, `seq`,
   `event_id`) with the same values: the state does not change, `event_count`
   grows (tested). A replayed archive record is byte-identical (same
-  `event_id` and `seq`) and also changes nothing. `POST /runs` for a run with
+  `event_id` and `seq`); it preserves merged values and time extrema, but
+  increases `event_count` when appended again. `POST /runs` for a run with
   a start event already stored returns 409; batch endpoints drop duplicate
   creates and succeed ([langsmith-compat.md 2.4](langsmith-compat.md#24-status-codes-the-sdks-rely-on)).
   Correctness never depends on duplicate detection.
@@ -410,13 +459,35 @@ API in `orrery-core` from the trace's runs.
 | `status` | `error` if `error` is set; else `success` if `end_time` is set; else `pending`. Later: `zombie` when the run has heartbeats, no `end_time`, and `now() - last_heartbeat_received_at` exceeds the project's `heartbeat_ttl_seconds`. |
 | `is_root` | `parent_run_id IS NULL` |
 | `latency_ms` | `end_time - start_time` in milliseconds (Float64), at least 0 (a JS `end_time` can precede its `start_time` by under a millisecond, [5.2](#52-event-time)), NULL while open |
-| `has_start` | a LangSmith create was received |
+| `has_start` | Any normalized start event was received, including an open OTLP span. A completed OTLP end-only span leaves it false. |
 | `event_count` | number of events (including duplicates) |
 | `first_event_time`, `last_event_time` | min / max `event_time` |
 | `first_received_at`, `last_received_at` | min / max `received_at`; rule watermarks, live views and zombie sweeps select by `last_received_at` through `runs_changed_in` ([5.6](#56-implementation-in-clickhouse)), so clock skew cannot hide runs |
 | `last_heartbeat_at` | max `event_time` of heartbeat events (the producer's time, for display), NULL without one |
 | `last_heartbeat_received_at` | max `received_at` of heartbeat events, NULL without one. Zombie detection uses it, so a producer clock running behind cannot make a live run look dead, and one running ahead cannot hide a dead one (tested). |
-| `depth` | the run's depth in the trace tree: 0 for a root; a run whose parent has not arrived hangs under a placeholder for it (for a LangSmith run, a placeholder for every missing ancestor its `dotted_order` names, with that segment's start time), so a LangSmith run's depth is always its number of `dotted_order` segments minus one and an OTLP run's is the length of its parent chain, placeholders included |
+| `depth` | depth in the rendered spanning forest, including placeholders; zero for a rendered root. On a consistent LangSmith chain this equals the stored dotted-order segment count minus one. |
+
+When a read must choose one of a run ID's conflicting identities, prefer an
+identity with a normalized start event, then greater `last_received_at`, then
+the lexicographically smallest full identity `(workspace_id, project_id,
+trace_id, run_id, start_time)`. UUID order is unsigned network-byte order and
+time order is signed Unix microseconds. Candidate scope remains that of the
+request: a trace hint limits candidates to that trace; a workspace run lookup
+and initial feedback filing consider every identity in that workspace. Merge
+fields within each immutable identity before applying this selector; never
+combine usage from losing identities into the winner.
+
+A trace renders a deterministic spanning forest. Resolve duplicate identities
+before graph construction, then break each parent cycle at its smallest
+`(start_time, run_id)` member (including a self-cycle). Preserve the stored
+`parent_run_id`; `rendered_parent_run_id` and `depth` describe the displayed
+forest. `cycle` marks cycle members, and `identity_conflict` marks a run for
+which that trace had multiple candidate identities. These flags describe
+instrumentation anomalies, not changes to archived events. Stored LangSmith
+`dotted_order` is retained; OTLP ordering derives from the rendered forest.
+Usage follows the selected identities and existing bounded stored-ancestry
+rollup rule (§9); repairing a display edge does not rewrite billing evidence.
+See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
 
 ### 5.6 Implementation in ClickHouse
 
@@ -427,7 +498,7 @@ API in `orrery-core` from the trace's runs.
   start_time, run_id)`, same partitioning), fed by `runs_mv`: each field is an
   `argMaxIf(field, merge_key, <provided>)` state ([5.3](#53-the-rule)); event
   bookkeeping uses `min`/`max`/`sum` simple aggregates. Payloads are kept only
-  as previews (the first 2,048 code points) to keep list queries narrow.
+  as previews (the first 2,048 Unicode scalar values) to keep list queries narrow.
   `has_error`, `has_end` and `has_parent` (`max` of a per-row flag, migration
   0007) record whether any event provided `error`, `end_time` or
   `parent_run_id`; since nulls never overwrite values this is exactly
@@ -476,11 +547,24 @@ API in `orrery-core` from the trace's runs.
   the LangSmith-compatible reads derive it at read time by walking the parent
   chain within the trace, building each segment from the run's `start_time`
   and `run_id`. A run whose parent is missing starts a new chain under a
-  placeholder. LangSmith-compatible reads never return it, `name` or
+  placeholder. A missing OTLP parent uses its earliest known direct child's
+  start solely for provisional ordering; ties choose the smallest project UUID.
+  The node is explicitly `placeholder: true`, with no observed end, latency,
+  tokens or cost. More children or the real parent may change derived dotted
+  order/depth. These synthetic times are never persisted as events or included
+  in latency/billing observations. The real parent replaces the placeholder.
+  LangSmith-compatible reads never return it, `name` or
   `run_type` as `null` ([langsmith-compat.md 9](langsmith-compat.md#9-reading-runs-p1)).
 - Sibling order everywhere: `(start_time, run_id)`.
 
 ## 7. Threads
+
+`last_end_time` is the maximum known end among the root turns selected by the
+query's project, thread and half-open start-time range. It is null only when
+none of those turns has an end. An older turn may end after a newer one; a
+newest open turn does not erase known history. This field never declares the
+thread complete; future thread liveness requires a separate field. Thread
+detail summarizes all turns; pagination of the turns does not clip its summary.
 
 - A **thread** is the set of **root runs of one project that share a
   `thread_id`**. No separate table: the threads view groups `runs_merged`
@@ -509,6 +593,9 @@ API in `orrery-core` from the trace's runs.
   `outputs`, `error`, `events`, `extra`, `serialized`) and to example
   `inputs`/`outputs`.
 - Size is measured on the canonical JSON text ([4.1](#41-fields)).
+  An error payload is measured and stored as a canonical JSON string, including
+  its quotes and escapes. Full-value API reads decode it once (the SDK receives
+  a string); previews may be truncated JSON text, not a complete JSON value.
   **≤ 64 KiB (65,536 bytes): inline**, stored in full, `*_ref` NULL.
   **> 64 KiB: offloaded**: the full canonical JSON is written to the blob
   store zstd-compressed, the column holds a **preview** (the first 8 KiB,
@@ -610,8 +697,16 @@ receive time, or a project that did not exist
 ([section 10](#10-feedback)). Replay refuses the same entries, whatever
 the configs are by then; the refused entries keep their `seq` values, so
 the others get the same versions.
+`feedback_materialized` (optional, default false) marks an original request
+whose feedback is preserved in companion `orrery-feedback` records (§10).
+Companions retain the complete resolved rows, including their original versions;
+original request body bytes are never replaced. Acknowledgement requires both.
+
 `mapping_rules` is the version of the rules of the record's protocol
-family (LangSmith and OTLP each count their own versions from 1). An OTLP
+family (LangSmith and OTLP each count their own versions from 1). Version 2
+preserves payload number tokens; version 1 replay retains its original numeric
+conversion and overflow rejection. Raw archive bytes are never rewritten.
+An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected
 while decoding (OTLP/JSON spans with a field of the wrong type) take no
 `seq`, rejected decoded spans do. An export without spans is not archived.
@@ -629,6 +724,14 @@ holds them (segments are per workspace and hour, so they mix projects and
 cannot be dropped whole). Feedback deletes replay as writes of the
 tombstone row (`is_deleted = 1`) with their recorded version.
 
+Replay only reads the metadata store: it never creates a project. A
+`session_name` (or OTLP project name) resolves as of the record's
+`received_at`, to the earliest project of that name not deleted by then, so an
+operation that named a project deleted since is dropped like one naming its
+id, however the name was reused later. A name no project ever held at that time
+(a project renamed since: renames keep no history) drops the operation as well,
+counted in the `unknown_project` drops and logged.
+
 **Replay rule.** Because a replayed event keeps its merge key
 ([5.3](#53-the-rule)), replay may write into tables that already hold the
 original events only if it reproduces them byte for byte: with each record's
@@ -636,9 +739,21 @@ recorded `mapping_rules` version and the model prices as of its
 `received_at` ([section 9](#9-tokens-and-cost)). A replay that changes values (a mapping fix, new rules, repricing, a
 schema change) writes into fresh tables, which replace the live ones once
 the replay has caught up (dual-writing new ingest meanwhile); it never
-appends changed events next to the originals.
+appends changed events next to the originals. A fresh target counts only the
+physical rows delivered to that target; replaying into an existing target may
+increase `event_count` without changing merged values, identity or time extrema.
+Create-conflict handling may suppress particular duplicate rows; replay correctness
+does not require storage-level physical deduplication.
 
 ## 9. Tokens and cost
+
+Pricing regex conformance uses the documented Rust `regex` dialect; an oracle's
+restricted subset does not narrow accepted patterns. Independent cases must
+report unsupported patterns as unsupported, never as a product failure or
+passing coverage. [Pricing regex vectors](pricing-regex-vectors.json) separate
+explicit syntax/Unicode matching cases from rejected constructs. Compiled-size
+boundary checks are engine conformance, not an independent matching oracle.
+
 
 - **Extraction (per event):**
   - LangSmith: `outputs.usage_metadata`, else `extra.metadata.usage_metadata`
@@ -653,7 +768,8 @@ appends changed events next to the originals.
     fraction, as JavaScript exporters send):
     - input: `gen_ai.usage.input_tokens`, deprecated
       `gen_ai.usage.prompt_tokens`, `llm.token_count.prompt`
-      (OpenInference); output: `gen_ai.usage.output_tokens`,
+      (OpenInference), `ai.usage.tokens` on an embedding of [4.2](#42-run-types)
+      rule 6; output: `gen_ai.usage.output_tokens`,
       `gen_ai.usage.completion_tokens`, `llm.token_count.completion`;
       total: `gen_ai.usage.total_tokens` (Traceloop, the LangSmith
       exporter), `llm.usage.total_tokens` (Traceloop's older
@@ -684,8 +800,19 @@ appends changed events next to the originals.
       `output_token_details` with `reasoning`, `audio`, and `input_cost`,
       `output_cost`, `total_cost`), so runs of both protocols read back the
       same.
-  - `total_tokens` missing but both parts present: their sum. Negative or
-    non-integer counts are dropped.
+  - Counts in both protocols, including priced detail counts, accept finite
+    mathematical integers in `[0, 2^64-1]`: `3`, `3.0` and `3e0` mean the same
+    count. Conversion uses exact decimal arithmetic, without rounding a fraction
+    or coercing a string. Signed zero is zero. Negative, fractional, nonfinite
+    and out-of-range counts are dropped.
+  - `total_tokens` missing but both parts present: their checked sum. On overflow
+    the derived total stays absent and the valid parts remain; a valid producer
+    total is retained even when it differs from or cannot be derived from parts.
+  - Mapping version 3 adopts this count policy. Replay of versions 1 and 2 keeps
+    their original lexical-integer LangSmith counts, OTLP integral-float limit
+    of 2^53, and lexical-integer priced details. New numeric payload spelling
+    remains lossless as introduced in version 2. A current-policy remapping of
+    old records requires a fresh target under §8.4.
 - **Cost:** a cost reported by the producer (any of `prompt_cost`,
   `completion_cost`, `total_cost`) is stored as is, and nothing is
   computed for that event. Otherwise ingest computes the costs of an event
@@ -709,15 +836,19 @@ appends changed events next to the originals.
   - **Choice:** any workspace row wins over every global row; then the
     highest `priority`, the newest `valid_from`, the newest `created_at`,
     the greatest id.
-  - **Computation** (LangSmith's greedy rule): for each token type the
+  - **Computation** (LangSmith's greedy rule): visit priced detail keys in
+    ascending Unicode scalar order, independent of JSON object order. Overlapping
+    counts consume the remaining budget in that order, rather than adding tokens.
+    For each token type the
     row's `input_price_details` prices (`cache_read`, `cache_creation`,
     `audio`, …) and the event's `usage_details.input_token_details` counts,
     that count (at most the tokens still unpriced) at that price, then the
     remaining `prompt_tokens` at `input_usd_per_million`;
     `completion_tokens` likewise with `output_token_details` and
     `output_price_details` (`reasoning`, …). Prices are USD per million
-    tokens; each amount is exact and rounded to the nearest 1e-9 USD
-    (half up). `prompt_cost` is set when `prompt_tokens` is known,
+    tokens; round each detail amount and the residual separately to the nearest
+    1e-9 USD (half up), then sum the rounded components. A zero-price detail still
+    consumes its token count before later details or the residual. `prompt_cost` is set when `prompt_tokens` is known,
     `completion_cost` when `completion_tokens` is, and `total_cost` is the
     sum of the parts set; with only `total_tokens` known nothing is
     computed. Prices that change above a prompt size (tiers) are not
@@ -756,7 +887,8 @@ appends changed events next to the originals.
   experiments and stats sum **only runs with `run_type` `llm` or
   `embedding`**. Parent runs often repeat their child's usage (observed: a
   chain returning its LLM's output carries the same `usage_metadata`), so
-  summing every run would double count.
+  summing every run would double count. A token sum past 2^64-1 saturates
+  at that value in every aggregate, like a rollup, and never wraps.
 - **Rollups:** run reads return in `prompt_tokens`, `completion_tokens`,
   `total_tokens`, `prompt_cost`, `completion_cost` and `total_cost` the sums
   over the model runs of the run's subtree (a root run: of its whole
@@ -783,6 +915,15 @@ primary key, aligned with `runs`:
   epoch as start time (or the named project at the epoch when only a
   project is named);
 - thread and project feedback: under the project, at the epoch.
+
+Initial run-feedback filing uses the same deterministic identity selector as
+run detail (§5.5) at the first successful write. Without a stored identity,
+validated hints apply, then unfiled defaults. Later identities never refile an
+existing feedback ID. Its target, run/trace/thread identity, filing and
+`created_at` remain immutable across updates, tombstones and recreation;
+recreating a deleted ID replaces its content and makes it visible again.
+Tombstones retain this identity until workspace erasure. See
+[ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
 
 The filing of an id never changes (it is the sort key): rewrites keep it.
 Reads of a project's feedback (its stats, experiment aggregates, run
@@ -822,17 +963,34 @@ experiment (as in LangSmith, which locates runs by the same fields).
 
 - Writes are idempotent by `id`: create, update (read the current row by
   `id`, write it back with changes and a new version), delete (tombstone).
-  A create of an id that exists rewrites the row with the new content but
-  keeps its `run_id`, `target`, filing (`project_id`, `run_start_time`)
-  and `created_at`, so it stays under the same sort key and partition.
-  `FINAL` reads drop superseded and deleted rows (tested). The single
-  changes of one id (LangSmith's and orrery's `POST`, `PATCH`, `DELETE
-  /feedback`) are serialized within a process and versioned once they
-  hold the id, so concurrent ones never lose an update, undo a delete or
-  file a new id twice (tested). Changes of one id from several processes
-  at once, and batched `feedback.{id}` parts, are not serialized with
-  them: an id filed twice that way reads as its newest row, and a delete
-  tombstones every row of the id.
+  A create of an ID, including a tombstoned ID, keeps its first-write identity.
+  `FINAL` reads hide deleted content; first-write lookup includes retained
+  tombstones. All product writers (single, batched, annotation and replay)
+  serialize feedback IDs across processes through transaction-scoped Postgres
+  advisory locks. Locks use at most 256 sorted stripes per workspace; unrelated
+  IDs can share a stripe without changing their data. Locks span preparation,
+  archive durability and trace-store completion, and are released on crash. They
+  are held on a connection pool of their own, so a stalled store reaches no route
+  beyond feedback writes; annotation submissions keep them on their own
+  transaction, as ADR 0018 orders.
+  The trace store remains independent of Postgres; its low-level prepare/write
+  operations require this caller-held serialization.
+  Pre-existing IDs with several historical filings choose the earliest retained
+  `created_at`, then version, then full filing tuple; old rows are not rewritten.
+  This is a deterministic recovery policy, not a reconstruction of an unrecorded
+  historical commit order. While such an ID has a live row at another filing,
+  creates continue the newest live row, as updates do, so the ID stays one live
+  row; once deleted, it returns to the earliest retained filing.
+- Mapping version 4 records resolved feedback rows as internal `orrery-feedback`
+  companion archive records while retaining each original request body unchanged.
+  The original envelope's `feedback_materialized: true` means replay must use
+  those companions for feedback and decode only its run operations. All required
+  records and writes must finish before acknowledgement. This freezes first
+  filing even when run identities arrive later or replay record order differs.
+  Native feedback already archives its resolved row and needs no companion.
+  Versions 1–3 without this marker keep their historical raw-feedback replay
+  behavior, including live-only filing lookup after deletion. Applying the new
+  policy to old raw records requires a fresh replay target (§8.4).
 - Annotation-queue submissions put `queue_id` and `item_id` in
   `source_metadata`.
 - **Feedback configs** (Postgres `feedback_configs`, one per workspace and
@@ -990,9 +1148,14 @@ experiment (as in LangSmith, which locates runs by the same fields).
   naming the evaluator (`id`, `revision`, `name`), the job and the rule,
   and `extra.error: true` with the message as comment for an evaluator
   error. A rule samples run `r` when the first 8 bytes of
-  `SHA-256("orrery/rule-sample/v1" ‖ rule id ‖ r)` (ids as their 16
-  bytes), read as a big-endian integer and divided by 2^64, are below its
-  sampling rate; its jobs' idempotency key is
+  `SHA-256("orrery/rule-sample/v1" ‖ rule id ‖ r)` (ASCII domain with no
+  delimiter, then each UUID as 16 network-order bytes, rule before run), read
+  as a big-endian u64, converted to IEEE-754 binary64 with round-to-nearest
+  ties-to-even, then divided by binary64 2^64, are strictly below its
+  binary64 sampling rate. Equality is not selected; rate 1 always selects,
+  rate 0 selects none (configuration requires `(0,1]`). This is sampling v1:
+  an integer-threshold alternative requires a new version. Fixed independent
+  vectors are in [rule-sampling-v1.json](rule-sampling-v1.json); its jobs' idempotency key is
   `rule:{rule_id}:run:{run_id}:evaluator:{evaluator_id}`.
 - **Experiment aggregates** (computed in ClickHouse over every start time
   a run of the experiment can have, as LangSmith session stats are):
@@ -1015,17 +1178,17 @@ experiment (as in LangSmith, which locates runs by the same fields).
   - **Per experiment and row:** its root runs for that example, earliest
     first by start time and id (at most 100 per experiment and example),
     each with its status, outputs and error previews (the first 2,048
-    characters), latency, tokens and cost (its trace's totals, the root
+    Unicode scalar values), latency, tokens and cost (its trace's totals, the root
     run's rollup) and its feedback entries per key (newest first, at most
     50 per key and 100 per run, by key), with the evaluator run each came
-    from; an entry's comment is cut to its first 500 characters and its
-    value left out when its JSON text is longer than 500 bytes (flagged
+    from; an entry's comment is cut to its first 500 Unicode scalar values
+    and its value left out when its JSON text is longer than 500 bytes (flagged
     `truncated`; the entry itself has them whole). A page holds at most
     10,000 feedback entries: it stops before the example that would take
     it past them, and an example that alone has more is a page of its own
     with its first 10,000 (`feedback_truncated`).
   - **Example previews:** the example's inputs and reference outputs (the
-    first 2,048 characters of their JSON text) at the comparison's
+    first 2,048 Unicode scalar values of their JSON text) at the comparison's
     version, the newest `reference_dataset_version` of the compared
     experiments (the dataset's latest when none has one): the revision
     valid at that version, else the example's newest revision before it,
@@ -1057,7 +1220,86 @@ queue).
 | `model_prices` | Per model pattern and optional provider, in USD per million tokens, with optional per-token-type breakdowns (`input_price_details`, `output_price_details`: JSON objects of non-negative numbers); `source` `api` (workspace rows, at most 500 per workspace: 409 beyond; creates of a workspace are serialized by an advisory lock), `seed` or `openrouter` (global rows only); added, never changed, so costs are reproducible as of a receive time; workspace rows override global ones ([section 9](#9-tokens-and-cost)). |
 | `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, grants (what the job key allows), workspace, priority, fairness key, rate-limit (provider) keys, estimated units, attempts, `run_after`, `locked_by`/`locked_until`, the current lease's job key hash (`lease_key_sha256`, set exactly while leased) and unused reservation (`lease_reserved`), the usage of its LLM calls, its rule and experiment (cleared, not cascaded, when they are deleted; a deleted rule's queued jobs are cancelled first), when it was first leased (`first_leased_at`, kept across attempts; migration 0015), unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). A trigger notifies `orrery_jobs` with the kind when a job becomes eligible now. Buckets count `requests` or `tokens` (migration 0010). |
 
-## 13. Open items
+### 12.1 Deletion fences and retained history
+
+Deletion is a business-work fence, not trace/blob erasure. Metadata tombstones
+must never be resurrected by deferred ingest or a worker. Deletion and admission
+of dependent work serialize in Postgres; cleanup after acknowledgement alone is
+insufficient. Immutable inputs and permitted output targets determine whether an
+already leased job may finish. Historical results remain inspectable where their
+normal read scopes survive. [ADR 0022](../adr/0022-dependency-deletion-fences.md)
+defines the transaction boundary; no atomic Postgres/ClickHouse commit is assumed.
+
+| F-DEL | Required outcome |
+| --- | --- |
+| 1 Project → online rule | Deleting a project disables its rules and fences new jobs before acknowledging deletion; queued jobs are cancelled. |
+| 2 Project → AQ item | Items targeting the deleted project are unavailable, `next` skips them, and submission returns 404. |
+| 3 Project → experiment | Deleting an experiment project cancels its runner and queued work; SDK writes naming that ID fail under normal ingest rules; comparison returns 404, never 5xx. |
+| 4 Project → deferred ingest | Deferred operations retain the LC §4.7 resolution deadline and name/default fallback, never resurrect the deleted ID; explicit deleted IDs follow the documented rejection policy. |
+| 5 Dataset → rule | Deleting a dataset disables its rules and fences further jobs against its examples. |
+| 6 Dataset → runner | Pending targets terminate with `dataset_deleted`: queued jobs fail, and items the concurrency window held back count as failed targets with `progress.stop_reason: dataset_deleted` once the runner stops. Leased targets may finish only from already materialized input, and missing input is a non-retryable terminal error. |
+| 7 Dataset → AQ default | Queue metadata remains readable; a submit requesting the deleted default dataset returns 404 before feedback or item-state writes. |
+| 8 Dataset → from-runs write | Dataset deletion and example commit serialize: deletion first gives 404 with no example; commit first may succeed and is then hidden by deletion. |
+| 9 Evaluator → rule | Deleting an evaluator removes its rules and cancels queued jobs; leased jobs retain their pinned revision. |
+| 10 Evaluator → leased job | A leased job may read its pinned revision and produce its deterministic feedback once while its grant and target remain valid. |
+| 11 Credential → configuration | A credential referenced by a live evaluator or runner configuration cannot be deleted (409). |
+| 12 Credential → old job | After live references are released, deletion is allowed; a later proxy call returns 422 and the worker records non-retryable credential-unusable feedback. |
+| 13 Feedback config → feedback | Without a config, new feedback is untyped; deletion never retroactively invalidates feedback, but an active rubric reference blocks config deletion with 409. |
+| 14 AQ → reservation/items | Deleting a queue removes its items/reservations and makes later submissions 404; previously submitted feedback remains. |
+| 15 Rule/experiment → job | Deletion clears job `rule_id`/`experiment_id` associations without deleting job history, including soft deletion; keep immutable provenance separately. |
+| 16 Worker token → lease | Revocation rejects subsequent worker requests (401); abandoned leases expire and are reaped normally. |
+
+A database deadlock or serialization conflict is retryable service unavailability
+(503), with no partially committed metadata operation. Clients retry the same
+idempotent operation. Queue provenance survives clearing mutable associations;
+older history whose association was already cleared cannot recover that missing
+identity retroactively.
+
+## 13. Portable quantile sampling v1
+
+Project statistics and experiment latency aggregates use
+`orrery/quantile-sample/v1`. For each metric, take eligible non-null measurements
+of the selected merged runs. Keep all observations through 8,192; above that
+keep the 8,192 smallest `(SHA-256 digest, identity bytes)` pairs. The digest
+input is ASCII `orrery/quantile-sample/v1`, NUL, ASCII metric name
+(`latency_ms` or `first_token_ms`), NUL, then identity bytes: workspace, project,
+trace and run UUIDs (16 bytes each in network order), followed by signed i64
+start time in big-endian Unix microseconds. Digest bytes compare unsigned
+lexicographically; identity bytes break digest ties. Sample each metric
+independently. Selection is independent of value, arrival order, partitions
+and query-plan parallelism.
+
+Sort the sampled measurement values numerically. For quantile probability p,
+R7 interpolation uses h=(n−1)p, i=floor(h), and
+`value[i] + (h−i)*(value[min(i+1,n−1)]−value[i])`; n=1 returns its value,
+n=0 returns null. Latency p50/p99 share their sample. Totals compute their own
+sample across the selected range, not an aggregate of bucket percentiles.
+This accepted change replaces the prior ClickHouse-specific deterministic
+reservoir at rollout; existing events and archive mappings do not change.
+See [ADR 0027](../adr/0027-portable-quantile-sampling.md).
+
+### Statistics bucket boundaries
+
+Stats return every UTC Unix-epoch-aligned interval intersecting `[from,to)`,
+including pre-epoch intervals. Bucket `start` is its true aligned boundary;
+partial first/last buckets include only runs in the requested range. Empty
+buckets have zero run, error and token counts, with null error rate, quantiles
+and costs. Totals sum additive fields but recompute rates and quantiles over
+all selected runs. An open-only bucket has null latency quantiles; usage still
+counts model runs under the usual root/count policy.
+
+### Preview length units
+
+The 2,048-scalar list, thread and comparison preview limit counts Unicode
+scalar values of the serialized JSON text, including quotes and escape
+characters. A comparison feedback entry's 500-scalar comment cut counts the
+same unit, on the comment text. It does not count UTF-16 units or grapheme clusters: an astral
+character counts once, while combining marks and each scalar of a ZWJ emoji
+sequence count separately and may be cut apart. Offloaded run payload previews
+remain limited to 8,192 UTF-8 bytes, cut before an incomplete scalar. Full-value
+reads retain their complete payloads.
+
+## 14. Open items
 
 - Whether to add a "settled runs" table and per-minute rollups for stats
   (architecture open question 7); the merge rule above does not change.
@@ -1069,3 +1311,14 @@ queue).
   correction is a new rule version, not a schema change.
 - Prices that depend on the prompt size (tiers) and per-request charges
   are not modeled; the base per-token price applies.
+
+### Time authority clarification (campaign C1)
+
+Server receive time determines activity and the SDK experiment heuristic;
+Postgres time fences leases and reservations; monotonic time measures elapsed
+deadlines. The one-hour open-root and five-minute idle thresholds retain strict
+"less than" comparisons and late-event reopening. Heuristic `finished` is not
+an agent-termination guarantee. Scheduler grace determines eligibility, while
+cadence, backlog and provider scheduling determine actual execution latency.
+[ADR 0026](../adr/0026-domain-time-authority.md) defines clock skew and explicit
+backfill recovery for writes delayed beyond both scheduler cursors.

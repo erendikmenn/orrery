@@ -76,6 +76,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
                 "/langsmith/feedback",
                 get(feedback::list).post(feedback::create),
             )
+            // P2, and not a feedback id: the id route below would answer 422.
+            .route("/langsmith/feedback/tokens", any(not_implemented))
             .route(
                 "/langsmith/feedback/{feedback_id}",
                 get(feedback::read)
