@@ -1275,3 +1275,79 @@ async fn runner_and_sdk_experiments_list_and_compare_on_one_dataset() {
     );
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn three_experiments_on_two_versions_compare_at_the_newest_with_chosen_keys() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (dataset_id, versions) = dataset(&f, &router, &[1]).await;
+    let example = versions[0][0].clone();
+    let first = experiment(&f, &router, "exp-old", &dataset_id, json!({})).await;
+    // Version 2 changes the example the first experiment ran on.
+    call(
+        &f,
+        &router,
+        Method::PATCH,
+        &format!("/langsmith/examples/{example}"),
+        Some(&json!({"inputs": {"q": "rewritten"}})),
+        StatusCode::OK,
+    )
+    .await;
+    let second = experiment(&f, &router, "exp-new", &dataset_id, json!({})).await;
+    let third = experiment(&f, &router, "exp-newer", &dataset_id, json!({})).await;
+    let mut posts = Vec::new();
+    let runs = [
+        target_run("exp-old", &example, 30, Some("old"), 1, &mut posts),
+        target_run("exp-new", &example, 20, Some("new"), 1, &mut posts),
+        target_run("exp-newer", &example, 10, Some("newer"), 1, &mut posts),
+    ];
+    f.ingest_batch(&router, &json!({"post": posts})).await;
+    for run in runs {
+        for key in ["kept", "left-out"] {
+            call(
+                &f,
+                &router,
+                Method::POST,
+                "/langsmith/feedback",
+                Some(&json!({"id": uuid::Uuid::new_v4().to_string(),
+                    "run_id": run.to_string(), "trace_id": run.to_string(),
+                    "key": key, "score": 1})),
+                StatusCode::OK,
+            )
+            .await;
+        }
+    }
+    let ids = [first.clone(), second.clone(), third.clone()];
+    let page = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments/compare",
+        Some(&json!({"experiment_ids": ids, "feedback_keys": ["kept"]})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(page["dataset_version"], 2);
+    let row = &page["rows"][0];
+    assert!(
+        row["inputs_preview"]
+            .as_str()
+            .unwrap()
+            .contains("rewritten"),
+        "{row}"
+    );
+    for (id, answer) in [(&first, "old"), (&second, "new"), (&third, "newer")] {
+        let result = &row["results"][id][0];
+        assert!(
+            result["outputs_preview"].as_str().unwrap().contains(answer),
+            "{result}"
+        );
+        let feedback = result["feedback"].as_object().unwrap();
+        assert_eq!(
+            feedback.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["kept"]
+        );
+    }
+    f.drop().await;
+}
