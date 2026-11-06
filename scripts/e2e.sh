@@ -53,9 +53,11 @@ cargo build --locked -p orrery-server
 
 mkdir -p "${log_dir}"
 master_key="$(head -c 32 /dev/urandom | base64)"
+# The real-traffic corpus replays runs at the times they were recorded, however long ago.
 ORRERY_MASTER_KEY="${master_key}" \
   ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
   ORRERY_WORKER_LEASE_SECONDS=10 \
+  ORRERY_INGEST_MAX_START_AGE_DAYS=36500 \
   ./target/debug/orrery --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "${grpc_endpoint}" >"${log_file}" 2>&1 &
 orrery_pid=$!
