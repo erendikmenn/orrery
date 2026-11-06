@@ -317,7 +317,7 @@ milestones add.
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused unless `ORRERY_LISTEN` and, in the roles that serve it, `ORRERY_OTLP_GRPC_LISTEN` are loopback addresses ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
 | `ORRERY_HTTP_ALLOWED_ORIGINS` | Additional browser origins admitted in local mode; exact HTTP(S) origins, comma-separated | unset |
-| `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
+| `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | local mode: the request's scheme and host; API-key mode: the listener's own origin ([ADR 0029](adr/0029-attachment-url-origin-outside-local-mode.md)) |
 | `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads, and an `ingest` process needs it to list attachments in `GET /langsmith/runs/{id}` | generated per process in `all` mode |
 | `ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES` | The largest request body as sent (an OTLP/gRPC message frame included), and what it may decompress to (413, gRPC `RESOURCE_EXHAUSTED`, beyond either) | 64 MiB, 256 MiB |
 | `ORRERY_INGEST_BUFFER_BYTES`, `ORRERY_INGEST_BUFFER_WAIT_MS` | Memory the ingest requests in flight may hold together (raw bodies, decoded bodies and what they decode into; at least the body limit plus twice the decoded limit plus 3 KiB per operation of the operation limit), and how long a request waits for room before it is answered 429 | 1 GiB, `5000` |
@@ -1196,6 +1196,8 @@ Origin permits native SDK calls; `null`, duplicate and other origins receive
 Forwarded headers never establish authority or a trusted URL base. Configuring
 a public URL does not disable actual request-authority validation. These are
 admission checks, not a promise to enable cross-origin browser access with CORS.
+API-key mode has no such gate, so its links never use the request's authority
+([ADR 0029](adr/0029-attachment-url-origin-outside-local-mode.md)).
 
 
 - **Hierarchy:** organization > workspaces > projects. Every metadata row

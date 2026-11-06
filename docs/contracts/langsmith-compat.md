@@ -1043,9 +1043,13 @@ payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expi
 
 - In local mode the request authority must pass admission even when a public
   URL is configured; forwarded headers never supply a trusted URL base.
-- `{base}` is `ORRERY_PUBLIC_URL` when set, else the scheme and host of the
-  request that listed the attachment (the SDK just reached orrery there, so
-  it can reach the download too).
+- `{base}` is `ORRERY_PUBLIC_URL` when set. Otherwise, in local mode, it is the
+  scheme and host of the request that listed the attachment (the SDK just
+  reached orrery there, so it can reach the download too, and admission checked
+  that authority). In API-key mode the request never supplies it: `{base}` is the
+  HTTP listener's own origin, on loopback when it listens on every address, so
+  a deployment reached through another name sets `ORRERY_PUBLIC_URL`
+  ([ADR 0029](../adr/0029-attachment-url-origin-outside-local-mode.md)).
 - The HMAC key is `ORRERY_URL_SIGNING_KEY` (shared by every process of a
   deployment; local mode generates one at startup). The token binds the
   workspace and the blob key, expires after 1 hour, and is the only

@@ -43,6 +43,7 @@ current design as a whole is described in
 | [0027](0027-portable-quantile-sampling.md) | Portable quantile sampling | Accepted |
 
 | [0028](0028-portable-search-tokenization.md) | Portable search tokenization | Accepted |
+| [0029](0029-attachment-url-origin-outside-local-mode.md) | Attachment URL origins outside local mode | Accepted |
 
 ## Writing a new ADR
 
