@@ -76,6 +76,19 @@ def test_fb14_one_feedback_id_changed_through_two_processes_converges_and_delete
         assert reads[0] == reads[1]
         assert reads[0]["comment"] == f"writer {int(reads[0]['score'])}"
         assert 1 <= reads[0]["score"] <= 24
+        [newest] = topology.ch(
+            "SELECT score FROM feedback_v2 "
+            f"WHERE id='{identifier}' ORDER BY version DESC LIMIT 1 FORMAT JSONEachRow"
+        )
+        assert reads[0]["score"] == newest["score"]
+        # Writes that follow one another: the last one wins, read through either process.
+        for score in (31, 32, 33):
+            assert change(score) == 200
+            for process in (first, second):
+                read = http.get(
+                    f"{process.url}/api/v1/feedback/{identifier}", headers=headers(tenant)
+                ).json()
+                assert read["score"] == score
         deleted = http.delete(
             f"{second.url}/langsmith/feedback/{identifier}", headers=headers(tenant)
         )
