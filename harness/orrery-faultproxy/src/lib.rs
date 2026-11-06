@@ -127,6 +127,9 @@ async fn connection(
     upstream: SocketAddr,
     mut faults: watch::Receiver<Fault>,
 ) -> io::Result<()> {
+    // With Nagle's algorithm a relayed second write waits for the peer's delayed ACK:
+    // about 80 ms for each store round trip, which added up to most of a replay.
+    client.set_nodelay(true)?;
     // A cut before connect must not create a fresh upstream connection.
     loop {
         let mode = faults.borrow_and_update().mode;
@@ -166,6 +169,7 @@ async fn connection(
             }
         }
     };
+    upstream_socket.set_nodelay(true)?;
     let reset_required = {
         let (client_read, client_write) = client.split();
         let (upstream_read, upstream_write) = upstream_socket.split();

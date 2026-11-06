@@ -31,6 +31,9 @@ C-CH-01 now stops ClickHouse for the catalog's 60 seconds. The earlier runner's
 TCP proxy's latency applies to each forwarded chunk, not to each HTTP request.
 C-S3-02 therefore records a transport-latency variant. No HTTP-aware S3 proxy,
 provider stub, failpoint or test clock is claimed here.
+The proxy sets `TCP_NODELAY` on both sockets, so it adds no delay of its own to
+small writes; store round trip times from before that change include about 83 ms
+of Nagle and delayed-ACK stalls, and are not comparable with later runs.
 
 The catalog's 30-second recovery bound comes from C-CH-01/02. RB leaves many
 other deadlines blank: those entries explicitly use a **provisional harness
