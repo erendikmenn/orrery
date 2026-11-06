@@ -2,8 +2,9 @@
 
 A killed process keeps the page cache, so only a power cut proves durability,
 and this host offers neither a VM nor dm-log-writes. What can be observed here
-is that the local backend asks the kernel: the file and its directory are
-synced before the write is acknowledged. strace watches the real binary.
+is that the local backend asks the kernel. strace watches the real binary:
+every stored file is fsynced as a file before it is moved into place, and its
+directory after that, all before the 202 reaches the socket.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import shutil
 import signal
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -37,28 +39,78 @@ def topology(request: pytest.FixtureRequest) -> Iterator[Topology]:
         service.close()
 
 
-CALL = re.compile(r"^(?P<pid>\d+)\s+(?P<name>\w+)\((?P<args>.*)\)\s+=\s+(?P<result>-?\d+)")
+ENTERED = re.compile(r"^(?P<pid>\d+)\s+(?P<name>\w+)\((?P<args>.*)$")
+UNFINISHED = " <unfinished ...>"
+RESUMED = re.compile(r"^(?P<pid>\d+)\s+<\.\.\. (?P<name>\w+) resumed>(?P<rest>.*)$")
+RESULT = re.compile(r"\)\s+=\s+(?P<result>-?\d+)")
 
 
-def synced_paths(trace: str) -> set[str]:
-    """Paths whose descriptor was fsynced, following open and close per process."""
-    open_files: dict[tuple[str, int], str] = {}
-    synced = set()
-    for line in trace.splitlines():
-        call = CALL.match(line)
-        if not call:
-            continue
-        name, args, result = call["name"], call["args"], int(call["result"])
-        descriptor = re.match(r"(\d+)", args)
-        if name == "openat" and result >= 0:
-            path = re.search(r'"([^"]+)"', args)
-            if path:
-                open_files[call["pid"], result] = path[1]
-        elif name in ("fsync", "fdatasync") and descriptor and result == 0:
-            path_of = open_files.get((call["pid"], int(descriptor[1])))
-            if path_of:
-                synced.add(path_of)
-    return synced
+@dataclass
+class Call:
+    """One system call. `entered` and `finished` order calls across all threads."""
+
+    name: str
+    args: str
+    entered: int
+    finished: int = -1
+    result: int | None = None
+
+
+def traced_calls(trace: str) -> list[Call]:
+    """The calls of a trace; a call that other threads interrupted is joined up again."""
+    calls = []
+    open_calls: dict[tuple[str, str], Call] = {}
+    for position, line in enumerate(trace.splitlines()):
+        if resumed := RESUMED.match(line):
+            call = open_calls.pop((resumed["pid"], resumed["name"]))
+            result = RESULT.search(resumed["rest"])
+            call.finished, call.result = position, int(result["result"]) if result else None
+        elif entered := ENTERED.match(line):
+            call = Call(entered["name"], entered["args"], position)
+            calls.append(call)
+            if line.endswith(UNFINISHED):
+                open_calls[entered["pid"], entered["name"]] = call
+            else:
+                result = RESULT.search(entered["args"])
+                call.finished, call.result = position, int(result["result"]) if result else None
+    return calls
+
+
+def synced(calls: list[Call]) -> dict[str, list[int]]:
+    """When each path's descriptor finished an fsync; `strace -y` names the path."""
+    found: dict[str, list[int]] = {}
+    for call in calls:
+        path = re.match(r"\d+<(.+?)>", call.args)
+        if call.name in ("fsync", "fdatasync") and call.result == 0 and path:
+            found.setdefault(path[1], []).append(call.finished)
+    return found
+
+
+def published(calls: list[Call]) -> dict[str, tuple[str, Call]]:
+    """Each final path with the staged file it came from and the call that moved it."""
+    found = {}
+    for call in calls:
+        if call.name in ("renameat", "renameat2", "linkat") and call.result == 0:
+            source, target = re.findall(r'"([^"]+)"', call.args)
+            found[target] = (source, call)
+    return found
+
+
+def test_traced_calls_join_interrupted_calls_and_keep_their_order() -> None:
+    calls = traced_calls(
+        "7 fsync(5</b/a#1> <unfinished ...>\n"
+        "8 fsync(6</b/c#1>)  = 0\n"
+        "7 <... fsync resumed>)  = 0\n"
+        '8 renameat(AT_FDCWD</>, "/b/c#1", AT_FDCWD</>, "/b/c") = 0\n'
+        "9 fsync(7</b/d#1>)  = -1 EIO (Input/output error)\n"
+    )
+    assert [(call.name, call.entered, call.finished) for call in calls[:2]] == [
+        ("fsync", 0, 2),
+        ("fsync", 1, 1),
+    ]
+    assert synced(calls) == {"/b/a#1": [2], "/b/c#1": [1]}
+    assert list(published(calls)) == ["/b/c"]
+    assert published(calls)["/b/c"][0] == "/b/c#1"
 
 
 def test_off010_the_filesystem_backend_syncs_files_and_directories(topology: Topology) -> None:
@@ -71,10 +123,11 @@ def test_off010_the_filesystem_backend_syncs_files_and_directories(topology: Top
             "strace",
             "-f",
             "-qq",
+            "-y",
             "-s",
             "512",
             "-e",
-            "trace=openat,fsync,fdatasync,renameat,renameat2,close",
+            "trace=fsync,fdatasync,renameat,renameat2,linkat,write,writev,sendto,sendmsg",
             "-o",
             str(trace),
         ],
@@ -105,9 +158,16 @@ def test_off010_the_filesystem_backend_syncs_files_and_directories(topology: Top
         "attachments",
         "payloads",
     }
-    synced = synced_paths(trace.read_text())
-    # A file is synced under its temporary name, its directory after the rename.
-    for kind in ("archive", "attachments", "payloads"):
-        assert any(path.removeprefix(root).startswith(kind) for path in synced), kind
-    parents = {path.rsplit("/", 1)[0] for path in written}
-    assert parents <= synced, sorted(parents - synced)[:4]
+    calls = traced_calls(trace.read_text())
+    [answered] = [call.entered for call in calls if '"HTTP/1.1 202' in call.args]
+    syncs, moves = synced(calls), published(calls)
+    for path in written:
+        # Synced under the staged name, moved into place, the directory synced after
+        # that, and all of it before the answer's first byte goes to the socket.
+        assert path in moves, path
+        staged, move = moves[path]
+        assert staged.startswith(path + "#"), staged
+        assert staged in syncs, f"{staged} was never fsynced"
+        assert min(syncs[staged]) < move.entered, path
+        directory = syncs.get(path.rsplit("/", 1)[0], [])
+        assert any(move.finished < done < answered for done in directory), path
