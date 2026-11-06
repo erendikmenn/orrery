@@ -14,6 +14,10 @@
 //! for the interval, with every record already queued; a closed group
 //! waiting for a write slot keeps taking queued records, so a burst of
 //! single operations becomes a few segments, not one each.
+//! [`ArchiveWriter::append_all_urgent`] hands over records that are known
+//! together as one message, so scheduling cannot cut them apart: a caller
+//! sending them one by one is chased by the collector, which closes a group
+//! on whatever few records it finds.
 //!
 //! **Durability.** A segment is written once, under a fresh `UUIDv7` key,
 //! with one atomic put (a staged file renamed into place and fsynced on
@@ -139,6 +143,40 @@ struct Pending {
     done: oneshot::Sender<Result<ArchivedRecord, BlobError>>,
 }
 
+impl Pending {
+    /// The waiting form of `record`, and where its answer arrives.
+    fn new(
+        record: ArchiveRecord,
+        prepared: Prepared,
+        urgent: bool,
+        permit: OwnedSemaphorePermit,
+    ) -> (Self, Answer) {
+        let (done, answer) = oneshot::channel();
+        let pending = Self {
+            envelope: prepared.envelope,
+            workspace_id: record.envelope.workspace_id,
+            received_at: record.envelope.received_at,
+            body: record.body,
+            bytes: prepared.bytes,
+            urgent,
+            _permit: permit,
+            _buffered: Buffered::new(prepared.bytes),
+            done,
+        };
+        (pending, answer)
+    }
+}
+
+/// Where the outcome of a record's write arrives.
+type Answer = oneshot::Receiver<Result<ArchivedRecord, BlobError>>;
+
+/// A record's encoded envelope and what it costs in the buffer.
+struct Prepared {
+    envelope: Vec<u8>,
+    bytes: usize,
+    permits: u32,
+}
+
 /// Bytes counted in `orrery_archive_buffered_bytes` while a record is
 /// queued or being written.
 struct Buffered(i64);
@@ -159,9 +197,13 @@ impl Drop for Buffered {
 
 /// The raw event archive writer. Share one per process.
 pub struct ArchiveWriter {
-    sender: std::sync::Mutex<Option<mpsc::Sender<Pending>>>,
+    sender: std::sync::Mutex<Option<mpsc::Sender<Vec<Pending>>>>,
     budget: Arc<Semaphore>,
     budget_permits: u32,
+    /// [`ArchiveConfig::max_group_bytes`].
+    max_group_bytes: usize,
+    /// [`ArchiveConfig::max_group_records`].
+    max_group_records: usize,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Records that could not be written, since the writer started.
     failed: Arc<AtomicUsize>,
@@ -183,11 +225,15 @@ impl ArchiveWriter {
         // The channel only carries handles; memory is bounded by the budget.
         let (sender, receiver) = mpsc::channel(16_384);
         let failed = Arc::new(AtomicUsize::new(0));
+        let max_group_bytes = config.max_group_bytes;
+        let max_group_records = config.max_group_records;
         let task = tokio::spawn(collect(store, config, receiver, Arc::clone(&failed)));
         Self {
             sender: std::sync::Mutex::new(Some(sender)),
             budget: Arc::new(Semaphore::new(budget_permits as usize)),
             budget_permits,
+            max_group_bytes,
+            max_group_records,
             task: Mutex::new(Some(task)),
             failed,
         }
@@ -206,35 +252,101 @@ impl ArchiveWriter {
         self.append_with(record, true).await
     }
 
+    /// Archives `records` together, urgently, and returns once all of them
+    /// are durably stored. They reach the writer as one message, so they
+    /// share a group however the tasks are scheduled: one segment per
+    /// workspace and receive hour, unless they exceed a group's limits or
+    /// the byte budget, when each part that fits is one message.
+    pub async fn append_all_urgent(&self, records: Vec<ArchiveRecord>) -> Result<(), BlobError> {
+        let sender = self.sender()?;
+        let mut answers = Vec::with_capacity(records.len());
+        let mut part = Vec::new();
+        let (mut bytes, mut permits) = (0_usize, 0_u32);
+        for record in records {
+            let prepared = self.prepare(&record)?;
+            let fits = bytes + prepared.bytes <= self.max_group_bytes
+                && part.len() < self.max_group_records
+                && permits.saturating_add(prepared.permits) <= self.budget_permits;
+            if !part.is_empty() && !fits {
+                let sent = std::mem::take(&mut part);
+                self.submit_part(&sender, sent, permits, &mut answers)
+                    .await?;
+                (bytes, permits) = (0, 0);
+            }
+            bytes += prepared.bytes;
+            permits = permits.saturating_add(prepared.permits);
+            part.push((record, prepared));
+        }
+        if !part.is_empty() {
+            self.submit_part(&sender, part, permits, &mut answers)
+                .await?;
+        }
+        // Release the sender before waiting: the collector learns about a
+        // shutdown when every sender is gone.
+        drop(sender);
+        for answer in answers {
+            answer.await.unwrap_or(Err(BlobError::ShuttingDown))?;
+        }
+        Ok(())
+    }
+
+    /// Hands over `part` as one message. Its permits are taken at once, so
+    /// callers that each hold part of the budget cannot wait for each other.
+    async fn submit_part(
+        &self,
+        sender: &mpsc::Sender<Vec<Pending>>,
+        part: Vec<(ArchiveRecord, Prepared)>,
+        permits: u32,
+        answers: &mut Vec<Answer>,
+    ) -> Result<(), BlobError> {
+        let mut held = Arc::clone(&self.budget)
+            .acquire_many_owned(permits)
+            .await
+            .map_err(|_| BlobError::ShuttingDown)?;
+        let mut pending = Vec::with_capacity(part.len());
+        for (record, prepared) in part {
+            let permit = held
+                .split(prepared.permits as usize)
+                .ok_or(BlobError::Internal("a batch's permits do not add up"))?;
+            let (waiting, answer) = Pending::new(record, prepared, true, permit);
+            pending.push(waiting);
+            answers.push(answer);
+        }
+        sender
+            .send(pending)
+            .await
+            .map_err(|_| BlobError::ShuttingDown)
+    }
+
     async fn append_with(
         &self,
         record: ArchiveRecord,
         urgent: bool,
     ) -> Result<ArchivedRecord, BlobError> {
-        let (envelope, bytes, permits) = self.prepare(&record)?;
+        let prepared = self.prepare(&record)?;
         let sender = self.sender()?;
         let permit = Arc::clone(&self.budget)
-            .acquire_many_owned(permits)
+            .acquire_many_owned(prepared.permits)
             .await
             .map_err(|_| BlobError::ShuttingDown)?;
-        Self::submit(sender, record, envelope, bytes, urgent, permit).await
+        Self::submit(sender, record, prepared, urgent, permit).await
     }
 
     /// Archives `record` like [`append`](Self::append), but fails with
     /// [`BlobError::Overloaded`] at once when the buffer is full.
     pub async fn try_append(&self, record: ArchiveRecord) -> Result<ArchivedRecord, BlobError> {
-        let (envelope, bytes, permits) = self.prepare(&record)?;
+        let prepared = self.prepare(&record)?;
         let sender = self.sender()?;
         let permit = Arc::clone(&self.budget)
-            .try_acquire_many_owned(permits)
+            .try_acquire_many_owned(prepared.permits)
             .map_err(|err| match err {
                 tokio::sync::TryAcquireError::Closed => BlobError::ShuttingDown,
                 tokio::sync::TryAcquireError::NoPermits => BlobError::Overloaded,
             })?;
-        Self::submit(sender, record, envelope, bytes, false, permit).await
+        Self::submit(sender, record, prepared, false, permit).await
     }
 
-    fn prepare(&self, record: &ArchiveRecord) -> Result<(Vec<u8>, usize, u32), BlobError> {
+    fn prepare(&self, record: &ArchiveRecord) -> Result<Prepared, BlobError> {
         let envelope = record.envelope.to_json()?;
         let bytes = envelope.len() + record.body.len() + RECORD_OVERHEAD;
         let limit = self.budget_permits as usize * PERMIT_BYTES;
@@ -244,10 +356,14 @@ impl ArchiveWriter {
                 limit: u64::try_from(limit).unwrap_or(u64::MAX),
             });
         }
-        Ok((envelope, bytes, permits))
+        Ok(Prepared {
+            envelope,
+            bytes,
+            permits,
+        })
     }
 
-    fn sender(&self) -> Result<mpsc::Sender<Pending>, BlobError> {
+    fn sender(&self) -> Result<mpsc::Sender<Vec<Pending>>, BlobError> {
         self.sender
             .lock()
             .map_err(|_| BlobError::ShuttingDown)?
@@ -256,27 +372,15 @@ impl ArchiveWriter {
     }
 
     async fn submit(
-        sender: mpsc::Sender<Pending>,
+        sender: mpsc::Sender<Vec<Pending>>,
         record: ArchiveRecord,
-        envelope: Vec<u8>,
-        bytes: usize,
+        prepared: Prepared,
         urgent: bool,
         permit: OwnedSemaphorePermit,
     ) -> Result<ArchivedRecord, BlobError> {
-        let (done, result) = oneshot::channel();
-        let pending = Pending {
-            envelope,
-            workspace_id: record.envelope.workspace_id,
-            received_at: record.envelope.received_at,
-            body: record.body,
-            bytes,
-            urgent,
-            _permit: permit,
-            _buffered: Buffered::new(bytes),
-            done,
-        };
+        let (pending, result) = Pending::new(record, prepared, urgent, permit);
         sender
-            .send(pending)
+            .send(vec![pending])
             .await
             .map_err(|_| BlobError::ShuttingDown)?;
         // Release the sender before waiting: the collector learns about a
@@ -305,11 +409,30 @@ impl ArchiveWriter {
     }
 }
 
+/// The records collected for one write.
+#[derive(Default)]
+struct Group {
+    records: Vec<Pending>,
+    bytes: usize,
+    urgent: bool,
+}
+
+impl Group {
+    /// Takes every record of a message: a message is never split.
+    fn take(&mut self, message: Vec<Pending>) {
+        for pending in message {
+            self.bytes += pending.bytes;
+            self.urgent |= pending.urgent;
+            self.records.push(pending);
+        }
+    }
+}
+
 /// Collects pending records into groups and dispatches their segments.
 async fn collect(
     store: BlobStore,
     config: ArchiveConfig,
-    mut receiver: mpsc::Receiver<Pending>,
+    mut receiver: mpsc::Receiver<Vec<Pending>>,
     failed: Arc<AtomicUsize>,
 ) {
     let slots = Arc::new(Semaphore::new(config.max_concurrent_puts.max(1)));
@@ -317,34 +440,31 @@ async fn collect(
     let config = Arc::new(config);
     while let Some(first) = receiver.recv().await {
         let deadline = tokio::time::Instant::now() + config.flush_interval;
-        let mut bytes = first.bytes;
-        let mut urgent = first.urgent;
-        let mut group = vec![first];
-        let full = |bytes: usize, records: usize| {
-            bytes >= config.max_group_bytes || records >= config.max_group_records
+        let mut group = Group::default();
+        group.take(first);
+        let full = |group: &Group| {
+            group.bytes >= config.max_group_bytes || group.records.len() >= config.max_group_records
         };
-        while !full(bytes, group.len()) {
+        while !full(&group) {
             // An urgent record closes the group without waiting for the
             // interval, but takes every record already queued.
-            let next = if urgent {
+            let next = if group.urgent {
                 match receiver.try_recv() {
-                    Ok(pending) => Some(pending),
+                    Ok(message) => Some(message),
                     Err(_) => break,
                 }
             } else {
                 tokio::select! {
                     biased;
                     next = receiver.recv() => match next {
-                        Some(pending) => Some(pending),
+                        Some(message) => Some(message),
                         None => break,
                     },
                     () = tokio::time::sleep_until(deadline) => break,
                 }
             };
-            if let Some(pending) = next {
-                bytes += pending.bytes;
-                urgent |= pending.urgent;
-                group.push(pending);
+            if let Some(message) = next {
+                group.take(message);
             }
         }
         // Reap finished writes so the set does not grow.
@@ -354,23 +474,20 @@ async fn collect(
         let acquire = Arc::clone(&slots).acquire_owned();
         tokio::pin!(acquire);
         let first_slot = loop {
-            if full(bytes, group.len()) {
+            if full(&group) {
                 break (&mut acquire).await;
             }
             tokio::select! {
                 biased;
                 slot = &mut acquire => break slot,
                 next = receiver.recv() => match next {
-                    Some(pending) => {
-                        bytes += pending.bytes;
-                        group.push(pending);
-                    }
+                    Some(message) => group.take(message),
                     None => break (&mut acquire).await,
                 },
             }
         };
         let mut first_slot = Some(first_slot);
-        for segment in split(group) {
+        for segment in split(group.records) {
             // The semaphore is never closed, so this always succeeds.
             let slot = match first_slot.take() {
                 Some(slot) => slot,
@@ -693,6 +810,118 @@ mod tests {
         // records queued behind it: not one segment per record.
         assert!(keys.len() <= 10, "{} segments for 100 records", keys.len());
         writer.shutdown().await;
+    }
+
+    /// The size of each segment of `workspace`, smallest first.
+    async fn segment_sizes(store: &BlobStore, workspace: WorkspaceId) -> Vec<usize> {
+        let mut sizes = Vec::new();
+        for key in store.list_archive_segments(workspace).await.unwrap() {
+            sizes.push(store.read_archive_segment(&key).await.unwrap().len());
+        }
+        sizes.sort_unstable();
+        sizes
+    }
+
+    fn records(workspace: WorkspaceId, count: usize, body: &[u8]) -> Vec<ArchiveRecord> {
+        let at = Timestamp::now();
+        (0..count).map(|_| record(workspace, at, body)).collect()
+    }
+
+    // On several threads, where the collector runs while records are handed
+    // over: sent one by one, these became dozens of tiny segments.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_batch_is_one_segment_however_tasks_are_scheduled() {
+        let store = BlobStore::in_memory();
+        let writer = ArchiveWriter::start(store.clone(), config("n"));
+        let workspace = WorkspaceId::new_v7();
+        writer
+            .append_all_urgent(records(workspace, 1_000, b"x"))
+            .await
+            .unwrap();
+        assert_eq!(segment_sizes(&store, workspace).await, [1_000]);
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_not_held_back_for_the_flush_interval() {
+        let store = BlobStore::in_memory();
+        let writer = ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                flush_interval: Duration::from_secs(3_600),
+                ..config("n")
+            },
+        );
+        let records = records(WorkspaceId::new_v7(), 3, b"x");
+        tokio::time::timeout(Duration::from_secs(5), writer.append_all_urgent(records))
+            .await
+            .unwrap()
+            .unwrap();
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_batch_beyond_a_group_is_written_in_parts_that_fit() {
+        let store = BlobStore::in_memory();
+        let writer = ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                max_group_records: 10,
+                ..config("n")
+            },
+        );
+        let workspace = WorkspaceId::new_v7();
+        writer
+            .append_all_urgent(records(workspace, 25, b"x"))
+            .await
+            .unwrap();
+        assert_eq!(segment_sizes(&store, workspace).await, [5, 10, 10]);
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn batches_beyond_the_buffer_pass_through_it_without_a_deadlock() {
+        let store = BlobStore::in_memory();
+        let writer = Arc::new(ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                buffer_bytes: 8 * PERMIT_BYTES,
+                ..config("n")
+            },
+        ));
+        let workspace = WorkspaceId::new_v7();
+        let body = vec![b'x'; PERMIT_BYTES];
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let writer = Arc::clone(&writer);
+                let batch = records(workspace, 20, &body);
+                tokio::spawn(async move { writer.append_all_urgent(batch).await })
+            })
+            .collect();
+        for task in tasks {
+            tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+        let sizes = segment_sizes(&store, workspace).await;
+        assert_eq!(sizes.iter().sum::<usize>(), 80);
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_batch_after_shutdown_is_refused_and_an_empty_one_is_no_write() {
+        let store = BlobStore::in_memory();
+        let writer = ArchiveWriter::start(store.clone(), config("n"));
+        let workspace = WorkspaceId::new_v7();
+        writer.append_all_urgent(Vec::new()).await.unwrap();
+        assert_eq!(segment_sizes(&store, workspace).await, [0_usize; 0]);
+        writer.shutdown().await;
+        assert!(matches!(
+            writer.append_all_urgent(records(workspace, 1, b"x")).await,
+            Err(BlobError::ShuttingDown)
+        ));
     }
 
     #[tokio::test]

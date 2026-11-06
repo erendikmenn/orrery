@@ -280,7 +280,9 @@ async fn replay_writes_the_number_spellings_the_live_write_stored() {
     h.drop().await;
 }
 
-#[tokio::test]
+// On several threads, as the server runs: the collector then races the
+// request, which a single-threaded runtime hides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs containers: just test-integration"]
 async fn the_companions_of_a_feedback_chunk_are_archived_together() {
     let h = Harness::new().await;
@@ -314,7 +316,9 @@ async fn the_companions_of_a_feedback_chunk_are_archived_together() {
     }
     assert_eq!(records, 1_001);
     // One write of a segment each 32 records took 3,000 entries a second.
-    assert!(segments.len() < 16, "{} segments", segments.len());
+    // The chunk is one segment, a second one only if a receive hour ended
+    // inside it, and the raw request may be written on its own.
+    assert!(segments.len() <= 3, "{} segments", segments.len());
     h.drop().await;
 }
 

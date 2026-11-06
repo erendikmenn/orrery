@@ -173,10 +173,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,217** runner-discovered cases in
-the root test suites: 1,018 Rust, 3,184 pytest (including 2,423 in
-`python/security`), 14 Node e2e and one UI test. The body review maps 3,566 tests
-and retains 651 with empty mappings. Linux adds one connection-limit case that a
+[existing-tests/](existing-tests/) records **4,222** runner-discovered cases in
+the root test suites: 1,023 Rust, 3,184 pytest (including 2,423 in
+`python/security`), 14 Node e2e and one UI test. The body review maps 3,568 tests
+and retains 654 with empty mappings. Linux adds one connection-limit case that a
 macOS discovery never lists.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -226,7 +226,7 @@ runner identity audit make later changes require review.
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | P0 | 408 | 388 | 356 | 49 | 17 | 339 | 3 |
-| P1 | 289 | 180 | 99 | 104 | 23 | 76 | 86 |
+| P1 | 289 | 181 | 99 | 104 | 22 | 77 | 86 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the
