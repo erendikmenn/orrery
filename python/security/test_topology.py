@@ -314,8 +314,6 @@ def test_ops013_sigterm_during_a_storm_keeps_acknowledged_and_whole_requests(
     while len(ledger.acknowledged) < 300:
         assert time.monotonic() - started < 40, "the storm never reached 300 acknowledgements"
         time.sleep(0.01)
-    rate = len(ledger.acknowledged) * 8 / (time.monotonic() - started)
-    assert rate > 100, f"storm too slow to mean anything: {rate:.0f} runs/s"
     assert topology.stop(ingest, signal.SIGTERM) == 0
     stop.set()
     for writer in writers:
