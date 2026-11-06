@@ -74,6 +74,28 @@ class CredentialUnusableError(FatalError):
     No provider saw the request, and no attempt with this credential can."""
 
 
+def _token_count(usage: dict[str, Any], name: str) -> int:
+    """One usage count: absent or null is zero, anything but a count is garbage."""
+    value = usage.get(name)
+    if value is None:
+        return 0
+    if type(value) is not int or value < 0:
+        raise FatalError("the provider's response has malformed usage")
+    return value
+
+
+def _usage(raw: dict[str, Any]) -> Usage:
+    usage = raw.get("usage")
+    if usage is None:
+        return Usage()
+    if not isinstance(usage, dict):
+        raise FatalError("the provider's response has malformed usage")
+    return Usage(
+        prompt_tokens=_token_count(usage, "prompt_tokens"),
+        completion_tokens=_token_count(usage, "completion_tokens"),
+    )
+
+
 def _retry_after(response: httpx.Response) -> float | None:
     value = response.headers.get("retry-after")
     try:
@@ -160,14 +182,10 @@ class ProxyProvider:
             message = raw["choices"][0]["message"]
         except (ValueError, KeyError, IndexError, TypeError):
             raise FatalError("the provider's response is not a chat completion") from None
-        usage = raw.get("usage") or {}
         content = message.get("content") if isinstance(message, dict) else None
         return ChatResult(
             content=content if isinstance(content, str) else "",
             model=str(raw.get("model", "")),
-            usage=Usage(
-                prompt_tokens=int(usage.get("prompt_tokens", 0) or 0),
-                completion_tokens=int(usage.get("completion_tokens", 0) or 0),
-            ),
+            usage=_usage(raw),
             raw=raw,
         )

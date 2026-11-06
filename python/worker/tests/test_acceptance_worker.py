@@ -57,11 +57,6 @@ def anyio_backend() -> str:
 @pytest.mark.parametrize(
     "usage", [{"prompt_tokens": "not-a-number"}, [1], {"completion_tokens": {"invalid": 1}}]
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, AttributeError, TypeError),
-    reason="B2-WRK-001: malformed usage escapes as a raw exception (WRK-018)",
-)
 async def test_acceptance_malformed_usage_is_a_fatal_job_error(usage: object) -> None:
     calls = 0
 
@@ -78,3 +73,23 @@ async def test_acceptance_malformed_usage_is_a_fatal_job_error(usage: object) ->
         with pytest.raises(FatalError, match="response"):
             await provider.chat([{"role": "user", "content": "tiny"}], max_tokens=1)
         assert calls == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [(None, (0, 0)), ({}, (0, 0)), ({"prompt_tokens": 3, "completion_tokens": None}, (3, 0))],
+)
+async def test_acceptance_absent_usage_counts_are_zero(
+    usage: object, expected: tuple[int, int]
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "OK"}}], "usage": usage},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        provider = ProxyProvider(http, "http://orrery.invalid/api/v1/worker/llm", "fake-job-key")
+        result = await provider.chat([{"role": "user", "content": "tiny"}], max_tokens=1)
+    assert (result.usage.prompt_tokens, result.usage.completion_tokens) == expected
