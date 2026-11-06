@@ -112,11 +112,15 @@ async fn recorded_mapping_controls_numbers_across_transports_without_rewriting_a
         records.extend(h.blob.read_archive_segment(&segment).await.unwrap());
     }
     assert_eq!(records.len(), 4);
-    assert!(
-        records
-            .iter()
-            .all(|r| r.envelope.mapping_rules == orrery_ingest::pipeline::MAPPING_RULES)
-    );
+    assert!(records.iter().all(|r| {
+        // Each protocol family counts its own versions.
+        let current = if r.envelope.protocol == orrery_blob::ArchiveProtocol::OtlpHttpProtobuf {
+            orrery_ingest::otlp::MAPPING_RULES
+        } else {
+            orrery_ingest::pipeline::MAPPING_RULES
+        };
+        r.envelope.mapping_rules == current
+    }));
     for (version, expected) in [(3, exact), (2, exact), (1, legacy)] {
         let fresh = TestClickHouse::create().await;
         let replay = Ingest::start(
