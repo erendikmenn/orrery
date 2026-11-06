@@ -104,10 +104,6 @@ def test_invalid_signed_urls_are_refused_without_store_effects(stack: Stack, cha
     assert before == stack.snapshot()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="D3 / SEC-013: untrusted Host controls attachment origin; expires 2026-11-28",
-)
 def test_attachment_origin_does_not_follow_client_supplied_host(stack: Stack) -> None:
     tenant = stack.tenants[0]
     response = stack.request(
@@ -116,8 +112,6 @@ def test_attachment_origin_does_not_follow_client_supplied_host(stack: Stack) ->
         f"/langsmith/runs/{tenant.ids['run_id']}",
         headers={"Host": "attacker.invalid"},
     )
-    if response.status_code in (400, 403, 421):
-        return
     assert response.status_code == 200
     url = response.json()["s3_urls"]["attachment.sample"]["presigned_url"]
-    assert urlsplit(url).hostname != "attacker.invalid"
+    assert urlsplit(url).hostname == "127.0.0.1"

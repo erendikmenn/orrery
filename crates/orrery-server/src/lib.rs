@@ -171,7 +171,10 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
     }
 
     let worker = local_worker(&config)?;
-    let app = App::start(&config, worker.as_ref().map(|worker| &worker.token)).await?;
+    let listeners = bind_all(&config).await?;
+    let listen = listeners.http.local_addr()?;
+    let links = link_base(&config, listen)?;
+    let app = App::start(&config, worker.as_ref().map(|worker| &worker.token), links).await?;
     // A supervised worker's stop comes first and takes a third of the
     // shutdown time; the servers share the rest as before.
     let worker_stop = match worker {
@@ -179,9 +182,8 @@ async fn run_server(config: Config) -> anyhow::Result<()> {
         None => std::time::Duration::ZERO,
     };
     let budget = config.shutdown_timeout.saturating_sub(worker_stop);
-    let listeners = bind_all(&config).await?;
     // Started once the listener is bound, so its first lease connects.
-    let worker_url = worker_url(listeners.http.local_addr()?);
+    let worker_url = worker_url(listen);
     let supervisor = Arc::new(tokio::sync::Mutex::new(
         worker.map(|worker| worker.start(worker_url, worker_stop)),
     ));
@@ -264,6 +266,25 @@ async fn stop_worker(supervisor: &tokio::sync::Mutex<Option<supervisor::Supervis
     if let Some(running) = running {
         running.stop().await;
     }
+}
+
+/// The base of the links this process returns (ADR 0029): the configured
+/// public URL; else, outside local mode, the listener's own origin, since
+/// nothing admits the authority of a request there. `None` in local mode,
+/// where a link takes the admitted request's scheme and host.
+fn link_base(config: &Config, listen: std::net::SocketAddr) -> anyhow::Result<Option<url::Url>> {
+    if config.public_url.is_some() {
+        return Ok(config.public_url.clone());
+    }
+    if config.auth == config::AuthMode::Local {
+        return Ok(None);
+    }
+    if !listen.ip().is_loopback() {
+        tracing::warn!(
+            "ORRERY_PUBLIC_URL is not set: attachment URLs name this listener, which clients reaching orrery through another name cannot use"
+        );
+    }
+    Ok(Some(url::Url::parse(&worker_url(listen))?))
 }
 
 /// The URL the supervised worker reaches this process at: the HTTP
@@ -485,6 +506,39 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn links_never_take_their_origin_from_a_request_outside_local_mode() {
+        let listen = "0.0.0.0:41484".parse().unwrap();
+        let config = |args: &[&str]| {
+            let mut all = vec!["orrery"];
+            all.extend_from_slice(args);
+            Cli::try_parse_from(all)
+                .unwrap()
+                .settings
+                .resolve()
+                .unwrap()
+        };
+        let keys = config(&["--auth", "api-key"]);
+        assert_eq!(
+            link_base(&keys, listen).unwrap().unwrap().as_str(),
+            "http://127.0.0.1:41484/"
+        );
+        let public = config(&[
+            "--auth",
+            "api-key",
+            "--public-url",
+            "https://orrery.example",
+        ]);
+        assert_eq!(
+            link_base(&public, listen).unwrap().unwrap().as_str(),
+            "https://orrery.example/"
+        );
+        assert_eq!(
+            link_base(&config(&["--auth", "local"]), listen).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn cli_definition_is_valid() {

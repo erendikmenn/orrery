@@ -1108,8 +1108,8 @@ criterion_ids = ["OPS-012", "WRK-013"]
 controls = "Allocate supervised-worker grace from server shutdown budget."
 test_control = "AppConfig.shutdown_timeout input; supervisor settings receive the derived duration."
 sites = [
-  { function = "start", line = 116, code = "max_start_age: config.ingest.max_start_age," },
-  { function = "start", line = 117, code = "max_start_ahead: config.ingest.max_start_ahead," },
+  { function = "start", line = 117, code = "max_start_age: config.ingest.max_start_age," },
+  { function = "start", line = 118, code = "max_start_ahead: config.ingest.max_start_ahead," },
 ]
 
 [[source]]
@@ -1163,14 +1163,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 178, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 179, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 181, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 213, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 237, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 242, code = "stop_timeout," },
-  { function = "stopped", line = 293, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 418, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 181, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 182, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 184, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 215, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 239, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 244, code = "stop_timeout," },
+  { function = "stopped", line = 314, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 439, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]

@@ -59,6 +59,7 @@ impl App {
     pub(crate) async fn start(
         config: &Config,
         local_worker: Option<&orrery_core::worker_token::WorkerToken>,
+        links: Option<url::Url>,
     ) -> anyhow::Result<Self> {
         let storage = Arc::new(
             ClickHouseStorage::new(config.clickhouse.clone())
@@ -128,7 +129,7 @@ impl App {
             api,
             ingest: ingest.clone(),
             url_signer,
-            public_url: config.public_url.clone(),
+            public_url: links,
         })
         .with_byok(byok);
         // Other processes' (and triggers') notifications wake this
@@ -316,7 +317,7 @@ mod tests {
 
         let mut args = api_key_mode.to_vec();
         args.push(text.expose());
-        let app = App::start(&config(&db, blobs.path(), &args), None)
+        let app = App::start(&config(&db, blobs.path(), &args), None, None)
             .await
             .unwrap();
         assert_eq!(app.state().auth().mode(), orrery_api::AuthMode::ApiKey);
@@ -350,7 +351,7 @@ mod tests {
         let other_text = other.to_key_string();
         let mut args = api_key_mode.to_vec();
         args.push(other_text.expose());
-        let app = App::start(&config(&db, blobs.path(), &args), None)
+        let app = App::start(&config(&db, blobs.path(), &args), None, None)
             .await
             .unwrap();
         app.shutdown().await;
@@ -373,7 +374,7 @@ mod tests {
             blobs.path(),
             &["--listen", "127.0.0.1:8484", "--auth", "local"],
         );
-        let app = App::start(&config, None).await.unwrap();
+        let app = App::start(&config, None, None).await.unwrap();
         let tenant = db.meta.ensure_local_tenant().await.unwrap();
         assert_eq!(
             app.state().auth().mode(),
@@ -396,7 +397,7 @@ mod tests {
         let db = TestDatabase::create().await;
         let blobs = tempfile::tempdir().unwrap();
         std::fs::set_permissions(blobs.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let result = App::start(&config(&db, blobs.path(), &[]), None).await;
+        let result = App::start(&config(&db, blobs.path(), &[]), None, None).await;
         std::fs::set_permissions(blobs.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let message = format!("{:#}", result.err().unwrap());
         assert!(message.contains("blob store"), "{message}");
