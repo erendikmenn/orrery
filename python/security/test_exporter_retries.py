@@ -1,7 +1,7 @@
 """CMP-066: real OTLP exporters retry what orrery answers under pressure.
 
-A recording forwarder sits between the HTTP exporter and orrery, so the answers
-are orrery's own and the attempts are counted on the wire. The ingest budget is
+A recording forwarder sits between each exporter and orrery, so the answers are
+orrery's own and the attempts are counted on the wire. The ingest budget is
 filled the way LIM-007 fills it: request bodies that declared their size and
 never finish.
 """
@@ -12,13 +12,16 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+import grpc  # type: ignore[import-untyped]
 import httpx
 import pytest
+from google.rpc import error_details_pb2, status_pb2  # type: ignore[import-untyped]
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter as GrpcExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as HttpExporter
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -130,6 +133,68 @@ def recording(target: str, port: int) -> Iterator[Forwarder]:
         thread.join(timeout=5)
 
 
+@dataclass
+class GrpcAttempt:
+    code: grpc.StatusCode
+    #: The delay of the `google.rpc.RetryInfo` in `grpc-status-details-bin`, if any.
+    retry_delay: float | None
+
+
+def retry_delay(metadata: tuple[tuple[str, bytes], ...]) -> float | None:
+    details = dict(metadata).get("grpc-status-details-bin")
+    if details is None:
+        return None
+    status = status_pb2.Status.FromString(details)
+    for item in status.details:
+        if item.Is(error_details_pb2.RetryInfo.DESCRIPTOR):
+            info = error_details_pb2.RetryInfo()
+            item.Unpack(info)
+            return float(info.retry_delay.seconds + info.retry_delay.nanos / 1e9)
+    return None
+
+
+class GrpcRelay(grpc.GenericRpcHandler):  # type: ignore[misc]
+    """Passes each unary call on as bytes and records how it ended."""
+
+    def __init__(self, channel: grpc.Channel) -> None:
+        self.channel = channel
+        self.attempts: list[GrpcAttempt] = []
+
+    def service(self, details: grpc.HandlerCallDetails) -> grpc.RpcMethodHandler:
+        call = self.channel.unary_unary(details.method)
+
+        def relay(request: bytes, context: grpc.ServicerContext) -> bytes:
+            metadata = [
+                (name, value)
+                for name, value in context.invocation_metadata()
+                if name not in ("user-agent", "grpc-accept-encoding")
+            ]
+            try:
+                response = call(request, metadata=metadata, timeout=30)
+            except grpc.RpcError as error:
+                trailing = tuple(error.trailing_metadata())
+                self.attempts.append(GrpcAttempt(error.code(), retry_delay(trailing)))
+                context.set_trailing_metadata(trailing)
+                context.abort(error.code(), error.details())
+            self.attempts.append(GrpcAttempt(grpc.StatusCode.OK, None))
+            return bytes(response)
+
+        return grpc.unary_unary_rpc_method_handler(relay)
+
+
+@contextmanager
+def grpc_recording(target: str, port: int) -> Iterator[GrpcRelay]:
+    with grpc.insecure_channel(target) as channel, ThreadPoolExecutor(4) as pool:
+        relay = GrpcRelay(channel)
+        server = grpc.server(pool, handlers=(relay,))
+        server.add_insecure_port(f"127.0.0.1:{port}")
+        server.start()
+        try:
+            yield relay
+        finally:
+            server.stop(grace=0).wait()
+
+
 def finished_span(name: str) -> ReadableSpan:
     memory = InMemorySpanExporter()
     provider = TracerProvider()
@@ -207,18 +272,30 @@ def test_cmp066_the_http_exporter_does_not_retry_a_400(pressed: Stack) -> None:
 
 def test_cmp066_the_grpc_exporter_retries_unavailable_and_delivers(pressed: Stack) -> None:
     name = "grpc-retried-" + uid()
-    exporter = GrpcExporter(
-        endpoint="127.0.0.1:" + pressed.env["ORRERY_E2E_AUTH_GRPC_PORT"],
-        insecure=True,
-        headers=(("x-api-key", pressed.tenants[0].keys["valid"]),),
-        timeout=30,
-    )
-    export = Export(exporter, finished_span(name))
-    with budget_held(pressed):
-        export.start()
-        time.sleep(1.5)
-        assert export.is_alive(), "the export finished while the budget was full"
-        assert not stored(pressed, name)
-    export.join(timeout=40)
+    target = "127.0.0.1:" + pressed.env["ORRERY_E2E_AUTH_GRPC_PORT"]
+    port = forwarder_port(pressed) + 1
+    with grpc_recording(target, port) as relay:
+        exporter = GrpcExporter(
+            endpoint=f"127.0.0.1:{port}",
+            insecure=True,
+            headers=(("x-api-key", pressed.tenants[0].keys["valid"]),),
+            timeout=30,
+        )
+        export = Export(exporter, finished_span(name))
+        with budget_held(pressed):
+            export.start()
+            deadline = time.monotonic() + 10
+            while not relay.attempts:
+                assert time.monotonic() < deadline, "orrery held the export without an answer"
+                time.sleep(0.02)
+            assert not stored(pressed, name)
+        export.join(timeout=40)
     assert export.result == SpanExportResult.SUCCESS
+    first, *others = relay.attempts
+    assert first.code == grpc.StatusCode.UNAVAILABLE
+    assert first.retry_delay is not None
+    assert first.retry_delay > 0
+    assert others, "the exporter never tried again"
+    assert others[-1].code == grpc.StatusCode.OK
+    assert all(item.code == grpc.StatusCode.UNAVAILABLE for item in others[:-1]), others
     assert stored(pressed, name)
