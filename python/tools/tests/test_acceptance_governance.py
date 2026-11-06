@@ -97,7 +97,7 @@ def test_acceptance_sdk_pins_and_frozen_lockfile_refuse_an_unreviewed_upgrade(
     source = ROOT / "js/e2e"
     package = json.loads((source / "package.json").read_text())
     assert package["dependencies"]["langsmith"] == "0.11.2"
-    for filename in ["package.json", "pnpm-lock.yaml"]:
+    for filename in ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]:
         shutil.copyfile(source / filename, tmp_path / filename)
     command = [
         "pnpm",
