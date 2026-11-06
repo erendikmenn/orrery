@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from . import corpus, evaluation, frameworks, matrix, pipeline, stack, transcript
+from . import report as comparison_report
 from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
 from .orrery_api import Orrery
 from .scenario import SCENARIOS
@@ -60,6 +61,8 @@ def main() -> int:
     replay = sub.add_parser("corpus", help="captured wire bytes as a regression suite")
     replay.add_argument("action", choices=("prove", "build", "verify"))
     replay.add_argument("--tag", default="final", help="the comparison whose bytes to use")
+    page = sub.add_parser("report", help="write target/real-llm/report.html, no stack needed")
+    page.add_argument("--tag", default="final")
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
     resend.add_argument("--drop-cost", action="store_true", help="let orrery price the run")
@@ -70,6 +73,10 @@ def main() -> int:
     if args.command == "down":
         stack.stop()
         return 0
+    if args.command == "report":
+        written = comparison_report.generate(args.tag)
+        _print({key: written[key] for key in ("tag", "rows", "by_class", "unclassified")})
+        return 1 if written["unclassified"] else 0
     budget = Budget()
     if args.command == "budget":
         _print(budget.summary())

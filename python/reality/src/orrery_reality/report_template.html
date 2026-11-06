@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mock and reality</title>
+<style>
+:root{--bg:#fbfaf7;--ink:#20232a;--soft:#5c6370;--line:#dedbd2;--card:#fff;--bug:#b3261e;--gap:#7a5c00;
+--mock:#0b5cad;--var:#2e6b34;--real:#5b2a86;--code:#f2f0ea}
+@media (prefers-color-scheme:dark){:root{--bg:#16181d;--ink:#e7e5df;--soft:#a2a6ae;--line:#33363e;--card:#1e2127;
+--bug:#ff8a80;--gap:#e7c15b;--mock:#7db8f5;--var:#8fd196;--real:#c9a4ef;--code:#272a31}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Georgia,'Iowan Old Style',serif}
+main{max-width:1060px;margin:0 auto;padding:32px 20px 80px}h1{font-size:2rem;line-height:1.2;margin:.2em 0}
+h2{margin-top:2.4em;border-bottom:1px solid var(--line);padding-bottom:.25em}h3{margin:1.6em 0 .3em}
+.lede{font-size:1.15rem;color:var(--soft)}table{border-collapse:collapse;width:100%;font:14px/1.45 system-ui,sans-serif}
+th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}th{color:var(--soft);font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}code,pre{font:13px/1.45 ui-monospace,Menlo,monospace;background:var(--code);border-radius:4px}
+code{padding:1px 4px}pre{padding:10px;overflow-x:auto;white-space:pre-wrap;word-break:break-word}.wide{overflow-x:auto}
+.tag{display:inline-block;font:600 12px system-ui,sans-serif;padding:1px 7px;border-radius:9px;border:1px solid currentColor;white-space:nowrap}
+.bug{color:var(--bug)}.gap{color:var(--gap)}.mock{color:var(--mock)}.var{color:var(--var)}.real{color:var(--real)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.big{font:600 1.7rem system-ui,sans-serif}.finding{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:12px 0}
+.finding h3{margin:.1em 0 .3em}.soft{color:var(--soft)}details{margin:.4em 0}summary{cursor:pointer;color:var(--soft)}
+</style>
+</head>
+<body><main>
+<p class="soft">orrery, comparison $tag, code at $revision, finished $finished</p>
+<h1>In the mock it was like this. In reality it was like that.</h1>
+<p class="lede">Orrery's tests feed it made-up traffic. This page puts that next to real traffic
+from Claude Haiku 5.5, gpt-6-luna and gpt-6.1-terra, through the same stack, one layer at a time,
+and says what each difference means.</p>
+<p>$real_runs real runs and $twins mock twins went through one stack, on $scenarios scenarios and
+three channels. They differ in $rows places, which come down to $finding_count findings.
+$unclassified</p>
+<div class="cards">$cards</div>
+<details><summary>Words used on this page</summary>
+<ul>
+<li><strong>Run</strong>: one step of an agent's work, such as one model call or one tool call.</li>
+<li><strong>Trace</strong>: all the runs of one piece of work, as a tree of parents and children.</li>
+<li><strong>Token</strong>: the unit a model is measured and billed in, about three quarters of a word.</li>
+<li><strong>Mock twin</strong>: the same work written the way our tests assume it looks. No model runs.</li>
+<li><strong>Channel</strong>: how a run reached orrery: the LangSmith SDK, the OpenTelemetry SDK, or the
+CLI's own export.</li>
+<li><strong>Oracle</strong>: an independent program that predicts what each layer must hold.</li>
+</ul>
+</details>
+
+<h2>Follow one input from start to end</h2>
+<p>Scenario <code>$story_scenario</code> on $story_model, sent through the LangSmith SDK, next to
+the twin <code>$story_twin</code>, which is how our end-to-end tests would write the same work.</p>
+<h3>What was asked</h3>
+<pre>$prompt</pre>
+<p>The project had these files: $files. The bug: <code>add</code> subtracts.</p>
+<h3>What happened</h3>
+<p><strong class="real">In reality</strong> the model made $call_count calls and $tool_count tool
+calls in $duration ms:</p>
+<ul>$calls$tools</ul>
+<p>It answered: <em>$answer</em></p>
+<p><strong class="mock">In the mock</strong> a fixture steps through $steps. Every call reports
+the same fixed usage, the tool results are the files themselves, and the answer echoes its
+input.</p>
+<h3>What each layer held</h3>
+<div class="wide"><table>
+<tr><th>Layer</th><th class="real">Real</th><th class="mock">Mock</th>
+<th class="n">Differences, all cases</th></tr>
+$walk
+</table></div>
+<h3>What came out</h3>
+<p>What orrery shows for the real run:</p>
+$real_tree
+<p>What it shows for the mock:</p>
+$mock_tree
+<details><summary>One model run as orrery's API returned it, real and mock</summary>
+<pre>$real_excerpt</pre>
+<pre>$mock_excerpt</pre>
+</details>
+
+<h2>Every finding</h2>
+$findings
+
+<h2>What the oracle said at each layer</h2>
+<p>The oracle predicts each layer independently. <code>spec_gap</code> means the only differences
+were in fields it has no model for. "Measured here" means the oracle has no check at that layer on
+this path, and the value comes from this comparison's own probe.</p>
+$matrix
+
+<h2>Can the real traffic become a test?</h2>
+$proof
+
+<h2>Limits</h2>
+<ul>$limits</ul>
+<p class="soft">Artifacts: <code>target/real-llm/compare/$tag/</code>,
+<code>target/real-llm/runs/compare-$tag-*</code>,
+<code>target/real-llm/corpus/$tag/proof.json</code>.</p>
+</main></body>
+</html>
