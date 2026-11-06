@@ -8,15 +8,23 @@ that subject: test_topology.py, test_costs.py, test_merge.py.
 from __future__ import annotations
 
 import base64
+import gzip
 import json
+import struct
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
+import zstandard
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
+from orrery_e2e.acceptance import Server
 from security.stack import Stack, Tenant, timestamp, uid
 from security.test_limit_payloads import otlp
 from security.test_limits import run_body
+from security.test_wire_grammar import GRPC_PATH
+from security.wire import http2
 
 
 def query(stack: Stack, tenant: Tenant, project: str, **fields: Any) -> list[dict[str, Any]]:
@@ -179,3 +187,46 @@ def test_ot02_snake_case_json_stores_the_state_of_camel_case_json(stack: Stack) 
     for field in ("status", "run_type", "start_time", "end_time", "model"):
         assert first.get(field) == second.get(field), field
     assert first["error"] == second["error"]
+
+
+@pytest.mark.parametrize(
+    ("encoding", "pack"),
+    [("gzip", gzip.compress), ("zstd", zstandard.ZstdCompressor().compress)],
+)
+def test_ot03_a_compressed_grpc_export_is_archived_without_its_frame(
+    stack: Stack, encoding: str, pack: Callable[[bytes], bytes]
+) -> None:
+    marker = uid()
+    message = ExportTraceServiceRequest()
+    span = message.resource_spans.add().scope_spans.add().spans.add()
+    span.trace_id = bytes.fromhex(uid().replace("-", ""))
+    span.span_id = bytes.fromhex(uid().replace("-", "")[:16])
+    span.name = marker
+    span.start_time_unix_nano = time.time_ns() - 1_000_000_000
+    span.end_time_unix_nano = span.start_time_unix_nano + 1000
+    wire = pack(message.SerializeToString())
+    answer = http2(
+        int(stack.env["ORRERY_E2E_AUTH_GRPC_PORT"]),
+        "POST",
+        GRPC_PATH,
+        [
+            ("x-api-key", stack.tenants[0].keys["valid"]),
+            ("content-type", "application/grpc"),
+            ("te", "trailers"),
+            ("grpc-encoding", encoding),
+        ],
+        [struct.pack(">BI", 1, len(wire)) + wire],
+    )
+    assert answer.grpc_status == "0"
+    assert stored(stack, marker)["name"] == marker
+    deadline = time.monotonic() + 3
+    while True:
+        records = Server("", stack.blobs, stack.blobs).archive()
+        found = [envelope for envelope, body in records if body == wire]
+        if found:
+            break
+        assert time.monotonic() < deadline, "the compressed message is not in the archive"
+        time.sleep(0.05)
+    [envelope] = found
+    assert envelope["protocol"] == "otlp-grpc"
+    assert envelope["content_encoding"] == encoding
