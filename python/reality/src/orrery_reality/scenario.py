@@ -25,4 +25,16 @@ FIX_CALC = Scenario(
     expected_changes={"added": ["NOTES.txt"], "modified": ["calc.py"], "removed": []},
 )
 
-SCENARIOS = {scenario.name: scenario for scenario in (FIX_CALC,)}
+# Spaces cost few tokens, so one tool result passes the 64 KiB offload line cheaply.
+WIDE_LINE = " " * 200 + "ığüşöç marker\n"
+BIG_OUTPUT = Scenario(
+    "big-output",
+    "Read the whole of wide.txt, printing it with cat if you use a shell. Then read "
+    "missing.txt, which does not exist. Reply with one short sentence naming the last word "
+    "of wide.txt and what happened with missing.txt.",
+    {"wide.txt": WIDE_LINE * 360, "README.md": "# Wide\n\nA synthetic file.\n"},
+    tools=("Read",),
+    writes=False,
+)
+
+SCENARIOS = {scenario.name: scenario for scenario in (FIX_CALC, BIG_OUTPUT)}

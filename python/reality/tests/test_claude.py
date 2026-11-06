@@ -10,7 +10,7 @@ import pytest
 from orrery_reality import claude
 from orrery_reality.budget import HAIKU, Budget, BudgetStop
 from orrery_reality.fixtures import SAMPLES, finished
-from orrery_reality.scenario import FIX_CALC
+from orrery_reality.scenario import BIG_OUTPUT, FIX_CALC
 from orrery_reality.transcript import NativeOtlp, RunRejected, events_of
 from orrery_reality.truth import claude_totals
 
@@ -29,6 +29,16 @@ def test_arguments_never_bypass_permissions_and_scope_writes_to_the_sandbox() ->
     assert argv[argv.index("--tools") + 1] == "Read,Edit,Write"
     assert "--strict-mcp-config" in argv
     assert "--include-partial-messages" in argv
+
+
+def test_a_read_only_scenario_allows_no_writes() -> None:
+    argv = claude.arguments(BIG_OUTPUT)
+    assert "--allowedTools" not in argv
+    assert argv[argv.index("--tools") + 1] == "Read"
+
+
+def test_the_big_scenario_crosses_the_offload_line() -> None:
+    assert len(BIG_OUTPUT.files["wide.txt"].encode()) > 65536
 
 
 def test_environment_disables_parent_memory_and_drops_provider_settings(

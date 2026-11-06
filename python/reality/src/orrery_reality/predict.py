@@ -56,6 +56,7 @@ LANGSMITH_FIELDS = {
 COMMON_GAPS = {
     "first_token_time": "live normalizer does not derive first-token time",
     "first_token_p50_ms": "follows first_token_time; the live stats helper fixes it to null",
+    "latency_p50_ms": "oracle interpolates in exact decimals, the contract names no precision",
     "latency_p99_ms": "oracle interpolates in exact decimals, the contract names no precision",
 }
 LANGSMITH_GAPS = {
@@ -81,6 +82,12 @@ OTLP_GAPS = {
     "links": "live normalizer does not model span links",
     "error": "live normalizer does not model span status",
     "status": "follows error",
+    "error_ref": "follows error",
+    "error_preview": "follows error",
+    "error_count": "follows error",
+    "error_rate": "follows error",
+    "inputs_ref": "follows inputs",
+    "outputs_ref": "follows outputs",
     "usage_details": "only string and integer attributes reach the usage model",
     "total_cost": "doubles are outside the live normalizer's attribute subset",
     "prompt_cost": "doubles are outside the live normalizer's attribute subset",

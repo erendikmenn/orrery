@@ -17,16 +17,16 @@ def _print(value: Any) -> None:
     print(json.dumps(value, indent=1, sort_keys=True, default=str))
 
 
-def _pilot(api: Orrery, budget: Budget, tag: str) -> int:
+def _pilot(api: Orrery, budget: Budget, tag: str, scenario: str) -> int:
     """One real run per model. A guard stop keeps what exists and is reported, not retried."""
     summaries = []
     for model in (HAIKU, LUNA, TERRA):
-        run_id = f"pilot-{tag}-{model}"
+        run_id = f"pilot-{tag}-{scenario}-{model}"
         try:
-            summaries.append(pipeline.run_once(model, SCENARIOS["fix-calc"], run_id, api, budget))
+            summaries.append(pipeline.run_once(model, SCENARIOS[scenario], run_id, api, budget))
         except (BudgetStop, RunRejected) as error:
             summaries.append({"run_id": run_id, "model": model, "stopped": str(error)})
-    path = STATE / f"pilot-{tag}.json"
+    path = STATE / f"pilot-{tag}-{scenario}.json"
     path.write_text(json.dumps(summaries, indent=1, default=str) + "\n", encoding="utf-8")
     _print({"pilot": str(path), "runs": [row.get("run_id") for row in summaries]})
     return 0 if all("stopped" not in row for row in summaries) else 1
@@ -44,6 +44,7 @@ def main() -> int:
     run.add_argument("--run-id")
     pilot = sub.add_parser("pilot", help="one real run per model")
     pilot.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
+    pilot.add_argument("--scenario", default="fix-calc", choices=sorted(SCENARIOS))
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
     args = parser.parse_args()
@@ -60,7 +61,7 @@ def main() -> int:
     api = Orrery(stack.ENDPOINT)
     try:
         if args.command == "pilot":
-            return _pilot(api, budget, args.tag)
+            return _pilot(api, budget, args.tag, args.scenario)
         if args.command == "resend":
             return _resend(api, args.run_id)
         run_id = args.run_id or f"{args.scenario}-{args.model}-{time.strftime('%Y%m%dT%H%M%S')}"

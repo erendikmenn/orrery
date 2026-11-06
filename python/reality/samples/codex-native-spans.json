@@ -2,9 +2,9 @@
  "spans_seen": {
   "get_model_info": 14,
   "model_client.stream_responses_websocket": 6,
-  "handle_responses": 240,
   "handle_tool_call_with_source": 8,
-  "run_sampling_request": 5
+  "run_sampling_request": 5,
+  "handle_responses": 5
  },
  "samples": [
   {
@@ -173,79 +173,6 @@
   },
   {
    "traceId": "id-0002",
-   "spanId": "b210342b1437cb1e",
-   "parentSpanId": "c196e90614b1d505",
-   "name": "handle_responses",
-   "kind": "SPAN_KIND_INTERNAL",
-   "startTimeUnixNano": "1793953819382878000",
-   "endTimeUnixNano": "1793953819637273000",
-   "attributes": [
-    {
-     "key": "code.file.path",
-     "value": {
-      "stringValue": "core/src/session/turn.rs"
-     }
-    },
-    {
-     "key": "code.module.name",
-     "value": {
-      "stringValue": "codex_core::session::turn"
-     }
-    },
-    {
-     "key": "code.line.number",
-     "value": {
-      "intValue": "2826"
-     }
-    },
-    {
-     "key": "thread.id",
-     "value": {
-      "intValue": "10"
-     }
-    },
-    {
-     "key": "thread.name",
-     "value": {
-      "stringValue": "tokio-rt-worker"
-     }
-    },
-    {
-     "key": "target",
-     "value": {
-      "stringValue": "codex_core::session::turn"
-     }
-    },
-    {
-     "key": "codex.request.reasoning_effort",
-     "value": {
-      "stringValue": "low"
-     }
-    },
-    {
-     "key": "codex.response.receive_wait_ms",
-     "value": {
-      "doubleValue": "254.38283299999998"
-     }
-    },
-    {
-     "key": "busy_ns",
-     "value": {
-      "intValue": "0"
-     }
-    },
-    {
-     "key": "idle_ns",
-     "value": {
-      "intValue": "0"
-     }
-    }
-   ],
-   "status": {},
-   "flags": 257
-  },
-  {
-   "traceId": "id-0002",
    "spanId": "3481c24e23025fd7",
    "parentSpanId": "8b886dabb2e79d96",
    "name": "handle_tool_call_with_source",
@@ -378,6 +305,115 @@
      "key": "idle_ns",
      "value": {
       "intValue": "3181505252"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0002",
+   "spanId": "16d37b7ff049f508",
+   "parentSpanId": "c196e90614b1d505",
+   "name": "handle_responses",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793953822478557000",
+   "endTimeUnixNano": "1793953822485632000",
+   "attributes": [
+    {
+     "key": "code.file.path",
+     "value": {
+      "stringValue": "core/src/session/turn.rs"
+     }
+    },
+    {
+     "key": "code.module.name",
+     "value": {
+      "stringValue": "codex_core::session::turn"
+     }
+    },
+    {
+     "key": "code.line.number",
+     "value": {
+      "intValue": "2826"
+     }
+    },
+    {
+     "key": "thread.id",
+     "value": {
+      "intValue": "9"
+     }
+    },
+    {
+     "key": "thread.name",
+     "value": {
+      "stringValue": "tokio-rt-worker"
+     }
+    },
+    {
+     "key": "target",
+     "value": {
+      "stringValue": "codex_core::session::turn"
+     }
+    },
+    {
+     "key": "codex.request.reasoning_effort",
+     "value": {
+      "stringValue": "low"
+     }
+    },
+    {
+     "key": "codex.response.receive_wait_ms",
+     "value": {
+      "doubleValue": "5.827667"
+     }
+    },
+    {
+     "key": "gen_ai.usage.input_tokens",
+     "value": {
+      "intValue": "17843"
+     }
+    },
+    {
+     "key": "gen_ai.usage.cache_read.input_tokens",
+     "value": {
+      "intValue": "6912"
+     }
+    },
+    {
+     "key": "gen_ai.usage.cache_write.input_tokens",
+     "value": {
+      "intValue": "0"
+     }
+    },
+    {
+     "key": "gen_ai.usage.output_tokens",
+     "value": {
+      "intValue": "86"
+     }
+    },
+    {
+     "key": "codex.usage.reasoning_output_tokens",
+     "value": {
+      "intValue": "0"
+     }
+    },
+    {
+     "key": "codex.usage.total_tokens",
+     "value": {
+      "intValue": "17929"
+     }
+    },
+    {
+     "key": "busy_ns",
+     "value": {
+      "intValue": "0"
+     }
+    },
+    {
+     "key": "idle_ns",
+     "value": {
+      "intValue": "0"
      }
     }
    ],
