@@ -208,6 +208,16 @@ without them CLAUDE.md discovery walks up into this repository, and a real run r
 uses `--sandbox workspace-write` or `read-only`. Ground truth lists any tool call
 that named the repository outside the sandbox.
 
+On Linux Codex's sandbox is bubblewrap, which must configure a network namespace. Where
+`kernel.apparmor_restrict_unprivileged_userns` is 1, as on Ubuntu by default, that fails
+with `bwrap: loopback: Failed RTM_NEWADDR`. The run then exits 0, every shell call and
+write fails, and the model reports it in a sentence, so the driver asks first: `codex
+sandbox` runs a command with no model, and a scenario with steps is refused before
+anything is reserved. A scenario without steps needs no tools, so judges and bridged
+calls still run. No setting here works around it: Codex's legacy Landlock mode refuses
+to run, and turning network access on would hand an agent the network. The host has to
+allow it, which is a decision for whoever owns the machine.
+
 ## Channels
 
 | Channel | Producer | Wire |

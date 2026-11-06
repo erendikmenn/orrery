@@ -129,6 +129,7 @@ def test_a_refused_budget_starts_no_process(
     budget = Budget(tmp_path, sessions)
     budget.stop("codex", "credits")
     monkeypatch.setattr(codex, "version", lambda: "1")
+    monkeypatch.setattr(codex, "sandbox_refusal", lambda _: None)
 
     def forbidden(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("process started")
@@ -136,6 +137,55 @@ def test_a_refused_budget_starts_no_process(
     monkeypatch.setattr(codex, "run_streaming", forbidden)
     with pytest.raises(BudgetStop):
         codex.execute(LUNA, FIX_CALC, "r", budget=budget, state=tmp_path, sessions=sessions)
+
+
+def sandbox_cli(directory: Path, works: bool) -> None:
+    fails = "echo 'bwrap: loopback: Failed RTM_NEWADDR' >&2; exit 1"
+    fake_cli(directory, 'test "$1" = sandbox || exit 9\n' + ("exit 0" if works else fails))
+
+
+def test_a_sandbox_that_starts_refuses_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox_cli(tmp_path, True)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    assert codex.sandbox_refusal(tmp_path) is None
+
+
+def test_a_sandbox_that_cannot_start_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox_cli(tmp_path, False)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    assert codex.sandbox_refusal(tmp_path) == "bwrap: loopback: Failed RTM_NEWADDR"
+
+
+def test_work_that_needs_tools_is_refused_before_anything_is_counted(
+    tmp_path: Path, sessions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = Budget(tmp_path, sessions)
+    monkeypatch.setattr(codex, "version", lambda: "1")
+    monkeypatch.setattr(codex, "sandbox_refusal", lambda _: "no namespace")
+    with pytest.raises(RunRejected, match="no namespace"):
+        codex.execute(LUNA, FIX_CALC, "r", budget=budget, state=tmp_path, sessions=sessions)
+    assert budget.rows() == []
+    assert not (tmp_path / "runs/r").exists()
+
+
+def test_a_judges_answer_needs_no_sandbox(
+    tmp_path: Path, sessions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = Budget(tmp_path, sessions)
+    budget.stop("codex", "credits")
+    monkeypatch.setattr(codex, "version", lambda: "1")
+
+    def forbidden(_: Path) -> str:
+        raise AssertionError("sandbox probed")
+
+    monkeypatch.setattr(codex, "sandbox_refusal", forbidden)
+    scenario = Scenario("judge", "p", {}, tools=(), writes=False)
+    with pytest.raises(BudgetStop):
+        codex.execute(LUNA, scenario, "r", budget=budget, state=tmp_path, sessions=sessions)
 
 
 def exec_call(start: int, output: Any, end: int | None = 2_000_000) -> dict[str, Any]:

@@ -67,6 +67,27 @@ def version() -> str:
     return found
 
 
+def sandbox_refusal(box: Path) -> str | None:
+    """Why Codex's own sandbox cannot start here, from a command run in it with no model.
+
+    A run whose sandbox cannot start still exits 0: every shell call and write fails, and
+    the model says so in a sentence. On Linux the sandbox is bubblewrap, which needs a
+    network namespace it can configure, and Ubuntu's
+    kernel.apparmor_restrict_unprivileged_userns denies that.
+    """
+    done = subprocess.run(
+        [CODEX, "sandbox", "--", "true"],
+        cwd=box,
+        env=child_environment(),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if done.returncode == 0:
+        return None
+    return (done.stderr.strip().splitlines() or [f"exit code {done.returncode}"])[0][:200]
+
+
 def _toml_string(value: str) -> str:
     return json.dumps(value)
 
@@ -477,6 +498,10 @@ def session(
     guard = budget or Budget(state, sessions)
     cli_version = version()
     box = sandbox.create(scenario.files, state / "sandbox")
+    # Work that needs tools is refused before anything is reserved. A judge's answer is not.
+    refusal = sandbox_refusal(box) if scenario.steps else None
+    if refusal is not None:
+        raise RunRejected(f"codex cannot start its sandbox here: {refusal}")
     before = sandbox.manifest(box)
     directory = state / "runs" / run_id
     directory.mkdir(parents=True)  # An existing run directory is evidence: never reuse it.
