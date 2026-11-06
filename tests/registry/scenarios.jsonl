@@ -71,7 +71,7 @@
 {"basis":"reading","id":"JB-10","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"JB-11","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"JB-12","missing":"","tests":[],"verdict":"exercised"}
-{"basis":"test","id":"LS-01","missing":"","tests":["pytest:e2e/tests/test_sdk_wire.py::test_ls01_a_three_level_trace_travels_as_zstd_multipart_and_rolls_up"],"verdict":"exercised"}
+{"basis":"test","id":"LS-01","missing":"L2: the zstd encoding is asserted on the wire; the archive record of the request is not read","tests":["pytest:e2e/tests/test_sdk_wire.py::test_ls01_a_three_level_trace_travels_as_zstd_multipart_and_rolls_up"],"verdict":"partly"}
 {"basis":"test","id":"LS-02","missing":"","tests":["pytest:e2e/tests/test_sdk_wire.py::test_ls02_a_refused_multipart_is_repeated_as_a_batch_and_nothing_is_lost"],"verdict":"exercised"}
 {"basis":"reading","id":"LS-03","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"LS-04","missing":"","tests":[],"verdict":"exercised"}

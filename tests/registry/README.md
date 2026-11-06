@@ -41,7 +41,7 @@ and `existing_coverage.priorities`.
 
 | Measure | Result |
 | --- | --- |
-| Named scenarios | 180: 172 exercised, 7 partly, 1 not exercised |
+| Named scenarios | 180: 171 exercised, 8 partly, 1 not exercised |
 | P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 

@@ -6,6 +6,7 @@ and can refuse the first multipart request, as an old LangSmith server would.
 
 from __future__ import annotations
 
+import datetime
 import os
 import threading
 import time
@@ -27,6 +28,7 @@ from langsmith.schemas import Attachment
 
 from orrery_e2e import api
 from orrery_e2e import langsmith as ls
+from orrery_e2e.acceptance import clickhouse_auth, clickhouse_url
 
 pytestmark = [
     pytest.mark.e2e,
@@ -145,19 +147,43 @@ def three_levels(client: langsmith.Client, project: str) -> uuid.UUID:
         usage = {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}
         return {"text": prompt, "usage_metadata": usage}
 
+    # Only the leaf reports usage, so tokens on the root can only come from a rollup.
     @traceable(name="middle")
     def middle(prompt: str) -> dict[str, Any]:
-        return leaf(prompt)
+        return {"text": leaf(prompt)["text"]}
 
     @traceable(name="root")
     def root(prompt: str) -> dict[str, Any]:
-        return middle(prompt)
+        return {"text": middle(prompt)["text"]}
 
     run_id = uuid.uuid4()
     with tracing_context(enabled=True, client=client, project_name=project):
         root("hello", langsmith_extra={"run_id": run_id})
     client.flush()
     return run_id
+
+
+def stored_kinds(run_id: uuid.UUID) -> list[str]:
+    """The event kinds of a run in `run_events`, in `seq` order."""
+    __tracebackhide__ = True
+    response = httpx.post(
+        clickhouse_url(),
+        params={
+            "database": os.environ.get("ORRERY_CLICKHOUSE_DATABASE", "orrery"),
+            "param_run": str(run_id),
+        },
+        content="SELECT kind FROM run_events WHERE run_id = {run:UUID} ORDER BY seq FORMAT JSON",
+        auth=clickhouse_auth(),
+        timeout=30,
+    )
+    response.raise_for_status()
+    return [row["kind"] for row in response.json()["data"]]
+
+
+def instant(value: str) -> datetime.datetime:
+    """A time of either API: LangSmith reads leave out the zone, which is UTC."""
+    parsed = datetime.datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.UTC)
 
 
 def test_ls01_a_three_level_trace_travels_as_zstd_multipart_and_rolls_up(
@@ -170,9 +196,11 @@ def test_ls01_a_three_level_trace_travels_as_zstd_multipart_and_rolls_up(
     assert writes, [e.path for e in recording.exchanges]
     assert all(e.status == 202 for e in writes)
     assert {e.headers.get("content-encoding") for e in writes} == {"zstd"}
-    names = [name for exchange in writes for name in part_names(exchange)]
-    assert f"post.{root_id}" in names
-    assert any(name == f"patch.{root_id}" or name == f"post.{root_id}" for name in names)
+    # The SDK flushes half a second after its last operation, so one short trace
+    # shares a frame: the post and the patch of one run in one request.
+    together = {f"post.{root_id}", f"patch.{root_id}"}
+    assert any(together <= set(part_names(e)) for e in writes), [part_names(e) for e in writes]
+    assert stored_kinds(root_id) == ["start", "end"]
     run = api.get(orrery_endpoint, f"/runs/{root_id}")
     assert run["status"] == "success"
     assert run["end_time"] is not None
@@ -180,6 +208,14 @@ def test_ls01_a_three_level_trace_travels_as_zstd_multipart_and_rolls_up(
     trace = api.get(orrery_endpoint, f"/traces/{root_id}")
     assert sorted(item["name"] for item in trace["runs"]) == ["leaf", "middle", "root"]
     assert sorted(item["depth"] for item in trace["runs"]) == [0, 1, 2]
+    compat = httpx.get(f"{orrery_endpoint}/langsmith/runs/{root_id}", timeout=30).json()
+    [traced] = [item for item in trace["runs"] if item["id"] == str(root_id)]
+    for read in (compat, traced):
+        assert read["name"] == run["name"] == "root"
+        assert read["status"] == run["status"]
+        assert instant(read["start_time"]) == instant(run["start_time"])
+        assert instant(read["end_time"]) == instant(run["end_time"])
+        assert read["total_tokens"] == run["total_tokens"]
 
 
 def test_ls02_a_refused_multipart_is_repeated_as_a_batch_and_nothing_is_lost(
