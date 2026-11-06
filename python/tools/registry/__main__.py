@@ -55,6 +55,9 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--registry", type=Path, default=REPO / "tests/registry")
     for runner in ("cargo", "pytest", "node", "vitest"):
         audit.add_argument(f"--{runner}-list", type=Path, required=True)
+    audit.add_argument(
+        "--target-os", help="the OS the lists come from, as Rust names it; default this machine"
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "import":
@@ -84,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
                     for runner in ("cargo", "pytest", "node", "vitest")
                 },
                 REPO,
+                args.target_os,
             )
             print(
                 "Discovery matches reviewed tests: "

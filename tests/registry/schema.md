@@ -198,6 +198,12 @@ A record has these required fields:
 | `review` | Body-review note; an empty assertion list explicitly explains that no criterion assertion was established |
 | `assertions` | Zero or more `{criterion_id, polarity, scope, confidence, note}` links |
 
+A Rust test whose own attributes compile it for one OS only also has
+`target_os`, with the value of that `cfg`. The two must agree, in both
+directions. `verify-discovery` expects such a record only in lists from that
+OS (`--target-os`, default this machine), and treats it as unreviewed anywhere
+else; `report` counts it on every OS, so the matrix does not depend on the host.
+
 Each assertion has a known criterion, `positive` or `negative` polarity,
 `scope: "clause"`, `confidence: "inferred"` and a nonempty confidence note.
 Positive means an exercised valid/normal behavior; negative means an exercised
