@@ -39,6 +39,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
+/// How long one hourly compactor run may keep draining the backlog.
+const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);
+
 /// How often the loops run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoopConfig {
@@ -134,7 +137,9 @@ impl Loops {
                 let queue = queue.clone();
                 async move {
                     if config.job_compaction_enabled
-                        && let Err(error) = queue.compact(config.job_retention, 500).await
+                        && let Err(error) = queue
+                            .compact_backlog(config.job_retention, COMPACTION_BUDGET)
+                            .await
                     {
                         tracing::warn!(error = %error, "compacting terminal job detail failed");
                     }

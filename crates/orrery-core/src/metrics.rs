@@ -277,6 +277,9 @@ pub struct Metrics {
     /// Queued and leased jobs of every workspace, by kind and status
     /// (sampled by the worker role).
     pub queue_jobs: Family<JobStateLabels, Gauge>,
+    /// Terminal jobs past the retention horizon still awaiting compaction
+    /// after the last compactor run, counted up to one million.
+    pub queue_compaction_backlog: Gauge,
     /// Outbound LLM calls, by caller and outcome.
     pub llm_calls: Family<LlmCallLabels, Counter>,
     /// Durations of outbound LLM calls that reached the provider, by
@@ -351,6 +354,7 @@ impl Metrics {
             blob_orphans_deleted: Family::default(),
             queue_job_outcomes: Family::default(),
             queue_jobs: Family::default(),
+            queue_compaction_backlog: Gauge::default(),
             llm_calls: Family::default(),
             llm_call_duration: Family::new_with_constructor(seconds),
             rule_scheduler_leader: Gauge::default(),
@@ -565,6 +569,11 @@ impl Metrics {
             "queue_job_outcomes",
             "Ends of leases and user actions by kind and outcome",
             metrics.queue_job_outcomes.clone(),
+        );
+        registry.register(
+            "queue_compaction_backlog",
+            "Terminal jobs past the retention horizon awaiting compaction, up to one million",
+            metrics.queue_compaction_backlog.clone(),
         );
         registry.register(
             "queue_jobs",

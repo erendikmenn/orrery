@@ -13,8 +13,9 @@ need their jobs for progress and retry decisions.
 ## Decision
 
 Retain terminal detail for 30 days by default, configurable with
-`ORRERY_JOB_RETENTION_DAYS` (1–36500). An hourly worker/all loop compacts at most
-500 eligible rows per pass. Eligibility is strictly `finished_at < cutoff`;
+`ORRERY_JOB_RETENTION_DAYS` (1–36500). An hourly worker/all loop compacts eligible
+rows in passes of at most 500 until the backlog is cleared or 30 minutes are
+spent, and exports what remains as `queue_compaction_backlog`. Eligibility is strictly `finished_at < cutoff`;
 the database clock determines the cutoff. Active jobs and jobs associated with
 a running experiment are ineligible. No job detail is a pin for another job:
 revision, example and trace grants reference their own stores. Future job-detail

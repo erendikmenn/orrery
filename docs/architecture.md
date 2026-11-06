@@ -1408,7 +1408,9 @@ experiment dependencies are never compacted. See
 `ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
 `ORRERY_JOB_COMPACTION_ENABLED` defaults to false during the rolling upgrade;
 enable it only after all enqueueing processes understand receipts. Each hourly
-worker/all pass handles at most 500 rows; backlog can extend actual retention.
+worker/all run compacts passes of at most 500 rows until the backlog is cleared
+or 30 minutes are spent; a backlog that outgrows that extends actual retention
+and shows in `queue_compaction_backlog`.
 
 Dependency deletion follows the sixteen outcomes in
 [data model 12.1](contracts/data-model.md#121-deletion-fences-and-retained-history)
@@ -1827,7 +1829,9 @@ plus blob lifecycle rules).
     `failed`, `retried`, `expired`, `cancelled`) and
     `queue_jobs{kind, status}` (queued and leased jobs, sampled every
     15 s by the `worker` and `all` roles; no series in the others); `kind` is a kind
-    this version knows, else `other`;
+    this version knows, else `other`; `queue_compaction_backlog` (terminal jobs
+    past the retention horizon left after the last compactor run, counted up
+    to one million);
   - outbound LLM calls: `llm_calls_total{caller, outcome}` (`caller`
     `proxy` or `credential_test`; `outcome` `ok`,
     `provider_rate_limited`, `provider_error`, `provider_rejected`,

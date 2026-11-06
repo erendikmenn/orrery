@@ -1,22 +1,66 @@
 //! Terminal detail compaction. Receipts preserve lifetime deduplication (ADR 0023).
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use orrery_core::metrics::metrics;
 use orrery_core::time::Timestamp;
 use uuid::Uuid;
 
 use crate::{JobQueue, QueueError};
 
+/// Jobs one transaction-per-job pass locks and compacts.
+const COMPACTION_BATCH: u32 = 500;
+/// Where the backlog gauge stops counting, so sampling stays bounded.
+const MAX_COUNTED_BACKLOG: i64 = 1_000_000;
+
 impl JobQueue {
     /// Compacts one bounded batch, with a cutoff derived from Postgres time.
     pub async fn compact(&self, retention: Duration, limit: u32) -> Result<u64, QueueError> {
+        let before = self.retention_cutoff(retention).await?;
+        self.compact_before(before, limit).await
+    }
+
+    /// The moment `retention` ago, by the database's clock.
+    async fn retention_cutoff(&self, retention: Duration) -> Result<Timestamp, QueueError> {
         let before: DateTime<Utc> =
             sqlx::query_scalar("SELECT clock_timestamp() - make_interval(secs => $1)")
                 .bind(retention.as_secs_f64())
                 .fetch_one(self.pool())
                 .await?;
-        self.compact_before(Timestamp::from_micros(before.timestamp_micros()), limit)
-            .await
+        Ok(Timestamp::from_micros(before.timestamp_micros()))
+    }
+
+    /// Compacts batches until the backlog past `retention` is cleared or
+    /// `budget` is spent, and records what remains
+    /// (`queue_compaction_backlog`). One cutoff holds for the whole run, so
+    /// jobs finishing meanwhile cannot keep it going. Returns the jobs
+    /// compacted.
+    pub async fn compact_backlog(
+        &self,
+        retention: Duration,
+        budget: Duration,
+    ) -> Result<u64, QueueError> {
+        let before = self.retention_cutoff(retention).await?;
+        let started = Instant::now();
+        let mut total = 0_u64;
+        loop {
+            let compacted = self.compact_before(before, COMPACTION_BATCH).await?;
+            total = total.saturating_add(compacted);
+            if compacted < u64::from(COMPACTION_BATCH) || started.elapsed() >= budget {
+                break;
+            }
+        }
+        let backlog: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (SELECT 1 FROM jobs \
+             WHERE status IN ('succeeded', 'failed', 'cancelled') AND finished_at < $1 \
+             LIMIT $2) AS eligible",
+        )
+        .bind(before.to_datetime())
+        .bind(MAX_COUNTED_BACKLOG)
+        .fetch_one(self.pool())
+        .await?;
+        metrics().queue_compaction_backlog.set(backlog);
+        Ok(total)
     }
 
     /// Compacts terminal detail strictly before `before`. Explicit cutoff permits
@@ -30,7 +74,7 @@ impl JobQueue {
              ORDER BY finished_at, id LIMIT $2",
         )
         .bind(before.to_datetime())
-        .bind(i64::from(limit.min(500)))
+        .bind(i64::from(limit.min(COMPACTION_BATCH)))
         .fetch_all(self.pool())
         .await?;
         let mut compacted = 0;

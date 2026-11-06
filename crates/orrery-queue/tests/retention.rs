@@ -88,6 +88,71 @@ async fn strict_cutoff_preserves_identity_outcome_and_tenant_isolation() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_compactor_run_drains_a_backlog_past_one_batch() {
+    let db = TestDatabase::create().await;
+    let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+    let scope = workspace(&db, "backlog").await;
+    let jobs: Vec<NewJob> = (0..1_201).map(|n| job(&format!("old-{n}"))).collect();
+    for chunk in jobs.chunks(200) {
+        q.enqueue(&scope, chunk).await.unwrap();
+    }
+    let finish = |status: &'static str, ago: &'static str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE jobs SET status = '{status}', finished_at = now() - interval '{ago}' \
+             WHERE status = 'queued'"
+        )))
+    };
+    finish("succeeded", "2 hours")
+        .execute(db.meta.pool())
+        .await
+        .unwrap();
+    let hour = std::time::Duration::from_secs(3_600);
+
+    // A spent budget still makes one pass, and reports what it left.
+    assert_eq!(
+        q.compact_backlog(hour, std::time::Duration::ZERO)
+            .await
+            .unwrap(),
+        500
+    );
+    assert_eq!(
+        orrery_core::metrics::metrics()
+            .queue_compaction_backlog
+            .get(),
+        701
+    );
+
+    assert_eq!(
+        q.compact_backlog(hour, std::time::Duration::from_secs(60))
+            .await
+            .unwrap(),
+        701
+    );
+    assert_eq!(
+        orrery_core::metrics::metrics()
+            .queue_compaction_backlog
+            .get(),
+        0
+    );
+
+    // Jobs inside the horizon stay.
+    let recent = q.enqueue(&scope, &[job("recent")]).await.unwrap();
+    finish("cancelled", "1 minute")
+        .execute(db.meta.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        q.compact_backlog(hour, std::time::Duration::from_secs(60))
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(q.get(&scope, recent[0].id).await.unwrap().is_some());
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn compaction_and_duplicate_enqueue_never_reexecute_or_lose_identity() {
     let db = TestDatabase::create().await;
     let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
