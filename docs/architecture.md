@@ -244,6 +244,10 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
 | `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), plus experiment orchestration every 2 s. The `all` role runs these loops too (later: retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
+Every role runs on a Tokio runtime with 8 MiB thread stacks: JSON decoding and
+encoding recurse once per level, and the accepted depth of 1,000 must fit in
+every build profile.
+
 Every role is stateless: all durable state is in ClickHouse, Postgres and the
 blob store. In a split deployment the load balancer routes by path prefix
 only: `/langsmith/runs`, `/langsmith/otel`, `/v1/traces` and gRPC go to

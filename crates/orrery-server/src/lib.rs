@@ -483,6 +483,23 @@ async fn shutdown_signal() {
     }
 }
 
+/// The stack of the runtime's threads. Decoding and encoding JSON recurse once
+/// per level, up to `orrery_core::json::MAX_DEPTH`, with a frame size that
+/// depends on the build: an unoptimized one came close to, and once exceeded,
+/// Tokio's default of 2 MiB, which aborts the whole process.
+pub const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// The runtime every role runs on.
+///
+/// # Errors
+/// When the operating system refuses its threads or its I/O driver.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(THREAD_STACK_BYTES)
+        .build()
+}
+
 /// A dedicated metrics listener removes the route from the main listener.
 fn split_metrics_routes(
     main: axum::Router,
@@ -506,6 +523,31 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn runtime_threads_have_room_beyond_the_default_stack() {
+        /// Recurses until `target` bytes of stack below `top` are in use.
+        #[inline(never)]
+        fn descend(top: usize, target: usize) -> usize {
+            let frame = std::hint::black_box([0_u8; 256]);
+            let used = top.abs_diff(std::ptr::from_ref(&frame).addr());
+            if used >= target {
+                used
+            } else {
+                descend(top, target).max(usize::from(std::hint::black_box(frame)[0]))
+            }
+        }
+        // Past Tokio's default of 2 MiB, which would abort this test.
+        let target = 3 * 1024 * 1024;
+        let runtime = runtime().unwrap();
+        let used = runtime
+            .block_on(runtime.spawn(async move {
+                let top = 0_u8;
+                descend(std::ptr::from_ref(&top).addr(), target)
+            }))
+            .unwrap();
+        assert!(used >= target);
+    }
 
     #[test]
     fn links_never_take_their_origin_from_a_request_outside_local_mode() {
