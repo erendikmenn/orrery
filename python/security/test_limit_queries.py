@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -11,22 +10,6 @@ import yaml
 
 from security.contracts import OPENAPI, resolve
 from security.stack import Stack, timestamp, uid
-
-
-class KnownLimitFailure(AssertionError):
-    """Only a confirmed, precisely scoped status discrepancy can be expected."""
-
-
-def known(request: pytest.FixtureRequest, finding: str) -> None:
-    if datetime.now(UTC).date().isoformat() > "2026-11-28":
-        raise pytest.UsageError(f"expired security finding: {finding}")
-    request.node.add_marker(
-        pytest.mark.xfail(
-            strict=True,
-            raises=KnownLimitFailure,
-            reason=f"{finding}: documented upper limit is accepted; expires 2026-11-28",
-        )
-    )
 
 
 def list_paths() -> list[str]:

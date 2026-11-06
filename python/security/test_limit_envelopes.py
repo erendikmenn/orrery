@@ -3,14 +3,10 @@
 import pytest
 
 from security.stack import Stack, uid
-from security.test_limit_queries import KnownLimitFailure, known
 
 
 @pytest.mark.parametrize("surface", ["runs", "examples"])
-def test_lim009_exact_envelope_and_one_byte_over(
-    stack: Stack, surface: str, request: pytest.FixtureRequest
-) -> None:
-    known(request, "B3-F007 / LIM-009")
+def test_lim009_exact_envelope_and_one_byte_over(stack: Stack, surface: str) -> None:
     tenant = stack.tenants[0]
     for size in (65536, 65537):
         identifier = uid()
@@ -46,27 +42,7 @@ def test_lim009_exact_envelope_and_one_byte_over(
             headers={"content-type": "multipart/form-data; boundary=limit"},
         )
         if size > 65536:
-            after = stack.snapshot()
-            if response.status_code == expected:
-                assert before is not None
-                changed = {
-                    key for key in before.keys() | after.keys() if before.get(key) != after.get(key)
-                }
-                if surface == "runs":
-                    assert len(changed) == 1
-                    assert all(key.startswith("blob:archive/") for key in changed)
-                else:
-                    assert changed == {
-                        "pg:dataset_splits",
-                        "pg:dataset_versions",
-                        "pg:datasets",
-                        "pg:example_revisions",
-                        "pg:examples",
-                    }
-                raise KnownLimitFailure(
-                    "65,537 framing bytes accepted with documented repro side effects"
-                )
             assert response.status_code == 422
-            assert before == after
+            assert before == stack.snapshot()
         else:
             assert response.status_code == expected

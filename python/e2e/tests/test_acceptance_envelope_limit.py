@@ -12,20 +12,7 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 
-@pytest.mark.parametrize(
-    "envelope_bytes",
-    [
-        65_536,
-        pytest.param(
-            65_537,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="B2-LIM-001: multipart envelope above 64 KiB is accepted (LIM-009)",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("envelope_bytes", [65_536, 65_537])
 def test_acceptance_multipart_envelope_boundary(orrery_endpoint: str, envelope_bytes: int) -> None:
     run_id = str(uuid.uuid4())
     prefix = (
@@ -55,10 +42,6 @@ def test_acceptance_multipart_envelope_boundary(orrery_endpoint: str, envelope_b
             assert stored.status_code == 200
             assert stored.json()["inputs"] == payload["inputs"]
         else:
-            if response.status_code == 202:
-                # Record the observed side effect before the expected refusal fails.
-                assert stored.status_code == 200
-                assert stored.json()["inputs"] == payload["inputs"]
             assert response.status_code == 422
             assert isinstance(response.json()["detail"], str)
             assert stored.status_code == 404

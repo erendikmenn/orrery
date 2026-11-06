@@ -11,12 +11,12 @@
 //! them made it hold up to the whole decoded body (256 MiB, from a 250 KB
 //! gzip body) and rescan it on every chunk. [`Parts`] bounds both: the
 //! parser gets one chunk per poll, so it hands out part data chunk by
-//! chunk, and once more than [`MAX_ENVELOPE_BYTES`] arrived since it last
-//! handed out a part or part data, the body is refused as unreadable.
+//! chunk, and [`Framing`] follows the body's grammar ahead of the parser,
+//! so a body whose bytes outside part data exceed [`MAX_ENVELOPE_BYTES`]
+//! before any part is refused as unreadable, at exactly that many bytes
+//! however the body is chunked.
 
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -25,8 +25,8 @@ use futures_util::Stream;
 use crate::error::IngestError;
 
 /// The most bytes a multipart body may hold outside part data before the
-/// parser hands out the next part (a preamble, a boundary, part headers),
-/// besides the chunk that arrives last.
+/// data of each part: a preamble, the line break and boundary, part headers
+/// through their blank line.
 pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 
 /// The content type of an attachment that names none.
@@ -37,17 +37,88 @@ pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 /// (4,096 characters), so a longer one made URLs that never worked.
 pub const MAX_CONTENT_TYPE_BYTES: usize = 255;
 
-/// Bytes that reached the parser since it last handed out a part or part
-/// data.
-#[derive(Clone, Debug, Default)]
-struct Unparsed(Arc<AtomicUsize>);
+/// A pattern looked for across the chunks of a stream.
+#[derive(Debug)]
+struct Seek {
+    pattern: Vec<u8>,
+    /// The last bytes seen, which a match may start in.
+    tail: Vec<u8>,
+}
 
-impl Unparsed {
-    /// Counts `bytes` more; fails when the bytes counted before them
-    /// already exceeded [`MAX_ENVELOPE_BYTES`].
-    fn arrived(&self, bytes: usize) -> Result<(), IngestError> {
-        let before = self.0.fetch_add(bytes, Ordering::Relaxed);
-        if before > MAX_ENVELOPE_BYTES {
+impl Seek {
+    fn new(pattern: Vec<u8>) -> Self {
+        Self {
+            pattern,
+            tail: Vec::new(),
+        }
+    }
+
+    /// How much of `chunk` the first match ends at, if it ends in `chunk`.
+    fn end_in(&mut self, chunk: &[u8]) -> Option<usize> {
+        let keep = self.pattern.len().saturating_sub(1);
+        let head = chunk.get(..keep.min(chunk.len())).unwrap_or(chunk);
+        let seam = [self.tail.as_slice(), head].concat();
+        let found = memchr::memmem::find(&seam, &self.pattern)
+            .map(|at| at + self.pattern.len() - self.tail.len())
+            .or_else(|| {
+                memchr::memmem::find(chunk, &self.pattern).map(|at| at + self.pattern.len())
+            });
+        if found.is_some() {
+            self.tail.clear();
+        } else {
+            self.tail.extend_from_slice(
+                chunk
+                    .get(chunk.len().saturating_sub(keep)..)
+                    .unwrap_or(chunk),
+            );
+            let excess = self.tail.len().saturating_sub(keep);
+            self.tail.drain(..excess);
+        }
+        found
+    }
+}
+
+/// Where the scan of a body stands. The stages and their order follow the
+/// parser, so both end part headers and part data at the same bytes.
+#[derive(Debug)]
+enum Stage {
+    /// Before the first boundary.
+    Preamble(Seek),
+    /// Just after a boundary: `--` ends the body (the flag: one dash seen).
+    BoundaryEnd(bool),
+    /// In the rest of a boundary's line.
+    BoundaryLine(Seek),
+    /// In a part's headers.
+    Headers(Seek),
+    /// In a part's data, up to the line break and boundary that end it.
+    Data(Seek),
+    /// After the closing boundary, which the parser does not read past.
+    Closed,
+}
+
+/// Measures a body's bytes outside part data, chunk by chunk.
+#[derive(Debug)]
+struct Framing {
+    stage: Stage,
+    /// The line break and boundary that end a part's data.
+    delimiter: Vec<u8>,
+    /// Bytes outside part data since the last part data.
+    size: usize,
+}
+
+impl Framing {
+    fn new(boundary: &str) -> Self {
+        Self {
+            stage: Stage::Preamble(Seek::new(format!("--{boundary}").into_bytes())),
+            delimiter: format!("\r\n--{boundary}").into_bytes(),
+            size: 0,
+        }
+    }
+
+    /// Adds `bytes` outside part data; fails beyond [`MAX_ENVELOPE_BYTES`].
+    fn count(&mut self, bytes: usize) -> Result<(), IngestError> {
+        self.size += bytes;
+        if self.size > MAX_ENVELOPE_BYTES {
             return Err(IngestError::Unreadable(
                 "a multipart boundary or part headers take more than 64 KiB",
             ));
@@ -55,19 +126,67 @@ impl Unparsed {
         Ok(())
     }
 
-    /// The parser handed out what it held.
-    fn handed_out(&self) {
-        self.0.store(0, Ordering::Relaxed);
+    /// The stage after the pattern of the current one ended.
+    fn next_stage(&mut self) -> Result<Stage, IngestError> {
+        Ok(match self.stage {
+            Stage::Preamble(_) => Stage::BoundaryEnd(false),
+            Stage::BoundaryLine(_) => Stage::Headers(Seek::new(b"\r\n\r\n".to_vec())),
+            Stage::Headers(_) => {
+                self.size = 0;
+                Stage::Data(Seek::new(self.delimiter.clone()))
+            }
+            Stage::Data(_) => {
+                self.count(self.delimiter.len())?;
+                Stage::BoundaryEnd(false)
+            }
+            Stage::BoundaryEnd(_) | Stage::Closed => Stage::Closed,
+        })
+    }
+
+    /// Follows `chunk`, the next bytes of the body.
+    fn scan(&mut self, mut chunk: &[u8]) -> Result<(), IngestError> {
+        while let Some(first) = chunk.first() {
+            let (seek, framing) = match &mut self.stage {
+                Stage::Closed => return Ok(()),
+                Stage::BoundaryEnd(dash) => {
+                    self.stage = match (*dash, *first == b'-') {
+                        (false, true) => Stage::BoundaryEnd(true),
+                        (true, true) => Stage::Closed,
+                        _ => Stage::BoundaryLine(Seek::new(b"\r\n".to_vec())),
+                    };
+                    self.count(1)?;
+                    chunk = chunk.get(1..).unwrap_or_default();
+                    continue;
+                }
+                Stage::Preamble(seek) | Stage::BoundaryLine(seek) | Stage::Headers(seek) => {
+                    (seek, true)
+                }
+                Stage::Data(seek) => (seek, false),
+            };
+            let Some(end) = seek.end_in(chunk) else {
+                return if framing {
+                    self.count(chunk.len())
+                } else {
+                    Ok(())
+                };
+            };
+            if framing {
+                self.count(end)?;
+            }
+            self.stage = self.next_stage()?;
+            chunk = chunk.get(end..).unwrap_or_default();
+        }
+        Ok(())
     }
 }
 
 /// A body stream that has at most one chunk ready per poll of the parser
-/// and counts the bytes it hands to it.
+/// and refuses a chunk that exceeds the framing limit.
 struct OneChunkAtATime<'r> {
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, IngestError>> + Send + 'r>>,
     /// A chunk was just handed out: the next poll yields to the parser.
     handed: bool,
-    unparsed: Unparsed,
+    framing: Framing,
 }
 
 impl Stream for OneChunkAtATime<'_> {
@@ -85,18 +204,17 @@ impl Stream for OneChunkAtATime<'_> {
         match this.inner.as_mut().poll_next(cx) {
             Poll::Ready(Some(Ok(chunk))) => {
                 this.handed = true;
-                Poll::Ready(Some(this.unparsed.arrived(chunk.len()).map(|()| chunk)))
+                Poll::Ready(Some(this.framing.scan(&chunk).map(|()| chunk)))
             }
             other => other,
         }
     }
 }
 
-/// A multipart body read part by part, with what the parser holds outside
-/// part data bounded ([`MAX_ENVELOPE_BYTES`]).
+/// A multipart body read part by part, with what it holds outside part data
+/// bounded ([`MAX_ENVELOPE_BYTES`]).
 pub struct Parts<'r> {
     inner: multer::Multipart<'r>,
-    unparsed: Unparsed,
 }
 
 impl std::fmt::Debug for Parts<'_> {
@@ -111,33 +229,27 @@ impl<'r> Parts<'r> {
     where
         S: Stream<Item = Result<Bytes, IngestError>> + Send + 'r,
     {
-        let unparsed = Unparsed::default();
+        let boundary = boundary.into();
         let body = OneChunkAtATime {
             inner: Box::pin(body),
             handed: false,
-            unparsed: unparsed.clone(),
+            framing: Framing::new(&boundary),
         };
         Self {
             inner: multer::Multipart::new(body, boundary),
-            unparsed,
         }
     }
 
     /// The next part; `None` after the last.
     pub async fn next_part(&mut self) -> Result<Option<Part<'r>>, multer::Error> {
         let field = self.inner.next_field().await?;
-        self.unparsed.handed_out();
-        Ok(field.map(|field| Part {
-            field,
-            unparsed: self.unparsed.clone(),
-        }))
+        Ok(field.map(|field| Part { field }))
     }
 }
 
 /// One part of a [`Parts`] body.
 pub struct Part<'r> {
     field: multer::Field<'r>,
-    unparsed: Unparsed,
 }
 
 impl std::fmt::Debug for Part<'_> {
@@ -181,11 +293,7 @@ impl Part<'_> {
 
     /// The next chunk of the part's data; `None` after the last.
     pub async fn chunk(&mut self) -> Result<Option<Bytes>, multer::Error> {
-        let chunk = self.field.chunk().await?;
-        if chunk.is_some() {
-            self.unparsed.handed_out();
-        }
-        Ok(chunk)
+        self.field.chunk().await
     }
 }
 
@@ -233,6 +341,84 @@ mod tests {
     fn unreadable(err: &multer::Error) -> bool {
         matches!(err, multer::Error::StreamReadFailed(inner)
             if matches!(inner.downcast_ref::<IngestError>(), Some(IngestError::Unreadable(_))))
+    }
+
+    /// A part whose headers bring the framing before its data to `size`
+    /// bytes, counting `before` (what precedes the part's headers).
+    fn framed(name: &str, before: usize, size: usize, data: &[u8]) -> Vec<u8> {
+        let open =
+            format!("--XbX\r\nContent-Disposition: form-data; name=\"{name}\"\r\nX-Padding: ");
+        let padding = size - before - open.len() - "\r\n\r\n".len();
+        let mut out = open.into_bytes();
+        out.extend(vec![b'x'; padding]);
+        out.extend_from_slice(b"\r\n\r\n");
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[tokio::test]
+    async fn the_framing_ceiling_is_exact_for_every_part_and_chunk_size() {
+        let close = b"\r\n--XbX--\r\n";
+        for size in [100, 8 * 1024, MAX_ENVELOPE_BYTES, 1 << 20] {
+            // Before the first part, whatever else the last chunk holds.
+            let mut first = framed("a", 0, MAX_ENVELOPE_BYTES, b"{}");
+            first.extend_from_slice(close);
+            assert_eq!(
+                read(first, size).await.unwrap(),
+                [("a".to_owned(), 2)],
+                "{size}"
+            );
+            let mut over = framed("a", 0, MAX_ENVELOPE_BYTES + 1, b"{}");
+            over.extend_from_slice(close);
+            let err = read(over, size).await.unwrap_err();
+            assert!(unreadable(&err), "{size}: {err:?}");
+
+            // Before a later part: the line break before the boundary counts.
+            let later = |framing: usize| {
+                let mut body = part("a", b"{}");
+                body.truncate(body.len() - 2);
+                body.extend_from_slice(b"\r\n");
+                body.extend(framed("b", 2, framing, b"[]"));
+                body.extend_from_slice(close);
+                body
+            };
+            assert_eq!(
+                read(later(MAX_ENVELOPE_BYTES), size).await.unwrap(),
+                [("a".to_owned(), 2), ("b".to_owned(), 2)],
+                "{size}"
+            );
+            let err = read(later(MAX_ENVELOPE_BYTES + 1), size).await.unwrap_err();
+            assert!(unreadable(&err), "{size}: {err:?}");
+
+            // Data that looks like framing is data, and the epilogue is ignored.
+            let mut quiet = part("a", b"\r\n\r\n--XbY\r\n\r\n");
+            quiet.extend_from_slice(b"--XbX--\r\n");
+            quiet.extend(vec![b'e'; 2 * MAX_ENVELOPE_BYTES]);
+            assert_eq!(
+                read(quiet, size).await.unwrap(),
+                [("a".to_owned(), 13)],
+                "{size}"
+            );
+        }
+
+        // Patterns split across the smallest chunks. The parser rescans its
+        // buffer per chunk, so these sizes follow the framing alone.
+        let scan = |body: &[u8], size: usize| {
+            let mut framing = Framing::new("XbX");
+            body.chunks(size)
+                .try_for_each(|chunk| framing.scan(chunk))
+                .is_ok()
+        };
+        let mut exact = framed("a", 0, MAX_ENVELOPE_BYTES, b"\r\n--XbY");
+        exact.extend_from_slice(b"\r\n");
+        exact.extend(framed("b", 2, MAX_ENVELOPE_BYTES, b"{}"));
+        exact.extend_from_slice(close);
+        let mut over = exact.clone();
+        over.splice(10_000..10_000, *b"y");
+        for size in [1, 2, 3, 7] {
+            assert!(scan(&exact, size), "{size}");
+            assert!(!scan(&over, size), "{size}");
+        }
     }
 
     #[tokio::test]
