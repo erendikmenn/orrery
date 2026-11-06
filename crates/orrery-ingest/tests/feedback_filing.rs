@@ -282,6 +282,44 @@ async fn replay_writes_the_number_spellings_the_live_write_stored() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn the_companions_of_a_feedback_chunk_are_archived_together() {
+    let h = Harness::new().await;
+    let mut body = Multipart::new();
+    for _ in 0..1_000 {
+        let id = FeedbackId::new_v7();
+        body = body.json(
+            &format!("feedback.{id}"),
+            &json!({"run_id": RunId::new_v7(), "key": "quality", "score": 0.5}),
+        );
+    }
+    let content_type = body.content_type();
+    let raw = body.finish();
+    let outcome = h
+        .ingest
+        .multipart(
+            h.info("/langsmith/runs/multipart", Some(&content_type), None),
+            chunked(&raw),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.feedback, 1_000);
+    let segments = h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap();
+    let mut records = 0;
+    for segment in &segments {
+        records += h.blob.read_archive_segment(segment).await.unwrap().len();
+    }
+    assert_eq!(records, 1_001);
+    // One write of a segment each 32 records took 3,000 entries a second.
+    assert!(segments.len() < 16, "{} segments", segments.len());
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn independent_single_connection_writers_and_multipart_share_first_filing() {
     let h = Harness::new().await;
     let mut config = h.pg.config.clone();

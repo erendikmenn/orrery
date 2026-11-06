@@ -351,7 +351,8 @@ impl Inner {
                 let written = async {
                     let mut batch = WriteBatch::new(scope);
                     batch.feedback = writes.clone();
-                    batch.urgent = urgent;
+                    // The next chunk waits for this one: nothing to group.
+                    batch.urgent = true;
                     storage.write(batch).await.map_err(IngestError::from)
                 };
                 let (archived, written) = tokio::join!(archived, written);

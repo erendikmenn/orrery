@@ -337,31 +337,32 @@ impl FeedbackWriter {
         }
     }
 
-    /// Archive bounded resolved-row companions without changing raw body bytes.
+    /// Archive resolved-row companions without changing raw body bytes, all
+    /// at once, so they share the archive's group commit: a few segments,
+    /// not one for each handful of rows. `writes` is one bounded chunk, and
+    /// the archive's byte budget holds back what does not fit.
     pub(crate) async fn archive_companions(
         archive: &ArchiveWriter,
         scope: &WorkspaceScope,
         writes: &[FeedbackWrite],
     ) -> Result<(), FeedbackError> {
-        for chunk in writes.chunks(32) {
-            let records = chunk
-                .iter()
-                .map(|write| {
-                    let op = if write.deleted {
-                        WriteOp::Delete
-                    } else {
-                        WriteOp::Create
-                    };
-                    Self::normalized(scope, "/internal/feedback-materialization", op, write)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            futures_util::future::try_join_all(
-                records
-                    .into_iter()
-                    .map(|record| archive.append_urgent(record)),
-            )
-            .await?;
-        }
+        let records = writes
+            .iter()
+            .map(|write| {
+                let op = if write.deleted {
+                    WriteOp::Delete
+                } else {
+                    WriteOp::Create
+                };
+                Self::normalized(scope, "/internal/feedback-materialization", op, write)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        futures_util::future::try_join_all(
+            records
+                .into_iter()
+                .map(|record| archive.append_urgent(record)),
+        )
+        .await?;
         Ok(())
     }
 
