@@ -48,6 +48,15 @@ class Orrery:
         )
         return str(self._json(response)["id"])
 
+    def session(self, workspace: str, project_id: str, name: str) -> None:
+        """A project with a given id: what a replay needs when the bytes name that id."""
+        response = self.client.post(
+            "/langsmith/sessions",
+            json={"id": project_id, "name": name},
+            headers={"x-tenant-id": workspace},
+        )
+        response.raise_for_status()
+
     def tree(self, workspace: str, trace_id: str) -> dict[str, Any]:
         response = self.client.get(
             f"/api/v1/traces/{trace_id}", headers={"x-workspace-id": workspace}

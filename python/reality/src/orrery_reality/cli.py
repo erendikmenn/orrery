@@ -7,7 +7,7 @@ import sys
 import time
 from typing import Any
 
-from . import evaluation, frameworks, matrix, pipeline, stack, transcript
+from . import corpus, evaluation, frameworks, matrix, pipeline, stack, transcript
 from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
 from .orrery_api import Orrery
 from .scenario import SCENARIOS
@@ -57,6 +57,9 @@ def main() -> int:
     compare.add_argument("--scenarios", default=",".join(sorted(SCENARIOS)))
     compare.add_argument("--models", default=",".join(matrix.MODELS))
     compare.add_argument("--repeats", type=int, default=2)
+    replay = sub.add_parser("corpus", help="captured wire bytes as a regression suite")
+    replay.add_argument("action", choices=("prove", "build", "verify"))
+    replay.add_argument("--tag", default="final", help="the comparison whose bytes to use")
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
     resend.add_argument("--drop-cost", action="store_true", help="let orrery price the run")
@@ -85,6 +88,8 @@ def main() -> int:
             return _evaluate(api, budget, args.tag)
         if args.command == "resend":
             return _resend(api, args.run_id, args.drop_cost)
+        if args.command == "corpus":
+            return _corpus(api, args.action, args.tag)
         if args.command == "compare":
             index = matrix.run(
                 args.tag,
@@ -105,6 +110,21 @@ def main() -> int:
         return 1
     finally:
         api.close()
+
+
+def _corpus(api: Orrery, action: str, tag: str) -> int:
+    """Each action starts from an empty stack: that is what makes a replay a proof."""
+    stack.fresh({"ORRERY_INGEST_MAX_START_AGE_DAYS": stack.CORPUS_AGE_DAYS})
+    if action == "prove":
+        result = corpus.prove(api, tag, pipeline.revision())
+        _print({key: value for key, value in result.items() if key != "rows"})
+        return 0 if result["same_reads"] == result["same_bytes"] == result["cases"] else 1
+    if action == "build":
+        _print(corpus.build(api, tag))
+        return 0
+    outcome = corpus.verify(api)
+    _print(outcome)
+    return 0 if outcome["matching"] == outcome["fixtures"] else 1
 
 
 def _evaluate(api: Orrery, budget: Budget, tag: str) -> int:
