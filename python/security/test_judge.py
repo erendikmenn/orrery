@@ -231,6 +231,7 @@ async def test_trace_instructions_cannot_change_invocation_or_feedback_target(
         "extra": {
             "evaluator": {"id": "evaluator", "revision": 7, "name": "security-judge"},
             "job_id": "security-job",
+            "trigger": "manual",
         },
     }
     assert result == {"feedback_ids": ["deterministic-feedback"], "evaluator_run_id": EVAL_RUN}
