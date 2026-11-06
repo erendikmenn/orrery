@@ -3,7 +3,8 @@
 Run from the repository root. `scripts/robustness.sh` reads `deploy/.env`
 and refuses occupied ports, a shared project, or less than 80 GiB free space.
 The assigned worktree uses `COMPOSE_PROJECT_NAME=orrery-w5` and host ports
-45000–45999. Default campaign projects retain their separate 30000–39999 range.
+45000–45999. Default campaign projects use the separate range 30000–32767, which stays below
+the Linux ephemeral ports.
 The runner owns only resources with its exact project label. Every run creates
 fresh databases, builds the current test images, and destroys its volumes.
 No product runtime code or provider calls are involved. This overlay has one

@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 import campaign_guard as guard
 
+RANGE_FILE = Path("/proc/sys/net/ipv4/ip_local_port_range")
+
 
 class CampaignGuardTests(unittest.TestCase):
     def test_project_isolation(self) -> None:
@@ -52,7 +54,21 @@ class CampaignGuardTests(unittest.TestCase):
         ports = guard.allocate_ports({})
         self.assertEqual(len(ports), len(guard.PORT_VARIABLES))
         self.assertEqual(len(ports), len(set(ports)))
-        self.assertTrue(all(30000 <= port <= 39999 for port in ports))
+        self.assertTrue(all(30000 <= port <= 32767 for port in ports))
+
+    def test_campaign_ports_stay_out_of_the_linux_ephemeral_range(self) -> None:
+        # A host process can bind an ephemeral port while a run has it unpublished.
+        self.assertLess(guard.CAMPAIGN_PORTS[1], 32768)
+        for _ in range(50):
+            self.assertLess(max(guard.allocate_ports({})), 32768)
+        with self.assertRaises(guard.GuardError):
+            guard.allocate_ports({"ORRERY_HTTP_PORT": "32768"})
+        with self.assertRaises(guard.GuardError):
+            guard.allocate_ports({"ORRERY_CAMPAIGN_REQUIRED_PORTS": "39999"})
+
+    @unittest.skipUnless(RANGE_FILE.exists(), "needs the Linux ephemeral port setting")
+    def test_campaign_ports_stay_out_of_this_hosts_ephemeral_range(self) -> None:
+        self.assertLess(guard.CAMPAIGN_PORTS[1], int(RANGE_FILE.read_text().split()[0]))
 
     def test_busy_port_is_rejected(self) -> None:
         selected = guard.allocate_ports({})[0]
@@ -65,7 +81,7 @@ class CampaignGuardTests(unittest.TestCase):
                 guard.allocate_ports({"ORRERY_CAMPAIGN_REQUIRED_PORTS": str(selected)})
 
     def test_invalid_and_duplicate_ports_are_rejected(self) -> None:
-        for value in ("18123", "0", "40000", "-1", "30e3", "bad", "\uff13\uff10\uff10\uff10\uff10"):
+        for value in ("18123", "0", "32768", "40000", "-1", "30e3", "bad", "\uff13\uff10\uff10\uff10\uff10"):
             with self.subTest(value=value), self.assertRaises(guard.GuardError):
                 guard.allocate_ports({"ORRERY_HTTP_PORT": value})
         selected = str(guard.allocate_ports({})[0])
