@@ -7,7 +7,7 @@ import sys
 import time
 from typing import Any
 
-from . import pipeline, stack, transcript
+from . import evaluation, pipeline, stack, transcript
 from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
 from .orrery_api import Orrery
 from .scenario import SCENARIOS
@@ -46,6 +46,8 @@ def main() -> int:
     pilot = sub.add_parser("pilot", help="one real run per model")
     pilot.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
     pilot.add_argument("--scenario", default="fix-calc", choices=sorted(SCENARIOS))
+    evaluate = sub.add_parser("evaluate", help="the evaluator path through the chat bridge")
+    evaluate.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
     resend.add_argument("--drop-cost", action="store_true", help="let orrery price the run")
@@ -64,6 +66,8 @@ def main() -> int:
     try:
         if args.command == "pilot":
             return _pilot(api, budget, args.tag, args.scenario)
+        if args.command == "evaluate":
+            return _evaluate(api, budget, args.tag)
         if args.command == "resend":
             return _resend(api, args.run_id, args.drop_cost)
         run_id = args.run_id or f"{args.scenario}-{args.model}-{time.strftime('%Y%m%dT%H%M%S')}"
@@ -74,6 +78,13 @@ def main() -> int:
         return 1
     finally:
         api.close()
+
+
+def _evaluate(api: Orrery, budget: Budget, tag: str) -> int:
+    """The report is written whatever happens. Failed checks are its findings."""
+    report = evaluation.run(tag, api, budget)
+    _print({key: report[key] for key in ("tag", "checks", "bridge", "budget")})
+    return 1 if report["checks"]["failed"] else 0
 
 
 def _resend(api: Orrery, run_id: str, drop_cost: bool) -> int:

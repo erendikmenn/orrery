@@ -20,6 +20,24 @@ class Orrery:
             raise ValueError("expected a JSON object")
         return value
 
+    def post(self, workspace: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        response = self.client.post(
+            "/api/v1" + path, json=body, headers={"x-workspace-id": workspace}
+        )
+        return self._json(response)
+
+    def put(self, workspace: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        response = self.client.put(
+            "/api/v1" + path, json=body, headers={"x-workspace-id": workspace}
+        )
+        return self._json(response)
+
+    def get(self, workspace: str, path: str, **params: str) -> dict[str, Any]:
+        response = self.client.get(
+            "/api/v1" + path, params=params, headers={"x-workspace-id": workspace}
+        )
+        return self._json(response)
+
     def workspace(self, name: str) -> str:
         unique = f"{name}-{uuid4().hex[:8]}"
         return str(self._json(self.client.post("/api/v1/workspaces", json={"name": unique}))["id"])

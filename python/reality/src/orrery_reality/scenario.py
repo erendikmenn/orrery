@@ -28,6 +28,17 @@ FIX_CALC = Scenario(
     expected_changes={"added": ["NOTES.txt"], "modified": ["calc.py"], "removed": []},
 )
 
+# The same task with no way to write: real traffic for a judge that should say no.
+CANNOT_FIX = Scenario(
+    "cannot-fix",
+    FIX_CALC.prompt,
+    FIX_CALC.files,
+    tools=("Read",),
+    writes=False,
+    max_turns=6,
+    expected_changes={"added": [], "modified": [], "removed": []},
+)
+
 # Spaces cost few tokens, so one tool result passes the 64 KiB offload line cheaply.
 WIDE_LINE = " " * 200 + "ığüşöç marker\n"
 BIG_OUTPUT = Scenario(
@@ -40,4 +51,4 @@ BIG_OUTPUT = Scenario(
     writes=False,
 )
 
-SCENARIOS = {scenario.name: scenario for scenario in (FIX_CALC, BIG_OUTPUT)}
+SCENARIOS = {scenario.name: scenario for scenario in (FIX_CALC, CANNOT_FIX, BIG_OUTPUT)}
