@@ -6,7 +6,7 @@ with it, so `prompt_total` is the one field that makes the two comparable.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -103,6 +103,36 @@ class RunRecord:
             sum(usage.output for usage in calls),
             sum(reasoning) if reasoning else None,
         )
+
+
+def to_json(record: RunRecord) -> dict[str, Any]:
+    value = asdict(record)
+    value["cost_usd"] = None if record.cost_usd is None else str(record.cost_usd)
+    return value
+
+
+def from_json(value: dict[str, Any]) -> RunRecord:
+    """Rebuild a run so its traces can be sent again without another model call."""
+    calls = tuple(
+        ModelCall(
+            **{
+                **call,
+                "usage": Usage(**call["usage"]),
+                "tool_call_ids": tuple(call["tool_call_ids"]),
+            }
+        )
+        for call in value["model_calls"]
+    )
+    cost = value["cost_usd"]
+    return RunRecord(
+        **{
+            **value,
+            "model_calls": calls,
+            "tool_calls": tuple(ToolCall(**tool) for tool in value["tool_calls"]),
+            "cost_usd": None if cost is None else Decimal(cost),
+            "unmapped": tuple(value["unmapped"]),
+        }
+    )
 
 
 @dataclass(frozen=True)
