@@ -1020,7 +1020,66 @@ async fn every_response_matches_the_contract() {
             );
         }
     }
+    documented_successes_and_conflicts_were_answered(&r.contract, &seen);
     f.drop().await;
+}
+
+/// The conflicts this scenario builds no state for; they are listed with
+/// their owners in `python/security/test_contract_statuses.py`.
+const CONFLICTS_NOT_BUILT: [&str; 7] = [
+    "DELETE /provider-credentials/{credential_id}",
+    "PATCH /provider-credentials/{credential_id}",
+    "POST /annotation-queues",
+    "POST /experiments",
+    "POST /model-prices",
+    "PUT /annotation-queues/{queue_id}",
+    "PUT /evaluators/{evaluator_id}",
+];
+
+/// Refusals only this scenario reaches: the body names an absent reference
+/// or a job key is required. The Python status generator counts on them.
+const REFUSALS_ANSWERED: [(&str, u16); 8] = [
+    ("GET /projects/{project_id}/stats", 400),
+    ("POST /evaluator-rules", 404),
+    ("POST /evaluators", 404),
+    ("POST /evaluators/test", 404),
+    ("POST /experiments", 404),
+    ("POST /experiments/compare", 404),
+    ("POST /feedback", 404),
+    ("POST /worker/llm/chat/completions", 403),
+];
+
+/// FAM-001's half that needs state: every documented 2xx and 409 of every
+/// operation was answered by a real scenario, not just one per operation.
+fn documented_successes_and_conflicts_were_answered(
+    contract: &Contract,
+    seen: &BTreeMap<String, BTreeSet<u16>>,
+) {
+    for (name, code) in REFUSALS_ANSWERED {
+        assert!(
+            seen.get(name).is_some_and(|set| set.contains(&code)),
+            "{name} never answered its documented {code}"
+        );
+    }
+    let paths = contract.document["paths"].as_object().unwrap();
+    for (path, item) in paths {
+        for (method, operation) in item.as_object().unwrap() {
+            let Some(responses) = operation.get("responses").and_then(Value::as_object) else {
+                continue;
+            };
+            let name = format!("{} {path}", method.to_uppercase());
+            for status in responses.keys() {
+                let code: u16 = status.parse().unwrap();
+                let conflict = code == 409 && !CONFLICTS_NOT_BUILT.contains(&name.as_str());
+                if (200..300).contains(&code) || conflict {
+                    assert!(
+                        seen.get(&name).is_some_and(|set| set.contains(&code)),
+                        "{name} never answered its documented {code}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The worker API and the jobs endpoints: a worker token leases, extends,
