@@ -158,7 +158,7 @@ def test_read_profile_counts_what_the_api_said() -> None:
 
 def test_the_oracle_verdict_is_the_worst_of_a_layer() -> None:
     oracle = {"layers": {"L3": {"pass": 3, "fail": 1}, "L4": {"unchecked": 1}}}
-    report = {"layers": [{"layer": 13, "observed": {"accepted": 7}}]}
+    report = {"layers": [{"layer": "L13", "observed": {"accepted": 7}}]}
     layers = profile.judged({"L13": {}}, oracle, report)
     assert layers["L3"]["oracle"] == {"verdict": "fail"}
     assert layers["L4"]["oracle"] == {"verdict": "unchecked"}

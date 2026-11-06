@@ -480,7 +480,7 @@ def judged(layers: Layers, oracle: dict[str, Any], report: dict[str, Any]) -> La
         worst = next((status for status in WORST_FIRST if counts.get(status)), "unchecked")
         result.setdefault(layer, {})["oracle"] = {"verdict": worst}
     for check in report["layers"]:
-        if check["layer"] == 13 and isinstance(check.get("observed"), dict):
+        if check["layer"] == "L13" and isinstance(check.get("observed"), dict):
             result["L13"]["metrics"] = dict(check["observed"])
     return result
 
