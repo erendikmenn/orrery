@@ -109,6 +109,30 @@ def test_any_modeled_field_in_the_difference_keeps_the_failure() -> None:
     assert instance.checks[0].status == "fail"
 
 
+def test_an_error_the_oracle_respelled_is_a_gap_not_a_failure() -> None:
+    instance = checker({})
+    instance.check(7, {"error": '{"a": [1]}'}, {"error": '{"a":[1]}'}, "detail")
+    assert instance.checks[-1].status == "spec_gap"
+    assert instance.gap_hits["error"] == 1
+
+
+@pytest.mark.parametrize(
+    ("expected", "observed"),
+    [('{"a": 1}', '{"a":2}'), ("plain text", "other text"), ('{"a": 1}', None)],
+)
+def test_an_error_that_really_differs_stays_a_failure(expected: str, observed: Any) -> None:
+    instance = checker({})
+    instance.check(7, {"error": expected}, {"error": observed}, "detail")
+    assert instance.checks[-1].status == "fail"
+
+
+def test_a_respelled_error_beside_another_difference_stays_a_failure() -> None:
+    instance = checker({})
+    expected = {"error": '{"a": 1}', "name": "x"}
+    instance.check(7, expected, {"error": '{"a":1}', "name": "y"}, "detail")
+    assert instance.checks[-1].status == "fail"
+
+
 def test_agreement_is_a_pass() -> None:
     instance = checker({})
     instance.check(3, {"a": 1}, {"a": 1}, "note")

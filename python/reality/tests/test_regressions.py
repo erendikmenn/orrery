@@ -50,6 +50,51 @@ def test_a_json_number_in_a_payload_keeps_its_value(endpoint: str) -> None:
 
 
 @pytest.mark.e2e
+def test_an_error_that_is_json_text_keeps_its_bytes(endpoint: str) -> None:
+    """RL-016: a real failed `file_change` sends this. The difference is the oracle's read."""
+    text = '{"changes": [{"kind": "add", "path": "NOTES.txt"}]}'
+    boundary = "rl016"
+    with httpx.Client(base_url=endpoint, trust_env=False, timeout=30) as client:
+        name = "rl-016-" + uuid4().hex[:8]
+        workspace = client.post("/api/v1/workspaces", json={"name": name}).json()["id"]
+        scoped = {"x-workspace-id": workspace}
+        project = client.post("/api/v1/projects", json={"name": "p"}, headers=scoped).json()["id"]
+        run = str(uuid4())
+        now = datetime.now(UTC)
+        fields = {
+            "id": run,
+            "trace_id": run,
+            "session_id": project,
+            "name": "x",
+            "run_type": "tool",
+            "dotted_order": f"{now:%Y%m%dT%H%M%S%f}Z{run}",
+            "start_time": now.isoformat(),
+            "end_time": now.isoformat(),
+        }
+        parts = ((f"post.{run}", fields), (f"post.{run}.error", text))
+        body = "".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{part}"\r\n'
+            f"Content-Type: application/json\r\n\r\n{json.dumps(value)}\r\n"
+            for part, value in parts
+        )
+        answer = client.post(
+            "/langsmith/runs/multipart",
+            content=body + f"--{boundary}--\r\n",
+            headers={
+                "content-type": f"multipart/form-data; boundary={boundary}",
+                "x-tenant-id": workspace,
+            },
+        )
+        assert answer.status_code == 202
+        for _ in range(100):
+            read = client.get(f"/langsmith/runs/{run}", headers={"x-tenant-id": workspace})
+            if read.status_code == 200:
+                break
+            time.sleep(0.1)
+    assert read.json()["error"] == text
+
+
+@pytest.mark.e2e
 @pytest.mark.xfail(strict=True, reason="RL-002: seconds attribute is truncated, not rounded")
 def test_time_to_first_chunk_keeps_the_stated_microsecond(endpoint: str) -> None:
     """data-model 4.1: first_token_time is the start plus the attribute's seconds."""

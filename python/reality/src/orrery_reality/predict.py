@@ -25,7 +25,7 @@ from orrery_oracle_live.normalize import SCALARS, iso, normalize
 from orrery_oracle_live.probes import Probes
 
 from orrery_oracle.ledger import attempts, decode
-from orrery_oracle.model.canonical import Json, dumps
+from orrery_oracle.model.canonical import Json, dumps, loads
 from orrery_oracle.model.events import Envelope
 from orrery_oracle.model.merge import MergedRun, merge_all
 from orrery_oracle.model.offload import PAYLOAD_FIELDS
@@ -59,6 +59,9 @@ LANGSMITH_FIELDS = {
     *SCALARS,
     *PAYLOAD_FIELDS,
 }
+# The oracle's `stored` compares JSON semantically, so it respells an `error` read back that
+# is JSON text, and leaves the prediction, which is a plain string, as it is (RL-016).
+ORACLE_RESPELLS_ERROR = "the oracle respelled an error that is JSON text"
 # Differences in these fields mean the oracle has no model yet, with the reason.
 COMMON_GAPS = {
     "first_token_time": "live normalizer does not derive first-token time",
@@ -165,6 +168,19 @@ class Outcome:
     unmodeled_input: dict[str, int]
 
 
+def respelled_error(expected: Json, observed: Json) -> bool:
+    """The same `error` text but for the spelling the oracle's own read gave it."""
+    if not (isinstance(expected, dict) and isinstance(observed, dict)):
+        return False
+    left, right = expected.get("error"), observed.get("error")
+    if not (isinstance(left, str) and isinstance(right, str)):
+        return False
+    try:
+        return bool(loads(left) == loads(right))
+    except ValueError:
+        return False
+
+
 def reviewed_rules(protocol: str) -> int:
     return REVIEWED_RULES["otlp" if protocol.startswith("otlp") else "langsmith"]
 
@@ -197,7 +213,12 @@ class RealChecker(Checker):
         result = compare(layer, expected, observed, note=note)
         if result.status == "fail":
             fields = {field_of(str(object_json(item)["path"])) for item in diff(expected, observed)}
-            if fields <= self.gaps.keys():
+            if fields == {"error"} and respelled_error(expected, observed):
+                self.gap_hits["error"] += 1
+                result = LayerCheck(
+                    layer, "spec_gap", expected, observed, note + "; " + ORACLE_RESPELLS_ERROR
+                )
+            elif fields <= self.gaps.keys():
                 self.gap_hits.update(fields)
                 result = LayerCheck(
                     layer,

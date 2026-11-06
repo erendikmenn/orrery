@@ -287,6 +287,7 @@ they say nothing about first-token latency.
 | RL-012 | Contract gap, needs a decision | A `RunTree` with no metadata of its own posts `extra.metadata.revision_id` and `extra.runtime`, then patches with `extra: {}`. Orrery replaces `extra` as a whole, as data-model 5.3 says, and keeps the metadata map in step, so the revision is gone from the merged run. The oracle sets the map only when a patch names `extra.metadata`, so the two disagree, and the contract's reason, that SDKs send full values on every patch, is not true of the real SDK. | `compare/field/cases/parent-child--claude-haiku-5-5--1--langsmith.json`: `L5 V1 runs_merged: /metadata/revision_id`, on all three models | `parent-child` on the LangSmith channel |
 | RL-013 | Product bug | Runs that tie on `start_time` sort in ClickHouse's UUID order, which compares 64-bit halves, not in the ids' order. An agent's model call and the tool it asked for arrive on one stream line, so real runs tie, and fixtures never do. Data-model 6 says `(start_time, run_id)`, and 5.2 warns of this for `event_id`. | `compare/field/cases/subagent--gpt-6-luna--1--langsmith.json`: `L9 D3/D4 native query all` | `python3 python/reality/repros/rl-013-uuid-tie-order.py <endpoint>` |
 | RL-015 | Contract gap, needs a decision | An OTel SDK exports a span when it ends, so a killed agent's root never leaves the process, while its finished children did. By data-model 8 a run is a root when it has no parent id, so these runs are nobody's root: the root-only runs table lists none of them, no thread has them and no rule reaches them, although they are stored and a query for all runs finds them. | `compare/field/cases/kill-in-tool--claude-haiku-5-5--1--otel.json`: `L9.search.roots` is 0 on 6 twin comparisons | `kill-in-tool` and `term-in-tool` on the OTel and native channels |
+| RL-016 | Oracle coverage gap | The oracle's `stored` compares JSON semantically, so it respells an `error` it reads back when the text happens to be JSON, and leaves its prediction, a plain string, as it is. A failed Codex `file_change` is such a text, so L7 failed on a run orrery had right: orrery keeps the bytes, before and after the fix pass. `predict.py` reports it as a gap only when the two are the same JSON, and the oracle is unchanged. | `runs/pilot-linux1-fix-calc-gpt-6.1-terra/oracle-langsmith.json`: `L7 V1/D2 detail: /error` | `test_an_error_that_is_json_text_keeps_its_bytes` |
 
 RL-001 is an ordinary regression in `python/reality/tests/test_regressions.py`, passing
 against a stack built from the merge of `5ba61bf`. RL-002 and RL-013 are still strict xfails
@@ -303,6 +304,33 @@ so this data has no judge verdicts, no L11, L12, L14 or L15 and no report.
 Its 956 cases in `compare/field/cases` give 38,694 differences, and `findings.py` classifies
 all of them. The product bugs among them are RL-001 (80), RL-002 (10) and RL-013 (2). RL-001
 was measured before its fix.
+
+## Linux server
+
+The campaign moved from the Mac to a Linux arm64 server, where the CLIs are newer. Pilot
+`linux1` at `6ee6fa0`, through a real `orrery-w8` stack, artifacts in
+`runs/pilot-linux1-fix-calc-*`:
+
+| Model | CLI | What happened |
+| --- | --- | --- |
+| `claude-haiku-5-5` | 2.1.319 | Finished the task: `calc.py` and `NOTES.txt` changed, 3 calls, 3 tools, `apiKeySource: none`. 56 of 56 facts on both SDK channels, no oracle failure, with a long-tailed cost in the payload |
+| `gpt-6-luna` | 0.167.0 | **Exit 0, and did nothing.** No file changed: the sandbox could not start, and the model said so |
+| `gpt-6.1-terra` | 0.167.0 | **Exit 0, and did nothing**, for the same reason |
+
+Codex's sandbox on Linux is bubblewrap, and `kernel.apparmor_restrict_unprivileged_userns`
+is 1 on this host, so every tool call of both models failed with `bwrap: loopback: Failed
+RTM_NEWADDR: Operation not permitted`. **So no Codex tool has run on this server.** The
+driver now refuses such a scenario before anything is reserved. A run needing no tools
+works: `runs/linux-plain-gpt-6-luna` and `runs/linux-plain-gpt-6.1-terra`, `plain-fact`,
+24 of 24 facts on both SDK channels, no oracle failure on any of the three. Allowing
+bubblewrap is a decision for the machine's owner. See the Sandbox section of
+`python/reality/README.md`.
+
+Codex 0.167.0 also moved shell work into one `exec` tool that `--json` does not carry, and
+it cannot be turned off: with `code_mode_host` disabled, every call failed
+(`runs/probe-codemode-off-1`). Those calls are now read from the rollout. That was checked
+on the pilot's rollouts, where Luna goes from 0 to 2 tools and Terra from 1 to 4, all
+failing ones or reads the sandbox blocked. **A successful `exec` has not been seen yet.**
 
 ## Coverage gaps
 
