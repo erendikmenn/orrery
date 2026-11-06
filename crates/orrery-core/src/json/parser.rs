@@ -77,19 +77,27 @@ impl<'a> Parser<'a> {
         self.whitespace();
         let start = self.at;
         self.take(b'"')?;
+        let mut escaped = false;
         while let Some(byte) = self.peek() {
             self.at += 1;
             match byte {
                 b'"' => {
                     let token = self.text.get(start..self.at).ok_or_else(|| self.error())?;
-                    return serde_json::from_str(token).map_err(|_| self.error());
+                    if escaped {
+                        return serde_json::from_str(token).map_err(|_| self.error());
+                    }
+                    // Nothing to decode: the text is UTF-8 already.
+                    let inner = token.get(1..token.len() - 1);
+                    return inner.map(str::to_owned).ok_or_else(|| self.error());
                 }
                 b'\\' => {
                     if self.peek().is_none() {
                         return Err(self.error());
                     }
+                    escaped = true;
                     self.at += 1;
                 }
+                0..=0x1f => return Err(self.error()),
                 _ => {}
             }
         }
@@ -106,9 +114,11 @@ impl<'a> Parser<'a> {
         let token = self.text.get(start..self.at).ok_or_else(|| self.error())?;
         match self.policy {
             NumberPolicy::Exact => {
-                // Validation alone normalizes exponents; store the validated
-                // original token, never that intermediate representation.
-                let _: Number = serde_json::from_str(token).map_err(|_| self.error())?;
+                if !is_json_number(token.as_bytes()) {
+                    return Err(self.error());
+                }
+                // The source token itself, never a parsed form: parsing
+                // normalizes exponents.
                 Ok(Value::Number(Number::from_string_unchecked(
                     token.to_owned(),
                 )))
@@ -173,6 +183,42 @@ impl<'a> Parser<'a> {
             }
         }
     }
+}
+
+/// The digits at the start of `bytes`, and what follows them.
+fn digits(bytes: &[u8]) -> (usize, &[u8]) {
+    let count = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    (count, bytes.get(count..).unwrap_or_default())
+}
+
+/// Whether `token` is a JSON number (RFC 8259, section 6). Numbers are most
+/// of the cost of number-heavy text, so this is not a serde round trip.
+pub(super) fn is_json_number(token: &[u8]) -> bool {
+    let rest = token.strip_prefix(b"-").unwrap_or(token);
+    let (integer, mut rest) = digits(rest);
+    let leading_zero = integer > 1 && token.iter().find(|b| **b != b'-') == Some(&b'0');
+    if integer == 0 || leading_zero {
+        return false;
+    }
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let (count, after) = digits(fraction);
+        if count == 0 {
+            return false;
+        }
+        rest = after;
+    }
+    if let Some(exponent) = rest.strip_prefix(b"e").or_else(|| rest.strip_prefix(b"E")) {
+        let unsigned = exponent
+            .strip_prefix(b"+")
+            .or_else(|| exponent.strip_prefix(b"-"))
+            .unwrap_or(exponent);
+        let (count, after) = digits(unsigned);
+        if count == 0 {
+            return false;
+        }
+        rest = after;
+    }
+    rest.is_empty()
 }
 
 struct LegacyNumber;

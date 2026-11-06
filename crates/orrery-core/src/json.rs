@@ -341,6 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn strings_refuse_what_json_does() {
+        for invalid in [
+            "\"a\nb\"",
+            "\"a\tb\"",
+            "\"\u{1}\"",
+            r#""\x""#,
+            r#""\ud83d""#,
+            r#""a"#,
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(parse(r#""\u00e9\n""#).unwrap(), Value::from("\u{e9}\n"));
+        assert_eq!(
+            parse("\"\u{e9}\u{1F600}\"").unwrap(),
+            Value::from("\u{e9}\u{1F600}")
+        );
+    }
+
+    #[test]
     fn errors_name_the_position_only() {
         let message = parse("{\"secret\": nope}").unwrap_err().to_string();
         assert!(message.starts_with("invalid JSON at line 1"), "{message}");
@@ -351,6 +370,18 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn the_number_grammar_is_the_one_serde_json_accepts(text in "[-+.eE0-9]{1,12}") {
+            let accepted = serde_json::from_str::<serde_json::Number>(&text).is_ok();
+            prop_assert_eq!(parser::is_json_number(text.as_bytes()), accepted, "{}", text);
+        }
+
+        #[test]
+        fn strings_decode_like_serde_json(text in "\\PC{0,24}") {
+            let token = serde_json::to_string(&text).unwrap();
+            prop_assert_eq!(parse(&token).unwrap(), Value::String(text));
+        }
+
         #[test]
         fn depth_never_undercounts_what_parses(text in "[\\[\\]{}\":a1, \\\\]{0,64}") {
             if let Ok(value) = serde_json::from_str::<Value>(&text) {

@@ -33,3 +33,7 @@ workspace = true
 [[bench]]
 name = "pricing"
 harness = false
+
+[[bench]]
+name = "json"
+harness = false
