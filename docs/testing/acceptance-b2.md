@@ -133,10 +133,9 @@ a raw exception instead of the documented nonretryable `FatalError`:
 
 Reproducer: `ProxyProvider.chat()` with the local `httpx.MockTransport` in
 `python/worker/tests/test_acceptance_worker.py`. No real provider is contacted.
-All three cases are `xfail(strict=True)` naming B2-WRK-001 and restricted to
-those exception types. They have **no passing assertion mappings**; an eventual
-fix makes them XPASS and fails the suite until the marker is removed. This
-finding concerns adapter error classification; worker process failure, retry,
+These three cases were `xfail(strict=True)` until the fix in `049f3fc`, and are
+now normal regressions with passing assertion mappings. This
+finding concerned adapter error classification; worker process failure, retry,
 or secret disclosure is not claimed.
 
 ```sh
@@ -258,10 +257,12 @@ coverage and the new tests must not be relabeled as that stronger result.
 
 ### Product findings
 
-The branch records six findings across ten strict expected failures. A fix turns
-its cases into XPASS, which fails the suite until the marker is removed. None has
-a product fix on this branch and none has a passing mapping for the refused
-behaviour. The `e2e.sh` repros need this worktree's `deploy/.env`.
+The branch recorded six findings across ten strict expected failures. All six
+were fixed after it merged, and their cases are normal regressions with passing
+mappings for the refused behaviour: B2-WRK-001 in `049f3fc`, B2-GOV-001 in
+`16ed9f3`, B2-OPS-001 in `58f2cf0`, B2-LIM-001 in `63e957d`, B2-API-001 in
+`b4107c4` and B2-RULE-001 in `34aeaed`. The table keeps what was observed, and
+its `--runxfail` flags no longer apply.
 
 | Finding | Criterion | Wrong behaviour | Cases | Repro |
 | --- | --- | --- | ---: | --- |
@@ -272,10 +273,6 @@ behaviour. The `e2e.sh` repros need this worktree's `deploy/.env`.
 | B2-GOV-001 | GOV-002 | `check_dependencies.check` accepts `litellm:latest` in a Dockerfile and a Compose file | 2 | `uv run --directory python --locked pytest tools/tests/test_acceptance_governance.py --runxfail -k forbidden_deployment` |
 | B2-RULE-001 | LIM-043 | A backfill ending 30 seconds in the future answers 202 and persists the end time, because the handler allows 60 seconds | 1 | `scripts/e2e.sh --runxfail -k acceptance_backfill_refuses_a_near_future` |
 
-Three of these criteria still count as both-polarity: WRK-018, OPS-004 and
-LIM-043 have other passing refusal clauses. The table above therefore does not
-mean they conform. API-010 and LIM-009 are positive-only, and GOV-002 has no
-mapped assertion.
 
 ### Remaining gaps
 

@@ -1,10 +1,25 @@
 # Security verification findings
 
-No product code is changed by this branch. These are implementation findings
-and a named contract decision, not a claim that X6/X13/X19 are closed. The
-coordinator's independent review is pending. Known failures use strict xfail:
-a passing control is an XPASS failure until its exemption is removed. Expiry
-is enforced during collection (2026-11-28).
+These are the implementation findings of the security campaign and a named
+contract decision, not a claim that X6/X13/X19 are closed. Known failures used
+strict xfail: a passing control is an XPASS failure until its exemption is
+removed. Expiry is enforced during collection.
+
+**Status (2026-11-06): every finding below is fixed, and no strict expected
+failure remains.** `just security` ends with 758 passed, 66 skipped and none
+expected to fail; the ZAP lane reports no finding, against an empty expected
+list. The sections keep the original observations.
+
+| Finding | Fix |
+| --- | --- |
+| B3-F001 | `b84239e` |
+| B3-F002 | `9c632c3` |
+| D3 / SEC-013 | `8ed9ce5`, [ADR 0029](../docs/adr/0029-attachment-url-origin-outside-local-mode.md) |
+| B3-F003 | `bbb3af4` |
+| B3-F004 | `1343069` |
+| B3-F005 | `712cafa` |
+| B3-F006 | `4ef2b72` |
+| B3-F007 | `63e957d` |
 
 The commands below assume the isolated databases are running, `deploy/.env`
 has been exported, and `cargo build --locked -p orrery-server` has completed.

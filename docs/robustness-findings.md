@@ -1,8 +1,33 @@
 # Robustness findings
 
-Product code is unchanged in this lane. These are observations for coordinator
-review, not fixes or a claim that the full campaign has passed. Runs took place
-on 2026-10-29 and, for the closing run below, 2026-11-05 and 2026-11-06.
+These are observations for coordinator review, not a claim that the full campaign
+has passed. Runs took place on 2026-10-29 and, for the closing run below,
+2026-11-05 and 2026-11-06. The findings' sections keep what those runs saw.
+
+## After the product fixes
+
+On 2026-11-06 the three scenarios with open findings ran again on `da0bf6a`, seed
+1 each. They all passed, no acknowledged write was lost, and each run's
+acknowledged operations passed the audit:
+
+| Scenario | Run | 202 | 503 | 500 | No response | Slowest 503 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| C-PG-01 | `20261106T114142Z-14f2bd12` | 198 | 302 | 0 | 0 | |
+| C-CH-11 | `20261106T114713Z-e19e4e33` | 212 | 213 | 0 | 0 | |
+| C-S3-01 | `20261106T115013Z-9977ccd6` | 423 | 77 | 0 | 0 | 30.09 s |
+
+- **RB-PG-500-01** is fixed in `0ec3d3b`. A failing test against the real client
+  confirmed the triage hypothesis below: a restarting server's answer to the
+  `SSLRequest` was a protocol error, mapped to internal.
+- **RB-CH-READ-01** (F-001) was fixed in `05d13db`, after these runs' revision: a
+  read has its own deadline of 3 seconds. No canary timed out in this run.
+- **RB-S3-TIMEOUT-01** is fixed in `4752009`, under a 30-second bound the contract
+  now names ([architecture 5.1](architecture.md#51-langsmith-sdk-ingest)).
+- **RB-INFO-TRANSPORT-01** stays an unconfirmed observation. It appeared in one
+  run, without an errno, and in no later probe.
+
+Only seed 1 ran, on a host with another Compose stack up. This is no X7 or X8
+acceptance, and `robustness-results.jsonl` does not hold these runs.
 
 ## Closing run
 
@@ -143,7 +168,6 @@ Seed 2 also shows **a second window**: request `lg-0000000000000002-24`
 the stop began, without `Retry-After`. So the mapping also fails while Postgres
 shuts down, not only during restart. The runner does not audit unacknowledged
 operations, so whether these 500 requests left partial state was not checked.
-A product fix remains pending.
 
 ## RB-S3-TIMEOUT-01: S3 outage exceeds the client's response deadline
 
