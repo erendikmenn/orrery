@@ -150,6 +150,32 @@ through the same layers on an empty stack, as cases of that campaign. They use t
 traffic of `orrery_e2e.realistic`, a stand-in with the figures of a recorded run; the
 frozen twins stay, as the record of what the old fixtures assumed.
 
+A campaign needs the stack that received its traffic, so evidence that moved to another
+machine, or that predates a product fix, cannot be verified where it lies.
+`campaign-reverify --from field --tag field-linux` resends every job of `field` into an
+empty stack built from the tree you are on, and calls no model. Twins go first, and the
+jobs follow in the order they were captured, each in a workspace of its own, its channels
+in the order they went out (native, LangSmith, OTel) with their own metric windows. The
+new ledger is what the oracle predicts from, and `verify` then reads the job as it would
+read a live one.
+
+Exactly one thing changes on the wire: the workspace header, because a stack makes its
+own workspaces. Projects keep their ids, created with `POST /langsmith/sessions`, since
+OTLP spans name their project in the body. `corpus.wire_changes` holds every send to the
+source ledger, method, path, protocol, attempt, body digest, the other headers and the
+status, and anything else that differs is reported and fails the command. `GET
+/langsmith/info` is not resent: it is the only row that carries no run, and any other
+such row is a failure too. Sends go one at a time, so the replay keeps the order of the
+recording and not its pauses. A job the campaign recorded as refused stays refused, and
+sends nothing.
+
+The source is never written: everything new goes under the new tag, and records and
+ground truth are copies. The stack stays up for `campaign-finish`, so a replay runs with
+`uv run --directory python --locked orrery-reality`, not through `just reality`, which
+removes its stack on exit. Stop it with `orrery-reality down`. Run all of it with
+`ORRERY_REALITY_RELEASE=1`. A rerun skips what is done, and redoes a job whose workspace
+this stack does not have; `campaign-finish` goes on from its last stage the same way.
+
 A judge is orrery's own `llm_judge` through the chat bridge, on a backfilled rule. Nobody
 judges its own work: Luna judges Haiku, Terra judges Luna, and Haiku judges Terra's first
 repeat while its run cap allows, then Luna. Its verdict is compared with what the sandbox

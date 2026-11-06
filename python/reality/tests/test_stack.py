@@ -3,6 +3,7 @@
 import base64
 import socket
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -69,3 +70,13 @@ def test_each_server_gets_its_own_master_key() -> None:
     first, second = stack.server_environment(), stack.server_environment()
     assert first["ORRERY_MASTER_KEY"] != second["ORRERY_MASTER_KEY"]
     assert len(base64.b64decode(first["ORRERY_MASTER_KEY"])) == 32
+
+
+def test_a_recorded_pid_alone_is_not_a_running_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stack, "DIRECTORY", tmp_path)
+    monkeypatch.setattr(stack, "ENDPOINT", "http://127.0.0.1:9")
+    assert not stack.running()
+    (tmp_path / "server.pid").write_text("1")
+    assert not stack.running()

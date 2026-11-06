@@ -372,6 +372,24 @@ def safe_verify(tag: str, directory: str) -> list[str]:
         raise
 
 
+def send_twins(home: Path, api: Orrery, scenarios: tuple[str, ...]) -> None:
+    """Every twin of these scenarios, once. An interrupted pass starts over, ledgers included."""
+    (home / "cases").mkdir(parents=True, exist_ok=True)
+    (home / "states").mkdir(parents=True, exist_ok=True)
+    twins_done = home / "twins.json"
+    if twins_done.exists():
+        return
+    revision = pipeline.revision()
+    labels = []
+    for name in scenarios:
+        for twin in TWINS:
+            shutil.rmtree(home / "twins" / f"{name}--{twin.name}", ignore_errors=True)
+            item = matrix.send_twin(api, SCENARIOS[name], twin, home, revision)
+            labels.append(item["case"]["label"])
+            matrix.write_case(home, item)
+    twins_done.write_text(json.dumps(labels) + "\n", encoding="utf-8")
+
+
 def run(
     tag: str,
     api: Orrery,
@@ -382,18 +400,7 @@ def run(
 ) -> dict[str, Any]:
     """Twins, then capture with verification beside it. Done jobs are skipped on a rerun."""
     home = COMPARE / tag
-    (home / "cases").mkdir(parents=True, exist_ok=True)
-    (home / "states").mkdir(parents=True, exist_ok=True)
-    twins_done = home / "twins.json"
-    if not twins_done.exists():
-        revision = pipeline.revision()
-        labels = []
-        for name in scenarios:
-            for twin in TWINS:
-                item = matrix.send_twin(api, SCENARIOS[name], twin, home, revision)
-                labels.append(item["case"]["label"])
-                matrix.write_case(home, item)
-        twins_done.write_text(json.dumps(labels) + "\n", encoding="utf-8")
+    send_twins(home, api, scenarios)
     jobs = jobs_of(tag, scenarios, models, repeats)
     log = home / "campaign.log"
     pending: list[tuple[Job, Future[list[str]]]] = []

@@ -28,11 +28,13 @@ from typing import Any
 import httpx
 import zstandard
 
+from orrery_oracle.ledger import attempts, decode
+
 from . import matrix, profile, recorder, snapshot, stack
 from .artifacts import read_case
 from .budget import STATE
 from .orrery_api import Orrery
-from .predict import metric_counts, predict, summary
+from .predict import RUN_PROTOCOLS, metric_counts, predict, summary
 from .scrub import EMAIL, ENCODED_HOME, HOME, PREFIXED, RUN_DIR
 
 CORPUS = Path(__file__).parents[2] / "corpus"
@@ -127,6 +129,55 @@ def send(url: str, rows: Iterable[Wire], workspace: str) -> list[int]:
             answer = client.request(row.method, row.path, content=row.body, headers=headers)
             statuses.append(answer.status_code)
     return statuses
+
+
+def _sends(ledger: Path) -> list[dict[str, Any]]:
+    """What a ledger says went out, cheaply: no body is decoded."""
+    rows = [dict(row) for row in attempts(decode(ledger.read_text(encoding="utf-8")))]
+    return sorted(rows, key=lambda row: int(str(row["sent_at_us"])))
+
+
+def _same_send(row: dict[str, Any], workspace: str) -> tuple[Any, ...]:
+    """A send as a replay must repeat it: everything but when, and the workspace it names."""
+    headers = {
+        name: workspace if name in WORKSPACE_HEADERS else value
+        for name, value in dict(row["headers"]).items()
+    }
+    return (
+        row["method"],
+        row["path"],
+        row["protocol"],
+        row["attempt"],
+        row["body_sha256"],
+        sorted(headers.items()),
+        row.get("status"),
+    )
+
+
+def wire_changes(source: Path, replayed: Path | None, workspace: str) -> list[str]:
+    """What a resend changed, beyond the workspace header it has to change.
+
+    Reads are not resent: only `GET /langsmith/info` may stand outside the run-carrying
+    sends, because nothing else there is known to leave no state behind.
+    """
+    before = _sends(source) if source.exists() and source.stat().st_size else []
+    changes = [
+        f"not resendable: {row['method']} {row['path']}"
+        for row in before
+        if row["protocol"] not in RUN_PROTOCOLS
+        and (row["method"], row["path"]) != ("GET", "/langsmith/info")
+    ]
+    sent = [row for row in before if row["protocol"] in RUN_PROTOCOLS]
+    after = _sends(replayed) if replayed is not None and replayed.exists() else []
+    if len(sent) != len(after):
+        return [*changes, f"{len(sent)} sends recorded, {len(after)} resent"]
+    for position, (old, new) in enumerate(zip(sent, after, strict=True)):
+        left, right = _same_send(old, workspace), _same_send(new, workspace)
+        if left != right:
+            names = ("method", "path", "protocol", "attempt", "body", "headers", "status")
+            differing = [name for name, a, b in zip(names, left, right, strict=True) if a != b]
+            changes.append(f"send {position}: {', '.join(differing)}")
+    return changes
 
 
 def _case(tag: str, label: str) -> dict[str, Any]:

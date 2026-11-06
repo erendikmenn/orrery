@@ -249,6 +249,25 @@ def start(binary: Path = BINARY, extra: dict[str, str] | None = None) -> None:
         raise
 
 
+def running() -> bool:
+    """Whether the recorded server answers: a machine that was replaced leaves only its PID."""
+    if not (DIRECTORY / "server.pid").exists():
+        return False
+    try:
+        with httpx.Client(trust_env=False, timeout=5) as client:
+            return client.get(ENDPOINT + "/readyz").status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def resume(extra: dict[str, str] | None = None) -> None:
+    """The stack that is up, or a new server on the volumes and archive the last one left."""
+    if running():
+        return
+    (DIRECTORY / "server.pid").unlink(missing_ok=True)
+    start(extra=extra)
+
+
 def fresh(extra: dict[str, str] | None = None) -> None:
     """A new stack with nothing from the last one: no volumes and no archive."""
     stop()

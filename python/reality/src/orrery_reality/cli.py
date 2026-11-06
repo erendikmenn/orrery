@@ -14,6 +14,7 @@ from . import (
     frameworks,
     matrix,
     pipeline,
+    reverify,
     stack,
     tally,
     transcript,
@@ -74,6 +75,10 @@ def main() -> int:
     field.add_argument("--models", default=",".join(matrix.MODELS))
     field.add_argument("--repeats", type=int, default=2)
     field.add_argument("--capture-only", action="store_true", help="leave the stack for later")
+    again = sub.add_parser("campaign-reverify", help="a campaign's bytes on today's product")
+    again.add_argument("--from", dest="source", required=True, help="the campaign to resend")
+    again.add_argument("--tag", required=True, help="what the new evidence is filed under")
+    again.add_argument("--scenarios", help="only these, for a trial under a tag of its own")
     closing = sub.add_parser("campaign-finish", help="jobs, judges, replay and logs of a campaign")
     closing.add_argument("--tag", default="campaign")
     closing.add_argument(
@@ -146,6 +151,11 @@ def main() -> int:
                 campaign.finish(args.tag, api, budget)
                 _print(tally.summarize(args.tag, budget))
             return 1 if found["stopped"] else 0
+        if args.command == "campaign-reverify":
+            only = tuple(args.scenarios.split(",")) if args.scenarios else None
+            replayed = reverify.run(args.source, args.tag, api, budget, only)
+            _print({key: replayed[key] for key in ("tag", "jobs", "stopped", "wire_changes")})
+            return 1 if replayed["wire_changes"] else 0
         if args.command == "campaign-improve":
             stack.fresh()
             _print(campaign.improve(args.tag, api))
