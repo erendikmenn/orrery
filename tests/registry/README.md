@@ -149,11 +149,11 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,233** runner-discovered cases in
-the root test suites: 769 Rust, 451 pytest (including 49 e2e), 12 Node e2e and
-one UI test. The body review maps 847 tests and retains 386 with empty mappings.
+[existing-tests/](existing-tests/) records **1,234** runner-discovered cases in
+the root test suites: 769 Rust, 452 pytest (including 49 e2e), 12 Node e2e and
+one UI test. The body review maps 847 tests and retains 387 with empty mappings.
 The robustness catalog, archive-audit, baseline-comparison and results-export
-harness adds 23 unmapped unit cases; these make no product acceptance coverage
+harness adds 24 unmapped unit cases; these make no product acceptance coverage
 claim.
 The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
 and two existing annotation tests gain mappings for their new assertions.

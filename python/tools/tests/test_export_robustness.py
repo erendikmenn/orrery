@@ -67,7 +67,35 @@ def test_attempt_without_a_verdict_stays_visible_without_measurements(tmp_path: 
 
     assert row["result"] == "infrastructure_error"
     assert row["error"]["category"] == "RemoteDisconnected"
+    assert row["verdict_valid"] is False
     assert "statuses" not in row
+
+
+def test_run_far_beyond_its_fault_schedule_has_no_valid_verdict(tmp_path: Path) -> None:
+    run(
+        tmp_path,
+        "20261105T000000Z-d",
+        result="finding",
+        findings=["ingest_status_contract"],
+        parameters={"fault_seconds": 45},
+        timings={"fault_duration_seconds": 37054.2},
+        ledger_summary={"statuses": {"202": 1}},
+    )
+    run(
+        tmp_path,
+        "20261105T000000Z-e",
+        result="passed",
+        parameters={"fault_seconds": 5},
+        timings={"fault_duration_seconds": 16.8},
+    )
+    output = tmp_path / "results.jsonl"
+
+    overrun, ordinary = export(tmp_path, output)
+
+    assert overrun["verdict_valid"] is False
+    assert overrun["fault_duration_seconds"] == 37054.2
+    assert "statuses" not in overrun
+    assert ordinary["verdict_valid"] is True
 
 
 def test_runs_before_the_catalog_parameters_are_not_exported(tmp_path: Path) -> None:

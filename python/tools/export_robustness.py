@@ -34,16 +34,29 @@ COPIED = (
 )
 AUDIT_FIELDS = ("acknowledged_operations", "archive_records", "violations")
 EVIDENCE = ("manifest.json", "ledger.jsonl")
+# Fault actions add seconds to a schedule. Far more means the host itself stopped.
+SCHEDULE_OVERRUN_SECONDS = 60
+
+
+def overran(manifest: dict[str, Any]) -> bool:
+    scheduled = manifest.get("parameters", {}).get("fault_seconds")
+    actual = manifest.get("timings", {}).get("fault_duration_seconds")
+    return bool(scheduled and actual and actual > scheduled + SCHEDULE_OVERRUN_SECONDS)
 
 
 def compact(directory: Path) -> dict[str, Any]:
     manifest = json.loads((directory / "manifest.json").read_text())
-    if manifest["result"] not in ("passed", "finding"):
-        # An attempt that produced no verdict stays visible but carries no measurements.
+    if manifest["result"] not in ("passed", "finding") or overran(manifest):
+        # An attempt without a valid verdict stays visible but carries no measurements.
         return {
             key: manifest.get(key) for key in ("run_id", "scenario", "seed", "result", "cleanup")
-        } | {"phase": manifest.get("phase"), "error": manifest.get("error")}
-    row = {key: manifest[key] for key in COPIED if key in manifest}
+        } | {
+            "phase": manifest.get("phase"),
+            "error": manifest.get("error"),
+            "verdict_valid": False,
+            "fault_duration_seconds": manifest.get("timings", {}).get("fault_duration_seconds"),
+        }
+    row = {key: manifest[key] for key in COPIED if key in manifest} | {"verdict_valid": True}
     audit = manifest.get("audit", {})
     ledger = manifest.get("ledger_summary", {})
     row["image_ids"] = {
