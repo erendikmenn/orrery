@@ -342,13 +342,14 @@ impl ClickHouseStorage {
         let from = params.time(query.range.from);
         let to = params.time(query.range.to);
         let source = merge.source(&projects, &from, &to);
-        // Percentiles as in project stats: a deterministic sample by run.
+        let latency =
+            super::quantiles::aggregate("latency_ms", "quantilesExactInclusive(0.5,0.99)");
+        let identity = super::quantiles::IDENTITY;
         let sql = format!(
             "SELECT project_id, \
                countIf(counted) AS run_count, \
                countIf(counted AND status = 'error') AS error_count, \
-               quantilesDeterministicIf(0.5, 0.99)(ifNull(latency_ms, 0), run_hash, \
-                 counted AND isNotNull(latency_ms)) AS latency, \
+               {latency} AS latency, \
                sumIf(ifNull(prompt_tokens, 0), is_model) AS prompt_tokens, \
                sumIf(ifNull(completion_tokens, 0), is_model) AS completion_tokens, \
                sumIf(ifNull(total_tokens, 0), is_model) AS total_tokens, \
@@ -360,7 +361,7 @@ impl ClickHouseStorage {
              FROM ( \
                SELECT project_id, status, is_root, latency_ms, prompt_tokens, \
                       completion_tokens, total_tokens, total_cost, reference_example_id, \
-                      last_received_at, end_time, cityHash64(run_id) AS run_hash, \
+                      last_received_at, end_time, {identity} AS sample_identity, \
                       (is_root = 1 AND isNotNull(reference_example_id)) AS counted, \
                       ifNull(run_type IN ('llm', 'embedding'), 0) AS is_model \
                FROM {source}) \

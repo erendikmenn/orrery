@@ -475,6 +475,24 @@ impl PriceBook {
         start_time: Timestamp,
         received_at: Timestamp,
     ) -> bool {
+        self.price_fields_with_count_policy(
+            fields,
+            workspace_id,
+            start_time,
+            received_at,
+            crate::usage::CountPolicy::Exact,
+        )
+    }
+
+    /// Price fields with the detail-count conversion recorded by ingest.
+    pub fn price_fields_with_count_policy(
+        &self,
+        fields: &mut RunFields,
+        workspace_id: WorkspaceId,
+        start_time: Timestamp,
+        received_at: Timestamp,
+        policy: crate::usage::CountPolicy,
+    ) -> bool {
         let priceable = fields
             .run_type
             .as_ref()
@@ -502,7 +520,7 @@ impl PriceBook {
                 .as_deref()
                 .and_then(|text| serde_json::from_str::<Value>(text).ok())
         };
-        let cost = cost(price, &fields.tokens, details.as_ref());
+        let cost = cost_with_count_policy(price, &fields.tokens, details.as_ref(), policy);
         let priced = !cost.is_empty();
         if priced {
             fields.cost = cost;
@@ -517,6 +535,16 @@ impl PriceBook {
 /// base price. A part is set when its token count is known; the total is
 /// the sum of the parts set.
 pub fn cost(price: &ModelPrice, tokens: &TokenUsage, details: Option<&Value>) -> CostUsage {
+    cost_with_count_policy(price, tokens, details, crate::usage::CountPolicy::Exact)
+}
+
+/// Price usage with the recorded conversion for priced detail counts.
+pub fn cost_with_count_policy(
+    price: &ModelPrice,
+    tokens: &TokenUsage,
+    details: Option<&Value>,
+    policy: crate::usage::CountPolicy,
+) -> CostUsage {
     let part = |count: Option<u64>,
                 base: UsdPerMillion,
                 breakdown: &BTreeMap<String, UsdPerMillion>,
@@ -529,7 +557,7 @@ pub fn cost(price: &ModelPrice, tokens: &TokenUsage, details: Option<&Value>) ->
         for (token_type, type_price) in breakdown {
             let typed = counted
                 .and_then(|c| c.get(token_type))
-                .and_then(Value::as_u64)
+                .and_then(|v| policy.langsmith(Some(v)))
                 .unwrap_or(0)
                 .min(remaining);
             remaining -= typed;
@@ -824,6 +852,73 @@ mod tests {
         assert_eq!(
             cost(&cheap, &half, None).prompt_cost,
             Some(Usd::from_nanos(1))
+        );
+    }
+
+    #[test]
+    fn overlapping_details_use_key_order_even_when_the_first_price_is_zero() {
+        let mut p = price("m");
+        p.input_details.insert("a".into(), UsdPerMillion::ZERO);
+        p.input_details
+            .insert("z".into(), UsdPerMillion::parse("1").unwrap());
+        let tokens = TokenUsage {
+            prompt_tokens: Some(3),
+            ..TokenUsage::default()
+        };
+        for text in [
+            r#"{"input_token_details":{"z":3,"a":2}}"#,
+            r#"{"input_token_details":{"a":2,"z":3}}"#,
+        ] {
+            let details = crate::json::parse(text).unwrap();
+            assert_eq!(
+                cost(&p, &tokens, Some(&details)).prompt_cost,
+                Some(Usd::from_nanos(1_000))
+            );
+        }
+    }
+
+    #[test]
+    fn half_nano_details_and_residual_round_separately_before_summing() {
+        let mut p = price("m");
+        p.input = UsdPerMillion::from_nanos(1);
+        p.input_details
+            .insert("detail".into(), UsdPerMillion::from_nanos(1));
+        let tokens = TokenUsage {
+            prompt_tokens: Some(1_000_000),
+            ..TokenUsage::default()
+        };
+        let details = json!({"input_token_details":{"detail":500_000}});
+        let c = cost(&p, &tokens, Some(&details));
+        assert_eq!(c.prompt_cost, Some(Usd::from_nanos(2)));
+        assert_eq!(c.total_cost, Some(Usd::from_nanos(2)));
+        assert_eq!(
+            cost(&p, &tokens, None).prompt_cost,
+            Some(Usd::from_nanos(1))
+        );
+    }
+
+    #[test]
+    fn integral_detail_counts_follow_the_recorded_mapping_policy() {
+        let mut p = price("m");
+        p.input_details.insert("cache".into(), UsdPerMillion::ZERO);
+        let tokens = TokenUsage {
+            prompt_tokens: Some(3),
+            ..TokenUsage::default()
+        };
+        let details = crate::json::parse(r#"{"input_token_details":{"cache":3.0}}"#).unwrap();
+        assert_eq!(
+            cost(&p, &tokens, Some(&details)).prompt_cost,
+            Some(Usd::ZERO)
+        );
+        assert_eq!(
+            cost_with_count_policy(
+                &p,
+                &tokens,
+                Some(&details),
+                crate::usage::CountPolicy::Legacy
+            )
+            .prompt_cost,
+            Some(Usd::from_nanos(6_000))
         );
     }
 

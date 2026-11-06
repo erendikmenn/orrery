@@ -25,7 +25,7 @@ use orrery_core::usage::{CostUsage, TokenUsage, Usd};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::runs::unique;
+use super::runs::{IDENTITY_ORDER, unique};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 
@@ -33,7 +33,8 @@ use crate::error::StorageError;
 /// a subquery, or a parameter), merged by the data model's rule.
 fn own_usage(traces: &str) -> String {
     format!(
-        "SELECT trace_id, run_id, \
+        "SELECT * FROM (SELECT project_id, start_time, trace_id, run_id, \
+           max(kind = 'start') AS has_start, max(received_at) AS last_received_at, \
            argMaxIf(parent_run_id, k, isNotNull(parent_run_id)) AS parent_run_id, \
            argMaxIf(dotted_order, k, isNotNull(dotted_order)) AS dotted_order, \
            argMaxIf(run_type, k, isNotNull(run_type)) AS run_type, \
@@ -49,7 +50,8 @@ fn own_usage(traces: &str) -> String {
                       UUIDToNum(event_id)) AS k \
            FROM run_events \
            WHERE workspace_id = {{ws:UUID}} AND trace_id IN {traces}) \
-         GROUP BY trace_id, run_id"
+         GROUP BY project_id, start_time, trace_id, run_id) \
+         ORDER BY {IDENTITY_ORDER} LIMIT 1 BY trace_id, run_id"
     )
 }
 

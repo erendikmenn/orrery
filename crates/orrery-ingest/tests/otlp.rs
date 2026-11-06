@@ -429,6 +429,25 @@ async fn grpc_messages_and_open_spans_are_ingested() {
     assert_eq!(envelope.content_encoding.as_deref(), Some("gzip"));
     assert_eq!(&records[0].body[..], &compressed[..]);
 
+    // The normalized start reserves the create across protocol boundaries.
+    let body = serde_json::to_vec(&json!({
+        "id": run.summary.id, "trace_id": run.summary.trace_id,
+        "session_id": run.summary.project_id, "start_time": start,
+        "name": "conflicting LangSmith create"
+    }))
+    .unwrap();
+    let conflict = h
+        .ingest
+        .create_run(
+            h.info("/langsmith/runs", Some("application/json"), None),
+            chunked(&body),
+        )
+        .await;
+    assert!(
+        matches!(conflict, Err(IngestError::Conflict)),
+        "{conflict:?}"
+    );
+
     // The same span, ended, completes the run.
     let ended = encode(&request(
         vec![],
@@ -452,6 +471,7 @@ async fn grpc_messages_and_open_spans_are_ingested() {
     let run = h.run(run_id(trace_bytes, id)).await.unwrap();
     assert_eq!(run.summary.status, RunStatus::Success);
     assert!(run.summary.end_time.is_some());
+    assert!(run.has_start);
     h.drop().await;
 }
 

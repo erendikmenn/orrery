@@ -9,6 +9,7 @@ mod event;
 mod merge;
 mod payload;
 mod run_type;
+mod selection;
 mod view;
 
 pub use event::{
@@ -21,4 +22,5 @@ pub use payload::{
     OFFLOAD_THRESHOLD_BYTES, Payload, PayloadField, truncate_chars, truncate_utf8,
 };
 pub use run_type::{InferredRunType, RunType, infer_otlp_run_type};
+pub use selection::{IdentityPreference, identity_preference};
 pub use view::{Attachment, RunAttachment, RunDetail, RunSummary, list_preview};

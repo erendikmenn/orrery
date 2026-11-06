@@ -128,3 +128,40 @@ async fn metrics_count_requests_ingest_writes_and_reads() {
 
     fixture.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn unresolved_project_fallback_is_exported_after_shutdown_flush() {
+    let fixture = Fixture::new().await;
+    let state = fixture.state(ApiConfig::default());
+    let router = orrery_api::router(state.clone()).merge(metrics_router(state));
+    let before = orrery_core::metrics::metrics()
+        .ingest_unresolved_project
+        .get();
+    let id = RunId::new_v7();
+    let start = ago(5);
+    fixture
+        .ingest_batch(
+            &router,
+            &json!({"post": [], "patch": [{
+                "id": id, "trace_id": id, "start_time": start,
+                "dotted_order": orrery_ingest::testing::dotted_order(None, start, id),
+                "end_time": ago(1), "outputs": {"ok": true}
+            }]}),
+        )
+        .await;
+    assert_eq!(fixture.ingest.counters().unresolved_project, 0);
+    fixture.ingest.shutdown().await;
+    assert_eq!(fixture.ingest.counters().unresolved_project, 1);
+    let answer = send(
+        &router,
+        Request::get("/metrics").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let text = String::from_utf8(answer.bytes).unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let before = before as f64;
+    assert!(sample(&text, "orrery_ingest_unresolved_project_total").unwrap() > before);
+    fixture.drop().await;
+}

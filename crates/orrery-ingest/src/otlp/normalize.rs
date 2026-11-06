@@ -20,7 +20,7 @@ use orrery_core::run::{
 };
 use orrery_core::thread::{thread_id_from_metadata, thread_id_from_otel};
 use orrery_core::time::Timestamp;
-use orrery_core::usage::usage_from_otel;
+use orrery_core::usage::usage_from_otel_with;
 use serde_json::{Map, Value as Json};
 
 use super::messages::{self, EventView, parse_text};
@@ -609,7 +609,7 @@ fn normalize_span(
     }
     extra.insert("metadata".to_owned(), Json::Object(metadata));
 
-    let usage = usage_from_otel(|name| attributes.get(name));
+    let usage = usage_from_otel_with(|name| attributes.get(name), crate::json::count_policy());
     let fields = RunFields {
         name: Some(name),
         run_type: Some(RunType::new(inferred.run_type.as_str())),

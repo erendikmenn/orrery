@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::feedback::writer::FeedbackWriter;
 use futures_util::StreamExt as _;
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
 use orrery_core::feedback::{FeedbackStamp, NewFeedback};
@@ -18,7 +19,7 @@ use orrery_core::metrics::{IngestOperationLabels, metrics};
 use orrery_core::run::{EventKind, Payload, PayloadField, RunEvent, RunFields};
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
-use orrery_storage::WriteBatch;
+use orrery_storage::{FeedbackWrite, WriteBatch};
 
 use super::decode::Dropped;
 use super::drops::DropSummary;
@@ -62,6 +63,7 @@ fn archive_record(request: &InFlight, seq: SeqBlock, rejected_feedback: Vec<u32>
             seq_count: seq.count,
             mapping_rules: request.mapping_rules,
             rejected_feedback,
+            feedback_materialized: false,
         },
         body: request.raw.clone(),
     }
@@ -232,18 +234,19 @@ impl Inner {
     /// Computes the costs of the events whose producer reported none
     /// (`docs/contracts/data-model.md` section 9), from the cached prices
     /// as of each event's receive time.
-    fn price(&self, events: &mut [&mut RunEvent]) {
+    fn price(&self, events: &mut [&mut RunEvent], mapping_rules: u32) {
         let book = self.prices.book();
         if book.is_empty() {
             return;
         }
         let mut priced = 0_u64;
         for event in events.iter_mut() {
-            if book.price_fields(
+            if book.price_fields_with_count_policy(
                 &mut event.fields,
                 event.identity.workspace_id,
                 event.identity.start_time,
                 event.received_at,
+                crate::json::counts_for_mapping(mapping_rules),
             ) {
                 priced += 1;
             }
@@ -290,11 +293,15 @@ impl Inner {
     /// operation) closes both group commits at once.
     async fn write(
         &self,
-        record: Option<ArchiveRecord>,
+        mut record: Option<ArchiveRecord>,
         batch: WriteBatch,
         feedback: Vec<NewFeedback>,
     ) -> Result<(), IngestError> {
         let scope = batch.scope;
+        let materialize = record.is_some();
+        if let Some(record) = &mut record {
+            record.envelope.feedback_materialized = !feedback.is_empty();
+        }
         let urgent = batch.urgent;
         let storage = &self.stores.storage;
         let archived = async {
@@ -318,7 +325,38 @@ impl Inner {
         };
         let feedback_written = async {
             for chunk in feedback.chunks(FEEDBACK_CHUNK) {
-                storage.create_feedback(&scope, chunk.to_vec()).await?;
+                let ids: Vec<_> = chunk.iter().map(|entry| entry.id).collect();
+                let _held = self.stores.meta.lock_feedback(&scope, &ids).await?;
+                let rows = storage.prepare_feedback(&scope, chunk.to_vec()).await?;
+                let writes: Vec<_> = rows
+                    .into_iter()
+                    .map(|feedback| FeedbackWrite {
+                        feedback,
+                        deleted: false,
+                    })
+                    .collect();
+                let archived = async {
+                    if materialize {
+                        FeedbackWriter::archive_companions(&self.stores.archive, &scope, &writes)
+                            .await
+                            .map_err(|err| match err {
+                                crate::feedback::writer::FeedbackError::Ingest(err) => err,
+                                _ => IngestError::Internal(
+                                    "feedback materialization encoding failed",
+                                ),
+                            })?;
+                    }
+                    Ok::<(), IngestError>(())
+                };
+                let written = async {
+                    let mut batch = WriteBatch::new(scope);
+                    batch.feedback = writes.clone();
+                    batch.urgent = urgent;
+                    storage.write(batch).await.map_err(IngestError::from)
+                };
+                let (archived, written) = tokio::join!(archived, written);
+                archived?;
+                written?;
             }
             Ok::<(), IngestError>(())
         };
@@ -370,6 +408,13 @@ impl Inner {
         // Stamped by position first, so refusing entries changes no
         // other entry's version.
         let mut feedback = stamp_feedback(feedback, &request, seq);
+        if request.replay && request.feedback_materialized {
+            feedback.clear();
+        } else if request.replay && request.mapping_rules < 4 {
+            for entry in &mut feedback {
+                entry.legacy_filing = true;
+            }
+        }
         let mut batch = WriteBatch::new(scope);
         batch.urgent = request.urgent;
         let mut deferred = Vec::new();
@@ -397,7 +442,7 @@ impl Inner {
             .iter_mut()
             .chain(deferred.iter_mut().map(|d| &mut d.event))
             .collect();
-        self.price(&mut events);
+        self.price(&mut events, request.mapping_rules);
         self.offload(&mut events).await?;
         let cached: Vec<(RunId, CachedIdentity)> = batch.events.iter().map(cache_entry).collect();
         outcome.accepted = batch.events.len();
@@ -405,7 +450,7 @@ impl Inner {
         outcome.feedback = feedback.len();
 
         let record = (!request.replay).then(|| archive_record(&request, seq, rejected_feedback));
-        self.write(record, batch, feedback).await?;
+        Box::pin(self.write(record, batch, feedback)).await?;
         drop(request);
 
         for (run_id, entry) in cached {

@@ -3,7 +3,12 @@ import pytest
 from fake_orrery import JOB_KEY
 
 from orrery_worker.jobs import FatalError, RetryableError
-from orrery_worker.llm import LeaseEndedError, ProviderRefusedError, ProxyProvider
+from orrery_worker.llm import (
+    CredentialUnusableError,
+    LeaseEndedError,
+    ProviderRefusedError,
+    ProxyProvider,
+)
 
 # Async tests run on asyncio through anyio's pytest plugin (httpx's
 # dependency), so the suite needs no async test plugin of its own.
@@ -68,6 +73,14 @@ async def test_proxy_answers_become_job_errors(
         await provider(answer).chat([{"role": "user", "content": "hi"}])
     if isinstance(raised.value, RetryableError):
         assert raised.value.retry_after == retry_after
+
+
+async def test_a_422_without_a_provider_status_is_an_unusable_credential() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"error": {"code": "unprocessable", "message": "m"}})
+
+    with pytest.raises(CredentialUnusableError):
+        await provider(answer).chat([{"role": "user", "content": "hi"}])
 
 
 async def test_timeouts_retry_and_garbage_does_not() -> None:

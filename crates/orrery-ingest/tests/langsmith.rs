@@ -171,16 +171,30 @@ async fn multipart_runs_round_trip_with_offload_attachments_and_feedback() {
         .list_archive_segments(h.scope.workspace_id())
         .await
         .unwrap();
-    assert_eq!(segments.len(), 1);
-    let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
-    assert_eq!(records.len(), 1);
-    let envelope = &records[0].envelope;
+    let mut records = Vec::new();
+    for segment in &segments {
+        records.extend(h.blob.read_archive_segment(segment).await.unwrap());
+    }
+    assert_eq!(records.len(), 2);
+    let record = records
+        .iter()
+        .find(|r| r.envelope.protocol == ArchiveProtocol::LangsmithMultipart)
+        .unwrap();
+    let envelope = &record.envelope;
+    assert!(envelope.feedback_materialized);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.envelope.protocol == ArchiveProtocol::OrreryFeedback)
+            .count(),
+        1
+    );
     assert_eq!(envelope.protocol, ArchiveProtocol::LangsmithMultipart);
     assert_eq!(envelope.content_encoding.as_deref(), Some("zstd"));
     // Four operations, then the feedback entry.
     assert_eq!(envelope.seq_count, 5);
     assert_eq!(envelope.path, "/langsmith/runs/multipart");
-    assert_eq!(&records[0].body[..], &raw[..]);
+    assert_eq!(&record.body[..], &raw[..]);
     h.drop().await;
 }
 
@@ -781,12 +795,22 @@ async fn updates_without_project_wait_for_their_create() {
     // An update whose run never appears goes to default at shutdown (or
     // after its window).
     assert!(h.run(never).await.is_none());
+    let before = orrery_core::metrics::metrics()
+        .ingest_unresolved_project
+        .get();
     h.ingest.shutdown().await;
     let run = h.run(never).await.unwrap();
     assert_eq!(run.summary.project_id, h.project("default").await.unwrap());
     let counters = h.ingest.counters();
     assert_eq!(counters.deferred, 2);
     assert_eq!(counters.unresolved_project, 1);
+    assert!(
+        orrery_core::metrics::metrics()
+            .ingest_unresolved_project
+            .get()
+            > before
+    );
+    assert!(orrery_core::metrics::encode().contains("orrery_ingest_unresolved_project_total"));
     h.drop().await;
 }
 
@@ -1204,9 +1228,24 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         .list_archive_segments(h.scope.workspace_id())
         .await
         .unwrap();
-    let records = h.blob.read_archive_segment(&segments[0]).await.unwrap();
-    assert_eq!(records[0].envelope.rejected_feedback, [1, 3, 5]);
-    assert_eq!(records[0].envelope.seq_count, 7);
+    let mut records = Vec::new();
+    for segment in &segments {
+        records.extend(h.blob.read_archive_segment(segment).await.unwrap());
+    }
+    let record = records
+        .iter()
+        .find(|r| r.envelope.protocol == ArchiveProtocol::LangsmithMultipart)
+        .unwrap();
+    assert_eq!(record.envelope.rejected_feedback, [1, 3, 5]);
+    assert_eq!(record.envelope.seq_count, 7);
+    assert!(record.envelope.feedback_materialized);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.envelope.protocol == ArchiveProtocol::OrreryFeedback)
+            .count(),
+        3
+    );
 
     // A replay refuses the same entries, even with the configs changed
     // since, and writes the same rows.
@@ -1229,7 +1268,7 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
         .replay_workspace(h.scope.workspace_id())
         .await
         .unwrap();
-    assert_eq!(report.written, 1, "{report:?}");
+    assert_eq!(report.written, 4, "{report:?}");
     for id in &ids {
         let original = stored(*id).await;
         let replayed = fresh.storage.get_feedback(&h.scope, *id).await.unwrap();

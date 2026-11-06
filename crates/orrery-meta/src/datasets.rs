@@ -532,6 +532,29 @@ impl<'a> Datasets<'a> {
         row.map(TryInto::try_into).transpose()
     }
 
+    /// Shares the live dataset row lock with a caller's metadata transaction.
+    pub async fn lock_live_with(
+        conn: &mut sqlx::PgConnection,
+        scope: &WorkspaceScope,
+        id: DatasetId,
+    ) -> Result<bool, MetaError> {
+        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM datasets WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE")
+            .bind(scope.workspace_id().as_uuid()).bind(id.as_uuid()).fetch_optional(conn).await?;
+        Ok(found.is_some())
+    }
+
+    /// Locks a live dataset for a caller-owned example write. Acquire this
+    /// exclusive lock directly rather than upgrading a shared lock later.
+    pub async fn lock_write_with(
+        conn: &mut sqlx::PgConnection,
+        scope: &WorkspaceScope,
+        id: DatasetId,
+    ) -> Result<bool, MetaError> {
+        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM datasets WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE")
+            .bind(scope.workspace_id().as_uuid()).bind(id.as_uuid()).fetch_optional(conn).await?;
+        Ok(found.is_some())
+    }
+
     /// Deletes the live dataset `id` (its name becomes free; experiments
     /// keep their link); `false` if there is no such dataset.
     pub async fn delete(&self, scope: &WorkspaceScope, id: DatasetId) -> Result<bool, MetaError> {

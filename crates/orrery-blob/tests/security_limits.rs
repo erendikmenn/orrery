@@ -29,6 +29,7 @@ fn envelope(workspace: WorkspaceId) -> ArchiveEnvelope {
         seq_count: 1,
         mapping_rules: 1,
         rejected_feedback: vec![],
+        feedback_materialized: false,
     }
 }
 

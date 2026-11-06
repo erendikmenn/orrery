@@ -212,6 +212,8 @@ pub struct Metrics {
     pub ingest_rejected_operations: Family<ReasonLabels, Counter>,
     /// Feedback entries ingested with runs.
     pub ingest_feedback: Counter,
+    /// Deferred updates committed to the default project without a known run.
+    pub ingest_unresolved_project: Counter,
     /// Updates waiting for their run's project.
     pub ingest_deferred_updates: Gauge,
     /// Run events whose cost ingest computed from model prices.
@@ -318,6 +320,7 @@ impl Metrics {
             ingest_operations: Family::default(),
             ingest_rejected_operations: Family::default(),
             ingest_feedback: Counter::default(),
+            ingest_unresolved_project: Counter::default(),
             ingest_deferred_updates: Gauge::default(),
             ingest_priced_events: Counter::default(),
             budget_bytes: Family::default(),
@@ -401,6 +404,11 @@ impl Metrics {
             "ingest_feedback",
             "Feedback entries ingested with runs",
             metrics.ingest_feedback.clone(),
+        );
+        registry.register(
+            "ingest_unresolved_project",
+            "Deferred updates committed to the default project without a known run",
+            metrics.ingest_unresolved_project.clone(),
         );
         registry.register(
             "ingest_deferred_updates",

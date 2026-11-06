@@ -45,6 +45,7 @@ impl AnnotationQueues<'_> {
         let rows: Vec<Json<AnnotationItem>> = sqlx::query_scalar(
             "SELECT to_jsonb(i) FROM annotation_queue_items i \
              WHERE workspace_id=$1 AND queue_id=$2 \
+               AND EXISTS (SELECT 1 FROM projects p WHERE p.id=i.project_id AND p.workspace_id=i.workspace_id AND p.deleted_at IS NULL) \
                AND ($3::text IS NULL OR status=$3) \
                AND (NOT $4 OR target_kind='run') \
                AND ($5::timestamptz IS NULL OR (added_at,id)>($5,$6)) \
@@ -78,6 +79,11 @@ impl AnnotationQueues<'_> {
         }
         let mut items = Vec::with_capacity(targets.len());
         for target in targets {
+            let live: Option<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM projects WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL FOR SHARE")
+                .bind(target.project_id.as_uuid()).bind(scope.workspace_id().as_uuid()).fetch_optional(&mut *conn).await?;
+            if live.is_none() {
+                return Err(MetaError::MissingReference { constraint: None });
+            }
             let row:Option<Json<AnnotationItem>>=sqlx::query_scalar(
                 "INSERT INTO annotation_queue_items AS i \
                  (workspace_id,queue_id,target_kind,project_id,run_id,trace_id,run_start_time,thread_id) \
@@ -115,7 +121,8 @@ impl AnnotationQueues<'_> {
             "UPDATE annotation_queue_items i SET reserved_by=$3, \
                  reserved_until=clock_timestamp()+make_interval(secs=>$4::double precision) \
              WHERE workspace_id=$1 AND queue_id=$2 AND id=(\
-                 SELECT id FROM annotation_queue_items WHERE workspace_id=$1 AND queue_id=$2 AND status='pending' \
+                 SELECT id FROM annotation_queue_items candidate WHERE workspace_id=$1 AND queue_id=$2 AND status='pending' \
+                   AND EXISTS (SELECT 1 FROM projects p WHERE p.id=candidate.project_id AND p.workspace_id=candidate.workspace_id AND p.deleted_at IS NULL) \
                    AND (reserved_until IS NULL OR reserved_until<=clock_timestamp() OR reserved_by=$3) \
                  ORDER BY (reserved_by=$3 AND reserved_until>clock_timestamp()) DESC NULLS LAST, added_at,id \
                  LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING to_jsonb(i)")
@@ -132,7 +139,7 @@ impl AnnotationQueues<'_> {
         id: AnnotationItemId,
     ) -> Result<Option<AnnotationItem>, MetaError> {
         let row:Option<Json<AnnotationItem>>=sqlx::query_scalar(
-            "SELECT to_jsonb(i) FROM annotation_queue_items i WHERE workspace_id=$1 AND queue_id=$2 AND id=$3 FOR UPDATE")
+            "SELECT to_jsonb(i) FROM annotation_queue_items i JOIN projects p ON p.id=i.project_id AND p.workspace_id=i.workspace_id AND p.deleted_at IS NULL WHERE i.workspace_id=$1 AND i.queue_id=$2 AND i.id=$3 FOR UPDATE OF i FOR SHARE OF p")
             .bind(scope.workspace_id().as_uuid()).bind(queue.as_uuid()).bind(id.as_uuid()).fetch_optional(conn).await?;
         Ok(row.map(|r| r.0))
     }

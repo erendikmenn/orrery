@@ -168,9 +168,8 @@ pub async fn retry(
         .queue()
         .get(tenant.scope(), id)
         .await
-        .map_err(queue_error)?
-        .ok_or_else(|| ApiError::not_found("job"))?;
-    if existing.runner_owned {
+        .map_err(queue_error)?;
+    if existing.as_ref().is_some_and(|job| job.runner_owned) {
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "retry failed items through the experiment",

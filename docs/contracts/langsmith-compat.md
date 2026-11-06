@@ -74,6 +74,12 @@ LANGSMITH_ENDPOINT=http://127.0.0.1:8484/langsmith
 Nothing orrery-specific is added under `/langsmith` except the download
 route of the attachment URLs it returns ([7.3](#73-attachment-urls));
 orrery's own API is `/api/v1` ([api/openapi.yaml](../../api/openapi.yaml)).
+Signed attachment downloads are mounted by `all`, `api` and `ingest` only
+when the process has a signing key. The `worker` role never mounts the route,
+even with an explicitly configured key; its LangSmith fallback returns 501.
+Native feedback creation is 201; LangSmith feedback creation is 200 with the
+stored feedback. The LangSmith feedback DELETE response is exactly 200 `{}`,
+and dataset DELETE is exactly 204 with no body.
 
 **Links printed by the SDK.** `utils.get_host_url` turns a localhost
 endpoint into `http://localhost` and builds UI links such as
@@ -101,7 +107,18 @@ The application-level distributed-tracing headers `langsmith-trace` and
 `baggage` are **never sent to the server**; see
 [section 4.8](#48-distributed-tracing-headers).
 
+Local HTTP admission follows [architecture section 7](../architecture.md#7-tenancy-and-auth):
+the actual Host/authority must match the configured listener or public authority.
+A supplied Origin must match a configured UI origin or explicit allowlist;
+`null` and other origins receive 403 before body processing, including multipart
+and preflight requests and requests with API keys. Native requests without
+Origin remain supported. Forwarded headers confer no authority.
+
 ### 2.2 Authentication
+
+Job keys cannot read tenant data through any LangSmith read endpoint: these
+requests return 403, including run detail and run queries. Their named-resource
+read grants apply only to the explicitly granted native API endpoints.
 
 - An invalid, revoked or expired key: **401** `{"detail": "..."}`.
 - A key for workspace A with `X-Tenant-Id` B: **403**. An `X-Tenant-Id`
@@ -293,6 +310,14 @@ functions: P2.
 
 A `post` (create) or `patch` (update) operation is a JSON object. Fields not
 listed are ignored (JS sends `child_runs: []`; future SDKs add more).
+
+Timestamp fields accept timezone-less
+`YYYY-MM-DDTHH:MM:SS[.digits]` as UTC, alongside RFC 3339 offsets and the
+separately specified epoch-millisecond numeric encoding. Surrounding whitespace
+is trimmed. Digits finer than microseconds are discarded to the containing
+microsecond (floor on the Unix timeline, including pre-epoch instants); output
+uses six fractional digits and `Z`. See [the shared timestamp
+contract](data-model.md#31-run-identity) for the other parser surfaces.
 
 | Field | Type on the wire | In post | In patch | Notes |
 | --- | --- | --- | --- | --- |
@@ -688,7 +713,7 @@ Other endpoints:
 | `GET /feedback/{id}` | | **200** `Feedback` (`run_id`, `trace_id` keys required, may be `null`; `created_at`, `modified_at` required). |
 | `GET /feedback?run=&key=&source=&limit=&offset=` | `run`, `key`, `source` repeated; extra filters passed through `**kwargs` (`session`, `has_comment`, `has_score`, `level`, …) are P2 | **200** JSON array. |
 | `PATCH /feedback/{id}` | subset of `{score, value, correction, comment}` | **200**; omitted keys unchanged. |
-| `DELETE /feedback/{id}` | | **200**/**204**. |
+| `DELETE /feedback/{id}` | | **200** `{}`. |
 
 P2: `POST /feedback/tokens`, `GET /feedback/tokens`,
 `POST|GET /feedback/tokens/{token}` (presigned feedback).
@@ -788,7 +813,7 @@ methods and `_uploadExamplesMultipart`.
 | `GET /datasets/{id}` | Python adds `limit=1` | **200** `Dataset`; **404**. |
 | `GET /datasets?name=&limit=1` | read by name, `has_dataset` | **200** array (empty when absent). |
 | `GET /datasets?…` | `id` (repeated), `data_type`, `name`, `name_contains`, `metadata` (JSON string), `limit`, `offset` | **200** array. |
-| `DELETE /datasets/{id}` | | **200**/**204** (soft delete; experiments keep their link). |
+| `DELETE /datasets/{id}` | | **204**, empty body (soft delete; experiments keep their link). |
 | `PUT /datasets/{id}/tags` | `{as_of, tag}` | **200**; `as_of` resolves like a read: the tag points at the newest version created at or before `as_of` (**400** if there is none). The pytest plugin tags `dataset.modified_at` or an example's `modified_at`, which need not equal a version timestamp. |
 | `GET /datasets/{id}/versions?search=&limit=&offset=` | | **200** `[{tags, as_of}]`, newest first. |
 | `GET /datasets/{id}/version?as_of=` or `?tag=` | exactly one | **200** `{tags, as_of}`: the newest version at or before `as_of`, or the tagged one. |
@@ -1015,6 +1040,8 @@ token = base64url(payload) "." base64url(HMAC-SHA256(key, payload))
 payload = {"w": <workspace_id>, "k": <blob key>, "t": <content type>, "e": <expiry, Unix seconds>}
 ```
 
+- In local mode the request authority must pass admission even when a public
+  URL is configured; forwarded headers never supply a trusted URL base.
 - `{base}` is `ORRERY_PUBLIC_URL` when set, else the scheme and host of the
   request that listed the attachment (the SDK just reached orrery there, so
   it can reach the download too).
@@ -1116,6 +1143,17 @@ P2: `evaluate_comparative` (`POST /datasets/comparative` returning a
 deprecated), `POST /sessions/{id}/insights`.
 
 ## 9. Reading runs (P1)
+
+Every trace-store read has a monotonic deadline (default three seconds,
+`ORRERY_TRACE_READ_TIMEOUT_MS`), including time waiting for read capacity.
+Expiry returns 503 with `Retry-After: 1`, including when ClickHouse accepts a
+connection but stops answering. The same rule applies to native `/api/v1`
+trace-store reads. This is a per-storage-operation limit, not a total HTTP
+request budget for multiple dependencies.
+
+Missing and foreign project IDs in a run query's `session` list contribute no
+runs. Mixed lists return only accessible projects; if none are accessible the
+result is empty. Missing and foreign IDs are indistinguishable.
 
 | Endpoint | Source | Contract |
 | --- | --- | --- |

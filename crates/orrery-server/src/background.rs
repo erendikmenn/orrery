@@ -51,6 +51,9 @@ pub(crate) struct LoopConfig {
     /// How old an unreferenced blob must be before the sweep deletes it:
     /// far longer than any write takes.
     pub orphan_grace: Duration,
+    /// Terminal detail retention and the rolling-upgrade activation gate.
+    pub job_retention: Duration,
+    pub job_compaction_enabled: bool,
     /// The rule scheduler's tuning.
     pub scheduler: orrery_eval::SchedulerConfig,
 }
@@ -63,6 +66,8 @@ impl Default for LoopConfig {
             sweep_interval: Duration::from_secs(3_600),
             orphan_grace: Duration::from_secs(24 * 3_600),
             scheduler: orrery_eval::SchedulerConfig::default(),
+            job_retention: Duration::from_secs(30 * 86400),
+            job_compaction_enabled: false,
         }
     }
 }
@@ -123,6 +128,19 @@ impl Loops {
                 async move { reap(&queue).await }
             })
         };
+        let compactor = {
+            let queue = queue.clone();
+            every(Duration::from_secs(3600), stopped.clone(), move || {
+                let queue = queue.clone();
+                async move {
+                    if config.job_compaction_enabled
+                        && let Err(error) = queue.compact(config.job_retention, 500).await
+                    {
+                        tracing::warn!(error = %error, "compacting terminal job detail failed");
+                    }
+                }
+            })
+        };
         let depth = {
             let queue = queue.clone();
             every(config.depth_interval, stopped, move || {
@@ -141,6 +159,7 @@ impl Loops {
                 tokio::spawn(runner),
                 tokio::spawn(reaper),
                 tokio::spawn(depth),
+                tokio::spawn(compactor),
                 tokio::spawn(sweeper),
                 tokio::spawn(scheduler),
             ],

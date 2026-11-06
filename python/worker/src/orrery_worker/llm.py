@@ -68,6 +68,12 @@ class ProviderRefusedError(FatalError):
     help, another request may."""
 
 
+class CredentialUnusableError(FatalError):
+    """The proxy could not use the job's credential (a 422 naming no provider
+    status): it was deleted, cannot be decrypted, or its base URL is refused.
+    No provider saw the request, and no attempt with this credential can."""
+
+
 def _retry_after(response: httpx.Response) -> float | None:
     value = response.headers.get("retry-after")
     try:
@@ -143,6 +149,8 @@ class ProxyProvider:
             raise LeaseEndedError(message)
         if status == 422 and (provider := _provider_status(response)) is not None:
             raise ProviderRefusedError(f"{message}; the provider answered {provider}")
+        if status == 422:
+            raise CredentialUnusableError(message)
         raise FatalError(message)
 
     @staticmethod

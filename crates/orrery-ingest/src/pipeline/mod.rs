@@ -76,7 +76,7 @@ pub const PARTS_PER_OPERATION: usize = 8;
 /// recorded in the archive envelope of every LangSmith request so a replay
 /// can tell which rules produced the stored events (OTLP has its own,
 /// [`crate::otlp::MAPPING_RULES`]).
-pub const MAPPING_RULES: u32 = 1;
+pub const MAPPING_RULES: u32 = 4;
 
 /// The stores ingest writes to.
 #[derive(Clone, Debug)]
@@ -211,6 +211,8 @@ struct InFlight {
     ///
     /// [`ArchiveEnvelope`]: orrery_blob::ArchiveEnvelope
     rejected_feedback: Vec<u32>,
+    /// Replay uses resolved companion rows for feedback from this request.
+    feedback_materialized: bool,
 }
 
 /// Trace ingest of every protocol. Cheap to clone; clones share the
@@ -468,6 +470,7 @@ impl Inner {
             pinned_seq: None,
             replay: false,
             rejected_feedback: Vec::new(),
+            feedback_materialized: false,
         })
     }
 

@@ -494,6 +494,40 @@ async fn runs_are_queried_like_list_runs() {
     let all = query_all(&router, key, &json!({"session": session, "limit": 2})).await;
     assert_eq!(all.len(), 7);
     assert_valid_runs(&all);
+    let other_workspace =
+        f.pg.meta
+            .workspaces()
+            .create(f.organization, "foreign-query")
+            .await
+            .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let other_scope = other_workspace.scope();
+    let foreign =
+        f.pg.meta
+            .projects()
+            .create(&other_scope, orrery_meta::NewProject::named("foreign"))
+            .await
+            .unwrap();
+    let missing = uuid::Uuid::new_v4();
+    for ids in [
+        json!([foreign.id]),
+        json!([missing]),
+        json!([foreign.id, missing]),
+    ] {
+        assert!(
+            query_all(&router, key, &json!({"session": ids}))
+                .await
+                .is_empty()
+        );
+    }
+    let mixed = query_all(
+        &router,
+        key,
+        &json!({"session": [project.id, foreign.id, missing]}),
+    )
+    .await;
+    assert_eq!(ids_of(&mixed), ids_of(&all));
+
     let by_id: std::collections::HashMap<String, Value> = all
         .iter()
         .map(|r| (r["id"].as_str().unwrap().to_owned(), r.clone()))

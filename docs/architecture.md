@@ -250,7 +250,12 @@ only: `/langsmith/runs`, `/langsmith/otel`, `/v1/traces` and gRPC go to
 `ingest`, everything else to `api`.
 
 **Off-role requests.** Every role serves `/healthz`, `/readyz`,
-`/metrics` and `GET /langsmith/info`. A path that another role serves
+`GET /langsmith/info`, and `/metrics` on its selected listener. With
+`ORRERY_METRICS_LISTEN` configured, `/metrics` exists only on that dedicated
+listener and the main listener answers 404. Signed attachment downloads exist
+on `all`, `api` and `ingest` with a signing key; `worker` never mounts them,
+even with a configured signing key (LangSmith fallback 501).
+A path that another role serves
 answers **501** in its surface's error shape, so a misrouted request says
 why instead of looking unknown: `/api/v1/*` with an `Error` body (`code`
 `not_implemented`) in the `ingest` and `worker` roles; `/langsmith/*`
@@ -294,7 +299,8 @@ milestones add.
 | `ORRERY_CLICKHOUSE_URL` | ClickHouse HTTP endpoint (`http://` or `https://`, no credentials in the URL) | `http://127.0.0.1:18123` (see `deploy/.env.example`) |
 | `ORRERY_CLICKHOUSE_USER`, `ORRERY_CLICKHOUSE_PASSWORD` | ClickHouse credentials (the password is a secret) | `orrery` / `orrery-dev` |
 | `ORRERY_CLICKHOUSE_DATABASE` | Database holding orrery's tables (created by the migrations) | `orrery` |
-| `ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS` | Time limit of one query: on the server (`max_execution_time`), and on the client 20 % later, so a ClickHouse that does not answer at all fails reads with 503 instead of holding them (connections open within 5 s); at least 1,000. A write (all its attempts) fails after 30 s | `30000` |
+| `ORRERY_CLICKHOUSE_QUERY_TIMEOUT_MS` | Server execution limit (`max_execution_time`); at least 1,000. Client operations also stop 20 % later, with the shorter read deadline below applied to reads. A write (all its attempts) fails after 30 s | `30000` |
+| `ORRERY_TRACE_READ_TIMEOUT_MS` | Monotonic deadline for each trace-store read, including waiting for a heavy-read slot and all its backend requests; 1–300,000 ms. The effective deadline is the smaller of this setting and 120 % of the query timeout. Expiry is 503 with `Retry-After: 1` on both API surfaces. Feedback mutations keep their existing operation deadline | `3000` |
 | `ORRERY_CLICKHOUSE_MAX_QUERY_MEMORY_BYTES`, `ORRERY_CLICKHOUSE_HEAVY_READS` | The most memory one query may use (`max_memory_usage`; grouping spills to disk past half of it), so one tenant's heavy reads fail with 503 instead of exhausting the server for everyone; and how many heavy reads one process runs at once (more wait for a turn within the read deadline): every read that scans or merges a time range rather than a few runs by id, namely run queries (the runs table, full-text search, LangSmith's `/runs/query`), changed runs (rule ticks), project statistics, totals and feedback statistics, threads, and experiment aggregates and comparisons | 4 GiB, `4` |
 | `ORRERY_WRITER_MAX_BATCH_ROWS`, `ORRERY_WRITER_MAX_BATCH_BYTES`, `ORRERY_WRITER_FLUSH_INTERVAL_MS` | Group commit: a group is inserted at this many rows or bytes, or this long after its first write. The archive's group commit uses the same bytes and interval, so a request waits about as long for both | `100000`, 8 MiB, `250` |
 | `ORRERY_WRITER_BUFFER_BYTES` | Bytes of queued and in-flight writes before writers wait (or get 429/503); the trace writer and the archive writer each have a budget of this size | 256 MiB |
@@ -310,6 +316,7 @@ milestones add.
 | `ORRERY_LLM_CONNECT_TIMEOUT_MS`, `ORRERY_LLM_TIMEOUT_MS`, `ORRERY_LLM_MAX_RESPONSE_BYTES` | The LLM proxy's limits per provider call: opening the connection, the whole call (the response body included; 504 beyond), and the response read (502 beyond) | `10000`, `120000`, 8 MiB |
 | `ORRERY_AUTH` | `local` (no auth on loopback) or `api-key`; `local` is refused unless `ORRERY_LISTEN` and, in the roles that serve it, `ORRERY_OTLP_GRPC_LISTEN` are loopback addresses ([section 7](#7-tenancy-and-auth)) | `local` when listening on loopback |
 | `ORRERY_BOOTSTRAP_API_KEY` | An `orr_…` key to register at startup when no organization exists yet: creates the organization, a workspace named `default` (with its `default` project) and this key (only its hash is stored); ignored once an organization exists | unset |
+| `ORRERY_HTTP_ALLOWED_ORIGINS` | Additional browser origins admitted in local mode; exact HTTP(S) origins, comma-separated | unset |
 | `ORRERY_PUBLIC_URL` | External base URL for links orrery returns (attachment URLs) | the request's scheme and host |
 | `ORRERY_URL_SIGNING_KEY` | Base64 256-bit HMAC key for self-authorizing attachment URLs ([LangSmith compatibility 7.3](contracts/langsmith-compat.md#73-attachment-urls)); the same in every process, so required in the `api` role; only processes that have it serve the downloads, and an `ingest` process needs it to list attachments in `GET /langsmith/runs/{id}` | generated per process in `all` mode |
 | `ORRERY_INGEST_MAX_BODY_BYTES`, `ORRERY_INGEST_MAX_DECODED_BYTES` | The largest request body as sent (an OTLP/gRPC message frame included), and what it may decompress to (413, gRPC `RESOURCE_EXHAUSTED`, beyond either) | 64 MiB, 256 MiB |
@@ -663,7 +670,7 @@ sequenceDiagram
   than duplicates.
 - The watermark is based on the server receive time (`last_received_at`,
   read through the `runs_changed_in` view), not on client-reported end times, so
-  clock skew cannot hide runs, and each tick reads only the runs that changed
+  client clock skew does not change eligibility, and each tick reads only the runs that changed
   ([data model 5.6](contracts/data-model.md#56-implementation-in-clickhouse)).
 - **As built** (`orrery-eval`, [ADR 0016](adr/0016-evaluator-revisions-rules-and-the-rule-scheduler.md)):
   a rule scans with two cursors over (`last_received_at`, start time,
@@ -688,6 +695,16 @@ sequenceDiagram
   experiment's dataset version) is the judge's `reference_outputs`.
   Project rules' jobs are interactive, dataset and experiment rules'
   experiment priority, backfills backfill priority.
+- Grace is an exact eligibility boundary (`last_received_at <= now - grace`).
+  The default 2 s tick is a cadence after a completed pass, not a per-run
+  latency bound under backlog. The monotonic work budget is checked between
+  rules; an in-progress rule may finish its bounded pages. Scheduler wall and
+  monotonic clocks are independently injectable for tests; lease fencing keeps
+  Postgres time. Ingest/scheduler clocks must be synchronized. A backward wall
+  clock does not rewind committed cursors. Rows made visible after both cursors
+  passed their receive time require explicit backfill; the settle horizon does
+  not guarantee discovery after arbitrary write delay. See
+  [ADR 0026](adr/0026-domain-time-authority.md).
 - The job names the evaluator revision it evaluates with; its key may
   read that revision, the run and its example, write its evaluator run
   tree into `evaluators` (the root starts at the job's first lease, so
@@ -702,7 +719,10 @@ sequenceDiagram
 ### 5.5 Offline experiment
 
 An experiment is a tracing project linked to a dataset version; its root runs
-carry `reference_example_id`.
+carry `reference_example_id`. A missing target template variable produces a
+non-retryable errored target run/result without a provider call. Direct runner
+and rule evaluations remain independent, with distinct deterministic feedback
+IDs and trigger provenance (ADR 0017).
 
 ```mermaid
 sequenceDiagram
@@ -858,6 +878,19 @@ the LangSmith SDK sends the full value on every patch.
 | Cost | The cost the producer reported if any; else, for `llm` and `embedding` events with a model and token counts, computed at ingest from `model_prices` as of the event's receive time: the workspace's own rows win over global rows (built-in seed rows and `orrery admin sync-prices` imports from OpenRouter's public models API), cached in memory per process ([data model 9](contracts/data-model.md#9-tokens-and-cost)) |
 | `first_received_at`, `last_received_at`, `first_event_time`, `last_event_time`, `last_heartbeat_at`, `last_heartbeat_received_at`, `event_count`, `has_start` | Aggregated from events; used by rule watermarks, live views and zombie detection ([data model 5.5](contracts/data-model.md#55-derived-fields)) |
 
+
+Conflicting run identities use the deterministic start/receive-time/full-identity
+selector in [the data model](contracts/data-model.md#55-derived-fields).
+Trace rendering repairs cycles into a bounded spanning forest and exposes raw
+and rendered parents plus anomaly flags; archived identities and edges remain
+unchanged ([ADR 0025](adr/0025-run-identity-and-trace-forest.md)).
+
+Feedback first-write identity survives tombstones and recreation. Writers use
+bounded, ordered Postgres advisory locks across processes while preparing,
+archiving and storing feedback. Mapping version 4 archives resolved companion
+rows alongside raw LangSmith requests, freezing filing for replay without a
+cross-store atomic transaction ([data model §10](contracts/data-model.md#10-feedback),
+[ADR 0025](adr/0025-run-identity-and-trace-forest.md)).
 
 ### 6.4 ClickHouse layout
 
@@ -1151,6 +1184,20 @@ CDLA-Permissive-2.0 `webpki-roots`.
 
 ## 7. Tenancy and auth
 
+Local-mode HTTP must validate request authority before processing bodies, including
+on a dedicated metrics listener ([ADR 0021](adr/0021-local-http-admission.md)).
+Only the listener's loopback address and `localhost` at its exact port, plus the
+explicit `ORRERY_PUBLIC_URL` authority, are admitted. HTTP/1 requires exactly one
+valid Host; HTTP/2 may use its authority, with any Host agreeing. A supplied
+Origin must be the listener's HTTP origin, the configured public origin, or an
+entry in `ORRERY_HTTP_ALLOWED_ORIGINS` (comma-separated HTTP(S) origins). Missing
+Origin permits native SDK calls; `null`, duplicate and other origins receive
+403, even with an API key. Invalid or unconfigured authority also receives 403.
+Forwarded headers never establish authority or a trusted URL base. Configuring
+a public URL does not disable actual request-authority validation. These are
+admission checks, not a promise to enable cross-origin browser access with CORS.
+
+
 - **Hierarchy:** organization > workspaces > projects. Every metadata row
   belongs to a workspace (directly or through its parent); every ClickHouse
   sort key starts with `workspace_id`; blob keys start with the workspace.
@@ -1231,6 +1278,8 @@ CDLA-Permissive-2.0 `webpki-roots`.
   its run and example, writing its own trace into its project, its
   deterministic feedback, the LLM proxy with its credential and model);
   every other endpoint refuses job keys with 403 before reading anything.
+  All LangSmith tenant-data reads refuse job keys with 403; named-resource
+  read grants apply only to the native API allowlist.
   So the worker acts for one workspace at a time and never holds a
   cross-tenant credential ([api/openapi.yaml](../api/openapi.yaml), "Job
   keys").
@@ -1239,6 +1288,14 @@ CDLA-Permissive-2.0 `webpki-roots`.
   an HttpOnly session cookie; a real user model arrives with SSO.
 
 ## 8. BYOK credential encryption
+
+Credential creation/rotation, connection tests (including worker enqueue), and
+proxy secret use require a configured master key. Its absence is 503
+`unavailable`, with no `Retry-After`: restoration is operator-controlled. A
+stored credential whose data key is shredded or cannot be unwrapped is 422.
+Failure precedes secret writes, test-job enqueue and provider calls. Metadata
+reads and credential deletion remain available without the key.
+
 
 Provider credentials (for example an OpenRouter API key) are encrypted at rest
 with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compatible-llm-adapter.md)):
@@ -1323,7 +1380,31 @@ the blocking pool, serializes reads across clients and caches only success.
 Failures reject the connection and can be retried; certificate verification
 remains mandatory ([ADR 0019](adr/0019-lazy-system-trust-for-outbound-http.md)).
 
+Canonical payload representation follows
+[ADR 0024](adr/0024-lossless-json-number-tokens.md): structural JSON normalization
+preserves every valid numeric token. Mapping version 2 uses this policy;
+historical version 1 replay retains its original number conversion.
+
 ## 9. Job queue, rate limiting and fairness
+
+Terminal-job detail is retained for 30 days by default. Thereafter a bounded
+hourly compactor may remove it: detail lookup returns 404 and manual retry 409,
+while a compact receipt preserves the workspace-scoped idempotency key, original
+job ID, outcome, aggregate usage and immutable provenance until workspace erasure.
+Re-enqueue returns that identity without execution. Active leases and running
+experiment dependencies are never compacted. See
+[ADR 0023](adr/0023-terminal-job-retention.md) for cutoff, pin and rollout rules.
+`ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
+`ORRERY_JOB_COMPACTION_ENABLED` defaults to false during the rolling upgrade;
+enable it only after all enqueueing processes understand receipts. Each hourly
+worker/all pass handles at most 500 rows; backlog can extend actual retention.
+
+Dependency deletion follows the sixteen outcomes in
+[data model 12.1](contracts/data-model.md#121-deletion-fences-and-retained-history)
+and [ADR 0022](adr/0022-dependency-deletion-fences.md). Postgres fences new
+admission and makes queued cancellation durable before deletion is acknowledged;
+metadata tombstones do not erase trace or blob history. Leases may finish only
+while their pinned input and permitted output target survive.
 
 The queue lives in Postgres and is implemented in Rust (`orrery-queue`); Python
 workers reach it only through the worker API ([ADR 0004](adr/0004-postgres-for-metadata-and-the-job-queue.md)). Semantics follow
@@ -1684,11 +1765,15 @@ plus blob lifecycle rules).
   process reports only its own work and a deployment scrapes every pod.
   Every role serves it, unauthenticated (it holds no tenant data), on the
   HTTP listener, or on `ORRERY_METRICS_LISTEN` when set, which keeps it off
-  a public load balancer (the recommended setting outside local mode). The
+  a public load balancer (the recommended setting outside local mode). In that
+  case the main listener returns 404 for `/metrics`. The
   series, all prefixed `orrery_`:
   - HTTP: `http_requests_total{method, route, status}`,
     `http_request_duration_seconds{method, route}`,
     `http_requests_in_flight` (`route` is the route template, never a path);
+  - `ingest_unresolved_project_total`: deferred updates committed to the
+    default project after failed resolution, including shutdown fallback.
+    This is a process-local cumulative counter, exported by `/metrics`.
   - ingest: `ingest_requests_total{protocol, result}` (`ok` or the error
     kind), `ingest_body_bytes_total{protocol}`,
     `ingest_operations_total{protocol, result}` (accepted, rejected,
@@ -1738,8 +1823,8 @@ plus blob lifecycle rules).
     `rule_tick_duration_seconds`,
     `rule_runs_scanned_total{pass}` and `rule_jobs_enqueued_total{pass}`
     (`fresh`, `settle`, `backfill`), and `rule_watermark_lag_seconds`
-    (the most lagging enabled rule's fresh cursor at the last tick: its
-    grace period and a tick when it keeps up);
+    (the largest fresh-cursor lag in the visited rules' pre-tick snapshot;
+    includes grace and scan backlog, and is not a global queue-latency SLO);
   - experiment runner: `experiment_runner_ticks_total{outcome}` (`ok`,
     `error`) and `experiment_runner_tick_duration_seconds`; ticks visit
     at most 100 runners, skipping row locks held by other processes;
@@ -1901,3 +1986,30 @@ Collected from the sections above:
 
 Decisions are recorded as ADRs under `docs/adr/`; the
 [ADR index](adr/README.md) lists them with their status.
+
+### Annotation submission acceptance (campaign D8)
+
+An annotation item accepts one completed or skipped submission; subsequent
+submissions return 409 without changing feedback or examples. Required rubric
+answers and copy inputs are validated before feedback writes. Dataset copying
+requires explicit opt-in; the queue default only selects a destination after
+opt-in. The example revision and item state commit together, while deterministic
+feedback IDs permit retry after interrupted external archive/trace-store writes.
+See [ADR 0018](adr/0018-annotation-queue-reservations-and-reviews.md) for lock order
+and recovery semantics. Queue deletion preserves accepted feedback.
+
+### Portable quantile aggregation
+
+Project and experiment quantiles adopt the bounded bottom-8,192 SHA-256
+full-identity sample and R7 interpolation in [data-model §13](contracts/data-model.md#13-portable-quantile-sampling-v1).
+[ADR 0027](adr/0027-portable-quantile-sampling.md) records the compatibility
+boundary and rollout verification requirements. This changes read-time
+aggregates, not stored events or replay mappings.
+
+### Search token compatibility
+
+Full-text indexes and unindexed predicates use the portable scalar classes and
+Turkish-I-aware folding in [data-model §4.3](contracts/data-model.md#43-full-text-search).
+[ADR 0028](adr/0028-portable-search-tokenization.md) requires equality of indexed
+and unindexed corpus results and an explicit index version for future boundary
+changes.

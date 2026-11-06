@@ -296,7 +296,10 @@ impl Inner {
             blocking(move || Ok(otlp_shape(&body, format))).await?
         };
         self.admit(&mut request, shape, value_bytes).await?;
-        let decoded = blocking(move || decode(&body, format)).await?;
+        let rules = request.mapping_rules;
+        let decoded =
+            blocking(move || crate::json::with_mapping_rules(rules, || decode(&body, format)))
+                .await?;
         let json_rejected: usize = decoded.json_rejected.iter().map(|r| r.count).sum();
         let total = decoded.spans.len() + json_rejected;
         if total == 0 {

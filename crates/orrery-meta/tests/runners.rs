@@ -20,9 +20,7 @@ use std::collections::BTreeMap;
 
 use common::TestDb;
 use orrery_core::dataset::DataType;
-use orrery_core::ids::{
-    CredentialId, DatasetId, EvaluatorId, ExampleId, ProjectId, WorkspaceScope,
-};
+use orrery_core::ids::{DatasetId, EvaluatorId, ExampleId, ProjectId, WorkspaceScope};
 use orrery_core::runner::{ExperimentTarget, PinnedEvaluator, RunnerState};
 use orrery_meta::{
     DatasetWrite, ExampleChange, ExampleValue, ExperimentDataset, ExperimentRunners, NewDataset,
@@ -30,10 +28,31 @@ use orrery_meta::{
 };
 use serde_json::{Map, json};
 
-fn target() -> ExperimentTarget {
+async fn target(db: &TestDb, scope: &WorkspaceScope) -> ExperimentTarget {
+    use orrery_core::crypto::{LocalKeyWrapper, MasterKey};
+    use orrery_meta::NewCredential;
+    let keys = LocalKeyWrapper::new(MasterKey::new(&[1; 32]).unwrap(), vec![]);
+    let credential = db
+        .meta
+        .provider_credentials()
+        .create(
+            scope,
+            NewCredential {
+                name: format!("target-{}", uuid::Uuid::now_v7()),
+                base_url: "https://provider.example/v1".into(),
+                default_model: Some("m".into()),
+                extra_headers: BTreeMap::new(),
+                requests_per_minute: None,
+                tokens_per_minute: None,
+                api_key: "fake-local-test-key".to_owned().into(),
+            },
+            &keys,
+        )
+        .await
+        .unwrap();
     serde_json::from_value(json!({
         "kind": "chat_completion",
-        "provider_credential_id": CredentialId::new_v7(),
+        "provider_credential_id": credential.id,
         "model": "m",
         "messages": [{"role": "user", "content": "{{inputs.q}}"}],
     }))
@@ -102,6 +121,7 @@ async fn create(
     repetitions: u32,
     splits: Option<Vec<String>>,
 ) -> Runner {
+    let target = target(db, scope).await;
     let mut tx = db.meta.pool().begin().await.unwrap();
     let project = Projects::create_with(
         &mut tx,
@@ -124,7 +144,7 @@ async fn create(
             dataset_id: dataset,
             dataset_version: version,
             splits,
-            target: target(),
+            target,
             evaluators: vec![PinnedEvaluator {
                 evaluator_id: EvaluatorId::new_v7(),
                 revision: 3,
@@ -317,7 +337,7 @@ async fn states_the_walk_and_the_lock() {
     assert!(later_cutoff >= newer_cutoff);
     older.commit().await.unwrap();
 
-    // A deleted project shows in the walk, for the tick to cancel.
+    // Deletion cancels the runner before acknowledging, without a tick.
     assert!(
         db.meta
             .projects()
@@ -326,8 +346,16 @@ async fn states_the_walk_and_the_lock() {
             .unwrap()
     );
     let due = runners.due(10).await.unwrap();
-    let deleted = due.iter().find(|d| d.project_id == b.project_id).unwrap();
-    assert!(deleted.project_deleted);
+    assert!(due.iter().all(|d| d.project_id != b.project_id));
+    assert_eq!(
+        runners
+            .get(&scope, b.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        RunnerState::Cancelled
+    );
 
     // Other workspaces see nothing of it.
     let other_scope = db.scope().await;
@@ -459,6 +487,73 @@ async fn single_item_windows_and_rolled_back_refills_do_not_skip_repetitions() {
         .unwrap();
     assert_eq!(items.len(), 100);
     assert!(!exhausted);
+    tx.rollback().await.unwrap();
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn running_runner_credentials_are_fenced_and_terminal_history_releases_them() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let dataset = dataset(&db, &scope).await;
+    examples(&db, &scope, dataset, 1).await;
+    let runner = create(&db, &scope, dataset, 1, 1, None).await;
+    let credential = runner.target.llm().unwrap().0;
+    let error = db
+        .meta
+        .provider_credentials()
+        .delete(&scope, credential)
+        .await
+        .unwrap_err();
+    assert!(error.violates("runner_credential_in_use"));
+    assert!(matches!(error, orrery_meta::MetaError::Conflict { .. }));
+
+    // A terminal transition releases the reference in the same transaction.
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    ExperimentRunners::set_state_with(&mut tx, &scope, runner.project_id, RunnerState::Finished)
+        .await
+        .unwrap();
+    let meta = db.meta.clone();
+    let delete_scope = scope;
+    let mut deletion = tokio::spawn(async move {
+        meta.provider_credentials()
+            .delete(&delete_scope, credential)
+            .await
+    });
+    let before_commit =
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut deletion).await;
+    if let Ok(result) = &before_commit {
+        assert!(matches!(
+            result,
+            Ok(Err(orrery_meta::MetaError::Conflict { .. }))
+        ));
+    }
+    tx.commit().await.unwrap();
+    if before_commit.is_err() {
+        assert!(deletion.await.unwrap().unwrap());
+    } else {
+        assert!(
+            db.meta
+                .provider_credentials()
+                .delete(&scope, credential)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        db.meta
+            .experiment_runners()
+            .get(&scope, runner.project_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    assert!(matches!(
+        ExperimentRunners::request_retry_with(&mut tx, &scope, runner.project_id).await,
+        Err(orrery_meta::MetaError::MissingReference { .. })
+    ));
     tx.rollback().await.unwrap();
     db.drop().await;
 }

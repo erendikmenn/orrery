@@ -3,7 +3,7 @@
 
 use orrery_core::{
     dataset::DataType,
-    ids::{CredentialId, ExampleId, ProjectId, WorkspaceScope},
+    ids::{ExampleId, ProjectId, WorkspaceScope},
     job::JobKind,
     runner::{PinnedEvaluator, RunnerState},
 };
@@ -71,8 +71,30 @@ async fn setup() -> (
             "source":"def evaluate(run, example): return {'score': True}", "timeout_seconds": 1, "memory_mb": 64
         }})).unwrap(), provider_credential_id: None, feedback_keys: vec!["score".into()],
     }).await.unwrap();
+    let keys = orrery_core::crypto::LocalKeyWrapper::new(
+        orrery_core::crypto::MasterKey::new(&[1; 32]).unwrap(),
+        vec![],
+    );
+    let credential = db
+        .meta
+        .provider_credentials()
+        .create(
+            &scope,
+            orrery_meta::NewCredential {
+                name: "target".into(),
+                base_url: "https://provider.example/v1".into(),
+                default_model: None,
+                extra_headers: BTreeMap::new(),
+                requests_per_minute: None,
+                tokens_per_minute: None,
+                api_key: "fake-local-test-key".to_owned().into(),
+            },
+            &keys,
+        )
+        .await
+        .unwrap();
     let config = NewRunner { project_id: ProjectId::new_v7(), dataset_id: dataset.id, dataset_version: 1,
-        splits: Some(vec!["test".into()]), target: serde_json::from_value(json!({"kind":"chat_completion", "provider_credential_id":CredentialId::new_v7(), "model":"fake", "messages":[{"role":"user", "content":"{{inputs.q}}"}]})).unwrap(),
+        splits: Some(vec!["test".into()]), target: serde_json::from_value(json!({"kind":"chat_completion", "provider_credential_id":credential.id, "model":"fake", "messages":[{"role":"user", "content":"{{inputs.q}}"}]})).unwrap(),
         evaluators: vec![PinnedEvaluator { evaluator_id: evaluator.id, revision: 1, name: evaluator.name, feedback_keys: evaluator.feedback_keys }],
         repetitions: 2, max_concurrency: 2, planned_runs: 6,
     };
@@ -379,4 +401,195 @@ async fn naturally_expired_runner_reports_do_not_complete_fail_or_refill() {
         stats_before, stats_after,
         "expired reports must not refill targets or enqueue evaluations"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn project_deletion_cancels_leases_and_clears_job_associations_before_acknowledgement() {
+    let (db, queue, runner, scope, config) = setup().await;
+    let keys = orrery_core::crypto::LocalKeyWrapper::new(
+        orrery_core::crypto::MasterKey::new(&[1; 32]).unwrap(),
+        vec![],
+    );
+    db.meta
+        .provider_credentials()
+        .update(
+            &scope,
+            config.target.llm().unwrap().0,
+            orrery_meta::CredentialUpdate {
+                requests_per_minute: orrery_core::patch::Patch::Set(2),
+                ..Default::default()
+            },
+            &keys,
+        )
+        .await
+        .unwrap();
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let leased = queue.lease(&request()).await.unwrap();
+    assert_eq!(leased.len(), 2);
+    let bucket = orrery_core::job::RateLimit::requests(config.target.llm().unwrap().0, 2).key;
+    assert!(queue.bucket_level(&bucket).await.unwrap() < 0.5);
+
+    assert!(
+        db.meta
+            .projects()
+            .delete(&scope, config.project_id)
+            .await
+            .unwrap()
+    );
+    assert!(queue.bucket_level(&bucket).await.unwrap() >= 1.99);
+    for leased in leased {
+        let job = queue.get(&scope, leased.job.id).await.unwrap().unwrap();
+        assert_eq!(job.status, orrery_core::job::JobStatus::Cancelled);
+        assert_eq!(job.experiment_id, None);
+        assert!(queue.leased_job(&fence(&leased.job)).await.is_err());
+    }
+    assert!(queue.lease(&request()).await.unwrap().is_empty());
+    assert_eq!(
+        db.meta
+            .experiment_runners()
+            .get(&scope, config.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        RunnerState::Cancelled
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn dataset_deletion_stops_pending_targets_but_materialized_leased_work_can_finish() {
+    let (db, queue, runner, scope, config) = setup().await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let mut one = request();
+    one.max_jobs = 1;
+    let leased = queue.lease(&one).await.unwrap().remove(0);
+    assert!(
+        db.meta
+            .datasets()
+            .delete(&scope, config.dataset_id)
+            .await
+            .unwrap()
+    );
+    assert!(queue.lease(&request()).await.unwrap().is_empty());
+    let result = json!({"run_id": leased.job.payload["run_id"]});
+    let completed = runner.complete(&fence(&leased.job), &result).await.unwrap();
+    assert_eq!(completed.status, orrery_core::job::JobStatus::Succeeded);
+    runner.tick().await.unwrap();
+    let counts = queue
+        .experiment_stats(&scope, &[config.project_id])
+        .await
+        .unwrap();
+    assert_eq!(counts[&config.project_id].targets.failed, 1);
+    assert_eq!(counts[&config.project_id].evaluations.active(), 0);
+    assert_eq!(
+        db.meta
+            .experiment_runners()
+            .get(&scope, config.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        RunnerState::Finished
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn expired_targets_of_a_deleted_dataset_fail_without_retry() {
+    let (db, queue, runner, scope, config) = setup().await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let leased = queue.lease(&request()).await.unwrap();
+    db.meta
+        .datasets()
+        .delete(&scope, config.dataset_id)
+        .await
+        .unwrap();
+    for lease in &leased {
+        queue.expire_lease(lease.job.id).await;
+    }
+    assert_eq!(queue.reap().await.unwrap(), 2);
+    for lease in &leased {
+        let job = queue.get(&scope, lease.job.id).await.unwrap().unwrap();
+        assert_eq!(job.status, orrery_core::job::JobStatus::Failed);
+        assert_eq!(job.last_error.as_deref(), Some("dataset_deleted"));
+        assert!(queue.retry(&scope, job.id).await.is_err());
+    }
+    assert!(queue.lease(&request()).await.unwrap().is_empty());
+    runner.tick().await.unwrap();
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn retention_protects_running_dependencies_and_preserves_finished_progress() {
+    let (db, queue, runner, scope, mut config) = setup().await;
+    config.repetitions = 1;
+    config.planned_runs = 3;
+    config.max_concurrency = 3;
+    config.evaluators.clear();
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let jobs = queue.lease(&request()).await.unwrap();
+    assert_eq!(jobs.len(), 3);
+    let before = orrery_core::time::Timestamp::parse("2100-01-01T00:00:00Z").unwrap();
+    let failure = Failure {
+        error: "terminal test failure".into(),
+        retryable: false,
+        retry_after: None,
+    };
+    runner.fail(&fence(&jobs[0].job), &failure).await.unwrap();
+    assert_eq!(queue.compact_before(before, 500).await.unwrap(), 0);
+    assert!(queue.get(&scope, jobs[0].job.id).await.unwrap().is_some());
+    for job in &jobs[1..] {
+        runner.fail(&fence(&job.job), &failure).await.unwrap();
+    }
+    runner.tick().await.unwrap();
+    let counts = queue
+        .experiment_stats(&scope, &[config.project_id])
+        .await
+        .unwrap();
+    assert_eq!(counts[&config.project_id].targets.failed, 3);
+    assert_eq!(queue.compact_before(before, 1).await.unwrap(), 1);
+    assert_eq!(
+        queue
+            .experiment_stats(&scope, &[config.project_id])
+            .await
+            .unwrap(),
+        counts
+    );
+    assert_eq!(queue.compact_before(before, 500).await.unwrap(), 2);
+    assert!(runner.retry(&scope, config.project_id).await.is_err());
+    assert_eq!(
+        queue
+            .experiment_stats(&scope, &[config.project_id])
+            .await
+            .unwrap(),
+        counts
+    );
+    assert_eq!(
+        db.meta
+            .experiment_runners()
+            .get(&scope, config.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        RunnerState::Finished
+    );
+    db.drop().await;
 }

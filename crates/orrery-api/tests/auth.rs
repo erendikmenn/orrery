@@ -136,6 +136,23 @@ async fn valid_keys_act_in_their_workspace_on_both_surfaces() {
         assert_eq!(body["workspace"], a);
         assert!(body["principal"]["api_key"].is_string());
     }
+    for (path, header, malformed) in [
+        ("/api/v1/whoami", "x-workspace-id", StatusCode::BAD_REQUEST),
+        ("/langsmith/whoami", "x-tenant-id", StatusCode::FORBIDDEN),
+    ] {
+        for (value, expected) in [
+            (a.clone(), StatusCode::OK),
+            (f.b.id.to_string(), StatusCode::FORBIDDEN),
+            ("not-a-uuid".to_owned(), malformed),
+        ] {
+            assert_eq!(
+                send(&router, path, &[("x-api-key", &f.key_a), (header, &value)])
+                    .await
+                    .0,
+                expected
+            );
+        }
+    }
     // orrery's API also takes the key as a bearer token, and a workspace
     // header that matches.
     let bearer = format!("Bearer {}", f.key_a);
@@ -398,6 +415,18 @@ async fn local_mode_acts_in_the_default_workspace_and_still_checks_keys() {
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body["workspace"], workspace.id.to_string());
         assert_eq!(body["principal"]["local"], organization.id.to_string());
+    }
+    for (path, header, malformed) in [
+        ("/api/v1/whoami", "x-workspace-id", StatusCode::BAD_REQUEST),
+        ("/langsmith/whoami", "x-tenant-id", StatusCode::FORBIDDEN),
+    ] {
+        for (value, expected) in [
+            (workspace.id.to_string(), StatusCode::OK),
+            (foreign.id.to_string(), StatusCode::FORBIDDEN),
+            ("not-a-uuid".to_owned(), malformed),
+        ] {
+            assert_eq!(send(&router, path, &[(header, &value)]).await.0, expected);
+        }
     }
     // The workspace header selects a workspace of the default
     // organization, and only those.

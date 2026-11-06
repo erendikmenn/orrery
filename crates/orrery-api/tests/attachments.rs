@@ -57,7 +57,7 @@ fn state(
             AuthMode::ApiKey,
             AuthConfig::default(),
         )),
-        api: None,
+        api: Some(orrery_api::ApiConfig::default()),
         ingest: None,
         url_signer: signer,
         public_url: public,
@@ -232,5 +232,55 @@ async fn the_public_url_is_the_base_and_unsigned_processes_serve_nothing() {
 
     state_with_public.archive().shutdown().await;
     unsigned.archive().shutdown().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn attachment_downloads_follow_the_role_and_signer_matrix() {
+    let db = TestDatabase::create().await;
+    let blob = BlobStore::in_memory();
+    let storage = Arc::new(unused_storage());
+    let archive = Arc::new(ArchiveWriter::start(blob.clone(), ArchiveConfig::default()));
+    let ingest = orrery_ingest::Ingest::start(
+        orrery_ingest::IngestStores {
+            storage: storage.clone(),
+            meta: db.meta.clone(),
+            blob: blob.clone(),
+            archive: archive.clone(),
+        },
+        orrery_ingest::IngestConfig::default(),
+    );
+    for (api_role, ingest_role) in [(true, true), (true, false), (false, true), (false, false)] {
+        for signed in [false, true] {
+            let state = AppState::new(AppParts {
+                storage: storage.clone(),
+                meta: db.meta.clone(),
+                blob: blob.clone(),
+                archive: archive.clone(),
+                auth: Arc::new(Authenticator::new(
+                    db.meta.clone(),
+                    AuthMode::ApiKey,
+                    AuthConfig::default(),
+                )),
+                api: api_role.then(orrery_api::ApiConfig::default),
+                ingest: ingest_role.then(|| ingest.clone()),
+                url_signer: signed.then(signer),
+                public_url: None,
+            });
+            let expected = if signed && (api_role || ingest_role) {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_IMPLEMENTED
+            };
+            assert_eq!(
+                get(&state, "/langsmith/attachments/invalid-token").await.0,
+                expected,
+                "api={api_role} ingest={ingest_role} signed={signed}"
+            );
+        }
+    }
+    ingest.shutdown().await;
+    archive.shutdown().await;
     db.drop().await;
 }

@@ -171,7 +171,7 @@ pub async fn enqueue_with(
                      $8::jsonb[], $9::int4[], $10::int4[], $11::timestamptz[], $12::text[], \
                      $13::uuid[], $14::uuid[], $15::bool[]) \
               AS u(id, kind, payload, grants, priority, fairness, limits, units, attempts, \
-                   run_after, key, rule, experiment, runner_owned) \
+                   run_after, key, rule, experiment, runner_owned) ORDER BY key \
          ON CONFLICT (workspace_id, idempotency_key) DO NOTHING \
          RETURNING id, idempotency_key",
     )
@@ -215,7 +215,7 @@ async fn resolve(
         .collect();
     if !existing.is_empty() {
         let found: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, idempotency_key FROM jobs \
+            "SELECT job_id, idempotency_key FROM job_receipts \
              WHERE workspace_id = $1 AND idempotency_key = ANY($2)",
         )
         .bind(workspace)

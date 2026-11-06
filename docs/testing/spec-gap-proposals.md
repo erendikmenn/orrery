@@ -15,14 +15,76 @@ conflicting recommendation in the original review retained below.
   v1 is superseded.
 - **Implementation order:** apply the contract, ADR and code changes after
   milestone 2b is merged, in risk order. D9 follows the backend campaign
-  as scheduled above. This decision record does not itself apply those changes.
+  as scheduled above. The implementation status below records the subsequent changes.
 
-Status: **proposals, not decisions or new requirements**. Reviewed against branch
-`campaign/registry` at `4ae58d8` on 2026-10-29. Campaign amendment A.2 / D18
-supersedes the older “user decides” text: the coordinator decides, records the
-contract/ADR rationale, and reports it; the user may overrule. This document
-changes no contract, product, test, or oracle policy. Each quoted replacement
-below is conditional on approval and implementation in a later change.
+## Implementation status
+
+The accepted contract changes and implementation/regression commits below are
+complete in risk order. `DONE` identifies product behavior or its retaining
+regression, not exhaustive campaign acceptance coverage. The original review
+below is historical: its “Today”, recommendations and conditional wording refer
+to baseline `campaign/registry` at `4ae58d8`, not the current implementation.
+The contracts, ADRs and implementation records supersede that baseline text.
+
+| Entry | Decision | Status and implementation/regression commit |
+| --- | --- | --- |
+| 1 | D3 | DONE (`f3da49f`) — local authority and Origin admission |
+| 2 | D5 | DONE (`ea44ab1`) — live runner credential references and scoped reads |
+| 3 | D24 | DONE (`1b2cb50`, `091f099`, `42ff939`, `6f031c8`) — deletion/admission fences, credential-unusable feedback, per-row outcome regressions |
+| 4 | D23 | DONE (`d5946e0`) — terminal detail compaction and durable receipts |
+| 5 | D1 / IO G1 / oracle G1 | DONE (`0f73114`) — lossless numeric tokens and versioned replay |
+| 6 | O2 | DONE (`1a29a7d`) — merged replay invariance versus physical counts |
+| 7 | O5 | DONE (`7f2bc73`) — pricing detail priority and component rounding |
+| 8 | O7 | DONE (`93063d8`) — exact integral usage counts, versioned normalization |
+| 9 | O4 | DONE (`2351563`) — shared identity selection and deterministic cycle repair |
+| 10 | C2 | DONE (`e2493c3`) — first-write feedback identity through deletion/replay |
+| 11 | D8 | DONE (`0a11faa`, `fc85a5e`, `8108d61`) — transactional copy/review and trigger provenance |
+| 12 | D9 | SKIPPED — accepted v1 gap, scheduled after the backend campaign |
+| 13 | C1 | DONE (`e997bee`) — separate eligibility/elapsed clocks and settle policy |
+| 14 | D2 | DONE (`3cc8597`) — configuration absence versus unusable credentials |
+| 15 | D4 | DONE (`e627415`) — ordered proxy validation without call reservation effects |
+| 16 | D7 | DONE (`d0e016f`, `0122a56`, `0a120fa`) — role gating, exported fallback metric, listener placement |
+| 17 | D6 / IO G2 / oracle G2 | DONE (`ce1c407`) — normalized-start semantics across protocols |
+| 18 | O1 | DONE (`622d2a3`) — naive UTC and containing microsecond precision |
+| 19 | O3 | DONE (`aa769f6`) — error JSON byte thresholds and decoded full reads |
+| 20 | D6 / IO G5 | DONE (`9a03697`) — independent binary64 sampling vectors |
+| 21 | D6 / IO G4 | DONE (`d46c7e9`) — bounded portable quantiles and rollout measurements |
+| 22 | D6 / IO G6 / L2 buckets | DONE (`6bcbe44`) — dense buckets and signed pre-epoch alignment |
+| 23 | L1 | DONE (`2f28669`) — earliest-child provisional parents and real-parent arrival |
+| 24 | L2 threads | DONE (`3b2bec4`) — maximum known selected-root end |
+| 25 | D6 / IO G7 | DONE (`ca031e6`) — portable tokenizer corpus with index on/off |
+| 26 | O6 | DONE (`8728935`) — regex dialect and compiled-size conformance |
+| 27 | D6 / IO G3 / oracle G3 | DONE (`0d4ed18`) — UTF-8 byte index limits and full-extra fidelity |
+| 28 | D6 / IO G8 / oracle G8 | DONE (`44bef3d`, `b76ba8e`) — Unicode scalar previews across producers, comment preview unit |
+| 29 | C3 | DONE (`f1b79ab`) — optional workspace header matrix |
+
+D6 is DONE through its seven rows; it is not a separate behavior change.
+The additional campaign findings are closed by:
+
+- **F-001: DONE (`05d13db`)** — a three-second default trace-store read deadline,
+  `ORRERY_TRACE_READ_TIMEOUT_MS`, and 503 with Retry-After across native and
+  LangSmith read surfaces; unanswering-server regression plus a paused-container
+  check.
+- **F-005: DONE (`0f73114`)** — D1 exact numeric preview/full payload tokens.
+- **F-006: DONE (`2351563`, `2f28669`)** — deterministic earliest-child placeholder
+  selection and reverse-arrival/real-parent regression.
+- **F-007: DONE (`e2493c3`)** — C2 retained first-write feedback filing.
+
+Verification limits remain explicit: every F-DEL row has a regression of its
+outcome, but both race orders are exercised only for rows 1 and 8, and the
+complete race/crash matrix and long-duration retention soak are campaign work,
+not established by these regressions. Terminal compaction remains operator-enabled
+by the rollout setting in ADR 0023, so the 30-day horizon takes effect only after
+an operator enables it. Quantile cost increased; [the rollout measurements](quantile-rollout.md)
+record that tradeoff and do not promise a service latency bound. The oracle was
+not modified. Registry links describe reviewed assertion clauses, not passing
+exhaustive campaign coverage.
+
+## Historical proposal review
+
+Reviewed against branch `campaign/registry` at `4ae58d8` on 2026-10-29. Campaign
+amendment A.2 / D18 superseded the older “user decides” text: the coordinator
+decides, records rationale, and reports it; the user may overrule.
 
 Sources: campaign-plan §7.3; acceptance criteria (AC) §§28.4–28.6 and 31;
 IO catalog §3.5; oracle `python/oracle/GAPS.md` (G1–G3, G8, O1–O7, and its
