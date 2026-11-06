@@ -150,23 +150,33 @@ def resend(api: Orrery, tag: str, label: str, workspace: str) -> dict[str, Any]:
     }
 
 
-def proven(tag: str, revision: str, sent: dict[str, Any]) -> dict[str, Any]:
-    """What a resent case reads back, against what the real run produced. Reads only."""
+def proven(
+    tag: str, revision: str, sent: dict[str, Any], detail_limit: int | None = None
+) -> dict[str, Any]:
+    """What a resent case reads back, against what the real run produced. Reads only.
+
+    The oracle reads each run about three times, so a case over `detail_limit` runs gets
+    it on its first repeat only: bytes, listing and sampled details are checked on all.
+    """
     label, workspace = sent["label"], sent["workspace"]
     item = _case(tag, label)
     case = item["case"]
     source = Path(case["ledger"])
     ledger = Path(sent["ledger"])
-    outcome = predict(
-        ledger,
-        case["channel"],
-        workspace,
-        case["project_id"],
-        Path(sent["home"]),
-        revision,
-        sent["before"],
-        sent["after"],
-    )
+    runs = item["layers"]["L0"]["shape"]["runs"]
+    verdicts: dict[str, Any] | None = None
+    if detail_limit is None or runs <= detail_limit or case["repeat"] == 1:
+        outcome = predict(
+            ledger,
+            case["channel"],
+            workspace,
+            case["project_id"],
+            Path(sent["home"]),
+            revision,
+            sent["before"],
+            sent["after"],
+        )
+        verdicts = summary(outcome)["layers"]
     api = Orrery(stack.ENDPOINT)
     try:
         first, last = matrix.run_window(source)
@@ -178,11 +188,13 @@ def proven(tag: str, revision: str, sent: dict[str, Any]) -> dict[str, Any]:
             first,
             last,
             matrix.SEARCH_TERM[case["scenario"]],
+            detail_limit,
         )
     finally:
         api.close()
-    changed = snapshot.differences(_state(tag, label), state)
-    verdicts = summary(outcome)["layers"]
+    fresh = _plain(state)
+    changed = snapshot.differences(snapshot.narrowed(_state(tag, label), fresh), fresh)
+    expected = item["oracle"]["layers"]
     return {
         "label": label,
         "requests": sent["requests"],
@@ -192,17 +204,25 @@ def proven(tag: str, revision: str, sent: dict[str, Any]) -> dict[str, Any]:
         "same_reads": not changed,
         "paths_changed": len(changed),
         "first_paths": changed[:8],
-        "same_verdicts": verdicts == item["oracle"]["layers"],
+        "same_verdicts": None if verdicts is None else verdicts == expected,
         "verdicts_changed": sorted(
             name
-            for name in verdicts.keys() | item["oracle"]["layers"].keys()
-            if verdicts.get(name) != item["oracle"]["layers"].get(name)
+            for name in (verdicts or {}).keys() | expected.keys()
+            if verdicts is not None and verdicts.get(name) != expected.get(name)
         ),
-        "runs": len(state["runs"]),
+        "runs": len(state["listed"]),
+        "details_read": state["details_read"],
     }
 
 
-def prove(api: Orrery, tag: str, revision: str, parallel: int = 6) -> dict[str, Any]:
+def _plain(state: dict[str, Any]) -> dict[str, Any]:
+    """A fresh snapshot in the shape of a stored one, which predates the listing's fields."""
+    return {key: value for key, value in state.items() if key not in ("listed", "details_read")}
+
+
+def prove(
+    api: Orrery, tag: str, revision: str, parallel: int = 6, detail_limit: int | None = None
+) -> dict[str, Any]:
     """Every real case of a comparison, resent into this stack, against what it produced."""
     directory = PROOFS / tag
     directory.mkdir(parents=True, exist_ok=True)
@@ -214,7 +234,7 @@ def prove(api: Orrery, tag: str, revision: str, parallel: int = 6) -> dict[str, 
             if run not in workspaces:
                 workspaces[run] = api.workspace("replay")
             sent = resend(api, tag, label, workspaces[run])
-            futures.append(pool.submit(proven, tag, revision, sent))
+            futures.append(pool.submit(proven, tag, revision, sent, detail_limit))
         rows = [future.result() for future in futures]
     result = {
         "tag": tag,
@@ -222,7 +242,8 @@ def prove(api: Orrery, tag: str, revision: str, parallel: int = 6) -> dict[str, 
         "cases": len(rows),
         "same_bytes": sum(row["same_bytes"] for row in rows),
         "same_reads": sum(row["same_reads"] for row in rows),
-        "same_verdicts": sum(row["same_verdicts"] for row in rows),
+        "same_verdicts": sum(row["same_verdicts"] is True for row in rows),
+        "verdicts_not_compared": sum(row["same_verdicts"] is None for row in rows),
         "rows": rows,
     }
     (directory / "proof.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")

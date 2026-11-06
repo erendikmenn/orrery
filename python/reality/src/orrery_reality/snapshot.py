@@ -91,8 +91,14 @@ def take(
     first_us: int,
     last_us: int,
     term: str,
+    detail_limit: int | None = None,
 ) -> dict[str, Any]:
-    """One project through every public read, offloaded payloads included."""
+    """One project through every public read, offloaded payloads included.
+
+    Run details cost three reads each. `detail_limit` keeps a large project affordable: the
+    listing, trees, statistics, threads and queries stay whole, and details are read for an
+    even sample of the ids. `sampled` says how many, so nobody takes it for the whole.
+    """
     window = {"from": iso(first_us - MARGIN_US), "to": iso(last_us + MARGIN_US)}
     listed = api.all_runs(workspace, project_id, window["from"], window["to"])
 
@@ -110,7 +116,8 @@ def take(
         }
 
     # A Codex run stores about 1,900 spans; one read at a time takes minutes.
-    ids = sorted(str(item["id"]) for item in listed)
+    every = sorted(str(item["id"]) for item in listed)
+    ids = even_sample(every, detail_limit)
     with ThreadPoolExecutor(max_workers=READERS) as pool:
         runs = dict(zip(ids, pool.map(whole, ids), strict=True))
     stats = api.get(
@@ -127,6 +134,8 @@ def take(
     state: dict[str, Any] = canonical(
         {
             "project_id": project_id,
+            "listed": sorted(listed, key=lambda item: str(item["id"])),
+            "details_read": len(ids),
             "runs": runs,
             "trees": {trace: api.tree(workspace, trace) for trace in sorted(traces)},
             "stats": stats,
@@ -136,6 +145,20 @@ def take(
         workspace,
     )
     return state
+
+
+def even_sample(ids: list[str], limit: int | None) -> list[str]:
+    if limit is None or len(ids) <= limit:
+        return ids
+    step = len(ids) / limit
+    return [ids[int(index * step)] for index in range(limit)]
+
+
+def narrowed(full: dict[str, Any], sampled: dict[str, Any]) -> dict[str, Any]:
+    """A whole snapshot, cut to what a sampled one read, so the two can be compared."""
+    runs = {key: value for key, value in full["runs"].items() if key in sampled["runs"]}
+    kept = {key: value for key, value in full.items() if key in sampled}
+    return {**kept, "runs": runs}
 
 
 def differences(left: Any, right: Any, path: str = "") -> list[str]:

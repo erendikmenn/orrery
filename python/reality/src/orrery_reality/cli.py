@@ -81,6 +81,9 @@ def main() -> int:
     replay = sub.add_parser("corpus", help="captured wire bytes as a regression suite")
     replay.add_argument("action", choices=("prove", "build", "verify"))
     replay.add_argument("--tag", default="final", help="the comparison whose bytes to use")
+    replay.add_argument(
+        "--detail-limit", type=int, help="runs of a case read in detail, and when the oracle runs"
+    )
     page = sub.add_parser("report", help="write target/real-llm/report.html, no stack needed")
     page.add_argument("--tag", default="final")
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
@@ -119,7 +122,7 @@ def main() -> int:
         if args.command == "resend":
             return _resend(api, args.run_id, args.drop_cost)
         if args.command == "corpus":
-            return _corpus(api, args.action, args.tag)
+            return _corpus(api, args.action, args.tag, args.detail_limit)
         if args.command == "campaign":
             found = campaign.run(
                 args.tag,
@@ -160,11 +163,11 @@ def main() -> int:
         api.close()
 
 
-def _corpus(api: Orrery, action: str, tag: str) -> int:
+def _corpus(api: Orrery, action: str, tag: str, detail_limit: int | None) -> int:
     """Each action starts from an empty stack: that is what makes a replay a proof."""
     stack.fresh({"ORRERY_INGEST_MAX_START_AGE_DAYS": stack.CORPUS_AGE_DAYS})
     if action == "prove":
-        result = corpus.prove(api, tag, pipeline.revision())
+        result = corpus.prove(api, tag, pipeline.revision(), detail_limit=detail_limit)
         _print({key: value for key, value in result.items() if key != "rows"})
         return 0 if result["same_reads"] == result["same_bytes"] == result["cases"] else 1
     if action == "build":

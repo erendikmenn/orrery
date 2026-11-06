@@ -10,7 +10,7 @@ import pytest
 import zstandard
 from orrery_oracle_live.drivers import Operation, langsmith
 
-from orrery_reality import corpus, recorder
+from orrery_reality import corpus, recorder, snapshot
 from orrery_reality.orrery_api import Orrery
 
 MAX_CORPUS_BYTES = 1_000_000
@@ -171,3 +171,16 @@ def test_real_traffic_reads_back_as_it_was_recorded(
 ) -> None:
     expected = json.loads((directory / f"{channel}.expected.json").read_text(encoding="utf-8"))
     assert corpus.replay_fixture(api, directory, channel, meta) == expected
+
+
+def test_a_sample_is_even_and_a_small_project_stays_whole() -> None:
+    ids = [str(index) for index in range(10)]
+    assert snapshot.even_sample(ids, None) == ids
+    assert snapshot.even_sample(ids, 20) == ids
+    assert snapshot.even_sample(ids, 5) == ["0", "2", "4", "6", "8"]
+
+
+def test_a_stored_snapshot_narrows_to_what_a_sample_read() -> None:
+    full = {"runs": {"a": 1, "b": 2}, "stats": 3, "old": 4}
+    sampled = {"runs": {"b": 2}, "stats": 3}
+    assert snapshot.narrowed(full, sampled) == sampled

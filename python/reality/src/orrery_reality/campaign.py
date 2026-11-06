@@ -53,6 +53,7 @@ SETTLE_S = 3.0  # The CLI has exited; its exporter's last batch may still be in 
 SETTLE_DEADLINE_S = 5400.0
 JUDGE_DEADLINE_S = 5400.0
 REPLAY_READERS = 4
+DETAIL_LIMIT = 200  # A Codex export holds about 1,400 runs per process: see snapshot.take.
 HAIKU_RESERVE = 12  # Runs kept back when Haiku judges, for anything that needs one later.
 JUDGE_SCHEMA = {
     "type": "object",
@@ -313,7 +314,7 @@ def verify(tag: str, directory_text: str) -> list[str]:
             channel_facts[channel] = value
         for channel in pipeline.CHANNELS:
             ledger = directory / f"ledger-{channel}.jsonl"
-            if not profile.sends(ledger):
+            if not ledger.exists() or not profile.sends(ledger):
                 (directory / f"no-traffic-{channel}.txt").write_text("nothing arrived\n")
                 continue
             before, after = state["windows"][channel]
@@ -600,7 +601,7 @@ def finish(tag: str, api: Orrery, budget: Budget) -> dict[str, Any]:
     if not (home / "judge.json").exists():
         judge_stage(tag, api, budget, cases)
     done["judged"] = iso(time.time_ns() // 1000)
-    matrix.replay_check(api, cases, REPLAY_READERS)
+    matrix.replay_check(api, cases, REPLAY_READERS, DETAIL_LIMIT)
     _save(home, cases)
     done["replayed"] = iso(time.time_ns() // 1000)
     matrix.log_check(cases, stack.DIRECTORY / "server.log")

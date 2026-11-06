@@ -266,7 +266,12 @@ def settle(
         }
 
 
-def replay_check(api: Orrery, cases: list[dict[str, Any]], parallel: int = 1) -> None:
+def replay_check(
+    api: Orrery,
+    cases: list[dict[str, Any]],
+    parallel: int = 1,
+    detail_limit: int | None = None,
+) -> None:
     """L14: rebuild every case from the archive and read it back through a second server."""
     workspaces = sorted({item["case"]["workspace"] for item in cases})
     result = stack.replay(workspaces)
@@ -284,15 +289,18 @@ def replay_check(api: Orrery, cases: list[dict[str, Any]], parallel: int = 1) ->
                 first,
                 last,
                 SEARCH_TERM[case["scenario"]],
+                detail_limit,
             )
-            changed = snapshot.differences(
-                snapshot.take(api, *arguments), snapshot.take(reader, *arguments)
-            )
+            left = snapshot.take(api, *arguments)
+            right = snapshot.take(reader, *arguments)
+            changed = snapshot.differences(left, right)
             item["layers"]["L14"] = {
                 "replay": {
                     "same_reads": not changed,
                     "paths_changed": len(changed),
                     "first_paths": changed[:8],
+                    "runs_listed": len(right["listed"]),
+                    "details_read": right["details_read"],
                 }
             }
 
