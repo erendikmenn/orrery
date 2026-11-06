@@ -50,6 +50,9 @@ TOOL_ITEMS = {
 }
 TEXT_ITEMS = {"agent_message", "reasoning", "todo_list"}
 AGENT_TOOLS = {"spawn_agent", "wait_agent", "close_agent", "send_message", "followup_task"}
+# From 0.167.0 a model's shell work runs inside this one tool, and --json does not carry it.
+CODE_MODE_TOOL = "exec"
+CODE_MODE_FAILED = "Script failed"
 
 
 def version() -> str:
@@ -248,6 +251,30 @@ def _tool(item: dict[str, Any], start_us: int, end_us: int, open_: bool = False)
     )
 
 
+def _output_text(output: Any) -> str:
+    """A tool's output in a rollout: text, or blocks of it."""
+    if isinstance(output, list):
+        return "".join(str(block.get("text", "")) for block in output if isinstance(block, dict))
+    return "" if output is None else str(output)
+
+
+def _code_mode_tool(tool: dict[str, Any], finished: Finished) -> ToolCall:
+    """A call of the code-mode tool, from the rollout. It has no end if the process died."""
+    text = _output_text(tool.get("output"))
+    ended = "end" in tool
+    return ToolCall(
+        str(tool["id"]),
+        CODE_MODE_TOOL,
+        {"input": tool["input"]},
+        text,
+        ended and text.startswith(CODE_MODE_FAILED),
+        int(tool["start"]),
+        int(tool.get("end", finished.ended_us)),
+        None,
+        not ended and finished.killed is not None,
+    )
+
+
 def child_threads(thread: str, sessions: Path, since_us: int) -> list[str]:
     """Sub-agent sessions of a thread. --json hides their spawn, so the rollouts are asked."""
     found: list[str] = []
@@ -291,7 +318,7 @@ def child_work(
             str(tool["id"]),
             str(tool["name"]),
             {"input": tool["input"]},
-            str(tool.get("output", "")),
+            _output_text(tool.get("output")),
             False,
             int(tool["start"]),
             int(tool.get("end", tool["start"])),
@@ -352,6 +379,12 @@ def parse(
     for item_id, item in in_flight.items():
         if item["type"] in TOOL_ITEMS and finished.killed is not None:
             tools.append(_tool(item, started[item_id], finished.ended_us, True))
+    # A rollout holds the whole session: this turn's calls are the ones it started.
+    tools += [
+        _code_mode_tool(tool, finished)
+        for tool in rollout.tools.values()
+        if tool["name"] == CODE_MODE_TOOL and int(tool["start"]) >= finished.started_us
+    ]
     # The one handle --json gives on a sub-agent is the wait for it.
     waits = [tool for tool in tools if tool.name == "collab_tool_call"]
     for child in child_threads(thread, sessions, finished.started_us) if waits else []:

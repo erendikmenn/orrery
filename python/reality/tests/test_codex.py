@@ -1,6 +1,7 @@
 """Codex driver cases against a real scrubbed stream and rollout extract."""
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -135,6 +136,47 @@ def test_a_refused_budget_starts_no_process(
     monkeypatch.setattr(codex, "run_streaming", forbidden)
     with pytest.raises(BudgetStop):
         codex.execute(LUNA, FIX_CALC, "r", budget=budget, state=tmp_path, sessions=sessions)
+
+
+def exec_call(start: int, output: Any, end: int | None = 2_000_000) -> dict[str, Any]:
+    tool = {"id": "call_1", "name": "exec", "input": "await tools.exec_command()", "start": start}
+    return tool if end is None else {**tool, "output": output, "end": end}
+
+
+def code_mode_run(*tools: dict[str, Any], killed: str | None = None) -> Any:
+    base = finished(STREAM)
+    done = replace(base, killed=killed, ended_us=9_000_000)
+    rollout = codex.Rollout(tools={str(index): tool for index, tool in enumerate(tools)})
+    return codex.parse(done, rollout, "p", "0.167.0", TERRA).tool_calls
+
+
+def test_a_call_of_the_code_mode_tool_comes_from_the_rollout() -> None:
+    output = [{"type": "input_text", "text": "Script completed\n"}, {"text": "4 passed\n"}]
+    calls = [call for call in code_mode_run(exec_call(1_500_000, output)) if call.name == "exec"]
+    assert len(calls) == 1
+    assert calls[0].output == "Script completed\n4 passed\n"
+    assert (calls[0].start_us, calls[0].end_us) == (1_500_000, 2_000_000)
+    assert not calls[0].is_error
+    assert not calls[0].open
+
+
+def test_a_failed_script_is_a_failed_tool() -> None:
+    output = [{"type": "input_text", "text": "Script failed\nExit code: 1\n"}]
+    calls = [call for call in code_mode_run(exec_call(1_500_000, output)) if call.name == "exec"]
+    assert calls[0].is_error
+
+
+def test_a_session_keeps_the_code_mode_calls_of_earlier_turns_out() -> None:
+    calls = code_mode_run(exec_call(999_999, "Script completed\n"))
+    assert [call for call in calls if call.name == "exec"] == []
+
+
+def test_a_code_mode_call_a_kill_cut_short_stays_open() -> None:
+    calls = code_mode_run(exec_call(1_500_000, None, end=None), killed="SIGKILL")
+    call = next(call for call in calls if call.name == "exec")
+    assert call.open
+    assert not call.is_error
+    assert call.end_us == 9_000_000
 
 
 def test_codex_gets_the_system_prompt_and_schema_as_run_overrides(tmp_path: Path) -> None:
