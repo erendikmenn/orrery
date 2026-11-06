@@ -12,6 +12,32 @@ use orrery_core::query::TimeRange;
 use orrery_core::time::Timestamp;
 use serde::Serialize;
 
+/// `sum` as a token count: summed wide and saturated, so a sum past
+/// `UInt64` reads as its maximum, like the rollups, never as a small number.
+/// A sum of nothing but NULL stays NULL (`least` would ignore it).
+macro_rules! token_sum {
+    ($sum:literal) => {
+        concat!(
+            "toUInt64(if(",
+            $sum,
+            " > toUInt128(18446744073709551615), toUInt128(18446744073709551615), ",
+            $sum,
+            "))"
+        )
+    };
+}
+pub(crate) use token_sum;
+
+/// The token totals of the model runs (`is_model`) of a group.
+pub(crate) const MODEL_TOKEN_SUMS: &str = concat!(
+    token_sum!("sumIf(toUInt128(ifNull(prompt_tokens, 0)), is_model)"),
+    " AS prompt_tokens, ",
+    token_sum!("sumIf(toUInt128(ifNull(completion_tokens, 0)), is_model)"),
+    " AS completion_tokens, ",
+    token_sum!("sumIf(toUInt128(ifNull(total_tokens, 0)), is_model)"),
+    " AS total_tokens"
+);
+
 /// A parameter value.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]

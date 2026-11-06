@@ -26,6 +26,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::runs::{IDENTITY_ORDER, unique};
+use super::sql::token_sum;
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 
@@ -56,10 +57,16 @@ fn own_usage(traces: &str) -> String {
 }
 
 /// The sums of a usage column over `alias`'s rows.
-const SUMS: &str = "sum(u.prompt_tokens) AS prompt_tokens, \
-    sum(u.completion_tokens) AS completion_tokens, sum(u.total_tokens) AS total_tokens, \
+const SUMS: &str = concat!(
+    token_sum!("sum(toUInt128(u.prompt_tokens))"),
+    " AS prompt_tokens, ",
+    token_sum!("sum(toUInt128(u.completion_tokens))"),
+    " AS completion_tokens, ",
+    token_sum!("sum(toUInt128(u.total_tokens))"),
+    " AS total_tokens, \
     sum(u.prompt_cost) AS prompt_cost, sum(u.completion_cost) AS completion_cost, \
-    sum(u.total_cost) AS total_cost";
+    sum(u.total_cost) AS total_cost"
+);
 
 /// A `WITH` clause defining `roots(trace_id, <usage>)`: the totals over
 /// model runs of the traces `traces` names, which are the rollups of

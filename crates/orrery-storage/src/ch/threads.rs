@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
-use super::sql::{Params, SearchScope, Value, search_runs};
+use super::sql::{Params, SearchScope, Value, search_runs, token_sum};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
 use crate::storage::RunLocation;
@@ -318,8 +318,9 @@ impl ClickHouseStorage {
             let project = params.bind("UUID", Value::Text(project_id.to_string()));
             let from = params.time(earliest);
             let list = params.bind("Array(UUID)", Value::TextList(traces));
+            let tokens = token_sum!("sum(toUInt128(total_tokens))");
             let sql = format!(
-                "SELECT trace_id, sum(total_tokens) AS tokens, sum(total_cost) AS cost \
+                "SELECT trace_id, {tokens} AS tokens, sum(total_cost) AS cost \
                  FROM runs_merged(workspace_id = {{ws:UUID}}) \
                  WHERE project_id = {project} AND start_time >= {from} AND trace_id IN {list} \
                    AND run_type IN ('llm', 'embedding') \

@@ -10,7 +10,7 @@ use orrery_core::usage::Usd;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::sql::{Params, Value};
+use super::sql::{MODEL_TOKEN_SUMS, Params, Value};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::MAX_PROJECT_LOOKUP;
@@ -28,13 +28,12 @@ const LAST_START_PROJECTS_PER_QUERY: usize = 100;
 /// The aggregates of one bucket. `counted` selects the runs that are
 /// counted (roots only, or all), `is_model` the runs whose usage counts.
 ///
-/// Quantiles use the portable bottom-8,192 sample (data-model section 13).
+/// `$TOKENS` are [`MODEL_TOKEN_SUMS`]. Quantiles use the portable
+/// bottom-8,192 sample (data-model section 13).
 const AGGREGATES: &str = "countIf(counted) AS run_count, \
     countIf(counted AND status = 'error') AS error_count, \
     $LATENCY AS latency, $FIRST_TOKEN AS first_token_p50, \
-    sumIf(ifNull(prompt_tokens, 0), is_model) AS prompt_tokens, \
-    sumIf(ifNull(completion_tokens, 0), is_model) AS completion_tokens, \
-    sumIf(ifNull(total_tokens, 0), is_model) AS total_tokens, \
+    $TOKENS, \
     sumIf(prompt_cost, is_model) AS prompt_cost, \
     sumIf(completion_cost, is_model) AS completion_cost, \
     sumIf(total_cost, is_model) AS total_cost";
@@ -254,6 +253,7 @@ impl ClickHouseStorage {
             "toUInt8(1)"
         };
         let aggregates = AGGREGATES
+            .replace("$TOKENS", MODEL_TOKEN_SUMS)
             .replace(
                 "$LATENCY",
                 &super::quantiles::aggregate("latency_ms", "quantilesExactInclusive(0.5,0.99)"),
