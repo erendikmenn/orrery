@@ -23,6 +23,13 @@ PORT_NAMES = (
     "ORRERY_INGEST_PORT",
     "ORRERY_WORKER_PORT",
 )
+# Creating, stopping or removing a container waits for a sync of the whole Docker
+# filesystem: a no-op `docker run --rm` took 62.6 s behind 6 GiB of unsynced writes
+# and 0.26 s on a quiet disk. vm.dirty_ratio allows about 10 GiB on the campaign host,
+# over 100 s for each sync at its 105 MB/s, so 120 s failed steps that were only waiting.
+STEP_TIMEOUT_SECONDS = 600
+# A step this slow finished but may have distorted its schedule; the manifest says so.
+SLOW_STEP_SECONDS = 20
 # A step name is built from these words only, so argv values such as SQL,
 # passwords or generated names cannot reach a manifest.
 STEP_WORDS = frozenset(
@@ -205,9 +212,13 @@ class Stack:
             "-f",
             "deploy/test/chaos.yml",
         ]
+        self.slow_steps: list[dict[str, Any]] = []
 
-    def command(self, args: list[str], *, timeout: float = 120, step: str | None = None) -> str:
+    def command(
+        self, args: list[str], *, timeout: float = STEP_TIMEOUT_SECONDS, step: str | None = None
+    ) -> str:
         name = step or step_name(args)
+        started = time.monotonic()
         try:
             result = subprocess.run(
                 args,
@@ -220,6 +231,10 @@ class Stack:
             )
         except subprocess.TimeoutExpired:
             raise StepError(name, None, f"timed out after {timeout:g} s") from None
+        finally:
+            seconds = time.monotonic() - started
+            if seconds >= SLOW_STEP_SECONDS:
+                self.slow_steps.append({"step": name, "seconds": round(seconds, 1)})
         if result.returncode:
             # stderr can contain credentials or API-key creation output. Retain neither.
             raise StepError(
@@ -229,7 +244,9 @@ class Stack:
             )
         return result.stdout
 
-    def call(self, *args: str, timeout: float = 120, step: str | None = None) -> str:
+    def call(
+        self, *args: str, timeout: float = STEP_TIMEOUT_SECONDS, step: str | None = None
+    ) -> str:
         return self.command([*self.compose, *args], timeout=timeout, step=step)
 
     def assert_empty(self) -> None:

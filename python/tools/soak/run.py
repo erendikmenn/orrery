@@ -282,7 +282,7 @@ def experiment(args: argparse.Namespace) -> int:
             stack.env["ORRERY_TEST_IMAGE"] = "orrery-campaign-backend:82c9724"
         progress("start-stores")
         owns_project = True
-        stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3", timeout=180)
+        stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3")
         stack.call("up", "-d", "clickhouse-proxy", "postgres-proxy", "s3-proxy")
         for service in ("clickhouse-proxy", "postgres-proxy", "s3-proxy"):
             for attempt in range(30):
@@ -294,7 +294,7 @@ def experiment(args: argparse.Namespace) -> int:
                         raise
                     time.sleep(0.2)
         progress("migrate-and-bootstrap")
-        stack.call("run", "--rm", "--no-deps", "api", "migrate", timeout=180)
+        stack.call("run", "--rm", "--no-deps", "api", "migrate")
         organization = json.loads(
             stack.call(
                 "run", "--rm", "--no-deps", "api", "admin", "create-organization", "--name", run_id
@@ -615,13 +615,14 @@ def experiment(args: argparse.Namespace) -> int:
                 manifest["diagnostic_markers_unavailable"] = True
         if owns_project:
             try:
-                stack.call("down", "--volumes", "--remove-orphans", timeout=120)
+                stack.call("down", "--volumes", "--remove-orphans")
                 stack.assert_empty()
                 wait_ports_released(stack)
                 manifest["cleanup"] = "complete"
             except Exception as error:
                 record_cleanup_failure(manifest, error)
         os.environ.pop("ORRERY_API_KEY", None)
+        manifest["slow_steps"] = stack.slow_steps
         manifest["finished_at_us"] = now_us()
         write_json(output / "manifest.json", manifest)
         for sig, handler in previous.items():

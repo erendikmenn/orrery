@@ -60,7 +60,6 @@ def ch(stack: Stack, sql: str) -> str:
         "orrery-dev",
         "--query",
         sql,
-        timeout=180,
         step="clickhouse " + sql.split()[0].lower(),
     )
 
@@ -156,7 +155,7 @@ def backup_restore(stack: Stack, ports: dict[str, int], output: Path) -> dict[st
     stack.call("down", "--volumes", "--remove-orphans")
     stack.assert_empty()
     started = time.monotonic()
-    stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3", timeout=180)
+    stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3")
     timing = {"fresh_stores_seconds": time.monotonic() - started}
     start = time.monotonic()
     for key in objects:
@@ -282,9 +281,7 @@ def run_drill(
         ch(stack, f"DROP DATABASE {stack.env['ORRERY_TEST_DATABASE']}")
         stack.call("run", "--rm", "--no-deps", "api", "migrate")
         started = time.monotonic()
-        result["replay"] = json.loads(
-            stack.call("run", "--rm", "--no-deps", "api", "replay", timeout=300)
-        )
+        result["replay"] = json.loads(stack.call("run", "--rm", "--no-deps", "api", "replay"))
         result["replay_seconds"] = time.monotonic() - started
         stack.call("up", "-d", *ROLES)
     elif name == "U-06":
