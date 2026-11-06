@@ -10,8 +10,9 @@ import pytest
 import zstandard
 from orrery_oracle_live.drivers import Operation, langsmith
 
-from orrery_reality import corpus, recorder, snapshot
+from orrery_reality import campaign, corpus, matrix, recorder, snapshot
 from orrery_reality.orrery_api import Orrery
+from orrery_reality.scenario import SCENARIOS
 
 MAX_CORPUS_BYTES = 1_000_000
 EMAIL = "someone@mail.example"
@@ -126,6 +127,36 @@ def test_the_corpus_is_small_and_covers_what_it_says() -> None:
         for row in corpus.read_wires(directory / f"{channel}.wire.jsonl")
     }
     assert encodings == {None, "zstd"}
+
+
+@pytest.mark.parametrize(
+    ("name", "scenario", "source", "channels"), corpus.SUBSET, ids=[row[0] for row in corpus.SUBSET]
+)
+def test_a_subset_row_names_a_run_a_campaign_makes(
+    name: str, scenario: str, source: str, channels: tuple[str, ...]
+) -> None:
+    assert scenario in SCENARIOS
+    assert matrix.SEARCH_TERM[scenario]
+    assert set(channels) <= set(corpus.ALL_CHANNELS)
+    if "{tag}" in source:
+        runs = {job.run_id for job in campaign.jobs_of("t", (scenario,), campaign.MODELS, 1)}
+        assert source.format(tag="t") in runs
+
+
+def test_a_refresh_rewrites_what_reads_back_and_leaves_the_wires_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "manifest.json").write_text(json.dumps({"cases": ["one"]}))
+    fixture = tmp_path / "one"
+    fixture.mkdir()
+    (fixture / "fixture.json").write_text(json.dumps({"channels": ["otel"]}))
+    (fixture / "otel.wire.jsonl").write_text("the bytes\n")
+    (fixture / "otel.expected.json").write_text("{}\n")
+    monkeypatch.setattr(corpus, "CORPUS", tmp_path)
+    monkeypatch.setattr(corpus, "replay_fixture", lambda *_: {"runs": {"é": 1}})
+    assert corpus.refresh(None)["fixtures"] == 1  # type: ignore[arg-type]
+    assert json.loads((fixture / "otel.expected.json").read_text()) == {"runs": {"é": 1}}
+    assert (fixture / "otel.wire.jsonl").read_text() == "the bytes\n"
 
 
 @pytest.mark.parametrize(("directory", "channel", "meta"), FIXTURES, ids=IDS)

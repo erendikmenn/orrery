@@ -81,7 +81,7 @@ def main() -> int:
     totals = sub.add_parser("campaign-summary", help="a campaign's numbers, no stack needed")
     totals.add_argument("--tag", default="campaign")
     replay = sub.add_parser("corpus", help="captured wire bytes as a regression suite")
-    replay.add_argument("action", choices=("prove", "build", "verify"))
+    replay.add_argument("action", choices=("prove", "build", "refresh", "verify"))
     replay.add_argument("--tag", default="final", help="the comparison whose bytes to use")
     replay.add_argument(
         "--detail-limit", type=int, help="runs of a case read in detail, and when the oracle runs"
@@ -178,6 +178,9 @@ def _corpus(api: Orrery, action: str, tag: str, detail_limit: int | None) -> int
         return 0 if result["same_reads"] == result["same_bytes"] == result["cases"] else 1
     if action == "build":
         _print(corpus.build(api, tag))
+        return 0
+    if action == "refresh":
+        _print(corpus.refresh(api))
         return 0
     outcome = corpus.verify(api)
     _print(outcome)

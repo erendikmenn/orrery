@@ -61,11 +61,21 @@ SDK_CHANNELS = ("langsmith", "otel")
 FORBIDDEN = (re.compile(rb"/Users/"), re.compile(rb"[\w.+-]+@(?!example\.invalid)[\w-]+\.[\w-]+"))
 # Real runs chosen for what they exercise: tool edits and a third party's own export,
 # offload with failing tools, a task that cannot finish, and the SDK's zstd shape.
+# A name with {tag} comes from the comparison being built. The others are kept as they are,
+# so a new campaign adds to the corpus and leaves what is already pinned alone.
 SUBSET = (
-    ("fix-calc-haiku", "fix-calc", "compare-{tag}-fix-calc-claude-haiku-5-5-1", ALL_CHANNELS),
-    ("big-output-luna", "big-output", "compare-{tag}-big-output-gpt-6-luna-1", SDK_CHANNELS),
-    ("cannot-fix-terra", "cannot-fix", "compare-{tag}-cannot-fix-gpt-6.1-terra-1", SDK_CHANNELS),
+    ("fix-calc-haiku", "fix-calc", "compare-final-fix-calc-claude-haiku-5-5-1", ALL_CHANNELS),
+    ("big-output-luna", "big-output", "compare-final-big-output-gpt-6-luna-1", SDK_CHANNELS),
+    ("cannot-fix-terra", "cannot-fix", "compare-final-cannot-fix-gpt-6.1-terra-1", SDK_CHANNELS),
     ("fix-calc-haiku-zstd", "fix-calc", "pilot-final-fix-calc-claude-haiku-5-5", ("langsmith",)),
+    ("killed-haiku", "kill-in-tool", "compare-{tag}-kill-in-tool-claude-haiku-5-5-1", ALL_CHANNELS),
+    ("killed-terra", "kill-in-tool", "compare-{tag}-kill-in-tool-gpt-6.1-terra-1", SDK_CHANNELS),
+    ("session-haiku", "turns-edit", "compare-{tag}-turns-edit-claude-haiku-5-5-1", SDK_CHANNELS),
+    ("subagent-haiku", "subagent", "compare-{tag}-subagent-claude-haiku-5-5-1", ALL_CHANNELS),
+    ("family-haiku", "parent-child", "compare-{tag}-parent-child-claude-haiku-5-5-1", ALL_CHANNELS),
+    ("hostile-luna", "hostile-text", "compare-{tag}-hostile-text-gpt-6-luna-1", SDK_CHANNELS),
+    ("bytes-haiku", "shell-bytes", "compare-{tag}-shell-bytes-claude-haiku-5-5-1", SDK_CHANNELS),
+    ("turkish-terra", "turkish", "compare-{tag}-turkish-gpt-6.1-terra-1", SDK_CHANNELS),
 )
 
 
@@ -446,8 +456,10 @@ def replay_fixture(api: Orrery, directory: Path, channel: str, meta: dict[str, A
 
 def build(api: Orrery, tag: str) -> dict[str, Any]:
     """Scrub the subset into fixtures, then record what a clean stack reads back from them."""
-    manifest: dict[str, Any] = {"source_tag": tag, "cases": []}
+    manifest: dict[str, Any] = {"source_tag": tag, "cases": [row[0] for row in SUBSET]}
     for name, scenario, source_run, channels in SUBSET:
+        if "{tag}" not in source_run and (CORPUS / name / "fixture.json").exists():
+            continue
         run = STATE / "runs" / source_run.format(tag=tag)
         record = json.loads((run / "record.json").read_text(encoding="utf-8"))
         wires = {channel: recorded(run / f"ledger-{channel}.jsonl") for channel in channels}
@@ -467,8 +479,10 @@ def build(api: Orrery, tag: str) -> dict[str, Any]:
             "requests": {},
             "bytes": {},
         }
-        case = run / "case.json"
-        projects = json.loads(case.read_text(encoding="utf-8"))["projects"] if case.exists() else {}
+        case = next(
+            (path for path in (run / "case.json", run / "capture.json") if path.exists()), None
+        )
+        projects = json.loads(case.read_text(encoding="utf-8"))["projects"] if case else {}
         for channel in channels:
             project_id = projects.get(channel + "_id", "")
             clean = [scrub_wire(row, scrubber, project_id) for row in wires[channel]]
@@ -490,7 +504,6 @@ def build(api: Orrery, tag: str) -> dict[str, Any]:
                 json.dumps(expected, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
-        manifest["cases"].append(name)
     (CORPUS / "manifest.json").write_text(
         json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -506,6 +519,22 @@ def fixtures() -> list[tuple[Path, str, dict[str, Any]]]:
         meta = json.loads((directory / "fixture.json").read_text(encoding="utf-8"))
         found += [(directory, channel, meta) for channel in meta["channels"]]
     return found
+
+
+def refresh(api: Orrery) -> dict[str, Any]:
+    """Read every fixture back again, once a product change was found to be right.
+
+    The wires stay as they are and no raw run is needed, so a pinned fixture can follow too.
+    """
+    rows = []
+    for directory, channel, meta in fixtures():
+        expected = replay_fixture(api, directory, channel, meta)
+        (directory / f"{channel}.expected.json").write_text(
+            json.dumps(expected, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        rows.append({"fixture": directory.name, "channel": channel})
+    return {"fixtures": len(rows), "rows": rows}
 
 
 def verify(api: Orrery) -> dict[str, Any]:
