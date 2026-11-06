@@ -15,7 +15,9 @@ def test_project_and_ports_are_the_assigned_ones() -> None:
 
 
 def held(port: int) -> socket.socket:
+    """A listener, which keeps others off the port whatever TIME_WAIT an earlier test left."""
     listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", port))
     listener.listen()
     return listener
@@ -26,8 +28,7 @@ def test_a_port_a_client_held_for_a_moment_is_waited_for() -> None:
     listener = held(port)
     threading.Timer(0.2, listener.close).start()
     stack.wait_free(port, deadline_s=10)
-    with socket.socket() as again:
-        again.bind(("127.0.0.1", port))
+    held(port).close()
 
 
 def test_a_port_that_stays_taken_is_named() -> None:
