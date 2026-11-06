@@ -110,10 +110,10 @@ criterion_ids = ["STA-008", "QRY-033"]
 controls = "Session statistics query up to wall time plus the allowed ingest lead."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. ReadWindow can be configured."
 sites = [
-  { function = "session_result", line = 127, code = "from: project.created_at.saturating_sub(window.max_start_age)," },
-  { function = "session_result", line = 128, code = "to: Timestamp::now()" },
-  { function = "session_result", line = 129, code = ".saturating_add(window.max_start_ahead)" },
-  { function = "session_result", line = 130, code = ".saturating_add_micros(1)," },
+  { function = "session_result", line = 128, code = "from: project.created_at.saturating_sub(window.max_start_age)," },
+  { function = "session_result", line = 129, code = "to: Timestamp::now()" },
+  { function = "session_result", line = 130, code = ".saturating_add(window.max_start_ahead)" },
+  { function = "session_result", line = 131, code = ".saturating_add_micros(1)," },
 ]
 
 [[source]]

@@ -105,11 +105,8 @@ def test_lim027_runs_query_caps_pages_instead_of_refusing_large_limits(
     ],
 )
 def test_lim028_compatibility_list_bounds(
-    stack: Stack, path: str, field: str, value: int, expected: int, request: pytest.FixtureRequest
+    stack: Stack, path: str, field: str, value: int, expected: int
 ) -> None:
-    finding = path == "/langsmith/sessions" and field == "offset" and value == 1000001
-    if finding:
-        known(request, "B3-F005 / LIM-028")
     tenant = stack.tenants[0]
     path = path.format(**tenant.ids)
     query: dict[str, Any] = {field: value}
@@ -118,8 +115,6 @@ def test_lim028_compatibility_list_bounds(
     before = stack.snapshot()
     response = stack.request(tenant, "GET", path + "?" + urlencode(query))
     assert before == stack.snapshot()
-    if finding and response.status_code == 200 and response.json() == []:
-        raise KnownLimitFailure("sessions accepted offset 1000001")
     assert response.status_code == expected, (
         path,
         field,

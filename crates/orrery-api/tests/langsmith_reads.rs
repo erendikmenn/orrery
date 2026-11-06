@@ -225,6 +225,15 @@ async fn sessions_are_created_read_listed_patched_and_deleted() {
         ));
     }
     assert_eq!(paged, ["list-3", "list-2", "list-1"]);
+    // The offset ceiling of every compatibility list.
+    for (offset, status) in [
+        (1_000_000, StatusCode::OK),
+        (1_000_001, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let uri = format!("/langsmith/sessions?offset={offset}");
+        let answer = send(&router, request(Method::GET, &uri, key, None)).await;
+        assert_eq!(answer.status, status, "{uri}");
+    }
     let metadata = "%7B%22team%22%3A%22b%22%7D";
     let answer = send(
         &router,

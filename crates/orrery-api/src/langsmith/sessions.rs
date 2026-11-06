@@ -36,6 +36,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::{LangSmithApi, Tenant};
 use crate::error::LangSmithError;
+use crate::langsmith::datasets::MAX_OFFSET;
 use crate::langsmith::request::{LangSmithJson, QueryParams, invalid};
 use crate::state::AppState;
 
@@ -318,8 +319,11 @@ pub async fn list(
         return Err(invalid("limit", "must be a number from 1 to 100"));
     }
     let offset: u64 = params
-        .parsed("offset", "must be a non-negative number")?
+        .parsed("offset", "must be a number from 0 to 1000000")?
         .unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return Err(invalid("offset", "must be a number from 0 to 1000000"));
+    }
     let ids = params
         .all("id")
         .iter()
