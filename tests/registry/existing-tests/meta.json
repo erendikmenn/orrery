@@ -11,7 +11,7 @@
     },
     "pytest": {
       "command": "uv run --directory python --locked pytest --collect-only -q -o addopts='--import-mode=importlib --strict-markers'",
-      "count": 1603
+      "count": 1608
     },
     "vitest": {
       "command": "pnpm --dir ui exec vitest list --json",
