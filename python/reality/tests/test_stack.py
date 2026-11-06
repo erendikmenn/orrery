@@ -1,5 +1,7 @@
 """The stack refuses to leave its own compose project and port range."""
 
+import base64
+
 import pytest
 
 from orrery_reality import stack
@@ -23,3 +25,17 @@ def test_inherited_settings_cannot_redirect_the_stack(monkeypatch: pytest.Monkey
     assert env["COMPOSE_PROJECT_NAME"] == "orrery-w8"
     assert "49432" in env["ORRERY_DATABASE_URL"]
     assert "OPENAI_API_KEY" not in env
+
+
+def test_only_the_server_may_reach_the_loopback_bridge() -> None:
+    assert "ORRERY_LLM_ALLOWED_HOSTS" not in stack.environment()
+    assert "ORRERY_MASTER_KEY" not in stack.environment()
+    env = stack.server_environment()
+    assert env["ORRERY_LLM_ALLOWED_HOSTS"] == "127.0.0.1"
+    assert stack.BRIDGE_PORT in stack.PORTS
+
+
+def test_each_server_gets_its_own_master_key() -> None:
+    first, second = stack.server_environment(), stack.server_environment()
+    assert first["ORRERY_MASTER_KEY"] != second["ORRERY_MASTER_KEY"]
+    assert len(base64.b64decode(first["ORRERY_MASTER_KEY"])) == 32

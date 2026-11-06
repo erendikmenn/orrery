@@ -5,6 +5,7 @@ ports 30000-39999, and this workflow was given orrery-w8 and 49000-49999. The
 same two rules are enforced below for those values.
 """
 
+import base64
 import json
 import os
 import signal
@@ -24,7 +25,16 @@ POSTGRES_PORT = 49432
 S3_PORT = 49333
 HTTP_PORT = 49484
 GRPC_PORT = 49317
-PORTS = (CLICKHOUSE_PORT, CLICKHOUSE_NATIVE_PORT, POSTGRES_PORT, S3_PORT, HTTP_PORT, GRPC_PORT)
+BRIDGE_PORT = 49600
+PORTS = (
+    CLICKHOUSE_PORT,
+    CLICKHOUSE_NATIVE_PORT,
+    POSTGRES_PORT,
+    S3_PORT,
+    HTTP_PORT,
+    GRPC_PORT,
+    BRIDGE_PORT,
+)
 ENDPOINT = f"http://127.0.0.1:{HTTP_PORT}"
 DIRECTORY = STATE / "stack"
 BLOBS = DIRECTORY / "blobs"
@@ -68,6 +78,21 @@ def environment() -> dict[str, str]:
         }
     )
     return env
+
+
+def server_environment() -> dict[str, str]:
+    """What only this test stack's server gets: a run's own key and the loopback bridge.
+
+    The master key lives and dies with the process, like the stack's volumes. Allowing
+    127.0.0.1 is what lets the LLM proxy reach the bridge, so it stays out of every
+    other environment.
+    """
+    return {
+        **environment(),
+        "ORRERY_MASTER_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "ORRERY_LLM_ALLOWED_HOSTS": "127.0.0.1",
+        "ORRERY_WORKER_COMMAND": "exec uv run --directory python --locked --quiet orrery-worker",
+    }
 
 
 def compose(*args: str) -> None:
@@ -117,7 +142,7 @@ def start(binary: Path = ROOT / "target/debug/orrery") -> None:
             child = subprocess.Popen(
                 [str(binary), "--role", "all"],
                 cwd=ROOT,
-                env=environment(),
+                env=server_environment(),
                 stdout=log,
                 stderr=log,
                 start_new_session=True,
