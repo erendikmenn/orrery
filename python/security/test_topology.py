@@ -96,13 +96,16 @@ def storm(
 
 
 def read_many(
-    http: httpx.Client, api: Process, tenant: Tenant, identifiers: list[str]
+    http: httpx.Client, ingest: Process, tenant: Tenant, identifiers: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """The runs of these ids through the SDK's read, a full page at a time."""
+    """The runs of these ids through the SDK's read, a full page at a time.
+
+    The `/langsmith/runs` group, reads included, belongs to the ingest role.
+    """
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(identifiers), 100):
         response = http.post(
-            api.url + "/langsmith/runs/query",
+            ingest.url + "/langsmith/runs/query",
             json={"id": identifiers[start : start + 100]},
             headers=headers(tenant),
         )
@@ -111,18 +114,18 @@ def read_many(
     return found
 
 
-def assert_durable(topology: Topology, api: Process, tenant: Tenant, ledger: Ledger) -> None:
+def assert_durable(topology: Topology, ingest: Process, tenant: Tenant, ledger: Ledger) -> None:
     """Every acknowledged run reads back whole, unacknowledged requests are all or nothing."""
     archived = b"\n".join(body for _, body in topology.archive_bodies())
     acknowledged = [run for batch in ledger.acknowledged for run in batch]
     with httpx.Client(timeout=60, trust_env=False) as http:
-        stored = read_many(http, api, tenant, [run["id"] for run in acknowledged])
+        stored = read_many(http, ingest, tenant, [run["id"] for run in acknowledged])
         for run in acknowledged:
             assert run["id"] in stored, ("acknowledged run lost", run["id"])
             assert stored[run["id"]]["inputs"] == run["inputs"]
             assert run["id"].encode() in archived, ("acknowledged run not archived", run["id"])
         for batch in ledger.unacknowledged:
-            found = read_many(http, api, tenant, [run["id"] for run in batch])
+            found = read_many(http, ingest, tenant, [run["id"] for run in batch])
             assert len(found) in (0, len(batch)), ("partly stored request", len(found), len(batch))
             for run in batch:
                 if run["id"] in found:
@@ -224,8 +227,8 @@ def test_ops014_kill_9_loses_nothing_acknowledged(topology: Topology) -> None:
     stop.set()
     for writer in writers:
         writer.join(timeout=40)
-    topology.restart(ingest)
-    assert_durable(topology, api, tenant, ledger)
+    ingest = topology.restart(ingest)
+    assert_durable(topology, ingest, tenant, ledger)
     archived = b"\n".join(body for _, body in topology.archive_bodies())
     with httpx.Client(timeout=30, trust_env=False) as http:
         for identifier, run_id in feedback:
@@ -291,7 +294,7 @@ def test_ops014_a_deferred_update_lost_to_kill_9_comes_back_by_replay(topology: 
 def test_ops013_sigterm_during_a_storm_keeps_acknowledged_and_whole_requests(
     topology: Topology,
 ) -> None:
-    api = topology.spawn("api", migrate=True)
+    topology.spawn("api", migrate=True)
     tenant = topology.tenant("sigterm")
     ingest = topology.spawn("ingest")
     ledger = Ledger()
@@ -318,8 +321,8 @@ def test_ops013_sigterm_during_a_storm_keeps_acknowledged_and_whole_requests(
     for writer in writers:
         writer.join(timeout=40)
     assert set(ledger.statuses) <= {202, 503}, ledger.statuses
-    topology.restart(ingest)
-    assert_durable(topology, api, tenant, ledger)
+    ingest = topology.restart(ingest)
+    assert_durable(topology, ingest, tenant, ledger)
 
 
 def normalized(body: dict[str, Any]) -> dict[str, Any]:
