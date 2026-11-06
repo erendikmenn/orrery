@@ -1,0 +1,9 @@
+{
+ "cases": [
+  "fix-calc-haiku",
+  "big-output-luna",
+  "cannot-fix-terra",
+  "fix-calc-haiku-zstd"
+ ],
+ "source_tag": "final"
+}

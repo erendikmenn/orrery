@@ -1,0 +1,34 @@
+{
+ "bytes": {
+  "langsmith": 9183,
+  "otel": 3561
+ },
+ "channels": [
+  "langsmith",
+  "otel"
+ ],
+ "first_us": {
+  "langsmith": 1793963496561599,
+  "otel": 1793963496561599
+ },
+ "last_us": {
+  "langsmith": 1793963500969881,
+  "otel": 1793963500969881
+ },
+ "model": "gpt-6.1-terra",
+ "name": "cannot-fix-terra",
+ "requests": {
+  "langsmith": 1,
+  "otel": 1
+ },
+ "scenario": "cannot-fix",
+ "source_run": "compare-final-cannot-fix-gpt-6.1-terra-1",
+ "traces": {
+  "langsmith": [
+   "01a1b08e-9471-7394-8d15-2e443e0073de"
+  ],
+  "otel": [
+   "b5fafa93-73d2-a6df-c032-851be8d56c73"
+  ]
+ }
+}

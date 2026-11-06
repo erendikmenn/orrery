@@ -1,0 +1,42 @@
+{
+ "bytes": {
+  "langsmith": 16641,
+  "native": 12000,
+  "otel": 6574
+ },
+ "channels": [
+  "langsmith",
+  "otel",
+  "native"
+ ],
+ "first_us": {
+  "langsmith": 1793963895207668,
+  "native": 1793963895710000,
+  "otel": 1793963895207668
+ },
+ "last_us": {
+  "langsmith": 1793963898683734,
+  "native": 1793963898683000,
+  "otel": 1793963898683734
+ },
+ "model": "claude-haiku-5-5",
+ "name": "fix-calc-haiku",
+ "requests": {
+  "langsmith": 1,
+  "native": 3,
+  "otel": 1
+ },
+ "scenario": "fix-calc",
+ "source_run": "compare-final-fix-calc-claude-haiku-5-5-1",
+ "traces": {
+  "langsmith": [
+   "01a1b094-a9a7-7128-a0e9-ed336d815732"
+  ],
+  "native": [
+   "1521f95a-8ac8-555b-e372-2c90084acdc0"
+  ],
+  "otel": [
+   "3d7f7293-85c6-b1c8-9197-052a269a6390"
+  ]
+ }
+}

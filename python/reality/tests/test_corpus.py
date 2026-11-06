@@ -1,13 +1,17 @@
 """Scrubbing keeps a body's framing, and a fixture holds nothing personal."""
 
 import json
+import os
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import zstandard
 from orrery_oracle_live.drivers import Operation, langsmith
 
-from orrery_reality import corpus
+from orrery_reality import corpus, recorder
+from orrery_reality.orrery_api import Orrery
 
 MAX_CORPUS_BYTES = 1_000_000
 EMAIL = "someone@mail.example"
@@ -106,3 +110,64 @@ def test_a_digest_names_no_project() -> None:
     assert corpus.digest_state(state, project) == corpus.digest_state(
         other, "01a1b01c-869b-7134-8d34-ed178c48d798"
     )
+
+
+FIXTURES = corpus.fixtures()
+IDS = [f"{directory.name}-{channel}" for directory, channel, _ in FIXTURES]
+
+
+def test_the_corpus_is_small_and_covers_what_it_says() -> None:
+    assert sum(path.stat().st_size for path in corpus.CORPUS.rglob("*")) < MAX_CORPUS_BYTES
+    channels = {channel for _, channel, _ in FIXTURES}
+    assert channels == {"langsmith", "otel", "native"}
+    encodings = {
+        row.headers.get("content-encoding")
+        for directory, channel, _ in FIXTURES
+        for row in corpus.read_wires(directory / f"{channel}.wire.jsonl")
+    }
+    assert encodings == {None, "zstd"}
+
+
+@pytest.mark.parametrize(("directory", "channel", "meta"), FIXTURES, ids=IDS)
+def test_a_fixture_decodes_and_holds_nothing_personal(
+    directory: Path, channel: str, meta: dict[str, Any]
+) -> None:
+    rows = corpus.read_wires(directory / f"{channel}.wire.jsonl")
+    assert len(rows) == meta["requests"][channel]
+    for row in rows:
+        encoding = row.headers.get("content-encoding")
+        plain = corpus.decompress(row.body, encoding)
+        for pattern in corpus.FORBIDDEN:
+            assert not pattern.search(plain)
+        assert row.headers.get("x-workspace-id", "<workspace>") == corpus.WORKSPACE_PLACEHOLDER
+        assert row.headers.get("x-tenant-id", "<workspace>") == corpus.WORKSPACE_PLACEHOLDER
+        assert recorder.operations_of(row.method, row.path, row.protocol, row.body, row.headers)
+        assert not set(row.headers) & recorder.CREDENTIALS
+
+
+@pytest.mark.parametrize(("directory", "channel", "meta"), FIXTURES, ids=IDS)
+def test_an_expected_file_names_every_run_of_its_fixture(
+    directory: Path, channel: str, meta: dict[str, Any]
+) -> None:
+    expected = json.loads((directory / f"{channel}.expected.json").read_text(encoding="utf-8"))
+    assert len(expected["runs"]) == expected["queries"]["all"] > 0
+    assert meta["traces"][channel]
+
+
+@pytest.fixture
+def api() -> Iterator[Orrery]:
+    endpoint = os.environ.get("ORRERY_E2E_ENDPOINT")
+    if not endpoint:
+        pytest.skip("ORRERY_E2E_ENDPOINT is not set; run the suite with `just e2e`")
+    client = Orrery(endpoint)
+    yield client
+    client.close()
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("directory", "channel", "meta"), FIXTURES, ids=IDS)
+def test_real_traffic_reads_back_as_it_was_recorded(
+    api: Orrery, directory: Path, channel: str, meta: dict[str, Any]
+) -> None:
+    expected = json.loads((directory / f"{channel}.expected.json").read_text(encoding="utf-8"))
+    assert corpus.replay_fixture(api, directory, channel, meta) == expected

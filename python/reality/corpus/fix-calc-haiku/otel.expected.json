@@ -1,0 +1,91 @@
+{
+ "queries": {
+  "all": 7,
+  "failed": 0,
+  "model_runs": 3,
+  "roots": 1,
+  "search_scenario_word": 5
+ },
+ "runs": {
+  "04758219-67c1-cfba-9197-052a269a6390": {
+   "completion_tokens": 284,
+   "langsmith": "e9393f4f0e4eab866d7595acc2a30cc6d453ad92655f706969aecb6a848f8967",
+   "name": "chat claude-haiku-5-5",
+   "native": "0338304db6937f3679e4f5aa8a5836da24732b7c61652ec70249abdf4ac16327",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 2981,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "3740a81b-0367-1fb6-9197-052a269a6390": {
+   "completion_tokens": 103,
+   "langsmith": "e8de72a2f448d12181b6b55d06c5c08a8c49941699f11261905ff525166bafa5",
+   "name": "chat claude-haiku-5-5",
+   "native": "fc81d95f86b74d191bf3e8d977bd7f9835b35b4eb8a7dce451a594818ee0a435",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 2829,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "5669a81a-7d3a-4a2f-9197-052a269a6390": {
+   "completion_tokens": null,
+   "langsmith": "7b73d6e38cf38beaddf0571dbd796866a06dfd34a0863de738b75c065c8ebfb8",
+   "name": "execute_tool Write",
+   "native": "7d6d9e7659835bfaffbdb970a204f54087a5f820127fa4f0d7555fe24b3fbec2",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "success",
+   "total_cost": null
+  },
+  "88e0654a-88f0-2bed-9197-052a269a6390": {
+   "completion_tokens": 46,
+   "langsmith": "a835d8c654cb75cbda9ea98a87915427d5f5ea1205407c455fd6881ffbf97c2f",
+   "name": "chat claude-haiku-5-5",
+   "native": "f0d4269f7e7e8db89495d2e70471a9c2bbb06bc3c9aa71252a5ba1a8c151f555",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 3510,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0184248
+  },
+  "8ef8f9e0-d394-a4b6-9197-052a269a6390": {
+   "completion_tokens": null,
+   "langsmith": "67b1b29b8c0f10b06bb6dce39b5b02cee645dd5c1022d1f0f07d109ea36c0d8e",
+   "name": "execute_tool Edit",
+   "native": "828ec0e48bfff825534620b1a9eedfb8faaef89565758edd98c6c63863c0b5ba",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "success",
+   "total_cost": null
+  },
+  "b604ac78-39e4-c548-9197-052a269a6390": {
+   "completion_tokens": 433,
+   "langsmith": "64a70a8115b60fdf043fdc6c0d0368383549868a241b9070b8f00177aa1a0f38",
+   "name": "invoke_agent claude-code",
+   "native": "255ad60d22ed2b8130fbc1debc0adb207ec409fb1cc184c684fcbf20d04992c1",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 9320,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": 0.0184248
+  },
+  "e5461a61-2091-dc78-9197-052a269a6390": {
+   "completion_tokens": null,
+   "langsmith": "4d3af2568cfc1f29116b536d853d1add524d82604174cc21a7296ce7e1124bcd",
+   "name": "execute_tool Read",
+   "native": "19e3ca074351928bd31b10eb550c2eb36acfd974773dcf303be4027bf6990109",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "success",
+   "total_cost": null
+  }
+ },
+ "stats": "96291d216c5b5fc72dfa58b809afdd85f0946878dff5e55c6456e132fba8ff05",
+ "threads": "2a537d53f7a77aa5acee2146ecef9c4f028877b1521e6d81fc0427899d448a85",
+ "trees": "0e5a89522ad662464e20f8e61f05acded786e6a181587a6aae6b501f56ca8123"
+}
