@@ -19,6 +19,7 @@ from .scenario import Scenario
 from .stack import ENDPOINT
 from .transcript import Completed, NativeOtlp, RunRecord
 
+CHANNELS = ("langsmith", "otel", "native")
 PROMPT_ATTRIBUTES = ("gen_ai.usage.input_tokens", "input_tokens")
 OUTPUT_ATTRIBUTES = ("gen_ai.usage.output_tokens", "output_tokens")
 
@@ -146,14 +147,25 @@ def channels(
     return result
 
 
+def provision(api: Orrery, name: str) -> tuple[str, dict[str, str]]:
+    """A workspace of its own, with one project per channel."""
+    workspace = api.workspace(name)
+    projects = {channel: channel for channel in CHANNELS}
+    for channel in CHANNELS:
+        projects[channel + "_id"] = api.project(workspace, channel)
+    return workspace, projects
+
+
 def run_once(
-    model: str, scenario: Scenario, run_id: str, api: Orrery, budget: Budget
+    model: str,
+    scenario: Scenario,
+    run_id: str,
+    api: Orrery,
+    budget: Budget,
+    provisioned: tuple[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """A full real run. The summary is written before it is returned, whatever it says."""
-    workspace = api.workspace("reality")
-    projects = {name: name for name in ("langsmith", "otel", "native")}
-    for name in ("langsmith", "otel", "native"):
-        projects[name + "_id"] = api.project(workspace, name)
+    workspace, projects = provisioned or provision(api, "reality")
     ledger_dir = budget.directory / "runs" / run_id
     native_ledger = ledger_dir.parent / f"{run_id}.native.jsonl"
     before = metric_counts()

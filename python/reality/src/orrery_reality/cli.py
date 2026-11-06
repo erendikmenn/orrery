@@ -7,7 +7,7 @@ import sys
 import time
 from typing import Any
 
-from . import evaluation, frameworks, pipeline, stack, transcript
+from . import evaluation, frameworks, matrix, pipeline, stack, transcript
 from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
 from .orrery_api import Orrery
 from .scenario import SCENARIOS
@@ -52,6 +52,11 @@ def main() -> int:
     apps.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
     apps.add_argument("--apps", default=",".join(frameworks.APPS))
     apps.add_argument("--models", default=",".join((HAIKU, LUNA, TERRA)))
+    compare = sub.add_parser("compare", help="mock twins and real runs through one stack")
+    compare.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
+    compare.add_argument("--scenarios", default=",".join(sorted(SCENARIOS)))
+    compare.add_argument("--models", default=",".join(matrix.MODELS))
+    compare.add_argument("--repeats", type=int, default=2)
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
     resend.add_argument("--drop-cost", action="store_true", help="let orrery price the run")
@@ -80,6 +85,18 @@ def main() -> int:
             return _evaluate(api, budget, args.tag)
         if args.command == "resend":
             return _resend(api, args.run_id, args.drop_cost)
+        if args.command == "compare":
+            index = matrix.run(
+                args.tag,
+                api,
+                budget,
+                tuple(args.scenarios.split(",")),
+                tuple(filter(None, args.models.split(","))),
+                args.repeats,
+                pipeline.revision(),
+            )
+            _print({key: index[key] for key in ("tag", "stopped", "budget")})
+            return 1 if index["stopped"] else 0
         run_id = args.run_id or f"{args.scenario}-{args.model}-{time.strftime('%Y%m%dT%H%M%S')}"
         _print(pipeline.run_once(args.model, SCENARIOS[args.scenario], run_id, api, budget))
         return 0

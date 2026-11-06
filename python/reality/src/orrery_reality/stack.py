@@ -8,11 +8,15 @@ same two rules are enforced below for those values.
 import base64
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -26,6 +30,8 @@ S3_PORT = 49333
 HTTP_PORT = 49484
 GRPC_PORT = 49317
 BRIDGE_PORT = 49600
+REPLAY_HTTP_PORT = 49485
+REPLAY_GRPC_PORT = 49318
 PORTS = (
     CLICKHOUSE_PORT,
     CLICKHOUSE_NATIVE_PORT,
@@ -34,8 +40,14 @@ PORTS = (
     HTTP_PORT,
     GRPC_PORT,
     BRIDGE_PORT,
+    REPLAY_HTTP_PORT,
+    REPLAY_GRPC_PORT,
 )
 ENDPOINT = f"http://127.0.0.1:{HTTP_PORT}"
+REPLAY_ENDPOINT = f"http://127.0.0.1:{REPLAY_HTTP_PORT}"
+REPLAY_DATABASE = "orrery_replayed"
+# A corpus run keeps the times it was recorded at, so a stack that replays one accepts them.
+CORPUS_AGE_DAYS = "36500"
 DIRECTORY = STATE / "stack"
 BLOBS = DIRECTORY / "blobs"
 PROBE_USER = "reality_probe"
@@ -95,6 +107,63 @@ def server_environment() -> dict[str, str]:
     }
 
 
+def replay(workspaces: list[str], binary: Path = ROOT / "target/debug/orrery") -> dict[str, Any]:
+    """`orrery replay`: rebuild these workspaces from the archive into a second database."""
+    command = [str(binary), "replay", "--clickhouse-database", REPLAY_DATABASE]
+    for workspace in workspaces:
+        command += ["--workspace", workspace]
+    done = subprocess.run(
+        command, cwd=ROOT, env=server_environment(), capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"orrery replay failed: {done.stderr[-2000:]}")
+    summary = json.loads(done.stdout)
+    if not isinstance(summary, dict):
+        raise ValueError("orrery replay printed no summary")
+    return summary
+
+
+@contextmanager
+def replayed_reader(binary: Path = ROOT / "target/debug/orrery") -> Iterator[str]:
+    """A second server over the replayed database, for the length of a check.
+
+    It runs no worker, and the first server keeps the rule scheduler's lead. Only `all`
+    serves both read APIs: the `api` role answers LangSmith routes with 501.
+    """
+    check_port(REPLAY_HTTP_PORT)
+    check_port(REPLAY_GRPC_PORT)
+    env = {
+        **{k: v for k, v in server_environment().items() if k != "ORRERY_WORKER_COMMAND"},
+        "ORRERY_CLICKHOUSE_DATABASE": REPLAY_DATABASE,
+        "ORRERY_LISTEN": f"127.0.0.1:{REPLAY_HTTP_PORT}",
+        "ORRERY_OTLP_GRPC_LISTEN": f"127.0.0.1:{REPLAY_GRPC_PORT}",
+    }
+    with (DIRECTORY / "replay-server.log").open("ab") as log:
+        child = subprocess.Popen(
+            [str(binary), "--role", "all"], cwd=ROOT, env=env, stdout=log, stderr=log
+        )
+    try:
+        _wait_ready(child, REPLAY_ENDPOINT)
+        yield REPLAY_ENDPOINT
+    finally:
+        child.terminate()
+        child.wait(timeout=30)
+
+
+def _wait_ready(child: subprocess.Popen[bytes], endpoint: str) -> None:
+    with httpx.Client(trust_env=False) as client:
+        for _ in range(240):
+            if child.poll() is not None:
+                raise RuntimeError("orrery exited; read target/real-llm/stack/server.log")
+            try:
+                if client.get(endpoint + "/readyz").status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.25)
+    raise RuntimeError("orrery readiness deadline exceeded")
+
+
 def compose(*args: str) -> None:
     command = [
         "docker",
@@ -124,7 +193,7 @@ def _probe_user() -> None:
             client.post("/", content=query).raise_for_status()
 
 
-def start(binary: Path = ROOT / "target/debug/orrery") -> None:
+def start(binary: Path = ROOT / "target/debug/orrery", extra: dict[str, str] | None = None) -> None:
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     BLOBS.mkdir(exist_ok=True)
     pid_file = DIRECTORY / "server.pid"
@@ -142,24 +211,13 @@ def start(binary: Path = ROOT / "target/debug/orrery") -> None:
             child = subprocess.Popen(
                 [str(binary), "--role", "all"],
                 cwd=ROOT,
-                env=server_environment(),
+                env={**server_environment(), **(extra or {})},
                 stdout=log,
                 stderr=log,
                 start_new_session=True,
             )
         pid_file.write_text(str(child.pid))
-        with httpx.Client(trust_env=False) as client:
-            for _ in range(240):
-                if child.poll() is not None:
-                    raise RuntimeError("orrery exited; read target/real-llm/stack/server.log")
-                try:
-                    if client.get(ENDPOINT + "/readyz").status_code == 200:
-                        break
-                except httpx.HTTPError:
-                    pass
-                time.sleep(0.25)
-            else:
-                raise RuntimeError("orrery readiness deadline exceeded")
+        _wait_ready(child, ENDPOINT)
         _probe_user()
         (DIRECTORY / "stack.json").write_text(
             json.dumps({"project": PROJECT, "pid": child.pid, "endpoint": ENDPOINT}) + "\n"
@@ -167,6 +225,13 @@ def start(binary: Path = ROOT / "target/debug/orrery") -> None:
     except BaseException:
         stop()
         raise
+
+
+def fresh(extra: dict[str, str] | None = None) -> None:
+    """A new stack with nothing from the last one: no volumes and no archive."""
+    stop()
+    shutil.rmtree(BLOBS, ignore_errors=True)
+    start(extra=extra)
 
 
 def stop() -> None:
