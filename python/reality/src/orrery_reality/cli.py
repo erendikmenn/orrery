@@ -1,6 +1,7 @@
 """Commands for real traffic. Every model call goes through the budget ledger."""
 
 import argparse
+import dataclasses
 import json
 import sys
 import time
@@ -47,6 +48,7 @@ def main() -> int:
     pilot.add_argument("--scenario", default="fix-calc", choices=sorted(SCENARIOS))
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
+    resend.add_argument("--drop-cost", action="store_true", help="let orrery price the run")
     args = parser.parse_args()
     if args.command == "up":
         stack.start()
@@ -63,7 +65,7 @@ def main() -> int:
         if args.command == "pilot":
             return _pilot(api, budget, args.tag, args.scenario)
         if args.command == "resend":
-            return _resend(api, args.run_id)
+            return _resend(api, args.run_id, args.drop_cost)
         run_id = args.run_id or f"{args.scenario}-{args.model}-{time.strftime('%Y%m%dT%H%M%S')}"
         _print(pipeline.run_once(args.model, SCENARIOS[args.scenario], run_id, api, budget))
         return 0
@@ -74,11 +76,14 @@ def main() -> int:
         api.close()
 
 
-def _resend(api: Orrery, run_id: str) -> int:
+def _resend(api: Orrery, run_id: str, drop_cost: bool) -> int:
     """Rerun the adapters and the checks on stored evidence, in a new directory."""
     source = STATE / "runs" / run_id
     run = transcript.from_json(json.loads((source / "record.json").read_text(encoding="utf-8")))
     facts = json.loads((source / "ground-truth.json").read_text(encoding="utf-8"))
+    if drop_cost:
+        run = dataclasses.replace(run, cost_usd=None)
+        facts["cost_usd"] = None
     workspace = api.workspace("reality-resend")
     projects = {name: name for name in ("langsmith", "otel")}
     for name in ("langsmith", "otel"):
