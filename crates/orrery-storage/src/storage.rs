@@ -170,6 +170,35 @@ pub struct StoredIdentity {
     pub dotted_order: Option<String>,
 }
 
+impl StoredIdentity {
+    /// The identity reads by run id show of each run in `identities`: the
+    /// one [`orrery_core::run::identity_preference`] selects (a run id
+    /// stored under conflicting identities is a producer error).
+    pub fn selected(identities: Vec<Self>) -> HashMap<RunId, Self> {
+        let rank = |stored: &Self| {
+            let id = stored.identity;
+            orrery_core::run::identity_preference(
+                id.project_id,
+                id.trace_id,
+                id.run_id,
+                id.start_time,
+                stored.has_start,
+                stored.last_received_at,
+            )
+        };
+        let mut found: HashMap<RunId, Self> = HashMap::new();
+        for stored in identities {
+            if found
+                .get(&stored.identity.run_id)
+                .is_none_or(|kept| rank(&stored) > rank(kept))
+            {
+                found.insert(stored.identity.run_id, stored);
+            }
+        }
+        found
+    }
+}
+
 /// Trace storage: run events, merged runs, traces, threads, stats and
 /// feedback.
 #[async_trait]

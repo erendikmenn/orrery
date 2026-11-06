@@ -115,10 +115,11 @@ Every event carries the run identity, and it is **immutable** for a run:
   producer error; orrery never merges across identities and logs it. The
   same happens when a deferred update without project is written to
   `default` while its create went to its project. Reads by run id (run
-  detail, LangSmith `GET /runs/{id}`) and trace reads then all show the
-  same row: the one that holds the run's start, else the most recently
-  changed one. Project-scoped lists (runs queries, statistics) show each
-  project's row in that project.
+  detail, LangSmith `GET /runs/{id}`, a `POST /runs/query` by `id` without
+  `session`) and trace reads then all show the same row: the one that holds
+  the run's start, else the most recently changed one. Project-scoped lists
+  (runs queries with `session`, statistics) show each project's row in that
+  project.
 
 ### 3.2 Other identifiers
 

@@ -16,8 +16,10 @@ mod support;
 
 use axum::http::{Method, StatusCode};
 use orrery_core::feedback::{NewFeedback, Score};
-use orrery_core::ids::{FeedbackId, RunId};
-use orrery_storage::Storage as _;
+use orrery_core::ids::{EventId, FeedbackId, RequestId, RunId, TraceId};
+use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity};
+use orrery_core::time::Timestamp;
+use orrery_storage::{Storage as _, WriteBatch};
 use serde_json::{Value, json};
 use support::{Fixture, ago, request, send};
 
@@ -985,5 +987,93 @@ async fn payload_reads_wait_for_room_in_the_read_budget() {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     }
     assert_eq!(state.read_budget().available(), 1 << 20);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_query_by_id_shows_the_same_identity_as_a_read_by_id() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = RunId::new_v7();
+    let start = ago(30);
+    // The create, and a producer's conflicting identity in another project.
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::root_run(run, start, "identity-first", "first", "llm")]}),
+    )
+    .await;
+    let projects = f.pg.meta.projects();
+    let winner = projects
+        .get_by_name(&f.scope, "identity-first")
+        .await
+        .unwrap()
+        .unwrap();
+    let loser = projects
+        .get_or_create(&f.scope, "identity-second")
+        .await
+        .unwrap();
+    let request_id = RequestId::new_v7();
+    let conflict = RunEvent {
+        event_time: start,
+        identity: RunIdentity {
+            workspace_id: f.scope.workspace_id(),
+            project_id: loser.id,
+            trace_id: TraceId::from_uuid(run.as_uuid()),
+            run_id: run,
+            start_time: ago(40),
+        },
+        event_id: EventId::derive(request_id, 0),
+        seq: f.ch.storage.seq_clock().next(),
+        kind: EventKind::Update,
+        received_at: Timestamp::now(),
+        source: EventSource::Langsmith,
+        request_id,
+        fields: RunFields {
+            name: Some("second".to_owned()),
+            ..RunFields::default()
+        },
+    };
+    f.ch.storage
+        .write(WriteBatch::of_events(f.scope, vec![conflict]))
+        .await
+        .unwrap();
+    let stored = f.ch.storage.run_identities(&f.scope, &[run]).await.unwrap();
+    assert_eq!(stored.len(), 2, "{stored:?}");
+
+    let read = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/langsmith/runs/{run}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(read.body["session_id"], json!(winner.id));
+    let query = |body: serde_json::Value| {
+        send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/runs/query",
+                Some(&f.key),
+                Some(&body),
+            ),
+        )
+    };
+    let by_id = query(json!({"id": [run]})).await;
+    assert_eq!(by_id.status, StatusCode::OK, "{}", by_id.body);
+    let runs = by_id.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["session_id"], json!(winner.id));
+    assert_eq!(runs[0]["name"], "first");
+
+    // A project-scoped query still shows each project's row in it.
+    let scoped = query(json!({"session": [loser.id], "id": [run]})).await;
+    let runs = scoped.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["session_id"], json!(loser.id));
     f.drop().await;
 }

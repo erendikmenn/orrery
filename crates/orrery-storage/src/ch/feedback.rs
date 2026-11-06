@@ -37,7 +37,7 @@ use super::rows::FeedbackRow;
 use super::sql::{Params, SearchScope, Value, operator};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
-use crate::storage::{FeedbackWrite, RunLocation, Storage as _, WriteBatch};
+use crate::storage::{FeedbackWrite, RunLocation, Storage as _, StoredIdentity, WriteBatch};
 
 /// The most entries one create may hold.
 pub(crate) const MAX_FEEDBACK_PER_CREATE: usize = 1_000;
@@ -277,35 +277,6 @@ fn newest(rows: &mut Vec<Feedback>) -> Option<Feedback> {
     Some(rows.swap_remove(position))
 }
 
-/// Where each stored run of `identities` is, preferring an identity with
-/// a start (a run id stored under conflicting identities is a producer
-/// error).
-fn locations(
-    identities: Vec<crate::storage::StoredIdentity>,
-) -> HashMap<RunId, crate::storage::StoredIdentity> {
-    let rank = |stored: &crate::storage::StoredIdentity| {
-        let id = stored.identity;
-        orrery_core::run::identity_preference(
-            id.project_id,
-            id.trace_id,
-            id.run_id,
-            id.start_time,
-            stored.has_start,
-            stored.last_received_at,
-        )
-    };
-    let mut found: HashMap<RunId, crate::storage::StoredIdentity> = HashMap::new();
-    for stored in identities {
-        if found
-            .get(&stored.identity.run_id)
-            .is_none_or(|kept| rank(&stored) > rank(kept))
-        {
-            found.insert(stored.identity.run_id, stored);
-        }
-    }
-    found
-}
-
 /// Of every stored version of one id, the row a create continues: the
 /// newest row among the filings whose newest version is live, else the first
 /// retained row by `created_at`, version and filing.
@@ -421,7 +392,7 @@ impl ClickHouseStorage {
         if runs.is_empty() {
             return Ok(());
         }
-        let found = locations(self.run_identities(scope, &runs).await?);
+        let found = StoredIdentity::selected(self.run_identities(scope, &runs).await?);
         for entry in feedback.iter_mut().filter(|f| f.project_id.is_none()) {
             entry.project_id = entry
                 .run_id
@@ -493,7 +464,7 @@ impl ClickHouseStorage {
             })
             .filter_map(|e| e.run_id)
             .collect();
-        let found = locations(self.run_identities(scope, &runs).await?);
+        let found = StoredIdentity::selected(self.run_identities(scope, &runs).await?);
         let now = Timestamp::now();
         let block = self
             .seq_clock()

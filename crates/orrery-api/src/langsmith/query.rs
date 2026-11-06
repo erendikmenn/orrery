@@ -33,11 +33,11 @@ use orrery_core::filter::{
 };
 use orrery_core::ids::{ExampleId, ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::query::{
-    MAX_QUERY_PROJECTS, RunQuery, RunSort, SortDirection, SortField, TimeRange,
+    MAX_QUERY_PROJECTS, RunPage, RunQuery, RunSort, SortDirection, SortField, TimeRange,
 };
 use orrery_core::run::{RunDetail, RunSummary};
 use orrery_core::time::Timestamp;
-use orrery_storage::{MAX_TRACE_LOOKUP, RunKey, StorageError};
+use orrery_storage::{MAX_TRACE_LOOKUP, RunKey, StorageError, StoredIdentity};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -423,6 +423,51 @@ async fn runs_query(
     Ok(Some(query))
 }
 
+/// The identity each run the body names by id reads as, when the query is
+/// not scoped to projects: those show each project's row in it, a read by id
+/// shows one row (`docs/contracts/data-model.md` section 3.1).
+async fn selected_identities(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    body: &RunsQueryBody,
+) -> Result<Option<HashMap<RunId, StoredIdentity>>, LangSmithError> {
+    let (Some(ids), true) = (&body.id, body.session.is_none()) else {
+        return Ok(None);
+    };
+    let stored = state
+        .storage()
+        .run_identities(scope, &ids.clone().into_vec())
+        .await
+        .map_err(|e| store_error(&e))?;
+    Ok(Some(StoredIdentity::selected(stored)))
+}
+
+/// A page of `query`, without the rows of runs stored under conflicting
+/// identities that are not the selected one: a page never shows another
+/// identity's row (with the rollup of the selected one) next to it.
+async fn selected_page(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    query: &RunQuery,
+    selected: Option<&HashMap<RunId, StoredIdentity>>,
+) -> Result<RunPage, LangSmithError> {
+    let mut page = state
+        .storage()
+        .query_runs(scope, query)
+        .await
+        .map_err(|e| store_error(&e))?;
+    if let Some(selected) = selected {
+        page.items.retain(|run| {
+            selected.get(&run.id).is_none_or(|stored| {
+                let identity = stored.identity;
+                (identity.project_id, identity.trace_id, identity.start_time)
+                    == (run.project_id, run.trace_id, run.start_time)
+            })
+        });
+    }
+    Ok(page)
+}
+
 /// The derived `dotted_order` of the page's runs that store none.
 async fn derived_orders(
     state: &AppState,
@@ -490,10 +535,8 @@ pub async fn query(
         return Ok(Json(json!({"runs": [], "cursors": {"next": null}})).into_response());
     };
     let storage = state.storage();
-    let mut page = storage
-        .query_runs(&scope, &query)
-        .await
-        .map_err(|e| store_error(&e))?;
+    let selected = selected_identities(&state, &scope, &body).await?;
+    let mut page = selected_page(&state, &scope, &query, selected.as_ref()).await?;
 
     let mut details: HashMap<RunId, RunDetail> = HashMap::new();
     // What the page's payloads take while it is assembled, reserved
@@ -546,10 +589,7 @@ pub async fn query(
             .ok_or_else(read_busy)?;
         if kept < page.items.len() {
             query.limit = u32::try_from(kept).unwrap_or(MAX_PAGE);
-            page = storage
-                .query_runs(&scope, &query)
-                .await
-                .map_err(|e| store_error(&e))?;
+            page = selected_page(&state, &scope, &query, selected.as_ref()).await?;
         }
     }
     let orders = if selection.wants("dotted_order") {
