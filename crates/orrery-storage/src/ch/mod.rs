@@ -81,10 +81,17 @@ pub struct ClickHouseConfig {
 /// server's memory from every tenant's reads and inserts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadLimits {
-    /// Client deadline for a read, including queueing and all backend calls.
-    /// Independent of the server execution limit; a paused server cannot
-    /// enforce its own query timeout.
+    /// Client deadline for a read of a few runs or of a page, including
+    /// queueing and all backend calls. Independent of the server execution
+    /// limit; a paused server cannot enforce its own query timeout.
     pub deadline: Duration,
+    /// Client deadline for an aggregate over a whole range (statistics,
+    /// totals, experiment aggregates, rule scans). Their cost grows with
+    /// the range, and they run again unchanged on a retry, so a deadline
+    /// they can only exceed would fail them forever on a large project; a
+    /// store that stops answering still fails them after about
+    /// [`ReadLimits::deadline`] twice.
+    pub aggregate_deadline: Duration,
     /// The most memory one query may use (`max_memory_usage`); grouping
     /// spills to disk past half of it (`max_bytes_before_external_group_by`)
     /// before the query fails.
@@ -108,6 +115,7 @@ impl Default for ReadLimits {
     fn default() -> Self {
         Self {
             deadline: Duration::from_secs(3),
+            aggregate_deadline: Duration::from_secs(36),
             max_query_memory: 4 * 1024 * 1024 * 1024,
             heavy_concurrency: 4,
             final_merge_rows: 300_000,
@@ -136,8 +144,13 @@ impl ClickHouseConfig {
 /// sequence clock.
 #[derive(Clone)]
 pub struct ClickHouseStorage {
-    /// Client bound to the orrery database.
+    /// Client bound to the orrery database for reads: read-only, so
+    /// ClickHouse cancels a query whose connection closes
+    /// (`cancel_http_readonly_queries_on_client_close` needs that), with the
+    /// execution limit of the reads this handle runs.
     client: Client,
+    /// Client bound to the orrery database for inserts and migrations.
+    writes: Client,
     config: Arc<ClickHouseConfig>,
     writer: Arc<EventWriter>,
     seq: Arc<SeqClock>,
@@ -175,10 +188,22 @@ impl ClickHouseStorage {
                 ),
             ));
         }
-        let client = base_client(&config).with_database(config.database.clone());
-        let writer = EventWriter::start(client.clone(), config.writer.clone());
+        let inserts = base_client(&config).with_database(config.database.clone());
+        let writer = EventWriter::start(inserts.clone(), config.writer.clone());
+        let client = inserts
+            .clone()
+            .with_setting("readonly", "2")
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1")
+            .with_setting(
+                "max_execution_time",
+                seconds(server_limit(
+                    config.reads.deadline.min(execution_limit(&config)),
+                    config.query_timeout,
+                )),
+            );
         Ok(Self {
             client,
+            writes: inserts,
             heavy: Arc::new(tokio::sync::Semaphore::new(
                 config.reads.heavy_concurrency.max(1),
             )),
@@ -200,22 +225,78 @@ impl ClickHouseStorage {
         Arc::clone(&self.heavy).acquire_owned().await.ok()
     }
 
-    /// Runs a heavy read when it gets a turn, within the read deadline
-    /// (the wait for a turn included).
-    async fn heavy<T>(
+    /// A handle whose reads the server stops after `limit`.
+    fn limited(&self, limit: Duration) -> Self {
+        let mut handle = self.clone();
+        handle.client = self
+            .client
+            .clone()
+            .with_setting("max_execution_time", seconds(limit));
+        handle
+    }
+
+    /// Runs a heavy read when it gets a turn, within the deadline of
+    /// `class` (the wait for a turn included). The turn is the process's
+    /// bound on heavy queries in ClickHouse, so it must last as long as the
+    /// query: the server is told to stop the read before the client stops
+    /// waiting, and a read given up on keeps its turn while the server
+    /// notices the closed connection. An aggregate fails sooner when the
+    /// store stops answering altogether ([`Self::stalled`]).
+    async fn heavy<T, F, Fut>(
         &self,
         operation: &'static str,
-        read: impl std::future::Future<Output = Result<T, StorageError>>,
-    ) -> Result<T, StorageError> {
-        self.bounded(operation, async {
-            let _turn = self
-                .heavy
-                .acquire()
+        class: HeavyRead,
+        read: F,
+    ) -> Result<T, StorageError>
+    where
+        F: FnOnce(Self) -> Fut,
+        Fut: std::future::Future<Output = Result<T, StorageError>>,
+    {
+        let limit = match class {
+            HeavyRead::Page => self.config.reads.deadline,
+            HeavyRead::Aggregate => self.config.reads.aggregate_deadline,
+        }
+        .min(execution_limit(&self.config));
+        let started = std::time::Instant::now();
+        let result = async {
+            let turn = tokio::time::timeout(limit, Arc::clone(&self.heavy).acquire_owned())
                 .await
+                .map_err(|_| no_answer(limit))?
                 .map_err(|_| StorageError::ShuttingDown)?;
-            read.await
-        })
-        .await
+            let left = limit.saturating_sub(started.elapsed());
+            let read = read(self.limited(server_limit(left, self.config.query_timeout)));
+            let answered = tokio::select! {
+                answered = tokio::time::timeout(left, read) => answered.ok(),
+                () = self.stalled(class) => None,
+            };
+            answered.unwrap_or_else(|| {
+                tokio::spawn(async move {
+                    tokio::time::sleep(CANCELLATION_GRACE).await;
+                    drop(turn);
+                });
+                Err(no_answer(limit))
+            })
+        }
+        .await;
+        record(operation, &result, started);
+        result
+    }
+
+    /// Ends when the store stops answering during an aggregate (a page has
+    /// a deadline as short as this check): its deadline is for slow work,
+    /// not for a store that takes no calls.
+    async fn stalled(&self, class: HeavyRead) {
+        if class == HeavyRead::Page {
+            return std::future::pending().await;
+        }
+        let period = self.config.reads.deadline.max(MIN_LIVENESS_PERIOD);
+        loop {
+            tokio::time::sleep(period).await;
+            let ping = self.client.query("SELECT 1").fetch_one::<u8>();
+            if !matches!(tokio::time::timeout(period, ping).await, Ok(Ok(_))) {
+                return;
+            }
+        }
     }
 
     /// Runs a read within both the explicit client deadline and the
@@ -226,21 +307,31 @@ impl ClickHouseStorage {
         operation: &'static str,
         read: impl std::future::Future<Output = Result<T, StorageError>>,
     ) -> impl std::future::Future<Output = Result<T, StorageError>> {
-        let execution = self.config.query_timeout + self.config.query_timeout / 5;
-        self.timed(operation, self.config.reads.deadline.min(execution), read)
-    }
-
-    /// Feedback mutations retain their existing operation deadline.
-    fn mutation<T>(
-        &self,
-        operation: &'static str,
-        write: impl std::future::Future<Output = Result<T, StorageError>>,
-    ) -> impl std::future::Future<Output = Result<T, StorageError>> {
         self.timed(
             operation,
-            self.config.query_timeout + self.config.query_timeout / 5,
-            write,
+            self.config
+                .reads
+                .deadline
+                .min(execution_limit(&self.config)),
+            read,
         )
+    }
+
+    /// Feedback mutations, and the reads that prepare them, have the
+    /// server execution limit plus 20 %. Like a write, they are not user
+    /// reads: failing one fails a write that may be healthy.
+    async fn mutation<T, F, Fut>(
+        &self,
+        operation: &'static str,
+        write: F,
+    ) -> Result<T, StorageError>
+    where
+        F: FnOnce(Self) -> Fut,
+        Fut: std::future::Future<Output = Result<T, StorageError>>,
+    {
+        let store = self.limited(self.config.query_timeout);
+        self.timed(operation, execution_limit(&self.config), write(store))
+            .await
     }
 
     async fn timed<T>(
@@ -250,17 +341,10 @@ impl ClickHouseStorage {
         read: impl std::future::Future<Output = Result<T, StorageError>>,
     ) -> Result<T, StorageError> {
         let started = std::time::Instant::now();
-        let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
-            Err(StorageError::Unavailable {
-                summary: "ClickHouse did not answer in time".to_owned(),
-                diagnostic: format!("no answer within {limit:?}"),
-            })
-        });
-        let outcome = match &result {
-            Ok(_) => "ok",
-            Err(err) => err.kind(),
-        };
-        metrics().store_query(operation, outcome, started.elapsed());
+        let result = tokio::time::timeout(limit, read)
+            .await
+            .unwrap_or_else(|_| Err(no_answer(limit)));
+        record(operation, &result, started);
         result
     }
 
@@ -277,12 +361,12 @@ impl ClickHouseStorage {
     ) -> Result<(), StorageError> {
         batch.check_scope()?;
         let client = if async_insert {
-            self.client
+            self.writes
                 .clone()
                 .with_setting("async_insert", "1")
                 .with_setting("wait_for_async_insert", "1")
         } else {
-            self.client.clone()
+            self.writes.clone()
         };
         writer::insert_with_retries(&client, &self.config.writer, &[batch]).await
     }
@@ -305,10 +389,10 @@ impl ClickHouseStorage {
     pub async fn migrate(&self) -> Result<MigrationReport, MigrationError> {
         let admin = admin_client(&self.config);
         migrations::create_database(&admin, &self.config.database).await?;
-        let report = migrations::migrate(&self.client).await?;
+        let report = migrations::migrate(&self.writes).await?;
         // Inserts cache table metadata for row validation; the schema may
         // have changed.
-        self.client.clear_cached_metadata().await;
+        self.writes.clear_cached_metadata().await;
         Ok(report)
     }
 }
@@ -350,8 +434,10 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &RunQuery,
     ) -> Result<RunPage, StorageError> {
-        self.heavy("query_runs", self.query_runs_page(scope, query))
-            .await
+        self.heavy("query_runs", HeavyRead::Page, |store| async move {
+            store.query_runs_page(scope, query).await
+        })
+        .await
     }
 
     async fn changed_runs(
@@ -359,8 +445,10 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError> {
-        self.heavy("changed_runs", self.query_changed_runs(scope, query))
-            .await
+        self.heavy("changed_runs", HeavyRead::Aggregate, |store| async move {
+            store.query_changed_runs(scope, query).await
+        })
+        .await
     }
 
     async fn query_threads(
@@ -369,10 +457,9 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &ThreadQuery,
     ) -> Result<ThreadPage, StorageError> {
-        self.heavy(
-            "query_threads",
-            self.query_thread_page(scope, project_id, query),
-        )
+        self.heavy("query_threads", HeavyRead::Page, |store| async move {
+            store.query_thread_page(scope, project_id, query).await
+        })
         .await
     }
 
@@ -383,10 +470,9 @@ impl Storage for ClickHouseStorage {
         thread_id: &str,
         query: &ThreadTurnsQuery,
     ) -> Result<Option<ThreadDetail>, StorageError> {
-        self.heavy(
-            "get_thread",
-            self.read_thread(scope, project_id, thread_id, query),
-        )
+        self.heavy("get_thread", HeavyRead::Page, |store| async move {
+            store.read_thread(scope, project_id, thread_id, query).await
+        })
         .await
     }
 
@@ -396,10 +482,9 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         query: &StatsQuery,
     ) -> Result<ProjectStats, StorageError> {
-        self.heavy(
-            "project_stats",
-            self.read_project_stats(scope, project_id, query),
-        )
+        self.heavy("project_stats", HeavyRead::Aggregate, |store| async move {
+            store.read_project_stats(scope, project_id, query).await
+        })
         .await
     }
 
@@ -410,10 +495,11 @@ impl Storage for ClickHouseStorage {
         range: &TimeRange,
         root_only: bool,
     ) -> Result<StatsBucket, StorageError> {
-        self.heavy(
-            "project_totals",
-            self.read_project_totals(scope, project_id, range, root_only),
-        )
+        self.heavy("project_totals", HeavyRead::Aggregate, |store| async move {
+            store
+                .read_project_totals(scope, project_id, range, root_only)
+                .await
+        })
         .await
     }
 
@@ -456,6 +542,21 @@ impl Storage for ClickHouseStorage {
             .await
     }
 
+    async fn ingest_identities(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<StoredIdentity>, StorageError> {
+        let limit = self.config.query_timeout;
+        let store = self.limited(server_limit(limit, limit));
+        self.timed(
+            "ingest_identities",
+            limit,
+            store.read_identities(scope, run_ids),
+        )
+        .await
+    }
+
     async fn referenced_attachment_keys(
         &self,
         scope: &WorkspaceScope,
@@ -474,8 +575,10 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         entries: Vec<NewFeedback>,
     ) -> Result<Vec<Feedback>, StorageError> {
-        self.mutation("create_feedback", self.create_feedback_rows(scope, entries))
-            .await
+        self.mutation("create_feedback", |store| async move {
+            store.create_feedback_rows(scope, entries).await
+        })
+        .await
     }
 
     async fn prepare_feedback(
@@ -483,10 +586,9 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         entries: Vec<NewFeedback>,
     ) -> Result<Vec<Feedback>, StorageError> {
-        self.bounded(
-            "prepare_feedback",
-            self.prepare_feedback_rows(scope, entries),
-        )
+        self.mutation("prepare_feedback", |store| async move {
+            store.prepare_feedback_rows(scope, entries).await
+        })
         .await
     }
 
@@ -497,10 +599,11 @@ impl Storage for ClickHouseStorage {
         change: &FeedbackChange,
         stamp: Option<FeedbackStamp>,
     ) -> Result<Vec<FeedbackWrite>, StorageError> {
-        self.bounded(
-            "prepare_feedback_change",
-            self.prepare_feedback_row_change(scope, id, change, stamp),
-        )
+        self.mutation("prepare_feedback_change", |store| async move {
+            store
+                .prepare_feedback_row_change(scope, id, change, stamp)
+                .await
+        })
         .await
     }
 
@@ -519,8 +622,10 @@ impl Storage for ClickHouseStorage {
         id: FeedbackId,
         update: &FeedbackUpdate,
     ) -> Result<Option<Feedback>, StorageError> {
-        self.mutation("update_feedback", self.patch_feedback(scope, id, update))
-            .await
+        self.mutation("update_feedback", |store| async move {
+            store.patch_feedback(scope, id, update).await
+        })
+        .await
     }
 
     async fn delete_feedback(
@@ -528,8 +633,10 @@ impl Storage for ClickHouseStorage {
         scope: &WorkspaceScope,
         id: FeedbackId,
     ) -> Result<bool, StorageError> {
-        self.mutation("delete_feedback", self.remove_feedback(scope, id))
-            .await
+        self.mutation("delete_feedback", |store| async move {
+            store.remove_feedback(scope, id).await
+        })
+        .await
     }
 
     async fn list_feedback(
@@ -566,7 +673,12 @@ impl Storage for ClickHouseStorage {
     ) -> Result<ProjectFeedbackStats, StorageError> {
         self.heavy(
             "project_feedback_stats",
-            self.read_project_feedback_stats(scope, project_id, range),
+            HeavyRead::Aggregate,
+            |store| async move {
+                store
+                    .read_project_feedback_stats(scope, project_id, range)
+                    .await
+            },
         )
         .await
     }
@@ -578,7 +690,8 @@ impl Storage for ClickHouseStorage {
     ) -> Result<HashMap<ProjectId, ExperimentAggregates>, StorageError> {
         self.heavy(
             "experiment_aggregates",
-            self.read_experiment_aggregates(scope, query),
+            HeavyRead::Aggregate,
+            |store| async move { store.read_experiment_aggregates(scope, query).await },
         )
         .await
     }
@@ -606,6 +719,58 @@ impl Storage for ClickHouseStorage {
     async fn shutdown(&self) -> usize {
         self.writer.shutdown().await
     }
+}
+
+/// How long a read given up on keeps its heavy-read turn: ClickHouse
+/// notices a closed connection at its next progress report.
+const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
+
+/// The shortest time between, and for, the liveness checks of an aggregate.
+const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);
+
+/// The deadline of a heavy read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeavyRead {
+    /// A page of runs or threads: [`ReadLimits::deadline`].
+    Page,
+    /// An aggregate over a range: [`ReadLimits::aggregate_deadline`].
+    Aggregate,
+}
+
+/// The server execution limit plus 20 %, the most a client waits.
+fn execution_limit(config: &ClickHouseConfig) -> Duration {
+    config.query_timeout + config.query_timeout / 5
+}
+
+/// The execution limit of a read that a client waits `left` for: the
+/// server ends it, with its own error, before the client gives up on it.
+fn server_limit(left: Duration, query_timeout: Duration) -> Duration {
+    left.saturating_sub(left / 10).min(query_timeout)
+}
+
+/// `limit` as the `max_execution_time` setting; 0 would mean no limit.
+fn seconds(limit: Duration) -> String {
+    format!("{:.3}", limit.as_secs_f64().max(0.001))
+}
+
+fn no_answer(limit: Duration) -> StorageError {
+    StorageError::Unavailable {
+        summary: "ClickHouse did not answer in time".to_owned(),
+        diagnostic: format!("no answer within {limit:?}"),
+    }
+}
+
+/// Records how a query went since `started`.
+fn record<T>(
+    operation: &'static str,
+    result: &Result<T, StorageError>,
+    started: std::time::Instant,
+) {
+    let outcome = match result {
+        Ok(_) => "ok",
+        Err(err) => err.kind(),
+    };
+    metrics().store_query(operation, outcome, started.elapsed());
 }
 
 /// A client of the server's `default` database, for statements on whole
@@ -801,6 +966,56 @@ mod tests {
         );
         storage.shutdown().await;
         held.abort();
+    }
+
+    #[tokio::test]
+    async fn aggregates_fail_soon_after_a_store_stops_answering() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                sockets.push(socket);
+            }
+        });
+        let mut config = ClickHouseConfig::local();
+        config.url = format!("http://{addr}");
+        config.reads.deadline = Duration::from_millis(100);
+        let storage = ClickHouseStorage::new(config).unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(orrery_core::ids::WorkspaceId::new_v7());
+        let range = TimeRange {
+            from: Timestamp::from_micros(0),
+            to: Timestamp::from_micros(1_000_000),
+        };
+        // Far from its own 36 s deadline: only the liveness check ends it.
+        let read = tokio::time::timeout(
+            Duration::from_secs(3),
+            storage.project_totals(&scope, ProjectId::new_v7(), &range, true),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(read, Err(StorageError::Unavailable { .. })),
+            "{read:?}"
+        );
+        storage.shutdown().await;
+        held.abort();
+    }
+
+    #[test]
+    fn the_server_stops_a_read_before_its_client_does() {
+        let left = Duration::from_secs(3);
+        assert_eq!(
+            server_limit(left, Duration::from_secs(30)),
+            Duration::from_millis(2_700)
+        );
+        assert_eq!(
+            server_limit(Duration::from_secs(36), Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(seconds(Duration::from_millis(2_700)), "2.700");
+        assert_eq!(seconds(Duration::ZERO), "0.001");
     }
 
     #[tokio::test]

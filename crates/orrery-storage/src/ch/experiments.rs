@@ -671,7 +671,11 @@ impl ClickHouseStorage {
     ) -> Result<ComparisonPage, StorageError> {
         query.validate()?;
         let keys = self
-            .heavy("compare_experiments", self.comparison_keys(scope, query))
+            .heavy(
+                "compare_experiments",
+                super::HeavyRead::Aggregate,
+                |store| async move { store.comparison_keys(scope, query).await },
+            )
             .await?;
         self.bounded(
             "compare_experiment_runs",

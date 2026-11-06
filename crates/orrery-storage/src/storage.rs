@@ -345,6 +345,15 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         run_ids: &[RunId],
     ) -> Result<Vec<StoredIdentity>, StorageError>;
 
+    /// [`Storage::run_identities`] for a write: a request being
+    /// acknowledged waits as long as for its writes, not the user-read
+    /// deadline, which would turn a busy store into failed ingest.
+    async fn ingest_identities(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<StoredIdentity>, StorageError>;
+
     /// Which of `keys`, blob keys of attachments of the runs `run_ids` of
     /// the workspace (at most 10,000 of each), a stored attachment row
     /// points to, in any of its versions: the orphaned-blob sweep deletes

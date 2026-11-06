@@ -464,7 +464,7 @@ impl ClickHouseStorage {
             })
             .filter_map(|e| e.run_id)
             .collect();
-        let found = StoredIdentity::selected(self.run_identities(scope, &runs).await?);
+        let found = StoredIdentity::selected(self.read_identities(scope, &runs).await?);
         let now = Timestamp::now();
         let block = self
             .seq_clock()

@@ -530,7 +530,7 @@ impl Inner {
             || self
                 .stores
                 .storage
-                .run_identities(scope, &[run_id])
+                .ingest_identities(scope, &[run_id])
                 .await?
                 .iter()
                 .any(|s| s.has_start);

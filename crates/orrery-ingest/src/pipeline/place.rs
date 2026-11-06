@@ -187,7 +187,7 @@ impl Inner {
         run_ids.dedup();
         let mut found: HashMap<RunId, StoredIdentity> = HashMap::new();
         for chunk in run_ids.chunks(LOOKUP_CHUNK) {
-            for stored in self.stores.storage.run_identities(scope, chunk).await? {
+            for stored in self.stores.storage.ingest_identities(scope, chunk).await? {
                 let run_id = stored.identity.run_id;
                 let better = found
                     .get(&run_id)
