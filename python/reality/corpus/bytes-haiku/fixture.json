@@ -1,0 +1,34 @@
+{
+ "bytes": {
+  "langsmith": 14077,
+  "otel": 5138
+ },
+ "channels": [
+  "langsmith",
+  "otel"
+ ],
+ "first_us": {
+  "langsmith": 1793974535533398,
+  "otel": 1793974535533398
+ },
+ "last_us": {
+  "langsmith": 1793974539345258,
+  "otel": 1793974539345258
+ },
+ "model": "claude-haiku-5-5",
+ "name": "bytes-haiku",
+ "requests": {
+  "langsmith": 1,
+  "otel": 1
+ },
+ "scenario": "shell-bytes",
+ "source_run": "compare-field-shell-bytes-claude-haiku-5-5-1",
+ "traces": {
+  "langsmith": [
+   "01a1b137-056d-744d-b3df-db10f1c7ce03"
+  ],
+  "otel": [
+   "6ad8a61d-a067-8c2b-179f-9a8d85df70b0"
+  ]
+ }
+}

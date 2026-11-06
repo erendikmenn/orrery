@@ -1,0 +1,36 @@
+{
+ "queries": {
+  "all": 2,
+  "failed": 0,
+  "model_runs": 0,
+  "roots": 0,
+  "search_scenario_word": 0
+ },
+ "runs": {
+  "1da3a5a1-fcec-64cd-c9e1-9527b0f77937": {
+   "completion_tokens": null,
+   "langsmith": "1b74c1756ac98b2691650251daa89aa95689094be7ce5a6f0f54c4bc0031bca5",
+   "name": "claude_code.tool.blocked_on_user",
+   "native": "6584b3ac19f59c70b00c35ebef13a89e93a9fbbf9e8b9ea99f2d8ea419464254",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": null
+  },
+  "4b2a45a6-d9c3-284a-c9e1-9527b0f77937": {
+   "completion_tokens": null,
+   "langsmith": "8b1f77c692c609611fe5c810b80748fab374b10e4bf4c0c5c4b32a36697903ba",
+   "name": "claude_code.llm_request",
+   "native": "d34bc80979249609b303658872ee7033853d53a1682bfc091e948d81ee825dfa",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": null
+  }
+ },
+ "stats": "c0afd85c6fd25e295d19e2adebdcde082895f1add2ef70c6d11ea491de842721",
+ "threads": "516b6e57ba8606a10f3d41ea1bf580804122c7e74695b1bb657efb629ad2f7bd",
+ "trees": "d245b74977231093d2dbb6dae18559f1cdcb0a823d23afe96aee168569b68a43"
+}

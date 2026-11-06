@@ -121,8 +121,8 @@ model was called. All 54 arrived byte for byte, all 54 read back equal in every 
 public API has, offloaded payloads included, and all 54 got the same oracle verdict at
 every layer. Source: `corpus/final/proof.json`.
 
-Eight fixtures from four real runs are committed in
-[`python/reality/corpus/`](../../python/reality/corpus/), 584 KB in all:
+Twenty-seven fixtures from twelve real runs are committed in
+[`python/reality/corpus/`](../../python/reality/corpus/), 821 KB in all:
 
 | Fixture | Channels | What it exercises |
 | --- | --- | --- |
@@ -130,12 +130,21 @@ Eight fixtures from four real runs are committed in
 | `fix-calc-haiku-zstd` | `langsmith` | The SDK's zstd shape, from the pilot |
 | `big-output-luna` | `langsmith`, `otel` | Offload, Turkish text, a failing tool |
 | `cannot-fix-terra` | `langsmith`, `otel` | A task the agent cannot finish |
+| `killed-haiku` | `langsmith`, `otel`, `native` | SIGKILL in a tool: open runs, and a trace with no root on OTel |
+| `killed-terra` | `langsmith`, `otel` | The same on Codex |
+| `session-haiku` | `langsmith`, `otel` | Several turns: one trace each, one thread |
+| `subagent-haiku` | `langsmith`, `otel`, `native` | A sub-agent nested under the tool that started it |
+| `family-haiku` | `langsmith`, `otel`, `native` | A real second process joining the parent's trace, and RL-012 |
+| `hostile-luna` | `langsmith`, `otel` | Prompt injection and markup inside a file, as data |
+| `bytes-haiku` | `langsmith`, `otel` | NUL and invalid UTF-8 in a tool's output |
+| `turkish-terra` | `langsmith`, `otel` | Turkish text end to end |
 
 A scrub replaces home paths, emails, session, account and message ids with text of the
 same length, so sizes and framing stay real. `just secrets` reports nothing on them, and a
-test decodes every body and looks for home paths and emails. On an empty stack all 8 read
-back exactly as recorded. A negative control changed one digit of a token count, and 7
-values of the read-back digest changed. They run in `just e2e` through
+test decodes every body and looks for home paths and emails. On an empty stack all 27 read
+back exactly as recorded (`corpus/verify.json`). A negative control on the first eight
+changed one digit of a token count, and 7 values of the read-back digest changed. They run
+in `just e2e` through
 `python/reality/tests/test_corpus.py`, at no model cost. Codex's native export is left out:
 it is large, and it names the tools and servers of the account that ran it.
 

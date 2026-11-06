@@ -1,0 +1,43 @@
+{
+ "bytes": {
+  "langsmith": 21643,
+  "native": 14238,
+  "otel": 9673
+ },
+ "channels": [
+  "langsmith",
+  "otel",
+  "native"
+ ],
+ "first_us": {
+  "langsmith": 1793975254165168,
+  "native": 1793975254739000,
+  "otel": 1793975254165168
+ },
+ "last_us": {
+  "langsmith": 1793975259882829,
+  "native": 1793975259881000,
+  "otel": 1793975259882829
+ },
+ "model": "claude-haiku-5-5",
+ "name": "subagent-haiku",
+ "requests": {
+  "langsmith": 1,
+  "native": 5,
+  "otel": 1
+ },
+ "scenario": "subagent",
+ "source_run": "compare-field-subagent-claude-haiku-5-5-1",
+ "traces": {
+  "langsmith": [
+   "01a1b141-fc95-7881-927a-6c4dde535b03"
+  ],
+  "native": [
+   "326a2256-6b31-f638-f14a-144769d3f3ad",
+   "420a7f7b-1711-872a-160b-398399a7da3e"
+  ],
+  "otel": [
+   "873e5d53-69ed-3c42-6e20-244ebe4439a5"
+  ]
+ }
+}

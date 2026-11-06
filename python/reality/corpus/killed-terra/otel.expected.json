@@ -1,0 +1,36 @@
+{
+ "queries": {
+  "all": 2,
+  "failed": 0,
+  "model_runs": 2,
+  "roots": 0,
+  "search_scenario_word": 1
+ },
+ "runs": {
+  "38362fcc-175c-76f3-1b97-e5281400a2a9": {
+   "completion_tokens": 40,
+   "langsmith": "2456430df1cc0aa23ba3a3da0d36d54e7c80fdf997eccfa38279d2f8cc81da62",
+   "name": "chat gpt-6.1-terra",
+   "native": "f81ade20f2d0f723e288346a625464759856b2337ed9bc593a7b04da41ad932f",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 18199,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.001375
+  },
+  "9c4239ec-2ef5-cb46-1b97-e5281400a2a9": {
+   "completion_tokens": 56,
+   "langsmith": "c8b17bccdc03f154dbb62b1674f78625a986e3ebd0e3abe147c58c7ba10a3f0c",
+   "name": "chat gpt-6.1-terra",
+   "native": "d03d3b1356159e6a3fc205e6c80be6c62fa95d8e879bdc8524273a8b8fe975d3",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 18086,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0020716
+  }
+ },
+ "stats": "262a4e993724ffb7e7983f135d8c792a102a920e8e39060c6d4f20dca73465cf",
+ "threads": "516b6e57ba8606a10f3d41ea1bf580804122c7e74695b1bb657efb629ad2f7bd",
+ "trees": "2365ced57966d34b9a8911c62e5cedf051461b3e69dab4e0685169b781a9b1ca"
+}

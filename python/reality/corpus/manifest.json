@@ -3,7 +3,15 @@
   "fix-calc-haiku",
   "big-output-luna",
   "cannot-fix-terra",
-  "fix-calc-haiku-zstd"
+  "fix-calc-haiku-zstd",
+  "killed-haiku",
+  "killed-terra",
+  "session-haiku",
+  "subagent-haiku",
+  "family-haiku",
+  "hostile-luna",
+  "bytes-haiku",
+  "turkish-terra"
  ],
- "source_tag": "final"
+ "source_tag": "field"
 }

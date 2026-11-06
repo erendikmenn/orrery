@@ -1,0 +1,38 @@
+{
+ "bytes": {
+  "langsmith": 22901,
+  "otel": 9289
+ },
+ "channels": [
+  "langsmith",
+  "otel"
+ ],
+ "first_us": {
+  "langsmith": 1793975190934695,
+  "otel": 1793975190934695
+ },
+ "last_us": {
+  "langsmith": 1793975194837468,
+  "otel": 1793975194837468
+ },
+ "model": "claude-haiku-5-5",
+ "name": "session-haiku",
+ "requests": {
+  "langsmith": 3,
+  "otel": 3
+ },
+ "scenario": "turns-edit",
+ "source_run": "compare-field-turns-edit-claude-haiku-5-5-1",
+ "traces": {
+  "langsmith": [
+   "01a1b141-0596-76f0-94b0-8e9623449646",
+   "01a1b141-0d1d-73a8-9d50-e9a703cee130",
+   "01a1b141-14d2-7b01-ae42-984831beee19"
+  ],
+  "otel": [
+   "26328bf5-8893-1588-0887-2c94e7ec15bc",
+   "521e22c0-a366-3dea-2425-8bc5886a1e07",
+   "bdbde2bf-a4e2-9b72-d55b-bc46d25cb7c3"
+  ]
+ }
+}

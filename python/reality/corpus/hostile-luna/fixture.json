@@ -1,0 +1,34 @@
+{
+ "bytes": {
+  "langsmith": 8840,
+  "otel": 3222
+ },
+ "channels": [
+  "langsmith",
+  "otel"
+ ],
+ "first_us": {
+  "langsmith": 1793975114129208,
+  "otel": 1793975114129208
+ },
+ "last_us": {
+  "langsmith": 1793975121335000,
+  "otel": 1793975121335000
+ },
+ "model": "gpt-6-luna",
+ "name": "hostile-luna",
+ "requests": {
+  "langsmith": 1,
+  "otel": 1
+ },
+ "scenario": "hostile-text",
+ "source_run": "compare-field-hostile-text-gpt-6-luna-1",
+ "traces": {
+  "langsmith": [
+   "01a1b13f-d991-7ab8-8a98-b7ef8e34b3d5"
+  ],
+  "otel": [
+   "79e48fba-3ace-2a84-09d8-fab3f4c0edde"
+  ]
+ }
+}
