@@ -47,9 +47,16 @@ pub fn parse(bytes: &[u8]) -> Result<Value, JsonError> {
 }
 
 thread_local! {
+    /// The rules a decoder on this thread follows: the newest of any
+    /// protocol, unless [`with_mapping_rules`] scopes a recorded version.
     static MAPPING: std::cell::Cell<u32> = const {
-        std::cell::Cell::new(crate::pipeline::MAPPING_RULES)
+        std::cell::Cell::new(crate::otlp::MAPPING_RULES)
     };
+}
+
+/// The mapping rules in force on this thread.
+pub(crate) fn mapping_rules() -> u32 {
+    MAPPING.with(std::cell::Cell::get)
 }
 
 fn number_policy() -> orrery_core::json::NumberPolicy {

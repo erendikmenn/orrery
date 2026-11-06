@@ -28,6 +28,7 @@ const METADATA_PREFIXES: &[(&str, Values)] = &[
     ("langfuse.observation.metadata.", Values::JsonText),
     ("langfuse.trace.metadata.", Values::JsonText),
     ("traceloop.association.properties.", Values::Raw),
+    ("ai.telemetry.metadata.", Values::Raw),
 ];
 
 /// Metadata sent as one JSON object (as text or as a key-value list), in
@@ -48,6 +49,9 @@ const TAG_ATTRIBUTES: &[&str] = &["langsmith.span.tags", "tag.tags", "langfuse.t
 pub fn metadata(attributes: &Attributes) -> Map<String, Json> {
     let mut metadata = Map::new();
     for (prefix, values) in METADATA_PREFIXES {
+        if *prefix == "ai.telemetry.metadata." && !super::messages::ai_sdk_rules() {
+            continue;
+        }
         for (key, value) in attributes.with_prefix(prefix) {
             if metadata.contains_key(key) {
                 continue;

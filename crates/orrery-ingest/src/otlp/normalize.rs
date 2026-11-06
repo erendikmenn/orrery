@@ -15,12 +15,12 @@
 
 use orrery_core::ids::{ExampleId, OtelSpanId, OtelTraceId, ProjectId, RunId, TraceId};
 use orrery_core::run::{
-    EventKind, OFFLOAD_PREVIEW_BYTES, Payload, RunFields, RunType, infer_otlp_run_type,
-    metadata_index, truncate_utf8,
+    EventKind, InferredRunType, OFFLOAD_PREVIEW_BYTES, Payload, RunFields, RunType,
+    infer_otlp_run_type, metadata_index, truncate_utf8,
 };
 use orrery_core::thread::{thread_id_from_metadata, thread_id_from_otel};
 use orrery_core::time::Timestamp;
-use orrery_core::usage::usage_from_otel_with;
+use orrery_core::usage::{ExtractedUsage, usage_from_otel_with};
 use serde_json::{Map, Value as Json};
 
 use super::messages::{self, EventView, parse_text};
@@ -47,6 +47,9 @@ const MODEL_ATTRIBUTES: &[&str] = &[
     "llm.model_name",
     "langfuse.observation.model.name",
 ];
+/// The Vercel AI SDK's model attributes, after [`MODEL_ATTRIBUTES`], on its
+/// model calls only: the operations around them name the model too.
+const AI_SDK_MODEL_ATTRIBUTES: &[&str] = &["ai.response.model", "ai.model.id"];
 /// The provider attributes, in order.
 const PROVIDER_ATTRIBUTES: &[&str] = &[
     "langsmith.metadata.ls_provider",
@@ -55,6 +58,8 @@ const PROVIDER_ATTRIBUTES: &[&str] = &[
     "llm.provider",
     "llm.system",
 ];
+/// The Vercel AI SDK's provider attribute, like [`AI_SDK_MODEL_ATTRIBUTES`].
+const AI_SDK_PROVIDER_ATTRIBUTES: &[&str] = &["ai.model.provider"];
 /// Invocation parameters as one JSON object, in order; otherwise the
 /// `gen_ai.request.*` attributes (without the model) are collected.
 const INVOCATION_ATTRIBUTES: &[&str] = &[
@@ -482,7 +487,8 @@ fn links_json(span: &Span) -> Option<String> {
 }
 
 /// The time of the first streamed token: Langfuse's completion start
-/// time, else the start plus the `gen_ai` time to first chunk.
+/// time, else the start plus the `gen_ai` time to first chunk, else plus the
+/// Vercel AI SDK's.
 fn first_token_time(attributes: &Attributes, start_time: Timestamp) -> Option<Timestamp> {
     if let Some(text) = attributes.str("langfuse.observation.completion_start_time") {
         // Langfuse sends it as JSON text (a quoted string).
@@ -494,9 +500,17 @@ fn first_token_time(attributes: &Attributes, start_time: Timestamp) -> Option<Ti
             return Some(time);
         }
     }
+    let ai_sdk_seconds = || {
+        messages::ai_sdk_rules()
+            .then(|| attributes.get("ai.response.msToFirstChunk"))
+            .flatten()
+            .and_then(Json::as_f64)
+            .map(|milliseconds| milliseconds / 1e3)
+    };
     let seconds = attributes
         .get("gen_ai.response.time_to_first_chunk")
         .and_then(Json::as_f64)
+        .or_else(ai_sdk_seconds)
         .filter(|s| s.is_finite() && *s >= 0.0 && *s < 1e9)?;
     #[allow(clippy::cast_possible_truncation)]
     let micros = (seconds * 1e6) as i64;
@@ -553,6 +567,56 @@ fn add_langsmith_metadata(
     }
 }
 
+/// The span's run type, and whether it is a model or tool call of the Vercel
+/// AI SDK, under the rules in force.
+fn span_run_type(attributes: &Attributes) -> (InferredRunType, bool) {
+    let ai_sdk = messages::ai_sdk_rules();
+    let inferred = infer_otlp_run_type(|name| {
+        (ai_sdk || name != "ai.operationId")
+            .then(|| attributes.str(name))
+            .flatten()
+    });
+    let call = ai_sdk
+        && attributes.str("ai.operationId").is_some()
+        && inferred.run_type != RunType::chain();
+    (inferred, call)
+}
+
+/// The span's model and provider.
+fn model_and_provider(
+    attributes: &Attributes,
+    ai_sdk_call: bool,
+) -> (Option<String>, Option<String>) {
+    let first = |names, ai_sdk_names| {
+        attributes
+            .first_str(names)
+            .or_else(|| {
+                ai_sdk_call
+                    .then(|| attributes.first_str(ai_sdk_names))
+                    .flatten()
+            })
+            .map(str::to_owned)
+    };
+    (
+        first(MODEL_ATTRIBUTES, AI_SDK_MODEL_ATTRIBUTES),
+        first(PROVIDER_ATTRIBUTES, AI_SDK_PROVIDER_ATTRIBUTES),
+    )
+}
+
+/// The span's usage. An embedding of the Vercel AI SDK reports its tokens,
+/// all of them input, in an attribute of its own.
+fn span_usage(attributes: &Attributes, ai_sdk_embedding: bool) -> ExtractedUsage {
+    usage_from_otel_with(
+        |name| match name {
+            "gen_ai.usage.input_tokens" if ai_sdk_embedding => attributes
+                .get(name)
+                .or_else(|| attributes.get("ai.usage.tokens")),
+            _ => attributes.get(name),
+        },
+        crate::json::count_policy(),
+    )
+}
+
 fn normalize_span(
     span: &Span,
     resource: &ResourceContext,
@@ -581,7 +645,7 @@ fn normalize_span(
         .map(|(name, attributes)| EventView { name, attributes })
         .collect();
 
-    let inferred = infer_otlp_run_type(|name| attributes.str(name));
+    let (inferred, ai_sdk_call) = span_run_type(&attributes);
     let name = attributes
         .first_str(NAME_ATTRIBUTES)
         .or_else(|| {
@@ -590,8 +654,7 @@ fn normalize_span(
                 .flatten()
         })
         .map_or_else(|| proto::text(&span.name).into_owned(), str::to_owned);
-    let model = attributes.first_str(MODEL_ATTRIBUTES).map(str::to_owned);
-    let provider = attributes.first_str(PROVIDER_ATTRIBUTES).map(str::to_owned);
+    let (model, provider) = model_and_provider(&attributes, ai_sdk_call);
 
     let mut metadata = metadata::metadata(&attributes);
     add_langsmith_metadata(
@@ -609,7 +672,10 @@ fn normalize_span(
     }
     extra.insert("metadata".to_owned(), Json::Object(metadata));
 
-    let usage = usage_from_otel_with(|name| attributes.get(name), crate::json::count_policy());
+    let usage = span_usage(
+        &attributes,
+        ai_sdk_call && inferred.run_type.as_str() == RunType::EMBEDDING,
+    );
     let fields = RunFields {
         name: Some(name),
         run_type: Some(RunType::new(inferred.run_type.as_str())),
