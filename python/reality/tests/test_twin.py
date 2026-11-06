@@ -92,7 +92,8 @@ def test_constants_come_from_the_fixture_files() -> None:
 
 
 def test_every_scenario_has_steps_and_an_oracle_plan() -> None:
-    assert set(twin.STEPS) == set(SCENARIOS) == set(twin.ORACLE_PLANS)
+    assert set(twin.STEPS) == set(SCENARIOS)
+    assert {scenario.mock_plan for scenario in SCENARIOS.values()} <= set(twin.ORACLE_PLANS)
     for name, steps in twin.STEPS.items():
         assert {step.tool for step in steps} <= set(SCENARIOS[name].tools)
 

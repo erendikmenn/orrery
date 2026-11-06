@@ -37,7 +37,7 @@ from orrery_e2e import otlp
 from orrery_oracle.model.canonical import Json
 
 from .budget import ROOT
-from .scenario import Scenario
+from .scenario import SCENARIOS, Scenario, Step
 
 E2E_TRACING = ROOT / "python/e2e/tests/test_langsmith_tracing.py"
 E2E_OTLP = ROOT / "python/e2e/tests/test_otlp.py"
@@ -66,20 +66,7 @@ E2E_TOOL_ERROR = "not found"
 LAB_TOOL_ERROR = "scripted lab tool failure"
 
 
-@dataclass(frozen=True)
-class Step:
-    """One tool the scenario's text asks for. A fixture has no model to choose them."""
-
-    tool: str
-    target: str
-    fails: bool = False
-
-
-STEPS = {
-    "fix-calc": (Step("Read", "calc.py"), Step("Edit", "calc.py"), Step("Write", "NOTES.txt")),
-    "cannot-fix": (Step("Read", "calc.py"),),
-    "big-output": (Step("Read", "wide.txt"), Step("Read", "missing.txt", fails=True)),
-}
+STEPS = {name: scenario.steps for name, scenario in SCENARIOS.items()}
 
 
 def tool_result(scenario: Scenario, step: Step) -> str:
@@ -193,8 +180,10 @@ class Generator:
 # The machine has three run slots, and its variants name what it can send: 0 plain,
 # 4 is 65,536 ASCII characters, 5 is 35,000 two-byte ones, 7 carries an error and 8
 # usage. Slot 0 is the root and carries the thread, as a session would.
+# A plan names what the generator can say about a piece of work: two model calls, a big
+# payload, or a root and a child that were posted and never ended.
 ORACLE_PLANS: dict[str, tuple[tuple[int, str, int], ...]] = {
-    "fix-calc": (
+    "two-calls": (
         (0, "post", 0),
         (1, "post", 8),
         (1, "end", 8),
@@ -210,8 +199,13 @@ ORACLE_PLANS: dict[str, tuple[tuple[int, str, int], ...]] = {
         (2, "end", 7),
         (0, "end", 5),
     ),
+    "open": (
+        (0, "post", 0),
+        (1, "post", 8),
+        (1, "end", 8),
+        (2, "post", 0),
+    ),
 }
-ORACLE_PLANS["cannot-fix"] = ORACLE_PLANS["fix-calc"]
 
 
 def oracle_actions(scenario: str, transport: str) -> list[dict[str, Json]]:
@@ -228,7 +222,7 @@ def oracle_actions(scenario: str, transport: str) -> list[dict[str, Json]]:
             "paired": False,
             "thread": slot == 0,
         }
-        for slot, kind, variant in ORACLE_PLANS[scenario]
+        for slot, kind, variant in ORACLE_PLANS[SCENARIOS[scenario].mock_plan]
     ]
 
 

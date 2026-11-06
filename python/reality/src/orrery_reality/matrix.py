@@ -30,7 +30,7 @@ from .twin import TWINS, Target, Twin
 MODELS = (HAIKU, LUNA, TERRA)
 COMPARE = STATE / "compare"
 # A word of every scenario's prompt, for the full-text ask at L9.
-SEARCH_TERM = {"fix-calc": "calc", "cannot-fix": "calc", "big-output": "missing"}
+SEARCH_TERM = {name: scenario.search_term for name, scenario in SCENARIOS.items()}
 # Text a scenario sent that has no business in a log line.
 LOG_MARKERS = ("calc.py", "wide.txt", "missing.txt")
 EVALUATOR_SOURCE = (

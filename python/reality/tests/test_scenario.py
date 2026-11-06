@@ -1,0 +1,46 @@
+"""The campaign's catalog says what it covers, and a scenario cannot lie about its own work."""
+
+from orrery_reality.scenario import CATALOG, SCENARIOS
+
+COVERED = {
+    "plain",
+    "files",
+    "shell",
+    "failure",
+    "killed",
+    "refusal",
+    "big",
+    "text",
+    "hostile",
+    "session",
+    "nested",
+    "parallel",
+}
+
+
+def test_the_catalog_covers_every_kind_of_work_with_at_least_thirty_scenarios() -> None:
+    assert len(SCENARIOS) >= 30
+    assert {scenario.category for scenario in SCENARIOS.values()} == COVERED
+
+
+def test_every_scenario_can_be_found_by_a_word_of_its_own_prompt() -> None:
+    for scenario in SCENARIOS.values():
+        assert scenario.search_term
+        assert scenario.search_term in scenario.prompt
+
+
+def test_a_scenario_that_cannot_write_expects_no_change() -> None:
+    for scenario in CATALOG:
+        if not scenario.writes:
+            assert scenario.expected_changes == {"added": [], "modified": [], "removed": []}
+
+
+def test_every_step_uses_a_tool_the_scenario_gives() -> None:
+    for scenario in SCENARIOS.values():
+        assert {step.tool for step in scenario.steps} <= set(scenario.tools)
+
+
+def test_the_shell_allowlist_has_no_way_around_the_sandbox() -> None:
+    for scenario in SCENARIOS.values():
+        assert not [rule for rule in scenario.allow if "rm" in rule or "curl" in rule]
+        assert "Bash(*)" not in scenario.allow
