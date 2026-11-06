@@ -7,7 +7,7 @@ import sys
 import time
 from typing import Any
 
-from . import evaluation, pipeline, stack, transcript
+from . import evaluation, frameworks, pipeline, stack, transcript
 from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
 from .orrery_api import Orrery
 from .scenario import SCENARIOS
@@ -48,6 +48,10 @@ def main() -> int:
     pilot.add_argument("--scenario", default="fix-calc", choices=sorted(SCENARIOS))
     evaluate = sub.add_parser("evaluate", help="the evaluator path through the chat bridge")
     evaluate.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
+    apps = sub.add_parser("frameworks", help="the lab's apps through the chat bridge")
+    apps.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
+    apps.add_argument("--apps", default=",".join(frameworks.APPS))
+    apps.add_argument("--models", default=",".join((HAIKU, LUNA, TERRA)))
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
     resend.add_argument("--drop-cost", action="store_true", help="let orrery price the run")
@@ -62,6 +66,12 @@ def main() -> int:
     if args.command == "budget":
         _print(budget.summary())
         return 0
+    if args.command == "frameworks":
+        report = frameworks.run(
+            args.tag, budget, tuple(args.apps.split(",")), tuple(args.models.split(","))
+        )
+        _print({key: report[key] for key in ("tag", "by_status", "cli_versions", "budget")})
+        return 0 if "failed" not in report["by_status"] else 1
     api = Orrery(stack.ENDPOINT)
     try:
         if args.command == "pilot":
