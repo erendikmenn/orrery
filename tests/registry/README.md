@@ -41,7 +41,7 @@ and `existing_coverage.priorities`.
 
 | Measure | Result |
 | --- | --- |
-| Named scenarios | 180: 171 exercised, 8 partly, 1 not exercised |
+| Named scenarios | 180: 170 exercised, 9 partly, 1 not exercised |
 | P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
@@ -174,10 +174,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,214** runner-discovered cases in
-the root test suites: 1,018 Rust, 3,181 pytest (including 2,420 in
+[existing-tests/](existing-tests/) records **4,215** runner-discovered cases in
+the root test suites: 1,018 Rust, 3,182 pytest (including 2,421 in
 `python/security`), 14 Node e2e and one UI test. The body review maps 3,566 tests
-and retains 648 with empty mappings. Linux adds one connection-limit case that a
+and retains 649 with empty mappings. Linux adds one connection-limit case that a
 macOS discovery never lists.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`

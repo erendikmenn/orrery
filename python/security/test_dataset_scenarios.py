@@ -129,7 +129,7 @@ def test_ds10_a_bulk_delete_across_two_datasets_is_one_version_each(stack: Stack
         assert stack.request(tenant, "GET", "/langsmith/examples/" + identifier).status_code == 404
 
 
-def test_ds12_too_many_splits_and_attachments_are_refused_and_base_is_a_split(stack: Stack) -> None:
+def test_ds12_too_many_splits_and_attachments_are_refused(stack: Stack) -> None:
     tenant = stack.tenants[0]
     dataset = new_dataset(stack, tenant)
     path = f"/api/v1/datasets/{dataset}/examples"
@@ -142,9 +142,6 @@ def test_ds12_too_many_splits_and_attachments_are_refused_and_base_is_a_split(st
     )
     assert refused.status_code == 400
     assert before == stack.snapshot()
-    named = stack.create(tenant, path, {"examples": [{"inputs": {}, "splits": ["base"]}]})
-    read = stack.request(tenant, "GET", "/langsmith/examples/" + named["example_ids"][0])
-    assert read.json()["metadata"]["dataset_split"] == ["base"]
     example = uid()
     parts = [
         (example, b"{}", "application/json"),
@@ -153,6 +150,22 @@ def test_ds12_too_many_splits_and_attachments_are_refused_and_base_is_a_split(st
     before = stack.snapshot()
     answer = stack.multipart(tenant, examples_path(dataset), parts)
     assert answer.status_code == 422
+    assert before == stack.snapshot()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="DS-12 finding, expires 2027-06-01: data-model.md says of split names 'none is `base`' "
+    "and both catalogs read that as a refusal; the product stores an explicit `base`",
+)
+def test_ds12_a_split_named_base_is_refused(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    path = f"/api/v1/datasets/{new_dataset(stack, tenant)}/examples"
+    before = stack.snapshot()
+    answer = stack.request(
+        tenant, "POST", path, body={"examples": [{"inputs": {}, "splits": ["base"]}]}
+    )
+    assert answer.status_code == 400
     assert before == stack.snapshot()
 
 
