@@ -64,6 +64,16 @@ def costs(http: httpx.Client, api: Process, tenant: Tenant, run_id: str) -> dict
     return {field: body.get(field) for field in ("prompt_cost", "completion_cost", "total_cost")}
 
 
+def compat_costs(
+    http: httpx.Client, ingest: Process, tenant: Tenant, run_id: str
+) -> dict[str, Any]:
+    """The LangSmith read, which belongs to the ingest role."""
+    read = http.get(f"{ingest.url}/langsmith/runs/{run_id}", headers=headers(tenant))
+    assert read.status_code == 200
+    body = read.json()
+    return {field: body.get(field) for field in ("prompt_cost", "completion_cost", "total_cost")}
+
+
 def send(http: httpx.Client, ingest: Process, tenant: Tenant, run: dict[str, Any]) -> None:
     response = http.post(ingest.url + "/langsmith/runs", json=run, headers=headers(tenant))
     assert response.status_code == 202
@@ -118,13 +128,14 @@ def test_cst011_co08_rp04_a_new_price_rewrites_nothing_and_replay_prices_as_of_r
         # 1,000 input and 500 output tokens at 1 and 2 USD per million.
         old_run = wait_for_price(http, api, ingest, tenant, model, "0.002")
         stored = costs(http, api, tenant, old_run)
+        compat_stored = compat_costs(http, ingest, tenant, old_run)
+        assert Decimal(str(compat_stored["total_cost"])) == Decimal("0.002")
         rows = event_rows(topology, old_run)
         price(api, tenant, http, model, 10)
         new_run = wait_for_price(http, api, ingest, tenant, model, "0.02")
         assert costs(http, api, tenant, old_run) == stored
         assert event_rows(topology, old_run) == rows
-        compat = http.get(f"{api.url}/api/v1/runs/{old_run}", headers=headers(tenant)).json()
-        assert Decimal(str(compat["total_cost"])) == Decimal("0.002")
+        assert compat_costs(http, ingest, tenant, old_run) == compat_stored
 
         target = "orrery_it_" + uid().replace("-", "")
         replay = subprocess.run(
