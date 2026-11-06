@@ -7,6 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
+use orrery_api::observe::{REQUEST_ID, request_id};
 use orrery_core::error::ErrorCode;
 use url::Url;
 
@@ -133,7 +134,7 @@ async fn admit(State(policy): State<Admission>, request: Request, next: Next) ->
     if has_authority && policy.allows(request.headers(), request.uri()) {
         return next.run(request).await;
     }
-    if request.uri().path().starts_with("/api/v1") {
+    let mut response = if request.uri().path().starts_with("/api/v1") {
         orrery_api::ApiError::new(
             ErrorCode::Forbidden,
             "request authority or origin is not allowed",
@@ -145,7 +146,11 @@ async fn admit(State(policy): State<Admission>, request: Request, next: Next) ->
             "request authority or origin is not allowed",
         )
         .into_response()
-    }
+    };
+    response
+        .headers_mut()
+        .insert(REQUEST_ID, request_id(request.headers()));
+    response
 }
 
 pub(crate) fn protect(router: Router, config: &Config, listener: SocketAddr) -> Router {
@@ -266,6 +271,7 @@ mod tests {
                         .header(header::HOST, "localhost:41484")
                         .header(header::ORIGIN, "https://evil.example")
                         .header("x-api-key", "test-key")
+                        .header(REQUEST_ID, "refused-control")
                         .header(header::CONTENT_TYPE, "multipart/form-data; boundary=x")
                         .body(Body::from("unparsed body"))
                         .unwrap(),
@@ -273,6 +279,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(response.headers()[REQUEST_ID], "refused-control");
         }
     }
 }

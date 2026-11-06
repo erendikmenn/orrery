@@ -109,6 +109,15 @@ pub async fn observe(request: Request, next: Next) -> Response {
     response
 }
 
+/// Middleware of the routes outside [`observe`] (`/metrics`): the request id
+/// without the request metrics, so scrapes do not count themselves.
+async fn echo_request_id(request: Request, next: Next) -> Response {
+    let id = request_id(request.headers());
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(REQUEST_ID, id);
+    response
+}
+
 /// The route of the metrics endpoint.
 pub const METRICS_ROUTE: &str = "/metrics";
 
@@ -118,6 +127,7 @@ pub const METRICS_ROUTE: &str = "/metrics";
 pub fn metrics_router(state: AppState) -> Router {
     Router::new()
         .route(METRICS_ROUTE, get(metrics_endpoint))
+        .layer(axum::middleware::from_fn(echo_request_id))
         .with_state(state)
 }
 

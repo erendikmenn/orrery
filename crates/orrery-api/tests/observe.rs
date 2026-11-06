@@ -66,6 +66,39 @@ async fn responses_echo_a_safe_request_id_or_a_fresh_one() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn unmatched_requests_echo_the_request_id_for_any_method() {
+    let fixture = Fixture::new().await;
+    // The composition of a process serving /metrics on its main listener:
+    // a merge must not drop the observed fallback.
+    let state = fixture.state(ApiConfig::default());
+    let router = orrery_api::router(state.clone()).merge(metrics_router(state));
+    let custom = Method::from_bytes(b"CUSTOM").unwrap();
+    for (method, path, status) in [
+        (custom.clone(), "/nowhere", StatusCode::NOT_FOUND),
+        (Method::GET, "/nowhere", StatusCode::NOT_FOUND),
+        (Method::DELETE, "/nowhere/deeper", StatusCode::NOT_FOUND),
+        (custom.clone(), "/healthz", StatusCode::METHOD_NOT_ALLOWED),
+        (Method::POST, "/healthz", StatusCode::METHOD_NOT_ALLOWED),
+        (custom.clone(), "/api/v1/nowhere", StatusCode::NOT_FOUND),
+        (custom, "/langsmith/nowhere", StatusCode::NOT_IMPLEMENTED),
+        (Method::GET, "/metrics", StatusCode::OK),
+    ] {
+        let mut sent = request(method.clone(), path, None, None);
+        sent.headers_mut()
+            .insert(REQUEST_ID, "fallback-id".parse().unwrap());
+        let answer = send(&router, sent).await;
+        assert_eq!(answer.status, status, "{method} {path}");
+        assert_eq!(
+            answer.headers.get(&REQUEST_ID).map(|id| id.as_bytes()),
+            Some(b"fallback-id".as_slice()),
+            "{method} {path}"
+        );
+    }
+    fixture.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn metrics_count_requests_ingest_writes_and_reads() {
     let fixture = Fixture::new().await;
     let state = fixture.state(ApiConfig::default());

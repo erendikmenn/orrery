@@ -116,9 +116,6 @@ def test_acceptance_ten_thousand_paths_methods_and_headers_keep_http_series_boun
     asyncio.run(exercise())
 
 
-@pytest.mark.xfail(
-    strict=True, reason="B2-OPS-001 / OPS-004: unknown root path response loses request ID"
-)
 def test_acceptance_root_fallback_keeps_request_id(orrery_endpoint: str) -> None:
     """OPS-004 applies to errors and unknown root paths as well as /api/v1."""
     with httpx.Client(base_url=orrery_endpoint, timeout=20) as http:
