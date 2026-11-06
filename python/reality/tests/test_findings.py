@@ -1,5 +1,6 @@
 """Each kind of difference lands in the class its evidence supports."""
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -88,6 +89,69 @@ def test_variance_allows_a_factor_around_the_real_range(
 ) -> None:
     item = row("L0.sizes.body_bytes_total", "e2e-otlp", mock, {"m": [low, low + 10]})
     assert findings.varies(item) is expected
+
+
+def test_a_real_failure_of_the_runs_query_is_the_tie_order_bug() -> None:
+    item = row("L9.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail"]})
+    klass, title = classify(item)
+    assert klass == ORRERY_BUG
+    assert title.startswith("RL-013")
+
+
+def test_a_family_that_fails_the_oracle_is_the_patch_gap_not_the_number_bug() -> None:
+    item = replace(
+        row("L5.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail"]}), scenario="parent-child"
+    )
+    klass, title = classify(item)
+    assert klass == CONTRACT_GAP
+    assert title.startswith("RL-012")
+
+
+@pytest.mark.parametrize(
+    ("channel", "title"), [("otel", "RL-015"), ("native", "RL-015"), ("langsmith", "No fixture")]
+)
+def test_only_a_channel_that_loses_a_killed_root_is_the_root_gap(channel: str, title: str) -> None:
+    item = replace(
+        row("L9.search.roots", "e2e-otlp", 1, {"m": [0, 0]}),
+        scenario="kill-in-tool",
+        channel=channel,
+    )
+    assert classify(item)[1].startswith(title)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "title"),
+    [
+        ("kill-in-tool", "No fixture leaves a run open"),
+        ("bad-schema", "No fixture ends a run before it reached a model"),
+        ("turns-edit", "Fixtures send one trace, real work sends several"),
+        ("burst", "Fixtures send one trace, real work sends several"),
+        ("subagent", "Fixtures have no sub-agents"),
+    ],
+)
+def test_a_kind_of_work_no_fixture_has_says_so(scenario: str, title: str) -> None:
+    item = replace(row("L0.unmatched.thing", "e2e-langsmith", 1, {"m": [2, 2]}), scenario=scenario)
+    assert classify(item) == (MOCK_UNREALISTIC, title)
+
+
+@pytest.mark.parametrize(
+    "key", ["L13.metrics.operations", "L14.replay.runs_listed", "L14.replay.details_read"]
+)
+def test_a_fixed_size_against_a_size_the_model_chose_is_the_plan(key: str) -> None:
+    item = row(key, "oracle-multipart", 6, {"m": [9, 9]})
+    assert classify(item) == (
+        MOCK_UNREALISTIC,
+        "A fixture's size is set by its plan, real work's by the model",
+    )
+
+
+@pytest.mark.parametrize("twin", ["e2e-langsmith", "recorded-langsmith"])
+def test_every_twin_on_the_real_sdk_has_its_two_wire_shapes(twin: str) -> None:
+    item = row("L0.transport.encodings", twin, True, {"m": [False]}, item="zstd")
+    assert classify(item) == (
+        MODEL_VARIANCE,
+        "The LangSmith SDK has two wire shapes and picks one by a race",
+    )
 
 
 def test_an_unknown_kind_of_difference_stays_unclassified() -> None:

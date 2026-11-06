@@ -8,6 +8,7 @@ hand. A difference no rule explains stays unclassified and fails the report.
 
 import json
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from .difference import (
     Row,
     Rule,
 )
+from .scenario import SCENARIOS
 
 LOOSE_FACTOR = 5.0
 
@@ -54,11 +56,68 @@ def within_a_model(row: Row) -> bool:
 NATIVE = r"^lab-raw-otel\|"
 ORACLE_OTLP = r"^oracle-otlp\|"
 ORACLE_ANY = r"^oracle-(multipart|otlp)\|"
-LANGSMITH_TWIN = r"^(e2e-langsmith|oracle-multipart)\|"
+LANGSMITH_TWIN = r"^(e2e-langsmith|recorded-langsmith|oracle-multipart)\|"
 TOKEN_FIELDS = r"(prompt|completion|total)_tokens|usage_details"
 COST_FIELDS = r"(prompt|completion|total)_cost|with_cost|llm\.cost|input_cost|output_cost"
 
+
+def category(row: Row) -> str:
+    return SCENARIOS[row.scenario].category
+
+
+def in_categories(*names: str) -> Callable[[Row], bool]:
+    def check(row: Row) -> bool:
+        return category(row) in names
+
+    return check
+
+
+def family_fails(row: Row) -> bool:
+    return real_fails(row) and row.scenario == "parent-child"
+
+
 RULES: tuple[Rule, ...] = (
+    Rule(
+        r"L9\.oracle\.verdict",
+        ORRERY_BUG,
+        "RL-013: runs of one microsecond sort by ClickHouse's UUID order",
+        "An agent's model call and the tool it asked for arrive on one stream line, so real runs "
+        "tie on start_time, and the fixtures never do: the oracle's runs are 1 µs apart. The runs "
+        "query orders ties by run_id in ClickHouse, which compares UUIDs by 64-bit halves, so the "
+        "order is not the ids' order. Data-model 5.2 warns of this for event_id, and the SQL "
+        "there uses UUIDToNum; the runs query does not.",
+        "Order by UUIDToNum(run_id) wherever the contract says (start_time, run_id). The strict "
+        "xfail is in python/reality/tests/test_regressions.py.",
+        ("Repro: python/reality/repros/rl-013-uuid-tie-order.py",),
+        real_fails,
+    ),
+    Rule(
+        r"L(3|5|6|7)\.oracle\.verdict",
+        CONTRACT_GAP,
+        "RL-012: a real SDK's patch can wipe the metadata its post sent",
+        "A RunTree with no metadata of its own posts extra.metadata.revision_id and extra.runtime, "
+        "then patches with extra: {}. Orrery replaces extra as a whole, as data-model 5.3 says, "
+        "and keeps the metadata map in step with it, so the revision is gone from the merged run. "
+        "The oracle sets the map only when the patch names extra.metadata, so the two disagree. "
+        "The contract's reason, that SDKs send full values on every patch, is not true of the real "
+        "SDK.",
+        "Decide whether an extra without metadata leaves the map alone, then fix whichever of "
+        "product and oracle turns out wrong.",
+        ("langsmith 0.14.13 run_trees.py: post adds runtime and revision to a copy of extra",),
+        family_fails,
+    ),
+    Rule(
+        r"L9\.search\.roots|L8\.shape\.(roots|traces_with_root)|L11\.jobs\.(created|roots)",
+        CONTRACT_GAP,
+        "RL-015: a killed agent's trace has no root, so root views show nothing",
+        "An OTel SDK exports a span when it ends, so a killed agent's root never leaves the "
+        "process, while its finished children did. By data-model 8 a run is a root when it has no "
+        "parent id, so these runs are nobody's root: the root-only runs table lists none of them, "
+        "no thread has them and no rule reaches them, although the runs are stored and a query for "
+        "all runs finds them.",
+        "Decide what a trace with a missing root looks like in root views.",
+        when=lambda row: category(row) == "killed" and row.channel != "langsmith",
+    ),
     Rule(
         r"\.truth\.facts_missed",
         ORRERY_BUG,
@@ -77,7 +136,8 @@ RULES: tuple[Rule, ...] = (
         "orrery stores 0.0184248. Every fix-calc run on Haiku failed at the archive to events "
         "boundary for this reason. The fixtures use round numbers, which survive, so no mock "
         "could have shown it.",
-        "Keep the wire spelling, as oracle G1 and data-model 4.1 say. The strict xfail is in "
+        "Fixed by 0f73114, which keeps the wire spelling as oracle G1 and data-model 4.1 say. A "
+        "campaign captured before it still shows this; the regression is in "
         "python/reality/tests/test_regressions.py.",
         ("Repro: python/reality/repros/rl-001-json-number-digits.py",),
         real_fails,
@@ -321,12 +381,67 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         r"\.",
+        MOCK_UNREALISTIC,
+        "No fixture leaves a run open",
+        "A killed agent leaves a posted root with no end on the LangSmith channel, and on OTel "
+        "only the spans that had ended, so the trace has no root at all. The fixtures always "
+        "finish, and only the oracle's open plan comes near it, with a tidy child beside an open "
+        "root.",
+        "Use the killed runs of the corpus: they are the only record of what a dead agent leaves.",
+        when=in_categories("killed"),
+    ),
+    Rule(
+        r"\.",
+        MOCK_UNREALISTIC,
+        "No fixture ends a run before it reached a model",
+        "When a provider refuses the request, one root with an error is all there is: no call, no "
+        "tool and no tokens. Every fixture has at least one model call.",
+        "Add a run that fails as a whole, with no children and no usage.",
+        when=in_categories("failure"),
+    ),
+    Rule(
+        r"\.",
+        MOCK_UNREALISTIC,
+        "Fixtures send one trace, real work sends several",
+        "A session is one trace per turn, and parallel agents and bursts send several traces into "
+        "one project at the same moment. Every fixture is a single trace on its own.",
+        "Send several traces at once, and a thread of several turns.",
+        when=in_categories("session", "parallel"),
+    ),
+    Rule(
+        r"\.",
+        MOCK_UNREALISTIC,
+        "Fixtures have no sub-agents",
+        "A sub-agent's calls and tools sit one level deeper, under the tool that started them, "
+        "and their tokens count in the trace. The fixtures are flat.",
+        "Add a nested agent to the tree fixtures.",
+        when=in_categories("nested"),
+    ),
+    Rule(
+        r"\.",
         MODEL_VARIANCE,
         "The model decides how much work a run is",
         "Three runs of one model on one task differ in calls, tools, tokens, sizes and timing. "
         "The mock's value is inside what reality does, so this is not a defect of the mock.",
         "Never pin these in a test. Assert relations, such as that parts sum to the total.",
         when=varies,
+    ),
+    Rule(
+        r"L13\.metrics|L0\.transport\.operations|L14\.replay\.(details_read|runs_listed)",
+        MOCK_UNREALISTIC,
+        "A fixture's size is set by its plan, real work's by the model",
+        "The oracle's plans send six operations and the fixtures one per step, whatever the "
+        "work is. A real run of the same task sends what the model chose to do, the same number "
+        "on these runs and another number than the plan.",
+        "Build a plan from a recorded run's calls and tools.",
+    ),
+    Rule(
+        r"^e2e-otlp\|L[67]\.fields\.keys_tool:outputs",
+        MOCK_UNREALISTIC,
+        "The OTLP fixture's failing tool says nothing",
+        "A real failed tool still has what it printed, as its output and as its error. The "
+        "fixture's tool has only an exception event and no result attribute.",
+        "Set gen_ai.tool.call.result on the failing tool of trace_agent.",
     ),
     Rule(
         r"\.timing\.",
@@ -478,11 +593,12 @@ LIMITS_HTML = (
     "</li>"
     "<li>The twins were written after the pilot had been read. The guard is mechanical: "
     "constants come from the fixtures, operations from TracingMachine, and the twins were "
-    "committed before this comparison ran.</li>"
-    "<li>L11 and L12 ran a code evaluator by backfill: one job per root and its feedback were "
-    "measured, and the oracle's job model was not pointed at them.</li>"
-    "<li>Not run on real traffic: OTLP gRPC and JSON, multi-turn sessions, and a run that "
-    "fails as a whole.</li>"
+    "committed before this comparison ran. The improved twins came after it, on purpose.</li>"
+    "<li>L11 and L12 ran a code evaluator by backfill: one job per finished root and its feedback "
+    "were measured, and the oracle's job model was not pointed at them.</li>"
+    "<li>On a case of more than 200 runs, replay compared listings, trees, statistics, threads "
+    "and queries whole and run details for an even sample of 200.</li>"
+    "<li>Not run on real traffic: OTLP gRPC and JSON.</li>"
     "<li>Codex's native export is not in the committed corpus: it is large, and it names the "
     "tools and servers of the account that ran it.</li>"
 )

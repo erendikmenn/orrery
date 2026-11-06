@@ -275,11 +275,25 @@ they say nothing about first-token latency.
 | RL-009 | Observation | The same prompt with the same answer reported 18,206 and then 18,204 prompt tokens, so a digest alone cannot tie a stored call to its CLI run. The check prefers exact tokens and lets each record back one call. | `evaluation/try2/checks.json` | offline test |
 | RL-010 | Contract gap, needs a decision | Claude's native export puts `user.email`, `user.id`, `user.account_id`, `user.account_uuid` and `organization.id` on every span. Orrery keeps span attributes as they arrive, so `GET /api/v1/runs/{id}` returns them. No contract text covers personal data in attributes. | `compare/final/states/*--claude-haiku-5-5--*--native.json` | any Claude `native` channel |
 | RL-011 | Observation | The LangSmith SDK enables compression in a background thread once `/info` has answered. An operation queued earlier goes out as plain multipart with create and update merged, a later one as zstd with both separate. Our adapters send a finished run in one burst, so the real channel is nearly always plain. | `pilot-final-fix-calc-claude-haiku-5-5/ledger-langsmith.jsonl`, `compare/final/twins/*--e2e-langsmith/` | `just reality compare` |
+| RL-012 | Contract gap, needs a decision | A `RunTree` with no metadata of its own posts `extra.metadata.revision_id` and `extra.runtime`, then patches with `extra: {}`. Orrery replaces `extra` as a whole, as data-model 5.3 says, and keeps the metadata map in step, so the revision is gone from the merged run. The oracle sets the map only when a patch names `extra.metadata`, so the two disagree, and the contract's reason, that SDKs send full values on every patch, is not true of the real SDK. | `compare/field/cases/parent-child--claude-haiku-5-5--1--langsmith.json`: `L5 V1 runs_merged: /metadata/revision_id`, on all three models | `parent-child` on the LangSmith channel |
+| RL-013 | Product bug | Runs that tie on `start_time` sort in ClickHouse's UUID order, which compares 64-bit halves, not in the ids' order. An agent's model call and the tool it asked for arrive on one stream line, so real runs tie, and fixtures never do. Data-model 6 says `(start_time, run_id)`, and 5.2 warns of this for `event_id`. | `compare/field/cases/subagent--gpt-6-luna--1--langsmith.json`: `L9 D3/D4 native query all` | `python3 python/reality/repros/rl-013-uuid-tie-order.py <endpoint>` |
+| RL-015 | Contract gap, needs a decision | An OTel SDK exports a span when it ends, so a killed agent's root never leaves the process, while its finished children did. By data-model 8 a run is a root when it has no parent id, so these runs are nobody's root: the root-only runs table lists none of them, no thread has them and no rule reaches them, although they are stored and a query for all runs finds them. | `compare/field/cases/kill-in-tool--claude-haiku-5-5--1--otel.json`: `L9.search.roots` is 0 on 6 twin comparisons | `kill-in-tool` and `term-in-tool` on the OTel and native channels |
 
 RL-001 is an ordinary regression in `python/reality/tests/test_regressions.py`, passing
-against a stack built from the merge of `5ba61bf`. RL-002 is still a strict xfail there,
-confirmed on the same stack and first confirmed at `74a6fb1`. The evaluator path and the
-framework runs found no new product bug.
+against a stack built from the merge of `5ba61bf`. RL-002 and RL-013 are still strict xfails
+there, confirmed on the same stack. The evaluator path and the framework runs found no new
+product bug.
+
+## Field campaign
+
+`just reality campaign --tag field` at `40a6dd0`, before the fix pass: 43 scenarios on three
+models, twice. Of its 258 jobs in `runs/compare-field-*/capture.json`, 256 captured and 2
+were refused (`RunRejected`), and 235 have a `verified.json`. `campaign-finish` did not run,
+so this data has no judge verdicts, no L11, L12, L14 or L15 and no report.
+
+Its 956 cases in `compare/field/cases` give 38,694 differences, and `findings.py` classifies
+all of them. The product bugs among them are RL-001 (80), RL-002 (10) and RL-013 (2). RL-001
+was measured before its fix.
 
 ## Coverage gaps
 
@@ -306,9 +320,8 @@ with a reason per field. The oracle was not changed to fit any result.
 - Rule backfills, dataset-targeted rules, experiment cancel and retry, and repetitions.
 - OTLP gRPC and JSON, the batch and single-run LangSmith routes: these SDKs chose
   multipart and protobuf.
-- More than two runs per model and scenario, multi-turn sessions, and a run that failed
-  as a whole: there are failing tools, not failing runs.
-- A fix for RL-002, which belongs to the product workflow.
+- More than two runs per model and scenario.
+- Fixes for RL-002 and RL-013, which belong to the product workflow.
 
 ## Budget
 
