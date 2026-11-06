@@ -828,7 +828,7 @@ def retry_stage(stage: Stage, judge: dict[str, Any], run_id: str, trace_id: str)
     calls = sorted(run["status"] for run in tree["runs"] if run["run_type"] == "llm")
     stage.checks.check(
         "retry: the trace ends well and keeps the failed attempt",
-        root["status"] == "success" and root["error"] is None and calls == ["error", "success"],
+        root["status"] == "success" and not root.get("error") and calls == ["error", "success"],
         {"root": root["status"], "calls": calls},
     )
     return {"job": job["id"], "attempts": job["attempts"], "usage": job["usage"], "calls": calls}
