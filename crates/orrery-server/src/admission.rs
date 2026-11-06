@@ -106,7 +106,13 @@ impl Admission {
             },
             None => None,
         };
-        let uri_host = uri.authority().and_then(|v| authority(v.as_str()));
+        let uri_host = match uri.authority() {
+            Some(target) => match authority(target.as_str()) {
+                Some(target) => Some(target),
+                None => return false,
+            },
+            None => None,
+        };
         if host
             .as_ref()
             .zip(uri_host.as_ref())
@@ -241,6 +247,23 @@ mod tests {
             HeaderValue::from_static("http://localhost:41484"),
         );
         assert!(!policy.allows(&headers, &absolute));
+    }
+
+    #[test]
+    fn a_malformed_absolute_form_authority_is_refused_whatever_the_host() {
+        let policy = policy();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:41484"));
+        for target in [
+            "http://u@evil.example/healthz",
+            "http://u:p@127.0.0.1:41484/healthz",
+            "http://127.0.0.1:/healthz",
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            assert!(!policy.allows(&headers, &uri), "{target}");
+            assert!(!policy.allows(&HeaderMap::new(), &uri), "{target}");
+        }
+        assert!(policy.allows(&headers, &"http://127.0.0.1:41484/healthz".parse().unwrap()));
     }
 
     #[test]
