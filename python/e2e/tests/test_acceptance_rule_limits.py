@@ -106,9 +106,6 @@ def test_acceptance_backfill_range_boundary_cannot_replace_a_valid_range(
         assert after["backfill"]["jobs_enqueued"] == 0
 
 
-@pytest.mark.xfail(
-    strict=True, reason="B2-RULE-001 / LIM-043: future backfill end accepted and persisted"
-)
 def test_acceptance_backfill_refuses_a_near_future_end_without_persisting_it(
     rule_resources: tuple[str, str, dict[str, Any]],
 ) -> None:
@@ -126,8 +123,6 @@ def test_acceptance_backfill_refuses_a_near_future_end_without_persisting_it(
         },
     )
     after = api.get(endpoint, path, key=key)
-    if response.status_code == 202:
-        assert after["backfill"]["end_time"] == response.json()["backfill"]["end_time"]
-    assert response.status_code == 400, "B2-RULE-001 / LIM-043: future end accepted and persisted"
+    assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
     assert after["backfill"] is None
