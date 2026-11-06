@@ -37,6 +37,7 @@ from . import (
     transcript,
 )
 from .adapters import Emitted
+from .artifacts import read_case
 from .budget import HAIKU, LUNA, RUN_CAPS, STATE, TERRA, Budget, BudgetStop
 from .matrix import COMPARE, Case
 from .orrery_api import Orrery
@@ -439,10 +440,7 @@ def run(
 
 
 def load_cases(tag: str) -> list[dict[str, Any]]:
-    return [
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted((COMPARE / tag / "cases").glob("*.json"))
-    ]
+    return [read_case(path) for path in sorted((COMPARE / tag / "cases").glob("*.json"))]
 
 
 def closed_roots(tag: str, item: dict[str, Any]) -> int:

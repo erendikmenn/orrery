@@ -29,6 +29,7 @@ import httpx
 import zstandard
 
 from . import matrix, profile, recorder, snapshot, stack
+from .artifacts import read_case
 from .budget import STATE
 from .orrery_api import Orrery
 from .predict import metric_counts, predict, summary
@@ -121,9 +122,7 @@ def send(url: str, rows: Iterable[Wire], workspace: str) -> list[int]:
 
 
 def _case(tag: str, label: str) -> dict[str, Any]:
-    path = matrix.COMPARE / tag / "cases" / f"{label}.json"
-    value: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    return value
+    return read_case(matrix.COMPARE / tag / "cases" / f"{label}.json")
 
 
 def _state(tag: str, label: str) -> dict[str, Any]:

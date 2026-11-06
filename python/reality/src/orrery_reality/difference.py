@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .artifacts import read_case
+
 ORRERY_BUG = "orrery bug"
 CONTRACT_GAP = "oracle or contract gap"
 MOCK_UNREALISTIC = "mock unrealistic"
@@ -189,10 +191,7 @@ class Finding:
 
 def load(directory: Path) -> list[dict[str, Any]]:
     """Every case of a comparison. A fact ground truth missed is a value like any other."""
-    cases = [
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted((directory / "cases").glob("*.json"))
-    ]
+    cases = [read_case(path) for path in sorted((directory / "cases").glob("*.json"))]
     for item in cases:
         missed = item.get("ground_truth_mismatches") or []
         item["layers"].setdefault("L6", {})["truth"] = {"facts_missed": len(missed)}
