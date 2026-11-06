@@ -219,7 +219,7 @@ async fn lim048_readiness_bounds_a_delayed_real_clickhouse_connection() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:44509")
         .await
         .unwrap();
-    let upstream = Url::parse(&env_or("ORRERY_CLICKHOUSE_URL", "http://127.0.0.1:44123")).unwrap();
+    let upstream = Url::parse(&env_or("ORRERY_CLICKHOUSE_URL", "http://127.0.0.1:18123")).unwrap();
     let address = format!(
         "{}:{}",
         upstream.host_str().unwrap(),
