@@ -434,7 +434,12 @@ sequenceDiagram
 - **Acknowledgement means durable and visible:** the response is sent only
   after the raw archive segment and the ClickHouse insert containing the
   request have both succeeded (group commit). If either fails, the request
-  fails with 5xx and the SDK retries.
+  fails with 5xx and the SDK retries. A request waits at most 30 seconds for
+  them: a store that accepts connections and stays silent could otherwise
+  hold it through the store client's own timeouts and retries, past what
+  clients wait for. It is answered 503 with `Retry-After`; a group that still
+  completes holds a request nobody acknowledged, as for a client that
+  disconnected, and the retry's duplicate field values merge idempotently.
 - **The storage side of the group commit** is the writer of
   `orrery-storage`: concurrent writes are inserted together, one `INSERT`
   per table, at 100,000 rows, 8 MiB or 250 ms after the group's first
