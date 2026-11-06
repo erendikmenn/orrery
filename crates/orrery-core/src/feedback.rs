@@ -192,10 +192,12 @@ pub struct Feedback {
     /// The score.
     pub score: Option<Score>,
     /// Any JSON value (for example a category).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub value: Option<Value>,
     /// A free-text comment.
     pub comment: Option<String>,
     /// A correction (any JSON value).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub correction: Option<Value>,
     /// Who produced it.
     pub source_type: FeedbackSourceType,
@@ -205,6 +207,7 @@ pub struct Feedback {
     pub source_user_name: Option<String>,
     /// Source metadata (JSON object; annotation queues put `queue_id` and
     /// `item_id` here).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub source_metadata: Option<Value>,
     /// The evaluator run that produced it.
     pub source_run_id: Option<RunId>,
@@ -213,8 +216,10 @@ pub struct Feedback {
     /// Pairwise feedback group.
     pub feedback_group_id: Option<Uuid>,
     /// How the key is interpreted (JSON object).
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub feedback_config: Option<Value>,
     /// Free JSON object.
+    #[serde(default, deserialize_with = "crate::json::deserialize_optional_value")]
     pub extra: Option<Value>,
     /// Flagged as an evaluator error.
     pub is_error: bool,
@@ -404,13 +409,13 @@ pub struct FeedbackUpdate {
     #[serde(default, deserialize_with = "patch::deserialize")]
     pub score: Patch<Score>,
     /// New value.
-    #[serde(default, deserialize_with = "patch::deserialize")]
+    #[serde(default, deserialize_with = "crate::json::deserialize_patch_value")]
     pub value: Patch<Value>,
     /// New comment.
     #[serde(default, deserialize_with = "patch::deserialize")]
     pub comment: Patch<String>,
     /// New correction.
-    #[serde(default, deserialize_with = "patch::deserialize")]
+    #[serde(default, deserialize_with = "crate::json::deserialize_patch_value")]
     pub correction: Patch<Value>,
 }
 

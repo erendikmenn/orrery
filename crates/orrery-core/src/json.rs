@@ -150,6 +150,36 @@ pub fn deserialize_optional_object<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
+/// An omitted/null or exact JSON value of any type; combine with
+/// serde(default). Plain `Value` decoding changes exponent spellings, also
+/// when `serde_json::from_value` moves a `Value` into a typed field.
+pub fn deserialize_optional_value<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<Value>, D::Error> {
+    use serde::Deserialize as _;
+    Option::<Box<serde_json::value::RawValue>>::deserialize(decoder)?
+        .map(|raw| parse(raw.get()).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+/// A merge-patch JSON value of any type, kept exact; combine with
+/// serde(default) for Unchanged.
+pub fn deserialize_patch_value<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<crate::patch::Patch<Value>, D::Error> {
+    deserialize_optional_value(decoder)
+        .map(|value| value.map_or(crate::patch::Patch::Clear, crate::patch::Patch::Set))
+}
+
+/// Sets field `key` of the object `target` to `value` (`null` when `None`).
+/// `json!` and `to_value` read numbers again and change exponent spellings,
+/// so response builders put exact values in afterwards with this.
+pub fn set_exact(target: &mut Value, key: &str, value: Option<&Value>) {
+    if let Value::Object(fields) = target {
+        fields.insert(key.to_owned(), value.cloned().unwrap_or(Value::Null));
+    }
+}
+
 /// A non-nullable merge-patch payload; combine with serde(default) so an
 /// omitted field stays `None`. A `null` is an error.
 pub fn deserialize_present_object<'de, D: serde::Deserializer<'de>>(
@@ -264,6 +294,38 @@ mod tests {
         );
         assert!(parse_with("1e400", NumberPolicy::Legacy).is_err());
         assert_eq!(parse(input).unwrap().to_string(), input);
+    }
+
+    #[test]
+    fn typed_fields_keep_number_spellings_through_text_and_values() {
+        #[derive(serde::Deserialize)]
+        struct Fields {
+            #[serde(default, deserialize_with = "deserialize_optional_value")]
+            exact: Option<Value>,
+            #[serde(default, deserialize_with = "deserialize_patch_value")]
+            patch: crate::patch::Patch<Value>,
+        }
+        let text = r#"{"exact":{"x":1E+003},"patch":[1e999999]}"#;
+        for fields in [
+            serde_json::from_str::<Fields>(text).unwrap(),
+            serde_json::from_value::<Fields>(parse(text).unwrap()).unwrap(),
+        ] {
+            assert_eq!(fields.exact.unwrap().to_string(), r#"{"x":1E+003}"#);
+            let crate::patch::Patch::Set(patch) = fields.patch else {
+                panic!("the patch was set");
+            };
+            assert_eq!(patch.to_string(), "[1e999999]");
+        }
+        let empty: Fields = serde_json::from_str(r#"{"exact":null,"patch":null}"#).unwrap();
+        assert_eq!(empty.exact, None);
+        assert_eq!(empty.patch, crate::patch::Patch::Clear);
+        let omitted: Fields = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.patch, crate::patch::Patch::Unchanged);
+
+        let mut built = serde_json::json!({"a": 1});
+        set_exact(&mut built, "b", Some(&parse("1E+003").unwrap()));
+        set_exact(&mut built, "c", None);
+        assert_eq!(built.to_string(), r#"{"a":1,"b":1E+003,"c":null}"#);
     }
 
     #[test]

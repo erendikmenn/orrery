@@ -36,11 +36,17 @@ pub struct Answer {
     key: String,
     #[serde(default)]
     score: Option<Score>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_optional_value"
+    )]
     value: Option<Value>,
     #[serde(default)]
     comment: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_optional_value"
+    )]
     correction: Option<Value>,
 }
 

@@ -185,6 +185,101 @@ async fn recreation_and_reordered_replay_preserve_the_first_unfiled_identity() {
     h.drop().await;
 }
 
+/// The stored `value` and `correction` of `id` as text.
+async fn spellings(
+    storage: &orrery_storage::ClickHouseStorage,
+    h: &Harness,
+    id: FeedbackId,
+) -> (Option<String>, Option<String>) {
+    let row = storage.get_feedback(&h.scope, id).await.unwrap().unwrap();
+    (
+        row.value.map(|v| v.to_string()),
+        row.correction.map(|v| v.to_string()),
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn replay_writes_the_number_spellings_the_live_write_stored() {
+    let h = Harness::new().await;
+    let writer = writer(&h, h.pg.meta.clone());
+    let request = FeedbackRequest {
+        scope: h.scope,
+        path: "/langsmith/feedback",
+        content_type: Some("application/json"),
+        content_encoding: None,
+    };
+    let (first, second) = (FeedbackId::new_v7(), FeedbackId::new_v7());
+    let run = RunId::new_v7();
+    let body = |id: FeedbackId| {
+        Bytes::from(format!(
+            r#"{{"id":"{id}","run_id":"{run}","key":"k","value":{{"x":1e999999}},"correction":{{"x":1E+003}}}}"#
+        ))
+    };
+    writer.create_langsmith(request, body(first)).await.unwrap();
+    writer
+        .create_langsmith(request, body(second))
+        .await
+        .unwrap();
+    let patched = writer
+        .update_langsmith(
+            FeedbackRequest {
+                path: &format!("/langsmith/feedback/{second}"),
+                ..request
+            },
+            second,
+            Bytes::from_static(br#"{"value":{"y":2.50E-1}}"#),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.value.unwrap().to_string(), r#"{"y":2.50E-1}"#);
+    let live = (
+        spellings(&h.ch.storage, &h, first).await,
+        spellings(&h.ch.storage, &h, second).await,
+    );
+    assert_eq!(
+        live.0,
+        (
+            Some(r#"{"x":1e999999}"#.to_owned()),
+            Some(r#"{"x":1E+003}"#.to_owned())
+        )
+    );
+
+    let fresh = TestClickHouse::create().await;
+    let replay = Ingest::start(
+        IngestStores {
+            storage: Arc::new(fresh.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: Arc::clone(&h.archive),
+        },
+        IngestConfig {
+            commit_deadline: Duration::ZERO,
+            ..IngestConfig::default()
+        },
+    );
+    let mut records = Vec::new();
+    for segment in h
+        .blob
+        .list_archive_segments(h.scope.workspace_id())
+        .await
+        .unwrap()
+    {
+        records.extend(h.blob.read_archive_segment(&segment).await.unwrap());
+    }
+    for record in records {
+        replay.replay_record(record).await.unwrap();
+    }
+    let rebuilt = (
+        spellings(&fresh.storage, &h, first).await,
+        spellings(&fresh.storage, &h, second).await,
+    );
+    assert_eq!(rebuilt, live);
+    replay.shutdown().await;
+    fresh.drop().await;
+    h.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn independent_single_connection_writers_and_multipart_share_first_filing() {

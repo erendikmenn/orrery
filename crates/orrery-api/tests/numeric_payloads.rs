@@ -417,3 +417,102 @@ async fn stored_metadata_stays_bounded_by_what_was_sent() {
     assert!(refused.status.is_client_error(), "{}", refused.status);
     f.drop().await;
 }
+
+/// A JSON request with `body` as its exact bytes.
+fn raw(method: Method, path: &str, key: &str, body: String) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("x-api-key", key)
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_number_tokens_survive_writes_and_reads_on_both_surfaces() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = RunId::new_v7();
+    f.ingest_batch(
+        &router,
+        &json!({"post": [root_run(run, ago(10), "numbers", "root", "chain")]}),
+    )
+    .await;
+    let text = |answer: &support::Answer| String::from_utf8_lossy(&answer.bytes).into_owned();
+    let tokens = [r#"{"x":1E+003}"#, r#"{"x":1e999999}"#];
+
+    let created = send(
+        &router,
+        raw(
+            Method::POST,
+            "/langsmith/feedback",
+            &f.key,
+            format!(
+                r#"{{"run_id":"{run}","key":"k","correction":{},"value":{}}}"#,
+                tokens[0], tokens[1]
+            ),
+        ),
+    )
+    .await;
+    assert!(created.status.is_success(), "{}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_owned();
+    let native = send(
+        &router,
+        raw(
+            Method::POST,
+            "/api/v1/feedback",
+            &f.key,
+            format!(
+                r#"{{"run_id":"{run}","key":"n","correction":{},"value":{}}}"#,
+                tokens[0], tokens[1]
+            ),
+        ),
+    )
+    .await;
+    assert!(native.status.is_success(), "{}", native.body);
+    let native_id = native.body["id"].as_str().unwrap().to_owned();
+    for answer in [&created, &native] {
+        assert!(text(answer).contains(tokens[0]), "{}", text(answer));
+        assert!(text(answer).contains(tokens[1]), "{}", text(answer));
+    }
+    for path in [
+        format!("/langsmith/feedback/{id}"),
+        format!("/api/v1/feedback/{id}"),
+        format!("/api/v1/feedback/{native_id}"),
+        format!("/langsmith/feedback?run={run}"),
+        format!("/api/v1/feedback?run_id={run}"),
+    ] {
+        let read = send(&router, request(Method::GET, &path, Some(&f.key), None)).await;
+        assert_eq!(read.status, StatusCode::OK, "{path}: {}", read.body);
+        assert!(text(&read).contains(tokens[0]), "{path}: {}", text(&read));
+        assert!(text(&read).contains(tokens[1]), "{path}: {}", text(&read));
+    }
+
+    // A merge patch keeps the tokens it sets, on either surface.
+    for path in [
+        format!("/langsmith/feedback/{id}"),
+        format!("/api/v1/feedback/{native_id}"),
+    ] {
+        let patched = send(
+            &router,
+            raw(
+                Method::PATCH,
+                &path,
+                &f.key,
+                r#"{"correction":{"y":2.50E-1}}"#.to_owned(),
+            ),
+        )
+        .await;
+        assert!(patched.status.is_success(), "{path}: {}", patched.body);
+        assert!(
+            text(&patched).contains(r#"{"y":2.50E-1}"#),
+            "{}",
+            text(&patched)
+        );
+        let read = send(&router, request(Method::GET, &path, Some(&f.key), None)).await;
+        assert!(text(&read).contains(r#"{"y":2.50E-1}"#), "{}", text(&read));
+    }
+    f.drop().await;
+}

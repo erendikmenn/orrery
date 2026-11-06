@@ -18,6 +18,7 @@ use orrery_core::feedback::{
 };
 use orrery_core::feedback_config::FeedbackConfig;
 use orrery_core::ids::{FeedbackId, ProjectId, RunId, TraceId};
+use orrery_core::json::set_exact;
 use orrery_core::page::{default_page_size, validate_limit};
 use orrery_ingest::feedback::FeedbackError;
 use orrery_queue::JobAccess;
@@ -50,8 +51,10 @@ pub fn config_json(config: &FeedbackConfig) -> Value {
 
 /// The `Feedback` schema.
 pub fn feedback_json(feedback: &Feedback) -> Value {
-    let object = |value: Option<&Value>| value.filter(|v| v.is_object()).cloned();
-    json!({
+    fn object(value: Option<&Value>) -> Option<&Value> {
+        value.filter(|v| v.is_object())
+    }
+    let mut answer = json!({
         "id": feedback.id,
         "target": feedback.target,
         "run_id": feedback.run_id,
@@ -60,13 +63,10 @@ pub fn feedback_json(feedback: &Feedback) -> Value {
         "thread_id": feedback.thread_id,
         "key": feedback.key,
         "score": feedback.score,
-        "value": feedback.value,
         "comment": feedback.comment,
-        "correction": feedback.correction,
         "source_type": feedback.source_type,
         "source_user_id": feedback.source_user_id,
         "source_user_name": feedback.source_user_name,
-        "source_metadata": object(feedback.source_metadata.as_ref()).unwrap_or_else(|| json!({})),
         "source_run_id": feedback.source_run_id,
         "comparative_experiment_id": feedback.comparative_experiment_id,
         "feedback_group_id": feedback.feedback_group_id,
@@ -75,11 +75,20 @@ pub fn feedback_json(feedback: &Feedback) -> Value {
             .as_ref()
             .and_then(|c| FeedbackConfig::from_json(c).ok())
             .map(|c| config_json(&c)),
-        "extra": object(feedback.extra.as_ref()),
         "is_error": feedback.is_error,
         "created_at": feedback.created_at,
         "modified_at": feedback.modified_at,
-    })
+    });
+    let no_metadata = json!({});
+    set_exact(&mut answer, "value", feedback.value.as_ref());
+    set_exact(&mut answer, "correction", feedback.correction.as_ref());
+    set_exact(
+        &mut answer,
+        "source_metadata",
+        Some(object(feedback.source_metadata.as_ref()).unwrap_or(&no_metadata)),
+    );
+    set_exact(&mut answer, "extra", object(feedback.extra.as_ref()));
+    answer
 }
 
 /// The answer of a failed write.
@@ -124,19 +133,31 @@ pub struct FeedbackCreate {
     key: String,
     #[serde(default)]
     score: Option<Score>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_optional_value"
+    )]
     value: Option<Value>,
     #[serde(default)]
     comment: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_optional_value"
+    )]
     correction: Option<Value>,
     #[serde(default)]
     source_type: Option<FeedbackSourceType>,
     #[serde(default)]
     source_run_id: Option<RunId>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_optional_value"
+    )]
     feedback_config: Option<Value>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "orrery_core::json::deserialize_optional_object"
+    )]
     extra: Option<Map<String, Value>>,
 }
 
@@ -358,8 +379,10 @@ pub async fn list(
         .storage()
         .list_feedback(tenant.scope(), &query)
         .await?;
-    let items: Vec<Value> = page.items.iter().map(feedback_json).collect();
-    Ok(Json(json!({"items": items, "next_cursor": page.next_cursor})).into_response())
+    let items = Value::Array(page.items.iter().map(feedback_json).collect());
+    let mut answer = json!({"next_cursor": page.next_cursor});
+    set_exact(&mut answer, "items", Some(&items));
+    Ok(Json(answer).into_response())
 }
 
 #[cfg(test)]
