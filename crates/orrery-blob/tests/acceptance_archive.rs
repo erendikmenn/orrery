@@ -36,6 +36,7 @@ fn record(workspace: WorkspaceId, received_at: Timestamp, body: Bytes) -> Archiv
             seq_count: 1,
             mapping_rules: 1,
             rejected_feedback: vec![],
+            feedback_materialized: false,
         },
         body,
     }
