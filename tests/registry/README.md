@@ -163,8 +163,10 @@ issuer. The current catalog has no exact criterion for these behaviors. The earl
 milestone 2b, harness tooling and oracle additions retain their prior discovery
 and mapping status. The independent Rust harness is checked separately by
 `just check` and is outside this root-workspace inventory. Nested package tests,
-including `oracle/tests/unit`, are included; the separately locked oracle live
-runner has its own test suite outside this inventory. Each link has its
+including `oracle/tests/unit` and `reality/tests`, are included; the separately
+locked oracle live runner has its own test suite outside this inventory. The
+real-traffic package's cases are recorded with empty mappings and are not part
+of the counts above. Each link has its
 actual layer, polarity, source anchor and an explicit inferred-confidence
 note. Shared SDK assertion helpers were read; parameterized template cases
 retain their individual successful/error branches. Source-file hashes and a
