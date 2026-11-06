@@ -1591,6 +1591,13 @@ attempt (ADR 0016).
   examples (including "create from runs"), experiments and comparison,
   evaluators, rules, annotation queues and review, API keys, provider
   credentials.
+- Every HTTP response of the process, on every surface and error path, is
+  sent with `X-Content-Type-Options: nosniff`,
+  `Cross-Origin-Resource-Policy: same-origin`,
+  `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`. They bound what a browser does
+  with an answer and do not enable CORS. A handler may set a stricter value of
+  its own, as attachment downloads do.
 - The worker API lives under `/api/v1/worker`: lease, heartbeat, complete
   and fail with a worker token, and the LLM proxy
   (`/worker/llm/chat/completions`) with a job key. Jobs are listed, read,
