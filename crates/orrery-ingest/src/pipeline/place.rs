@@ -533,3 +533,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "place_acceptance.rs"]
+mod acceptance_tests;

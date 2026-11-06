@@ -149,9 +149,12 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,365** runner-discovered cases in
-the root test suites: 894 Rust, 458 pytest (including 51 e2e), 12 Node e2e and
-one UI test. The body review maps 884 tests and retains 481 with empty mappings.
+[existing-tests/](existing-tests/) records **1,613** runner-discovered cases in
+the root test suites: 974 Rust, 624 pytest (including 183 e2e), 14 Node e2e and
+one UI test. The body review maps 1,122 tests and retains 491 with empty mappings.
+See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
+for its additions, findings, exclusions and before/after table; `just registry`
+always reports the current inventory.
 The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
@@ -176,8 +179,8 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 408 | 243 | 156 | 146 | 59 | 97 | 106 |
-| P1 | 289 | 157 | 79 | 99 | 21 | 58 | 111 |
+| P0 | 408 | 363 | 324 | 51 | 12 | 312 | 33 |
+| P1 | 289 | 164 | 85 | 101 | 22 | 63 | 103 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the
