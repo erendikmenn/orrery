@@ -149,10 +149,15 @@ impl Framing {
             let (seek, framing) = match &mut self.stage {
                 Stage::Closed => return Ok(()),
                 Stage::BoundaryEnd(dash) => {
+                    // Not a dash: the byte belongs to the boundary's line
+                    // (its line break, as a rule), like in the parser.
                     self.stage = match (*dash, *first == b'-') {
                         (false, true) => Stage::BoundaryEnd(true),
                         (true, true) => Stage::Closed,
-                        _ => Stage::BoundaryLine(Seek::new(b"\r\n".to_vec())),
+                        _ => {
+                            self.stage = Stage::BoundaryLine(Seek::new(b"\r\n".to_vec()));
+                            continue;
+                        }
                     };
                     self.count(1)?;
                     chunk = chunk.get(1..).unwrap_or_default();
@@ -418,6 +423,53 @@ mod tests {
         for size in [1, 2, 3, 7] {
             assert!(scan(&exact, size), "{size}");
             assert!(!scan(&over, size), "{size}");
+        }
+    }
+
+    #[tokio::test]
+    async fn parts_with_a_single_header_keep_their_data_out_of_the_framing() {
+        // One header, as Go's CreateFormField, curl -F and requests send:
+        // the blank line follows the only header line, and the data after
+        // it is data however large.
+        let data = vec![b'x'; 3 * MAX_ENVELOPE_BYTES];
+        let mut single = b"--XbX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n".to_vec();
+        single.extend_from_slice(&data);
+        single
+            .extend_from_slice(b"\r\n--XbX\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n");
+        single.extend_from_slice(&data);
+        single.extend_from_slice(b"\r\n--XbX--\r\n");
+        for size in [100, 8 * 1024, MAX_ENVELOPE_BYTES, 1 << 20] {
+            assert_eq!(
+                read(single.clone(), size).await.unwrap(),
+                [("a".to_owned(), data.len()), ("b".to_owned(), data.len())],
+                "{size}"
+            );
+        }
+
+        // Boundary-line bytes split at every position, with transport
+        // padding too, as the framing sees them alone.
+        let scan = |body: &[u8], size: usize| {
+            let mut framing = Framing::new("XbX");
+            body.chunks(size)
+                .try_for_each(|chunk| framing.scan(chunk))
+                .is_ok()
+        };
+        let mut padded = b"--XbX \t\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n".to_vec();
+        padded.extend_from_slice(&data);
+        padded.extend_from_slice(b"\r\n--XbX--\r\n");
+        for size in [1, 2, 3, 7] {
+            assert!(scan(&single, size), "{size}");
+            assert!(scan(&padded, size), "{size}");
+        }
+
+        // A part with no header line at all has no blank line after headers
+        // for the parser either: it looks on through the data, so the
+        // framing bound still applies to what it would hold.
+        let mut bare = b"--XbX\r\n\r\n".to_vec();
+        bare.extend_from_slice(&data);
+        bare.extend_from_slice(b"\r\n--XbX--\r\n");
+        for size in [1, 7, 8 * 1024] {
+            assert!(!scan(&bare, size), "{size}");
         }
     }
 
