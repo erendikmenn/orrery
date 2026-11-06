@@ -23,6 +23,7 @@ use orrery_core::ids::{EventId, ProjectId, RunId, WorkspaceScope};
 use orrery_core::run::{EventKind, EventSource, RunAttachment, RunEvent, RunIdentity, event_time};
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
+use orrery_meta::DEFAULT_PROJECT_NAME;
 use orrery_storage::StoredIdentity;
 
 use super::decode::{Candidate, Dropped};
@@ -100,15 +101,42 @@ struct Known<'a> {
 }
 
 impl Inner {
+    /// The project `name` means in `request`: live ingest creates it on
+    /// first use. A replay only reads, as of the request's receive time, so
+    /// it never adds to the live metadata, and a project that was deleted
+    /// since stays deleted: its operations are refused like those naming
+    /// its id. A name no project has now (renamed since) is refused too.
+    pub(super) async fn named_project(
+        &self,
+        request: &InFlight,
+        name: &str,
+    ) -> Result<Result<ProjectId, RejectReason>, IngestError> {
+        let scope = &request.scope;
+        if !request.replay {
+            return Ok(Ok(self.projects.by_name(scope, name).await?));
+        }
+        let found = self
+            .stores
+            .meta
+            .projects()
+            .named_at(scope, name, request.received_at)
+            .await?;
+        Ok(match found {
+            Some((id, true)) => Ok(id),
+            _ => Err(RejectReason::UnknownProject),
+        })
+    }
+
     /// Resolves the projects the candidates name, each distinct name or
     /// id once.
     async fn resolve_projects(
         &self,
-        scope: &WorkspaceScope,
+        request: &InFlight,
         candidates: &[Candidate],
     ) -> Result<Vec<ResolvedProject>, IngestError> {
+        let scope = &request.scope;
         let mut by_id: HashMap<ProjectId, bool> = HashMap::new();
-        let mut by_name: HashMap<String, ProjectId> = HashMap::new();
+        let mut by_name: HashMap<String, Result<ProjectId, RejectReason>> = HashMap::new();
         let mut default = None;
         let mut resolved = Vec::with_capacity(candidates.len());
         for candidate in candidates {
@@ -127,26 +155,20 @@ impl Inner {
                         Err(RejectReason::UnknownProject)
                     })
                 }
-                ProjectRef::Name(name) => {
-                    let id = if let Some(id) = by_name.get(&name) {
-                        *id
-                    } else {
-                        let id = self.projects.by_name(scope, &name).await?;
-                        by_name.insert(name, id);
-                        id
-                    };
-                    Some(Ok(id))
-                }
-                ProjectRef::Default => {
-                    let id = if let Some(id) = default {
-                        id
-                    } else {
-                        let id = self.projects.default_project(scope).await?;
-                        default = Some(id);
-                        id
-                    };
-                    Some(Ok(id))
-                }
+                ProjectRef::Name(name) => Some(if let Some(id) = by_name.get(&name) {
+                    *id
+                } else {
+                    let id = self.named_project(request, &name).await?;
+                    by_name.insert(name, id);
+                    id
+                }),
+                ProjectRef::Default => Some(if let Some(id) = default {
+                    id
+                } else {
+                    let id = self.named_project(request, DEFAULT_PROJECT_NAME).await?;
+                    default = Some(id);
+                    id
+                }),
                 ProjectRef::Unnamed => None,
             };
             resolved.push(project);
@@ -188,7 +210,7 @@ impl Inner {
     ) -> Result<Vec<Placed>, IngestError> {
         let scope = request.scope;
         let workspace = scope.workspace_id();
-        let projects = self.resolve_projects(&scope, &candidates).await?;
+        let projects = self.resolve_projects(request, &candidates).await?;
 
         let mut created_in = HashMap::new();
         let mut created_ids = HashSet::new();

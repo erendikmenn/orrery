@@ -723,6 +723,14 @@ holds them (segments are per workspace and hour, so they mix projects and
 cannot be dropped whole). Feedback deletes replay as writes of the
 tombstone row (`is_deleted = 1`) with their recorded version.
 
+Replay only reads the metadata store: it never creates a project. A
+`session_name` (or OTLP project name) resolves as of the record's
+`received_at`, to the earliest project of that name not deleted by then, so an
+operation that named a project deleted since is dropped like one naming its
+id, however the name was reused later. A name no project ever held at that time
+(a project renamed since: renames keep no history) drops the operation as well,
+counted in the `unknown_project` drops and logged.
+
 **Replay rule.** Because a replayed event keeps its merge key
 ([5.3](#53-the-rule)), replay may write into tables that already hold the
 original events only if it reproduces them byte for byte: with each record's

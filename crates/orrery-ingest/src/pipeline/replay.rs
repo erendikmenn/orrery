@@ -55,6 +55,9 @@ pub struct ReplayReport {
     pub failed: BTreeMap<&'static str, usize>,
 }
 
+/// A single operation whose project is gone, like a feedback change's.
+const PROJECT_DELETED: Replayed = Replayed::Skipped("project deleted since");
+
 /// The run id of a `PATCH /runs/{run_id}` path.
 fn patched_run(path: &str) -> Option<RunId> {
     path.rsplit('/').next()?.parse().ok()
@@ -119,12 +122,16 @@ impl Ingest {
             }
             ArchiveProtocol::LangsmithRun => match inner.process_create(request).await {
                 Err(IngestError::Conflict) => return Ok(Replayed::Duplicate),
+                Err(IngestError::UnknownProject) => return Ok(PROJECT_DELETED),
                 result => result?,
             },
             ArchiveProtocol::LangsmithPatch => {
                 let run_id = patched_run(&request.path)
                     .ok_or(IngestError::Invalid("the archived path names no run"))?;
-                inner.process_update(request, run_id).await?;
+                match inner.process_update(request, run_id).await {
+                    Err(IngestError::UnknownProject) => return Ok(PROJECT_DELETED),
+                    result => result?,
+                }
             }
             ArchiveProtocol::OtlpHttpProtobuf | ArchiveProtocol::OtlpGrpc => {
                 inner.ingest_otlp(request, OtlpFormat::Protobuf).await?;

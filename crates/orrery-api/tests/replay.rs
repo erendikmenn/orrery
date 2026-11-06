@@ -421,6 +421,124 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
 }
 
 /// Every run of `projects` in `range`, ordered by id.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn replay_leaves_deleted_projects_deleted_and_creates_none() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let ingest = |name: &str, id: RunId| {
+        let body = json!({"post": [ended(
+            root_run(id, ago(30), name, "root", "chain"),
+            100,
+            &json!({"a": 1}),
+            None,
+        )]});
+        let router = router.clone();
+        let key = f.key.clone();
+        async move {
+            let answer = send(
+                &router,
+                request(
+                    Method::POST,
+                    "/langsmith/runs/batch",
+                    Some(&key),
+                    Some(&body),
+                ),
+            )
+            .await;
+            assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+        }
+    };
+    // Named, then deleted; the same name then reused by a new project.
+    let (gone, reborn, kept) = (RunId::new_v7(), RunId::new_v7(), RunId::new_v7());
+    ingest("replay-deleted", gone).await;
+    ingest("replay-kept", kept).await;
+    let projects = f.pg.meta.projects();
+    let deleted = projects
+        .get_by_name(&f.scope, "replay-deleted")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(projects.delete(&f.scope, deleted.id).await.unwrap());
+    f.ingest.forget_project(&f.scope, deleted.id);
+    ingest("replay-deleted", reborn).await;
+    let live = projects
+        .get_by_name(&f.scope, "replay-deleted")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(live.id, deleted.id);
+    // Named once more and deleted for good: nothing is live under the name.
+    let (removed, removed_project) = (RunId::new_v7(), "replay-removed");
+    ingest(removed_project, removed).await;
+    let single = RunId::new_v7();
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/runs",
+            Some(&f.key),
+            Some(&root_run(single, ago(20), removed_project, "one", "chain")),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+    let removed_id = projects
+        .get_by_name(&f.scope, removed_project)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    assert!(projects.delete(&f.scope, removed_id).await.unwrap());
+    f.ingest.forget_project(&f.scope, removed_id);
+
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM projects WHERE workspace_id = $1")
+            .bind(f.scope.workspace_id().as_uuid())
+            .fetch_one(f.pg.meta.pool())
+            .await
+            .unwrap()
+    };
+    let before = count().await;
+    let fresh = TestClickHouse::create().await;
+    let replayer = Ingest::start(
+        IngestStores {
+            storage: Arc::new(fresh.storage.clone()),
+            meta: f.pg.meta.clone(),
+            blob: f.blob.clone(),
+            archive: Arc::clone(&f.archive),
+        },
+        IngestConfig::default(),
+    );
+    let report = replayer
+        .replay_workspace(f.scope.workspace_id())
+        .await
+        .unwrap();
+    replayer.shutdown().await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(report.skipped.get("project deleted since"), Some(&1));
+
+    assert_eq!(count().await, before, "replay created a project");
+    assert!(
+        projects
+            .get_by_name(&f.scope, removed_project)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let read = |run| fresh.storage.get_run(&f.scope, run, None);
+    assert!(read(gone).await.unwrap().is_none());
+    assert!(read(removed).await.unwrap().is_none());
+    assert!(read(single).await.unwrap().is_none());
+    assert_eq!(
+        read(reborn).await.unwrap().unwrap().summary.project_id,
+        live.id
+    );
+    assert!(read(kept).await.unwrap().is_some());
+    fresh.drop().await;
+    f.drop().await;
+}
+
 async fn run_keys(
     storage: &dyn Storage,
     scope: orrery_core::ids::WorkspaceScope,

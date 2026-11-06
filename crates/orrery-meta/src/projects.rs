@@ -549,6 +549,30 @@ impl<'a> Projects<'a> {
         row.map(TryInto::try_into).transpose()
     }
 
+    /// The project a request received at `at` meant by `name`, and whether
+    /// it is live: names of live projects are unique, so the same name's
+    /// projects follow each other, and the request meant the earliest one
+    /// not deleted by then (created after `at` if that request created it).
+    /// Read-only, for replay: `None` when no such project exists.
+    pub async fn named_at(
+        &self,
+        scope: &WorkspaceScope,
+        name: &str,
+        at: Timestamp,
+    ) -> Result<Option<(ProjectId, bool)>, MetaError> {
+        let row: Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT id, deleted_at IS NULL FROM projects \
+             WHERE workspace_id = $1 AND name = $2 AND (deleted_at IS NULL OR deleted_at > $3) \
+             ORDER BY created_at, id LIMIT 1",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(name)
+        .bind(at.to_datetime())
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(row.map(|(id, live)| (ProjectId::from_uuid(id), live)))
+    }
+
     /// The live tracing or experiment project named `name`, created as a
     /// tracing project if there is none, as LangSmith does for runs that
     /// name an unknown project. Concurrent calls return the same project.
