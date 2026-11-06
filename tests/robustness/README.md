@@ -75,6 +75,18 @@ proof for unacknowledged writes. Canary IDs get a final read check but are not
 part of the loadgen body's archive join. Archive object GETs are bounded to
 2 MiB; oversized fixtures fail rather than silently truncate or sample.
 
+Export compact results, with manifest and ledger digests, after a campaign:
+
+```sh
+uv run --directory python --locked python tools/export_robustness.py
+```
+
+Attempts without a verdict stay visible as `"verdict_valid":false`. That covers
+infrastructure errors and fault windows more than 60 s past their schedule,
+such as a host that slept mid-run. Current results are in
+[robustness-results.jsonl](../../docs/robustness-results.jsonl), and their
+reading is in [the findings](../../docs/robustness-findings.md).
+
 ## Upgrade and restore
 
 Build the pinned previous image inside ignored worktree output:
