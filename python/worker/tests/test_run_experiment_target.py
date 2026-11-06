@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fake_orrery import JOB_KEY
 
-from orrery_worker.jobs import LeasedJob, RetryableError
+from orrery_worker.jobs import FatalError, LeasedJob, RetryableError
 from orrery_worker.kinds.run_experiment_target import run_experiment_target
 from orrery_worker.llm import ChatResult, ProviderRefusedError, Usage
 from orrery_worker.registry import JobContext
@@ -95,6 +95,39 @@ async def execute(api: Api, llm: LLM, content: str = "{{inputs.q}}") -> dict[str
         base_url="http://orrery/api/v1",
     ) as http:
         return await run_experiment_target(JobContext(job(content), llm, http, "http://orrery"))
+
+
+class NumberApi(Api):
+    """Serves an example whose input is a number no float can hold."""
+
+    def __init__(self, number: str) -> None:
+        super().__init__()
+        self.number = number
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/examples/{EXAMPLE}"):
+            body = '{"id":"%s","dataset_id":"d","inputs":{"x":%s}}' % (EXAMPLE, self.number)
+            return httpx.Response(200, content=body.encode())
+        return super().handle(request)
+
+
+@pytest.mark.parametrize(
+    "number", ["1e999999", "-1e400", "1" * 5000], ids=["huge", "negative", "digits"]
+)
+async def test_an_example_python_cannot_hold_fails_once_before_any_provider_call(
+    number: str,
+) -> None:
+    api, llm = NumberApi(number), LLM()
+    with pytest.raises(FatalError, match="number"):
+        await execute(api, llm, "{{inputs.x}}")
+    assert llm.calls == []
+    assert api.batches == []
+
+
+async def test_a_number_python_holds_in_full_runs_the_target() -> None:
+    api, llm = NumberApi("1e-999999"), LLM()
+    assert await execute(api, llm, "{{inputs.x}}") == {"run_id": RUN}
+    assert llm.calls[0][0] == [{"role": "user", "content": "0.0"}]
 
 
 async def test_target_reads_the_pinned_example_and_writes_its_granted_trace() -> None:
