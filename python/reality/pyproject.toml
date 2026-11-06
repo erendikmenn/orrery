@@ -16,6 +16,9 @@ dependencies = [
     "orrery-oracle-live",
 ]
 
+[project.scripts]
+orrery-reality = "orrery_reality.cli:main"
+
 [tool.uv.sources]
 orrery-oracle = { workspace = true }
 orrery-oracle-live = { path = "../oracle/live", editable = true }

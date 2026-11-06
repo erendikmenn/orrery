@@ -1,0 +1,89 @@
+"""Commands for real traffic. Every model call goes through the budget ledger."""
+
+import argparse
+import json
+import sys
+import time
+from typing import Any
+
+from . import pipeline, stack, transcript
+from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
+from .orrery_api import Orrery
+from .scenario import SCENARIOS
+from .transcript import RunRejected
+
+
+def _print(value: Any) -> None:
+    print(json.dumps(value, indent=1, sort_keys=True, default=str))
+
+
+def _pilot(api: Orrery, budget: Budget, tag: str) -> int:
+    """One real run per model. A guard stop keeps what exists and is reported, not retried."""
+    summaries = []
+    for model in (HAIKU, LUNA, TERRA):
+        run_id = f"pilot-{tag}-{model}"
+        try:
+            summaries.append(pipeline.run_once(model, SCENARIOS["fix-calc"], run_id, api, budget))
+        except (BudgetStop, RunRejected) as error:
+            summaries.append({"run_id": run_id, "model": model, "stopped": str(error)})
+    path = STATE / f"pilot-{tag}.json"
+    path.write_text(json.dumps(summaries, indent=1, default=str) + "\n", encoding="utf-8")
+    _print({"pilot": str(path), "runs": [row.get("run_id") for row in summaries]})
+    return 0 if all("stopped" not in row for row in summaries) else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("up", help="start the orrery-w8 stack")
+    sub.add_parser("down", help="stop the orrery-w8 stack and delete its volumes")
+    sub.add_parser("budget", help="print the ledger summary")
+    run = sub.add_parser("run", help="one real run through every channel")
+    run.add_argument("--model", required=True, choices=sorted(PROVIDERS))
+    run.add_argument("--scenario", default="fix-calc", choices=sorted(SCENARIOS))
+    run.add_argument("--run-id")
+    pilot = sub.add_parser("pilot", help="one real run per model")
+    pilot.add_argument("--tag", default=time.strftime("%Y%m%dT%H%M%S"))
+    resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
+    resend.add_argument("run_id")
+    args = parser.parse_args()
+    if args.command == "up":
+        stack.start()
+        return 0
+    if args.command == "down":
+        stack.stop()
+        return 0
+    budget = Budget()
+    if args.command == "budget":
+        _print(budget.summary())
+        return 0
+    api = Orrery(stack.ENDPOINT)
+    try:
+        if args.command == "pilot":
+            return _pilot(api, budget, args.tag)
+        if args.command == "resend":
+            return _resend(api, args.run_id)
+        run_id = args.run_id or f"{args.scenario}-{args.model}-{time.strftime('%Y%m%dT%H%M%S')}"
+        _print(pipeline.run_once(args.model, SCENARIOS[args.scenario], run_id, api, budget))
+        return 0
+    except (BudgetStop, RunRejected) as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return 1
+    finally:
+        api.close()
+
+
+def _resend(api: Orrery, run_id: str) -> int:
+    """Rerun the adapters and the checks on stored evidence, in a new directory."""
+    source = STATE / "runs" / run_id
+    run = transcript.from_json(json.loads((source / "record.json").read_text(encoding="utf-8")))
+    facts = json.loads((source / "ground-truth.json").read_text(encoding="utf-8"))
+    workspace = api.workspace("reality-resend")
+    projects = {name: name for name in ("langsmith", "otel")}
+    for name in ("langsmith", "otel"):
+        projects[name + "_id"] = api.project(workspace, name)
+    directory = source / f"resend-{time.strftime('%Y%m%dT%H%M%S')}"
+    directory.mkdir()
+    result = pipeline.channels(run, facts, directory, api, workspace, projects, None, None, run_id)
+    _print(result)
+    return 0
