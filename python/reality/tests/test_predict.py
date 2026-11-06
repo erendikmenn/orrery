@@ -1,11 +1,21 @@
 """Real operations are narrowed to the oracle's subset, and every removal is counted."""
 
 from typing import Any
+from uuid import UUID
 
+import pytest
 from orrery_oracle_live.drivers import Operation
+from orrery_oracle_live.normalize import normalize
 
+from orrery_oracle.model.events import Envelope
+from orrery_oracle.model.ids import uuid7
 from orrery_oracle.report.trace_report import LayerCheck
 from orrery_reality import predict
+
+
+def envelope(rules: int) -> Envelope:
+    workspace = UUID("00000000-0000-4000-8000-000000000001")
+    return Envelope(uuid7(1000, 1), 1_000_000, workspace, 20, 1, mapping_rules=rules)
 
 
 def checker(gaps: dict[str, str]) -> predict.RealChecker:
@@ -58,6 +68,26 @@ def test_a_project_outside_the_span_is_declared_as_resolved_by_the_bridge() -> N
         {"key": "langsmith.trace.session_id", "value": {"stringValue": "p"}}
     ]
     assert "project named outside the span, resolved by the bridge" in removed
+
+
+@pytest.mark.parametrize(
+    ("protocol", "rules"), [("langsmith-multipart", 4), ("otlp-http-protobuf", 5)]
+)
+def test_a_reviewed_rules_version_reaches_the_oracle_as_the_one_it_models(
+    protocol: str, rules: int
+) -> None:
+    assert predict.as_modeled(envelope(rules), protocol).mapping_rules == 1
+
+
+@pytest.mark.parametrize(
+    ("protocol", "rules"), [("langsmith-multipart", 5), ("otlp-http-json", 6), ("otlp-grpc", 4)]
+)
+def test_a_rules_version_nobody_read_is_still_refused_by_the_oracle(
+    protocol: str, rules: int
+) -> None:
+    operation = Operation("post", {"id": "x"})
+    with pytest.raises(ValueError, match="unsupported mapping rules"):
+        normalize(operation, predict.as_modeled(envelope(rules), protocol), 0)
 
 
 def test_field_of_ignores_row_positions() -> None:
