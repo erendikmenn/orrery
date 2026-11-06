@@ -343,7 +343,10 @@ async fn proxy(router: &Router, key: &str, body: Value) -> Answer {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs containers: just test-integration"]
 async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
-    // Every log line of this test, at every level, is captured here.
+    // Every log line of this test binary, at every level, is captured here.
+    // A global subscriber, not a scoped one: with a single scoped dispatcher,
+    // a parallel test reaching the proxy's log call first caches "never" for
+    // that callsite, and this test would then see no line at all.
     #[derive(Clone, Default)]
     struct Captured(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Captured {
@@ -361,7 +364,7 @@ async fn the_proxy_calls_only_the_jobs_credential_and_never_leaks_the_key() {
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::subscriber::set_global_default(subscriber).unwrap();
 
     let f = Fixture::new().await;
     let seen = Seen::default();
