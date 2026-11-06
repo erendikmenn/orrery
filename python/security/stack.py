@@ -10,6 +10,7 @@ import re
 import subprocess
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -51,6 +52,20 @@ class Tenant:
 
     def __repr__(self) -> str:
         return f"Tenant({self.label})"
+
+
+def once_more_if_disconnected(send: Callable[[], httpx.Response]) -> httpx.Response:
+    """Repeat a request that a stale pooled connection dropped.
+
+    orrery refuses a request as soon as its headers are read. httpx sends the body
+    in a second write, and a body that arrives after the answer makes the server
+    close the connection without a `Connection: close`, so the next request can
+    land on a connection that is already closing. That one never reached a handler.
+    """
+    try:
+        return send()
+    except httpx.RemoteProtocolError:
+        return send()
 
 
 class Stack:
@@ -283,9 +298,8 @@ class Stack:
             kwargs["content"] = content
         elif body is not None:
             kwargs["json"] = body
-        return self.http.request(
-            method, (self.local_endpoint if local else self.endpoint) + path, **kwargs
-        )
+        url = (self.local_endpoint if local else self.endpoint) + path
+        return once_more_if_disconnected(lambda: self.http.request(method, url, **kwargs))
 
     def multipart(
         self, tenant: Tenant, path: str, parts: list[tuple[str, bytes, str]], method: str = "POST"
