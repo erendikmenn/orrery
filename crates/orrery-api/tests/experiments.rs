@@ -819,6 +819,72 @@ async fn deeply_nested_feedback_reads_back_everywhere() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn progress_reports_the_items_a_deleted_dataset_left_without_a_job() {
+    let f = Fixture::new().await;
+    let state = f
+        .state(orrery_api::ApiConfig::default())
+        .with_byok(support::local_byok());
+    let queue = state.queue().clone();
+    let router = orrery_api::router(state);
+    let (dataset_id, _) = dataset(&f, &router, &[3]).await;
+    let credential = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/provider-credentials",
+        Some(&json!({
+            "name":"stopped-provider", "base_url":"http://127.0.0.1:9/v1", "api_key":"sk-fake-stop"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let target = json!({"kind":"chat_completion", "provider_credential_id":credential["id"], "model":"fake",
+        "messages":[{"role":"user", "content":"{{inputs.q}}"}]});
+    let created = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/experiments",
+        Some(&json!({"dataset_id":dataset_id, "name":"stopped", "target":target, "max_concurrency":1})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(created["progress"]["stop_reason"], Value::Null);
+    let id = created["id"].as_str().unwrap().to_owned();
+    let planned = created["progress"]["planned_runs"].as_u64().unwrap();
+    assert!(planned > 1);
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/datasets/{dataset_id}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    orrery_eval::runner::ExperimentRunner::new(f.pg.meta.clone(), queue)
+        .tick()
+        .await
+        .unwrap();
+    let read = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/experiments/{id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let progress = &read["progress"];
+    assert_eq!(progress["state"], "finished", "{progress}");
+    assert_eq!(progress["stop_reason"], "dataset_deleted");
+    assert_eq!(progress["pending_runs"], 0);
+    assert_eq!(progress["targets"]["failed"], planned);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn native_runner_validates_references_and_isolates_its_lifecycle_by_workspace() {
     let f = Fixture::new().await;
     let router = orrery_api::router(

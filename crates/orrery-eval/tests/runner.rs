@@ -505,6 +505,41 @@ async fn dataset_deletion_stops_pending_targets_but_materialized_leased_work_can
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_deleted_dataset_terminates_targets_that_never_got_a_job() {
+    let (db, queue, runner, scope, mut config) = setup().await;
+    config.max_concurrency = 1;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let leased = queue.lease(&request()).await.unwrap();
+    assert_eq!(leased.len(), 1);
+    db.meta
+        .datasets()
+        .delete(&scope, config.dataset_id)
+        .await
+        .unwrap();
+    let key = &leased[0].job.idempotency_key;
+    let run = orrery_core::runner::target_run_id(key);
+    runner
+        .complete(&fence(&leased[0].job), &json!({"run_id": run}))
+        .await
+        .unwrap();
+    let stored = db
+        .meta
+        .experiment_runners()
+        .get(&scope, config.project_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, RunnerState::Finished);
+    // One of the six ran; the others are accounted for, not silently gone.
+    assert_eq!(stored.abandoned_targets, 5);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn expired_targets_of_a_deleted_dataset_fail_without_retry() {
     let (db, queue, runner, scope, config) = setup().await;
     runner

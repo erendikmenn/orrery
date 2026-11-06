@@ -22,11 +22,13 @@ use orrery_core::experiment::{
     derive_status, preview, validate_feedback_keys,
 };
 use orrery_core::ids::{ExampleId, ProjectId, WorkspaceScope};
+use orrery_core::job::JobStatus;
 use orrery_core::page::{default_page_size, validate_cursor, validate_limit};
 use orrery_core::query::TimeRange;
+use orrery_core::runner::ExperimentJobs;
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
-use orrery_meta::{ExamplePreview, Project, ProjectFilter, ProjectKind};
+use orrery_meta::{ExamplePreview, Project, ProjectFilter, ProjectKind, Runner};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tracing::Instrument as _;
@@ -180,9 +182,7 @@ pub(super) async fn experiments_json(
                     ("repetitions".to_owned(), json!(runner.repetitions)),
                     ("evaluator_keys".to_owned(), json!(keys)),
                     ("planned_example_count".to_owned(), json!(runner.planned_runs / u64::from(runner.repetitions.max(1)))),
-                    ("progress".to_owned(), json!({"state": runner.state, "planned_runs": runner.planned_runs,
-                        "pending_runs": runner.planned_runs.saturating_sub(counts.targets.total()),
-                        "targets": counts.targets, "evaluations": counts.evaluations, "finished_at": runner.finished_at})),
+                    ("progress".to_owned(), progress_json(runner, counts)),
                     ("runner_config".to_owned(), json!({"target": runner.target, "evaluators": runner.evaluators,
                         "splits": runner.splits, "repetitions": runner.repetitions, "max_concurrency": runner.max_concurrency})),
                 ]));
@@ -190,6 +190,26 @@ pub(super) async fn experiments_json(
         }
         value
     }).collect())
+}
+
+/// The `progress` of an experiment of the runner. Items a deleted dataset
+/// left without a job are terminal: failed targets, not pending ones.
+fn progress_json(runner: &Runner, mut counts: ExperimentJobs) -> Value {
+    let abandoned = runner.abandoned_targets;
+    let pending = runner
+        .planned_runs
+        .saturating_sub(counts.targets.total())
+        .saturating_sub(abandoned);
+    counts.targets.add(JobStatus::Failed, abandoned);
+    json!({
+        "state": runner.state,
+        "stop_reason": (abandoned > 0).then_some("dataset_deleted"),
+        "planned_runs": runner.planned_runs,
+        "pending_runs": pending,
+        "targets": counts.targets,
+        "evaluations": counts.evaluations,
+        "finished_at": runner.finished_at,
+    })
 }
 
 /// The query of `GET /experiments`.

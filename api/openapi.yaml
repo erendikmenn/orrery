@@ -4405,7 +4405,11 @@ components:
         state:
           type: string
           enum: [running, finished, cancelled]
-          description: '`finished` once every item ran and none of its own jobs (targets, its evaluators'' jobs) is queued or leased.'
+          description: '`finished` once every item ran, or its dataset was deleted (see `stop_reason`), and none of its own jobs (targets, its evaluators'' jobs) is queued or leased.'
+        stop_reason:
+          type: [string, 'null']
+          enum: [dataset_deleted, null]
+          description: Why items never ran. With `dataset_deleted`, each of them counts as a failed target.
         planned_runs:
           type: integer
           minimum: 0
@@ -4415,7 +4419,7 @@ components:
           minimum: 0
           description: Items whose target job is not enqueued yet (the window holds them back).
         targets:
-          description: Its target jobs by status.
+          description: Its target jobs by status, with the items a deleted dataset left without a job under `failed`.
           $ref: '#/components/schemas/ExperimentJobCounts'
         evaluations:
           description: Its evaluators' jobs by status (rules' jobs are not counted).

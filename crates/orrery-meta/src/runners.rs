@@ -83,6 +83,9 @@ pub struct Runner {
     pub created_at: Timestamp,
     /// When it finished or was cancelled.
     pub finished_at: Option<Timestamp>,
+    /// Items that never got a target job because its dataset was deleted:
+    /// each counts as a target failed with `dataset_deleted`.
+    pub abandoned_targets: u64,
 }
 
 impl Runner {
@@ -109,7 +112,8 @@ macro_rules! runner_columns {
     () => {
         "project_id, workspace_id, dataset_id, dataset_version, splits, target, evaluators, \
          repetitions, max_concurrency, planned_runs, state, cursor_created_at, cursor_example_id, \
-         cursor_repetition, exhausted, retry_requested_at, created_at, finished_at"
+         cursor_repetition, exhausted, retry_requested_at, created_at, finished_at, \
+         abandoned_targets"
     };
 }
 
@@ -133,6 +137,7 @@ struct RunnerRow {
     retry_requested_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
+    abandoned_targets: i64,
 }
 
 impl TryFrom<RunnerRow> for Runner {
@@ -174,6 +179,7 @@ impl TryFrom<RunnerRow> for Runner {
             retry_requested_at: optional_timestamp(row.retry_requested_at),
             created_at: timestamp(row.created_at),
             finished_at: optional_timestamp(row.finished_at),
+            abandoned_targets: u64::try_from(row.abandoned_targets).unwrap_or(0),
         })
     }
 }
@@ -462,6 +468,27 @@ impl<'a> ExperimentRunners<'a> {
         ).bind(runner.dataset_id.as_uuid()).bind(runner.workspace_id.as_uuid())
             .fetch_optional(conn).await?;
         Ok(id.is_some())
+    }
+
+    /// Records how many items of experiment `id` will never get a target
+    /// job because its dataset was deleted. A retry that stops again
+    /// replaces the count.
+    pub async fn abandon_with(
+        conn: &mut PgConnection,
+        scope: &WorkspaceScope,
+        id: ProjectId,
+        items: u64,
+    ) -> Result<(), MetaError> {
+        sqlx::query(
+            "UPDATE experiment_runners SET abandoned_targets = $2 \
+             WHERE project_id = $1 AND workspace_id = $3",
+        )
+        .bind(id.as_uuid())
+        .bind(i64::try_from(items).unwrap_or(i64::MAX))
+        .bind(scope.workspace_id().as_uuid())
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     /// Sets the state of experiment `id`: `running` clears its end,

@@ -135,6 +135,8 @@ impl ExperimentRunner {
         if !ExperimentRunners::dataset_live_with(tx, runner).await? {
             ExperimentRunners::advance_with(tx, &scope, runner.project_id, None, true).await?;
             if counts.targets.active() == 0 && counts.evaluations.active() == 0 {
+                let abandoned = runner.planned_runs.saturating_sub(counts.targets.total());
+                ExperimentRunners::abandon_with(tx, &scope, runner.project_id, abandoned).await?;
                 ExperimentRunners::set_state_with(
                     tx,
                     &scope,

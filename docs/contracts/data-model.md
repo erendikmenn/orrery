@@ -1234,7 +1234,7 @@ defines the transaction boundary; no atomic Postgres/ClickHouse commit is assume
 | 3 Project → experiment | Deleting an experiment project cancels its runner and queued work; SDK writes naming that ID fail under normal ingest rules; comparison returns 404, never 5xx. |
 | 4 Project → deferred ingest | Deferred operations retain the LC §4.7 resolution deadline and name/default fallback, never resurrect the deleted ID; explicit deleted IDs follow the documented rejection policy. |
 | 5 Dataset → rule | Deleting a dataset disables its rules and fences further jobs against its examples. |
-| 6 Dataset → runner | Pending targets terminate with `dataset_deleted`; leased targets may finish only from already materialized input, and missing input is a non-retryable terminal error. |
+| 6 Dataset → runner | Pending targets terminate with `dataset_deleted`: queued jobs fail, and items the concurrency window held back count as failed targets with `progress.stop_reason: dataset_deleted` once the runner stops. Leased targets may finish only from already materialized input, and missing input is a non-retryable terminal error. |
 | 7 Dataset → AQ default | Queue metadata remains readable; a submit requesting the deleted default dataset returns 404 before feedback or item-state writes. |
 | 8 Dataset → from-runs write | Dataset deletion and example commit serialize: deletion first gives 404 with no example; commit first may succeed and is then hidden by deletion. |
 | 9 Evaluator → rule | Deleting an evaluator removes its rules and cancels queued jobs; leased jobs retain their pinned revision. |
