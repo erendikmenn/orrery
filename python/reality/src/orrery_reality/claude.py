@@ -14,13 +14,14 @@ import json
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from . import sandbox
 from .budget import HAIKU, STATE, Budget, Reservation
-from .process import Finished, child_environment, run_streaming
+from .process import Finished, Line, child_environment, kill_plan, run_streaming
 from .scenario import Scenario
 from .transcript import (
     Completed,
@@ -35,7 +36,18 @@ from .transcript import (
 
 SYSTEM_PROMPT = "You are a careful coding assistant working in the current directory."
 ISOLATION = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-KNOWN_SYSTEM = {"init", "status", "thinking_tokens", "permission_denied", "api_retry"}
+KNOWN_SYSTEM = {
+    "init",
+    "status",
+    "thinking_tokens",
+    "permission_denied",
+    "api_retry",
+    "background_tasks_changed",
+    "task_started",
+    "task_progress",
+    "task_updated",
+    "task_notification",
+}
 KNOWN_TYPES = {"system", "assistant", "user", "stream_event", "rate_limit_event", "result"}
 LIMIT_TEXT = re.compile(
     r"(rate|usage|session|weekly)[ _-]?limit|limit reached|hit your limit|out of extra usage",
@@ -75,8 +87,11 @@ def arguments(scenario: Scenario) -> list[str]:
         str(scenario.max_turns),
     ]
     allowed = [f"{tool}(./**)" for tool in scenario.tools if tool in ("Edit", "Write")]
-    if allowed and scenario.writes:
+    allowed = [*(allowed if scenario.writes else []), *scenario.allow]
+    if allowed:
         argv += ["--allowedTools", *allowed]
+    if scenario.turns:
+        argv += ["--input-format", "stream-json"]
     if scenario.output_schema is not None:
         argv += ["--json-schema", json.dumps(scenario.output_schema)]
     return argv
@@ -84,6 +99,7 @@ def arguments(scenario: Scenario) -> list[str]:
 
 def environment(native: NativeOtlp | None) -> dict[str, str]:
     extra = dict(ISOLATION)
+    extra["CLAUDE_CODE_SUBAGENT_MODEL"] = HAIKU  # No other model, sub-agents included.
     if native is not None:
         extra.update(
             {
@@ -99,6 +115,7 @@ def environment(native: NativeOtlp | None) -> dict[str, str]:
                 "OTEL_LOG_USER_PROMPTS": "1",
                 "OTEL_LOG_TOOL_DETAILS": "1",
                 "OTEL_LOG_TOOL_CONTENT": "1",
+                **native.environment,
             }
         )
     return child_environment(extra)
@@ -159,16 +176,26 @@ def _usage(raw: dict[str, Any]) -> Usage:
     )
     details = raw.get("output_tokens_details") or {}
     return Usage(
-        int(raw["input_tokens"]) + int(cached) + int(created),
+        int(raw.get("input_tokens", 0)) + int(cached) + int(created),
         int(cached),
         int(created),
-        int(raw["output_tokens"]),
+        int(raw.get("output_tokens", 0)),
         details.get("thinking_tokens"),
     )
 
 
-def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU) -> RunRecord:
-    """Group the per-block assistant events into model calls and pair tools with results."""
+def parse(
+    finished: Finished,
+    prompt: str,
+    cli_version: str,
+    model: str = HAIKU,
+    earlier_cost: Decimal = Decimal(0),
+) -> RunRecord:
+    """Group the per-block assistant events into model calls and pair tools with results.
+
+    `total_cost_usd` adds up over a session, so a later turn's cost is what it added. A
+    process that was killed has no `result`, and whatever had not ended stays open.
+    """
     arrivals = [line.at_us for line in finished.lines if line.text.strip()]
     events = events_of(tuple(line.text for line in finished.lines))
     messages: dict[str, dict[str, Any]] = {}
@@ -188,6 +215,7 @@ def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU)
                 ttft_us = int(event.get("ttft_ms") or 0) * 1000
                 current = messages.setdefault(stream["message"]["id"], _message())
                 current.update({"first": at_us, "start": at_us - ttft_us})
+                current.setdefault("fallback", stream["message"].get("usage"))
             elif stream["type"] == "message_delta" and current is not None:
                 current["usage"] = stream["usage"]
                 current["stop"] = (stream.get("delta") or {}).get("stop_reason")
@@ -197,6 +225,9 @@ def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU)
             body = event["message"]
             message = messages.setdefault(body["id"], _message())
             message.setdefault("fallback", body.get("usage"))
+            message.setdefault("seen", at_us)
+            message["last"] = at_us
+            message["parent"] = event.get("parent_tool_use_id")
             for block in body["content"]:
                 if block.get("type") == "text":
                     message["text"].append(block["text"])
@@ -206,6 +237,7 @@ def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU)
                         "name": block["name"],
                         "input": block.get("input") or {},
                         "start": at_us,
+                        "parent": event.get("parent_tool_use_id"),
                     }
                 elif block.get("type") != "thinking":
                     unmapped.add(f"assistant/{block.get('type')}")
@@ -224,7 +256,7 @@ def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU)
                         )
         elif kind == "result":
             result = event
-    if not result:
+    if not result and finished.killed is None:
         raise RunRejected("stream has no result event")
     init = next(e for e in events if e.get("subtype") == "init")
     calls = tuple(
@@ -232,12 +264,14 @@ def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU)
             message_id,
             model,
             "".join(message["text"]),
-            _usage(message.get("usage") or message["fallback"]),
-            message.get("start", finished.started_us),
-            message.get("end", finished.ended_us),
+            _usage(message.get("usage") or message.get("fallback") or {}),
+            message.get("start", message.get("seen", finished.started_us)),
+            message.get("end", message.get("last", finished.ended_us)),
             message.get("first"),
             message.get("stop"),
             tuple(message["tools"]),
+            message.get("parent"),
+            "end" not in message and message.get("parent") is None and not result,
         )
         for message_id, message in messages.items()
     )
@@ -247,14 +281,17 @@ def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU)
             tool["name"],
             tool["input"],
             tool.get("output", ""),
-            tool.get("error", "end" not in tool),
+            tool.get("error", "end" not in tool and bool(result)),
             tool["start"],
             tool.get("end", finished.ended_us),
+            tool.get("parent"),
+            "end" not in tool and not result,
         )
         for tool_id, tool in tools.items()
     )
     final = result.get("result")
     failed = bool(result.get("is_error"))
+    cost = Decimal(str(result["total_cost_usd"])) - earlier_cost if result else None
     return RunRecord(
         "claude",
         model,
@@ -267,13 +304,69 @@ def parse(finished: Finished, prompt: str, cli_version: str, model: str = HAIKU)
         finished.ended_us,
         calls,
         tool_calls,
-        Decimal(str(result["total_cost_usd"])) if "total_cost_usd" in result else None,
+        cost,
         tuple(sorted(unmapped)),
+        finished.killed if not result else None,
     )
 
 
 def _message() -> dict[str, Any]:
     return {"text": [], "tools": []}
+
+
+def stdin_of(scenario: Scenario) -> tuple[str, tuple[str, ...]]:
+    """The prompt, or one stream-json user message per turn, each sent when its turn comes."""
+    if not scenario.turns:
+        return scenario.prompt, ()
+    first, *later = (
+        json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n"
+        for prompt in (scenario.prompt, *scenario.turns)
+    )
+    return first, tuple(later)
+
+
+def turn_slices(lines: tuple[Line, ...], turns: int) -> list[tuple[Line, ...]]:
+    """One slice of the stream per user message.
+
+    A turn ends with its `result`. A sub-agent's notification adds a result with an
+    `origin` to the same turn, so those stay with the turn before them.
+    """
+    closed: list[int] = []
+    for index, line in enumerate(lines):
+        if not line.text.strip():
+            continue
+        event = json.loads(line.text)
+        if event.get("type") == "result":
+            if "origin" not in event:
+                closed.append(index)
+            elif closed and closed[-1] == index - 1:
+                closed[-1] = index
+    ends = [*closed[: turns - 1], len(lines) - 1]
+    slices, start = [], 0
+    for end in ends:
+        slices.append(lines[start : end + 1])
+        start = end + 1
+    return slices
+
+
+def records(
+    finished: Finished, scenario: Scenario, cli_version: str
+) -> list[tuple[RunRecord, tuple[str, ...], Decimal]]:
+    """A session's turns, each with its own lines and with what the session cost before it."""
+    prompts = (scenario.prompt, *scenario.turns)
+    parts: list[tuple[RunRecord, tuple[str, ...], Decimal]] = []
+    spent = Decimal(0)
+    pieces = turn_slices(finished.lines, len(prompts)) if scenario.turns else [finished.lines]
+    for prompt, piece in zip(prompts, pieces, strict=False):
+        part = finished
+        if scenario.turns:
+            part = replace(
+                finished, lines=piece, started_us=piece[0].at_us, ended_us=piece[-1].at_us
+            )
+        record = parse(part, prompt, cli_version, earlier_cost=spent)
+        parts.append((record, tuple(line.text for line in piece), spent))
+        spent += record.cost_usd or Decimal(0)
+    return parts
 
 
 def execute(
@@ -282,10 +375,25 @@ def execute(
     *,
     budget: Budget | None = None,
     native: NativeOtlp | None = None,
-    timeout_s: float = 300,
+    timeout_s: float | None = None,
     state: Path = STATE,
 ) -> Completed:
-    """Reserve, run in a fresh sandbox, check the guards, then return the parsed run."""
+    """A single run: the session's only turn."""
+    return session(
+        scenario, run_id, budget=budget, native=native, timeout_s=timeout_s, state=state
+    )[0]
+
+
+def session(
+    scenario: Scenario,
+    run_id: str,
+    *,
+    budget: Budget | None = None,
+    native: NativeOtlp | None = None,
+    timeout_s: float | None = None,
+    state: Path = STATE,
+) -> list[Completed]:
+    """Reserve, run in a fresh sandbox, check the guards, then return one run per turn."""
     guard = budget or Budget(state)
     cli_version = version()
     box = sandbox.create(scenario.files, state / "sandbox")
@@ -294,14 +402,17 @@ def execute(
     directory.mkdir(parents=True)  # An existing run directory is evidence: never reuse it.
     reservation: Reservation = guard.reserve(HAIKU, run_id)
     status = "error"
+    first, later = stdin_of(scenario)
     try:
         finished = run_streaming(
             arguments(scenario),
             cwd=box,
             env=environment(native),
-            stdin_text=scenario.prompt,
-            timeout_s=timeout_s,
+            stdin_text=first,
+            later=later,
+            timeout_s=timeout_s or scenario.timeout_s,
             raw_path=directory / "stream.jsonl",
+            kill=kill_plan(scenario),
         )
         (directory / "stderr.txt").write_text(finished.stderr, encoding="utf-8")
         status = "timeout" if finished.timed_out else f"rc={finished.returncode}"
@@ -312,7 +423,9 @@ def execute(
             guard.stop("claude", limited)
             raise RunRejected(limited)
         check_stream(events)
-        record = parse(finished, scenario.prompt, cli_version)
-        return Completed(record, lines, box, before, directory)
+        return [
+            Completed(record, part, box, before, directory, earlier)
+            for record, part, earlier in records(finished, scenario, cli_version)
+        ]
     finally:
         guard.finish(reservation, status)

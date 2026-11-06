@@ -75,9 +75,62 @@ def otlp_payload(text: str, key: str) -> Any:
     return value if isinstance(value, dict) else {key: value}
 
 
-def compare(
+def stopped_rows(
     api: Orrery, workspace: str, emitted: Emitted, run: RunRecord, truth: dict[str, Any]
 ) -> list[Row]:
+    """A killed run: what was sent must be there, and what never ended must still be open.
+
+    On the LangSmith channel the root was posted, and it has no end. On the OTel channel a
+    span leaves the process when it ends, so the root and every open call were never sent:
+    the finished children are orphans in a trace that has no root.
+    """
+    rows: list[Row] = []
+
+    def check(fact: str, expected: Any, observed: Any) -> None:
+        rows.append(Row(fact, expected, observed, expected == observed))
+
+    def present(run_id: str) -> dict[str, Any] | None:
+        response = api.client.get(f"/api/v1/runs/{run_id}", headers={"x-workspace-id": workspace})
+        return dict(response.json()) if response.status_code == 200 else None
+
+    sends_open = emitted.channel == "langsmith"
+    groups = [
+        ("root", emitted.root_id, True, run.started_us),
+        *(
+            (f"call.{call.call_id}", emitted.calls[call.call_id], call.open, call.start_us)
+            for call in run.model_calls
+        ),
+        *(
+            (f"tool.{tool.call_id}", emitted.tools[tool.call_id], tool.open, tool.start_us)
+            for tool in run.tool_calls
+        ),
+    ]
+    for label, run_id, is_open, start in groups:
+        stored = present(run_id)
+        if is_open and not sends_open:
+            check(label + ".never_sent", None, stored and stored.get("id"))
+            continue
+        check(label + ".stored", True, stored is not None)
+        if stored is None:
+            continue
+        check(label + ".start_us", start, _micros(stored.get("start_time")))
+        check(label + ".has_end", not is_open, stored.get("end_time") is not None)
+        if is_open:
+            check(label + ".status", "pending", stored.get("status"))
+    return rows
+
+
+def compare(
+    api: Orrery,
+    workspace: str,
+    emitted: Emitted,
+    run: RunRecord,
+    truth: dict[str, Any],
+    parents: int = 0,
+) -> list[Row]:
+    """`parents` counts runs above this one in its trace, owned by another process."""
+    if run.stopped is not None:
+        return stopped_rows(api, workspace, emitted, run, truth)
     rows: list[Row] = []
 
     def check(fact: str, expected: Any, observed: Any) -> None:
@@ -87,14 +140,26 @@ def compare(
     nodes = tree["runs"]
     kinds = Counter(node["run_type"] for node in nodes)
     tokens = truth["tokens"]
-    check("trace.run_count", 1 + len(run.model_calls) + len(run.tool_calls), tree["run_count"])
-    check("trace.llm_runs", truth["model_calls"], kinds["llm"])
-    check("trace.tool_runs", truth["tool_calls"], kinds["tool"])
-    check("trace.total_tokens", tokens["total_tokens"], tree.get("total_tokens"))
+    check(
+        "trace.run_count",
+        1 + parents + len(run.model_calls) + len(run.tool_calls),
+        tree["run_count"],
+    )
+    check("trace.llm_runs", len(run.model_calls), kinds["llm"])
+    check("trace.tool_runs", len(run.tool_calls), kinds["tool"])
+    # A run that never reached a model states no tokens at all, not zero of them.
+    spoke = bool(run.model_calls)
+    check("trace.total_tokens", tokens["total_tokens"] if spoke else None, tree.get("total_tokens"))
 
     root = api.run(workspace, emitted.root_id)
-    check("root.prompt_tokens", tokens["prompt_tokens"], root.get("prompt_tokens"))
-    check("root.completion_tokens", tokens["output_tokens"], root.get("completion_tokens"))
+    check(
+        "root.prompt_tokens", tokens["prompt_tokens"] if spoke else None, root.get("prompt_tokens")
+    )
+    check(
+        "root.completion_tokens",
+        tokens["output_tokens"] if spoke else None,
+        root.get("completion_tokens"),
+    )
     check("root.status", "error" if truth["is_error"] else "success", root.get("status"))
     check("root.start_us", run.started_us, _micros(root.get("start_time")))
     check("root.end_us", run.ended_us, _micros(root.get("end_time")))
@@ -146,7 +211,11 @@ def compare(
         check(label + ".end_us", tool.end_us, _micros(stored.get("end_time")))
 
     compat = api.langsmith_run(workspace, emitted.root_id)
-    check("langsmith.total_tokens", tokens["total_tokens"], compat.get("total_tokens"))
+    check(
+        "langsmith.total_tokens",
+        tokens["total_tokens"] if spoke else None,
+        compat.get("total_tokens"),
+    )
     check("langsmith.name", root.get("name"), compat.get("name"))
     return rows
 

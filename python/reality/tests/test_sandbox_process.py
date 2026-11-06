@@ -1,12 +1,20 @@
 """Isolation of the agent: its directory, its environment, its time limit."""
 
+import signal
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from orrery_reality import sandbox
-from orrery_reality.process import ENV_FORBIDDEN, child_environment, run_streaming
+from orrery_reality.process import (
+    ENV_FORBIDDEN,
+    KillPlan,
+    child_environment,
+    ends_a_turn,
+    run_streaming,
+)
 
 
 def test_sandbox_is_its_own_git_root_and_holds_only_the_given_files(tmp_path: Path) -> None:
@@ -69,3 +77,73 @@ def test_run_streaming_kills_a_run_that_outlives_its_limit(tmp_path: Path) -> No
         raw_path=tmp_path / "out.jsonl",
     )
     assert done.timed_out
+
+
+KILLABLE = """
+import json, sys, time
+print(json.dumps({"mark": 1}), flush=True)
+sys.stdout.write('{"cut')
+sys.stdout.flush()
+time.sleep(30)
+"""
+
+
+def test_a_kill_plan_fires_after_its_marker_and_drops_a_cut_line(tmp_path: Path) -> None:
+    started = time.monotonic()
+    done = run_streaming(
+        [sys.executable, "-c", KILLABLE],
+        cwd=tmp_path,
+        env=child_environment(),
+        stdin_text="",
+        timeout_s=25,
+        raw_path=tmp_path / "out.jsonl",
+        kill=KillPlan(('"mark"',), 0.2),
+    )
+    assert time.monotonic() - started < 20
+    assert done.killed == "SIGKILL"
+    assert done.returncode == -signal.SIGKILL
+    assert [line.text for line in done.lines] == ['{"mark": 1}']
+
+
+def test_a_process_that_ignores_sigterm_gets_a_sigkill_after_its_grace(tmp_path: Path) -> None:
+    script = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    script += "print('{}', flush=True)\ntime.sleep(30)\n"
+    done = run_streaming(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=child_environment(),
+        stdin_text="",
+        timeout_s=25,
+        raw_path=tmp_path / "out.jsonl",
+        kill=KillPlan(("{}",), 0.1, signal.SIGTERM, 0.3),
+    )
+    assert done.killed == "SIGTERM"
+    assert done.returncode == -signal.SIGKILL
+
+
+def test_later_input_waits_for_the_turn_before_it(tmp_path: Path) -> None:
+    script = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'got': line.strip()},"
+        " separators=(',', ':')), flush=True)\n"
+    )
+    done = run_streaming(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=child_environment(),
+        stdin_text="one\n",
+        timeout_s=25,
+        raw_path=tmp_path / "out.jsonl",
+        later=("two\n",),
+    )
+    assert [line.text for line in done.lines] == [
+        '{"type":"result","got":"one"}',
+        '{"type":"result","got":"two"}',
+    ]
+
+
+def test_a_sub_agents_result_does_not_end_a_turn() -> None:
+    assert ends_a_turn('{"type":"result","subtype":"success"}\n')
+    assert not ends_a_turn('{"type":"result","origin":{"kind":"task-notification"}}\n')
+    assert not ends_a_turn('{"type":"assistant"}\n')

@@ -6,7 +6,8 @@ with it, so `prompt_total` is the one field that makes the two comparable.
 """
 
 import json
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -20,6 +21,7 @@ class NativeOtlp:
 
     endpoint: str
     headers: dict[str, str]
+    environment: dict[str, str] = field(default_factory=dict)  # Such as a parent's TRACEPARENT.
 
 
 class RunRejected(RuntimeError):
@@ -61,6 +63,8 @@ class ToolCall:
     is_error: bool
     start_us: int
     end_us: int
+    parent_tool_id: str | None = None
+    open: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,8 @@ class ModelCall:
     first_token_us: int | None
     stop_reason: str | None
     tool_call_ids: tuple[str, ...]
+    parent_tool_id: str | None = None
+    open: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,18 +97,28 @@ class RunRecord:
     tool_calls: tuple[ToolCall, ...]
     cost_usd: Decimal | None
     unmapped: tuple[str, ...] = ()
+    stopped: str | None = None  # The signal that ended the process: its root stays open.
 
     @property
     def usage(self) -> Usage:
-        calls = [call.usage for call in self.model_calls]
-        reasoning = [usage.reasoning for usage in calls if usage.reasoning is not None]
-        return Usage(
-            sum(usage.prompt_total for usage in calls),
-            sum(usage.cache_read for usage in calls),
-            sum(usage.cache_creation for usage in calls),
-            sum(usage.output for usage in calls),
-            sum(reasoning) if reasoning else None,
-        )
+        return _summed(call.usage for call in self.model_calls)
+
+    @property
+    def top_usage(self) -> Usage:
+        """Calls of the agent itself: what a CLI's own totals cover, sub-agents left out."""
+        return _summed(call.usage for call in self.model_calls if call.parent_tool_id is None)
+
+
+def _summed(usages: Iterable[Usage]) -> Usage:
+    calls = list(usages)
+    reasoning = [usage.reasoning for usage in calls if usage.reasoning is not None]
+    return Usage(
+        sum(usage.prompt_total for usage in calls),
+        sum(usage.cache_read for usage in calls),
+        sum(usage.cache_creation for usage in calls),
+        sum(usage.output for usage in calls),
+        sum(reasoning) if reasoning else None,
+    )
 
 
 def to_json(record: RunRecord) -> dict[str, Any]:
@@ -144,3 +160,5 @@ class Completed:
     sandbox: Path
     before: dict[str, str]
     directory: Path
+    earlier_cost: Decimal = Decimal(0)  # What the session had cost before this turn.
+    earlier: tuple[int, int, int, int] = (0, 0, 0, 0)  # Codex: session totals before this turn.

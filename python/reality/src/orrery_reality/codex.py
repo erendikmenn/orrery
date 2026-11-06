@@ -8,14 +8,14 @@ and the full instructions, so it is never copied.
 
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import sandbox
+from . import sandbox, truth
 from .budget import CODEX_SESSIONS, STATE, Budget, Reservation
-from .process import Finished, child_environment, run_streaming
+from .process import Finished, child_environment, kill_plan, run_streaming
 from .scenario import Scenario
 from .transcript import (
     Completed,
@@ -39,8 +39,15 @@ KNOWN_EVENTS = {
     "item.completed",
     "error",
 }
-TOOL_ITEMS = {"command_execution", "file_change", "mcp_tool_call", "web_search"}
+TOOL_ITEMS = {
+    "command_execution",
+    "file_change",
+    "mcp_tool_call",
+    "web_search",
+    "collab_tool_call",
+}
 TEXT_ITEMS = {"agent_message", "reasoning", "todo_list"}
+AGENT_TOOLS = {"spawn_agent", "wait_agent", "close_agent", "send_message", "followup_task"}
 
 
 def version() -> str:
@@ -71,10 +78,13 @@ def arguments(
     box: Path,
     native: NativeOtlp | None,
     schema_path: Path | None = None,
+    thread: str | None = None,
 ) -> list[str]:
+    """A new session, or with `thread` the next turn of one, which takes its sandbox by config."""
     argv = [
         CODEX,
         "exec",
+        *(["resume", thread] if thread else []),
         "--json",
         "--model",
         model,
@@ -85,11 +95,10 @@ def arguments(
         "skill_search",
         "-c",
         "model_reasoning_effort=low",
-        "--sandbox",
-        "workspace-write" if scenario.writes else "read-only",
-        "-C",
-        str(box),
     ]
+    mode = "workspace-write" if scenario.writes else "read-only"
+    argv += ["-c", f"sandbox_mode={_toml_string(mode)}"] if thread else ["--sandbox", mode]
+    argv += [] if thread else ["-C", str(box)]
     if scenario.system is not None:
         argv += ["-c", f"developer_instructions={_toml_string(scenario.system)}"]
     if schema_path is not None:
@@ -108,14 +117,17 @@ class Rollout:
     started_us: int | None = None
     first_token_ms: int | None = None
     used_percent: float | None = None
+    tools: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _time_us(value: str) -> int:
     return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1_000_000)
 
 
-def read_rollout(thread_id: str, sessions: Path = CODEX_SESSIONS) -> Rollout:
+def read_rollout(thread_id: str, sessions: Path = CODEX_SESSIONS, killed: bool = False) -> Rollout:
     paths = list(sessions.rglob(f"rollout-*{thread_id}.jsonl"))
+    if killed and not paths:
+        return Rollout()  # Killed before the session was first written.
     if len(paths) != 1:
         raise RunRejected(f"expected one rollout for the thread, found {len(paths)}")
     rollout = Rollout()
@@ -123,7 +135,10 @@ def read_rollout(thread_id: str, sessions: Path = CODEX_SESSIONS) -> Rollout:
     boundary: int | None = None
     with paths[0].open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
-            value = json.loads(line)
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue  # A killed process can leave half a line behind.
             kind, payload = value.get("type"), value.get("payload")
             if not isinstance(payload, dict):
                 continue
@@ -145,11 +160,22 @@ def read_rollout(thread_id: str, sessions: Path = CODEX_SESSIONS) -> Rollout:
                         for block in payload.get("content") or []
                         if isinstance(block, dict)
                     )
+            elif kind == "response_item" and inner in ("custom_tool_call", "function_call"):
+                if payload.get("name") not in AGENT_TOOLS:
+                    rollout.tools[str(payload.get("call_id"))] = {
+                        "id": payload.get("call_id"),
+                        "name": payload.get("name"),
+                        "input": payload.get("input") or payload.get("arguments"),
+                        "start": stamp,
+                    }
             elif kind == "response_item" and inner in (
                 "custom_tool_call_output",
                 "function_call_output",
             ):
                 boundary = stamp
+                tool = rollout.tools.get(str(payload.get("call_id")))
+                if tool is not None:
+                    tool.update({"output": payload.get("output"), "end": stamp})
             elif kind == "token_usage_record":
                 rollout.responses.append(
                     {
@@ -165,9 +191,13 @@ def read_rollout(thread_id: str, sessions: Path = CODEX_SESSIONS) -> Rollout:
     return rollout
 
 
-def check_session(rollout: Rollout, model: str) -> None:
-    """Fail a run unless every turn of the session used exactly the requested model."""
-    if rollout.models != {model}:
+def check_session(rollout: Rollout, model: str, killed: bool = False) -> None:
+    """Fail a run unless every turn of the session used exactly the requested model.
+
+    A process killed before its first turn was written has no model to show, only none
+    that is wrong.
+    """
+    if rollout.models != {model} and not (killed and not rollout.models):
         raise RunRejected(f"session models {sorted(rollout.models)} differ from {model!r}")
 
 
@@ -181,7 +211,7 @@ def _usage(raw: dict[str, Any]) -> Usage:
     )
 
 
-def _tool(item: dict[str, Any], start_us: int, end_us: int) -> ToolCall:
+def _tool(item: dict[str, Any], start_us: int, end_us: int, open_: bool = False) -> ToolCall:
     kind = str(item["type"])
     if kind == "command_execution":
         return ToolCall(
@@ -189,9 +219,11 @@ def _tool(item: dict[str, Any], start_us: int, end_us: int) -> ToolCall:
             "shell",
             {"command": item.get("command")},
             str(item.get("aggregated_output", "")),
-            item.get("exit_code") != 0 or item.get("status") != "completed",
+            not open_ and (item.get("exit_code") != 0 or item.get("status") != "completed"),
             start_us,
             end_us,
+            None,
+            open_,
         )
     body = {key: value for key, value in item.items() if key not in ("id", "type", "status")}
     return ToolCall(
@@ -199,21 +231,88 @@ def _tool(item: dict[str, Any], start_us: int, end_us: int) -> ToolCall:
         kind,
         body,
         json.dumps(body, sort_keys=True),
-        item.get("status") not in (None, "completed"),
+        not open_ and item.get("status") not in (None, "completed"),
         start_us,
         end_us,
+        None,
+        open_,
     )
 
 
+def child_threads(thread: str, sessions: Path, since_us: int) -> list[str]:
+    """Sub-agent sessions of a thread. --json hides their spawn, so the rollouts are asked."""
+    found: list[str] = []
+    for path in sessions.rglob("rollout-*.jsonl"):
+        if path.stat().st_mtime_ns // 1000 < since_us:
+            continue
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            first = lines.readline()
+        try:
+            meta = json.loads(first).get("payload") or {}
+        except ValueError:
+            continue
+        if isinstance(meta, dict) and meta.get("parent_thread_id") == thread:
+            found.append(str(meta["id"]))
+    return sorted(found)
+
+
+def child_work(
+    owner: str, thread: str, sessions: Path, model: str
+) -> tuple[list[ModelCall], list[ToolCall]]:
+    """A sub-agent's calls and tools. Its parent's totals do not include them."""
+    rollout = read_rollout(thread, sessions)
+    check_session(rollout, model)
+    calls = [
+        ModelCall(
+            str(response["id"]),
+            model,
+            str(response["text"]),
+            _usage(response["usage"]),
+            int(response["start"] or 0),
+            int(response["end"] or 0),
+            None,
+            None,
+            (),
+            owner,
+        )
+        for response in rollout.responses
+    ]
+    tools = [
+        ToolCall(
+            str(tool["id"]),
+            str(tool["name"]),
+            {"input": tool["input"]},
+            str(tool.get("output", "")),
+            False,
+            int(tool["start"]),
+            int(tool.get("end", tool["start"])),
+            owner,
+        )
+        for tool in rollout.tools.values()
+    ]
+    return calls, tools
+
+
 def parse(
-    finished: Finished, rollout: Rollout, prompt: str, cli_version: str, model: str
+    finished: Finished,
+    rollout: Rollout,
+    prompt: str,
+    cli_version: str,
+    model: str,
+    earlier_responses: int = 0,
+    sessions: Path = CODEX_SESSIONS,
 ) -> RunRecord:
-    """Tools come from the --json stream and model calls from the rollout's usage records."""
+    """Tools come from the --json stream and model calls from the rollout's usage records.
+
+    A rollout holds a whole session, so a later turn skips the responses of the ones before.
+    """
     arrivals = [line.at_us for line in finished.lines if line.text.strip()]
     events = events_of(tuple(line.text for line in finished.lines))
     thread = ""
     started: dict[str, int] = {}
+    in_flight: dict[str, dict[str, Any]] = {}
     tools: list[ToolCall] = []
+    children: list[ModelCall] = []
     messages: list[str] = []
     errors: list[str] = []
     unmapped: set[str] = set()
@@ -229,8 +328,10 @@ def parse(
             errors.append(str(event.get("message", "error")))
         elif kind == "item.started":
             started[str(event["item"]["id"])] = at_us
+            in_flight[str(event["item"]["id"])] = event["item"]
         elif kind == "item.completed":
             item = event["item"]
+            in_flight.pop(str(item["id"]), None)
             if item["type"] in TOOL_ITEMS:
                 tools.append(_tool(item, started.get(str(item["id"]), at_us), at_us))
             elif item["type"] == "agent_message":
@@ -239,8 +340,21 @@ def parse(
                 errors.append(str(item.get("message", "error")))
             elif item["type"] not in TEXT_ITEMS:
                 unmapped.add(f"item/{item['type']}")
+    for item_id, item in in_flight.items():
+        if item["type"] in TOOL_ITEMS and finished.killed is not None:
+            tools.append(_tool(item, started[item_id], finished.ended_us, True))
+    # The one handle --json gives on a sub-agent is the wait for it.
+    waits = [tool for tool in tools if tool.name == "collab_tool_call"]
+    for child in child_threads(thread, sessions, finished.started_us) if waits else []:
+        nested_calls, nested_tools = child_work(waits[0].call_id, child, sessions, model)
+        children += nested_calls
+        tools += nested_tools
+    if children:
+        # The wait stands for the sub-agent, so it starts when the sub-agent's work does.
+        start = min(waits[0].start_us, *(call.start_us for call in children))
+        tools[tools.index(waits[0])] = replace(waits[0], start_us=start)
     calls = []
-    for index, response in enumerate(rollout.responses):
+    for index, response in enumerate(rollout.responses[earlier_responses:]):
         first = None
         if index == 0 and rollout.first_token_ms is not None and rollout.started_us is not None:
             first = rollout.started_us + rollout.first_token_ms * 1000
@@ -267,10 +381,11 @@ def parse(
         "; ".join(errors) if errors else None,
         finished.started_us,
         finished.ended_us,
-        tuple(calls),
+        (*calls, *children),
         tuple(tools),
         None,
         tuple(sorted(unmapped)),
+        finished.killed,
     )
 
 
@@ -288,11 +403,35 @@ def execute(
     *,
     budget: Budget | None = None,
     native: NativeOtlp | None = None,
-    timeout_s: float = 300,
+    timeout_s: float | None = None,
     state: Path = STATE,
     sessions: Path = CODEX_SESSIONS,
 ) -> Completed:
-    """Reserve, run in a fresh sandbox, check the session model, then return the parsed run."""
+    """A single run: the session's only turn."""
+    return session(
+        model,
+        scenario,
+        run_id,
+        budget=budget,
+        native=native,
+        timeout_s=timeout_s,
+        state=state,
+        sessions=sessions,
+    )[0]
+
+
+def session(
+    model: str,
+    scenario: Scenario,
+    run_id: str,
+    *,
+    budget: Budget | None = None,
+    native: NativeOtlp | None = None,
+    timeout_s: float | None = None,
+    state: Path = STATE,
+    sessions: Path = CODEX_SESSIONS,
+) -> list[Completed]:
+    """One process per turn in one fresh sandbox. Each is reserved before it starts."""
     guard = budget or Budget(state, sessions)
     cli_version = version()
     box = sandbox.create(scenario.files, state / "sandbox")
@@ -303,24 +442,37 @@ def execute(
     if scenario.output_schema is not None:
         schema_path = directory / "output-schema.json"
         schema_path.write_text(json.dumps(scenario.output_schema), encoding="utf-8")
-    reservation: Reservation = guard.reserve(model, run_id)
-    status = "error"
-    try:
-        finished = run_streaming(
-            arguments(model, scenario, box, native, schema_path),
-            cwd=box,
-            env=child_environment(),
-            stdin_text=scenario.prompt,
-            timeout_s=timeout_s,
-            raw_path=directory / "stream.jsonl",
-        )
-        (directory / "stderr.txt").write_text(finished.stderr, encoding="utf-8")
-        status = "timeout" if finished.timed_out else f"rc={finished.returncode}"
-        lines = tuple(line.text for line in finished.lines)
-        thread = thread_of(events_of(lines))
-        rollout = read_rollout(thread, sessions)
-        check_session(rollout, model)
-        record = parse(finished, rollout, scenario.prompt, cli_version, model)
-        return Completed(record, lines, box, before, directory)
-    finally:
-        guard.finish(reservation, status)
+    runs: list[Completed] = []
+    thread: str | None = None
+    responses = 0
+    earlier = (0, 0, 0, 0)
+    for turn, prompt in enumerate((scenario.prompt, *scenario.turns)):
+        suffix = f".{turn}" if turn else ""
+        reservation: Reservation = guard.reserve(model, run_id + suffix)
+        status = "error"
+        try:
+            finished = run_streaming(
+                arguments(model, scenario, box, native, schema_path, thread),
+                cwd=box,
+                env=child_environment(native.environment if native else None),
+                stdin_text=prompt,
+                timeout_s=timeout_s or scenario.timeout_s,
+                raw_path=directory / f"stream{suffix}.jsonl",
+                kill=kill_plan(scenario),
+            )
+            (directory / f"stderr{suffix}.txt").write_text(finished.stderr, encoding="utf-8")
+            status = "timeout" if finished.timed_out else f"rc={finished.returncode}"
+            lines = tuple(line.text for line in finished.lines)
+            thread = thread_of(events_of(lines))
+            rollout = read_rollout(thread, sessions, finished.killed is not None)
+            check_session(rollout, model, finished.killed is not None)
+            record = parse(
+                finished, rollout, prompt, cli_version, model, responses, sessions=sessions
+            )
+            responses = len(rollout.responses)
+            runs.append(Completed(record, lines, box, before, directory, earlier=earlier))
+            # A resumed session's turn.completed counts the whole session so far.
+            earlier = truth.codex_usage(lines)
+        finally:
+            guard.finish(reservation, status)
+    return runs

@@ -34,13 +34,24 @@ def revision() -> str:
 def execute(
     model: str, scenario: Scenario, run_id: str, native: NativeOtlp | None, budget: Budget
 ) -> Completed:
+    return session(model, scenario, run_id, native, budget)[0]
+
+
+def session(
+    model: str, scenario: Scenario, run_id: str, native: NativeOtlp | None, budget: Budget
+) -> list[Completed]:
+    """Every turn of one session, one record each."""
     if model == HAIKU:
-        return claude.execute(scenario, run_id, native=native, budget=budget)
-    return codex.execute(model, scenario, run_id, native=native, budget=budget)
+        return claude.session(scenario, run_id, native=native, budget=budget)
+    return codex.session(model, scenario, run_id, native=native, budget=budget)
 
 
 def ground_truth(model: str, completed: Completed) -> dict[str, Any]:
-    totals = (truth.claude_totals if model == HAIKU else truth.codex_totals)(completed.lines)
+    totals = (
+        truth.claude_totals(completed.lines, completed.earlier_cost)
+        if model == HAIKU
+        else truth.codex_totals(completed.lines, completed.earlier)
+    )
     return truth.record(completed.record, totals, completed.before, completed.sandbox)
 
 

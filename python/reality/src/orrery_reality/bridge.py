@@ -153,7 +153,7 @@ def usage_of(model: str, completed: Completed) -> dict[str, Any] | None:
     """The CLI's terminal totals, read from its raw stream. No totals, no usage object."""
     read = truth.claude_totals if model == HAIKU else truth.codex_totals
     totals = read(completed.lines)
-    if not completed.record.model_calls or totals.turns == 0:
+    if totals is None or not completed.record.model_calls or totals.turns == 0:
         return None
     usage: dict[str, Any] = {
         "prompt_tokens": totals.prompt_tokens,
