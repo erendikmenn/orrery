@@ -217,6 +217,8 @@ queries), **D** = `trace_runs` (trace and run detail).
   numeric equivalence. Schema-typed timestamps, counts, prices and OTLP numeric
   attributes retain their own conversion rules. Postgres jsonb metadata is
   structural JSON, not a lexical payload store. See [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
+- In the source lists above, "first present" and "the first of" pass over a
+  source whose value is `null` or an empty string: it counts as absent.
 - The raw OTel attribute map is always kept in `attributes`, whatever the
   mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
