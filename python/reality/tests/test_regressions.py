@@ -6,6 +6,7 @@ means a fix turns the test into a failure until its marker is removed.
 
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -79,3 +80,49 @@ def test_time_to_first_chunk_keeps_the_stated_microsecond(endpoint: str) -> None
     moment = datetime.fromisoformat(stored["first_token_time"].replace("Z", "+00:00"))
     expected = datetime.fromtimestamp(0, UTC) + timedelta(microseconds=start_us + 1_001_000)
     assert moment == expected
+
+
+@pytest.mark.e2e
+@pytest.mark.xfail(strict=True, reason="RL-013: run ties sort in ClickHouse's UUID order")
+def test_runs_of_one_microsecond_sort_by_their_id(endpoint: str) -> None:
+    """data-model 6: order is `(start_time, run_id)`; 5.2 warns of ClickHouse's UUID order."""
+    low = "01a1b100-3399-765a-b47c-1eb4a98c0768"
+    high = "01a1b100-3399-7af7-8ac6-48501d23cb88"
+    with httpx.Client(base_url=endpoint, trust_env=False, timeout=30) as client:
+        name = "rl-013-" + uuid4().hex[:8]
+        workspace = client.post("/api/v1/workspaces", json={"name": name}).json()["id"]
+        scoped = {"x-workspace-id": workspace}
+        project = client.post("/api/v1/projects", json={"name": "p"}, headers=scoped).json()["id"]
+        now = datetime.now(UTC)
+        for run in (low, high):
+            answer = client.post(
+                "/langsmith/runs",
+                json={
+                    "id": run,
+                    "trace_id": run,
+                    "session_id": project,
+                    "name": "tie",
+                    "run_type": "chain",
+                    "dotted_order": f"{now:%Y%m%dT%H%M%S%f}Z{run}",
+                    "start_time": now.isoformat(),
+                },
+                headers={"x-tenant-id": workspace},
+            )
+            assert answer.status_code == 202
+        query = {
+            "project_ids": [project],
+            "time_range": {
+                "from": (now - timedelta(minutes=1)).isoformat(),
+                "to": (now + timedelta(minutes=1)).isoformat(),
+            },
+            "sort": {"field": "start_time", "direction": "desc"},
+            "limit": 10,
+        }
+        found: list[str] = []
+        for _ in range(100):
+            page = client.post("/api/v1/runs/query", json=query, headers=scoped).json()
+            found = [row["id"] for row in page["items"]]
+            if len(found) == 2:
+                break
+            time.sleep(0.1)
+    assert found == [high, low]
