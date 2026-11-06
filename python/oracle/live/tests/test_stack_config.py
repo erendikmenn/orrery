@@ -8,7 +8,7 @@ def test_isolated_configuration(monkeypatch):
     monkeypatch.setenv("ORRERY_CLICKHOUSE_URL", "http://shared.invalid")
     monkeypatch.setenv("EXAMPLE_API_KEY", "synthetic-not-a-key")
     env = environment()
-    assert env["COMPOSE_PROJECT_NAME"] == PROJECT == "orrery-oracle"
+    assert env["COMPOSE_PROJECT_NAME"] == PROJECT == "orrery-w3"
     assert "shared.invalid" not in env["ORRERY_CLICKHOUSE_URL"]
     assert "EXAMPLE_API_KEY" not in env
-    assert all(30000 <= port < 40000 for port in PORTS)
+    assert all(43000 <= port < 44000 for port in PORTS)

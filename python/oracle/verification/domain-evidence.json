@@ -1,0 +1,568 @@
+{
+  "feedback": {
+    "counts": {
+      "sequences": 5000,
+      "requests": 500828,
+      "checks": 1162484,
+      "known_divergence": 3282,
+      "passed": 1718
+    },
+    "coverage": {
+      "config-rejection-/api/v1": 6065,
+      "upsert-/api/v1": 13045,
+      "delete-/api/v1": 3500,
+      "delete-/langsmith": 3680,
+      "config-rejection-/langsmith": 5978,
+      "upsert-/langsmith": 13255,
+      "known-F-007": 32116,
+      "patch-/api/v1": 7165,
+      "patch-/langsmith": 7312
+    },
+    "chunks": [
+      {
+        "artifact": "x3-feedback",
+        "commit": "80cf742100b5b8c0ae95f0343876070802441d56",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3"
+        },
+        "counts": {
+          "sequences": 1750,
+          "requests": 175444,
+          "checks": 407332,
+          "known_divergence": 1159,
+          "passed": 591
+        },
+        "seed_start": 2026103000,
+        "seconds": 771.7291272500006,
+        "completed_seed_intervals": [
+          [
+            2026103000,
+            2026104749
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "566daacfd2f0a3cf6ac090a5746976f4f9bddd0d279a8e6b364a1637182ada8c",
+        "checkpoint": {
+          "reason": "checkpoint interrupted to commit audited runner and internal-layer changes",
+          "commit": "80cf742100b5b8c0ae95f0343876070802441d56",
+          "clean_tree_at_interruption": true,
+          "summary_sha256": "566daacfd2f0a3cf6ac090a5746976f4f9bddd0d279a8e6b364a1637182ada8c",
+          "counted_completed_sequences": {
+            "sequences": 1750,
+            "requests": 175444,
+            "checks": 407332,
+            "known_divergence": 1159,
+            "passed": 591
+          },
+          "uncollected_inflight_sequences": "excluded"
+        }
+      },
+      {
+        "artifact": "x3b-feedback",
+        "commit": "c5c1e74fe6a787e0815dd1ebd4f1861903bbd2e4",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3"
+        },
+        "counts": {
+          "sequences": 400,
+          "requests": 39776,
+          "checks": 92128,
+          "known_divergence": 258,
+          "passed": 142
+        },
+        "seed_start": 2026203000,
+        "seconds": 165.24895024998114,
+        "completed_seed_intervals": [
+          [
+            2026203000,
+            2026203398
+          ],
+          [
+            2026203400,
+            2026203400
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "2abadcf6288ee96d6e0889468b47d66bf267c2adab39c0867f088d309f3ccae4",
+        "checkpoint": {
+          "reason": "enqueue observation race in queue oracle; completed checkpoints retained",
+          "commit": "c5c1e74fe6a787e0815dd1ebd4f1861903bbd2e4",
+          "clean_tree_at_interruption": true,
+          "summary_sha256": "2abadcf6288ee96d6e0889468b47d66bf267c2adab39c0867f088d309f3ccae4",
+          "counted_completed_sequences": {
+            "sequences": 400,
+            "requests": 39776,
+            "checks": 92128,
+            "known_divergence": 258,
+            "passed": 142
+          },
+          "uncollected_inflight_sequences": "excluded"
+        }
+      },
+      {
+        "artifact": "x3c-feedback",
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3",
+          "clean_tree_at_end": true
+        },
+        "counts": {
+          "sequences": 2850,
+          "requests": 285608,
+          "checks": 663024,
+          "known_divergence": 1865,
+          "passed": 985
+        },
+        "seed_start": 2026303000,
+        "seconds": 1210.3346733750077,
+        "completed_seed_intervals": [
+          [
+            2026303000,
+            2026305849
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "a6bce272bd5837f7cef03a167ac0b6433cb9cca86b205d83c0d5e3756736b453",
+        "checkpoint": null
+      }
+    ]
+  },
+  "dataset": {
+    "counts": {
+      "sequences": 5000,
+      "requests": 983790,
+      "checks": 3132816,
+      "passed": 5000
+    },
+    "coverage": {
+      "legacy-create": 7362,
+      "duplicate-rejected": 7463,
+      "native-update": 3624,
+      "native-create": 7406,
+      "historical-tag": 11006,
+      "attachment-upload-rename": 12016,
+      "legacy-update": 3719
+    },
+    "chunks": [
+      {
+        "artifact": "x3-dataset",
+        "commit": "80cf742100b5b8c0ae95f0343876070802441d56",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3"
+        },
+        "counts": {
+          "sequences": 1025,
+          "requests": 201335,
+          "checks": 639769,
+          "passed": 1025
+        },
+        "seed_start": 2026103000,
+        "seconds": 769.0386495839921,
+        "completed_seed_intervals": [
+          [
+            2026103000,
+            2026104021
+          ],
+          [
+            2026104023,
+            2026104024
+          ],
+          [
+            2026104028,
+            2026104028
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "9132c7901255cf6825dd44f5db9b848b22c038cef1174ba1dfe0ad42ba8c0b8e",
+        "checkpoint": {
+          "reason": "checkpoint interrupted to commit audited runner and internal-layer changes",
+          "commit": "80cf742100b5b8c0ae95f0343876070802441d56",
+          "clean_tree_at_interruption": true,
+          "summary_sha256": "9132c7901255cf6825dd44f5db9b848b22c038cef1174ba1dfe0ad42ba8c0b8e",
+          "counted_completed_sequences": {
+            "sequences": 1025,
+            "requests": 201335,
+            "checks": 639769,
+            "passed": 1025
+          },
+          "uncollected_inflight_sequences": "excluded"
+        }
+      },
+      {
+        "artifact": "x3b-dataset",
+        "commit": "c5c1e74fe6a787e0815dd1ebd4f1861903bbd2e4",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3"
+        },
+        "counts": {
+          "sequences": 275,
+          "requests": 53894,
+          "checks": 171276,
+          "passed": 275
+        },
+        "seed_start": 2026203000,
+        "seconds": 152.51987687501241,
+        "completed_seed_intervals": [
+          [
+            2026203000,
+            2026203274
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "98584d262c03ee069ca17e53933ce139f26e1566a23c6ec4532cf41b429c0093",
+        "checkpoint": {
+          "reason": "enqueue observation race in queue oracle; completed checkpoints retained",
+          "commit": "c5c1e74fe6a787e0815dd1ebd4f1861903bbd2e4",
+          "clean_tree_at_interruption": true,
+          "summary_sha256": "98584d262c03ee069ca17e53933ce139f26e1566a23c6ec4532cf41b429c0093",
+          "counted_completed_sequences": {
+            "sequences": 275,
+            "requests": 53894,
+            "checks": 171276,
+            "passed": 275
+          },
+          "uncollected_inflight_sequences": "excluded"
+        }
+      },
+      {
+        "artifact": "x3c-dataset",
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3",
+          "clean_tree_at_end": true
+        },
+        "counts": {
+          "sequences": 3700,
+          "requests": 728561,
+          "checks": 2321771,
+          "passed": 3700
+        },
+        "seed_start": 2026303000,
+        "seconds": 1377.3238513749966,
+        "completed_seed_intervals": [
+          [
+            2026303000,
+            2026306699
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "58cd9ef0f4262d16da156bebf0ba119decba84f3615af6479c9ee1a418f1760e",
+        "checkpoint": null
+      }
+    ]
+  },
+  "queue": {
+    "counts": {
+      "sequences": 5000,
+      "requests": 256076,
+      "checks": 338256,
+      "passed": 5000
+    },
+    "coverage": {
+      "broker-lease": 10584,
+      "heartbeat": 3718,
+      "fail": 7476,
+      "ended-lease-revoked": 38955,
+      "manual-retry": 8595,
+      "stale-heartbeat-complete-fail": 3639,
+      "complete": 3650,
+      "terminal-cancel-fenced": 25571,
+      "cancel": 3650,
+      "job-grant-check": 3701,
+      "lease": 2957
+    },
+    "chunks": [
+      {
+        "artifact": "queue-stress",
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 16,
+          "stack": "orrery-w3",
+          "clean_tree_at_end": true
+        },
+        "counts": {
+          "sequences": 500,
+          "requests": 25644,
+          "checks": 33872,
+          "passed": 500
+        },
+        "seed_start": 2026203000,
+        "seconds": 79.70995091699297,
+        "completed_seed_intervals": [
+          [
+            2026203000,
+            2026203499
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "232f37adcb673ec20aa295aba60becb41934b76433abc1b6d8ee4fa684d7cc68",
+        "checkpoint": null
+      },
+      {
+        "artifact": "x3c-queue",
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 16,
+          "stack": "orrery-w3",
+          "clean_tree_at_end": true
+        },
+        "counts": {
+          "sequences": 4500,
+          "requests": 230432,
+          "checks": 304384,
+          "passed": 4500
+        },
+        "seed_start": 2026303000,
+        "seconds": 1914.7417182079807,
+        "completed_seed_intervals": [
+          [
+            2026303000,
+            2026307499
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "fdbef28bb2fb84340578a0e7f45163cefe995b1264a4ecb9695d45b3ea5ce88d",
+        "checkpoint": null
+      }
+    ]
+  },
+  "rule": {
+    "counts": {
+      "sequences": 5000,
+      "requests": 507431,
+      "checks": 680819,
+      "passed": 5000
+    },
+    "coverage": {
+      "run-ended": 47889,
+      "job-written-exclusion": 12164,
+      "run-open": 12111,
+      "fresh-window": 4983,
+      "sampling-0.25": 1667,
+      "backfill-idempotency": 5000,
+      "deterministic-feedback-upsert": 16645,
+      "sampling-1.0": 1666,
+      "sampling-0.5": 1667,
+      "settle-window-needed": 17
+    },
+    "chunks": [
+      {
+        "artifact": "x3e-rule",
+        "commit": "04bad346d38dc6440fd0117ea7e4c73289bc9889",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 16,
+          "stack": "orrery-w3",
+          "clean_tree_at_end": true
+        },
+        "counts": {
+          "sequences": 5000,
+          "requests": 507431,
+          "checks": 680819,
+          "passed": 5000
+        },
+        "seed_start": 2026503000,
+        "seconds": 2249.962881124986,
+        "completed_seed_intervals": [
+          [
+            2026503000,
+            2026507999
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "ea89a11c5b12ff23717893dffab41f9f1bfe6c8cc3abbaa890be8055674f8fe7",
+        "checkpoint": null
+      }
+    ]
+  },
+  "tenancy": {
+    "counts": {
+      "sequences": 5000,
+      "requests": 780156,
+      "checks": 1020468,
+      "passed": 5000
+    },
+    "coverage": {
+      "header-omitted-matching-foreign-malformed": 29961,
+      "authenticated-cross-surface-reads": 30039,
+      "reused-run-feedback-example-id": 30039
+    },
+    "chunks": [
+      {
+        "artifact": "x3-tenancy",
+        "commit": "80cf742100b5b8c0ae95f0343876070802441d56",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3"
+        },
+        "counts": {
+          "sequences": 1775,
+          "requests": 276844,
+          "checks": 361932,
+          "passed": 1775
+        },
+        "seed_start": 2026103000,
+        "seconds": 767.7289266249863,
+        "completed_seed_intervals": [
+          [
+            2026103000,
+            2026104774
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "c6ceea5ce3c62b0918324f3f5e0f1a9c6da8fa5b80b6b89704d042665529c2dd",
+        "checkpoint": {
+          "reason": "checkpoint interrupted to commit audited runner and internal-layer changes",
+          "commit": "80cf742100b5b8c0ae95f0343876070802441d56",
+          "clean_tree_at_interruption": true,
+          "summary_sha256": "c6ceea5ce3c62b0918324f3f5e0f1a9c6da8fa5b80b6b89704d042665529c2dd",
+          "counted_completed_sequences": {
+            "sequences": 1775,
+            "requests": 276844,
+            "checks": 361932,
+            "passed": 1775
+          },
+          "uncollected_inflight_sequences": "excluded"
+        }
+      },
+      {
+        "artifact": "x3b-tenancy",
+        "commit": "c5c1e74fe6a787e0815dd1ebd4f1861903bbd2e4",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3"
+        },
+        "counts": {
+          "sequences": 400,
+          "requests": 62775,
+          "checks": 82743,
+          "passed": 400
+        },
+        "seed_start": 2026203000,
+        "seconds": 158.8729387499916,
+        "completed_seed_intervals": [
+          [
+            2026203000,
+            2026203399
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "53ebdac993a20fbb29d93b97b2ff975b70ba55625d945dd526bb44529a66b1f9",
+        "checkpoint": {
+          "reason": "enqueue observation race in queue oracle; completed checkpoints retained",
+          "commit": "c5c1e74fe6a787e0815dd1ebd4f1861903bbd2e4",
+          "clean_tree_at_interruption": true,
+          "summary_sha256": "53ebdac993a20fbb29d93b97b2ff975b70ba55625d945dd526bb44529a66b1f9",
+          "counted_completed_sequences": {
+            "sequences": 400,
+            "requests": 62775,
+            "checks": 82743,
+            "passed": 400
+          },
+          "uncollected_inflight_sequences": "excluded"
+        }
+      },
+      {
+        "artifact": "x3c-tenancy",
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 12,
+          "stack": "orrery-w3",
+          "clean_tree_at_end": true
+        },
+        "counts": {
+          "sequences": 2825,
+          "requests": 440537,
+          "checks": 575793,
+          "passed": 2825
+        },
+        "seed_start": 2026303000,
+        "seconds": 1150.246953416994,
+        "completed_seed_intervals": [
+          [
+            2026303000,
+            2026305824
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "10f890a403df3c1dbc328de8385e8c71e6d9025f669443558eb3ba194848bf58",
+        "checkpoint": null
+      }
+    ]
+  },
+  "annotation": {
+    "counts": {
+      "sequences": 2000,
+      "requests": 133864,
+      "checks": 231410,
+      "passed": 2000
+    },
+    "coverage": {
+      "reserve-or-renew": 4038,
+      "refuse-400": 7167,
+      "duplicate-items-no-op": 3957,
+      "submit-skipped": 3585,
+      "refuse-409": 1609,
+      "submit-completed": 3644
+    },
+    "chunks": [
+      {
+        "artifact": "x3-annotation",
+        "commit": "80cf742100b5b8c0ae95f0343876070802441d56",
+        "provenance": {
+          "clean_tree_at_start": true,
+          "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+          "workers": 8,
+          "stack": "orrery-w3",
+          "clean_tree_at_end": true
+        },
+        "counts": {
+          "sequences": 2000,
+          "requests": 133864,
+          "checks": 231410,
+          "passed": 2000
+        },
+        "seed_start": 2026103000,
+        "seconds": 717.2265715830144,
+        "completed_seed_intervals": [
+          [
+            2026103000,
+            2026104999
+          ]
+        ],
+        "steps": 12,
+        "summary_sha256": "8d796a3fc5e528965275175209f45694ea16f9535b4d3a01ad7fbc55ab322e91",
+        "checkpoint": null
+      }
+    ]
+  }
+}

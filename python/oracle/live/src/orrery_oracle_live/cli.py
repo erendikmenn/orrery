@@ -20,13 +20,13 @@ def main() -> None:
     )
     parser.add_argument("plan", nargs="?", type=Path)
     parser.add_argument("--output", type=Path, default=stack.STATE / ("run-" + uuid4().hex[:8]))
-    parser.add_argument("--endpoint", default="http://127.0.0.1:38484")
+    parser.add_argument("--endpoint", default="http://127.0.0.1:43484")
     parser.add_argument("--seed", type=int, default=20261029)
     parser.add_argument("--sequences", type=int, default=500)
     parser.add_argument("--steps", type=int, default=12)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--signature")
-    parser.add_argument("--has-start", choices=["langsmith", "all_starts"], default="langsmith")
+    parser.add_argument("--has-start", choices=["langsmith", "all_starts"], default="all_starts")
     parser.add_argument(
         "--missing-parent-time",
         choices=["earliest_child", "current_child"],

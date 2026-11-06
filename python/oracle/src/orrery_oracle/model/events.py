@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -26,13 +26,13 @@ def timestamp_us(value: str | int | float | Decimal) -> int:
     if isinstance(value, str):
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if stamp.tzinfo is None:
-            raise ValueError("timestamp needs a UTC offset")
+            stamp = stamp.replace(tzinfo=UTC)
         delta = stamp.astimezone(UTC) - EPOCH
         return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
     numeric = Decimal(str(value))
     if not numeric.is_finite():
         raise ValueError("timestamp must be finite")
-    return int(numeric * 1000)
+    return int((numeric * 1000).to_integral_value(rounding=ROUND_FLOOR))
 
 
 def event_kind(source: Source, *, create: bool = False, has_end: bool = False) -> Kind:

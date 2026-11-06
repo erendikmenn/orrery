@@ -1,0 +1,75 @@
+from dataclasses import asdict
+from uuid import UUID
+
+from orrery_oracle.model.annotation import AnnotationModel
+from orrery_oracle.model.queue import JobModel, backoff_bounds
+from orrery_oracle.model.rules import RuleRun, expected_jobs, sampled
+from orrery_oracle.model.tenancy import header_status, visible_ids
+
+
+def test_fenced_calls_change_nothing_and_attempts_never_repeat():
+    job = JobModel()
+    job.lease("worker")
+    before = asdict(job)
+    for action in ("heartbeat", "complete", "fail"):
+        assert job.transition(action, worker="old", attempt=1) == 409
+        assert asdict(job) == before
+    assert job.transition("fail", worker="worker", attempt=1) == 200
+    assert job.status == "failed"
+    assert job.transition("retry") == 200
+    assert job.max_attempts == 4
+    job.lease("worker")
+    assert job.attempts == 2
+    assert job.transition("complete", worker="worker", attempt=1) == 409
+    assert job.transition("cancel") == 200
+    assert job.transition("complete", worker="worker", attempt=2) == 409
+
+
+def test_retry_exhaustion_and_jitter_bounds():
+    job = JobModel(max_attempts=1)
+    job.lease("w")
+    job.transition("fail", worker="w", attempt=1, retryable=True)
+    assert job.status == "failed"
+    assert backoff_bounds(1) == (0.5, 1)
+    assert backoff_bounds(2, 7) == (7, 7)
+    assert backoff_bounds(20) == (450, 900)
+    assert backoff_bounds(20, 4000) == (3600, 3600)
+
+
+def test_sampling_vectors_and_eligibility():
+    rule, evaluator = UUID(int=1), UUID(int=2)
+    # Literal expected values; generated once with the documented SHA-256 encoding.
+    assert sampled(rule, UUID(int=3), 1)
+    assert not sampled(rule, UUID(int=3), 0)
+    runs = [
+        RuleRun(UUID(int=3)),
+        RuleRun(UUID(int=4), ended=False),
+        RuleRun(UUID(int=5), root=False),
+        RuleRun(UUID(int=6), job_written=True),
+    ]
+    assert expected_jobs(rule, evaluator, runs, 1) == {
+        f"rule:{rule}:run:{UUID(int=3)}:evaluator:{evaluator}"
+    }
+    assert len(expected_jobs(rule, evaluator, runs, 1, explicit_filter=True)) == 2
+    assert expected_jobs(rule, evaluator, runs, 1, enabled=False) == set()
+
+
+def test_reservation_renewal_expiry_and_counts():
+    queue = AnnotationModel({"one": "pending", "two": "pending"})
+    assert queue.reserve("a", 0, 10) == "one"
+    assert queue.reserve("a", 1, 10) == "one"
+    assert queue.reserve("b", 1, 10) == "two"
+    assert queue.submit("one", "b", "completed", 2) == 409
+    assert queue.submit("one", "b", "completed", 12) == 200
+    assert queue.counts(12) == {"pending": 1, "completed": 1, "skipped": 0, "reserved": 0}
+
+
+def test_optional_headers_and_workspace_identity():
+    owner, foreign = str(UUID(int=1)), str(UUID(int=2))
+    assert header_status(owner, None, langsmith=False) == 200
+    assert header_status(owner, foreign, langsmith=False) == 403
+    assert header_status(owner, "bad", langsmith=False) == 400
+    assert header_status(owner, "bad", langsmith=True) == 403
+    assert visible_ids(
+        owner, {(owner, "same"): "a", (foreign, "same"): "b", (foreign, "hidden"): "c"}
+    ) == {"same"}

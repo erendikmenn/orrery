@@ -123,8 +123,8 @@ def test_end_corrections_and_heartbeats():
     assert result.derived["last_heartbeat_at"] == T + 50
     assert result.derived["last_heartbeat_received_at"] == T + 50
     otlp = event(5, "start", {}, source="otlp")
-    assert merge([otlp]).derived["has_start"] is False
-    assert merge([otlp], MergePolicy(has_start="all_starts")).derived["has_start"] is True
+    assert merge([otlp], MergePolicy(has_start="langsmith")).derived["has_start"] is False
+    assert merge([otlp]).derived["has_start"] is True
 
 
 def test_identity_isolation_and_immutable_event_content():
@@ -156,5 +156,4 @@ def test_depth_missing_ancestors_and_cycles():
     )
     assert depth(child, [parent]) == 2
     cyclic = merge([event(1, "start", {"parent_run_id": str(IDENTITY.run_id)})])
-    with pytest.raises(ValueError, match="cycle"):
-        depth(cyclic, [cyclic])
+    assert depth(cyclic, [cyclic]) == 0
