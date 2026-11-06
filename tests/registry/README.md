@@ -149,9 +149,14 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,210** runner-discovered cases in
-the root test suites: 769 Rust, 428 pytest (including 49 e2e), 12 Node e2e and
-one UI test. The body review maps 847 tests and retains 363 with empty mappings.
+[existing-tests/](existing-tests/) records **1,265** runner-discovered cases in
+the root test suites: 824 Rust, 428 pytest (including 49 e2e), 12 Node e2e and
+one UI test. The body review maps 847 tests and retains 418 with empty mappings.
+The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
+coverage from their names; their registry clause mappings remain pending.
+Existing assertion bodies in changed files were compared with the original
+revision and remain unchanged. The independent Python security inventory
+is outside this registry’s existing package-discovery filter.
 The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
 and two existing annotation tests gain mappings for their new assertions.
 Four new tests remain unmapped: credential snapshot consistency, zero core-dump

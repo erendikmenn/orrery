@@ -207,3 +207,46 @@ async fn not_ready_when_the_blob_store_is_unreadable() {
     storage.shutdown().await;
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers and a two-second fault: just security limits"]
+async fn lim048_readiness_bounds_a_delayed_real_clickhouse_connection() {
+    let db = TestDatabase::create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let blob = BlobStore::open(&Url::from_directory_path(dir.path()).unwrap())
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:44509")
+        .await
+        .unwrap();
+    let upstream = Url::parse(&env_or("ORRERY_CLICKHOUSE_URL", "http://127.0.0.1:44123")).unwrap();
+    let address = format!(
+        "{}:{}",
+        upstream.host_str().unwrap(),
+        upstream.port_or_known_default().unwrap()
+    );
+    let relay = tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut actual = tokio::net::TcpStream::connect(address).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut actual).await;
+    });
+    let storage = clickhouse("http://127.0.0.1:44509");
+    let state = state(&db, storage.clone(), blob);
+    let started = std::time::Instant::now();
+    let (status, body) = get(&state, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(2));
+    assert!(elapsed < Duration::from_secs(3));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["checks"]["trace_store"],
+        "unavailable"
+    );
+    assert_eq!(get(&state, "/healthz").await.0, StatusCode::OK);
+    relay.abort();
+    let _ = relay.await;
+    state.archive().shutdown().await;
+    storage.shutdown().await;
+    db.drop().await;
+}

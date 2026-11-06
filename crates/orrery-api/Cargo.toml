@@ -38,6 +38,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+sqlx.workspace = true
 flate2.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2"] }

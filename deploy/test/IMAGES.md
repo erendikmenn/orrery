@@ -34,3 +34,12 @@ Authoritative licensing references: [Rust copyright and third-party notices](htt
 The runtime retains `/usr/share/doc/*/copyright` from Debian. The CA bundle comes
 from the pinned Rust builder; its certificates retain their respective issuers'
 terms. These summaries are not a claim that an entire image has one license.
+
+The security baseline uses
+`ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab`
+(multi-platform index resolved 2026-10-29). ZAP itself is
+[Apache-2.0](https://github.com/zaproxy/zaproxy/blob/main/LICENSE); its Linux/Java
+image contains system components under other licenses, allowed only as test
+infrastructure by D22. The image is not shipped, runs without host credentials
+or the Docker socket, and has capabilities dropped and memory/CPU limits.
+The immutable pin is maintained in `security/zap/image.txt`.

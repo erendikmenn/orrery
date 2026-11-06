@@ -1247,3 +1247,118 @@ async fn batched_feedback_is_filed_checked_against_configs_and_replayed_alike() 
     fresh.drop().await;
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs isolated containers: just security limits"]
+async fn lim021_evicted_duplicate_only_increments_event_count() {
+    for capacity in [32, 64] {
+        let h = Harness::with_config(IngestConfig {
+            identity_cache_runs: capacity,
+            ..IngestConfig::default()
+        })
+        .await;
+        let start = now_minus(3);
+        let make = |id: RunId| {
+            json!({
+                "id": id.to_string(), "trace_id": id.to_string(),
+                "dotted_order": dotted_order(None, start, id), "start_time": rfc(start), "name": "retained",
+                "inputs": {"q": "unchanged"}
+            })
+        };
+        // Balanced deterministic UUID suffixes exercise every cache shard.
+        let base = uuid::Uuid::now_v7().as_u128() & !0xffff;
+        let next = |i: usize| RunId::from_uuid(uuid::Uuid::from_u128(base + i as u128));
+        let id = next(0);
+        let original = make(id);
+        let send = |posts: Vec<Value>| {
+            h.ingest.batch(
+                h.info("/langsmith/runs/batch", None, None),
+                chunked(&bytes(&json!({"post": posts}))),
+            )
+        };
+        send(vec![original.clone()]).await.unwrap();
+        send((1..capacity).map(|i| make(next(i))).collect())
+            .await
+            .unwrap();
+        let duplicate = send(vec![original.clone()]).await.unwrap();
+        assert_eq!(duplicate.duplicates, 1);
+        assert_eq!(h.run(id).await.unwrap().summary.event_count, 1);
+        // Populate a complete newer cache generation, then resend the old identity.
+        send((capacity..2 * capacity).map(|i| make(next(i))).collect())
+            .await
+            .unwrap();
+        let before = h.run(id).await.unwrap();
+        let duplicate = send(vec![original]).await.unwrap();
+        assert_eq!(duplicate.duplicates, 0);
+        assert_eq!(duplicate.accepted, 1);
+        let after = h.run(id).await.unwrap();
+        assert_eq!(after.summary.event_count, 2);
+        assert_eq!(after.summary.id, before.summary.id);
+        assert_eq!(after.summary.project_id, before.summary.project_id);
+        assert_eq!(after.summary.name, before.summary.name);
+        assert_eq!(after.inputs, before.inputs);
+        assert_eq!(
+            h.ch.storage
+                .run_identities(&h.scope, &[id])
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        h.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs isolated containers and 60-second deferral: just security limits"]
+async fn lim022_elapsed_deferral_window_default_and_lowered_resolution() {
+    use orrery_ingest::{Ingest, IngestStores};
+    use std::sync::Arc;
+    for interval in [Duration::from_millis(250), Duration::from_millis(50)] {
+        let h = Harness::new().await;
+        let ingest = Ingest::start(
+            IngestStores {
+                storage: Arc::new(h.ch.storage.clone()),
+                meta: h.pg.meta.clone(),
+                blob: h.blob.clone(),
+                archive: Arc::clone(&h.archive),
+            },
+            IngestConfig {
+                deferred_interval: interval,
+                ..IngestConfig::default()
+            },
+        );
+        let id = RunId::new_v7();
+        let start = now_minus(3);
+        let patch = json!({"id": id.to_string(), "trace_id": id.to_string(),
+            "dotted_order": dotted_order(None, start, id), "end_time": rfc(now_minus(1)), "outputs": {"done": true}});
+        let began = std::time::Instant::now();
+        let result = ingest
+            .batch(
+                h.info("/langsmith/runs/batch", None, None),
+                chunked(&bytes(&json!({"patch": [patch]}))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.deferred, 1);
+        tokio::time::sleep(Duration::from_secs(59).saturating_sub(began.elapsed())).await;
+        assert!(
+            h.run(id).await.is_none(),
+            "deferred event persisted before its window"
+        );
+        loop {
+            if let Some(run) = h.run(id).await {
+                assert!(began.elapsed() >= Duration::from_secs(60));
+                assert_eq!(run.summary.project_id, h.project("default").await.unwrap());
+                assert_eq!(run.summary.event_count, 1);
+                assert!(run.outputs.is_some());
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(63));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(ingest.counters().unresolved_project, 1);
+        ingest.shutdown().await;
+        h.drop().await;
+    }
+}

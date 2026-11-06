@@ -233,3 +233,114 @@ async fn otlp_spans_are_priced_and_new_prices_load_in_the_background() {
     }
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers and default 30s clock: just security limits"]
+async fn lim047_default_price_poll_and_lowered_interval() {
+    for interval in [Duration::from_secs(30), Duration::from_millis(50)] {
+        let h = Harness::with_config(IngestConfig {
+            price_refresh_interval: interval,
+            ..IngestConfig::default()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let inserted = std::time::Instant::now();
+        // Added after ingest started: the refresh loop loads it.
+        h.pg.meta
+            .model_prices()
+            .create(&h.scope, &acme_price("^acme-otel$"))
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + interval + Duration::from_secs(5);
+        let span_bytes = span_id();
+        let trace_bytes = trace_id();
+        loop {
+            let export = request(
+                attributes(&[("service.name", json!("svc"))]),
+                vec![span(
+                    trace_bytes,
+                    span_bytes,
+                    None,
+                    "chat acme-otel",
+                    now_minus(3),
+                    Some(now_minus(2)),
+                    attributes(&[
+                        ("gen_ai.operation.name", json!("chat")),
+                        ("gen_ai.request.model", json!("acme-otel")),
+                        ("gen_ai.provider.name", json!("openrouter")),
+                        ("gen_ai.usage.input_tokens", json!(1_000)),
+                        ("gen_ai.usage.output_tokens", json!(500)),
+                    ]),
+                )],
+            );
+            let body = encode(&export);
+            h.ingest
+                .otlp(
+                    OtlpRequest {
+                        info: h.info(
+                            "/v1/traces",
+                            Some(OtlpFormat::Protobuf.content_type()),
+                            None,
+                        ),
+                        transport: OtlpTransport::Http(OtlpFormat::Protobuf),
+                        project: None,
+                    },
+                    chunked(&body),
+                )
+                .await
+                .unwrap();
+            let summary = h
+                .run(run_id(trace_bytes, span_bytes))
+                .await
+                .unwrap()
+                .summary;
+            // Each export is a new end event; the latest priced one wins.
+            if summary.cost.total_cost.is_some() {
+                assert_eq!(summary.cost.prompt_cost, Some(Usd::from_nanos(1_000_000)));
+                assert_eq!(summary.cost.total_cost, Some(Usd::from_nanos(2_000_000)));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the new price was never loaded"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(inserted.elapsed() >= interval.saturating_sub(Duration::from_millis(300)));
+        h.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs containers and default 60s clock: just security limits"]
+async fn lim047_project_cache_default_and_lowered_expiry() {
+    use orrery_ingest::resolve::projects::ProjectResolver;
+    let h = Harness::new().await;
+    for ttl in [Duration::from_secs(60), Duration::from_millis(50)] {
+        let resolver = ProjectResolver::new(h.pg.meta.clone(), ttl);
+        let name = format!("ttl-{}", uuid::Uuid::now_v7());
+        let old = resolver.by_name(&h.scope, &name).await.unwrap();
+        h.pg.meta.projects().delete(&h.scope, old).await.unwrap();
+        assert_eq!(resolver.by_name(&h.scope, &name).await.unwrap(), old);
+        tokio::time::sleep(ttl + Duration::from_millis(1)).await;
+        let new = resolver.by_name(&h.scope, &name).await.unwrap();
+        assert_ne!(new, old);
+        assert!(
+            h.pg.meta
+                .projects()
+                .get(&h.scope, old)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            h.pg.meta
+                .projects()
+                .get(&h.scope, new)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    h.drop().await;
+}
