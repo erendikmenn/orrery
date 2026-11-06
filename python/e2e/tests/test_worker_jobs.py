@@ -1,6 +1,6 @@
 """The eval worker end to end (ADR 0013, 0014, 0015).
 
-A provider credential for OpenRouter is stored through the API (the key
+A provider credential for the selected LLM provider is stored through the API (the key
 read from the environment), a connection test runs through the worker:
 the ``credential_check`` job is leased by the ``orrery-worker`` that
 ``orrery --role all`` supervises, which makes one tiny chat completion
@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model
+from orrery_e2e import api, llm_model, providers
 
 pytestmark = pytest.mark.e2e
 
@@ -75,7 +75,7 @@ def _check(endpoint: str, key: str, credential_id: str) -> Any:
 def _leaks(value: Any) -> bool:
     """Whether the provider key appears in ``value`` (computed apart from an
     assertion, so a failure never prints the secret)."""
-    return os.environ["OPENROUTER_API_KEY"] in json.dumps(value)
+    return os.environ[providers.key_env()] in json.dumps(value)
 
 
 def _logs_leak() -> bool:
@@ -84,13 +84,13 @@ def _logs_leak() -> bool:
     supervised worker's)."""
     paths = [p for p in os.environ.get("ORRERY_E2E_LOGS", "").split(os.pathsep) if p]
     return any(
-        os.environ["OPENROUTER_API_KEY"] in pathlib.Path(p).read_text(errors="replace")
+        os.environ[providers.key_env()] in pathlib.Path(p).read_text(errors="replace")
         for p in paths
     )
 
 
 def test_a_supervised_worker_checks_a_credential_through_the_proxy(
-    auth_orrery: tuple[str, str, str], openrouter_api_key: None
+    auth_orrery: tuple[str, str, str], llm_provider: providers.Provider
 ) -> None:
     endpoint, key, _ = auth_orrery
     model = llm_model()
@@ -100,8 +100,8 @@ def test_a_supervised_worker_checks_a_credential_through_the_proxy(
         {
             "name": f"e2e-openrouter-{uuid.uuid4().hex[:8]}",
             "provider": "openai_compatible",
-            "base_url": OPENROUTER_BASE_URL,
-            "api_key": os.environ["OPENROUTER_API_KEY"],
+            "base_url": providers.base_url(),
+            "api_key": os.environ[providers.key_env()],
             "default_model": model,
             "requests_per_minute": 30,
             "tokens_per_minute": TOKENS_PER_MINUTE,

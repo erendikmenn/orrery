@@ -48,24 +48,32 @@ Tests are layered, and each layer uses real dependencies:
   orrery-side LLM judge) and the **real** OpenTelemetry SDK (OTLP over HTTP and
   gRPC, GenAI instrumentation). SDK versions are pinned in `python/uv.lock`;
   these tests are the compatibility contract.
-- **Real LLM calls go through OpenRouter:** base URL
-  `https://openrouter.ai/api/v1`, key from `OPENROUTER_API_KEY`, default model
-  `anthropic/claude-haiku-5.5`, overridable with `ORRERY_TEST_MODEL`.
-  - Token use is kept tiny: prompts of a few words, small `max_tokens`, and
-    only as many calls as the scenario needs.
-  - Tests that need the key take the `openrouter_api_key` fixture, which skips
-    cleanly when the key is absent, so the suite passes without it.
-  - The key is read from the environment only and never printed, logged,
-    written to files or snapshots, or included in assertion messages. When a
-    test registers it as a BYOK credential, it travels only through orrery's
-    API and is stored encrypted.
-  - Assertions on LLM output are structural (the call succeeded, the output
-    matches the schema, feedback exists with a score in range), never exact
-    text.
+- **Real LLM calls use an ordered provider chain** (amended 2026-10-29,
+  campaign decision D16): OpenAI (`OPENAI_API_KEY`,
+  `https://api.openai.com/v1`, `gpt-4o-mini`), then Anthropic
+  (`ANTHROPIC_API_KEY`, `https://api.anthropic.com/v1/`, `claude-haiku-5-5`),
+  then OpenRouter (`OPENROUTER_API_KEY`, `https://openrouter.ai/api/v1`,
+  `anthropic/claude-haiku-5.5`). Missing keys are unavailable candidates.
+  - Python and JS must share the selection policy and report the provider
+    serving each run. Only explicit exhausted quota, credit or billing
+    failures permit advancing; HTTP status alone does not prove exhaustion.
+    Transient 429/5xx retry on the same provider with bounded backoff; retry
+    exhaustion fails the test. Authentication, invalid models and malformed
+    requests fail visibly rather than silently selecting another provider.
+  - `ORRERY_TEST_LLM_PROVIDER` pins selection to one provider;
+    `ORRERY_TEST_MODEL` overrides its default model. Invalid pins fail.
+    Skip cleanly only when every eligible provider is missing or exhausted.
+  - Token use stays tiny: short prompts, small `max_tokens`, bounded agent
+    steps, and per-run caps computed from provider-reported usage.
+  - Keys are read from the environment only at transport boundaries, never
+    printed, logged, written to files/snapshots or exposed in traceback
+    locals. BYOK credentials travel only through orrery's API and are
+    stored encrypted.
+  - LLM assertions are structural (successful call, schema, usage, feedback
+    in range), never exact generated text or a provider-specific model alias.
 - **CI** mirrors the local recipes: `check` (lint, unit tests, build),
-  `integration` (containers) and `e2e` (containers, orrery, SDKs, with the
-  OpenRouter key from a CI secret; LLM tests skip where the secret is not
-  available, such as pull requests from forks).
+  `integration` (containers) and `e2e` (containers, orrery, SDKs, with provider
+  keys from CI secrets; LLM tests skip where no provider is usable, such as pull requests from forks).
 - Containers started for verification are stopped afterwards (`just dev-down`);
   CI tears them down with `docker compose ... down -v`.
 - Playwright UI tests come later.

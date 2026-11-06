@@ -71,6 +71,10 @@ audit:
 robustness *args:
     scripts/robustness.sh {{ args }}
 
+# Run a timed framework lab block with its observers (needs deploy/.env for orrery-w6; args go to the runner)
+lab *args:
+    scripts/lab.sh {{ args }}
+
 # Start the UI dev server
 ui-dev:
     pnpm --dir ui dev

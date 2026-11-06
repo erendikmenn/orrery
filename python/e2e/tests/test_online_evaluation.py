@@ -4,8 +4,8 @@ sections 5.4 and 10, ADR 0016; contract test 6, orrery side).
 Rules on projects traced by the langsmith SDK, and on the dataset of an
 SDK ``evaluate()`` experiment, enqueue ``evaluate_run`` jobs that the
 worker ``orrery --role all`` supervises runs: an LLM judge through the
-LLM proxy with an OpenRouter credential (tiny prompts; skipped without
-``OPENROUTER_API_KEY``) and a code evaluator in its sandbox. Their
+LLM proxy with a selected LLM provider credential (tiny prompts; skipped without
+a usable provider key) and a code evaluator in its sandbox. Their
 feedback points at a readable evaluator run in the ``evaluators``
 project, with the judge's call, its tokens and its cost. Sampling with a
 rate below 1 picks exactly the runs the documented hash picks, a backfill
@@ -34,7 +34,7 @@ import langsmith
 import pytest
 from langsmith import evaluate, traceable, tracing_context
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model
+from orrery_e2e import api, llm_model, providers
 
 pytestmark = [
     pytest.mark.e2e,
@@ -71,7 +71,7 @@ def _wait(what: str, check: Callable[[], Any], timeout: float = 120.0) -> Any:
 
 
 def _credential(endpoint: str, key: str) -> str:
-    """A credential holding the OpenRouter key, read from the environment
+    """A credential holding the selected LLM provider key, read from the environment
     here, so that no test frame holds it (a failing test's traceback
     shows its arguments)."""
     credential = api.post(
@@ -79,8 +79,8 @@ def _credential(endpoint: str, key: str) -> str:
         "/provider-credentials",
         {
             "name": f"e2e-judge-{uuid.uuid4().hex[:8]}",
-            "base_url": OPENROUTER_BASE_URL,
-            "api_key": os.environ["OPENROUTER_API_KEY"],
+            "base_url": providers.base_url(),
+            "api_key": os.environ[providers.key_env()],
             "default_model": llm_model(),
         },
         key=key,
@@ -192,7 +192,7 @@ def _evaluator_run(endpoint: str, key: str, feedback: dict[str, Any]) -> dict[st
     return dict(run)
 
 
-@pytest.mark.usefixtures("openrouter_api_key")
+@pytest.mark.usefixtures("llm_provider")
 def test_an_online_judge_scores_traced_runs_through_the_proxy(
     auth_orrery: tuple[str, str, str],
 ) -> None:
@@ -231,8 +231,9 @@ def test_an_online_judge_scores_traced_runs_through_the_proxy(
             assert len(calls) >= 1
             call = calls[-1]
             assert call["total_tokens"] > 0
-            assert call["total_cost"] is not None
-            assert float(call["total_cost"]) > 0
+            # Unpriced provider/model aliases have null cost by contract.
+            if call["total_cost"] is not None:
+                assert float(call["total_cost"]) >= 0
             assert call["model"] == llm_model()
         jobs = _jobs(endpoint, key, rule["id"])
         assert len(jobs) == 2
@@ -266,7 +267,7 @@ def test_an_online_judge_scores_traced_runs_through_the_proxy(
         api.delete(endpoint, f"/provider-credentials/{credential}", key=key)
 
 
-@pytest.mark.usefixtures("openrouter_api_key")
+@pytest.mark.usefixtures("llm_provider")
 def test_a_dataset_rule_scores_an_sdk_experiment(
     auth_orrery: tuple[str, str, str],
 ) -> None:

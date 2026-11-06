@@ -24,6 +24,10 @@ install_deps() {
   require uv pnpm
   step "python: uv sync"
   uv sync --directory python --locked
+  step "lab: isolated test dependencies"
+  uv sync --project python/lab --locked --group test
+  uv sync --project python/lab/envs/crewai --locked --group test
+  pnpm --dir js/lab install --frozen-lockfile
   step "ui: pnpm install"
   pnpm --dir ui install --frozen-lockfile
   step "js e2e: pnpm install"
@@ -51,6 +55,9 @@ lint() {
   uv run --directory python --locked ruff format --check
   step "python: mypy"
   uv run --directory python --locked mypy
+  step "lab: mypy (framework packages are isolated from the worker environment)"
+  uv run --directory python --locked mypy --ignore-missing-imports \
+    --disable-error-code untyped-decorator lab/orrery_lab
   step "ui: lint"
   pnpm --dir ui lint
   step "ui: typecheck"
@@ -74,6 +81,9 @@ unit_tests() {
     --target-dir "${CARGO_TARGET_DIR:-target}"
   step "python: pytest"
   uv run --directory python --locked pytest
+  step "lab: dependency interoperability and JS observer tests"
+  uv run --project python/lab --locked --group test python python/lab/checks/usage.py
+  node --test js/lab/tests/*.test.mjs
   step "ui: vitest"
   pnpm --dir ui test --run
 }

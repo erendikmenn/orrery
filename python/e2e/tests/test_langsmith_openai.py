@@ -1,8 +1,8 @@
-"""Real LLM calls through OpenRouter, traced with langsmith's wrap_openai
+"""Real LLM calls through the selected LLM provider, traced with langsmith's wrap_openai
 (docs/contracts/langsmith-compat.md section 12, test 1; ADR 0008): one
 plain, one streamed.
 
-Skip without ``OPENROUTER_API_KEY``. Each call is a few tokens.
+Skip without a usable provider key. Each call is a few tokens.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from langsmith import traceable, tracing_context
 from langsmith.wrappers import wrap_openai
 from openai import OpenAI
 
-from orrery_e2e import DEFAULT_LLM_MODEL, OPENROUTER_BASE_URL, api, llm_model
+from orrery_e2e import api, llm_model, providers
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -25,13 +25,13 @@ pytestmark = [
 ]
 
 
-def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
-    orrery_endpoint: str, openrouter_api_key: None
+def test_a_wrapped_provider_call_reads_back_with_model_and_usage(
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     client = ls.client(orrery_endpoint)
     project = ls.unique_project("openrouter")
     openai = wrap_openai(
-        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+        OpenAI(base_url=providers.base_url(), api_key=os.environ[providers.key_env()])
     )
     root_id, llm_id = uuid.uuid4(), uuid.uuid4()
 
@@ -70,15 +70,10 @@ def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
     assert stored["model"] == llm_model()
     assert stored["total_tokens"] == llm.total_tokens
     assert stored["usage_details"]["input_tokens"] == llm.prompt_tokens
-    if llm_model() == DEFAULT_LLM_MODEL:
-        # Priced at ingest from the built-in prices (OpenRouter's name
-        # through the OpenAI client, provider "openai"): $0.10 per million
-        # input tokens, $0.50 per million output tokens.
-        expected = (llm.prompt_tokens * 0.1 + llm.completion_tokens * 0.5) / 1e6
-        assert llm.total_cost is not None
-        assert float(llm.total_cost) == pytest.approx(expected, abs=1e-9)
-        assert float(llm.prompt_cost or 0) == pytest.approx(llm.prompt_tokens * 0.1 / 1e6, abs=1e-9)
-        assert stored["total_cost"] == pytest.approx(expected, abs=1e-9)
+    # Pricing is catalog-dependent; compare both read surfaces without
+    # assuming a provider alias has a seeded price.
+    if llm.total_cost is not None:
+        assert float(llm.total_cost) == pytest.approx(stored["total_cost"], abs=1e-9)
     # The root reports its trace's totals (LangSmith's rollup), through
     # the SDK and the orrery API alike.
     assert root.total_tokens == llm.total_tokens
@@ -93,13 +88,13 @@ def test_a_wrapped_openrouter_call_reads_back_with_model_and_usage(
     assert tree["total_tokens"] == llm.total_tokens
 
 
-def test_a_streamed_openrouter_call_records_its_first_token(
-    orrery_endpoint: str, openrouter_api_key: None
+def test_a_streamed_provider_call_records_its_first_token(
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     client = ls.client(orrery_endpoint)
     project = ls.unique_project("openrouter-stream")
     openai = wrap_openai(
-        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+        OpenAI(base_url=providers.base_url(), api_key=os.environ[providers.key_env()])
     )
     root_id, llm_id = uuid.uuid4(), uuid.uuid4()
 

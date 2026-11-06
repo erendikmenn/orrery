@@ -1,11 +1,11 @@
-"""A real LLM call through OpenRouter, traced by the OpenTelemetry OpenAI
+"""A real LLM call through the selected LLM provider, traced by the OpenTelemetry OpenAI
 instrumentation (opentelemetry-instrumentation-openai-v2, latest GenAI
 semantic conventions) and exported to orrery over OTLP/HTTP
 (docs/architecture.md section 5.2; ADR 0008).
 
 The instrumentation patches the openai package for the whole process, so
 it runs in a child process, which prints the ids of the spans it
-exported. Skips without ``OPENROUTER_API_KEY``. One call of a few tokens.
+exported. Skips without a usable provider key. One call of a few tokens.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import uuid
 
 import pytest
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model, otlp
+from orrery_e2e import api, llm_model, otlp, providers
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -42,7 +42,7 @@ TRACED_CALL = textwrap.dedent(
 
     from orrery_e2e import otlp
 
-    endpoint, project, base_url, model = sys.argv[1:5]
+    endpoint, project, base_url, model, key_env = sys.argv[1:6]
     provider, memory = otlp.provider(
         OTLPSpanExporter(
             endpoint=f"{endpoint}/v1/traces", headers={"Langsmith-Project": project}
@@ -50,10 +50,10 @@ TRACED_CALL = textwrap.dedent(
         "e2e-openai-v2",
     )
     OpenAIInstrumentor().instrument(tracer_provider=provider)
-    client = OpenAI(base_url=base_url, api_key=os.environ["OPENROUTER_API_KEY"])
+    client = OpenAI(base_url=base_url, api_key=os.environ[key_env])
     tracer = provider.get_tracer("orrery-e2e")
     with tracer.start_as_current_span("ask"):
-        client.chat.completions.create(
+        response = client.chat.completions.create(
             model=model,
             messages=[
                 {"role": "system", "content": "Answer in one word."},
@@ -66,13 +66,14 @@ TRACED_CALL = textwrap.dedent(
         context = span.get_span_context()
         print(json.dumps({
             "name": span.name, "trace_id": context.trace_id, "span_id": context.span_id,
+            "model": response.model,
         }))
     """
 )
 
 
-def test_an_instrumented_openrouter_call_reads_back_normalized(
-    orrery_endpoint: str, openrouter_api_key: None
+def test_an_instrumented_provider_call_reads_back_normalized(
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     project = ls.unique_project("otlp-openai")
     result = subprocess.run(
@@ -82,8 +83,9 @@ def test_an_instrumented_openrouter_call_reads_back_normalized(
             TRACED_CALL,
             orrery_endpoint,
             project,
-            OPENROUTER_BASE_URL,
+            providers.base_url(),
             llm_model(),
+            providers.key_env(),
         ],
         capture_output=True,
         text=True,
@@ -92,8 +94,10 @@ def test_an_instrumented_openrouter_call_reads_back_normalized(
     )
     assert result.returncode == 0, result.stderr[-2000:]
     spans = {}
+    response_model = ""
     for line in result.stdout.splitlines():
         span = json.loads(line)
+        response_model = span["model"]
         spans[span["name"]] = otlp.run_id(span["trace_id"], span["span_id"])
     root_id: uuid.UUID = spans.pop("ask")
     (chat_name, chat_id), *_ = spans.items()
@@ -109,7 +113,7 @@ def test_an_instrumented_openrouter_call_reads_back_normalized(
     assert chat.status == "success"
     # The normalized model, tokens and messages.
     assert chat.extra is not None
-    assert chat.extra["metadata"]["ls_model_name"] == llm_model()
+    assert chat.extra["metadata"]["ls_model_name"] == response_model
     assert chat.prompt_tokens is not None
     assert chat.prompt_tokens > 0
     assert chat.completion_tokens is not None
@@ -123,7 +127,7 @@ def test_an_instrumented_openrouter_call_reads_back_normalized(
     assert answer["role"] == "assistant"
     assert answer["parts"][0]["content"]
     stored = api.run(orrery_endpoint, chat_id)
-    assert stored["model"] == llm_model()
+    assert stored["model"] == response_model
     assert stored["provider"]
     assert stored["total_tokens"] == chat.total_tokens
     assert stored["attributes"]["span"]["gen_ai.operation.name"] == "chat"

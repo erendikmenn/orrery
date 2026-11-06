@@ -3,9 +3,9 @@ section 6): batched (a ``feedback.*`` part of /runs/multipart) and direct
 (``POST /feedback``) creates, reads, lists, updates and deletes; feedback
 sent before its run; project-level feedback, as summary evaluators write
 it; feedback filters through ``list_runs``; and the feedback of an LLM
-judge called through OpenRouter.
+judge called through the selected LLM provider.
 
-The judge test skips without ``OPENROUTER_API_KEY``; it is a few tokens.
+The judge test skips without a usable provider key; it is a few tokens.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from langsmith.utils import LangSmithError, LangSmithNotFoundError
 from langsmith.wrappers import wrap_openai
 from openai import OpenAI
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model
+from orrery_e2e import api, llm_model, providers
 from orrery_e2e import langsmith as ls
 
 pytestmark = [
@@ -189,8 +189,8 @@ def test_feedback_before_its_run_and_on_the_project(orrery_endpoint: str) -> Non
     client.delete_project(project_id=str(project.id))
 
 
-def test_an_llm_judge_scores_a_run_through_openrouter(
-    orrery_endpoint: str, openrouter_api_key: None
+def test_an_llm_judge_scores_a_run_through_provider(
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     """A tiny LLM-as-judge: the judge call is traced as its own run, and
     its verdict becomes model feedback on the judged run pointing at it."""
@@ -200,7 +200,7 @@ def test_an_llm_judge_scores_a_run_through_openrouter(
     with tracing_context(enabled=True, client=client, project_name=name):
         answer("2+2?", langsmith_extra={"run_id": target_id})
     openai = wrap_openai(
-        OpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.environ["OPENROUTER_API_KEY"])
+        OpenAI(base_url=providers.base_url(), api_key=os.environ[providers.key_env()])
     )
 
     @traceable(name="judge")

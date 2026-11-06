@@ -60,8 +60,10 @@ crates/
 python/
   worker/           `orrery-worker` package (eval worker, src layout)
   e2e/              end-to-end tests driving real SDKs against orrery
+  lab/              framework lab: real agent apps, gateway, block observers
   tools/            repository tooling (OpenAPI lint, license check)
 api/                openapi.yaml: the orrery API contract (/api/v1)
+js/                 Node end-to-end tests (e2e/) and the Vercel lab app (lab/)
 ui/                 React SPA (pnpm)
 deploy/             docker compose for local ClickHouse + Postgres
 scripts/            helper scripts (check.sh mirrors `just check`)
@@ -156,9 +158,12 @@ Python and UI packages (`python/tools/check_licenses.py`); the general package
 exceptions are `isbot` (Unlicense) and `typing_extensions` (PSF-2.0), see
 [ADR 0011](docs/adr/0011-license-exceptions-and-automated-license-checks.md).
 [ADR 0020](docs/adr/0020-test-only-license-and-fixture-exceptions.md) additionally
-authorizes numpy (0BSD) and Pillow (MIT-CMU) in test-only dependency groups,
+authorizes numpy (0BSD), Pillow (MIT-CMU), PSF-2.0 and CNRI-Python
+in test-only dependency groups,
 CDLA-Permissive-2.0 downloaded test data, and CC-BY-4.0 / ODC-BY committed
 fixtures with a NOTICE. These exceptions never extend to shipped code.
+Unreadable license metadata needs a reviewed exact-version entry in
+`python/tools/manual_licenses.json`; a version change requires re-verification.
 
 ### Language
 
@@ -171,12 +176,18 @@ Code, comments, commit messages and repository docs are written in English.
   never mocks of those databases.
 - **Python:** pytest.
 - **UI:** vitest (Playwright later).
-- **End-to-end:** drive the real `langsmith` SDK and the OpenTelemetry SDK
-  against a running orrery and make real LLM calls through OpenRouter
-  (`https://openrouter.ai/api/v1`, key from `OPENROUTER_API_KEY`, default
-  model `anthropic/claude-haiku-5.5`, override with `ORRERY_TEST_MODEL`).
-  Keep token usage tiny. Tests that need the key must **skip cleanly** when
-  it is absent.
+- **End-to-end:** drive real SDKs against a running orrery. Real LLM calls
+  must use the shared Python/JS test provider chain: OpenAI (`OPENAI_API_KEY`,
+  `https://api.openai.com/v1`, `gpt-4o-mini`), Anthropic (`ANTHROPIC_API_KEY`,
+  `https://api.anthropic.com/v1/`, `claude-haiku-5-5`), then OpenRouter
+  (`OPENROUTER_API_KEY`, `https://openrouter.ai/api/v1`,
+  `anthropic/claude-haiku-5.5`). Advance only on explicit exhausted quota,
+  credit or billing errors. Retry transient 429/5xx without switching.
+  `ORRERY_TEST_LLM_PROVIDER` pins the provider; `ORRERY_TEST_MODEL` overrides
+  its model. Record the provider used; skip cleanly when none is usable.
+  Keep prompts and output limits tiny, and enforce per-run usage caps.
+  Read keys from the environment at transport boundaries, never as test
+  arguments or locals that traceback diagnostics could print.
 - Prefer real verification over assumption: run the builds, tests and
   containers you claim work. Stop containers you started for verification
   when you are done.
@@ -193,6 +204,7 @@ Code, comments, commit messages and repository docs are written in English.
 | `just test` | Unit tests: `cargo test`, pytest (without `e2e`), vitest. |
 | `just test-integration` | Starts the databases and the S3-compatible store, then runs Rust tests marked `#[ignore]` (`scripts/test-integration.sh`: `cargo test -- --ignored` with the S3 test's settings). |
 | `just e2e` | Starts the databases and `orrery --role all`, then runs `pytest -m e2e`. |
+| `just lab` | Starts an isolated stack and runs a timed block of the real framework apps with observers (`python/lab/README.md`, `scripts/lab.sh`); needs `deploy/.env` set for the `orrery-w6` project. |
 | `just dev-up` / `just dev-down` / `just dev-reset` | Start / stop / stop and wipe the local ClickHouse + Postgres. |
 | `just run` | Run `orrery --role all` locally (extra args go to orrery). |
 | `just ui-dev` | Start the Vite dev server. |
@@ -207,8 +219,7 @@ Test conventions:
   database named `orrery_it_<uuid>` and drop it when they finish.
 - Python end-to-end tests are marked `@pytest.mark.e2e` and use the
   `orrery_endpoint` fixture; they are deselected by plain `pytest`.
-- Tests that call an LLM use the `openrouter_api_key` fixture, which skips
-  when the key is absent.
+- Tests that call an LLM must use the shared provider fixture (ADR 0008).
 
 The underlying commands, if you need to run one directly:
 

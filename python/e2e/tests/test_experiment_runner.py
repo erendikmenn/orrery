@@ -1,4 +1,4 @@
-"""Native runner through the supervised worker and real OpenRouter calls."""
+"""Native runner through the supervised worker and real the selected LLM provider calls."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 import langsmith
 import pytest
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, llm_model
+from orrery_e2e import api, llm_model, providers
 
 pytestmark = pytest.mark.e2e
 
@@ -30,7 +30,7 @@ def _delete(endpoint: str, path: str) -> None:
     api.delete(endpoint, path, key=os.environ["ORRERY_E2E_API_KEY"])
 
 
-@pytest.mark.usefixtures("auth_orrery", "openrouter_api_key")
+@pytest.mark.usefixtures("auth_orrery", "llm_provider")
 def test_runner_executes_three_examples_and_keeps_direct_and_rule_evaluations_independent() -> None:
     endpoint = os.environ["ORRERY_E2E_AUTH_ENDPOINT"].rstrip("/")
     client = langsmith.Client(
@@ -44,8 +44,8 @@ def test_runner_executes_three_examples_and_keeps_direct_and_rule_evaluations_in
             "/provider-credentials",
             {
                 "name": f"runner-{suffix}",
-                "base_url": OPENROUTER_BASE_URL,
-                "api_key": os.environ["OPENROUTER_API_KEY"],
+                "base_url": providers.base_url(),
+                "api_key": os.environ[providers.key_env()],
             },
         )["id"]
         cleanup.append(f"/provider-credentials/{credential}")
