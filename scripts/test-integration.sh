@@ -2,7 +2,9 @@
 # Runs the integration tests (`cargo test -- --ignored`) against the
 # containers of deploy/docker-compose.yml: ClickHouse, Postgres and the
 # S3-compatible object store (SeaweedFS). `just test-integration` calls
-# this script, and so does CI. Extra arguments go to the test binaries.
+# this script, and so does CI. Extra arguments go to the test binaries;
+# ORRERY_TEST_PACKAGES (`-p orrery-api -p orrery-meta`) narrows the run to
+# some crates (the merge gate, scripts/merge-gate.sh).
 #
 # The S3 test reads the standard AWS_* variables; they are set here from
 # the compose settings (deploy/.env when present, else the defaults of
@@ -29,4 +31,5 @@ export AWS_SECRET_ACCESS_KEY="${ORRERY_S3_SECRET_ACCESS_KEY:-orrery-dev-secret}"
 export AWS_REGION="us-east-1"
 export AWS_ALLOW_HTTP="true"
 
-cargo test --workspace --locked -- --ignored "$@"
+# shellcheck disable=SC2086
+cargo test ${ORRERY_TEST_PACKAGES:---workspace} --locked -- --ignored "$@"

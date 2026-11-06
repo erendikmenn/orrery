@@ -47,6 +47,10 @@ test:
 test-integration *args:
     scripts/test-integration.sh {{ args }}
 
+# Gate a merge result before it lands (args: the base, default the first parent)
+merge-gate *args:
+    scripts/merge-gate.sh {{ args }}
+
 # Run end-to-end tests against a freshly started orrery (args go to pytest)
 e2e *args:
     scripts/e2e.sh {{ args }}
