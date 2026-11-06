@@ -1,6 +1,7 @@
 """The campaign in numbers: every figure of the report's tables, from artifacts only."""
 
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -127,15 +128,25 @@ def judge_table(home: Path) -> dict[str, Any]:
     }
 
 
-def usage(tag: str, budget: Budget) -> dict[str, Any]:
+def run_directories(tag: str) -> list[Path]:
+    """This tag's jobs and no other's: a glob for `field` also finds `field-linux`."""
+    found = []
+    for path in sorted((STATE / "runs").glob(f"compare-{tag}-*/capture.json")):
+        if json.loads(path.read_text(encoding="utf-8"))["job"]["tag"] == tag:
+            found.append(path.parent)
+    return found
+
+
+def owned(run: str, jobs: set[str], tag: str) -> bool:
+    """A reservation of one of these jobs, of an agent or a turn, or of this tag's judges."""
+    job = re.sub(r"\.\d+$", "", run.split("/")[0])
+    return job in jobs or bool(re.fullmatch(rf"bridge-campaign-{tag}-\d+", run))
+
+
+def usage(tag: str, budget: Budget, jobs: set[str]) -> dict[str, Any]:
     """Reservations of this campaign, bridged judges included, and the ledger's end state."""
     rows = budget.rows()
-    own = [
-        row
-        for row in rows
-        if row["event"] == "reserve"
-        and (f"compare-{tag}-" in row["run"] or f"bridge-campaign-{tag}" in row["run"])
-    ]
+    own = [row for row in rows if row["event"] == "reserve" and owned(row["run"], jobs, tag)]
     balances = [row["codex_balance"] for row in rows if row.get("codex_balance") is not None]
     percents = [
         row["codex_used_percent"] for row in rows if row.get("codex_used_percent") is not None
@@ -155,13 +166,15 @@ def summarize(tag: str, budget: Budget | None = None) -> dict[str, Any]:
         json.loads(path.read_text(encoding="utf-8"))
         for path in sorted((home / "cases").glob("*.json"))
     ]
+    directories = run_directories(tag)
     states = [
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted((STATE / "runs").glob(f"compare-{tag}-*/capture.json"))
+        json.loads((directory / "capture.json").read_text(encoding="utf-8"))
+        for directory in directories
     ]
     quiet = sorted(
-        path.parent.name + "/" + path.name.removeprefix("no-traffic-").removesuffix(".txt")
-        for path in (STATE / "runs").glob(f"compare-{tag}-*/no-traffic-*.txt")
+        directory.name + "/" + path.name.removeprefix("no-traffic-").removesuffix(".txt")
+        for directory in directories
+        for path in directory.glob("no-traffic-*.txt")
     )
     summary = {
         "tag": tag,
@@ -171,7 +184,7 @@ def summarize(tag: str, budget: Budget | None = None) -> dict[str, Any]:
         "layers": layer_table(cases),
         "ground_truth": truth_table(cases),
         "judges": judge_table(home),
-        "usage": usage(tag, guard),
+        "usage": usage(tag, guard, {directory.name for directory in directories}),
         "stopped": [
             {"job": state["job"], "why": state["stopped"]} for state in states if "stopped" in state
         ],

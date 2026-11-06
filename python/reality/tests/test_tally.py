@@ -1,6 +1,10 @@
 """A case counts once per layer, with the worst thing that happened to it there."""
 
+import json
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from orrery_reality import tally
 
@@ -49,3 +53,23 @@ def test_a_job_left_unfinished_fails_its_layer() -> None:
     item = case()
     item["layers"]["L11"]["jobs"]["by_status"] = {"succeeded": 1, "dead": 1}
     assert tally.probe_status("L11", item) == "fail"
+
+
+def test_a_tag_does_not_find_the_tag_that_starts_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tally, "STATE", tmp_path)
+    for tag, scenario in (("field", "a"), ("field-linux", "a")):
+        directory = tmp_path / "runs" / f"compare-{tag}-{scenario}"
+        directory.mkdir(parents=True)
+        (directory / "capture.json").write_text(json.dumps({"job": {"tag": tag}}))
+    assert [path.name for path in tally.run_directories("field")] == ["compare-field-a"]
+
+
+def test_a_reservation_belongs_to_its_tag_alone() -> None:
+    jobs = {"compare-field-burst-m-1", "compare-field-turns-m-2"}
+    assert tally.owned("compare-field-burst-m-1/agent-3", jobs, "field")
+    assert tally.owned("compare-field-turns-m-2.3", jobs, "field")
+    assert tally.owned("bridge-campaign-field-0007", jobs, "field")
+    assert not tally.owned("bridge-campaign-field-linux-0007", jobs, "field")
+    assert not tally.owned("compare-field-linux-burst-m-1", jobs, "field")
