@@ -17,6 +17,11 @@ just reality resend <run_id>                # stored run through both SDKs, no m
 just reality resend <run_id> --drop-cost    # the same, letting orrery price the tokens
 just reality evaluate                       # the evaluator path through the chat bridge
 just reality frameworks                     # the lab's apps through the chat bridge
+just reality compare --tag final            # mock twins and real runs, layer by layer
+just reality corpus prove --tag final       # resend real bytes into an empty stack, no model call
+just reality corpus build --tag final       # scrub a few runs into committed fixtures
+just reality corpus verify                  # replay the fixtures and compare what reads back
+uv run --directory python --locked orrery-reality report --tag final
 uv run --directory python --locked orrery-reality budget
 ```
 
@@ -79,6 +84,57 @@ frameworks` writes `target/real-llm/frameworks/<tag>/` and accepts `--apps` and
 `--models`. An app that needs native tool calling is reported as not run on
 subscription models.
 
+## Mock and reality
+
+`just reality compare` answers "in the mock it was like this, in reality it was like
+that". `twin.py` holds a mock twin of each scenario, one per fixture family, and each
+reads its constants from the fixture that owns it or takes its operations from
+`TracingMachine` itself. Twins were committed before any comparison ran, and they may
+not change to follow a real result. A wrong mock is a finding.
+
+| Twin | Fixture | Stands opposite channel |
+| --- | --- | --- |
+| `e2e-langsmith` | `python/e2e/tests/test_langsmith_tracing.py` | `langsmith` |
+| `oracle-multipart` | `TracingMachine`, zstd multipart | `langsmith` |
+| `e2e-otlp` | `python/e2e/tests/test_otlp.py` | `otel` |
+| `oracle-otlp` | `TracingMachine`, OTLP protobuf | `otel` |
+| `lab-raw-otel` | `raw_app` in `python/lab/orrery_lab/applications.py` | `native` |
+
+Every case gets its own workspace on one stack. Twins go first, then the real runs.
+`profile.py` turns each case into values per layer and dimension, without knowing which
+side it is on, and `snapshot.py` reads the project through every public read. Once all
+traffic is measured, a code evaluator reaches every case by backfill, because an
+evaluator's own trace would count in the next case's metrics. That gives L11 and L12.
+`orrery replay` then rebuilds all workspaces into a second database, read back through
+a second server, for L14, and L15 reads the server log during each case's traffic.
+
+`difference.py` lists every leaf where a twin and its real runs disagree, and
+`findings.py` gives each row one class: orrery bug, oracle or contract gap, mock
+unrealistic, or expected model variance. A row no rule explains stays unclassified and
+`orrery-reality report` exits 1. The report is `target/real-llm/report.html`, with its
+numbers in `report.json`.
+
+## Corpus
+
+Real wire bytes are a regression suite that costs no model run. `corpus prove` resends
+every real case of a comparison, byte for byte with only the workspace header changed,
+into an empty stack, and compares reads and oracle verdicts with what the run produced.
+Projects are created with the ids the bytes name.
+
+`corpus build` scrubs a few runs into [`corpus/`](corpus/). The scrub is a same-length
+byte substitution on the decoded body, so multipart lengths, protobuf framing and the
+size of every string stay as the producer wrote them, and a body that came compressed
+is compressed again as a stream with no declared size. Home paths, emails, session,
+account and message ids go; run and trace ids stay. The project id in OTLP spans
+becomes a placeholder that a replay binds to its own project.
+
+Each fixture stores digests of everything orrery reads back. `just reality corpus
+verify` and `pytest reality/tests/test_corpus.py -m e2e` compare them on a clean
+workspace, and the second runs in `just e2e`. A digest change means orrery reads back
+something else: find out why, and regenerate with `corpus build` only if that is
+right. A fix of RL-001 changes these digests on purpose. Fixture runs keep their
+recorded times, so a stack replaying them sets `ORRERY_INGEST_MAX_START_AGE_DAYS`.
+
 ## Sandbox
 
 Each run gets a fresh `target/real-llm/sandbox/run-*` that is its own git root.
@@ -94,7 +150,7 @@ that named the repository outside the sandbox.
 
 | Channel | Producer | Wire |
 | --- | --- | --- |
-| `langsmith` | the real `langsmith` client, from what the CLI reported | zstd multipart |
+| `langsmith` | the real `langsmith` client, from what the CLI reported | multipart, plain or zstd: the SDK picks by a race |
 | `otel` | the real OpenTelemetry SDK with GenAI attributes | OTLP/HTTP protobuf |
 | `native` | the CLI's own exporter: a third party's bytes | OTLP/HTTP protobuf |
 
@@ -126,6 +182,7 @@ by orrery and the trace total would stop being the CLI's.
 | `comparison-{langsmith,otel}.json` | one row per fact, ground truth against orrery |
 | `oracle-{channel}.json`, `.html` | L0-L15 report |
 | `summary.json` | all of the above in brief |
+| `case.json` | a compared run's workspace and project ids, which a replay needs |
 
 The oracle is not modified. `predict.py` narrows a real operation to the declared
 subset of its live normalizer and counts everything removed. A difference in a field

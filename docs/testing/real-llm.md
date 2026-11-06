@@ -1,14 +1,143 @@
 # Real model traffic
 
-Status (2026-11-06): the oracle now predicts from real wire bytes, and a pilot ran
-two scenarios on each of three models through a real stack. Orrery's evaluator path
-ran on the same subscription models through a loopback chat bridge, and four of the
-lab's nine framework apps ran on them. Usage and design are in
+Status (2026-11-06): real traffic and the traffic our tests assume went through one
+stack, layer by layer, and every difference has a class: see
+[In the mock it was like this](#in-the-mock-it-was-like-this). Real wire bytes now
+replay at no model cost. Before that, the oracle learned to predict from real wire
+bytes, a pilot ran two scenarios on each of three models, orrery's evaluator path ran
+on the same models through a loopback chat bridge, and four of the lab's nine framework
+apps ran on them. Usage and design are in
 [`python/reality/README.md`](../../python/reality/README.md).
 
 Every number below comes from a real run. Paths are relative to `target/real-llm/`,
-which is local and gitignored. The `fix-calc` pilot ran at `9b0fc28` and `big-output`
-at `74a6fb1`.
+which is local and gitignored. The comparison ran at `fceaf1c`, the `fix-calc` pilot at
+`9b0fc28` and `big-output` at `74a6fb1`.
+
+## In the mock it was like this
+
+Orrery's tests feed it made-up traffic. To see how far that is from the real thing, each
+scenario got a mock twin: the same work, written the way the existing fixtures assume
+it, committed before any comparison ran and not changed afterwards. Then 15 twins and 18
+real runs (three scenarios, three models, two runs each, three channels: 54 real cases)
+went through one stack, and everything each layer held was compared. The full report,
+with every finding and its evidence, is `report.html`.
+
+The two sides differ in 3,110 places. Most of that is our fixtures, not orrery.
+
+| Class | Findings | Differences | What it means |
+| --- | ---: | ---: | --- |
+| Orrery bug | 1 | 8 | Orrery changed something it should have kept |
+| Oracle or contract gap | 4 | 466 | Nobody decided, or the oracle cannot judge it yet |
+| Mock unrealistic | 24 | 2,063 | Reality does this and the fixture does not: improve the fixture |
+| Expected model variance | 2 | 573 | It changes from run to run by itself: no test should pin it |
+
+The stack itself held up. All 1,770 ground-truth facts matched, on both SDK channels of
+all 18 runs. `orrery replay` rebuilt all 69 cases and every read came back equal. All 739
+evaluator jobs succeeded, one per root and each with one feedback row. Operation metrics
+equal the operations sent on every case, the server logged no warning, error or payload
+text during any case, and no tool call left the sandbox.
+
+### One input from start to end
+
+Scenario `fix-calc` on Haiku through the LangSmith SDK, next to the twin `e2e-langsmith`.
+The prompt asks the agent to fix `add` in `calc.py`, which subtracts, and to create
+`NOTES.txt`.
+
+**In reality** the model made 3 calls and 3 tool calls in 5.1 seconds. It read the file,
+then edited it and wrote the note in one parallel step, and answered: "Fixed `add` in
+calc.py to return `a + b` instead of `a - b`, and created NOTES.txt containing "fixed"."
+
+**In the mock** a fixture steps through one call per tool, 4 calls and 3 tools in 0.7 ms,
+each call reporting the same 7 tokens in and 3 out, and answers `echo ok`.
+
+| Layer | What it is | Real | Mock |
+| --- | --- | --- | --- |
+| L0 On the wire | The bytes sent | 7 operations, 16,641 bytes, 9,320 tokens in, 433 out, nested 5 deep, em dashes in the text | 8 operations, 15,620 bytes, 28 in, 12 out, nested 3 deep, pure ASCII |
+| L1 Answer | What orrery said back | HTTP 202 | HTTP 202 |
+| L2 Archive | The untouched copy | 1 record, 16,641 bytes | 1 record, 15,620 bytes |
+| L3 Stored events | One row per event | 7 rows, 35 columns filled, among them model, provider, thread, tags, cost, first-token time | 8 rows, 28 columns filled, none of those |
+| L4 Blobs | Payloads over 64 KiB | None | None |
+| L5 Merged state | One current row per run | 7 runs, all success | 8 runs, all success |
+| L6 orrery API | A run as orrery returns it | 1 chain, 3 llm, 3 tool; 3 with a cost, 3 with a first-token time | 1 chain, 4 llm, 3 tool; no cost, no first-token time |
+| L7 LangSmith API | A run as the SDK reads it | Reads back whole | Reads back whole |
+| L8 Trace tree | Parents and children | 7 runs, 1 level, 9,753 tokens | 8 runs, 1 level, 40 tokens |
+| L9 Search | What the runs table finds | The word is in 5 runs | The word is in 4 runs |
+| L10 Totals | Project statistics | 1 thread, cost and first-token figures | No thread, no cost, no first-token figure |
+| L11 Jobs | Work the traffic caused | 1 evaluator job, succeeded | 1 evaluator job, succeeded |
+| L12 Job results | Feedback written back | 1 row | 1 row |
+| L13 Metrics | Orrery's own count | 7 accepted | 8 accepted |
+| L14 Replay | Rebuilt from the archive | Every read equal | Every read equal |
+| L15 Logs | What the server wrote | Nothing to report | Nothing to report |
+
+What came out: orrery shows the real run as `claude-code` with the three calls and three
+tools under it and the model's sentence as its output, and the mock as `pipeline` with
+`fake-llm` steps and `echo ok`. The oracle fails the real run at L3, and only the real
+run: orrery stored `0.0184248` where Claude's cost said `0.018424799999999998` (RL-001).
+No mock could show that, because the fixtures use round numbers.
+
+### What the differences are
+
+| Class | Finding | Evidence | What to do |
+| --- | --- | --- | --- |
+| Orrery bug | RL-001: a number changes value | Both `fix-calc` runs on Haiku fail at archive→events, both repros still exit 1 | Keep the wire spelling (product workflow) |
+| Contract gap | RL-003: a real exporter's model calls are not model runs | `big-output` on Luna: 55,921 tokens on the wire, 0 in model runs | Decide how to classify such spans |
+| Contract gap | RL-010: a real exporter sends who you are | `user.email` read back on 68 of 68 Claude native runs, 0 of 20,945 Codex ones | Decide whether attributes may hold personal data |
+| Contract gap | G2: the same number, spelled differently | `oracle-multipart` sends `1e-06`, orrery stores `1e-6`; the value is equal | Settle lexeme or value for stored payloads |
+| Oracle gap | No model for most GenAI fields | Layers read `spec_gap` on OTLP, and for first-token and prices on LangSmith | Extend the live normalizer |
+| Mock unrealistic | Fixtures have no time in them | 0.7 ms against 5.1 s; the oracle's runs start 1 µs apart | Use recorded durations |
+| Mock unrealistic | Token counts are hundreds of times too small | 21 against 12,803 to 57,902 prompt tokens on `big-output` | Use real magnitudes |
+| Mock unrealistic | No cache or reasoning fields | Nested usage details on 6 of 6 real runs, on no twin | Use a real usage object |
+| Mock unrealistic | No first-token time | On every real model call, on no twin | Send `new_token` and `time_to_first_chunk` |
+| Mock unrealistic | Cost comes from elsewhere | One session figure on Claude, orrery's price on Codex, none or a split in fixtures | Add both real cases |
+| Mock unrealistic | No real model, provider, thread or labels | `model`, `provider`, `thread_id` and tags on real runs only | Copy them from the corpus |
+| Mock unrealistic | Fixtures export one span at a time | 6 requests against 1; Codex batches 512 spans | Use a batch processor |
+| Mock unrealistic | A real exporter speaks its own vocabulary | Over a hundred attribute names no fixture uses | Use a recorded export |
+| Mock unrealistic | A real exporter sends no message content | Evaluators score every native root false: they see no output | Add such a twin, define the evaluator's answer |
+| Mock unrealistic | A Codex run is not one trace | 56 to 58 traces and 1,404 to 2,219 spans per run, so about 57 jobs for one piece of work | Decide which roots a rule evaluates |
+| Mock unrealistic | The oracle's generator is narrow | Three slots, no tool runs, no GenAI attributes, tokens only on one path, every span sent twice | Add variants to `TracingMachine` |
+| Mock unrealistic | Failure and offload look different | Real failures are tool runs with what the tool printed, and big text is offloaded twice | Use the `big-output` corpus fixture |
+| Mock unrealistic | Unicode, null and empty | Dashes, quotes, empty texts and zero tokens on real runs | Keep them in fixtures |
+| Variance | The model decides how much work a run is | Same task, same model: 4 or 6 runs, 35,430 or 55,921 tokens | Assert relations, never values |
+| Variance | The LangSmith SDK has two wire shapes | The same twin code went out plain and as zstd | Keep both in the corpus |
+
+RL-002 did not fire in this comparison: no first-token time landed a microsecond early.
+A `fix-calc` run on Haiku is the only kind that hit RL-001, because only Claude reports a
+cost and only some sums are long doubles.
+
+Limits. The `langsmith` and `otel` channels use the real SDKs, but the shape of their
+trees comes from our adapters, which replay a finished run in one burst: only `native` is a
+third party's own shape. Two runs per model and scenario show that values move, not how
+much. The twins were written after the pilot had been read, so the guard against tuning
+is mechanical: constants come from the fixtures, operations from `TracingMachine`, and
+the twins were committed at `e45cf64`, before the comparison ran. L2 counted a workspace's
+records at first, which holds all three channels; the numbers above take a case's own
+from its ledger, where the oracle had checked each send against the archive.
+
+### Corpus replay
+
+Real traffic costs a model run only once. `just reality corpus prove --tag final` resent
+all 54 real cases into a new, empty stack, changing only the workspace header, and no
+model was called. All 54 arrived byte for byte, all 54 read back equal in every field the
+public API has, offloaded payloads included, and all 54 got the same oracle verdict at
+every layer. Source: `corpus/final/proof.json`.
+
+Eight fixtures from four real runs are committed in
+[`python/reality/corpus/`](../../python/reality/corpus/), 584 KB in all:
+
+| Fixture | Channels | What it exercises |
+| --- | --- | --- |
+| `fix-calc-haiku` | `langsmith`, `otel`, `native` | Edits, RL-001's long cost, and a third party's own export |
+| `fix-calc-haiku-zstd` | `langsmith` | The SDK's zstd shape, from the pilot |
+| `big-output-luna` | `langsmith`, `otel` | Offload, Turkish text, a failing tool |
+| `cannot-fix-terra` | `langsmith`, `otel` | A task the agent cannot finish |
+
+A scrub replaces home paths, emails, session, account and message ids with text of the
+same length, so sizes and framing stay real. `just secrets` reports nothing on them, and a
+test decodes every body and looks for home paths and emails. On an empty stack all 8 read
+back exactly as recorded. A negative control changed one digit of a token count, and 7
+values of the read-back digest changed. They run in `just e2e` through
+`python/reality/tests/test_corpus.py`, at no model cost. Codex's native export is left out:
+it is large, and it names the tools and servers of the account that ran it.
 
 ## Pilot: ground truth against orrery
 
@@ -144,6 +273,8 @@ they say nothing about first-token latency.
 | RL-007 | Observation | A bridged call's `prompt_tokens` is the CLI's whole request, its own system prompt included: `Reply with the word OK.` reports 561 on Haiku, 17,445 on Luna and 18,070 on Terra. Orrery's prices on these calls are its price table applied to those tokens. Nothing was billed: the runs are on subscription plans, and `credits.balance` did not change. | `evaluation/final2/report.json` | `just reality evaluate` |
 | RL-008 | Observation | With a field named `task_done`, Luna answered `"No; ..."` beside `"task_done": true` on two rule jobs and one dry run. Orrery stored what the model said, which the ledger confirms. Renamed `agent_finished`, with a description, it scored 6 of 6 in `try3` and `final2`. Orrery has no check of a comment against a score, and none is claimed. | `evaluation/try1/report.json`; `runs/bridge-eval-try1-*/bridge-response.json` | `just reality evaluate` |
 | RL-009 | Observation | The same prompt with the same answer reported 18,206 and then 18,204 prompt tokens, so a digest alone cannot tie a stored call to its CLI run. The check prefers exact tokens and lets each record back one call. | `evaluation/try2/checks.json` | offline test |
+| RL-010 | Contract gap, needs a decision | Claude's native export puts `user.email`, `user.id`, `user.account_id`, `user.account_uuid` and `organization.id` on every span. Orrery keeps span attributes as they arrive, so `GET /api/v1/runs/{id}` returns them. No contract text covers personal data in attributes. | `compare/final/states/*--claude-haiku-5-5--*--native.json` | any Claude `native` channel |
+| RL-011 | Observation | The LangSmith SDK enables compression in a background thread once `/info` has answered. An operation queued earlier goes out as plain multipart with create and update merged, a later one as zstd with both separate. Our adapters send a finished run in one burst, so the real channel is nearly always plain. | `pilot-final-fix-calc-claude-haiku-5-5/ledger-langsmith.jsonl`, `compare/final/twins/*--e2e-langsmith/` | `just reality compare` |
 
 RL-001 and RL-002 are strict xfails in `python/reality/tests/test_regressions.py`,
 confirmed against a stack at `74a6fb1`. Neither is fixed here. The evaluator path and
@@ -164,23 +295,23 @@ with a reason per field. The oracle was not changed to fit any result.
 
 ## Did not run
 
-- L11, L12, L14 and L15 on real traffic. Evaluators and online rules now run on real
-  models, but the oracle's job layers were not pointed at them, and no archive replay
-  or log check ran.
+- The oracle's own job, replay and log models on real traffic. L11, L12, L14 and L15 now
+  have real values, from a code evaluator, `orrery replay` and the server log, and the
+  oracle's report still lists them as unchecked.
 - Native tool calling on subscription models, and with it the five apps above. A CLI
   runs its own tools and has no way to hand a call back to a framework.
 - `max_tokens`, `temperature` and other sampling parameters: a CLI cannot honor them.
   The bridge ignores them and lists them per call in `bridge.jsonl`.
 - Rule backfills, dataset-targeted rules, experiment cancel and retry, and repetitions.
 - OTLP gRPC and JSON, the batch and single-run LangSmith routes: these SDKs chose
-  zstd multipart and protobuf.
-- More than one run per model and scenario, multi-turn sessions, and a run that
-  failed as a whole: the pilot has failing tools, not failing runs.
+  multipart and protobuf.
+- More than two runs per model and scenario, multi-turn sessions, and a run that failed
+  as a whole: there are failing tools, not failing runs.
 - Fixes for RL-001 and RL-002, which belong to the product workflow.
 
 ## Budget
 
-At the end of this work: 115 Haiku runs of 300, 107 Luna and 103 Terra, with the
+At the end of this work: 125 Haiku runs of 300, 115 Luna and 109 Terra, with the
 earlier interrupted agent's run and every bridged call included. `credits.balance`
 stayed at its first reading, `used_percent` stayed 0.0, and no guard stopped a run.
 Source: `budget.jsonl`.
