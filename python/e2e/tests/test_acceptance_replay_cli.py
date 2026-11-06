@@ -21,7 +21,7 @@ from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExport
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as HttpExporter
 
 from orrery_e2e import otlp
-from orrery_e2e.acceptance import server
+from orrery_e2e.acceptance import clickhouse_auth, clickhouse_url, server
 
 pytestmark = pytest.mark.e2e
 
@@ -29,10 +29,10 @@ pytestmark = pytest.mark.e2e
 def _query(database: str, query: str) -> dict[str, Any]:
     __tracebackhide__ = True
     response = httpx.post(
-        os.environ["ORRERY_CLICKHOUSE_URL"],
+        clickhouse_url(),
         params={"database": database},
         content=query,
-        auth=(os.environ["ORRERY_CLICKHOUSE_USER"], os.environ["ORRERY_CLICKHOUSE_PASSWORD"]),
+        auth=clickhouse_auth(),
         timeout=30,
     )
     response.raise_for_status()

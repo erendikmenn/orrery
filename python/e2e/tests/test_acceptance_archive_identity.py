@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from orrery_e2e.acceptance import server
+from orrery_e2e.acceptance import clickhouse_auth, clickhouse_url, server
 
 pytestmark = pytest.mark.e2e
 
@@ -22,7 +22,7 @@ pytestmark = pytest.mark.e2e
 def _events(request_id: str) -> list[dict[str, Any]]:
     __tracebackhide__ = True
     response = httpx.post(
-        os.environ["ORRERY_CLICKHOUSE_URL"],
+        clickhouse_url(),
         params={
             "database": os.environ.get("ORRERY_CLICKHOUSE_DATABASE", "orrery"),
             "param_request": request_id,
@@ -31,7 +31,7 @@ def _events(request_id: str) -> list[dict[str, Any]]:
             "SELECT toString(event_id) AS event_id, seq, kind, toString(run_id) AS run_id "
             "FROM run_events WHERE request_id = {request:UUID} ORDER BY seq FORMAT JSON"
         ),
-        auth=(os.environ["ORRERY_CLICKHOUSE_USER"], os.environ["ORRERY_CLICKHOUSE_PASSWORD"]),
+        auth=clickhouse_auth(),
         timeout=30,
     )
     response.raise_for_status()

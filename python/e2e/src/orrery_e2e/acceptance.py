@@ -18,6 +18,19 @@ import httpx
 import zstandard
 
 
+def clickhouse_url() -> str:
+    """The ClickHouse HTTP URL of this stack; deploy/.env.example without a deploy/.env."""
+    return os.environ.get("ORRERY_CLICKHOUSE_URL", "http://127.0.0.1:18123")
+
+
+def clickhouse_auth() -> tuple[str, str]:
+    """The ClickHouse login of this stack, with the same fallback."""
+    return (
+        os.environ.get("ORRERY_CLICKHOUSE_USER", "orrery"),
+        os.environ.get("ORRERY_CLICKHOUSE_PASSWORD", "orrery-dev"),
+    )
+
+
 @dataclass(frozen=True)
 class Server:
     endpoint: str
