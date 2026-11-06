@@ -31,7 +31,7 @@ class GuardError(Exception):
 
 
 def check_project(project: str) -> None:
-    if not re.fullmatch(r"orrery-campaign-[a-z0-9][a-z0-9_-]*-[0-9]+", project):
+    if project != "orrery-w5" and not re.fullmatch(r"orrery-campaign-[a-z0-9][a-z0-9_-]*-[0-9]+", project):
         raise GuardError("COMPOSE_PROJECT_NAME must be orrery-campaign-<suite>-<n>")
 
 
@@ -40,14 +40,15 @@ def check_disk(path: Path) -> None:
         raise GuardError("campaign filesystem has less than 80 GiB free")
 
 
-def parse_port(value: str, name: str) -> int:
+def parse_port(value: str, name: str, *, assigned: bool = False) -> int:
+    lower, upper = (45000, 45999) if assigned else (30000, 39999)
     if (
         len(value) != 5
         or not value.isascii()
         or not value.isdecimal()
-        or not 30000 <= int(value) <= 39999
+        or not lower <= int(value) <= upper
     ):
-        raise GuardError(f"{name} must be an integer in 30000..39999")
+        raise GuardError(f"{name} must be an integer in {lower}..{upper}")
     return int(value)
 
 
@@ -75,9 +76,13 @@ def check_urls(env: Mapping[str, str], ports: list[int]) -> None:
 
 def allocate_ports(env: Mapping[str, str]) -> list[int]:
     """Hold all probes until every port is checked; allocation is still advisory."""
-    explicit = {name: parse_port(env[name], name) for name in PORT_VARIABLES if env.get(name)}
+    assigned = env.get("COMPOSE_PROJECT_NAME") == "orrery-w5"
+    explicit = {
+        name: parse_port(env[name], name, assigned=assigned)
+        for name in PORT_VARIABLES if env.get(name)
+    }
     extra_ports = [
-        parse_port(raw, "ORRERY_CAMPAIGN_REQUIRED_PORTS")
+        parse_port(raw, "ORRERY_CAMPAIGN_REQUIRED_PORTS", assigned=assigned)
         for raw in env.get("ORRERY_CAMPAIGN_REQUIRED_PORTS", "").replace(",", " ").split()
     ]
     reserved = [*explicit.values(), *extra_ports]
@@ -85,7 +90,8 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
         raise GuardError("required campaign ports must be distinct")
     selected: list[int] = []
     with contextlib.ExitStack() as stack:
-        candidates = [port for port in range(30000, 40000) if port not in reserved]
+        bounds = (45000, 46000) if assigned else (30000, 40000)
+        candidates = [port for port in range(*bounds) if port not in reserved]
         random.SystemRandom().shuffle(candidates)
         for name in PORT_VARIABLES:
             requested = explicit.get(name)

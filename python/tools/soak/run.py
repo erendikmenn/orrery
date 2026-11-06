@@ -18,14 +18,31 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from .audit import archives, audit_single
+from .catalog import CATALOG, Fault, read_scenario
 from .common import PORT_NAMES, ROLES, ROOT, Stack, now_us, request, write_json
 from .conservation import check_runs, ledger_summary
-from .probes import canaries, sampler
+from .probes import canaries, diagnostic_markers, info_probe, sampler
 
 
 def options() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=("C-CH-01", "proxy-cut", "soak"))
+    parser.add_argument(
+        "scenario",
+        choices=(
+            *sorted(p.stem for p in CATALOG.glob("*.toml")),
+            "proxy-cut",
+            "soak",
+            "U-01",
+            "U-02",
+            "U-05",
+            "U-06",
+            "B-01",
+            "B-03",
+        ),
+    )
+    parser.add_argument("--rolling-seconds", type=int, default=30)
+    parser.add_argument("--rolling-rate", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--rate", type=float, default=5)
     parser.add_argument("--duration", type=int, default=45)
@@ -39,8 +56,24 @@ def options() -> argparse.Namespace:
     parser.add_argument("--canary-every", type=float, default=5)
     parser.add_argument("--recovery-timeout", type=float, default=60)
     args = parser.parse_args()
+    args.catalog = read_scenario(args.scenario) if args.scenario.startswith("C-") else None
+    if args.catalog:
+        if args.catalog["blocked_reason"]:
+            parser.exit(2, "blocked: " + args.catalog["blocked_reason"] + "\n")
+        spec = args.catalog
+        args.rate = spec["load"]["rate"]
+        args.concurrency = spec["load"]["concurrency"]
+        args.fault_after = spec["schedule"]["after_s"]
+        args.fault_seconds = spec["schedule"]["fault_s"]
+        args.duration = args.fault_after + args.fault_seconds + spec["schedule"]["recovery_load_s"]
+        args.recovery_timeout = spec["recovery_deadline_s"]
+    args.do_fault = bool(args.catalog) or args.scenario == "proxy-cut"
+    if args.scenario.startswith(("U-", "B-")):
+        args.duration = 5
     if not (
-        0 <= args.seed < 2**64
+        30 <= args.rolling_seconds <= 1800
+        and 1 <= args.rolling_rate <= 5
+        and 0 <= args.seed < 2**64
         and 0 < args.rate <= 1000
         and 1 <= args.concurrency <= 256
         and args.duration >= 1
@@ -52,12 +85,8 @@ def options() -> argparse.Namespace:
         and 1 <= args.recovery_timeout <= 300
     ):
         parser.error("parameters exceed bounded campaign limits")
-    if args.scenario != "soak" and args.duration <= args.fault_after + args.fault_seconds + 5:
+    if args.do_fault and args.duration <= args.fault_after + args.fault_seconds + 5:
         parser.error("load must continue at least five seconds beyond the fault")
-    if args.scenario == "C-CH-01" and (
-        args.fault_seconds != 20 or args.fault_store != "clickhouse"
-    ):
-        parser.error("C-CH-01 is the exact 20-second ClickHouse pause smoke")
     return args
 
 
@@ -117,6 +146,8 @@ def experiment(args: argparse.Namespace) -> int:
     output.mkdir(parents=True)
     (output / "metrics").mkdir()
     stack = Stack(environment(run_id))
+    stack.env["ORRERY_ROLLING_SECONDS"] = str(args.rolling_seconds)
+    stack.env["ORRERY_ROLLING_RATE"] = str(args.rolling_rate)
     ports = {name: int(stack.env[name]) for name in PORT_NAMES}
     manifest: dict[str, Any] = {
         "schema_version": 1,
@@ -139,7 +170,7 @@ def experiment(args: argparse.Namespace) -> int:
             *[
                 item
                 for name, value in vars(args).items()
-                if name != "scenario"
+                if name not in ("scenario", "catalog", "do_fault")
                 for item in ("--" + name.replace("_", "-"), str(value))
             ],
         ],
@@ -149,7 +180,7 @@ def experiment(args: argparse.Namespace) -> int:
     probe_failed = threading.Event()
     threads: list[threading.Thread] = []
     load: subprocess.Popen[str] | None = None
-    paused: str | None = None
+    fault: Fault | None = None
     owns_project = False
     phase = "preflight"
 
@@ -157,6 +188,7 @@ def experiment(args: argparse.Namespace) -> int:
         nonlocal phase
         phase = name
         manifest["phase"] = name
+        manifest.setdefault("phase_started_at_us", {})[name] = now_us()
         write_json(output / "manifest.json", manifest)
         print(f"robustness: {name}", flush=True)
 
@@ -212,6 +244,9 @@ def experiment(args: argparse.Namespace) -> int:
         manifest["loadgen_sha256"] = hashlib.sha256(
             (ROOT / "target/debug/orrery-loadgen").read_bytes()
         ).hexdigest()
+        stack.env["ORRERY_CURRENT_IMAGE"] = stack.env["ORRERY_TEST_IMAGE"]
+        if args.scenario in ("U-01", "U-02"):
+            stack.env["ORRERY_TEST_IMAGE"] = "orrery-campaign-backend:82c9724"
         progress("start-stores")
         owns_project = True
         stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3", timeout=180)
@@ -265,6 +300,7 @@ def experiment(args: argparse.Namespace) -> int:
         for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
             os.environ[name] = stack.env[name]
         manifest["workspace"] = workspace
+        stack.env["ORRERY_WORKSPACE"] = workspace
         stack.call("up", "-d", *ROLES)
         wait_ready(ports, 90)
         manifest["containers"] = {
@@ -292,6 +328,7 @@ def experiment(args: argparse.Namespace) -> int:
         progress("load-and-sample")
         for target, parameters in (
             (sampler, (stack, ports, output, stopped, args.sample_every, probe_failed)),
+            (info_probe, (ports, output, stopped, 1, probe_failed)),
             (canaries, (ports, run_id, output, stopped, args.canary_every, probe_failed)),
         ):
             thread = threading.Thread(target=target, args=parameters, daemon=True)
@@ -327,27 +364,31 @@ def experiment(args: argparse.Namespace) -> int:
         )
         started = time.monotonic()
         manifest["timings"]["load_started_at_us"] = now_us()
-        while args.scenario != "soak" and time.monotonic() - started < args.fault_after:
+        while args.do_fault and time.monotonic() - started < args.fault_after:
             time.sleep(0.1)
-        if (args.scenario != "soak" and load.poll() is not None) or probe_failed.is_set():
+        if (args.do_fault and load.poll() is not None) or probe_failed.is_set():
             raise RuntimeError("load or sampler ended before the fault")
         fault_start = 0
         fault_end = 0
-        if args.scenario != "soak":
+        if args.do_fault:
             progress("fault")
-            if args.scenario == "C-CH-01":
-                paused = stack.container("clickhouse")
-                stack.command(["docker", "pause", paused])
+            fault_start = now_us()
+            if args.catalog:
+                fault = Fault(stack, args.catalog["fault"])
+                fault.apply()
             else:
                 stack.fault(args.fault_store + "-proxy", {"mode": "cut"})
-            fault_start = now_us()
+            manifest["timings"]["fault_action_seconds"] = (now_us() - fault_start) / 1e6
             manifest["timings"]["fault_applied_at_us"] = fault_start
             write_json(output / "manifest.json", manifest)
-            if probe_failed.wait(args.fault_seconds):
-                raise RuntimeError("sampler failed during fault")
-            if paused:
-                stack.command(["docker", "unpause", paused])
-                paused = None
+            fault_clock = time.monotonic()
+            while time.monotonic() - fault_clock < args.fault_seconds:
+                if fault:
+                    fault.tick(time.monotonic() - fault_clock)
+                if probe_failed.wait(min(0.25, args.fault_seconds)):
+                    raise RuntimeError("sampler failed during fault")
+            if fault:
+                fault.restore()
             else:
                 stack.fault(args.fault_store + "-proxy", {})
             fault_end = now_us()
@@ -369,7 +410,14 @@ def experiment(args: argparse.Namespace) -> int:
         if any(thread.is_alive() for thread in threads) or probe_failed.is_set():
             raise RuntimeError("probe lifecycle or disk floor failed")
         progress("conservation")
-        summary = ledger_summary(output / "ledger.jsonl", fault_start, fault_end)
+        summary = ledger_summary(
+            output / "ledger.jsonl",
+            fault_start,
+            fault_end,
+            transport_errors_allowed=bool(
+                args.catalog and args.catalog["transport_errors_allowed"]
+            ),
+        )
         manifest["ledger_summary"] = summary
         manifest["conservation"] = check_runs(
             summary["acknowledged_runs"], ports["ORRERY_HTTP_PORT"], args.recovery_timeout
@@ -379,6 +427,23 @@ def experiment(args: argparse.Namespace) -> int:
         canary_rows = [
             json.loads(line) for line in (output / "canaries.jsonl").read_text().splitlines()
         ]
+        info_rows = [json.loads(line) for line in (output / "info.jsonl").read_text().splitlines()]
+        manifest["info_probe"] = {
+            "attempts": len(info_rows),
+            "violations": [
+                row
+                for row in info_rows
+                if row["status"] != 200
+                and not (
+                    row["status"] is None
+                    and args.catalog
+                    and args.catalog["transport_errors_allowed"]
+                    and fault_start <= row["at_us"] <= fault_end + args.recovery_timeout * 1e6
+                )
+            ],
+        }
+        if not info_rows or manifest["info_probe"]["violations"]:
+            manifest["findings"].append("info_capability_route_contract")
         manifest["canary_summary"] = {
             "attempts": len(canary_rows),
             "failures": sum(
@@ -386,7 +451,13 @@ def experiment(args: argparse.Namespace) -> int:
             ),
         }
         manifest["canary_summary"]["ingest_contract_failures"] = sum(
-            not row["contract_ok"] for row in canary_rows
+            not row["contract_ok"]
+            and not (
+                args.catalog
+                and args.catalog["transport_errors_allowed"]
+                and row["write_status"] is None
+            )
+            for row in canary_rows
         )
         manifest["canary_summary"]["immediate_readback_failures"] = sum(
             row.get("readback_ok") is False for row in canary_rows
@@ -411,16 +482,66 @@ def experiment(args: argparse.Namespace) -> int:
             if fault_end and recovered_canaries
             else None
         )
+        progress("archive-audit")
+        live_snapshot: dict[str, Any] = {}
+        manifest["audit"] = audit_single(
+            output / "ledger.jsonl",
+            archives(ports["ORRERY_S3_PORT"], workspace),
+            ports["ORRERY_HTTP_PORT"],
+            snapshots=live_snapshot,
+        )
+        if manifest["audit"]["violations"]:
+            manifest["findings"].append("ledger_read_archive_divergence")
+        recovery = manifest["timings"]["first_post_fault_canary_seconds"]
+        if fault_end and (recovery is None or recovery > args.recovery_timeout):
+            manifest["findings"].append("recovery_deadline_exceeded")
         if summary["contract_violations"]:
             manifest["findings"].append("ingest_status_contract")
+        if manifest["conservation"]["unattempted_runs"]:
+            manifest.setdefault("measurement_warnings", []).append("conservation_sweep_incomplete")
         if manifest["conservation"]["lost_acknowledged_runs"]:
             manifest["findings"].append("acknowledged_runs_not_readable_by_deadline")
         if manifest["canary_summary"]["ingest_contract_failures"]:
             manifest["findings"].append("canary_ingest_status_contract")
-        if manifest["canary_summary"]["immediate_readback_failures"]:
-            manifest["findings"].append("canary_immediate_readback_availability")
+        # A read during a store outage may fail; final conservation is the durability gate.
+        if manifest["canary_conservation"]["unattempted_runs"]:
+            manifest["findings"].append("canary_conservation_incomplete")
         if manifest["canary_conservation"]["lost_acknowledged_runs"]:
             manifest["findings"].append("acknowledged_canaries_not_readable_by_deadline")
+        if args.catalog or args.scenario.startswith(("U-", "B-")):
+            from .drills import run_drill
+
+            progress("upgrade-restore")
+            manifest["drill"] = run_drill(
+                "B-03" if args.catalog else args.scenario,
+                stack,
+                ports,
+                output,
+                summary["acknowledged_runs"],
+                before=live_snapshot if not manifest["audit"]["violations"] else None,
+            )
+            for key in ("rolling_load", "new_load"):
+                load_result = manifest["drill"].get(key)
+                if load_result and (
+                    load_result["http_successes"] != load_result["requests"]
+                    or load_result["transport_errors"]
+                ):
+                    manifest["findings"].append(key + "_request_failures")
+            if manifest["drill"].get("new_audit", {}).get("violations"):
+                manifest["findings"].append("new_generation_archive_audit")
+            if manifest["drill"].get("combined_replay", {}).get("digest_equal") is False:
+                manifest["findings"].append("combined_generation_replay_digest_mismatch")
+            if manifest["drill"].get("rolling_audit", {}).get("violations"):
+                manifest["findings"].append("rolling_ledger_read_archive_divergence")
+            if args.scenario == "U-06" and not manifest["drill"]["old_migration_refused"]:
+                manifest["findings"].append("old_migration_did_not_refuse_new_schema")
+            if any(
+                manifest["drill"].get(key) is False
+                for key in ("metadata_digest_equal", "events_digest_equal")
+            ):
+                manifest["findings"].append("restored_store_row_digest_mismatch")
+            if not manifest["drill"]["digest_equal"]:
+                manifest["findings"].append("upgrade_restore_digest_mismatch")
         manifest["result"] = "finding" if manifest["findings"] else "passed"
     except (Exception, KeyboardInterrupt) as error:
         manifest["result"] = "infrastructure_error"
@@ -436,16 +557,43 @@ def experiment(args: argparse.Namespace) -> int:
             except subprocess.TimeoutExpired:
                 load.kill()
                 load.communicate()
-        if paused:
+        if fault:
             with contextlib.suppress(Exception):
-                stack.command(["docker", "unpause", paused])
+                fault.restore()
         for thread in threads:
             thread.join(50)
         manifest["cleanup"] = "not-started"
+        if owns_project and manifest["findings"]:
+            try:
+                diagnostic = subprocess.run(
+                    ["docker", "logs", stack.container("ingest")],
+                    cwd=ROOT,
+                    env=stack.env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if diagnostic.returncode == 0:
+                    manifest["diagnostic_markers"] = diagnostic_markers(
+                        diagnostic.stdout + diagnostic.stderr
+                    )
+            except Exception:
+                manifest["diagnostic_markers_unavailable"] = True
         if owns_project:
             try:
                 stack.call("down", "--volumes", "--remove-orphans", timeout=120)
                 stack.assert_empty()
+                # OrbStack can release published ports after containers disappear.
+                deadline = time.monotonic() + 30
+                while True:
+                    try:
+                        stack.command(["bash", "scripts/lib/campaign-guard.sh"])
+                        break
+                    except RuntimeError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.5)
                 manifest["cleanup"] = "complete"
             except Exception:
                 manifest["cleanup"] = "failed"

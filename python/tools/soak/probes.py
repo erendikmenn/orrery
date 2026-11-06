@@ -262,3 +262,45 @@ def canaries(
             stop.wait(max(0, interval - (time.monotonic() - started)))
     except Exception:
         failed.set()
+
+
+def info_probe(
+    ports: dict[str, int],
+    output: Path,
+    stop: threading.Event,
+    interval: float,
+    failed: threading.Event,
+) -> None:
+    """Exercise the store-independent capability route throughout each outage."""
+    try:
+        while not stop.is_set():
+            row: dict[str, Any] = {"at_us": now_us(), "status": None}
+            try:
+                row["status"] = request(ports["ORRERY_INGEST_PORT"], "/langsmith/info")[0]
+            except Exception as error:
+                row["transport_error"] = type(error).__name__
+                if isinstance(error, OSError):
+                    row["errno"] = error.errno
+            append_json(output / "info.jsonl", row)
+            stop.wait(interval)
+    except Exception:
+        failed.set()
+
+
+def diagnostic_markers(logs: str) -> dict[str, int]:
+    """Retain only counts of fixed diagnostic strings, never arbitrary log values."""
+    return {
+        marker: logs.count(marker)
+        for marker in (
+            "Postgres error:",
+            "Postgres unavailable:",
+            "SSLRequest",
+            "the database system is starting up",
+            "the database system is not yet accepting connections",
+            "the database system is in recovery mode",
+            "the database system is shutting down",
+            "terminating connection due to administrator command",
+            "57P03",
+            "57P01",
+        )
+    }

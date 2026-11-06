@@ -1047,3 +1047,53 @@ the suite's fresh workspace key. The test cleans up its experiment, dataset,
 credential and fake server. The script stops its orrery processes and worker.
 The benchmark prints its measured duration, throughput and provider-call
 count as JSON and asserts that all 1,000 targets succeeded exactly once.
+
+
+## Campaign load gate status (2026-10-29)
+
+No new **M4 Max / OrbStack baseline** was admitted by the robustness-2 lane.
+Its idle precheck measured one-minute load **13.23**, **16 build processes**,
+and other Compose containers above **5% CPU** (maximum observed **19.76%**).
+AC power passed. Therefore median-of-three ingest, read-path and HTTP queue
+lease gates were not run on this shared, busy host. Existing benchmark tables
+remain historical measurements; correctness traffic at 1–5 requests/s cannot
+replace them. X9 still requires two consecutive idle nightly runs.
+
+[The preflight](../python/tools/robustness_preflight.py) records the evidence.
+[The comparator](../python/tools/compare_robustness.py) requires matching machine
+and workload configuration, both idle and correctness gates passing, and exactly
+three repetitions. It compares median throughput, p50 and p99 to the recorded
+baseline with an inclusive **±10%** band; deviations in either direction require
+review. A faster run is not silently adopted as a replacement baseline.
+
+Input format (illustrative values, **not measured baselines**):
+
+```json
+{
+  "machine": "M4 Max / OrbStack",
+  "configuration": {"scenario": "L-07", "clients": 64, "requests": 10000},
+  "idle_passed": true,
+  "correctness_passed": true,
+  "repetitions": [
+    {"throughput_ops_s": 1000, "p50_ms": 50, "p99_ms": 100},
+    {"throughput_ops_s": 1010, "p50_ms": 49, "p99_ms": 99},
+    {"throughput_ops_s": 990, "p50_ms": 51, "p99_ms": 101}
+  ]
+}
+```
+
+These admission booleans must come from retained precheck and correctness
+artifacts, not from assuming an idle machine or accepting successful HTTP
+responses without read/archive verification. Run timing lanes under
+`caffeinate -dimsu`; compare using:
+
+```sh
+uv run --directory python python tools/compare_robustness.py baseline.json current.json
+```
+
+The loadgen currently emits single, batch, multipart, OTLP JSON and OTLP HTTP
+protobuf traffic. Its chaos audit here is intentionally restricted to unique
+single creates. Compressed SDK framing, gRPC traffic, arbitrary read workloads
+and HTTP queue leases still need campaign ledger adapters before their new
+baselines can meet RB correctness requirements. The existing in-process queue
+bench is not an HTTP worker-lease baseline.

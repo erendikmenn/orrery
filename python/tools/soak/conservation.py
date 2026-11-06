@@ -10,10 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from .common import acknowledged as is_acknowledged
 from .common import request
 
 
-def ledger_summary(path: Path, fault_start_us: int, fault_end_us: int) -> dict[str, Any]:
+def ledger_summary(
+    path: Path, fault_start_us: int, fault_end_us: int, *, transport_errors_allowed: bool = False
+) -> dict[str, Any]:
     statuses: Counter[str] = Counter()
     during: Counter[str] = Counter()
     acknowledged: set[str] = set()
@@ -32,11 +35,12 @@ def ledger_summary(path: Path, fault_start_us: int, fault_end_us: int) -> dict[s
             if row["sent_at_us"] <= fault_end_us and row["completed_at_us"] >= fault_start_us:
                 during[str(status)] += 1
             retry = row["retry_after_s"]
-            if status not in (202, 429, 503) or (
-                status in (429, 503) and (type(retry) is not int or retry <= 0)
-            ):
+            if (
+                status not in (202, 409, 429, 503)
+                and not (status is None and transport_errors_allowed)
+            ) or (status in (429, 503) and (type(retry) is not int or retry <= 0)):
                 violations.append({"req": row["req"], "status": status, "retry_after_s": retry})
-            if status in (202, 409):
+            if is_acknowledged(status):
                 acknowledged.add(str(uuid.UUID(row["ops"][0]["run"])))
     if not requests:
         raise ValueError("empty load ledger")
@@ -82,7 +86,10 @@ def check_runs(runs: list[str], port: int, deadline_seconds: float) -> dict[str,
     return {
         "acknowledged": len(runs),
         "readable": len(runs) - len(pending),
-        "lost_acknowledged_runs": sorted(pending),
+        "lost_acknowledged_runs": sorted(pending.intersection(errors)),
+        "unattempted_runs": sorted(pending.difference(errors)),
         "elapsed_seconds": time.monotonic() - started,
-        "unresolved_read_statuses": {run: errors.get(run) for run in sorted(pending)},
+        "unresolved_read_statuses": {
+            run: errors.get(run) for run in sorted(pending.intersection(errors))
+        },
     }

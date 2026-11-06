@@ -149,14 +149,17 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,613** runner-discovered cases in
-the root test suites: 974 Rust, 624 pytest (including 183 e2e), 14 Node e2e and
-one UI test. The body review maps 1,122 tests and retains 491 with empty mappings.
+[existing-tests/](existing-tests/) records **1,637** runner-discovered cases in
+the root test suites: 974 Rust, 648 pytest (including 183 e2e), 14 Node e2e and
+one UI test. The body review maps 1,122 tests and retains 515 with empty mappings.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
 always reports the current inventory.
 The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
+The robustness catalog, archive-audit, baseline-comparison and results-export
+harness adds 24 unmapped unit cases; these make no product acceptance coverage
+claim.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original

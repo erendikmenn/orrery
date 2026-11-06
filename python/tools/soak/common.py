@@ -25,6 +25,11 @@ PORT_NAMES = (
 )
 
 
+def acknowledged(status: object) -> bool:
+    """Every 2xx acknowledges data, even an unexpected success status."""
+    return isinstance(status, int) and (200 <= status < 300 or status == 409)
+
+
 def now_us() -> int:
     return time.time_ns() // 1000
 
@@ -70,7 +75,9 @@ class Stack:
     def __init__(self, environment: dict[str, str]) -> None:
         self.env = environment
         self.project = environment["COMPOSE_PROJECT_NAME"]
-        if not re.fullmatch(r"orrery-campaign-[a-z0-9][a-z0-9_-]*-[0-9]+", self.project):
+        if self.project != "orrery-w5" and not re.fullmatch(
+            r"orrery-campaign-[a-z0-9][a-z0-9_-]*-[0-9]+", self.project
+        ):
             raise ValueError("unsafe compose project")
         self.compose = [
             "docker",

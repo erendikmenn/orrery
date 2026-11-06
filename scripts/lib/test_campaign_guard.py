@@ -23,6 +23,17 @@ class CampaignGuardTests(unittest.TestCase):
             with self.subTest(project=project), self.assertRaises(guard.GuardError):
                 guard.check_project(project)
 
+    def test_assigned_worktree_uses_only_its_reserved_range(self) -> None:
+        guard.check_project("orrery-w5")
+        ports = guard.allocate_ports({"COMPOSE_PROJECT_NAME": "orrery-w5"})
+        self.assertTrue(all(45000 <= port <= 45999 for port in ports))
+        with self.assertRaises(guard.GuardError):
+            guard.allocate_ports({"COMPOSE_PROJECT_NAME": "orrery-w5", "ORRERY_HTTP_PORT": "30001"})
+        with self.assertRaises(guard.GuardError):
+            guard.allocate_ports({"ORRERY_HTTP_PORT": "45001"})
+        with self.assertRaises(guard.GuardError):
+            guard.check_project("orrery-w6")
+
     def test_disk_floor_is_inclusive(self) -> None:
         with patch(
             "campaign_guard.shutil.disk_usage", return_value=SimpleNamespace(free=80 * 1024**3)
