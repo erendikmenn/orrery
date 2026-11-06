@@ -193,6 +193,30 @@ def expected_state(
     return merge(events)
 
 
+def differences(
+    stack: Stack, tenant: Tenant, run: dict[str, Any], requests: dict[str, Any]
+) -> list[tuple[str, Any, Any, Any]]:
+    """The fields where a read through either API differs from the reference merge."""
+    native = stack.request(tenant, "GET", f"/api/v1/runs/{run['id']}").json()
+    compat = stack.request(tenant, "GET", f"/langsmith/runs/{run['id']}").json()
+    values = expected_state(run, UUID(native["project_id"]), tenant, requests).values
+    outputs = native.get("outputs")
+    end = native.get("end_time")
+    end_us = timestamp_us(end) if end else None
+    reads = [
+        ("name", native["name"], compat["name"], values["name"]),
+        ("tags", native["tags"], compat["tags"], values["tags"]),
+        (
+            "outputs",
+            outputs["value"] if outputs else None,
+            compat.get("outputs"),
+            values.get("outputs"),
+        ),
+        ("end_time", end_us, end_us, values.get("end_time")),
+    ]
+    return [read for read in reads if not read[1] == read[2] == read[3]]
+
+
 @pytest.mark.parametrize("seed", range(10))
 def test_mrg040_random_interleavings_read_back_like_the_reference_merge(
     stack: Stack, seed: int
@@ -215,20 +239,14 @@ def test_mrg040_random_interleavings_read_back_like_the_reference_merge(
         while stack.request(tenant, "GET", f"/api/v1/runs/{run['id']}").status_code != 200:
             assert time.monotonic() < deadline
             time.sleep(0.05)
-    time.sleep(0.6)  # Deferred updates of a late create re-resolve every 250 ms.
+    # Deferred updates of a late create re-resolve on a timer, then wait for a write
+    # group: a run read now can lag the model, so read until it agrees or time runs out.
     requests = archived_envelopes(stack, tenant.ids["workspace_id"])
+    deadline = time.monotonic() + 10
     for run in runs:
-        native = stack.request(tenant, "GET", f"/api/v1/runs/{run['id']}").json()
-        compat = stack.request(tenant, "GET", f"/langsmith/runs/{run['id']}").json()
-        merged = expected_state(run, UUID(native["project_id"]), tenant, requests)
-        values = merged.values
-        assert native["name"] == compat["name"] == values["name"]
-        assert native["tags"] == compat["tags"] == values["tags"]
-        outputs = native.get("outputs")
-        assert (outputs["value"] if outputs else None) == values.get("outputs")
-        assert compat.get("outputs") == values.get("outputs")
-        end = native.get("end_time")
-        assert (timestamp_us(end) if end else None) == values.get("end_time")
+        while differing := differences(stack, tenant, run, requests):
+            assert time.monotonic() < deadline, differing
+            time.sleep(0.05)
 
 
 def test_ls21_a_skewed_producer_time_is_clamped_to_five_minutes_past_receipt(stack: Stack) -> None:
