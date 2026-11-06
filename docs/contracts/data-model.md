@@ -966,7 +966,9 @@ experiment (as in LangSmith, which locates runs by the same fields).
   Pre-existing IDs with several historical filings choose the earliest retained
   `created_at`, then version, then full filing tuple; old rows are not rewritten.
   This is a deterministic recovery policy, not a reconstruction of an unrecorded
-  historical commit order.
+  historical commit order. While such an ID has a live row at another filing,
+  creates continue the newest live row, as updates do, so the ID stays one live
+  row; once deleted, it returns to the earliest retained filing.
 - Mapping version 4 records resolved feedback rows as internal `orrery-feedback`
   companion archive records while retaining each original request body unchanged.
   The original envelope's `feedback_materialized: true` means replay must use

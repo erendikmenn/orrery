@@ -306,6 +306,44 @@ fn locations(
     found
 }
 
+/// Of every stored version of one id, the row a create continues: the
+/// newest row among the filings whose newest version is live, else the first
+/// retained row by `created_at`, version and filing.
+fn row_to_continue(versions: Vec<FeedbackRow>) -> Option<FeedbackRow> {
+    let filing = |row: &FeedbackRow| (row.project_id, row.run_start_time, row.run_id);
+    let mut current: HashMap<_, &FeedbackRow> = HashMap::new();
+    for row in &versions {
+        let kept = current.entry(filing(row)).or_insert(row);
+        if row.version > kept.version {
+            *kept = row;
+        }
+    }
+    let live = current
+        .values()
+        .filter(|row| row.is_deleted == 0)
+        .max_by_key(|row| row.version)
+        .map(|row| (filing(row), row.version));
+    let chosen = versions.iter().position(|row| {
+        live.is_some_and(|(key, version)| filing(row) == key && row.version == version)
+    });
+    let position = chosen.or_else(|| {
+        versions
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, row)| {
+                (
+                    row.created_at,
+                    row.version,
+                    row.project_id,
+                    row.run_start_time,
+                    row.run_id,
+                )
+            })
+            .map(|(position, _)| position)
+    })?;
+    versions.into_iter().nth(position)
+}
+
 impl ClickHouseStorage {
     /// The current rows with these ids (tombstoned ones excluded), as
     /// stored: unfiled rows have no project.
@@ -332,9 +370,12 @@ impl ClickHouseStorage {
         rows.into_iter().map(FeedbackRow::into_feedback).collect()
     }
 
-    /// First retained filing, including tombstones hidden by ordinary FINAL
-    /// reads. New writers serialize IDs and preserve these fields forever.
-    async fn first_feedback(
+    /// The row a create of each of these ids continues: the newest live
+    /// row, else the first retained filing, tombstones hidden by `FINAL`
+    /// reads included. New writers serialize IDs and preserve these fields
+    /// forever; an older binary may have left a live row at a later filing
+    /// than a tombstone, and updates follow that row.
+    async fn filings_to_continue(
         &self,
         scope: &WorkspaceScope,
         ids: &[FeedbackId],
@@ -343,12 +384,26 @@ impl ClickHouseStorage {
             return Ok(Vec::new());
         }
         let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
-        let rows = self.client.query_raw(&format!("SELECT {COLUMNS} FROM {TABLE} \
-            WHERE workspace_id = {{ws:UUID}} AND id IN {{ids:Array(UUID)}} \
-            ORDER BY created_at, version, toString(project_id), run_start_time, toString(run_id), toString(id) LIMIT 1 BY id"))
-            .param("ws",scope.workspace_id().to_string()).param("ids",ids)
-            .fetch_all::<FeedbackRow>().await.map_err(|e|classify(&e))?;
-        rows.into_iter().map(FeedbackRow::into_feedback).collect()
+        let rows = self
+            .client
+            .query_raw(&format!(
+                "SELECT {COLUMNS} FROM {TABLE} \
+                 WHERE workspace_id = {{ws:UUID}} AND id IN {{ids:Array(UUID)}}"
+            ))
+            .param("ws", scope.workspace_id().to_string())
+            .param("ids", ids)
+            .fetch_all::<FeedbackRow>()
+            .await
+            .map_err(|e| classify(&e))?;
+        let mut versions: HashMap<Uuid, Vec<FeedbackRow>> = HashMap::new();
+        for row in rows {
+            versions.entry(row.id).or_default().push(row);
+        }
+        versions
+            .into_values()
+            .filter_map(row_to_continue)
+            .map(FeedbackRow::into_feedback)
+            .collect()
     }
 
     /// Fills `project_id` of unfiled run feedback from the run's stored
@@ -411,7 +466,7 @@ impl ClickHouseStorage {
         }
         let ids: Vec<FeedbackId> = entries.iter().map(|e| e.id).collect();
         let mut filed: HashMap<FeedbackId, Feedback> = self
-            .first_feedback(scope, &ids)
+            .filings_to_continue(scope, &ids)
             .await?
             .into_iter()
             .map(|row| (row.id, row))
