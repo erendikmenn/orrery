@@ -1,7 +1,14 @@
 """What decides a campaign's order, its judges and its expected verdicts, without a stack."""
 
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
 from orrery_reality import campaign
 from orrery_reality.budget import HAIKU, LUNA, TERRA
+from orrery_reality.twin import IMPROVED_TWINS
 
 
 def test_models_take_turns_within_a_repeat() -> None:
@@ -42,3 +49,70 @@ def test_a_verdict_comes_from_the_scenario_and_the_sandbox() -> None:
 
 def test_the_parents_root_stands_for_a_family() -> None:
     assert set(campaign.expected_verdicts(state("parent-child", True))) == {"parent"}
+
+
+def test_a_campaign_is_dated_by_the_commit_its_jobs_ran_at(tmp_path: Path) -> None:
+    (tmp_path / "capture.json").write_text(json.dumps({"revision": "abc1234"}))
+    mock: dict[str, Any] = {"case": {"kind": "mock", "directory": "/nowhere"}}
+    real: dict[str, Any] = {"case": {"kind": "real", "directory": str(tmp_path)}}
+    assert campaign.revision_of([mock, real]) == "abc1234"
+
+
+def test_with_no_real_case_the_revision_is_the_checkouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(campaign.pipeline, "revision", lambda: "head")
+    assert campaign.revision_of([]) == "head"
+
+
+def improved_campaign(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A finished campaign of one scenario, whose stack calls only say that they happened."""
+    home = tmp_path / "t"
+    (home / "cases").mkdir(parents=True)
+    (home / "states").mkdir()
+    (home / "capture-index.json").write_text(json.dumps({"scenarios": ["fix-calc"]}))
+    (home / "index.json").write_text(json.dumps({"cases": ["fix-calc--real"]}))
+    monkeypatch.setattr(campaign, "COMPARE", tmp_path)
+    monkeypatch.setattr(campaign.pipeline, "revision", lambda: "head")
+    calls: list[str] = []
+
+    def send(_: Any, scenario: Any, twin: Any, directory: Path, __: str) -> dict[str, Any]:
+        home = directory / "twins" / f"{scenario.name}--{twin.name}"
+        calls.append(f"ledgers {len(list(home.glob('*')))}" if home.exists() else "new")
+        root = {"native": {"parent_run_id": None, "end_time": "t"}}
+        label = f"{scenario.name}--{twin.name}"
+        return {"case": {"label": label}, "state": {"runs": {"a": root}}}
+
+    monkeypatch.setattr(campaign.matrix, "send_twin", send)
+    monkeypatch.setattr(campaign.matrix, "settle", lambda *_: calls.append("settle"))
+    monkeypatch.setattr(campaign.matrix, "replay_check", lambda *_: calls.append("replay"))
+    monkeypatch.setattr(campaign.matrix, "log_check", lambda *_: calls.append("logs"))
+    return calls
+
+
+def test_improving_adds_the_twins_to_the_campaign_it_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = improved_campaign(tmp_path, monkeypatch)
+    result = campaign.improve("t", None)  # type: ignore[arg-type]
+    assert result == {"tag": "t", "improved_twins": len(IMPROVED_TWINS), "revision": "head"}
+    assert calls[-3:] == ["settle", "replay", "logs"]
+    index = json.loads((tmp_path / "t/index.json").read_text())
+    assert index["improved_at"] == "head"
+    assert sorted(index["cases"]) == sorted(
+        ["fix-calc--real", *(f"fix-calc--{twin.name}" for twin in IMPROVED_TWINS)]
+    )
+    case = json.loads((tmp_path / f"t/cases/fix-calc--{IMPROVED_TWINS[0].name}.json").read_text())
+    assert case["closed_roots"] == 1
+
+
+def test_improving_again_forgets_what_the_emptied_stack_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = improved_campaign(tmp_path, monkeypatch)
+    for twin in IMPROVED_TWINS:
+        stale = tmp_path / "t/twins" / f"fix-calc--{twin.name}"
+        stale.mkdir(parents=True)
+        (stale / f"ledger-{twin.channel}.jsonl").write_text("{}\n")
+    campaign.improve("t", None)  # type: ignore[arg-type]
+    assert calls[: len(IMPROVED_TWINS)] == ["new"] * len(IMPROVED_TWINS)

@@ -11,6 +11,7 @@ every case by backfill, `orrery replay` rebuilds them, and the log is read.
 """
 
 import json
+import shutil
 import time
 import traceback
 from collections import Counter
@@ -44,7 +45,7 @@ from .scenario import SCENARIOS, Scenario
 from .stack import ENDPOINT
 from .transcript import Completed, NativeOtlp, RunRejected
 from .truth import outcome
-from .twin import TWINS
+from .twin import IMPROVED_TWINS, TWINS
 
 MODELS = (HAIKU, LUNA, TERRA)
 SDK_CHANNELS = ("langsmith", "otel")
@@ -610,11 +611,51 @@ def finish(tag: str, api: Orrery, budget: Budget) -> dict[str, Any]:
     index = {
         **capture_index,
         **done,
+        "revision": revision_of(cases),
+        "finished": iso(time.time_ns() // 1000),
         "cases": sorted(item["case"]["label"] for item in cases),
         "budget": budget.summary(),
     }
     (home / "index.json").write_text(json.dumps(index, indent=1) + "\n", encoding="utf-8")
     return index
+
+
+def improve(tag: str, api: Orrery) -> dict[str, Any]:
+    """The improved twins of every scenario on an empty stack, through the same layers.
+
+    Their cases join the campaign's, so `report` sets them against the same real runs.
+    """
+    home = COMPARE / tag
+    capture_index = json.loads((home / "capture-index.json").read_text(encoding="utf-8"))
+    revision = pipeline.revision()
+    items = []
+    for name in capture_index["scenarios"]:
+        for twin in IMPROVED_TWINS:
+            # The stack is empty, and a ledger of an earlier attempt names what it lost.
+            shutil.rmtree(home / "twins" / f"{name}--{twin.name}", ignore_errors=True)
+            items.append(matrix.send_twin(api, SCENARIOS[name], twin, home, revision))
+            matrix.write_case(home, items[-1])
+    labels = [item["case"]["label"] for item in items]
+    for item in items:
+        item["closed_roots"] = closed_roots(tag, item)
+    matrix.settle(api, items, SETTLE_DEADLINE_S)
+    matrix.replay_check(api, items, REPLAY_READERS, DETAIL_LIMIT)
+    matrix.log_check(items, stack.DIRECTORY / "server.log")
+    _save(home, items)
+    index = json.loads((home / "index.json").read_text(encoding="utf-8"))
+    index["cases"] = sorted({*index["cases"], *labels})
+    index["improved_at"] = revision
+    (home / "index.json").write_text(json.dumps(index, indent=1) + "\n", encoding="utf-8")
+    return {"tag": tag, "improved_twins": len(items), "revision": revision}
+
+
+def revision_of(cases: list[dict[str, Any]]) -> str:
+    """The commit the campaign's jobs ran at, whatever has been committed since."""
+    for item in cases:
+        if item["case"]["kind"] == "real":
+            path = Path(item["case"]["directory"]) / "capture.json"
+            return str(json.loads(path.read_text(encoding="utf-8"))["revision"])
+    return pipeline.revision()
 
 
 def _save(home: Path, cases: list[dict[str, Any]]) -> None:

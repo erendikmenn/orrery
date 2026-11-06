@@ -76,6 +76,8 @@ def main() -> int:
     field.add_argument("--capture-only", action="store_true", help="leave the stack for later")
     closing = sub.add_parser("campaign-finish", help="jobs, judges, replay and logs of a campaign")
     closing.add_argument("--tag", default="campaign")
+    better = sub.add_parser("campaign-improve", help="improved twins on a fresh stack")
+    better.add_argument("--tag", default="campaign")
     totals = sub.add_parser("campaign-summary", help="a campaign's numbers, no stack needed")
     totals.add_argument("--tag", default="campaign")
     replay = sub.add_parser("corpus", help="captured wire bytes as a regression suite")
@@ -137,6 +139,10 @@ def main() -> int:
                 campaign.finish(args.tag, api, budget)
                 _print(tally.summarize(args.tag, budget))
             return 1 if found["stopped"] else 0
+        if args.command == "campaign-improve":
+            stack.fresh()
+            _print(campaign.improve(args.tag, api))
+            return 0
         if args.command == "campaign-finish":
             ended = campaign.finish(args.tag, api, budget)
             _print({key: ended[key] for key in ("tag", "settled", "judged", "replayed")})
