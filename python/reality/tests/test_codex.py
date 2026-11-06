@@ -1,0 +1,105 @@
+"""Codex driver cases against a real scrubbed stream and rollout extract."""
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from orrery_reality import codex
+from orrery_reality.budget import LUNA, TERRA, Budget, BudgetStop
+from orrery_reality.fixtures import SAMPLES, finished
+from orrery_reality.scenario import FIX_CALC
+from orrery_reality.transcript import NativeOtlp, RunRejected
+from orrery_reality.truth import codex_totals
+
+STREAM = "codex-terra-stream.jsonl"
+ROLLOUT = "codex-terra-rollout.jsonl"
+
+
+@pytest.fixture
+def sessions(tmp_path: Path) -> Path:
+    path = tmp_path / "sessions"
+    path.mkdir()
+    shutil.copy(SAMPLES / ROLLOUT, path / "rollout-2026-thread.jsonl")
+    return path
+
+
+def test_arguments_use_the_pinned_binary_and_the_required_switches() -> None:
+    argv = codex.arguments(TERRA, FIX_CALC, Path("/box"), None)
+    assert argv[0] == "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+    assert argv[1:3] == ["exec", "--json"]
+    assert argv[argv.index("--model") + 1] == "gpt-6.1-terra"
+    assert argv[argv.index("--sandbox") + 1] == "workspace-write"
+    assert argv[argv.index("-C") + 1] == "/box"
+    assert argv[-1] == "-"
+    for switch in ("--skip-git-repo-check", "plugins", "skill_search"):
+        assert switch in argv
+    assert "model_reasoning_effort=low" in argv
+    assert not [arg for arg in argv if "dangerously" in arg]
+
+
+def test_a_read_only_scenario_gets_the_read_only_sandbox() -> None:
+    scenario = type(FIX_CALC)("r", "p", {}, writes=False)
+    argv = codex.arguments(LUNA, scenario, Path("/box"), None)
+    assert argv[argv.index("--sandbox") + 1] == "read-only"
+
+
+def test_native_export_is_a_per_run_override_with_the_headers() -> None:
+    native = NativeOtlp("http://127.0.0.1:49500/v1/traces", {"x-workspace-id": "w"})
+    overrides = codex.otel_overrides(native)
+    exporter = overrides[-1]
+    assert exporter.startswith("otel.trace_exporter={otlp-http={")
+    assert '"x-workspace-id"="w"' in exporter
+    assert 'endpoint="http://127.0.0.1:49500/v1/traces"' in exporter
+
+
+def test_rollout_gives_the_session_model_and_per_response_usage(sessions: Path) -> None:
+    rollout = codex.read_rollout("thread", sessions)
+    assert rollout.models == {TERRA}
+    assert len(rollout.responses) == 3
+    codex.check_session(rollout, TERRA)
+
+
+def test_a_session_on_another_model_fails_the_run(sessions: Path) -> None:
+    rollout = codex.read_rollout("thread", sessions)
+    with pytest.raises(RunRejected, match="session models"):
+        codex.check_session(rollout, LUNA)
+
+
+def test_a_missing_rollout_fails_the_run(tmp_path: Path) -> None:
+    with pytest.raises(RunRejected, match="found 0"):
+        codex.read_rollout("nothing", tmp_path)
+
+
+def test_parser_totals_equal_the_turn_completed_usage(sessions: Path) -> None:
+    rollout = codex.read_rollout("thread", sessions)
+    record = codex.parse(finished(STREAM), rollout, "prompt", "v", TERRA)
+    totals = codex_totals(tuple((SAMPLES / STREAM).read_text().splitlines()))
+    assert record.usage.prompt_total == totals.prompt_tokens
+    assert record.usage.cache_read == totals.cache_read_tokens
+    assert record.usage.output == totals.output_tokens
+    assert record.final_text == totals.final_text
+    assert len(record.tool_calls) == totals.tool_calls
+    assert record.cost_usd is None
+    assert record.unmapped == ()
+
+
+def test_tool_failure_comes_from_the_exit_code() -> None:
+    item = {"id": "i", "type": "command_execution", "exit_code": 2, "status": "failed"}
+    assert codex._tool(item, 1, 2).is_error
+
+
+def test_a_refused_budget_starts_no_process(
+    tmp_path: Path, sessions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = Budget(tmp_path, sessions)
+    budget.stop("codex", "credits")
+    monkeypatch.setattr(codex, "version", lambda: "1")
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("process started")
+
+    monkeypatch.setattr(codex, "run_streaming", forbidden)
+    with pytest.raises(BudgetStop):
+        codex.execute(LUNA, FIX_CALC, "r", budget=budget, state=tmp_path, sessions=sessions)
