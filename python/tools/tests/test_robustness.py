@@ -217,6 +217,13 @@ def test_unknown_output_is_never_a_reason(exit_code: int, reason: str) -> None:
     assert failure_reason(exit_code, "SYNTHETIC_PRIVATE_OUTPUT") == reason
 
 
+def test_host_port_conflicts_have_their_own_reasons() -> None:
+    publish = "failed to bind host port 127.0.0.1:36878/tcp: address already in use"
+    assert failure_reason(1, publish) == "address already in use"
+    guard = "campaign guard: ORRERY_HTTP_PORT is unavailable"
+    assert failure_reason(1, guard) == "ORRERY_HTTP_PORT is unavailable"
+
+
 def test_unexpected_error_text_stays_out_of_the_manifest() -> None:
     record = failure_record("build", ValueError("SYNTHETIC_PRIVATE_OUTPUT"))
     assert record == {"phase": "build", "category": "ValueError"}

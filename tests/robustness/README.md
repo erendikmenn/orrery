@@ -45,6 +45,12 @@ recovery timings, audit violations and cleanup. The ledger and sampled metrics
 are retained beside it. A finding exits 1; missing implementations exit 2.
 Infrastructure errors never count as scenario passes.
 
+An infrastructure error's `error` field names the phase, the failed `step`, its
+`exit_code` (null for a timeout) and a `reason`. Subprocess output is never kept:
+the step is built from fixed words and the reason is a fixed marker or exit code.
+A cleanup failure is recorded as `cleanup_error`; after an otherwise finished run
+it is also the `error`, and `result_before_cleanup` keeps the verdict it replaced.
+
 Every acknowledged single-create operation is checked, without sampling:
 
 1. Match its full request BLAKE3 to a raw archive body. Validate segment checksum,
