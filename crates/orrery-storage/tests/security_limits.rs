@@ -191,7 +191,8 @@ async fn lim048_heavy_query_concurrency_default_and_lowered() {
     use tokio::net::{TcpListener, TcpStream};
     for capacity in [4, 2] {
         let db = TestDb::new().await;
-        let listener = TcpListener::bind("127.0.0.1:44510").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_url = format!("http://{}", listener.local_addr().unwrap());
         let mut config = common::config(&db.name);
         let address = config
             .url
@@ -201,7 +202,7 @@ async fn lim048_heavy_query_concurrency_default_and_lowered() {
             .next()
             .unwrap()
             .to_owned();
-        config.url = "http://127.0.0.1:44510".to_owned();
+        config.url = relay_url;
         config.reads.heavy_concurrency = capacity;
         let accepted = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -331,7 +332,8 @@ async fn lim023_write_deadline_prevents_a_stalled_transport_from_writing() {
     use tokio::net::TcpListener;
     for deadline in [Duration::from_secs(30), Duration::from_millis(50)] {
         let db = TestDb::new().await;
-        let listener = TcpListener::bind("127.0.0.1:44511").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_url = format!("http://{}", listener.local_addr().unwrap());
         // Hold connections before forwarding any bytes to the real database.
         let relay = tokio::spawn(async move {
             let mut held = vec![];
@@ -340,7 +342,7 @@ async fn lim023_write_deadline_prevents_a_stalled_transport_from_writing() {
             }
         });
         let mut config = common::config(&db.name);
-        config.url = "http://127.0.0.1:44511".to_owned();
+        config.url = relay_url;
         config.writer = WriterConfig {
             write_deadline: deadline,
             ..WriterConfig::default()
@@ -382,7 +384,8 @@ async fn lim023_insert_concurrency_default_and_lowered() {
     use tokio::net::{TcpListener, TcpStream};
     for capacity in [8, 2] {
         let db = TestDb::new().await;
-        let listener = TcpListener::bind("127.0.0.1:44512").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_url = format!("http://{}", listener.local_addr().unwrap());
         let mut config = common::config(&db.name);
         let address = config
             .url
@@ -392,7 +395,7 @@ async fn lim023_insert_concurrency_default_and_lowered() {
             .next()
             .unwrap()
             .to_owned();
-        config.url = "http://127.0.0.1:44512".to_owned();
+        config.url = relay_url;
         config.writer = WriterConfig {
             max_concurrent_inserts: capacity,
             max_batch_rows: 1,

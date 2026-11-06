@@ -10,7 +10,6 @@ from __future__ import annotations
 import copy
 import datetime
 import json
-import os
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -92,9 +91,7 @@ def provider() -> Iterator[tuple[Provider, str]]:
             self.end_headers()
             self.wfile.write(result.encode())
 
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", int(os.getenv("ORRERY_SECURITY_PROVIDER_PORT", "44486"))), Handler
-    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

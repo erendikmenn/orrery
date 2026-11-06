@@ -87,15 +87,15 @@ async fn acceptance_info_survives_unavailable_stores_and_ingest_shutdown() {
     let blob = BlobStore::open(&Url::from_directory_path(&root).unwrap())
         .await
         .unwrap();
+    // Reserve a port, without listening: a connection cannot reach another service.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let unavailable = ClickHouseStorage::new(ClickHouseConfig {
-        // Reserve the port, without listening: a connection cannot reach another service.
-        url: "http://127.0.0.1:42103".to_owned(),
+        url: format!("http://{}", socket.local_addr().unwrap()),
         query_timeout: std::time::Duration::from_millis(100),
         ..ClickHouseConfig::local()
     })
     .unwrap();
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:42103".parse().unwrap()).unwrap();
     let app = orrery_api::router(AppState::new(AppParts {
         storage: Arc::new(unavailable.clone()),
         meta: f.pg.meta.clone(),
