@@ -15,9 +15,11 @@ from typing import Any
 from . import corpus, difference, findings, matrix
 from .budget import STATE
 from .scenario import SCENARIOS
+from .scrub import Scrubber
 from .twin import STEPS
 
 TEMPLATE = Template((Path(__file__).parent / "report_template.html").read_text(encoding="utf-8"))
+SCRUB = Scrubber()
 REPORT = STATE / "report.html"
 SUMMARY = STATE / "report.json"
 # The input the page follows from start to end, with the twin that stands opposite it.
@@ -59,7 +61,8 @@ CLASS_MEANS = {
 
 
 def e(value: Any) -> str:
-    return html.escape(str(value))
+    """Quoted text, without home paths, emails or ids: the page may be passed on."""
+    return html.escape(SCRUB.text(str(value)))
 
 
 def number(value: Any) -> str:
@@ -184,6 +187,12 @@ def read_json(path: Path) -> Any:
 def excerpt(value: Any, limit: int = 900) -> str:
     text = json.dumps(value, indent=1, ensure_ascii=False, sort_keys=True, default=str)
     return text if len(text) <= limit else text[:limit] + "\n… cut here for this page"
+
+
+def answer_of(state: dict[str, Any]) -> str:
+    """What the root run's output reads as through the API."""
+    root = next(run for run in story_tree(state) if run.get("is_root"))
+    return excerpt((root.get("outputs") or {}).get("value"), 400)
 
 
 def first_model_run(state: dict[str, Any]) -> str:
@@ -397,6 +406,8 @@ def page(data: dict[str, Any]) -> str:
         walk=walk,
         real_tree=tree_table(real_state),
         mock_tree=tree_table(mock_state),
+        real_answer=e(answer_of(real_state)),
+        mock_answer=e(answer_of(mock_state)),
         real_excerpt=e(first_model_run(real_state)),
         mock_excerpt=e(first_model_run(mock_state)),
         findings=grouped,
@@ -408,8 +419,7 @@ def page(data: dict[str, Any]) -> str:
 
 def generate(tag: str) -> dict[str, Any]:
     data = build(tag)
-    # The page may be passed on, so it gets the same treatment as a committed fixture.
-    REPORT.write_text(corpus.Scrubber().text(page(data)), encoding="utf-8")
+    REPORT.write_text(page(data), encoding="utf-8")
     summary = {key: value for key, value in data.items() if key != "cases"}
     SUMMARY.write_text(json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8")
     return summary

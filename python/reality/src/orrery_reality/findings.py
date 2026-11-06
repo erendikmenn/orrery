@@ -313,8 +313,9 @@ RULES: tuple[Rule, ...] = (
         r"\.errors\.|:error|:has_error|by_status\.error|search\.failed",
         MOCK_UNREALISTIC,
         "Failure looks different",
-        "Fixtures fail on a schedule with a short fixed text. A real tool fails when the model "
-        "does something wrong, with a long message, and the run itself still succeeds.",
+        "Fixtures fail on a schedule with a short fixed text, and the lab's failure sits on a "
+        "chain. A real failure is a tool run with whatever the tool printed, and the run around "
+        "it still succeeds.",
         "Use the failing tools of the big-output corpus fixture.",
         when=lambda row: not varies(row),
     ),
@@ -355,9 +356,9 @@ RULES: tuple[Rule, ...] = (
         r"\.unicode\.",
         MOCK_UNREALISTIC,
         "Fixtures are almost pure ASCII",
-        "Real text has typographic quotes, arrows and, in big-output, Turkish letters, while "
-        "the SDK twins send none. The oracle's 35,000 é and nul characters are stress cases and "
-        "do not resemble it.",
+        "Real answers have dashes and typographic quotes, and on fix-calc the SDK twins have no "
+        "non-ASCII character at all. The oracle's 35,000 é are a stress case and do not "
+        "resemble ordinary text.",
         "Put ordinary non-ASCII text into every fixture.",
     ),
     Rule(

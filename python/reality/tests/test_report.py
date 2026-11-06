@@ -161,6 +161,7 @@ def test_the_page_follows_one_input_and_fails_on_an_unclassified_row(
                     "run_type": "llm",
                     "status": "success",
                     "start_time": "2026-11-06T10:00:00Z",
+                    "is_root": True,
                 }
             }
         }
