@@ -73,6 +73,7 @@ def main() -> int:
     field.add_argument("--scenarios", default=",".join(SCENARIOS))
     field.add_argument("--models", default=",".join(matrix.MODELS))
     field.add_argument("--repeats", type=int, default=2)
+    field.add_argument("--capture-only", action="store_true", help="leave the stack for later")
     closing = sub.add_parser("campaign-finish", help="jobs, judges, replay and logs of a campaign")
     closing.add_argument("--tag", default="campaign")
     totals = sub.add_parser("campaign-summary", help="a campaign's numbers, no stack needed")
@@ -129,6 +130,9 @@ def main() -> int:
                 args.repeats,
             )
             _print({key: found[key] for key in ("tag", "jobs", "stopped")})
+            if not args.capture_only:
+                campaign.finish(args.tag, api, budget)
+                _print(tally.summarize(args.tag, budget))
             return 1 if found["stopped"] else 0
         if args.command == "campaign-finish":
             ended = campaign.finish(args.tag, api, budget)

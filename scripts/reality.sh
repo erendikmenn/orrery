@@ -13,7 +13,12 @@ cleanup() {
   if [[ -n "$awake_pid" ]]; then kill "$awake_pid" 2>/dev/null || true; wait "$awake_pid" 2>/dev/null || true; fi
 }
 if command -v caffeinate >/dev/null; then caffeinate -i -w $$ & awake_pid=$!; fi
-cargo build --locked -p orrery-server
+# A campaign reads each run several times over: ORRERY_REALITY_RELEASE=1 makes that fit.
+if [[ -n "${ORRERY_REALITY_RELEASE:-}" ]]; then
+  cargo build --locked --release -p orrery-server
+else
+  cargo build --locked -p orrery-server
+fi
 trap cleanup EXIT
 "${reality[@]}" up
 "${reality[@]}" "${@:-pilot}"
