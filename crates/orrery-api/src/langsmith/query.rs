@@ -291,9 +291,6 @@ async fn named_runs(
     let storage = state.storage();
     if let Some(ids) = body.id.clone() {
         let ids = ids.into_vec();
-        if ids.len() > MAX_IN_VALUES {
-            return Err(bad_request(format!("id: at most {MAX_IN_VALUES} runs")));
-        }
         let stored = storage
             .run_identities(scope, &ids)
             .await
@@ -342,6 +339,9 @@ async fn scope_of_body(
     scope: &WorkspaceScope,
     body: &RunsQueryBody,
 ) -> Result<Option<(Vec<ProjectId>, TimeRange)>, LangSmithError> {
+    if matches!(&body.id, Some(OneOrMany::Many(ids)) if ids.len() > MAX_IN_VALUES) {
+        return Err(bad_request(format!("id: at most {MAX_IN_VALUES} runs")));
+    }
     if let Some(sessions) = body.session.clone() {
         return sessions_scope(state, scope, sessions.into_vec()).await;
     }

@@ -156,11 +156,7 @@ def test_lim030_query_scope_cardinalities(
     field: str,
     limit: int,
     bad_status: int,
-    request: pytest.FixtureRequest,
 ) -> None:
-    finding = surface == "/langsmith/runs/query" and field == "id"
-    if finding:
-        known(request, "B3-F006 / LIM-030")
     for count, expected in ((limit, 200), (limit + 1, bad_status)):
         body: dict[str, Any] = {field: [uid() for _ in range(count)]}
         if surface.startswith("/api/v1"):
@@ -170,13 +166,6 @@ def test_lim030_query_scope_cardinalities(
         before = stack.snapshot()
         response = stack.request(stack.tenants[0], "POST", surface, body=body)
         assert before == stack.snapshot()
-        if (
-            finding
-            and count == 1001
-            and response.status_code == 200
-            and response.json()["runs"] == []
-        ):
-            raise KnownLimitFailure("runs query accepted 1001 ids")
         assert response.status_code == expected, (
             surface,
             count,

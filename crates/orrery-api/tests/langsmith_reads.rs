@@ -415,6 +415,56 @@ fn assert_valid_runs(runs: &[Value]) {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn run_queries_name_at_most_1000_ids_with_or_without_a_session() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = RunId::new_v7();
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::root_run(run, ago(60), "id-cap", "root", "chain")]}),
+    )
+    .await;
+    let session =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "id-cap")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let ids = |count: usize| -> Vec<String> {
+        std::iter::once(run.to_string())
+            .chain((1..count).map(|_| RunId::new_v7().to_string()))
+            .collect()
+    };
+    for (count, status) in [(1_000, StatusCode::OK), (1_001, StatusCode::BAD_REQUEST)] {
+        for body in [
+            json!({"id": ids(count)}),
+            json!({"id": ids(count), "session": [session]}),
+        ] {
+            let answer = send(
+                &router,
+                request(
+                    Method::POST,
+                    "/langsmith/runs/query",
+                    Some(&f.key),
+                    Some(&body),
+                ),
+            )
+            .await;
+            assert_eq!(answer.status, status, "{count} ids");
+            if status == StatusCode::OK {
+                assert_eq!(answer.body["runs"][0]["id"], json!(run));
+            } else {
+                assert!(answer.body["detail"].as_str().unwrap().contains("1000"));
+            }
+        }
+    }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn runs_are_queried_like_list_runs() {
     use orrery_ingest::testing::otlp;
 
