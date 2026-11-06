@@ -38,6 +38,10 @@ No production credential or store is needed.
 - The positive probe has its own process fixture so an abort cannot produce
   misleading failures in later tests. The depth-1,001 refusal is a separate
   no-side-effect check, not hidden behind the crashing positive case.
+- Status (2026-11-06): no longer reproduces after the campaign merges, so the
+  positive probe is a normal test. See the follow-up table for the debug row.
+  The cause was not isolated; the accepted payload change in `0f73114` is the
+  likely one. This is stack-use evidence for this build, not a recursion bound.
 
 ## D3 / SEC-013: a supplied Host becomes the attachment URL origin
 
@@ -89,13 +93,14 @@ contract's maximum of 1,000; larger inputs should be rejected, not accepted.
 | --- | --- | --- | --- | --- |
 | macOS 27.0.1 arm64, Rust 1.94 release | 202, readback 200, full depth | 1,000 | 422, healthy | No |
 | H8 Linux arm64 release, pinned `deploy/test/orrery.Dockerfile` | 202, readback 200, full depth | 1,000 | 422, healthy | No |
+| macOS arm64, Rust 1.94 debug (2026-11-06, after the campaign merges) | 202, readback 200, full depth | 1,000 | 422, healthy | No |
 
 Both release runtimes passed the initial depth-1,000 probe and three fresh-process
 confirmations. Each independently rejected 1,001 three times without aborting.
 The Linux container exited normally after cleanup and never reported OOMKilled.
 This establishes the maximum **accepted by the documented contract**, not an
 unbounded recursion tolerance or evidence for other build flags/architectures.
-The existing macOS debug abort remains an open finding.
+The macOS debug row was measured later with `python -m security.depth_probe macos-debug`.
 
 Reproduction (after exporting the isolated `deploy/.env` and starting its stores):
 

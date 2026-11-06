@@ -140,11 +140,6 @@ def deep_operation(depth: int) -> bytes:
     return body.encode()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(httpx.RemoteProtocolError, httpx.ReadError),
-    reason="B3-F002 / LIM-011: debug server aborts at depth 1000; expires 2026-11-28",
-)
 def test_lim011_json_depth_at_value(depth_stack: Stack) -> None:
     response = depth_stack.request(
         depth_stack.tenants[0],
