@@ -1,4 +1,4 @@
-"""The implementer's explicitly allocated w4 range overrides generic campaign ports."""
+"""A worktree's allocated range (orrery-wN owns 40000 + 1000 N) overrides generic campaign ports."""
 
 from __future__ import annotations
 
@@ -21,20 +21,22 @@ PORTS = (
 
 
 def validate(env: Mapping[str, str]) -> None:
-    if not re.fullmatch(
-        r"orrery-(?:w4|campaign-security-[0-9]+)", env.get("COMPOSE_PROJECT_NAME", "")
-    ):
+    project = re.fullmatch(
+        r"orrery-(?:w([0-9]+)|campaign-security-[0-9]+)", env.get("COMPOSE_PROJECT_NAME", "")
+    )
+    if not project:
         raise ValueError(
-            "security requires its own orrery-w4 or orrery-campaign-security-N project"
+            "security requires its own orrery-wN or orrery-campaign-security-N project"
         )
+    base = 40000 + 1000 * int(project[1]) if project[1] else 44000
     ports = [int(env[name]) for name in PORTS]
     ports += [
-        int(env.get("ORRERY_SECURITY_PROVIDER_PORT", "44486")),
-        int(env.get("ORRERY_SECURITY_ZAP_PORT", "44487")),
+        int(env.get("ORRERY_SECURITY_PROVIDER_PORT", str(base + 486))),
+        int(env.get("ORRERY_SECURITY_ZAP_PORT", str(base + 487))),
     ]
     ports += [int(env[name]) + 10 for name in PORTS[4:]]  # crash-isolated depth fixture
-    if len(set(ports)) != len(ports) or not all(44000 <= port <= 44999 for port in ports):
-        raise ValueError("all security ports must be distinct and inside 44000..44999")
+    if len(set(ports)) != len(ports) or not all(base <= port <= base + 999 for port in ports):
+        raise ValueError(f"all security ports must be distinct and inside {base}..{base + 999}")
     for url, port in (
         ("ORRERY_CLICKHOUSE_URL", PORTS[0]),
         ("ORRERY_DATABASE_URL", PORTS[2]),

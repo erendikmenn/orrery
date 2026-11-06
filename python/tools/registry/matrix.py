@@ -7,6 +7,7 @@ from typing import Any
 
 from .existing import markdown as existing_markdown
 from .model import LAYERS, ORACLES, PROVENANCE, VERSION, strings, validate
+from .scenarios import markdown as scenario_markdown
 
 
 def layer_matches(required: str, observed: str) -> bool:
@@ -172,6 +173,8 @@ def markdown(matrix: dict[str, Any]) -> str:
         )
     if "existing_coverage" in matrix:
         lines.extend(["", *existing_markdown(matrix["existing_coverage"])])
+    if "named_scenarios" in matrix:
+        lines.extend(["", *scenario_markdown(matrix["named_scenarios"])])
     lines.extend(["", "## Campaign acceptance gate (execution evidence)", ""])
     for priority, ids in matrix["uncovered"].items():
         lines.append(

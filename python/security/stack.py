@@ -10,6 +10,7 @@ import re
 import subprocess
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -51,6 +52,20 @@ class Tenant:
 
     def __repr__(self) -> str:
         return f"Tenant({self.label})"
+
+
+def once_more_if_disconnected(send: Callable[[], httpx.Response]) -> httpx.Response:
+    """Repeat a request that a stale pooled connection dropped.
+
+    orrery refuses a request as soon as its headers are read. httpx sends the body
+    in a second write, and a body that arrives after the answer makes the server
+    close the connection without a `Connection: close`, so the next request can
+    land on a connection that is already closing. That one never reached a handler.
+    """
+    try:
+        return send()
+    except httpx.RemoteProtocolError:
+        return send()
 
 
 class Stack:
@@ -116,7 +131,7 @@ class Stack:
         self.endpoint = "http://127.0.0.1:" + self.env["ORRERY_E2E_AUTH_PORT"]
         self.local_endpoint = "http://127.0.0.1:" + self.env["ORRERY_E2E_PORT"]
 
-    def start(self) -> None:
+    def create_stores(self) -> None:
         # Apply migrations only to fresh databases, as the integration-test
         # contract requires. No previous fixture's rows enter this oracle.
         self.env["ORRERY_POSTGRES_DB"] = "postgres"
@@ -129,6 +144,9 @@ class Stack:
         self.owns_ch = True
         self.env["ORRERY_CLICKHOUSE_DB"] = self.database
         self.env["ORRERY_CLICKHOUSE_DATABASE"] = self.database
+
+    def start(self) -> None:
+        self.create_stores()
         self._server("local", self.env["ORRERY_E2E_PORT"], self.env["ORRERY_E2E_GRPC_PORT"])
         self._server(
             "api-key", self.env["ORRERY_E2E_AUTH_PORT"], self.env["ORRERY_E2E_AUTH_GRPC_PORT"]
@@ -280,9 +298,8 @@ class Stack:
             kwargs["content"] = content
         elif body is not None:
             kwargs["json"] = body
-        return self.http.request(
-            method, (self.local_endpoint if local else self.endpoint) + path, **kwargs
-        )
+        url = (self.local_endpoint if local else self.endpoint) + path
+        return once_more_if_disconnected(lambda: self.http.request(method, url, **kwargs))
 
     def multipart(
         self, tenant: Tenant, path: str, parts: list[tuple[str, bytes, str]], method: str = "POST"
@@ -438,6 +455,23 @@ class Stack:
         )
         ids["name"], ids["field"], ids["index"] = "sample", "inputs", 0
         return tenant
+
+    def merge_key_conflicts(self) -> list[dict[str, Any]]:
+        """Stored events sharing one merge key with different content (MRG-019)."""
+        columns = [
+            row["name"]
+            for row in self.ch(
+                "SELECT name FROM system.columns WHERE database=currentDatabase() "
+                "AND table='run_events' FORMAT JSONEachRow"
+            )
+        ]
+        # toString(tuple) keeps NULLs apart from every value; a hash of them would be NULL.
+        content = ",".join(f"`{column}`" for column in columns)
+        return self.ch(
+            f"SELECT workspace_id, run_id, event_id, uniqExact(toString(tuple({content}))) "
+            "AS contents FROM run_events GROUP BY workspace_id, run_id, event_id, seq, kind, "
+            "event_time HAVING contents > 1 FORMAT JSONEachRow"
+        )
 
     def snapshot(self, workspace: str | None = None) -> dict[str, str]:
         """All persisted rows and blob bytes, without exposing their contents.

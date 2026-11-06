@@ -92,6 +92,17 @@ only one group and must exist in the import. The normalized group tuple is
 links apply to the combined behavior. No fuzzy string matching silently merges
 cases.
 
+## Named scenarios
+
+`scenarios.jsonl` has one record per IO named scenario (the four `CH-*` chains
+do not count), sorted by `id`. `verdict` is `exercised`, `partly` or
+`not_exercised`. `basis` is `reading` when the verdict comes from reading test
+bodies and `test` when `tests` names the inventory ids that exercise it, which
+a `test` basis must do. `missing` says what an incomplete scenario lacks and is
+empty for an exercised one. `report` fails on a scenario without a record, an
+unknown id or an uninventoried test, and adds a count to the matrix and the
+summary. A verdict is a reviewed reading, never an execution result.
+
 ## Result evidence
 
 `--evidence` accepts a JSON array, one record per test/layer/polarity/row:
@@ -208,8 +219,8 @@ clean-room oracle evidence.
 source paths, SHA-256, function/range anchors, helper references, layers and
 links. Unknown criteria, missing notes, duplicate links or stale sources fail
 before output is written. It also compares the definition-file set with the
-current first-party Rust test attributes, Python `*/tests/test_*.py`, Node
-`js/e2e/tests/*.test.mjs`, and UI `*.test`/`*.spec` TypeScript files. This
+current first-party Rust test attributes, Python `*/tests/test_*.py` and
+`security/test_*.py`, Node `js/e2e/tests/*.test.mjs`, and UI `*.test`/`*.spec` TypeScript files. This
 conservative check detects added/removed files under those conventions; it is
 not a replacement for runner collection. New test frameworks or generated
 tests require extending discovery and reviewing the resulting inventory.

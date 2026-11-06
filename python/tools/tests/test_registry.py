@@ -428,3 +428,82 @@ def test_import_cli_writes_directory_and_preserves_owned_row_guard(
     storage.write_registry(directory, data)
     assert cli.main(args) == 1
     assert storage.read_registry(directory) == data
+
+
+def test_security_files_are_inside_the_file_inventory_and_the_discovery_filter(
+    tmp_path: Path,
+) -> None:
+    existing = importlib.import_module("tools.registry.existing")
+    discovery = importlib.import_module("tools.registry.discovery")
+    security = tmp_path / "python/security"
+    security.mkdir(parents=True)
+    (security / "test_cases.py").write_text("def test_case():\n    pass\n")
+    (security / "test_nothing.py").write_text("VALUE = 1\n")
+    (security / "helpers.py").write_text("def test_like_helper():\n    pass\n")
+    assert existing.test_source_files(tmp_path) == {"python/security/test_cases.py"}
+
+    name = "security/test_cases.py::test_case"
+    snapshots = {runner: tmp_path / runner for runner in ("cargo", "pytest", "node", "vitest")}
+    snapshots["cargo"].write_text("")
+    snapshots["node"].write_text("")
+    snapshots["vitest"].write_text("[]")
+    snapshots["pytest"].write_text(f"{name}\n")
+    record = {"runner": "pytest", "id": f"pytest:{name}", "name": name}
+    assert discovery.verify_discovery([record], snapshots, tmp_path)["pytest"] == 1
+    with pytest.raises(ValueError, match="pytest discovery differs"):
+        discovery.verify_discovery([], snapshots, tmp_path)
+
+
+def scenario_row(*ids: str) -> dict[str, Any]:
+    return {"sources": [{"id": f"IO:{identifier}"} for identifier in ids]}
+
+
+def scenario_record(identifier: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "id": identifier,
+        "verdict": "exercised",
+        "basis": "reading",
+        "tests": [],
+        "missing": "",
+        **fields,
+    }
+
+
+def test_named_scenarios_need_one_valid_record_each_and_chains_do_not_count(tmp_path: Path) -> None:
+    scenarios = importlib.import_module("tools.registry.scenarios")
+    path = tmp_path / "scenarios.jsonl"
+    rows = [scenario_row("LS-01", "RP-08", "CH-1")]
+    partly = scenario_record("RP-08", verdict="partly", basis="test", tests=["t"], missing="m")
+    storage.write_records(path, [scenario_record("LS-01"), partly])
+    read = scenarios.read_scenarios(path, rows, {"t"})
+    assert scenarios.summary(read) == {
+        "total": 2,
+        "exercised": 1,
+        "partly": 1,
+        "not_exercised": 0,
+        "named_by_tests": 1,
+    }
+    assert (
+        "2 named scenarios: 1 exercised, 1 partly" in scenarios.markdown(scenarios.summary(read))[2]
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        (scenario_record("LS-01", verdict="done"), "invalid scenario verdict"),
+        (scenario_record("LS-01", tests=["absent"]), "unknown tests"),
+        (scenario_record("LS-01", basis="test"), "names its test"),
+        (scenario_record("LS-01", missing="m"), "only an incomplete scenario"),
+        (scenario_record("LS-01", verdict="partly"), "only an incomplete scenario"),
+        (scenario_record("LS-02"), "named scenarios differ"),
+    ],
+)
+def test_named_scenario_records_are_refused_when_they_claim_too_much(
+    tmp_path: Path, record: dict[str, Any], message: str
+) -> None:
+    scenarios = importlib.import_module("tools.registry.scenarios")
+    path = tmp_path / "scenarios.jsonl"
+    storage.write_records(path, [record])
+    with pytest.raises(ValueError, match=message):
+        scenarios.read_scenarios(path, [scenario_row("LS-01")], {"t"})
