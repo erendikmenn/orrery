@@ -108,6 +108,12 @@ def test_ob04_a_request_id_correlates_response_and_log_and_an_invalid_one_is_rep
     lines = [json.loads(line) for line in log.read_text().splitlines() if kept in line]
     assert lines
     assert all(json.dumps(line).count(kept) == 1 for line in lines)
+    # M3: the log's ingest id is the request id of the request's archive record.
+    spans = [span for line in lines for span in (line.get("span", {}), *line.get("spans", []))]
+    [ingest_id] = {span["ingest_request_id"] for span in spans if "ingest_request_id" in span}
+    records = Server("", stack.blobs, stack.blobs).archive()
+    [body] = [body for envelope, body in records if envelope["request_id"] == ingest_id]
+    assert invalid["id"].encode() in body
     too_long = "a" * 129
     fresh = stack.request(tenant, "GET", "/api/v1/projects", headers={"x-request-id": too_long})
     assert fresh.status_code == 200
