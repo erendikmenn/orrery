@@ -33,7 +33,7 @@ from opentelemetry.trace import Status, StatusCode
 from orrery_oracle_live.drivers import Driver
 from orrery_oracle_live.machine import TracingMachine
 
-from orrery_e2e import otlp
+from orrery_e2e import otlp, realistic
 from orrery_oracle.model.canonical import Json
 
 from .budget import ROOT
@@ -42,6 +42,7 @@ from .scenario import SCENARIOS, Scenario, Step
 E2E_TRACING = ROOT / "python/e2e/tests/test_langsmith_tracing.py"
 E2E_OTLP = ROOT / "python/e2e/tests/test_otlp.py"
 LAB_APPS = ROOT / "python/lab/orrery_lab/applications.py"
+E2E_REALISTIC = "python/e2e/tests/test_realistic_traffic.py"
 
 
 def fixture_constant(path: Path, name: str) -> Any:
@@ -290,6 +291,36 @@ def lab_raw_otel(scenario: Scenario, target: Target) -> None:
     provider.shutdown()
 
 
+def recorded_tools(scenario: Scenario) -> list[realistic.Tool]:
+    """A scenario's steps as tools that printed what real tools print."""
+    return [
+        realistic.Tool(
+            step.tool,
+            {"target": step.target},
+            realistic.FAILED_READ if step.fails else tool_result(scenario, step),
+            step.fails,
+        )
+        for step in scenario.steps
+    ]
+
+
+def e2e_langsmith_recorded(scenario: Scenario, target: Target) -> None:
+    """`test_realistic_traffic.py`: the same work with the shape of a recorded run."""
+    client = langsmith.Client(
+        api_url=target.url + "/langsmith", api_key=None, workspace_id=target.workspace
+    )
+    realistic.send_langsmith(client, target.project, scenario.prompt, recorded_tools(scenario))
+    client.flush()
+    client.cleanup()
+
+
+def e2e_otlp_recorded(scenario: Scenario, target: Target) -> None:
+    """The OTel half of `test_realistic_traffic.py`."""
+    realistic.send_otel(
+        _exporter(target), target.project_id, scenario.prompt, recorded_tools(scenario)
+    )
+
+
 @dataclass(frozen=True)
 class Twin:
     name: str
@@ -304,4 +335,10 @@ TWINS = (
     Twin("e2e-otlp", "otel", str(E2E_OTLP.relative_to(ROOT)), e2e_otlp),
     Twin("oracle-otlp", "otel", "python/oracle/live machine.py", _oracle("otlp-protobuf")),
     Twin("lab-raw-otel", "native", str(LAB_APPS.relative_to(ROOT)), lab_raw_otel),
+)
+# Made after the campaign's first comparison, to answer its findings. They do not replace
+# the frozen twins, whose differences stay on the record as what the old fixtures assumed.
+IMPROVED_TWINS = (
+    Twin("recorded-langsmith", "langsmith", E2E_REALISTIC, e2e_langsmith_recorded),
+    Twin("recorded-otlp", "otel", E2E_REALISTIC, e2e_otlp_recorded),
 )

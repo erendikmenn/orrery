@@ -138,3 +138,36 @@ def test_a_failing_step_records_the_fixture_error_on_the_otlp_twin(
     failed = [span for span in spans if span.get("status", {}).get("code") == "STATUS_CODE_ERROR"]
     assert [span["name"] for span in failed] == ["execute_tool Read"]
     assert failed[0]["events"][0]["name"] == "exception"
+
+
+@pytest.mark.parametrize("scenario", ["fix-calc", "plain-fact", "wrong-name"])
+@pytest.mark.parametrize("item", twin.IMPROVED_TWINS, ids=lambda item: item.name)
+def test_an_improved_twin_reaches_the_wire_and_decodes(
+    item: twin.Twin, scenario: str, stub: str, tmp_path: Path
+) -> None:
+    rows = sent(item, scenario, stub, tmp_path)
+    assert rows
+    assert decoded(rows)
+
+
+def test_an_improved_twin_has_the_shape_of_a_recorded_run(stub: str, tmp_path: Path) -> None:
+    item = next(item for item in twin.IMPROVED_TWINS if item.name == "recorded-langsmith")
+    fields = decoded(sent(item, "fix-calc", stub, tmp_path))
+    usage = [
+        field["outputs"]["usage_metadata"]
+        for field in fields
+        if isinstance(field.get("outputs"), dict) and "usage_metadata" in field["outputs"]
+    ]
+    assert len(usage) == 4
+    assert all(row["input_tokens"] > 1000 for row in usage)
+    assert all("cache_read" in row["input_token_details"] for row in usage)
+    assert sum(row["total_cost"] for row in usage) > 0
+    starts = {field["start_time"] for field in fields if field.get("start_time")}
+    assert len(starts) >= 4
+
+
+def test_a_failed_step_prints_what_a_real_tool_prints() -> None:
+    tools = twin.recorded_tools(SCENARIOS["wrong-name"])
+    assert [tool.failed for tool in tools] == [True, False]
+    assert "File does not exist" in tools[0].output
+    assert tools[1].output.startswith("server:")
