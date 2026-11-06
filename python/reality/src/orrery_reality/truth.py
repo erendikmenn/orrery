@@ -5,12 +5,14 @@ parse the adapters use, so a parser bug shows up as a disagreement.
 """
 
 import hashlib
+import json
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from . import sandbox
+from .budget import ROOT
 from .transcript import RunRecord, events_of
 
 
@@ -95,6 +97,17 @@ def codex_totals(lines: tuple[str, ...]) -> CliTotals:
     return CliTotals(final, turns, tools, errors, prompt, cached, written, output, None, failed)
 
 
+def outside_sandbox(run: RunRecord, box: Path) -> list[str]:
+    """Tool calls that named this repository outside the sandbox, whatever became of them."""
+    root, inside = str(ROOT), str(box)
+    named = []
+    for tool in run.tool_calls:
+        text = json.dumps(tool.arguments, ensure_ascii=False).replace(inside, "")
+        if root in text:
+            named.append(tool.call_id)
+    return named
+
+
 def record(
     run: RunRecord,
     totals: CliTotals,
@@ -146,5 +159,6 @@ def record(
         "files_changed": sandbox.changes(before, after),
         "sandbox_after": after,
         "parser_disagreements": disagreements,
+        "tool_calls_outside_sandbox": outside_sandbox(run, box),
         "unmapped_events": list(run.unmapped),
     }

@@ -40,3 +40,12 @@ def test_a_parser_disagreement_is_reported(tmp_path: Path) -> None:
     totals = dataclasses.replace(truth.claude_totals(lines()), output_tokens=1)
     row = truth.record(run, totals, {}, box)
     assert any("output_tokens" in line for line in row["parser_disagreements"])
+
+
+def test_a_tool_call_naming_the_repository_is_reported(tmp_path: Path) -> None:
+    box = truth.ROOT / "target/real-llm/sandbox/run-x"
+    run = claude.parse(finished(SAMPLE), "prompt", "v")
+    inside = dataclasses.replace(run.tool_calls[0], arguments={"path": f"{box}/calc.py"})
+    outside = dataclasses.replace(run.tool_calls[1], arguments={"path": f"{truth.ROOT}/AGENTS.md"})
+    named = truth.outside_sandbox(dataclasses.replace(run, tool_calls=(inside, outside)), box)
+    assert named == [outside.call_id]

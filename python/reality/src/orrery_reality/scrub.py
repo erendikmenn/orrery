@@ -7,15 +7,18 @@ event order and every token count stay as the CLI wrote them.
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 PREFIXED = re.compile(r"\b(msg|toolu|req|resp|call|ctc|exec|item|srvtoolu)_[0-9A-Za-z-]{6,}\b")
+HEX_ID = re.compile(r"\b[0-9a-f]{32,64}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 RUN_DIR = re.compile(r"[^\s\"'`]*/target/real-llm/sandbox/run-[^/\s\"'`]+")
 HOME = re.compile(r"/Users/[^/\s\"'`]+")
 DROPPED_KEYS = {"signature", "messaging_socket_path", "memory_paths"}
+ACCOUNT_ATTRIBUTES = ("user.", "organization.")
 DROPPED_STREAM = {"content_block_delta", "content_block_start", "content_block_stop"}
 
 
@@ -32,6 +35,7 @@ class Scrubber:
         value = RUN_DIR.sub("/sandbox", value)
         value = HOME.sub("/home/user", value)
         value = EMAIL.sub("user@example.invalid", value)
+        value = HEX_ID.sub(self._name, value)
         return PREFIXED.sub(self._name, UUID.sub(self._name, value))
 
     def value(self, value: Any) -> Any:
@@ -101,3 +105,27 @@ def scrub_rollout(source: Path, target: Path) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return len(lines)
+
+
+def scrub_spans(spans: list[dict[str, Any]], target: Path, per_name: int = 1) -> int:
+    """Keep a few spans of each name, without the account attributes a CLI attaches."""
+    scrubber = Scrubber()
+    seen: Counter[str] = Counter()
+    kept = []
+    for span in spans:
+        name = str(span.get("name"))
+        seen[name] += 1
+        if seen[name] > per_name:
+            continue
+        attributes = [
+            item
+            for item in span.get("attributes", [])
+            if not str(item.get("key")).startswith(ACCOUNT_ATTRIBUTES)
+        ]
+        kept.append(scrubber.value({**span, "attributes": attributes}))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(
+        {"spans_seen": dict(seen), "samples": kept}, indent=1, ensure_ascii=False, default=str
+    )
+    target.write_text(text + "\n", encoding="utf-8")
+    return len(kept)

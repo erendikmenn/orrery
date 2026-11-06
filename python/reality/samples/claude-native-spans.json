@@ -1,0 +1,466 @@
+{
+ "spans_seen": {
+  "claude_code.tool.blocked_on_user": 3,
+  "claude_code.tool.execution": 3,
+  "claude_code.tool": 3,
+  "claude_code.llm_request": 3,
+  "claude_code.interaction": 1
+ },
+ "samples": [
+  {
+   "traceId": "id-0001",
+   "spanId": "c367db49096edae3",
+   "parentSpanId": "9a063ff66ae1fa5f",
+   "name": "claude_code.tool.blocked_on_user",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793954135444000000",
+   "endTimeUnixNano": "1793954135448442042",
+   "attributes": [
+    {
+     "key": "session.id",
+     "value": {
+      "stringValue": "id-0002"
+     }
+    },
+    {
+     "key": "terminal.type",
+     "value": {
+      "stringValue": "non-interactive"
+     }
+    },
+    {
+     "key": "span.type",
+     "value": {
+      "stringValue": "tool.blocked_on_user"
+     }
+    },
+    {
+     "key": "duration_ms",
+     "value": {
+      "intValue": "4"
+     }
+    },
+    {
+     "key": "decision",
+     "value": {
+      "stringValue": "accept"
+     }
+    },
+    {
+     "key": "source",
+     "value": {
+      "stringValue": "config"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0001",
+   "spanId": "dc81b993219146ac",
+   "parentSpanId": "9a063ff66ae1fa5f",
+   "name": "claude_code.tool.execution",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793954135448000000",
+   "endTimeUnixNano": "1793954135449893041",
+   "attributes": [
+    {
+     "key": "session.id",
+     "value": {
+      "stringValue": "id-0002"
+     }
+    },
+    {
+     "key": "terminal.type",
+     "value": {
+      "stringValue": "non-interactive"
+     }
+    },
+    {
+     "key": "span.type",
+     "value": {
+      "stringValue": "tool.execution"
+     }
+    },
+    {
+     "key": "tool_use_id",
+     "value": {
+      "stringValue": "toolu-0003"
+     }
+    },
+    {
+     "key": "gen_ai.tool.call.id",
+     "value": {
+      "stringValue": "toolu-0003"
+     }
+    },
+    {
+     "key": "duration_ms",
+     "value": {
+      "intValue": "2"
+     }
+    },
+    {
+     "key": "success",
+     "value": {
+      "boolValue": true
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0001",
+   "spanId": "9a063ff66ae1fa5f",
+   "parentSpanId": "11c413af25f1359a",
+   "name": "claude_code.tool",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793954135443000000",
+   "endTimeUnixNano": "1793954135449533542",
+   "attributes": [
+    {
+     "key": "session.id",
+     "value": {
+      "stringValue": "id-0002"
+     }
+    },
+    {
+     "key": "terminal.type",
+     "value": {
+      "stringValue": "non-interactive"
+     }
+    },
+    {
+     "key": "span.type",
+     "value": {
+      "stringValue": "tool"
+     }
+    },
+    {
+     "key": "tool_name",
+     "value": {
+      "stringValue": "Read"
+     }
+    },
+    {
+     "key": "tool_name_safe",
+     "value": {
+      "stringValue": "Read"
+     }
+    },
+    {
+     "key": "file_path",
+     "value": {
+      "stringValue": "/sandbox/calc.py"
+     }
+    },
+    {
+     "key": "tool_use_id",
+     "value": {
+      "stringValue": "toolu-0003"
+     }
+    },
+    {
+     "key": "gen_ai.tool.call.id",
+     "value": {
+      "stringValue": "toolu-0003"
+     }
+    },
+    {
+     "key": "duration_ms",
+     "value": {
+      "intValue": "7"
+     }
+    }
+   ],
+   "events": [
+    {
+     "timeUnixNano": "1793954135449465417",
+     "name": "tool.output",
+     "attributes": [
+      {
+       "key": "file_path",
+       "value": {
+        "stringValue": "/sandbox/calc.py"
+       }
+      },
+      {
+       "key": "content",
+       "value": {
+        "stringValue": "def add(a, b):\n    return a - b\n"
+       }
+      }
+     ]
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0001",
+   "spanId": "83777fadf75cae3f",
+   "parentSpanId": "11c413af25f1359a",
+   "name": "claude_code.llm_request",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793954134526000000",
+   "endTimeUnixNano": "1793954135454895209",
+   "attributes": [
+    {
+     "key": "session.id",
+     "value": {
+      "stringValue": "id-0002"
+     }
+    },
+    {
+     "key": "terminal.type",
+     "value": {
+      "stringValue": "non-interactive"
+     }
+    },
+    {
+     "key": "span.type",
+     "value": {
+      "stringValue": "llm_request"
+     }
+    },
+    {
+     "key": "model",
+     "value": {
+      "stringValue": "claude-haiku-5-5"
+     }
+    },
+    {
+     "key": "gen_ai.system",
+     "value": {
+      "stringValue": "anthropic"
+     }
+    },
+    {
+     "key": "gen_ai.request.model",
+     "value": {
+      "stringValue": "claude-haiku-5-5"
+     }
+    },
+    {
+     "key": "llm_request.context",
+     "value": {
+      "stringValue": "interaction"
+     }
+    },
+    {
+     "key": "speed",
+     "value": {
+      "stringValue": "normal"
+     }
+    },
+    {
+     "key": "query_source_safe",
+     "value": {
+      "stringValue": "sdk"
+     }
+    },
+    {
+     "key": "duration_ms",
+     "value": {
+      "intValue": "929"
+     }
+    },
+    {
+     "key": "input_tokens",
+     "value": {
+      "intValue": "2"
+     }
+    },
+    {
+     "key": "output_tokens",
+     "value": {
+      "intValue": "102"
+     }
+    },
+    {
+     "key": "cache_read_tokens",
+     "value": {
+      "intValue": "2498"
+     }
+    },
+    {
+     "key": "cache_creation_tokens",
+     "value": {
+      "intValue": "328"
+     }
+    },
+    {
+     "key": "success",
+     "value": {
+      "boolValue": true
+     }
+    },
+    {
+     "key": "attempt",
+     "value": {
+      "intValue": "1"
+     }
+    },
+    {
+     "key": "request_id",
+     "value": {
+      "stringValue": "req-0004"
+     }
+    },
+    {
+     "key": "gen_ai.response.id",
+     "value": {
+      "stringValue": "req-0004"
+     }
+    },
+    {
+     "key": "client_request_id",
+     "value": {
+      "stringValue": "id-0005"
+     }
+    },
+    {
+     "key": "ttft_ms",
+     "value": {
+      "intValue": "643"
+     }
+    },
+    {
+     "key": "first_content_ms",
+     "value": {
+      "intValue": "644"
+     }
+    },
+    {
+     "key": "effort",
+     "value": {
+      "stringValue": "medium"
+     }
+    },
+    {
+     "key": "stop_reason",
+     "value": {
+      "stringValue": "tool_use"
+     }
+    },
+    {
+     "key": "gen_ai.response.finish_reasons",
+     "value": {
+      "arrayValue": {
+       "values": [
+        {
+         "stringValue": "tool_use"
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "events": [
+    {
+     "timeUnixNano": "1793954134528505042",
+     "name": "gen_ai.request.attempt",
+     "attributes": [
+      {
+       "key": "attempt",
+       "value": {
+        "intValue": "1"
+       }
+      },
+      {
+       "key": "client_request_id",
+       "value": {
+        "stringValue": "id-0005"
+       }
+      }
+     ]
+    }
+   ],
+   "links": [
+    {
+     "traceId": "nA4+KC7nSL2cSm283a6CcA==",
+     "spanId": "aGaFrzRBqzQ=",
+     "attributes": [
+      {
+       "key": "link.type",
+       "value": {
+        "stringValue": "parent_of"
+       }
+      }
+     ],
+     "flags": 769
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0001",
+   "spanId": "11c413af25f1359a",
+   "name": "claude_code.interaction",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793954134503000000",
+   "endTimeUnixNano": "1793954139404566209",
+   "attributes": [
+    {
+     "key": "session.id",
+     "value": {
+      "stringValue": "id-0002"
+     }
+    },
+    {
+     "key": "terminal.type",
+     "value": {
+      "stringValue": "non-interactive"
+     }
+    },
+    {
+     "key": "span.type",
+     "value": {
+      "stringValue": "interaction"
+     }
+    },
+    {
+     "key": "user_prompt",
+     "value": {
+      "stringValue": "Fix the bug in calc.py so that add returns the sum of its arguments, then create NOTES.txt containing the single word fixed. Reply with one short sentence."
+     }
+    },
+    {
+     "key": "user_prompt_length",
+     "value": {
+      "intValue": "155"
+     }
+    },
+    {
+     "key": "interaction.sequence",
+     "value": {
+      "intValue": "1"
+     }
+    },
+    {
+     "key": "parent.source",
+     "value": {
+      "stringValue": "none"
+     }
+    },
+    {
+     "key": "queued_sends",
+     "value": {
+      "intValue": "0"
+     }
+    },
+    {
+     "key": "interaction.duration_ms",
+     "value": {
+      "intValue": "4901"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  }
+ ]
+}

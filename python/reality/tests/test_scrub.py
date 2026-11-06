@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from orrery_reality.scrub import Scrubber, scrub_rollout, scrub_stream
+from orrery_reality.scrub import Scrubber, scrub_rollout, scrub_spans, scrub_stream
 
 
 def test_identifiers_are_stable_placeholders() -> None:
@@ -51,3 +51,18 @@ def test_rollout_scrub_keeps_only_named_fields(tmp_path: Path) -> None:
     text = (tmp_path / "out.jsonl").read_text()
     assert "creator" not in text
     assert "session_id" not in text
+
+
+def test_span_samples_keep_one_per_name_and_drop_account_attributes(tmp_path: Path) -> None:
+    attribute = {"key": "user.email", "value": {"stringValue": "a@example.com"}}
+    model = {"key": "model", "value": {"stringValue": "m"}}
+    spans = [
+        {"name": "a", "attributes": [attribute, model]},
+        {"name": "a", "attributes": []},
+        {"name": "b", "traceId": "0123456789abcdef0123456789abcdef"},
+    ]
+    assert scrub_spans(spans, tmp_path / "out.json") == 2
+    value = json.loads((tmp_path / "out.json").read_text())
+    assert value["spans_seen"] == {"a": 2, "b": 1}
+    assert value["samples"][0]["attributes"] == [model]
+    assert value["samples"][1]["traceId"] == "id-0001"
