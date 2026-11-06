@@ -25,10 +25,17 @@ use orrery_core::usage::{CostUsage, TokenUsage, Usd};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::runs::{IDENTITY_ORDER, unique};
+use super::runs::unique;
 use super::sql::token_sum;
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
+
+/// The identity order of `runs` within each run. The run comes first and is unique for
+/// nearly every row, so the rest is rarely compared, and `UUIDToNum` sorts
+/// like the text form without building it: sorting every run in range by
+/// stringified ids made filters over token rollups twice as slow.
+const SELECTION_ORDER: &str = "trace_id, run_id, has_start DESC, last_received_at DESC, \
+    UUIDToNum(project_id), start_time";
 
 /// The own usage of every run of the traces `traces` names (a SQL set:
 /// a subquery, or a parameter), merged by the data model's rule.
@@ -52,7 +59,7 @@ fn own_usage(traces: &str) -> String {
            FROM run_events \
            WHERE workspace_id = {{ws:UUID}} AND trace_id IN {traces}) \
          GROUP BY project_id, start_time, trace_id, run_id) \
-         ORDER BY {IDENTITY_ORDER} LIMIT 1 BY trace_id, run_id"
+         ORDER BY {SELECTION_ORDER} LIMIT 1 BY trace_id, run_id"
     )
 }
 
