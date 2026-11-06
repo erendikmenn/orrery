@@ -1,0 +1,316 @@
+"""Dataset, annotation and query scenarios (DS, AQ, FB, QY) through both APIs."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.parse import urlencode
+
+import pytest
+import yaml
+
+from security.contracts import OPENAPI
+from security.stack import Stack, Tenant, timestamp, uid
+from security.test_limit_payloads import otlp
+from security.test_limits import run_body
+
+
+def new_dataset(stack: Stack, tenant: Tenant) -> str:
+    return str(stack.create(tenant, "/api/v1/datasets", {"name": uid()})["id"])
+
+
+def examples_path(dataset: str) -> str:
+    return f"/langsmith/v1/platform/datasets/{dataset}/examples"
+
+
+def attachment_bytes(stack: Stack, tenant: Tenant, example: str) -> dict[str, bytes]:
+    read = stack.request(tenant, "GET", "/langsmith/examples/" + example)
+    assert read.status_code == 200
+    urls = read.json()["attachment_urls"]
+    return {
+        name.removeprefix("attachment."): stack.http.get(entry["presigned_url"]).content
+        for name, entry in urls.items()
+    }
+
+
+def test_ds03_retain_rename_and_a_clashing_upload_leave_the_expected_survivors(
+    stack: Stack,
+) -> None:
+    tenant = stack.tenants[0]
+    dataset = new_dataset(stack, tenant)
+    example = uid()
+    created = stack.multipart(
+        tenant,
+        examples_path(dataset),
+        [
+            (example, b"{}", "application/json"),
+            (example + ".inputs", b'{"q":1}', "application/json"),
+            (example + ".attachment.one", b"first", "text/plain"),
+            (example + ".attachment.two", b"second", "text/plain"),
+            (example + ".attachment.three", b"third", "text/plain"),
+        ],
+    )
+    assert created.status_code == 200, created.text[:200]
+    operations = {"rename": {"one": "renamed"}, "retain": ["two"]}
+    updated = stack.multipart(
+        tenant,
+        examples_path(dataset),
+        [
+            (example, b"{}", "application/json"),
+            (
+                example + ".attachments_operations",
+                json.dumps(operations).encode(),
+                "application/json",
+            ),
+            (example + ".attachment.two", b"uploaded", "text/plain"),
+        ],
+        method="PATCH",
+    )
+    assert updated.status_code == 200, updated.text[:200]
+    assert attachment_bytes(stack, tenant, example) == {"renamed": b"first", "two": b"uploaded"}
+
+
+def test_ds09_an_example_from_a_run_copies_its_whole_output_and_attachments(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    run = run_body()
+    run["outputs"] = {"text": "x" * 70000}
+    identifier = run["id"]
+    response = stack.multipart(
+        tenant,
+        "/langsmith/runs/multipart",
+        [
+            ("post." + identifier, json.dumps(run).encode(), "application/json"),
+            ("attachment." + identifier + ".left", b"left bytes", "text/plain"),
+            ("attachment." + identifier + ".right", b"right bytes", "text/plain"),
+        ],
+    )
+    assert response.status_code == 202
+    read = stack.request(tenant, "GET", f"/api/v1/runs/{identifier}")
+    assert read.json()["outputs"]["offloaded"] is True
+    dataset = new_dataset(stack, tenant)
+    example = uid()
+    main = {"source_run_id": identifier, "use_source_run_io": True}
+    created = stack.multipart(
+        tenant, examples_path(dataset), [(example, json.dumps(main).encode(), "application/json")]
+    )
+    assert created.status_code == 200, created.text[:200]
+    stored = stack.request(tenant, "GET", "/langsmith/examples/" + example).json()
+    assert stored["outputs"] == run["outputs"]
+    assert stored["inputs"] == run["inputs"]
+    assert attachment_bytes(stack, tenant, example) == {
+        "left": b"left bytes",
+        "right": b"right bytes",
+    }
+
+
+def test_ds10_a_bulk_delete_across_two_datasets_is_one_version_each(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    datasets = [new_dataset(stack, tenant) for _ in range(2)]
+    ids = []
+    for dataset in datasets:
+        created = stack.create(
+            tenant, f"/api/v1/datasets/{dataset}/examples", {"examples": [{"inputs": {"q": 1}}]}
+        )
+        ids.append(created["example_ids"][0])
+
+    def versions(dataset: str) -> int:
+        read = stack.request(tenant, "GET", f"/langsmith/datasets/{dataset}/versions")
+        assert read.status_code == 200
+        return len(read.json())
+
+    before = [versions(dataset) for dataset in datasets]
+    query = urlencode([("example_ids", identifier) for identifier in ids])
+    deleted = stack.request(tenant, "DELETE", "/langsmith/examples?" + query)
+    assert deleted.status_code == 200
+    assert [versions(dataset) for dataset in datasets] == [count + 1 for count in before]
+    for identifier in ids:
+        assert stack.request(tenant, "GET", "/langsmith/examples/" + identifier).status_code == 404
+
+
+def test_ds12_too_many_splits_and_attachments_are_refused_and_base_is_a_split(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    dataset = new_dataset(stack, tenant)
+    path = f"/api/v1/datasets/{dataset}/examples"
+    before = stack.snapshot()
+    refused = stack.request(
+        tenant,
+        "POST",
+        path,
+        body={"examples": [{"inputs": {}, "splits": [f"s{i}" for i in range(65)]}]},
+    )
+    assert refused.status_code == 400
+    assert before == stack.snapshot()
+    named = stack.create(tenant, path, {"examples": [{"inputs": {}, "splits": ["base"]}]})
+    read = stack.request(tenant, "GET", "/langsmith/examples/" + named["example_ids"][0])
+    assert read.json()["metadata"]["dataset_split"] == ["base"]
+    example = uid()
+    parts = [
+        (example, b"{}", "application/json"),
+        (example + ".inputs", b"{}", "application/json"),
+    ] + [(f"{example}.attachment.a{i}", b"x", "text/plain") for i in range(101)]
+    before = stack.snapshot()
+    answer = stack.multipart(tenant, examples_path(dataset), parts)
+    assert answer.status_code == 422
+    assert before == stack.snapshot()
+
+
+def test_ds14_a_write_failing_after_its_attachments_leaves_no_reference(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    dataset = new_dataset(stack, tenant)
+    example = uid()
+    rows = "SELECT count(*) FROM example_revisions WHERE example_id='" + example + "'"
+    answer = stack.multipart(
+        tenant,
+        examples_path(dataset),
+        [
+            (example, b"{}", "application/json"),
+            (example + ".inputs", b"{}", "application/json"),
+            (example + ".attachment.kept", b"uploaded before the failure", "text/plain"),
+            (example + ".outputs", b"[not an object]", "application/json"),
+        ],
+    )
+    assert answer.status_code == 422
+    assert stack.sql(rows) == "0"
+    assert stack.request(tenant, "GET", "/langsmith/examples/" + example).status_code == 404
+    versions = stack.request(tenant, "GET", f"/langsmith/datasets/{dataset}/versions").json()
+    assert versions == []
+
+
+def thread_run(stack: Stack, tenant: Tenant, thread: str) -> str:
+    body = otlp({"session.id": thread})
+    span = body["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    span["name"] = marker = uid()
+    assert stack.request(tenant, "POST", "/v1/traces", body=body).status_code == 200
+    [row] = stack.ch(f"SELECT project_id FROM run_events WHERE name='{marker}' FORMAT JSONEachRow")
+    return str(row["project_id"])
+
+
+def rubric(stack: Stack, tenant: Tenant) -> tuple[str, str]:
+    key = "aq-" + uid()
+    stack.create(
+        tenant,
+        f"/api/v1/feedback-configs/{key}",
+        {"config": {"type": "continuous", "min": 0, "max": 1}},
+        "PUT",
+    )
+    queue = stack.create(
+        tenant,
+        "/api/v1/annotation-queues",
+        {"name": uid(), "rubric_items": [{"feedback_key": key, "is_required": True}]},
+    )
+    return str(queue["id"]), key
+
+
+def test_aq02_fb15_a_thread_item_of_an_otlp_thread_lands_in_thread_stats(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    thread = "thread-" + uid()
+    project = thread_run(stack, tenant, thread)
+    queue, key = rubric(stack, tenant)
+    added = stack.create(
+        tenant,
+        f"/api/v1/annotation-queues/{queue}/items",
+        {"items": [{"target_kind": "thread", "project_id": project, "thread_id": thread}]},
+    )
+    item = added["items"][0]["id"]
+    submitted = stack.request(
+        tenant,
+        "POST",
+        f"/api/v1/annotation-queues/{queue}/items/{item}/submit",
+        body={"status": "completed", "scores": [{"key": key, "score": 1}]},
+    )
+    assert submitted.status_code == 200, submitted.text[:200]
+    assert submitted.json()["feedback"][0]["thread_id"] == thread
+    read = stack.request(tenant, "GET", f"/api/v1/projects/{project}/threads/{thread}")
+    assert read.status_code == 200
+    assert read.json()["thread"]["feedback_stats"][key]["n"] == 1
+
+
+def test_aq04_copying_an_offloaded_run_to_a_dataset_keeps_the_whole_value(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    run = run_body()
+    run["outputs"] = {"text": "y" * 70000}
+    run["end_time"] = run["start_time"]
+    assert stack.request(tenant, "POST", "/langsmith/runs", body=run).status_code == 202
+    queue, key = rubric(stack, tenant)
+    dataset = new_dataset(stack, tenant)
+    added = stack.create(
+        tenant, f"/api/v1/annotation-queues/{queue}/items", {"run_ids": [run["id"]]}
+    )
+    item = added["items"][0]["id"]
+    versions = stack.request(tenant, "GET", f"/langsmith/datasets/{dataset}/versions").json()
+    submitted = stack.request(
+        tenant,
+        "POST",
+        f"/api/v1/annotation-queues/{queue}/items/{item}/submit",
+        body={
+            "status": "completed",
+            "scores": [{"key": key, "score": 1}],
+            "add_to_dataset": True,
+            "add_to_dataset_id": dataset,
+        },
+    )
+    assert submitted.status_code == 200, submitted.text[:200]
+    listed = stack.request(tenant, "GET", "/langsmith/examples?dataset=" + dataset).json()
+    assert [example["outputs"] for example in listed] == [run["outputs"]]
+    assert [example["inputs"] for example in listed] == [run["inputs"]]
+    after = stack.request(tenant, "GET", f"/langsmith/datasets/{dataset}/versions").json()
+    assert len(after) == len(versions) + 1
+
+
+def rubric_without_config(stack: Stack, tenant: Tenant) -> Any:
+    return stack.request(
+        tenant,
+        "POST",
+        "/api/v1/annotation-queues",
+        body={"name": uid(), "rubric_items": [{"feedback_key": "no-config-" + uid()}]},
+    )
+
+
+def test_aq05_a_rubric_key_without_a_config_is_refused_without_a_write(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    before = stack.snapshot()
+    assert 400 <= rubric_without_config(stack, tenant).status_code < 500
+    assert before == stack.snapshot()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="AQ-05 finding, expires 2027-06-01: the refusal is an undeclared 404 not_found, "
+    "while AQ-003 and the operation's declared statuses say 400",
+)
+def test_aq05_the_refusal_is_the_declared_400(stack: Stack) -> None:
+    assert rubric_without_config(stack, stack.tenants[0]).status_code == 400
+
+
+def run_fields() -> list[str]:
+    document = yaml.safe_load(OPENAPI.read_text())
+    return list(document["components"]["schemas"]["RunField"]["enum"])
+
+
+@pytest.mark.parametrize("field", run_fields())
+@pytest.mark.parametrize("op", ["eq", "neq", "gt", "gte", "lt", "lte"])
+def test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value(
+    stack: Stack, field: str, op: str
+) -> None:
+    tenant = stack.tenants[0]
+    secret = "canary" + uid().replace("-", "")
+    answers = []
+    for value in (secret, 12345, True, [secret], {"nested": secret}):
+        response = stack.request(
+            tenant,
+            "POST",
+            "/api/v1/runs/query",
+            body={
+                "project_ids": [tenant.ids["project_id"]],
+                "time_range": {"from": timestamp(-60), "to": timestamp(60)},
+                "filter": {"op": op, "field": field, "value": value},
+            },
+        )
+        assert response.status_code in (200, 400), (field, op, response.status_code)
+        assert secret not in response.text, (field, op)
+        answers.append(response)
+    refused = [answer for answer in answers if answer.status_code == 400]
+    # A list or an object is no field's type, so every field refuses those.
+    assert len(refused) >= 2, (field, op)
+    for answer in refused:
+        assert "filter" in json.dumps(answer.json()["error"]), (field, op)

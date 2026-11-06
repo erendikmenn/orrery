@@ -13,7 +13,7 @@ import signal
 import struct
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +50,8 @@ class Topology(Stack):
         env: Mapping[str, str] | None = None,
         port: int | None = None,
         wait: bool = True,
+        prefix: Sequence[str] = (),
+        auth: str = "api-key",
     ) -> Process:
         """Start one process; ``port`` reuses a stopped process's listener."""
         if port is None:
@@ -59,11 +61,12 @@ class Topology(Stack):
         with log.open("ab") as output:
             popen = subprocess.Popen(
                 [
+                    *prefix,
                     str(self.binary),
                     "--role",
                     role,
                     "--auth",
-                    "api-key",
+                    auth,
                     "--migrate",
                     "true" if migrate else "false",
                     "--listen",
