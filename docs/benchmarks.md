@@ -1097,3 +1097,52 @@ single creates. Compressed SDK framing, gRPC traffic, arbitrary read workloads
 and HTTP queue leases still need campaign ledger adapters before their new
 baselines can meet RB correctness requirements. The existing in-process queue
 bench is not an HTTP worker-lease baseline.
+
+## Review fix pass (2026-11-06)
+
+Changed queries and ingest after the campaign review. These runs share the
+machine with another orrery stack (load average 16 to 19 of 16 cores), so they
+compare with each other, not with the idle tables above; those tables were
+not rerun.
+
+`cargo bench -p orrery-core --bench json`, parse and serialize of 4 MiB of
+each shape, before and after the parser took plain strings and numbers without
+a serde pass:
+
+| Shape | Before MB/s | After MB/s |
+| --- | --- | --- |
+| Text | 705 | 691 |
+| Escaped strings | 305 | 299 |
+| Objects | 100 | 120 |
+| Floats | 135 | 296 |
+| Small integers | 48 | 99 |
+
+`ORRERY_BENCH_FEEDBACK=0 cargo bench -p orrery-api --bench query`, 1,000,000
+events, before and after selecting rollup identities by run first. The same
+query alone, as `roots` over every trace, went from 230 ms to 142 ms; without
+any identity selection it takes 114 ms, the price of never counting a run
+twice.
+
+| Query | Before p50 ms | After p50 ms |
+| --- | --- | --- |
+| Root runs over 1,500 total tokens, last 24 h | 153 | 133 |
+| Root runs over 1,500 total tokens, last 7 days | 365 | 248 |
+| Every run by total tokens, last 24 h | 630 | 425 |
+
+`cargo bench -p orrery-api --bench ingest` gained two kinds of rows. Multipart
+feedback, one request at a time, 13,000 to 14,000 entries a second at every
+size (it was 3,200 before companions were archived per chunk); the largest
+request stays well inside the 30 s commit deadline:
+
+| Entries per request | Seconds per request |
+| --- | --- |
+| 1,000 | 0.08 |
+| 5,000 | 0.36 |
+| 50,000 | 3.7 |
+| 99,000 | 7.6 |
+
+Number-heavy payloads (2 KB of integers and fractions per payload, 16 clients)
+ran at 1,138 operations a second with a p50 of 275 ms, the same as 60 KiB text
+payloads on this run: the group commit, not parsing, sets the pace. Single
+`POST /runs` from 256 clients ran 4 of 4 times without a single answer other
+than 202, at 515 to 999 requests a second; any other answer stops the benchmark.
