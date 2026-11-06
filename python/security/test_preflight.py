@@ -39,3 +39,17 @@ def test_shared_ports_projects_and_depth_port_collisions_are_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=r"security|isolated|44000"):
         validate({**ENV, **replacement})
+
+
+def test_a_worktree_project_owns_only_its_own_port_range() -> None:
+    moved = {
+        name: value.replace("44", "47") if name != "COMPOSE_PROJECT_NAME" else "orrery-w7"
+        for name, value in ENV.items()
+    }
+    validate(moved)
+    with pytest.raises(ValueError, match="47000"):
+        validate({**moved, "ORRERY_E2E_PORT": "44484"})
+    with pytest.raises(ValueError, match="47000"):
+        validate(
+            {**moved, "COMPOSE_PROJECT_NAME": "orrery-w7", "ORRERY_SECURITY_ZAP_PORT": "44487"}
+        )
