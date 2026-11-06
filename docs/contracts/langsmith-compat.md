@@ -442,9 +442,10 @@ Body: `multipart/form-data`. Part names (the `name` of each
   send at most a few hundred operations per batch. The SDK's own limit is 20 MiB per batch, but a single
   run with large attachments can exceed it. A zstd frame may use a window
   of at most 8 MiB (levels 1 to 19 do). The parser is fed one decoded
-  chunk at a time, and what it holds outside part data (a preamble, a
-  boundary, part headers) is at most 64 KiB: beyond that the body is
-  unreadable (**422**). An attachment's content type (with its
+  chunk at a time. The bytes before each part's data that are not part data
+  (a preamble, the line break and boundary, part headers through their blank
+  line) are at most 65,536, however the body is chunked: one byte more makes
+  the body unreadable (**422**). An attachment's content type (with its
   parameters) is at most 255 bytes, since it travels in the attachment's
   signed URLs; an attachment part with a longer one is dropped and
   counted (`invalid_part`).
