@@ -14,6 +14,8 @@ dependencies = [
     # The independent model and its live checker predict from recorded bytes.
     "orrery-oracle",
     "orrery-oracle-live",
+    # A mock twin uses the end-to-end suite's own OTLP helper, not a copy of it.
+    "orrery-e2e",
 ]
 
 [project.scripts]
@@ -21,6 +23,7 @@ orrery-reality = "orrery_reality.cli:main"
 
 [tool.uv.sources]
 orrery-oracle = { workspace = true }
+orrery-e2e = { workspace = true }
 orrery-oracle-live = { path = "../oracle/live", editable = true }
 
 [build-system]
