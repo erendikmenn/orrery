@@ -236,8 +236,13 @@ class Provider(ThreadingHTTPServer):
     calls = 0
 
 
+class EvaluatorAfterRefusal(Exception):
+    """The one failure RN-03's xfail covers: the rest of the test must keep passing."""
+
+
 @pytest.mark.xfail(
     strict=True,
+    raises=EvaluatorAfterRefusal,
     reason="RN-03 finding, expires 2027-06-01: the catalog wants no evaluator job after a "
     "refused target, RunExperimentTargetResult says completion always enqueues them",
 )
@@ -316,7 +321,8 @@ def test_rn03_a_refused_target_is_an_error_run_and_starts_no_evaluator(topology:
             assert "400" in run["error_preview"]
             time.sleep(2)  # A few runner ticks.
             evaluations = int(topology.sql("SELECT count(*) FROM jobs WHERE kind='evaluate_run'"))
-            assert evaluations == 0, "catalog RN-03; api/openapi.yaml says completion evaluates"
+            if evaluations:
+                raise EvaluatorAfterRefusal("catalog RN-03; api/openapi.yaml says it evaluates")
     finally:
         provider.shutdown()
         provider.server_close()
