@@ -1,7 +1,9 @@
 # Real model traffic
 
 Status (2026-11-06): the oracle now predicts from real wire bytes, and a pilot ran
-two scenarios on each of three models through a real stack. Usage and design are in
+two scenarios on each of three models through a real stack. Orrery's evaluator path
+ran on the same subscription models through a loopback chat bridge, and four of the
+lab's nine framework apps ran on them. Usage and design are in
 [`python/reality/README.md`](../../python/reality/README.md).
 
 Every number below comes from a real run. Paths are relative to `target/real-llm/`,
@@ -64,6 +66,70 @@ Status of each layer across the six runs, from `oracle-{channel}.json`.
 channels the oracle cannot see most GenAI semantics, so those layers are thin there.
 Ground truth covers that channel instead.
 
+## Evaluator path on subscription models
+
+`just reality evaluate --tag final2` at `3f30a16`, report in
+`evaluation/final2/report.json`: 494 checks, none failed, and no stage skipped. Every
+model call went through queue, worker, LLM proxy, egress policy, bridge and CLI. The
+stored credential holds a dummy key, and `127.0.0.1` is allowed on this stack only.
+
+| Stage | What ran | Result |
+| --- | --- | --- |
+| Credential | Test from the API and a `credential_check` job, on each model | 6 of 6 answered |
+| Real traces | `fix-calc` and `cannot-fix` on each model, through the langsmith SDK | Sandbox ground truth: 3 finished, 3 not; no tool call named the repository |
+| Online rules | One judge rule per model on the project, created before the traces arrived | 18 jobs succeeded, 18 feedback entries |
+| Dry run | Each judge on a stored trace through `/evaluators/test` | 3 previews, no feedback stored |
+| Experiments | Three orrery runner experiments on one dataset, each target judged by another model, plus a code evaluator | 9 targets and 18 evaluations succeeded |
+| Annotation queue | Items chosen by orrery's feedback filter, reviewed by a script | 6 items, exactly the runs a judge marked false; 5 completed, 1 skipped |
+| Outage | The bridge answers 503 once, with no CLI run | Second attempt succeeded; the trace keeps both attempts and ends in `success` |
+| Refused model | A judge on a model the bridge refuses | 2 refusals, no CLI run, no run counted, an error preview, one attempt |
+
+Each stored model call is matched to the CLI run that served it by model, message
+digest and answer, and each ledger record backs one stored call. Stored tokens,
+job usage and experiment aggregates all equal what the CLI reported. Each feedback
+entry names its evaluator and points at the job's evaluator run, which is a `chain`
+in the `evaluators` project.
+
+The 53 jobs were 41 `evaluate_run`, 9 `run_experiment_target` and 3
+`credential_check`, all succeeded. Polling at 200 ms saw only legal transitions, such
+as `queued > leased > succeeded`, and the timestamps of every job were in order. The
+bridge answered 46 calls with 551,292 prompt and 2,218 completion tokens; median call
+time was 2.8 s on Haiku, 4.7 s on Luna and 4.5 s on Terra.
+
+Verdicts are a property of the models and are reported, not asserted. Against
+ground truth, each judge got 6 of 6 traces and 3 of 3 experiment answers right. The
+third example has a deliberately wrong reference, and all three judges marked it
+false, so each experiment's `matches_reference` average is 0.667.
+
+| Target | Judge | Runs | Errors | Prompt tokens | Completion tokens | Orrery's price (USD) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `claude-haiku-5-5` | `gpt-6.1-terra` | 3 | 0 | 1,707 | 14 | 0.0001777 |
+| `gpt-6-luna` | `claude-haiku-5-5` | 3 | 0 | 52,357 | 16 | 0.0052437 |
+| `gpt-6.1-terra` | `gpt-6-luna` | 3 | 0 | 54,238 | 16 | 0.054318 |
+
+## Framework apps on subscription models
+
+`just reality frameworks --tag final` at `fac0300`, report in
+`frameworks/final/report.json`: each app unchanged, on each of the three models.
+"Worked" means the app exited cleanly, the lab's reconciliation of producer against
+orrery passed, and the lab's usage audit found stored tokens equal to the bridge's.
+
+| App | Result | Why | Runs reconciled |
+| --- | --- | --- | ---: |
+| `langgraph` | Worked on all three | Two plain chat calls | 5 |
+| `llamaindex` | Worked on all three | One chat call over local retrieval | 24 |
+| `raw-otel` | Worked on all three | One streamed call; its tool span is scripted by the app | 4 |
+| `vercel` | Worked on all three | `generateText` and `streamText` | 4 |
+| `langchain` | **Not run on subscription models** | Haiku: refused, sends `tools`. Luna and Terra: `langchain-openai` picks the Responses API by model name, which the bridge does not serve | not checked |
+| `openai-agents` | **Not run on subscription models** | Refused: sends `tools` for its handoff | not checked |
+| `pydantic-ai` | **Not run on subscription models** | Refused: sends `tools` | not checked |
+| `smolagents` | **Not run on subscription models** | Refused: sends `tools` | not checked |
+| `crewai` | **Not run on subscription models** | Refused: sends `tools`, three times per run | not checked |
+
+No tool call was faked. The five apps ended on refused requests, and no CLI run was
+spent on them. The apps that worked streamed one finished chunk, so
+they say nothing about first-token latency.
+
 ## Findings
 
 | ID | Kind | What happens | Evidence | Repro |
@@ -75,8 +141,13 @@ Ground truth covers that channel instead.
 | RL-005 | Observation | `total_cost_usd` is not a Haiku price. The CLI warns `unrecognized_model` and reports `costBasis: unknown`, and the pilot's 0.0185334 equals 4 and 20 USD per million with a 0.2 cache read and an 8 one-hour cache write, exactly. With the cost removed, orrery's price for the same tokens is 0.00042867, which equals its seed row exactly. Orrery's arithmetic is right, and the two figures are not comparable. | `runs/pilot-final-fix-calc-claude-haiku-5-5/resend-*/comparison-langsmith.json` | `just reality resend <run_id> --drop-cost` |
 | RL-006 | Observation | By data-model 4.1, a tool result that is JSON text is parsed on the OTLP path: a tool that printed `5\n` reads back as the number 5. The original stays in span attributes. The comparison expects this. | `compare.otlp_payload` | offline test |
 
+| RL-007 | Observation | A bridged call's `prompt_tokens` is the CLI's whole request, its own system prompt included: `Reply with the word OK.` reports 561 on Haiku, 17,445 on Luna and 18,070 on Terra. Orrery's prices on these calls are its price table applied to those tokens. Nothing was billed: the runs are on subscription plans, and `credits.balance` did not change. | `evaluation/final2/report.json` | `just reality evaluate` |
+| RL-008 | Observation | With a field named `task_done`, Luna answered `"No; ..."` beside `"task_done": true` on two rule jobs and one dry run. Orrery stored what the model said, which the ledger confirms. Renamed `agent_finished`, with a description, it scored 6 of 6 in `try3` and `final2`. Orrery has no check of a comment against a score, and none is claimed. | `evaluation/try1/report.json`; `runs/bridge-eval-try1-*/bridge-response.json` | `just reality evaluate` |
+| RL-009 | Observation | The same prompt with the same answer reported 18,206 and then 18,204 prompt tokens, so a digest alone cannot tie a stored call to its CLI run. The check prefers exact tokens and lets each record back one call. | `evaluation/try2/checks.json` | offline test |
+
 RL-001 and RL-002 are strict xfails in `python/reality/tests/test_regressions.py`,
-confirmed against a stack at `74a6fb1`. Neither is fixed here.
+confirmed against a stack at `74a6fb1`. Neither is fixed here. The evaluator path and
+the framework runs found no new product bug.
 
 ## Coverage gaps
 
@@ -93,8 +164,14 @@ with a reason per field. The oracle was not changed to fit any result.
 
 ## Did not run
 
-- L11, L12, L14 and L15 on real traffic: no evaluators, online rules, archive replay
-  or log checks ran.
+- L11, L12, L14 and L15 on real traffic. Evaluators and online rules now run on real
+  models, but the oracle's job layers were not pointed at them, and no archive replay
+  or log check ran.
+- Native tool calling on subscription models, and with it the five apps above. A CLI
+  runs its own tools and has no way to hand a call back to a framework.
+- `max_tokens`, `temperature` and other sampling parameters: a CLI cannot honor them.
+  The bridge ignores them and lists them per call in `bridge.jsonl`.
+- Rule backfills, dataset-targeted rules, experiment cancel and retry, and repetitions.
 - OTLP gRPC and JSON, the batch and single-run LangSmith routes: these SDKs chose
   zstd multipart and protobuf.
 - More than one run per model and scenario, multi-turn sessions, and a run that
@@ -103,6 +180,7 @@ with a reason per field. The oracle was not changed to fit any result.
 
 ## Budget
 
-At the end of this work: 12 Haiku runs of 300, 8 Luna and 6 Terra, with the earlier
-interrupted agent's run included. `credits.balance` stayed at its first reading,
-`used_percent` stayed 0.0, and no guard stopped a run. Source: `budget.jsonl`.
+At the end of this work: 115 Haiku runs of 300, 107 Luna and 103 Terra, with the
+earlier interrupted agent's run and every bridged call included. `credits.balance`
+stayed at its first reading, `used_percent` stayed 0.0, and no guard stopped a run.
+Source: `budget.jsonl`.

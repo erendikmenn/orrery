@@ -15,6 +15,8 @@ just reality pilot --scenario big-output    # the same with offloaded output and
 just reality run --model gpt-6-luna         # one model
 just reality resend <run_id>                # stored run through both SDKs, no model call
 just reality resend <run_id> --drop-cost    # the same, letting orrery price the tokens
+just reality evaluate                       # the evaluator path through the chat bridge
+just reality frameworks                     # the lab's apps through the chat bridge
 uv run --directory python --locked orrery-reality budget
 ```
 
@@ -45,6 +47,37 @@ Provider variables never reach a child: its environment is built from an allowli
 The Homebrew `codex` on PATH is older and refuses `gpt-6.1-terra` with a ChatGPT
 account. `--model haiku` resolves to a wrong id. OpenRouter and API-key paths are
 not used here.
+
+## Chat bridge
+
+Orrery's LLM proxy speaks only OpenAI-compatible HTTP and the CLIs speak none.
+`bridge.py` is a test-only `POST /v1/chat/completions` on `127.0.0.1:49600` that
+answers each request with one guarded CLI run: the same drivers, guards and ledger
+as any other run, in a fresh sandbox with no tools. Only this stack's server gets
+`ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1`, and the stored credential is a dummy key. No
+new provider or API-key path exists.
+
+| Request | What happens |
+| --- | --- |
+| `model` | Must be a permitted one, or 400 before any run |
+| `system` and `developer` messages | `--system-prompt` for Claude, `developer_instructions` for Codex |
+| `response_format` `json_schema` | `--json-schema` for Claude, `--output-schema` for Codex: enforced by the CLI |
+| `response_format` `json_object` | Ignored and listed: the text is whatever the model wrote |
+| `stream` | The finished answer in one chunk, then usage. No first-token timing |
+| `stop` | Applied to the finished text. Tokens stay the CLI's |
+| `tools`, `functions`, `tool_choice`, tool messages | Refused with 400 `tool_calling_unsupported` |
+| `temperature`, `max_tokens` and the rest | Ignored and listed per call |
+
+`usage` is the CLI's terminal total, cache included, so it counts the CLI's own system
+prompt. A run with no totals gets no `usage` object. A guard stop or a rejected run is
+a 403, which orrery does not retry, so no retry can spend a run. Every call leaves a
+row in `target/real-llm/bridge.jsonl`, with the message digest that ties a stored
+model call back to its run, and a directory in `runs/bridge-*/`.
+
+`just reality evaluate` writes `target/real-llm/evaluation/<tag>/`. `just reality
+frameworks` writes `target/real-llm/frameworks/<tag>/` and accepts `--apps` and
+`--models`. An app that needs native tool calling is reported as not run on
+subscription models.
 
 ## Sandbox
 
