@@ -317,3 +317,14 @@ def test_models_lists_exactly_the_permitted_ones(server: bridge.Bridge) -> None:
 
 def test_the_server_listens_on_loopback_only(server: bridge.Bridge) -> None:
     assert server.server_address[0] == "127.0.0.1"
+
+
+def test_a_restarted_bridge_does_not_reuse_a_runs_directory(tmp_path: Path, cli: Cli) -> None:
+    budget = Budget(tmp_path / "state", tmp_path)
+    (budget.directory / "runs" / "bridge-t-0001").mkdir(parents=True)
+    (budget.directory / "runs" / "bridge-t-0002").mkdir()
+    restarted = bridge.Bridge(0, TOKEN, budget, "t", cli)
+    try:
+        assert next(restarted.sequence) == 3
+    finally:
+        restarted.server_close()

@@ -485,14 +485,16 @@ def expected_verdicts(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return verdicts
 
 
-def start_judge(api: Orrery, server: bridge.Bridge, state: dict[str, Any], model: str) -> str:
+def start_judge(
+    api: Orrery, server: bridge.Bridge, state: dict[str, Any], model: str, attempt: int = 1
+) -> str:
     """One credential, one judge and one backfilled rule in the job's own workspace."""
     workspace = state["workspace"]
     credential = api.post(
         workspace,
         "/provider-credentials",
         {
-            "name": "subscription-bridge",
+            "name": f"subscription-bridge-{attempt}",
             "base_url": server.url,
             "api_key": evaluation.DUMMY_KEY,
             "default_model": model,
@@ -502,7 +504,7 @@ def start_judge(api: Orrery, server: bridge.Bridge, state: dict[str, Any], model
         workspace,
         "/evaluators",
         {
-            "name": f"judge-{model}",
+            "name": f"judge-{model}-{attempt}",
             "kind": "llm_judge",
             "provider_credential_id": credential["id"],
             "feedback_keys": ["agent_finished"],
@@ -520,7 +522,7 @@ def start_judge(api: Orrery, server: bridge.Bridge, state: dict[str, Any], model
         workspace,
         "/evaluator-rules",
         {
-            "name": f"judge-{model}",
+            "name": f"judge-{model}-{attempt}",
             "evaluator_id": judge["id"],
             "target_kind": "project",
             "project_id": state["projects"]["langsmith_id"],
@@ -537,7 +539,20 @@ def start_judge(api: Orrery, server: bridge.Bridge, state: dict[str, Any], model
 
 
 def judge_stage(tag: str, api: Orrery, budget: Budget, cases: list[dict[str, Any]]) -> None:
-    """Every finished root of the LangSmith channel gets a real judge's score."""
+    """Every finished root of the LangSmith channel gets a real judge's score.
+
+    A job whose rows are in
+    `judge-partial.jsonl` is done; any other starts again under a new attempt's names,
+    because a restarted server cannot read the credential the last one encrypted.
+    """
+    home = COMPARE / tag
+    partial = home / "judge-partial.jsonl"
+    rows: list[dict[str, Any]] = []
+    if partial.exists():
+        rows = [json.loads(line) for line in partial.read_text(encoding="utf-8").splitlines()]
+    finished = {(row["scenario"], row["model"], row["repeat"]) for row in rows}
+    attempt = len(list(home.glob("judge-attempt-*"))) + 1
+    (home / f"judge-attempt-{attempt}").touch()
     states = []
     for item in cases:
         case = item["case"]
@@ -546,15 +561,17 @@ def judge_stage(tag: str, api: Orrery, budget: Budget, cases: list[dict[str, Any
             state = json.loads((directory / "capture.json").read_text(encoding="utf-8"))
             state["ledger"] = case["ledger"]
             state["closed"] = closed_roots(tag, item)
-            states.append(state)
+            job = state["job"]
+            if (job["scenario"], job["model"], job["repeat"]) not in finished:
+                states.append(state)
     left = [RUN_CAPS[HAIKU] - budget.used(HAIKU) - HAIKU_RESERVE]
-    rows: list[dict[str, Any]] = []
     server = bridge.Bridge(stack.BRIDGE_PORT, evaluation.DUMMY_KEY, budget, f"campaign-{tag}")
     with bridge.serving(server):
         waiting = []
         for state in states:
-            model = judge_of(state["job"], left, state["closed"])
-            waiting.append((state, model, start_judge(api, server, state, model)))
+            job = state["job"]
+            model = judge_of(job, left, state["closed"])
+            waiting.append((state, model, start_judge(api, server, state, model, attempt)))
         deadline = time.monotonic() + JUDGE_DEADLINE_S
         for state, model, rule in waiting:
             workspace = state["workspace"]
@@ -565,12 +582,13 @@ def judge_stage(tag: str, api: Orrery, budget: Budget, cases: list[dict[str, Any
                     break
                 time.sleep(3)
             expected = expected_verdicts(state)
+            found = []
             for job in jobs:
                 target = str((job.get("payload") or {}).get("run", {}).get("id"))
                 page = api.get(workspace, "/feedback", run_id=target, limit="100")
                 entries = [row for row in page["items"] if row["key"] == "agent_finished"]
                 truth_row = expected.get(target, {})
-                rows.append(
+                found.append(
                     {
                         **state["job"],
                         "judge": model,
@@ -582,26 +600,35 @@ def judge_stage(tag: str, api: Orrery, budget: Budget, cases: list[dict[str, Any
                         **truth_row,
                     }
                 )
-    (COMPARE / tag / "judge.json").write_text(
+            rows += found
+            with partial.open("a", encoding="utf-8") as kept:
+                for row in found:
+                    kept.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    (home / "judge.json").write_text(
         json.dumps(rows, indent=1, ensure_ascii=False, default=str) + "\n", encoding="utf-8"
     )
 
 
 def finish(tag: str, api: Orrery, budget: Budget) -> dict[str, Any]:
-    """Work that needs the whole campaign in the stack: jobs, judges, replay and the log."""
+    """Work that needs the whole campaign in the stack: jobs, judges, replay and the log.
+
+    Each stage's result is on disk when it ends, so a restart goes on from the next one.
+    """
     home = COMPARE / tag
     cases = load_cases(tag)
     for item in cases:
         item["closed_roots"] = closed_roots(tag, item)
     done: dict[str, Any] = {}
-    matrix.settle(api, cases, SETTLE_DEADLINE_S)
-    _save(home, cases)
+    if not all("jobs" in item["layers"].get("L12", {}) for item in cases):
+        matrix.settle(api, cases, SETTLE_DEADLINE_S, home / "settle-rules.json")
+        _save(home, cases)
     done["settled"] = iso(time.time_ns() // 1000)
     if not (home / "judge.json").exists():
         judge_stage(tag, api, budget, cases)
     done["judged"] = iso(time.time_ns() // 1000)
-    matrix.replay_check(api, cases, REPLAY_READERS, DETAIL_LIMIT)
-    _save(home, cases)
+    if not all("replay" in item["layers"].get("L14", {}) for item in cases):
+        matrix.replay_check(api, cases, REPLAY_READERS, DETAIL_LIMIT, home / "replay-summary.json")
+        _save(home, cases)
     done["replayed"] = iso(time.time_ns() // 1000)
     matrix.log_check(cases, stack.DIRECTORY / "server.log")
     _save(home, cases)

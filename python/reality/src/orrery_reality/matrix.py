@@ -218,11 +218,28 @@ def all_jobs(api: Orrery, workspace: str, rule_id: str) -> list[dict[str, Any]]:
         params["cursor"] = page["next_cursor"]
 
 
+def probe_rules(api: Orrery, cases: list[dict[str, Any]], kept: Path | None) -> dict[str, str]:
+    """One rule per case. `kept` names them on disk, so a restart does not make them twice."""
+    rules: dict[str, str] = {}
+    if kept is not None and kept.exists():
+        rules = json.loads(kept.read_text(encoding="utf-8"))
+    for item in cases:
+        label = item["case"]["label"]
+        if label not in rules:
+            rules[label] = probe_rule(api, item["case"])
+            if kept is not None:
+                kept.write_text(json.dumps(rules, indent=1) + "\n", encoding="utf-8")
+    return rules
+
+
 def settle(
-    api: Orrery, cases: list[dict[str, Any]], deadline_s: float = JOB_DEADLINE_SECONDS
+    api: Orrery,
+    cases: list[dict[str, Any]],
+    deadline_s: float = JOB_DEADLINE_SECONDS,
+    kept_rules: Path | None = None,
 ) -> None:
     """L11 and L12, once every job has had the time it needs."""
-    rules = {item["case"]["label"]: probe_rule(api, item["case"]) for item in cases}
+    rules = probe_rules(api, cases, kept_rules)
     deadline = time.monotonic() + deadline_s
     pending = list(cases)
     while pending and time.monotonic() < deadline:
@@ -271,6 +288,7 @@ def replay_check(
     cases: list[dict[str, Any]],
     parallel: int = 1,
     detail_limit: int | None = None,
+    summary: Path = COMPARE / "replay-summary.json",
 ) -> None:
     """L14: rebuild every case from the archive and read it back through a second server."""
     workspaces = sorted({item["case"]["workspace"] for item in cases})
@@ -309,7 +327,7 @@ def replay_check(
                 list(pool.map(check, cases))
         finally:
             reader.close()
-    (COMPARE / "replay-summary.json").write_text(json.dumps(result, indent=1) + "\n")
+    summary.write_text(json.dumps(result, indent=1) + "\n")
 
 
 def log_lines(path: Path) -> list[dict[str, Any]]:

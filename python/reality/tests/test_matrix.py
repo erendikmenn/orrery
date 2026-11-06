@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from orrery_oracle_live.drivers import Operation, langsmith
 
 from orrery_oracle.ledger import answer_record, encode, request_record
@@ -76,3 +77,21 @@ def test_log_check_counts_only_the_lines_of_a_case(tmp_path: Path) -> None:
         "drops_logged": 1,
         "payload_text_in_logs": 1,
     }
+
+
+def test_a_rule_made_before_a_restart_is_not_made_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[str] = []
+
+    def probe(_: Any, case: dict[str, Any]) -> str:
+        made.append(case["label"])
+        return "rule-" + case["label"]
+
+    monkeypatch.setattr(matrix, "probe_rule", probe)
+    kept = tmp_path / "rules.json"
+    cases = [{"case": {"label": "a"}}, {"case": {"label": "b"}}]
+    assert matrix.probe_rules(None, cases[:1], kept) == {"a": "rule-a"}  # type: ignore[arg-type]
+    rules = matrix.probe_rules(None, cases, kept)  # type: ignore[arg-type]
+    assert rules == {"a": "rule-a", "b": "rule-b"}
+    assert made == ["a", "b"]

@@ -217,7 +217,9 @@ class Bridge(ThreadingHTTPServer):
         self.runner = runner
         self.timeout_s = timeout_s
         self.slots = threading.BoundedSemaphore(PARALLEL_RUNS)
-        self.sequence = itertools.count(1)
+        # A restart goes on from the runs that exist: a run's directory is never reused.
+        made = sum(1 for _ in (budget.directory / "runs").glob(f"bridge-{label}-*"))
+        self.sequence = itertools.count(made + 1)
         self.outages = 0  # The next requests answer 503, as a provider outage would.
         self.ledger_path: Path = budget.directory / "bridge.jsonl"
         self.ledger_lock = threading.Lock()

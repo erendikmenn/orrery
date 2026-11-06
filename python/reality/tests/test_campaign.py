@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from orrery_reality import campaign
-from orrery_reality.budget import HAIKU, LUNA, TERRA
+from orrery_reality.budget import HAIKU, LUNA, TERRA, Budget
 from orrery_reality.twin import IMPROVED_TWINS
 
 
@@ -116,3 +116,44 @@ def test_improving_again_forgets_what_the_emptied_stack_lost(
         (stale / f"ledger-{twin.channel}.jsonl").write_text("{}\n")
     campaign.improve("t", None)  # type: ignore[arg-type]
     assert calls[: len(IMPROVED_TWINS)] == ["new"] * len(IMPROVED_TWINS)
+
+
+def finished_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A campaign whose stages are recorded, with stack calls that only say they happened."""
+    home = tmp_path / "t"
+    (home / "cases").mkdir(parents=True)
+    (home / "states").mkdir()
+    (home / "capture-index.json").write_text(json.dumps({"tag": "t"}))
+    root = {"native": {"parent_run_id": None, "end_time": "t"}}
+    (home / "states/a.json").write_text(json.dumps({"runs": {"a": root}}))
+    item = {
+        "case": {"label": "a", "kind": "mock"},
+        "layers": {"L12": {"jobs": {}}, "L14": {"replay": {}}},
+    }
+    (home / "cases/a.json").write_text(json.dumps(item))
+    monkeypatch.setattr(campaign, "COMPARE", tmp_path)
+    monkeypatch.setattr(campaign.pipeline, "revision", lambda: "head")
+    calls: list[str] = []
+    monkeypatch.setattr(campaign.matrix, "settle", lambda *_: calls.append("settle"))
+    monkeypatch.setattr(campaign.matrix, "replay_check", lambda *_: calls.append("replay"))
+    monkeypatch.setattr(campaign.matrix, "log_check", lambda *_: calls.append("logs"))
+    monkeypatch.setattr(campaign, "judge_stage", lambda *_: calls.append("judges"))
+    return calls
+
+
+def test_a_finish_goes_on_from_the_stage_it_stopped_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = finished_stages(tmp_path, monkeypatch)
+    (tmp_path / "t/judge.json").write_text("[]")
+    campaign.finish("t", None, Budget(tmp_path, tmp_path))  # type: ignore[arg-type]
+    assert calls == ["logs"]
+
+
+def test_a_stage_with_no_result_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = finished_stages(tmp_path, monkeypatch)
+    item = json.loads((tmp_path / "t/cases/a.json").read_text())
+    item["layers"] = {}
+    (tmp_path / "t/cases/a.json").write_text(json.dumps(item))
+    campaign.finish("t", None, Budget(tmp_path, tmp_path))  # type: ignore[arg-type]
+    assert calls == ["settle", "judges", "replay", "logs"]
