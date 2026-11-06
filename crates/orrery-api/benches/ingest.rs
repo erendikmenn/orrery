@@ -148,6 +148,8 @@ struct Scenario {
     traces: usize,
     /// Feedback parts per multipart request, instead of traces.
     feedback: usize,
+    /// Payloads are arrays of numbers instead of text.
+    numbers: bool,
     /// Characters of text in each run's inputs and in its outputs.
     payload: usize,
     concurrency: usize,
@@ -192,6 +194,21 @@ fn single_body(rng: &mut Rng, scenario: Scenario) -> Body {
         decoded_bytes: bytes.len(),
         compressed: Bytes::from(bytes),
     }
+}
+
+/// A payload of about `bytes` bytes: the messages of a request, or an array
+/// of integers and fractions, as metrics and embeddings send.
+fn payload(rng: &mut Rng, scenario: Scenario, bytes: usize) -> serde_json::Value {
+    if !scenario.numbers {
+        return json!({"messages": [{"role": "user", "content": rng.text(bytes)}]});
+    }
+    let mut text = String::from("{\"values\":[0");
+    while text.len() < bytes {
+        let n = rng.next() % 1_000_000;
+        text.push_str(&format!(",{n},0.{n:06}"));
+    }
+    text.push_str("]}");
+    orrery_core::json::parse(&text).unwrap()
 }
 
 /// A multipart request of `entries` feedback parts on runs of no stored
@@ -250,7 +267,7 @@ fn body(rng: &mut Rng, scenario: Scenario) -> Body {
                 .json(&format!("post.{id}"), &main)
                 .json(
                     &format!("post.{id}.inputs"),
-                    &json!({"messages": [{"role": "user", "content": rng.text(scenario.payload)}]}),
+                    &payload(rng, scenario, scenario.payload),
                 )
                 .json(
                     &format!("post.{id}.extra"),
@@ -459,6 +476,7 @@ fn main() {
             name: "small payloads (0.5 KB text per field)",
             traces: 25,
             feedback: 0,
+            numbers: false,
             payload: 512,
             concurrency: c,
             requests: c * per_client,
@@ -479,6 +497,7 @@ fn main() {
             name,
             traces: 5,
             feedback: 0,
+            numbers: false,
             payload,
             concurrency: large,
             requests: large * per_client,
@@ -490,11 +509,23 @@ fn main() {
             name: "single operations (POST /runs, 0.5 KB inputs)",
             traces: 0,
             feedback: 0,
+            numbers: false,
             payload: 512,
             concurrency: clients,
             requests: clients * per_client,
         });
     }
+
+    // Numbers cost the parser more per byte than text does.
+    scenarios.push(Scenario {
+        name: "number-heavy payloads (multipart, 2 KB of numbers per payload)",
+        traces: 5,
+        feedback: 0,
+        numbers: true,
+        payload: 2_048,
+        concurrency: 16,
+        requests: 16 * per_client,
+    });
 
     // Under the documented 100,000 operations of a request, one at a time:
     // the largest must fit the commit deadline.
@@ -503,6 +534,7 @@ fn main() {
             name: "batched feedback (multipart)",
             traces: 0,
             feedback,
+            numbers: false,
             payload: 0,
             concurrency: 1,
             requests,
