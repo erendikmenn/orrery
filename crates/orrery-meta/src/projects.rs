@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::cursor::{Cursor, paginate};
 use crate::error::MetaError;
-use crate::json::object_without_nul;
+use crate::json::jsonb_object;
 use crate::rows::{optional_timestamp, timestamp};
 
 /// The name of the project every workspace starts with, where runs without
@@ -264,8 +264,13 @@ fn bind_filter<'q, O>(
     query: QueryAs<'q, Postgres, O, PgArguments>,
     scope: &WorkspaceScope,
     filter: &ProjectFilter,
-) -> QueryAs<'q, Postgres, O, PgArguments> {
-    query
+) -> Result<QueryAs<'q, Postgres, O, PgArguments>, MetaError> {
+    let metadata = filter
+        .metadata
+        .clone()
+        .map(|metadata| jsonb_object("metadata", metadata))
+        .transpose()?;
+    Ok(query
         .bind(scope.workspace_id().as_uuid())
         .bind(filter.kind.map(ProjectKind::as_str))
         .bind(filter.name_contains.clone())
@@ -278,12 +283,7 @@ fn bind_filter<'q, O>(
         )
         .bind(filter.name.clone())
         .bind(filter.reference_free)
-        .bind(
-            filter
-                .metadata
-                .clone()
-                .map(|metadata| Json(object_without_nul(metadata))),
-        )
+        .bind(metadata.map(Json)))
 }
 
 #[derive(sqlx::FromRow)]
@@ -414,7 +414,7 @@ impl<'a> Projects<'a> {
         .bind(&project.name)
         .bind(project.description.clone().map(crate::json::replace_nul))
         .bind(kind.as_str())
-        .bind(Json(object_without_nul(project.extra)))
+        .bind(Json(jsonb_object("extra", project.extra)?))
         .bind(dataset)
         .bind(version)
         .bind(project.start_time.map(Timestamp::to_datetime))
@@ -601,7 +601,7 @@ impl<'a> Projects<'a> {
              ORDER BY created_at DESC, id DESC \
              LIMIT $11"
         ));
-        let rows: Vec<ProjectRow> = bind_filter(query, scope, filter)
+        let rows: Vec<ProjectRow> = bind_filter(query, scope, filter)?
             .bind(after.map(|c| c.created_at.to_datetime()))
             .bind(after.map(|c| c.id))
             .bind(i64::from(limit) + 1)
@@ -635,7 +635,7 @@ impl<'a> Projects<'a> {
             project_filter!(),
             " ORDER BY created_at DESC, id DESC OFFSET $9 LIMIT $10"
         ));
-        let rows: Vec<ProjectRow> = bind_filter(query, scope, filter)
+        let rows: Vec<ProjectRow> = bind_filter(query, scope, filter)?
             .bind(i64::try_from(offset).unwrap_or(i64::MAX))
             .bind(i64::from(limit))
             .fetch_all(self.pool)
@@ -692,7 +692,12 @@ impl<'a> Projects<'a> {
         .bind(update.name)
         .bind(set_description)
         .bind(description)
-        .bind(update.extra.map(|extra| Json(object_without_nul(extra))))
+        .bind(
+            update
+                .extra
+                .map(|extra| jsonb_object("extra", extra).map(Json))
+                .transpose()?,
+        )
         .bind(set_end_time)
         .bind(end_time.map(Timestamp::to_datetime))
         .bind(set_ttl)
@@ -701,7 +706,8 @@ impl<'a> Projects<'a> {
         .bind(
             update
                 .metadata
-                .map(|metadata| Json(object_without_nul(metadata))),
+                .map(|metadata| jsonb_object("metadata", metadata).map(Json))
+                .transpose()?,
         )
         .bind(version_time.map(Timestamp::to_datetime))
         .bind(update.mark_ended)

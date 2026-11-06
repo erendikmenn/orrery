@@ -147,6 +147,10 @@ impl From<MetaError> for ApiError {
             MetaError::Invalid { .. } => {
                 Self::new(ErrorCode::InvalidRequest, "a value is out of range")
             }
+            MetaError::NumberOutOfRange { field } => Self::invalid(&ValidationError::new(
+                field,
+                "holds a number outside the range of a 64-bit float",
+            )),
             other => Self::dependency(other.error_code(), "metadata store", &other),
         }
     }

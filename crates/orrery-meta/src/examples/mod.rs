@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 use crate::cursor::{Cursor, paginate};
 use crate::error::MetaError;
-use crate::json::object_without_nul;
+use crate::json::jsonb_object;
 use crate::rows::timestamp;
 
 pub use write::{DatasetWrite, WriteError, WriteRejection, WrittenVersion};
@@ -483,8 +483,8 @@ type FilterBinds = (
     Option<Json<Map<String, Value>>>,
 );
 
-fn filter_binds(filter: &ExampleFilter) -> FilterBinds {
-    (
+fn filter_binds(filter: &ExampleFilter) -> Result<FilterBinds, MetaError> {
+    Ok((
         filter
             .ids
             .as_ref()
@@ -493,8 +493,9 @@ fn filter_binds(filter: &ExampleFilter) -> FilterBinds {
         filter
             .metadata
             .clone()
-            .map(|metadata| Json(object_without_nul(metadata))),
-    )
+            .map(|metadata| jsonb_object("metadata", metadata).map(Json))
+            .transpose()?,
+    ))
 }
 
 /// The examples repository.
@@ -680,7 +681,7 @@ impl<'a> Examples<'a> {
         filter: &ExampleFilter,
         paging: ExamplePaging<'_>,
     ) -> Result<Page<Example>, MetaError> {
-        let (ids, splits, metadata) = filter_binds(filter);
+        let (ids, splits, metadata) = filter_binds(filter)?;
         let by_metadata = metadata.is_some();
         let query = |kind: PageKind| {
             sqlx::query_as::<_, RevisionRow>(page_sql(latest, by_metadata, kind))
@@ -789,7 +790,7 @@ impl<'a> Examples<'a> {
         offset: u64,
         limit: u32,
     ) -> Result<Vec<Example>, MetaError> {
-        let (ids, splits, metadata) = filter_binds(filter);
+        let (ids, splits, metadata) = filter_binds(filter)?;
         let ids = ids.unwrap_or_default();
         if ids.is_empty() {
             return Ok(Vec::new());

@@ -38,6 +38,12 @@ pub enum MetaError {
         /// The violated constraint.
         constraint: Option<String>,
     },
+    /// A value for a `jsonb` column holds a number outside binary64.
+    #[error("{field} holds a number outside the range of a 64-bit float")]
+    NumberOutOfRange {
+        /// The field the value came in.
+        field: &'static str,
+    },
     /// A cursor that this store did not issue.
     #[error("invalid cursor")]
     InvalidCursor,
@@ -97,6 +103,11 @@ impl From<sqlx::Error> for MetaError {
                 return Self::Unavailable(err);
             }
             let constraint = db.constraint().map(str::to_owned);
+            // A value Postgres cannot hold (numeric_value_out_of_range) came
+            // from the client, whichever column it reached.
+            if db.code().as_deref() == Some("22003") {
+                return Self::Invalid { constraint };
+            }
             match db.kind() {
                 ErrorKind::UniqueViolation => return Self::Conflict { constraint },
                 ErrorKind::ForeignKeyViolation => return Self::MissingReference { constraint },
@@ -125,7 +136,9 @@ impl HasErrorCode for MetaError {
         match self {
             Self::Conflict { .. } => ErrorCode::Conflict,
             Self::MissingReference { .. } => ErrorCode::NotFound,
-            Self::Invalid { .. } | Self::InvalidCursor => ErrorCode::InvalidRequest,
+            Self::Invalid { .. } | Self::NumberOutOfRange { .. } | Self::InvalidCursor => {
+                ErrorCode::InvalidRequest
+            }
             Self::Unavailable(_) => ErrorCode::Unavailable,
             Self::InvalidUrl
             | Self::RandomUnavailable

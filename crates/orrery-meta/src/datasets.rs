@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::cursor::{Cursor, paginate};
 use crate::error::MetaError;
-use crate::json::{object_without_nul, without_nul};
+use crate::json::{jsonb_object, jsonb_value};
 use crate::rows::{optional_timestamp, timestamp};
 
 /// The unique index on live dataset names within a workspace.
@@ -236,8 +236,13 @@ fn bind_filter<'q, O>(
     query: QueryAs<'q, Postgres, O, PgArguments>,
     scope: &WorkspaceScope,
     filter: &DatasetFilter,
-) -> QueryAs<'q, Postgres, O, PgArguments> {
-    query
+) -> Result<QueryAs<'q, Postgres, O, PgArguments>, MetaError> {
+    let metadata = filter
+        .metadata
+        .clone()
+        .map(|metadata| jsonb_object("metadata", metadata))
+        .transpose()?;
+    Ok(query
         .bind(scope.workspace_id().as_uuid())
         .bind(
             filter
@@ -248,17 +253,14 @@ fn bind_filter<'q, O>(
         .bind(filter.name.clone())
         .bind(filter.name_contains.clone())
         .bind(filter.data_type.map(DataType::as_str))
-        .bind(
-            filter
-                .metadata
-                .clone()
-                .map(|metadata| Json(object_without_nul(metadata))),
-        )
+        .bind(metadata.map(Json)))
 }
 
-/// A JSON value for a `jsonb` column, NUL characters replaced.
-fn jsonb(value: Option<Value>) -> Option<Json<Value>> {
-    value.map(|value| Json(without_nul(value)))
+/// `field` of a dataset as its `jsonb` column stores it.
+fn jsonb(field: &'static str, value: Option<Value>) -> Result<Option<Json<Value>>, MetaError> {
+    value
+        .map(|value| jsonb_value(field, value).map(Json))
+        .transpose()
 }
 
 /// A merge-patch field as two bind values: whether to write the column,
@@ -357,10 +359,10 @@ impl<'a> Datasets<'a> {
         .bind(&dataset.name)
         .bind(dataset.description.map(crate::json::replace_nul))
         .bind(dataset.data_type.as_str())
-        .bind(jsonb(dataset.inputs_schema))
-        .bind(jsonb(dataset.outputs_schema))
-        .bind(jsonb(dataset.transformations))
-        .bind(Json(object_without_nul(dataset.metadata)))
+        .bind(jsonb("inputs_schema", dataset.inputs_schema)?)
+        .bind(jsonb("outputs_schema", dataset.outputs_schema)?)
+        .bind(jsonb("transformations", dataset.transformations)?)
+        .bind(Json(jsonb_object("metadata", dataset.metadata)?))
         .fetch_one(self.pool)
         .await?;
         row.try_into()
@@ -404,7 +406,7 @@ impl<'a> Datasets<'a> {
             " AND ($7::timestamptz IS NULL OR (d.created_at, d.id) < ($7, $8)) \
              ORDER BY d.created_at DESC, d.id DESC LIMIT $9"
         ));
-        let rows: Vec<DatasetRow> = bind_filter(query, scope, filter)
+        let rows: Vec<DatasetRow> = bind_filter(query, scope, filter)?
             .bind(after.map(|c| c.created_at.to_datetime()))
             .bind(after.map(|c| c.id))
             .bind(i64::from(limit) + 1)
@@ -438,7 +440,7 @@ impl<'a> Datasets<'a> {
             dataset_filter!(),
             " ORDER BY d.created_at DESC, d.id DESC OFFSET $7 LIMIT $8"
         ));
-        let rows: Vec<DatasetRow> = bind_filter(query, scope, filter)
+        let rows: Vec<DatasetRow> = bind_filter(query, scope, filter)?
             .bind(i64::try_from(offset).unwrap_or(i64::MAX))
             .bind(i64::from(limit))
             .fetch_all(self.pool)
@@ -519,13 +521,14 @@ impl<'a> Datasets<'a> {
         .bind(set_description)
         .bind(description)
         .bind(set_inputs)
-        .bind(jsonb(inputs_schema))
+        .bind(jsonb("inputs_schema", inputs_schema)?)
         .bind(set_outputs)
-        .bind(jsonb(outputs_schema))
+        .bind(jsonb("outputs_schema", outputs_schema)?)
         .bind(
             update
                 .metadata
-                .map(|metadata| Json(object_without_nul(metadata))),
+                .map(|metadata| jsonb_object("metadata", metadata).map(Json))
+                .transpose()?,
         )
         .fetch_optional(self.pool)
         .await?;
@@ -799,6 +802,6 @@ mod tests {
         assert_eq!(patch_columns::<u8>(Patch::Unchanged), (false, None));
         assert_eq!(patch_columns::<u8>(Patch::Clear), (true, None));
         assert_eq!(patch_columns(Patch::Set(1_u8)), (true, Some(1)));
-        assert_eq!(jsonb(None), None);
+        assert_eq!(jsonb("metadata", None).unwrap(), None);
     }
 }

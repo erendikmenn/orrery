@@ -98,6 +98,30 @@ pub fn parse_with(text: &str, policy: NumberPolicy) -> Result<Value, ParseError>
     parser::Parser::new(text, policy).document()
 }
 
+/// `value` with every number as an integer or binary64 float, the way a
+/// parse with [`NumberPolicy::Legacy`] reads it: for stores that hold
+/// structural JSON, not lexical payloads (ADR 0024). `None` when a number
+/// does not fit binary64 (`1e400`). What comes back is short whatever the
+/// source token: `1e-200000` becomes `0.0`, so a store that expands exponents
+/// (Postgres `numeric`) cannot turn a few bytes into megabytes.
+pub fn binary64_numbers(value: Value) -> Option<Value> {
+    Some(match value {
+        Value::Number(number) => parse_with(number.as_str(), NumberPolicy::Legacy).ok()?,
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(binary64_numbers)
+                .collect::<Option<_>>()?,
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| Some((key, binary64_numbers(value)?)))
+                .collect::<Option<_>>()?,
+        ),
+        other => other,
+    })
+}
+
 /// A schema-typed object payload, decoded from its original token stream.
 /// Using `RawValue` here also avoids interpreting customer keys as serde's
 /// private number representation during a second Value deserialization.
@@ -240,6 +264,18 @@ mod tests {
         );
         assert!(parse_with("1e400", NumberPolicy::Legacy).is_err());
         assert_eq!(parse(input).unwrap().to_string(), input);
+    }
+
+    #[test]
+    fn binary64_numbers_bound_what_a_structural_store_receives() {
+        let value = parse(r#"{"a":[1E+003,1e-200000],"b":-0,"c":18446744073709551617,"d":7}"#);
+        assert_eq!(
+            binary64_numbers(value.unwrap()).unwrap().to_string(),
+            r#"{"a":[1000.0,0.0],"b":-0.0,"c":1.8446744073709552e+19,"d":7}"#
+        );
+        for out_of_range in ["1e400", "-1e400", "1e999999", r#"[{"x":[1e309]}]"#] {
+            assert_eq!(binary64_numbers(parse(out_of_range).unwrap()), None);
+        }
     }
 
     #[test]

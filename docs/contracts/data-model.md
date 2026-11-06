@@ -216,7 +216,11 @@ queries), **D** = `trace_runs` (trace and run detail).
   Infinity tokens are rejected. This is structural canonicalization, not
   numeric equivalence. Schema-typed timestamps, counts, prices and OTLP numeric
   attributes retain their own conversion rules. Postgres jsonb metadata is
-  structural JSON, not a lexical payload store. See [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
+  structural JSON, not a lexical payload store: its numbers are integers or
+  binary64 floats (`1e-200000` reads back `0.0`, integers past UInt64 are
+  rounded), and a number outside binary64 such as `1e400` refuses the write
+  or filter, naming the field. Postgres `numeric` would expand it to digits or
+  reject it. See [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
 - In the source lists above, "first present" and "the first of" pass over a
   source whose value is `null` or an empty string: it counts as absent.
 - The raw OTel attribute map is always kept in `attributes`, whatever the

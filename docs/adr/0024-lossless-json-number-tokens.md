@@ -17,7 +17,10 @@ This includes signed zero, fractional trailing zeroes, exponent case/sign/digits
 and integers outside UInt64. NaN and Infinity tokens are not JSON and are rejected.
 Schema-typed times, usage counts, prices and OTLP numeric attributes retain their
 own conversion rules; an OTLP string carrying JSON uses the payload policy.
-Postgres jsonb metadata remains structural JSON, not a lexical payload store.
+Postgres jsonb metadata remains structural JSON, not a lexical payload store:
+the metadata store converts its numbers to integers or binary64 and refuses those
+outside binary64, since `numeric` turns an exponent into that many digits on every
+read and rejects the largest ones.
 
 Use lossless number storage and a bounded structural parser that retains source
 number slices. Strings still use the JSON library's escape validation; ingest's
