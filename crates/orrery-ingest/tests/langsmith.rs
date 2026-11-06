@@ -889,6 +889,74 @@ async fn oversized_and_unreadable_bodies_fail_as_a_whole() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_request_stops_waiting_for_its_writes_at_the_commit_deadline() {
+    use orrery_blob::{ArchiveConfig, ArchiveWriter};
+    use orrery_core::error::{ErrorCode, HasErrorCode as _};
+    use orrery_storage::WriterConfig;
+    use orrery_storage::testing::TestClickHouse;
+
+    let ch = TestClickHouse::with_writer(WriterConfig::default()).await;
+    let pg = orrery_meta::testing::TestDatabase::create().await;
+    let tenant = pg.meta.ensure_local_tenant().await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope = tenant.workspace.scope();
+    let blob = orrery_blob::BlobStore::in_memory();
+    // An archive whose group commit stays silent for far longer than the test.
+    let archive = std::sync::Arc::new(ArchiveWriter::start(
+        blob.clone(),
+        ArchiveConfig {
+            flush_interval: Duration::from_secs(600),
+            ..ArchiveConfig::default()
+        },
+    ));
+    let deadline = Duration::from_millis(200);
+    let ingest = orrery_ingest::Ingest::start(
+        orrery_ingest::IngestStores {
+            storage: std::sync::Arc::new(ch.storage.clone()),
+            meta: pg.meta.clone(),
+            blob,
+            archive: std::sync::Arc::clone(&archive),
+        },
+        IngestConfig {
+            commit_deadline: deadline,
+            ..IngestConfig::default()
+        },
+    );
+    let create = json!({"post": [{
+        "id": RunId::new_v7().to_string(),
+        "start_time": rfc(now_minus(1)),
+        "name": "silent",
+    }]});
+    let started = std::time::Instant::now();
+    let error = ingest
+        .batch(
+            orrery_ingest::RequestInfo {
+                scope,
+                job_trace: None,
+                path: "/langsmith/runs/batch",
+                content_type: None,
+                content_encoding: None,
+                content_length: None,
+            },
+            chunked(&bytes(&create)),
+        )
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() >= deadline, "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(error.error_code(), ErrorCode::Unavailable, "{error}");
+    ingest.shutdown().await;
+    archive.shutdown().await;
+    ch.drop().await;
+    pg.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn single_operations_do_not_wait_for_the_group_commits() {
     use orrery_blob::{ArchiveConfig, ArchiveWriter};
     use orrery_storage::WriterConfig;

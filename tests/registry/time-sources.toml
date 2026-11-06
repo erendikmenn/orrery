@@ -605,14 +605,14 @@ criterion_ids = ["ING-055", "ING-040", "CST-010"]
 controls = "Ingest defaults: budget wait5s, age400d/lead24h, project TTL60s, deferred tick250ms, price poll30s; receive stamps wall time and UUIDv7."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. IngestConfig exposes durations. Replay supplies archived received_at/seq/request_id; it does not advance receive clock."
 sites = [
-  { function = "default", line = 129, code = "buffer_wait: Duration::from_secs(5)," },
-  { function = "default", line = 131, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
-  { function = "default", line = 132, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
-  { function = "default", line = 134, code = "project_cache_ttl: Duration::from_secs(60)," },
-  { function = "default", line = 136, code = "deferred_interval: Duration::from_millis(250)," },
-  { function = "default", line = 137, code = "price_refresh_interval: Duration::from_secs(30)," },
-  { function = "receive", line = 444, code = "let request_id = RequestId::new_v7();" },
-  { function = "receive", line = 456, code = "received_at: Timestamp::now()," },
+  { function = "default", line = 132, code = "buffer_wait: Duration::from_secs(5)," },
+  { function = "default", line = 134, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
+  { function = "default", line = 135, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
+  { function = "default", line = 137, code = "project_cache_ttl: Duration::from_secs(60)," },
+  { function = "default", line = 139, code = "deferred_interval: Duration::from_millis(250)," },
+  { function = "default", line = 140, code = "price_refresh_interval: Duration::from_secs(30)," },
+  { function = "receive", line = 448, code = "let request_id = RequestId::new_v7();" },
+  { function = "receive", line = 460, code = "received_at: Timestamp::now()," },
 ]
 
 [[source]]

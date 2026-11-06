@@ -450,7 +450,14 @@ impl Inner {
         outcome.feedback = feedback.len();
 
         let record = (!request.replay).then(|| archive_record(&request, seq, rejected_feedback));
-        Box::pin(self.write(record, batch, feedback)).await?;
+        // Dropping the wait leaves the group commits running, as a client
+        // that disconnects does; the answer says nothing was acknowledged.
+        tokio::time::timeout(
+            self.config.commit_deadline,
+            Box::pin(self.write(record, batch, feedback)),
+        )
+        .await
+        .map_err(|_| IngestError::Unavailable("a store"))??;
         drop(request);
 
         for (run_id, entry) in cached {
