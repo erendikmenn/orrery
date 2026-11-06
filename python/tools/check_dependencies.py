@@ -1,4 +1,4 @@
-"""Reject the forbidden provider dependency in every source dependency declaration."""
+"""Reject the forbidden provider dependency in every dependency and deployment declaration."""
 
 from __future__ import annotations
 
@@ -23,10 +23,24 @@ MANIFESTS = {
 }
 
 
+def is_deployment_file(path: Path) -> bool:
+    """Container images and the Compose or Kubernetes files that name them."""
+    name = path.name.lower()
+    return (
+        name == "dockerfile"
+        or name.startswith("dockerfile.")
+        or name.endswith((".dockerfile", ".containerfile"))
+        or name == "containerfile"
+        or (name.startswith(("docker-compose", "compose")) and path.suffix in (".yml", ".yaml"))
+        or ("deploy" in path.parts and path.suffix in (".yml", ".yaml"))
+    )
+
+
 def is_dependency_file(path: Path) -> bool:
     name = path.name.lower()
     return (
         name in MANIFESTS
+        or is_deployment_file(path)
         or name.endswith((".lock", ".lockb", "-lock.yaml", "-lock.yml", "-lock.json"))
         or (name.startswith(("requirements", "constraints")) and path.suffix in (".txt", ".in"))
         or ("requirements" in path.parts and path.suffix in (".txt", ".in"))
@@ -66,7 +80,9 @@ def check(repo: Path) -> int:
             failures += 1
     if checked == 0:
         raise ValueError("no source dependency files found")
-    print(f"dependencies: {checked} source manifests/lockfiles checked, {failures} violation(s)")
+    print(
+        f"dependencies: {checked} manifests/lockfiles/deployments checked, {failures} violation(s)"
+    )
     return int(bool(failures))
 
 

@@ -124,9 +124,6 @@ def test_acceptance_sdk_pins_and_frozen_lockfile_refuse_an_unreviewed_upgrade(
 
 
 @pytest.mark.parametrize("filename", ["Dockerfile", "deploy/docker-compose.yml"])
-@pytest.mark.xfail(
-    strict=True, reason="B2-GOV-001 / GOV-002: dependency guard ignores deployment images"
-)
 def test_acceptance_dependency_guard_refuses_forbidden_deployment_image(
     tmp_path: Path, filename: str
 ) -> None:
