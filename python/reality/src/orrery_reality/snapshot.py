@@ -7,6 +7,7 @@ and nothing a producer sent is ever in that list.
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from uuid import UUID
 
@@ -29,6 +30,7 @@ VOLATILE = frozenset(
 )
 OFFLOADABLE = ("inputs", "outputs", "error", "events", "extra", "serialized")
 MARGIN_US = 1_000_000
+READERS = 12
 
 
 def canonical(value: Any, workspace: str) -> Any:
@@ -93,20 +95,24 @@ def take(
     """One project through every public read, offloaded payloads included."""
     window = {"from": iso(first_us - MARGIN_US), "to": iso(last_us + MARGIN_US)}
     listed = api.all_runs(workspace, project_id, window["from"], window["to"])
-    runs: dict[str, Any] = {}
-    for item in sorted(listed, key=lambda run: str(run["id"])):
-        run_id = str(item["id"])
+
+    def whole(run_id: str) -> dict[str, Any]:
         native = api.run(workspace, run_id)
         payloads = {
             field: api.payload(workspace, run_id, field)
             for field in OFFLOADABLE
             if isinstance(native.get(field), dict) and native[field].get("offloaded")
         }
-        runs[run_id] = {
+        return {
             "native": native,
             "langsmith": api.langsmith_run(workspace, run_id),
             "payloads": payloads,
         }
+
+    # A Codex run stores about 1,900 spans; one read at a time takes minutes.
+    ids = sorted(str(item["id"]) for item in listed)
+    with ThreadPoolExecutor(max_workers=READERS) as pool:
+        runs = dict(zip(ids, pool.map(whole, ids), strict=True))
     stats = api.get(
         workspace,
         f"/projects/{project_id}/stats",
