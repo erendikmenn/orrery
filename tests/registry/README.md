@@ -41,22 +41,21 @@ and `existing_coverage.priorities`.
 
 | Measure | Result |
 | --- | --- |
-| Named scenarios | 180: 170 exercised, 9 partly, 1 not exercised |
+| Named scenarios | 180: 168 exercised, 11 partly, 1 not exercised |
 | P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
 ```sh
 just registry
-grep -A1 '^## Named scenarios' -- target/registry/summary.md
+grep -A2 '^## Named scenarios' -- target/registry/summary.md
 grep '^| P0 ' target/registry/summary.md
 ```
 
 These count assertion presence and a reviewed reading, not passing runs. Of the
-173 exercised scenarios, 139 rest on a static reading of test bodies, which is
-an upper figure, and 34 name their tests in [scenarios.jsonl](scenarios.jsonl).
-Nine of them need a provider key and skip without one; three run only in the
-heavy lane; three are evidenced by the oracle CLI alone. A scenario marked
-partly says in `missing` what it lacks.
+168 exercised scenarios, 139 rest on a static reading of test bodies, which is
+an upper figure, and the rest name their tests in
+[scenarios.jsonl](scenarios.jsonl). A scenario marked partly says in `missing`
+what it lacks.
 
 ## Import inventory
 

@@ -72,7 +72,7 @@
 {"basis":"reading","id":"JB-11","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"JB-12","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"test","id":"LS-01","missing":"L2: the zstd encoding is asserted on the wire; the archive record of the request is not read","tests":["pytest:e2e/tests/test_sdk_wire.py::test_ls01_a_three_level_trace_travels_as_zstd_multipart_and_rolls_up"],"verdict":"partly"}
-{"basis":"test","id":"LS-02","missing":"","tests":["pytest:e2e/tests/test_sdk_wire.py::test_ls02_a_refused_multipart_is_repeated_as_a_batch_and_nothing_is_lost"],"verdict":"exercised"}
+{"basis":"test","id":"LS-02","missing":"the running client returns to multipart after the fallback, so 'for the client's life' does not hold on the wire (langsmith 0.14.13); that batch ops are numbered posts first is not asserted","tests":["pytest:e2e/tests/test_sdk_wire.py::test_ls02_a_refused_multipart_is_repeated_as_a_batch_and_nothing_is_lost"],"verdict":"partly"}
 {"basis":"reading","id":"LS-03","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"LS-04","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"LS-05","missing":"","tests":[],"verdict":"exercised"}
@@ -153,7 +153,7 @@
 {"basis":"reading","id":"RL-09","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"RL-10","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"RL-11","missing":"","tests":[],"verdict":"exercised"}
-{"basis":"test","id":"RL-12","missing":"","tests":["pytest:security/test_process_scenarios.py::test_rl12_killing_the_scheduler_leader_loses_and_doubles_no_rule_job"],"verdict":"exercised"}
+{"basis":"test","id":"RL-12","missing":"both workers die in turn around ticks, so a leader is killed, but the test does not identify it or time the kill inside a tick, and runs 1 ingest and 2 workers rather than T3","tests":["pytest:security/test_process_scenarios.py::test_rl12_killing_the_scheduler_leader_loses_and_doubles_no_rule_job"],"verdict":"partly"}
 {"basis":"reading","id":"RL-13","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"RL-14","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"RN-01","missing":"","tests":[],"verdict":"exercised"}
