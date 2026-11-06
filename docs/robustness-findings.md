@@ -1,7 +1,62 @@
-# Robustness findings (2026-10-29)
+# Robustness findings
 
 Product code is unchanged in this lane. These are observations for coordinator
-review, not fixes or a claim that the full campaign has passed.
+review, not fixes or a claim that the full campaign has passed. Runs took place
+on 2026-10-29 and, for the closing run below, 2026-11-05 and 2026-11-06.
+
+## Closing run
+
+All 14 executable catalog scenarios ran on revision `637288f`, one stack at a
+time: **25 valid runs and 7,643 acknowledged operations**. Every acknowledged
+operation passed the archive, field and read-back audit, and every replay digest
+matched. With the 2026-10-29 runs, all 14 scenarios have three seeds: 64 valid
+runs, 20,317 acknowledged operations, **zero acknowledged writes lost**. Older
+runs used earlier harness revisions; each row of
+[the results](robustness-results.jsonl) names its revision and evidence digests.
+Regenerate that file with `tools/export_robustness.py`.
+
+| Scenario | Seed | Run | 202 | 503 | 500 | No response | First canary (s) | Result |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| C-CH-01 | 1 | `20261105T204645Z-0e8c6d24` | 190 | 310 | 0 | 0 | 3.99 | passed |
+| C-CH-02 | 1 | `20261105T204952Z-ef8eb724` | 393 | 32 | 0 | 0 | 0.84 | passed |
+| C-CH-02 | 2 | `20261106T075742Z-88024d39` | 393 | 32 | 0 | 0 | 1.18 | passed, read hang |
+| C-CH-02 | 3 | `20261106T074938Z-9797595b` | 393 | 32 | 0 | 0 | 0.80 | passed |
+| C-CH-03 | 1 | `20261105T205343Z-cd8e9a23` | 212 | 13 | 0 | 0 | 4.94 | passed |
+| C-CH-04 | 1 | `20261105T205611Z-88ec1660` | 777 | 23 | 0 | 0 | 3.96 | passed |
+| C-CH-09 | 1 | `20261105T210309Z-de90e997` | 300 | 0 | 0 | 0 | 5.16 | passed |
+| C-CH-10 | 1 | `20261105T210610Z-49bfeed5` | 198 | 102 | 0 | 0 | 5.16 | passed |
+| C-CH-10 | 3 | `20261105T202155Z-de1f911a` | 198 | 102 | 0 | 0 | 4.83 | passed |
+| C-CH-11 | 1 | `20261105T210855Z-96762ad7` | 393 | 32 | 0 | 0 | 1.32 | passed, read hang |
+| C-CH-11 | 2 | `20261106T074536Z-77ffed03` | 393 | 32 | 0 | 0 | 1.20 | passed, read hang |
+| C-CH-11 | 3 | `20261106T075341Z-97babb72` | 393 | 32 | 0 | 0 | 1.19 | passed, read hang |
+| C-OR-03 | 1 | `20261105T211901Z-1ade7f98` | 198 | 0 | 0 | 27 | 4.93 | passed |
+| C-OR-04 | 1 | `20261105T201506Z-02538916` | 190 | 7 | 0 | 28 | 3.48 | passed |
+| C-OR-04 | 2 | `20261105T201737Z-fbb55584` | 141 | 7 | 0 | 77 | 3.63 | passed |
+| C-OR-04 | 3 | `20261105T201946Z-d6cb19a8` | 139 | 9 | 0 | 77 | 3.52 | passed |
+| C-OR-09 | 1 | `20261105T212132Z-b0403473` | 300 | 0 | 0 | 0 | 5.20 | passed |
+| C-PG-01 | 1 | `20261105T202427Z-958a0f76` | 197 | 244 | 59 | 0 | 5.29 | finding |
+| C-PG-01 | 2 | `20261105T202730Z-f805ef62` | 198 | 227 | 75 | 0 | 5.41 | finding |
+| C-PG-01 | 3 | `20261105T203049Z-bab32efa` | 222 | 228 | 50 | 0 | 5.09 | finding |
+| C-PG-02 | 1 | `20261105T211245Z-111f2262` | 292 | 58 | 0 | 0 | 0.89 | passed |
+| C-S3-01 | 1 | `20261105T203419Z-d9b4e4f4` | 401 | 99 | 0 | 0 | 5.24 | passed |
+| C-S3-01 | 2 | `20261105T203822Z-4db811e8` | 404 | 96 | 0 | 0 | 5.88 | passed |
+| C-S3-01 | 3 | `20261105T204227Z-27b831ca` | 428 | 72 | 0 | 0 | 1.12 | passed |
+| C-S3-02 | 1 | `20261105T211600Z-bfd0ab07` | 300 | 0 | 0 | 0 | 5.17 | passed |
+
+"No response" counts refused connections while ingest was down, which C-OR-03
+and C-OR-04 allow. Each took at most 1.8 ms in the closing C-OR-04 runs; none was
+an in-flight request cut off. C-OR-04 completed the stop in at most 11.4 s,
+inside its 25-second bound. The runner does not check the shutdown log lines
+these two scenarios also specify. "Passed" means the runner's gates held; the
+read hang below is a contract violation those gates do not count.
+
+Run `20261105T212448Z-9900c2e8` (C-CH-02 seed 2) is **void**. The Mac's battery
+ran out at 00:25:03 local time, five seconds after load began, and it hibernated
+until 10:42:15 with ClickHouse paused. The export marks that run as having no
+valid verdict, and `20261106T075742Z-88024d39` replaces it.
+
+Other Compose stacks were running during the closing run, so its timings are
+correctness observations, not performance measurements.
 
 ## RB-PG-500-01: Postgres restart exposes HTTP 500 to ingest clients
 
@@ -66,8 +121,29 @@ Seed 3 also returned 500 to canary run
 Its fixed-marker log classification counted **79 `Postgres error:` and 79
 `SSLRequest` occurrences**, matching 78 load-request plus one canary 500.
 It found no startup/recovery SQLSTATE marker. This supports a restart-handshake
-error-mapping hypothesis; raw logs were neither retained nor printed. The
-coordinator's independent reproduction and a product fix remain pending.
+error-mapping hypothesis; raw logs were neither retained nor printed.
+
+The closing run confirmed the finding in all three seeds, with the same repro
+command. Every 500 again lacked `Retry-After`:
+
+| Seed | Run | 202 | 503 | 500 | Canary given 500 | Acknowledged audit / replay |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| 1 | `20261105T202427Z-958a0f76` | 197 | 244 | 59 | `2d0e4106-0f43-52c3-8133-d54c26a585e9` | Passed / equal |
+| 2 | `20261105T202730Z-f805ef62` | 198 | 227 | 75 | `74d9ad75-79c4-5a78-b2a8-e5b71f934981` | Passed / equal |
+| 3 | `20261105T203049Z-bab32efa` | 222 | 228 | 50 | `1c22944c-9644-5c82-baf9-f5e71aeea2ab` | Passed / equal |
+
+The failures cluster at one moment. These requests were sent up to 5 seconds
+earlier, yet all but one completed within the last 27 ms before `docker start`
+returned. `Postgres error:` markers (61, 76, 51) track the 500 counts plus the
+canary, within one, and `SSLRequest` markers (62, 77, 51) match them. No
+"starting up" marker appeared.
+
+Seed 2 also shows **a second window**: request `lg-0000000000000002-24`
+(run `7c6801d6-28f7-83aa-7f80-a4194ec64861`) got a 500 in 0.65 ms, 0.17 s after
+the stop began, without `Retry-After`. So the mapping also fails while Postgres
+shuts down, not only during restart. The runner does not audit unacknowledged
+operations, so whether these 500 requests left partial state was not checked.
+A product fix remains pending.
 
 ## RB-S3-TIMEOUT-01: S3 outage exceeds the client's response deadline
 
@@ -101,6 +177,21 @@ timeout; the diagnostic repeat (`20261029T185413Z-e1b5f203`) returned
 passed for all 452 acknowledgements. Thus the bounded-response failure occurred
 in two load-generator runs and one independent canary run.
 
+**Closing run:** it did not recur in seeds 1 to 3 (`20261105T203419Z-d9b4e4f4`,
+`20261105T203822Z-4db811e8`, `20261105T204227Z-27b831ca`), which returned only
+202 and 503. The margin is thin, though: each run had 32 or 33 responses slower
+than 30 s, and the slowest 503 took **40.3 to 40.8 s** against the 45-second
+client timeout (38.6 to 42.8 s on 2026-10-29). The failure therefore appeared in
+3 of 7 runs and looks like this same tail crossing a client deadline. A client
+with a timeout below about 41 s gets no retry guidance during this outage.
+
+**Triage hypothesis, not a confirmed cause:**
+[`s3_retry`](../crates/orrery-blob/src/store.rs) allows 30 s of retries, and each
+attempt may wait 30 s for response headers
+([`RESPONSE_TIMEOUT`](../crates/orrery-blob/src/http.rs)). Together they permit
+a wait longer than either bound suggests. RB gives no numeric response bound,
+so the coordinator must decide what deadline C-S3-01 should enforce.
+
 ## RB-INFO-TRANSPORT-01: capability probes fail during S3 outage
 
 **Contract:** the store-independent `/langsmith/info` capability route remains
@@ -124,6 +215,42 @@ first failed probe timestamp was `1793297856189108` microseconds since epoch,
 and the last was `1793297872325581`. The repeat with errno capture
 (`20261029T185413Z-e1b5f203`) recorded no capability-probe failure. The original errors therefore remain unclassified;
 they are not promoted to a confirmed product defect or erased by the repeat.
+The three closing runs recorded none in 300 probes.
+
+## RB-CH-READ-01: reads hang while ClickHouse does not answer (campaign F-001)
+
+**Contract:** X8 requires a fast contract status, 503 with `Retry-After`, when a
+store cannot serve a read. The client must not be left waiting.
+
+A canary write acknowledged just before the fault was read at once through
+`GET /api/v1/runs/{id}`, and that read received **no response within its 5-second
+client timeout**. The runner counts this read separately, so these runs still
+report "passed".
+
+| Scenario | Fault | Timed out | Runs |
+| --- | --- | ---: | --- |
+| C-CH-11 | Proxy holds the link open | 6 of 6 | `20261105T210855Z-96762ad7`, `20261106T074536Z-77ffed03`, `20261106T075341Z-97babb72`, and all three of 2026-10-29 |
+| C-CH-02 | ClickHouse paused | 3 of 6 | `20261106T075742Z-88024d39`, `20261029T170043Z-f26f02ef`, `20261029T170943Z-b2cf69f6` |
+
+In the other three C-CH-02 runs the canary's write landed in the fault and got
+503, so no read overlapped it. When ClickHouse is stopped or killed instead, the
+same read returns 503 in under 220 ms (C-CH-01, C-CH-03, C-CH-04, C-CH-10), so
+this concerns a store that accepts a connection and then stays silent. Every
+timed-out canary was readable after the fault.
+
+```sh
+scripts/robustness.sh C-CH-11 --seed 1
+```
+
+Look for the row in `canaries.jsonl` with `"write_status":202` and
+`"error":"TimeoutError"`. In the first closing run that is canary
+`15b3213e-fabf-592e-94fd-5b9a71cc1ede`, at 5,103 ms.
+
+**Triage hypothesis, not a confirmed cause:** the only read deadline found is the
+ClickHouse client's [`query_timeout`](../crates/orrery-storage/src/ch/mod.rs),
+30 s by default plus 20%, or 36 s. In the same faults, ingest's 503 responses
+took 30 to 36 s with a median of 36.0 s, which fits that limit. The canary gives
+up at 5 s, so the status a patient read client would receive was not observed.
 
 ## RB-HARNESS-SWEEP-01: unattempted reads were mislabeled as lost
 
