@@ -1,23 +1,6 @@
 {
-  "expires": "2026-11-28",
-  "finding": "B3-F004",
-  "reason": "Existing JSON API responses lack nosniff and cross-origin document isolation headers. These are failed hardening observations, not allowlisted or accepted campaign coverage.",
-  "rules": [
-    {
-      "id": "10021",
-      "risk": "Low",
-      "path_pattern": "/api/v1/(annotation-queues|api-keys|datasets|evaluator-rules)(/.*)?",
-      "media_types": [
-        "application/json"
-      ]
-    },
-    {
-      "id": "90004",
-      "risk": "Low",
-      "path_pattern": "/api/v1/(annotation-queues|api-keys|datasets|evaluator-rules)(/.*)?",
-      "media_types": [
-        "application/json"
-      ]
-    }
-  ]
+  "expires": "2099-01-01",
+  "finding": "none",
+  "reason": "No finding is expected: B3-F004 (rules 10021 and 90004) is fixed, so any alert on these rules fails the lane as a new finding.",
+  "rules": []
 }

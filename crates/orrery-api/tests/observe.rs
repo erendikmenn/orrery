@@ -13,7 +13,7 @@
 mod support;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use orrery_api::ApiConfig;
 use orrery_api::observe::{REQUEST_ID, metrics_router};
 use orrery_core::ids::RunId;
@@ -26,6 +26,18 @@ fn sample(text: &str, series: &str) -> Option<f64> {
     text.lines()
         .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
         .and_then(|value| value.parse().ok())
+}
+
+/// The headers `docs/architecture.md` section 11.1 puts on every response.
+fn assert_hardened(headers: &HeaderMap, context: &str) {
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-embedder-policy", "require-corp"),
+    ] {
+        assert_eq!(headers.get(name).unwrap(), value, "{context}: {name}");
+    }
 }
 
 #[tokio::test]
@@ -93,6 +105,27 @@ async fn unmatched_requests_echo_the_request_id_for_any_method() {
             Some(b"fallback-id".as_slice()),
             "{method} {path}"
         );
+        assert_hardened(&answer.headers, &format!("{method} {path}"));
+    }
+    fixture.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn json_answers_and_errors_carry_the_hardening_headers() {
+    let fixture = Fixture::new().await;
+    let router = fixture.router();
+    let key = Some(fixture.key.as_str());
+    for (path, key, status) in [
+        ("/api/v1/projects", key, StatusCode::OK),
+        ("/api/v1/projects", None, StatusCode::UNAUTHORIZED),
+        ("/langsmith/info", None, StatusCode::OK),
+        ("/langsmith/sessions", None, StatusCode::UNAUTHORIZED),
+        ("/healthz", None, StatusCode::OK),
+    ] {
+        let answer = send(&router, request(Method::GET, path, key, None)).await;
+        assert_eq!(answer.status, status, "{path}");
+        assert_hardened(&answer.headers, path);
     }
     fixture.drop().await;
 }

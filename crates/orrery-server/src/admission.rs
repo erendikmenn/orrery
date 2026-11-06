@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
-use orrery_api::observe::{REQUEST_ID, request_id};
+use orrery_api::observe::{finish_response, request_id};
 use orrery_core::error::ErrorCode;
 use url::Url;
 
@@ -147,9 +147,7 @@ async fn admit(State(policy): State<Admission>, request: Request, next: Next) ->
         )
         .into_response()
     };
-    response
-        .headers_mut()
-        .insert(REQUEST_ID, request_id(request.headers()));
+    finish_response(&mut response, request_id(request.headers()));
     response
 }
 
@@ -173,6 +171,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::{HeaderValue, StatusCode};
     use axum::routing::any;
+    use orrery_api::observe::REQUEST_ID;
     use tower::ServiceExt as _;
 
     fn policy() -> Admission {
@@ -280,6 +279,7 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
             assert_eq!(response.headers()[REQUEST_ID], "refused-control");
+            assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         }
     }
 }

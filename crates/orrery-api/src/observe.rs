@@ -4,7 +4,8 @@
 //! Every HTTP request gets a request id: the client's `x-request-id` when
 //! it is a short token of safe characters, else a fresh UUID v7. The id is
 //! echoed in the response's `x-request-id`, and every log line of the
-//! request carries it (the `http_request` span). Requests are counted by
+//! request carries it (the `http_request` span). Every response also gets
+//! the hardening headers of [`finish_response`]. Requests are counted by
 //! method, route template and status, and timed by method and route, so a
 //! concrete path (with its run or project id) never becomes a label.
 
@@ -12,7 +13,7 @@ use std::time::Instant;
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
@@ -54,6 +55,37 @@ pub fn request_id(headers: &HeaderMap) -> HeaderValue {
             HeaderValue::from_str(&Uuid::now_v7().to_string())
                 .unwrap_or_else(|_| HeaderValue::from_static("invalid"))
         })
+}
+
+/// The headers every HTTP response carries (`docs/architecture.md` section
+/// 11.1), unless its handler chose a value of its own.
+const HARDENING: [(HeaderName, HeaderValue); 4] = [
+    (
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    ),
+    (
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    ),
+    (
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    ),
+    (
+        HeaderName::from_static("cross-origin-embedder-policy"),
+        HeaderValue::from_static("require-corp"),
+    ),
+];
+
+/// Finishes `response` of a request with the id `id`: the id itself and the
+/// hardening headers. Every response leaves the process through here.
+pub fn finish_response(response: &mut Response, id: HeaderValue) {
+    let headers = response.headers_mut();
+    headers.insert(REQUEST_ID, id);
+    for (name, value) in HARDENING {
+        headers.entry(name).or_insert(value);
+    }
 }
 
 /// The method label: the standard methods by name, anything else `OTHER`.
@@ -105,16 +137,16 @@ pub async fn observe(request: Request, next: Next) -> Response {
             status: response.status().as_u16(),
         })
         .inc();
-    response.headers_mut().insert(REQUEST_ID, id);
+    finish_response(&mut response, id);
     response
 }
 
-/// Middleware of the routes outside [`observe`] (`/metrics`): the request id
-/// without the request metrics, so scrapes do not count themselves.
-async fn echo_request_id(request: Request, next: Next) -> Response {
+/// Middleware of the routes outside [`observe`] (`/metrics`): a finished
+/// response without the request metrics, so scrapes do not count themselves.
+async fn finish(request: Request, next: Next) -> Response {
     let id = request_id(request.headers());
     let mut response = next.run(request).await;
-    response.headers_mut().insert(REQUEST_ID, id);
+    finish_response(&mut response, id);
     response
 }
 
@@ -127,7 +159,7 @@ pub const METRICS_ROUTE: &str = "/metrics";
 pub fn metrics_router(state: AppState) -> Router {
     Router::new()
         .route(METRICS_ROUTE, get(metrics_endpoint))
-        .layer(axum::middleware::from_fn(echo_request_id))
+        .layer(axum::middleware::from_fn(finish))
         .with_state(state)
 }
 

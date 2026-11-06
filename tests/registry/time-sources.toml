@@ -123,9 +123,9 @@ criterion_ids = ["OPS-004", "OPS-010"]
 controls = "UUIDv7 request ID fallback and monotonic request-latency metrics."
 test_control = "UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook. Latency Instant has no injection; exercise a delayed handler in real time."
 sites = [
-  { function = "request_id", line = 54, code = "HeaderValue::from_str(&Uuid::now_v7().to_string())" },
-  { function = "observe", line = 91, code = "let started = Instant::now();" },
-  { function = "observe", line = 93, code = "let elapsed = started.elapsed();" },
+  { function = "request_id", line = 55, code = "HeaderValue::from_str(&Uuid::now_v7().to_string())" },
+  { function = "observe", line = 123, code = "let started = Instant::now();" },
+  { function = "observe", line = 125, code = "let elapsed = started.elapsed();" },
 ]
 
 [[source]]
