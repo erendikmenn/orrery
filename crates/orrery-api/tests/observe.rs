@@ -13,7 +13,7 @@
 mod support;
 
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use orrery_api::ApiConfig;
 use orrery_api::observe::{REQUEST_ID, metrics_router};
 use orrery_core::ids::RunId;
@@ -89,7 +89,7 @@ async fn unmatched_requests_echo_the_request_id_for_any_method() {
         let answer = send(&router, sent).await;
         assert_eq!(answer.status, status, "{method} {path}");
         assert_eq!(
-            answer.headers.get(&REQUEST_ID).map(|id| id.as_bytes()),
+            answer.headers.get(&REQUEST_ID).map(HeaderValue::as_bytes),
             Some(b"fallback-id".as_slice()),
             "{method} {path}"
         );
