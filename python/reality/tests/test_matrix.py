@@ -11,7 +11,6 @@ from orrery_oracle.ledger import answer_record, encode, request_record
 from orrery_reality import matrix, profile
 from orrery_reality.scenario import SCENARIOS
 
-
 START_US = int(datetime(2026, 11, 6, 10, 20, tzinfo=UTC).timestamp() * 1_000_000)
 
 
