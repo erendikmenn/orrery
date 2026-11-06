@@ -157,3 +157,14 @@ def test_a_stage_with_no_result_runs(tmp_path: Path, monkeypatch: pytest.MonkeyP
     (tmp_path / "t/cases/a.json").write_text(json.dumps(item))
     campaign.finish("t", None, Budget(tmp_path, tmp_path))  # type: ignore[arg-type]
     assert calls == ["settle", "judges", "replay", "logs"]
+
+
+def test_every_model_needs_a_judge_and_none_judges_itself() -> None:
+    chosen = [f"{HAIKU}={LUNA}", f"{LUNA}={TERRA}", f"{TERRA}={LUNA}"]
+    assert campaign.judges_of(chosen) == {HAIKU: LUNA, LUNA: TERRA, TERRA: LUNA}
+    with pytest.raises(ValueError, match="its own work"):
+        campaign.judges_of([f"{HAIKU}={LUNA}", f"{LUNA}={LUNA}", f"{TERRA}={LUNA}"])
+    with pytest.raises(ValueError, match="needs a judge"):
+        campaign.judges_of([f"{HAIKU}={LUNA}"])
+    with pytest.raises(ValueError, match="does not name"):
+        campaign.judges_of([f"{HAIKU}=gpt-5.6-terra"])

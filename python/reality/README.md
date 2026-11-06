@@ -153,7 +153,9 @@ frozen twins stay, as the record of what the old fixtures assumed.
 A judge is orrery's own `llm_judge` through the chat bridge, on a backfilled rule. Nobody
 judges its own work: Luna judges Haiku, Terra judges Luna, and Haiku judges Terra's first
 repeat while its run cap allows, then Luna. Its verdict is compared with what the sandbox
-says (`expected` in `judge.json`) and reported, not asserted.
+says (`expected` in `judge.json`) and reported, not asserted. `campaign-finish --judge
+WORKER=JUDGE`, once per model, replaces that assignment for one campaign and refuses a
+model judging itself.
 
 A session is one trace per turn with one thread. Claude gets each message when the turn
 before it has ended: messages queued at once fold into a single turn. Codex gets one

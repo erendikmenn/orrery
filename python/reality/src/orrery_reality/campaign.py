@@ -466,6 +466,21 @@ def judge_of(job: dict[str, Any], haiku_left: list[int], roots: int) -> str:
     return LUNA
 
 
+def judges_of(pairs: list[str]) -> dict[str, str]:
+    """An explicit `worker=judge` for every model. Nobody may judge its own work."""
+    judges: dict[str, str] = {}
+    for pair in pairs:
+        worker, _, judge = pair.partition("=")
+        if worker not in MODELS or judge not in MODELS:
+            raise ValueError(f"{pair} does not name a worker and a judge among {MODELS}")
+        if worker == judge:
+            raise ValueError(f"{worker} would judge its own work")
+        judges[worker] = judge
+    if judges.keys() != set(MODELS):
+        raise ValueError(f"every one of {MODELS} needs a judge")
+    return judges
+
+
 def expected_verdicts(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Each judged root with what the sandbox says about it, from nothing the judge can see."""
     scenario = SCENARIOS[state["job"]["scenario"]]
@@ -538,10 +553,16 @@ def start_judge(
     return str(rule["id"])
 
 
-def judge_stage(tag: str, api: Orrery, budget: Budget, cases: list[dict[str, Any]]) -> None:
+def judge_stage(
+    tag: str,
+    api: Orrery,
+    budget: Budget,
+    cases: list[dict[str, Any]],
+    judges: dict[str, str] | None = None,
+) -> None:
     """Every finished root of the LangSmith channel gets a real judge's score.
 
-    A job whose rows are in
+    `judges` replaces the default assignment for one campaign. A job whose rows are in
     `judge-partial.jsonl` is done; any other starts again under a new attempt's names,
     because a restarted server cannot read the credential the last one encrypted.
     """
@@ -570,7 +591,7 @@ def judge_stage(tag: str, api: Orrery, budget: Budget, cases: list[dict[str, Any
         waiting = []
         for state in states:
             job = state["job"]
-            model = judge_of(job, left, state["closed"])
+            model = judges[job["model"]] if judges else judge_of(job, left, state["closed"])
             waiting.append((state, model, start_judge(api, server, state, model, attempt)))
         deadline = time.monotonic() + JUDGE_DEADLINE_S
         for state, model, rule in waiting:
@@ -609,7 +630,9 @@ def judge_stage(tag: str, api: Orrery, budget: Budget, cases: list[dict[str, Any
     )
 
 
-def finish(tag: str, api: Orrery, budget: Budget) -> dict[str, Any]:
+def finish(
+    tag: str, api: Orrery, budget: Budget, judges: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Work that needs the whole campaign in the stack: jobs, judges, replay and the log.
 
     Each stage's result is on disk when it ends, so a restart goes on from the next one.
@@ -624,7 +647,7 @@ def finish(tag: str, api: Orrery, budget: Budget) -> dict[str, Any]:
         _save(home, cases)
     done["settled"] = iso(time.time_ns() // 1000)
     if not (home / "judge.json").exists():
-        judge_stage(tag, api, budget, cases)
+        judge_stage(tag, api, budget, cases, judges)
     done["judged"] = iso(time.time_ns() // 1000)
     if not all("replay" in item["layers"].get("L14", {}) for item in cases):
         matrix.replay_check(api, cases, REPLAY_READERS, DETAIL_LIMIT, home / "replay-summary.json")
@@ -640,6 +663,7 @@ def finish(tag: str, api: Orrery, budget: Budget) -> dict[str, Any]:
         "finished": iso(time.time_ns() // 1000),
         "cases": sorted(item["case"]["label"] for item in cases),
         "budget": budget.summary(),
+        "judges": judges,
     }
     (home / "index.json").write_text(json.dumps(index, indent=1) + "\n", encoding="utf-8")
     return index

@@ -76,6 +76,13 @@ def main() -> int:
     field.add_argument("--capture-only", action="store_true", help="leave the stack for later")
     closing = sub.add_parser("campaign-finish", help="jobs, judges, replay and logs of a campaign")
     closing.add_argument("--tag", default="campaign")
+    closing.add_argument(
+        "--judge",
+        action="append",
+        default=[],
+        metavar="WORKER=JUDGE",
+        help="for one campaign, all three models: replaces the default assignment",
+    )
     better = sub.add_parser("campaign-improve", help="improved twins on a fresh stack")
     better.add_argument("--tag", default="campaign")
     totals = sub.add_parser("campaign-summary", help="a campaign's numbers, no stack needed")
@@ -144,7 +151,8 @@ def main() -> int:
             _print(campaign.improve(args.tag, api))
             return 0
         if args.command == "campaign-finish":
-            ended = campaign.finish(args.tag, api, budget)
+            judges = campaign.judges_of(args.judge) if args.judge else None
+            ended = campaign.finish(args.tag, api, budget, judges)
             _print({key: ended[key] for key in ("tag", "settled", "judged", "replayed")})
             return 0
         if args.command == "compare":
