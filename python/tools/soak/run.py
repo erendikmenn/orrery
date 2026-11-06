@@ -140,6 +140,19 @@ def wait_ready(ports: dict[str, int], timeout: float) -> float:
     raise StepError("wait-ready", None, f"readiness deadline of {timeout:g} s exceeded")
 
 
+def wait_ports_released(stack: Stack, timeout: float = 30) -> None:
+    """OrbStack can release published ports after containers disappear."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            stack.command(["python3", "scripts/lib/campaign_guard.py", "--released"])
+            return
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
 def record_cleanup_failure(manifest: dict[str, Any], error: BaseException) -> None:
     """A verdict the run reached survives, but cannot stand beside a dirty teardown."""
     manifest["cleanup"] = "failed"
@@ -604,16 +617,7 @@ def experiment(args: argparse.Namespace) -> int:
             try:
                 stack.call("down", "--volumes", "--remove-orphans", timeout=120)
                 stack.assert_empty()
-                # OrbStack can release published ports after containers disappear.
-                deadline = time.monotonic() + 30
-                while True:
-                    try:
-                        stack.command(["bash", "scripts/lib/campaign-guard.sh"])
-                        break
-                    except RuntimeError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.5)
+                wait_ports_released(stack)
                 manifest["cleanup"] = "complete"
             except Exception as error:
                 record_cleanup_failure(manifest, error)

@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from soak import conservation, probes
 from soak.common import Stack, StepError, failure_reason, failure_record, step_name
-from soak.run import record_cleanup_failure
+from soak.run import record_cleanup_failure, wait_ports_released
 
 
 def record(status: int | None, retry: int | None = None) -> dict[str, Any]:
@@ -269,6 +269,37 @@ def test_cleanup_requires_no_project_resources(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(stack, "command", lambda _args: "remaining-id")
     with pytest.raises(RuntimeError, match="still owns"):
         stack.assert_empty()
+
+
+def test_cleanup_waits_for_ports_with_the_release_check_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    calls: list[list[str]] = []
+
+    def command(args: list[str]) -> str:
+        calls.append(args)
+        if len(calls) == 1:
+            raise StepError(step_name(args), 1, "ORRERY_HTTP_PORT is unavailable")
+        return ""
+
+    monkeypatch.setattr(stack, "command", command)
+    monkeypatch.setattr("soak.run.time.sleep", lambda _seconds: None)
+    wait_ports_released(stack)
+    assert len(calls) == 2
+    assert step_name(calls[0]) == "python3 scripts/lib/campaign_guard.py"
+    assert calls[0][-1] == "--released"
+
+
+def test_cleanup_reports_a_port_that_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+
+    def command(args: list[str]) -> str:
+        raise StepError(step_name(args), 1, "ORRERY_S3_PORT is unavailable")
+
+    monkeypatch.setattr(stack, "command", command)
+    with pytest.raises(StepError, match="ORRERY_S3_PORT is unavailable"):
+        wait_ports_released(stack, timeout=0)
 
 
 def test_diagnostic_evidence_never_contains_arbitrary_log_values() -> None:

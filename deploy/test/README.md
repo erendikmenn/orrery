@@ -45,6 +45,11 @@ checks are advisory: another process can acquire a port after preflight, so a
 runner must still treat compose bind failures as failures and retry preflight
 with a fresh environment. They are not persistent port reservations.
 
+After a teardown a runner confirms the ports with `campaign_guard.py --released`.
+It reuses the exports and binds with `SO_REUSEADDR`, as a Docker publish does: a
+process still listening fails the check, while the TIME-WAIT sockets of connections
+the stack accepted do not. It does not check free disk; the next preflight does.
+
 | Export | Host endpoint derived when absent |
 | --- | --- |
 | `ORRERY_HTTP_PORT` | `ORRERY_ENDPOINT`, `ORRERY_LISTEN` |

@@ -133,9 +133,31 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
     return selected[: len(PORT_VARIABLES)]
 
 
-def main() -> int:
+def check_released(env: Mapping[str, str]) -> None:
+    """Refuse a port that a process still holds after a stack's teardown.
+
+    SO_REUSEADDR binds the way a Docker publish does. A listener still refuses it,
+    while the TIME-WAIT sockets of connections the stack accepted do not, though they
+    fail the plain bind of a preflight for 60 s. Free disk says nothing about a
+    teardown, so the next preflight is what checks it.
+    """
+    assigned = env.get("COMPOSE_PROJECT_NAME") == "orrery-w5"
+    for name in PORT_VARIABLES:
+        port = parse_port(env.get(name, ""), name, assigned=assigned)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("0.0.0.0", port))
+            except OSError:
+                raise GuardError(f"{name} is unavailable") from None
+
+
+def main(arguments: list[str]) -> int:
     try:
         check_project(os.environ.get("COMPOSE_PROJECT_NAME", ""))
+        if arguments == ["--released"]:
+            check_released(os.environ)
+            return 0
         check_disk(Path(os.environ.get("ORRERY_CAMPAIGN_DISK_PATH", ".")))
         print(" ".join(map(str, allocate_ports(os.environ))))
     except (GuardError, OSError):
@@ -150,4 +172,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
