@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from urllib.parse import urlencode
 
+import httpx
 import pytest
 import yaml
 
@@ -287,30 +289,153 @@ def run_fields() -> list[str]:
     return list(document["components"]["schemas"]["RunField"]["enum"])
 
 
+#: api/openapi.yaml, RunFilter: which JSON type each field's values have.
+FIELD_KINDS = {
+    "id": "id",
+    "name": "text",
+    "run_type": "text",
+    "status": "status",
+    "start_time": "time",
+    "end_time": "time",
+    "latency_ms": "number",
+    "first_token_time": "time",
+    "prompt_tokens": "number",
+    "completion_tokens": "number",
+    "total_tokens": "number",
+    "prompt_cost": "number",
+    "completion_cost": "number",
+    "total_cost": "number",
+    "model": "text",
+    "provider": "text",
+    "thread_id": "text",
+    "reference_example_id": "id",
+    "trace_id": "id",
+    "parent_run_id": "id",
+    "error": "text",
+    "is_root": "bool",
+}
+ORDERED = ("text", "time", "number")
+RIGHT_VALUES = {
+    "id": "018f0000-0000-7000-8000-000000000000",
+    "text": "text",
+    "status": "success",
+    "time": "2026-01-01T00:00:00Z",
+    "number": 1,
+    "bool": True,
+}
+
+
+def wrong_scalars(kind: str, secret: str) -> list[object]:
+    """JSON scalars of a type this kind of field does not take."""
+    strings = [] if kind == "text" else [secret]
+    numbers = [] if kind == "number" else [12345]
+    booleans = [] if kind == "bool" else [True]
+    return [*strings, *numbers, *booleans]
+
+
+def filter_of(op: str, field: str, value: object) -> dict[str, object]:
+    if op == "in":
+        return {"op": op, "field": field, "values": [value]}
+    return {"op": op, "field": field, "value": value}
+
+
+def query(stack: Stack, tenant: Tenant, run_filter: object) -> httpx.Response:
+    return stack.request(
+        tenant,
+        "POST",
+        "/api/v1/runs/query",
+        body={
+            "project_ids": [tenant.ids["project_id"]],
+            "time_range": {"from": timestamp(-60), "to": timestamp(60)},
+            "filter": run_filter,
+        },
+    )
+
+
+def names(answer: httpx.Response, field: str) -> bool:
+    return re.search(rf"\b{field}\b", answer.json()["error"]["message"]) is not None
+
+
+def test_the_field_table_is_the_contract_enum() -> None:
+    assert sorted(FIELD_KINDS) == sorted(run_fields())
+
+
 @pytest.mark.parametrize("field", run_fields())
-@pytest.mark.parametrize("op", ["eq", "neq", "gt", "gte", "lt", "lte"])
+@pytest.mark.parametrize("op", ["eq", "neq", "gt", "gte", "lt", "lte", "in"])
 def test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value(
     stack: Stack, field: str, op: str
 ) -> None:
     tenant = stack.tenants[0]
+    kind = FIELD_KINDS[field]
     secret = "canary" + uid().replace("-", "")
-    answers = []
-    for value in (secret, 12345, True, [secret], {"nested": secret}):
-        response = stack.request(
-            tenant,
-            "POST",
-            "/api/v1/runs/query",
-            body={
-                "project_ids": [tenant.ids["project_id"]],
-                "time_range": {"from": timestamp(-60), "to": timestamp(60)},
-                "filter": {"op": op, "field": field, "value": value},
-            },
-        )
-        assert response.status_code in (200, 400), (field, op, response.status_code)
-        assert secret not in response.text, (field, op)
-        answers.append(response)
-    refused = [answer for answer in answers if answer.status_code == 400]
-    # A list or an object is no field's type, so every field refuses those.
-    assert len(refused) >= 2, (field, op)
-    for answer in refused:
-        assert "filter" in json.dumps(answer.json()["error"]), (field, op)
+    right = query(stack, tenant, filter_of(op, field, RIGHT_VALUES[kind]))
+    allowed = op in ("eq", "neq", "in") or kind in ORDERED
+    assert right.status_code == (200 if allowed else 400), (field, op, right.text[:200])
+    if not allowed:
+        assert names(right, field), right.text[:200]
+    for value in wrong_scalars(kind, secret):
+        answer = query(stack, tenant, filter_of(op, field, value))
+        assert answer.status_code == 400, (field, op, value)
+        assert secret not in answer.text, (field, op)
+        assert names(answer, field), (field, op, answer.text[:200])
+    for value in ([secret], {"nested": secret}):
+        answer = query(stack, tenant, filter_of(op, field, value))
+        assert answer.status_code == 400, (field, op, value)
+        assert secret not in answer.text, (field, op)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="QY-01 finding, expires 2027-06-01: a list or object value is refused while the "
+    "filter is decoded, as `filter: must be a JSON scalar`, which names no RunField",
+)
+@pytest.mark.parametrize("value", [["x"], {"nested": "x"}], ids=["list", "object"])
+def test_qy01_a_list_or_object_value_names_the_field(stack: Stack, value: object) -> None:
+    answer = query(stack, stack.tenants[0], filter_of("eq", "total_tokens", value))
+    assert answer.status_code == 400
+    assert names(answer, "total_tokens"), answer.text[:200]
+
+
+@pytest.mark.parametrize("wrapper", ["and", "or", "not"])
+def test_qy01_a_wrong_value_is_found_inside_a_composite(stack: Stack, wrapper: str) -> None:
+    inner = filter_of("eq", "is_root", 12345)
+    body = (
+        {"op": "not", "filter": inner} if wrapper == "not" else {"op": wrapper, "filters": [inner]}
+    )
+    answer = query(stack, stack.tenants[0], body)
+    assert answer.status_code == 400
+    assert names(answer, "is_root"), answer.text[:200]
+
+
+@pytest.mark.parametrize("op", ["exists", "not_exists"])
+@pytest.mark.parametrize("field", run_fields())
+def test_qy01_exists_takes_every_field_and_no_other_name(stack: Stack, field: str, op: str) -> None:
+    tenant = stack.tenants[0]
+    assert query(stack, tenant, {"op": op, "field": field}).status_code == 200
+    secret = "canary" + uid().replace("-", "")
+    answer = query(stack, tenant, {"op": op, "field": secret})
+    assert answer.status_code == 400
+    assert secret not in answer.text
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"op": "has_tag", "tag": 12345},
+        {"op": "metadata", "key": 12345},
+        {"op": "metadata", "key": "k", "value": 12345},
+        {"op": "feedback", "key": 12345},
+        {"op": "feedback", "key": "k", "score_op": "eq", "score": "SECRET"},
+        {"op": "feedback", "key": "k", "value_op": "eq", "value": ["SECRET"]},
+        {"op": "search", "query": 12345},
+    ],
+    ids=["tag", "metadata-key", "metadata-value", "feedback-key", "score", "feedback", "search"],
+)
+def test_qy01_the_ops_without_a_run_field_refuse_a_wrong_type(
+    stack: Stack, fields: dict[str, object]
+) -> None:
+    secret = "canary" + uid().replace("-", "")
+    body = json.loads(json.dumps(fields).replace("SECRET", secret))
+    answer = query(stack, stack.tenants[0], body)
+    assert answer.status_code == 400
+    assert secret not in answer.text

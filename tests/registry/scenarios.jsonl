@@ -127,7 +127,7 @@
 {"basis":"reading","id":"OT-18","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"OT-19","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"OT-20","missing":"","tests":[],"verdict":"exercised"}
-{"basis":"test","id":"QY-01","missing":"","tests":["pytest:security/test_dataset_scenarios.py::test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value[eq-status]"],"verdict":"exercised"}
+{"basis":"test","id":"QY-01","missing":"strict xfail: a list or object value is refused without naming the RunField; wrong scalars name it","tests":["pytest:security/test_dataset_scenarios.py::test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value[eq-status]"],"verdict":"partly"}
 {"basis":"reading","id":"QY-02","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"QY-03","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"reading","id":"QY-04","missing":"","tests":[],"verdict":"exercised"}
