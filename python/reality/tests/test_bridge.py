@@ -276,6 +276,28 @@ def test_a_defect_is_reported_by_type_without_its_text(server: bridge.Bridge, cl
     assert server.rows()[-1]["code"] == "KeyError"
 
 
+def test_an_outage_answers_503_without_starting_a_run_then_ends(
+    server: bridge.Bridge, cli: Cli
+) -> None:
+    server.outages = 1
+    first = post(server, {"model": HAIKU, "messages": [USER]})
+    assert first.status_code == 503
+    assert not cli.calls
+    assert post(server, {"model": HAIKU, "messages": [USER]}).status_code == 200
+
+
+def test_a_route_the_bridge_does_not_serve_is_recorded(server: bridge.Bridge, cli: Cli) -> None:
+    response = httpx.post(
+        server.url + "/responses",
+        json={"model": HAIKU, "input": "x"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        trust_env=False,
+    )
+    assert response.status_code == 404
+    assert not cli.calls
+    assert server.rows()[-1]["path"] == "/v1/responses"
+
+
 def test_only_the_dummy_key_can_spend_a_run(server: bridge.Bridge, cli: Cli) -> None:
     response = post(server, {"model": HAIKU, "messages": [USER]}, token="other")
     assert response.status_code == 401

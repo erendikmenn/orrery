@@ -215,6 +215,7 @@ class Bridge(ThreadingHTTPServer):
         self.timeout_s = timeout_s
         self.slots = threading.BoundedSemaphore(PARALLEL_RUNS)
         self.sequence = itertools.count(1)
+        self.outages = 0  # The next requests answer 503, as a provider outage would.
         self.ledger_path: Path = budget.directory / "bridge.jsonl"
         self.ledger_lock = threading.Lock()
 
@@ -251,6 +252,9 @@ class Bridge(ThreadingHTTPServer):
         started = time.monotonic()
         row: dict[str, Any] = {"model": body.get("model"), "request_sha256": digest(body)}
         try:
+            if self.outages > 0:
+                self.outages -= 1
+                raise Refused(503, "injected_outage", "the provider is unavailable")
             call = translate(body)
             run_id = f"bridge-{self.label}-{next(self.sequence):04d}"
             row.update(
@@ -368,7 +372,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(413, "invalid_size", "the body must be 1 byte to 4 MiB")
             raw = self.rfile.read(size)
             if self.path != "/v1/chat/completions":
-                raise Refused(404, "not_found", "unknown route")
+                self.server.record({"status": 404, "code": "unsupported_route", "path": self.path})
+                raise Refused(404, "unsupported_route", "only chat completions are bridged")
             if not self._authorized():
                 raise Refused(401, "invalid_api_key", "the bridge's dummy key is required")
             try:
