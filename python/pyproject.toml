@@ -1,6 +1,6 @@
 # Virtual uv workspace root for orrery's Python packages.
 [tool.uv.workspace]
-members = ["worker", "e2e", "oracle"]
+members = ["worker", "e2e", "oracle", "reality"]
 
 [tool.ruff]
 target-version = "py312"
@@ -10,13 +10,13 @@ line-length = 100
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["orrery_worker", "orrery_e2e", "orrery_oracle"]
+known-first-party = ["orrery_worker", "orrery_e2e", "orrery_oracle", "orrery_reality"]
 
 [tool.pytest.ini_options]
 # End-to-end tests need a running orrery and are deselected by default;
 # `scripts/e2e.sh` (or `just e2e`) starts one and runs `pytest -m e2e`.
 addopts = ["--import-mode=importlib", "--strict-markers", "-m", "not e2e"]
-testpaths = ["worker/tests", "e2e/tests", "tools/tests", "oracle/tests"]
+testpaths = ["worker/tests", "e2e/tests", "tools/tests", "oracle/tests", "reality/tests"]
 markers = [
     "e2e: needs a running orrery (run with `just e2e`)",
     "oracle: independent contract-model checks",
@@ -32,7 +32,7 @@ filterwarnings = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["worker/src", "e2e/src", "tools", "oracle/src"]
+files = ["worker/src", "e2e/src", "tools", "oracle/src", "reality/src"]
 
 [dependency-groups]
 dev = [

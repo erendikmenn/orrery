@@ -1,0 +1,28 @@
+[project]
+name = "orrery-reality"
+version = "0.1.0"
+description = "Real model traffic through orrery, compared with CLI ground truth and the oracle"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    # The same exact SDK pins as orrery-e2e: the bytes under test are theirs.
+    "langsmith==0.14.13",
+    "opentelemetry-sdk==1.45.1",
+    "opentelemetry-exporter-otlp-proto-http==1.45.1",
+    "httpx==0.28.1",
+    "zstandard>=0.25.0",
+    # The independent model and its live checker predict from recorded bytes.
+    "orrery-oracle",
+    "orrery-oracle-live",
+]
+
+[tool.uv.sources]
+orrery-oracle = { workspace = true }
+orrery-oracle-live = { path = "../oracle/live", editable = true }
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orrery_reality"]
