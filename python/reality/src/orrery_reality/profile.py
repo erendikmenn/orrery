@@ -404,7 +404,9 @@ def filled(rows: Iterable[dict[str, Json]], ignore: frozenset[str] = frozenset()
 
 def stored(probes: Any, workspace: str, traces: list[str], ledger: Path) -> Layers:
     """L2 to L5: the archive, the event rows, the blobs and the merged views."""
-    records = probes.archives(workspace)
+    # A workspace holds every channel of a run, so match this case's bytes.
+    sent = {base64.b64decode(str(item.row["body_b64"])) for item in sends(ledger)}
+    records = [record for record in probes.archives(workspace) if record.body in sent]
     events: list[dict[str, Json]] = []
     merged: list[dict[str, Json]] = []
     listed: list[dict[str, Json]] = []
