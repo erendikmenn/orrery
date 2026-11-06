@@ -11,6 +11,8 @@ from .existing import coverage, read_existing
 from .importer import deduplicate, import_catalogs
 from .matrix import build_matrix, markdown
 from .model import read_json, write_json
+from .scenarios import read_scenarios
+from .scenarios import summary as scenario_summary
 from .storage import read_dedup, read_registry, write_registry
 from .time_sources import validate_time_sources
 
@@ -102,6 +104,12 @@ def main(argv: list[str] | None = None) -> int:
             if existing_path.exists():
                 records = read_existing(existing_path, {c["id"] for c in data["criteria"]}, REPO)
                 matrix["existing_coverage"] = coverage(data["criteria"], records)
+                scenarios = args.registry / "scenarios.jsonl"
+                if scenarios.exists():
+                    known = {record["id"] for record in records}
+                    matrix["named_scenarios"] = scenario_summary(
+                        read_scenarios(scenarios, data["rows"], known)
+                    )
             write_json(args.output / "matrix.json", matrix)
             (args.output / "summary.md").write_text(markdown(matrix))
             print(
@@ -109,6 +117,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"campaign gate missing P0={len(matrix['uncovered']['P0'])}, "
                 f"P1={len(matrix['uncovered']['P1'])}."
             )
+            if "named_scenarios" in matrix:
+                named = matrix["named_scenarios"]
+                print(
+                    f"Named scenarios: {named['total']}; exercised={named['exercised']}, "
+                    f"partly={named['partly']}, not exercised={named['not_exercised']}."
+                )
             if "existing_coverage" in matrix:
                 for priority in ("P0", "P1"):
                     counts = matrix["existing_coverage"]["priorities"][priority]

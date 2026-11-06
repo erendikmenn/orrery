@@ -33,6 +33,31 @@ Generation is deterministic: no timestamps, absolute source paths, network,
 containers or running orrery are needed. The importer reads exactly the five
 named catalog files; it never reads secrets, gitignored logs or other reports.
 
+## Coverage summary
+
+`just registry` prints these counts and writes them to
+`target/registry/summary.md`; `matrix.json` holds them under `named_scenarios`
+and `existing_coverage.priorities`.
+
+| Measure | Result |
+| --- | --- |
+| Named scenarios | 180: 173 exercised, 6 partly, 1 not exercised |
+| P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
+| P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
+
+```sh
+just registry
+grep -A1 '^## Named scenarios' -- target/registry/summary.md
+grep '^| P0 ' target/registry/summary.md
+```
+
+These count assertion presence and a reviewed reading, not passing runs. Of the
+173 exercised scenarios, 139 rest on a static reading of test bodies, which is
+an upper figure, and 34 name their tests in [scenarios.jsonl](scenarios.jsonl).
+Nine of them need a provider key and skip without one; three run only in the
+heavy lane; three are evidenced by the oracle CLI alone. A scenario marked
+partly says in `missing` what it lacks.
+
 ## Import inventory
 
 The initial import contains 1,526 source records:
@@ -149,11 +174,11 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **2,590** runner-discovered cases in
-the root test suites: 1,015 Rust, 1,560 pytest (including 183 e2e and 825
-`python/security`), 14 Node e2e and one UI test. The body review maps 1,950 tests
-and retains 640 with empty mappings. Linux adds one connection-limit case that a macOS
-discovery never lists.
+[existing-tests/](existing-tests/) records **4,130** runner-discovered cases in
+the root test suites: 1,018 Rust, 3,097 pytest (including 2,340 in
+`python/security`), 14 Node e2e and one UI test. The body review maps 3,486 tests
+and retains 644 with empty mappings. Linux adds one connection-limit case that a
+macOS discovery never lists.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
 always reports the current inventory.
@@ -174,7 +199,7 @@ The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.
-The `python/security` suite is registered per parameter case: its 84 test
+The `python/security` suite is registered per parameter case: its test
 functions were read, their polarity follows each case's branch, and links stay
 clause-level. Most of those cases skip outside `just security`, so a record
 proves presence only. The record does not seal what lies outside the test file:
@@ -201,8 +226,8 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 408 | 368 | 334 | 49 | 15 | 319 | 25 |
-| P1 | 289 | 177 | 97 | 103 | 23 | 74 | 89 |
+| P0 | 408 | 388 | 356 | 49 | 17 | 339 | 3 |
+| P1 | 289 | 180 | 99 | 104 | 23 | 76 | 86 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the

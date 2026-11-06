@@ -92,6 +92,17 @@ only one group and must exist in the import. The normalized group tuple is
 links apply to the combined behavior. No fuzzy string matching silently merges
 cases.
 
+## Named scenarios
+
+`scenarios.jsonl` has one record per IO named scenario (the four `CH-*` chains
+do not count), sorted by `id`. `verdict` is `exercised`, `partly` or
+`not_exercised`. `basis` is `reading` when the verdict comes from reading test
+bodies and `test` when `tests` names the inventory ids that exercise it, which
+a `test` basis must do. `missing` says what an incomplete scenario lacks and is
+empty for an exercised one. `report` fails on a scenario without a record, an
+unknown id or an uninventoried test, and adds a count to the matrix and the
+summary. A verdict is a reviewed reading, never an execution result.
+
 ## Result evidence
 
 `--evidence` accepts a JSON array, one record per test/layer/polarity/row:
