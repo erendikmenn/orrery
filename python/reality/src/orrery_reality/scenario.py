@@ -1,6 +1,7 @@
 """Synthetic projects an agent works on. Nothing here is taken from a real repository."""
 
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -12,6 +13,8 @@ class Scenario:
     writes: bool = True
     max_turns: int = 12
     expected_changes: dict[str, list[str]] = field(default_factory=dict)
+    system: str | None = None
+    output_schema: dict[str, Any] | None = None
 
 
 FIX_CALC = Scenario(

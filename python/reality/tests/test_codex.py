@@ -9,7 +9,7 @@ import pytest
 from orrery_reality import codex
 from orrery_reality.budget import LUNA, TERRA, Budget, BudgetStop
 from orrery_reality.fixtures import SAMPLES, finished
-from orrery_reality.scenario import FIX_CALC
+from orrery_reality.scenario import FIX_CALC, Scenario
 from orrery_reality.transcript import NativeOtlp, RunRejected
 from orrery_reality.truth import codex_totals
 
@@ -103,3 +103,18 @@ def test_a_refused_budget_starts_no_process(
     monkeypatch.setattr(codex, "run_streaming", forbidden)
     with pytest.raises(BudgetStop):
         codex.execute(LUNA, FIX_CALC, "r", budget=budget, state=tmp_path, sessions=sessions)
+
+
+def test_codex_gets_the_system_prompt_and_schema_as_run_overrides(tmp_path: Path) -> None:
+    scenario = Scenario("b", "p", {}, tools=(), writes=False, system='Be "brief".')
+    argv = codex.arguments(LUNA, scenario, tmp_path, None, tmp_path / "schema.json")
+    assert argv[argv.index("--sandbox") + 1] == "read-only"
+    assert argv[argv.index("--output-schema") + 1] == str(tmp_path / "schema.json")
+    assert 'developer_instructions="Be \\"brief\\"."' in argv
+    assert argv[-1] == "-"
+
+
+def test_a_scenario_without_those_fields_keeps_the_default_arguments(tmp_path: Path) -> None:
+    argv = codex.arguments(LUNA, Scenario("b", "p", {}), tmp_path, None)
+    assert "--output-schema" not in argv
+    assert not [arg for arg in argv if arg.startswith("developer_instructions")]

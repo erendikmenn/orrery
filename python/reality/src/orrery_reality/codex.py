@@ -65,7 +65,13 @@ def otel_overrides(native: NativeOtlp) -> list[str]:
     return ["-c", 'otel.environment="reality"', "-c", "otel.log_user_prompt=true", "-c", exporter]
 
 
-def arguments(model: str, scenario: Scenario, box: Path, native: NativeOtlp | None) -> list[str]:
+def arguments(
+    model: str,
+    scenario: Scenario,
+    box: Path,
+    native: NativeOtlp | None,
+    schema_path: Path | None = None,
+) -> list[str]:
     argv = [
         CODEX,
         "exec",
@@ -84,6 +90,10 @@ def arguments(model: str, scenario: Scenario, box: Path, native: NativeOtlp | No
         "-C",
         str(box),
     ]
+    if scenario.system is not None:
+        argv += ["-c", f"developer_instructions={_toml_string(scenario.system)}"]
+    if schema_path is not None:
+        argv += ["--output-schema", str(schema_path)]
     if native is not None:
         argv += otel_overrides(native)
     return [*argv, "-"]
@@ -289,11 +299,15 @@ def execute(
     before = sandbox.manifest(box)
     directory = state / "runs" / run_id
     directory.mkdir(parents=True)  # An existing run directory is evidence: never reuse it.
+    schema_path = None
+    if scenario.output_schema is not None:
+        schema_path = directory / "output-schema.json"
+        schema_path.write_text(json.dumps(scenario.output_schema), encoding="utf-8")
     reservation: Reservation = guard.reserve(model, run_id)
     status = "error"
     try:
         finished = run_streaming(
-            arguments(model, scenario, box, native),
+            arguments(model, scenario, box, native, schema_path),
             cwd=box,
             env=child_environment(),
             stdin_text=scenario.prompt,

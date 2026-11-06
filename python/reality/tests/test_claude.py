@@ -10,11 +10,12 @@ import pytest
 from orrery_reality import claude
 from orrery_reality.budget import HAIKU, Budget, BudgetStop
 from orrery_reality.fixtures import SAMPLES, finished
-from orrery_reality.scenario import BIG_OUTPUT, FIX_CALC
+from orrery_reality.scenario import BIG_OUTPUT, FIX_CALC, Scenario
 from orrery_reality.transcript import NativeOtlp, RunRejected, events_of
 from orrery_reality.truth import claude_totals
 
 SAMPLE = "claude-haiku-stream.jsonl"
+SCHEMA = {"type": "object", "properties": {"correct": {"type": "boolean"}}}
 
 
 def sample_events() -> list[dict[str, Any]]:
@@ -199,3 +200,20 @@ def test_a_limit_message_during_a_run_stops_claude_permanently(
         claude.execute(FIX_CALC, "r", budget=budget, state=tmp_path)
     assert budget.stopped("claude") is not None
     assert budget.used(HAIKU) == 1
+
+
+def test_claude_gets_the_system_prompt_no_tools_and_the_schema() -> None:
+    scenario = Scenario(
+        "b", "p", {}, tools=(), writes=False, max_turns=3, system="Be brief.", output_schema=SCHEMA
+    )
+    argv = claude.arguments(scenario)
+    assert argv[argv.index("--system-prompt") + 1] == "Be brief."
+    assert argv[argv.index("--tools") + 1] == ""
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == SCHEMA
+    assert "--allowedTools" not in argv
+
+
+def test_a_scenario_without_those_fields_keeps_the_default_arguments() -> None:
+    argv = claude.arguments(Scenario("b", "p", {}))
+    assert "--json-schema" not in argv
+    assert claude.SYSTEM_PROMPT in argv

@@ -68,7 +68,7 @@ def arguments(scenario: Scenario) -> list[str]:
         "--disable-slash-commands",
         "--no-session-persistence",
         "--system-prompt",
-        SYSTEM_PROMPT,
+        scenario.system or SYSTEM_PROMPT,
         "--tools",
         ",".join(scenario.tools),
         "--max-turns",
@@ -77,6 +77,8 @@ def arguments(scenario: Scenario) -> list[str]:
     allowed = [f"{tool}(./**)" for tool in scenario.tools if tool in ("Edit", "Write")]
     if allowed and scenario.writes:
         argv += ["--allowedTools", *allowed]
+    if scenario.output_schema is not None:
+        argv += ["--json-schema", json.dumps(scenario.output_schema)]
     return argv
 
 
