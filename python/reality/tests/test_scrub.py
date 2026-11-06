@@ -1,0 +1,53 @@
+"""Committed samples carry structure and counts, not identifiers."""
+
+import json
+from pathlib import Path
+
+from orrery_reality.scrub import Scrubber, scrub_rollout, scrub_stream
+
+
+def test_identifiers_are_stable_placeholders() -> None:
+    scrubber = Scrubber()
+    first = scrubber.text("session 3c33194c-0379-47a4-83a5-70020bf85d8e")
+    second = scrubber.text("again 3c33194c-0379-47a4-83a5-70020bf85d8e and msg_011CgmKjcvWe")
+    assert first == "session id-0001"
+    assert second == "again id-0001 and msg-0002"
+
+
+def test_home_paths_emails_and_signatures_go() -> None:
+    value = {
+        "signature": "secret-ish",
+        "cwd": "/Users/someone/x/target/real-llm/sandbox/run-abc/file.py",
+        "other": "/Users/someone/y",
+        "mail": "a.b@example.com",
+    }
+    assert Scrubber().value(value) == {
+        "cwd": "/sandbox/file.py",
+        "other": "/home/user/y",
+        "mail": "user@example.invalid",
+    }
+
+
+def test_stream_scrub_drops_token_deltas_and_keeps_usage(tmp_path: Path) -> None:
+    source = tmp_path / "in.jsonl"
+    source.write_text(
+        '{"type":"stream_event","event":{"type":"content_block_delta"}}\n'
+        '{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":5}}}\n'
+    )
+    assert scrub_stream(source, tmp_path / "out.jsonl") == 1
+    assert json.loads((tmp_path / "out.jsonl").read_text())["event"]["usage"]["output_tokens"] == 5
+
+
+def test_rollout_scrub_keeps_only_named_fields(tmp_path: Path) -> None:
+    source = tmp_path / "in.jsonl"
+    row = {"type": "session_meta", "payload": {"creator_user_id": "user-1"}}
+    used = {
+        "timestamp": "t",
+        "type": "token_usage_record",
+        "payload": {"response_id": "resp_abcdefgh", "usage": {"a": 1}, "session_id": "s"},
+    }
+    source.write_text(json.dumps(row) + "\n" + json.dumps(used) + "\n")
+    assert scrub_rollout(source, tmp_path / "out.jsonl") == 1
+    text = (tmp_path / "out.jsonl").read_text()
+    assert "creator" not in text
+    assert "session_id" not in text
