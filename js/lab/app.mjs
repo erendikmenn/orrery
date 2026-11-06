@@ -55,7 +55,7 @@ for (const span of spans) {
     assert.equal(run.run_type, 'llm', span.name);
     assert.equal(run.prompt_tokens, span.attributes['gen_ai.usage.input_tokens'], span.name);
     assert.equal(run.completion_tokens, span.attributes['gen_ai.usage.output_tokens'], span.name);
-    assert.ok(run.inputs.messages.length > 0 && run.outputs.output, span.name);
+    assert.ok(run.inputs.value.messages.length > 0 && run.outputs.value.output, span.name);
   }
   runs.push({ id: run.id, parent_run_id: run.parent_run_id, run_type: run.run_type, error: !!run.error });
 }
