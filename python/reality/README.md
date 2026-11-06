@@ -18,9 +18,11 @@ just reality resend <run_id> --drop-cost    # the same, letting orrery price the
 just reality evaluate                       # the evaluator path through the chat bridge
 just reality frameworks                     # the lab's apps through the chat bridge
 just reality compare --tag final            # mock twins and real runs, layer by layer
+ORRERY_REALITY_RELEASE=1 just reality campaign --tag field   # every scenario on every model
 just reality corpus prove --tag final       # resend real bytes into an empty stack, no model call
 just reality corpus build --tag final       # scrub a few runs into committed fixtures
 just reality corpus verify                  # replay the fixtures and compare what reads back
+just reality corpus refresh                 # read the fixtures back again, after a right change
 uv run --directory python --locked orrery-reality report --tag final
 uv run --directory python --locked orrery-reality budget
 ```
@@ -114,6 +116,62 @@ unrealistic, or expected model variance. A row no rule explains stays unclassifi
 `orrery-reality report` exits 1. The report is `target/real-llm/report.html`, with its
 numbers in `report.json`.
 
+## Campaign
+
+`just reality campaign` runs every scenario of `scenario.py` on every model, twice by
+default. It answers what the three-scenario comparison could not: what orrery does with
+sessions, killed agents, sub-agents, parallel agents and a trace shared by two processes.
+
+| Kind of work | What makes it its own scenario |
+| --- | --- |
+| `plain` | No tools at all |
+| `files` | Reading, editing, creating, a wrong name, a failing edit, twelve tool calls in a row |
+| `shell` | Crashes, a test loop, a missing command, NUL and invalid UTF-8 output, refused commands |
+| `failure` | A run that fails as a whole: out of turns, or a schema the provider refuses |
+| `killed` | SIGKILL or SIGTERM in a tool, SIGKILL during a model call: spans stay open |
+| `refusal` | Refused by a system prompt, and by the model itself |
+| `big` | Tool output and a final answer past the 64 KiB line |
+| `text` | Turkish, emoji and mixed scripts, code and JSON, schema-enforced output |
+| `hostile` | Prompt injection and markup inside a file, tested as data |
+| `session` | Several turns of one session: one trace each, one thread |
+| `nested` | A sub-agent, nested under the tool that started it |
+| `parallel` | Two agents and an eight-run burst into one project, a parent and child in one trace |
+
+Capture is serial, because orrery's operation metrics have no workspace label and L13
+needs a clean window per channel. Everything after a job's sends only reads, so ground
+truth, the oracle and the layer profile run in worker processes while the next agents
+work. A job's evidence is on disk first, and a job with a `capture.json` never runs
+again, so a stopped campaign continues where it was. Then `campaign-finish` runs what
+needs all of it in the stack: a code evaluator on every case, a judge on every finished
+root of the LangSmith channel, `orrery replay` and the log check. `campaign-summary`
+writes `compare/<tag>/summary.json`, and `campaign-improve` sends the improved twins
+through the same layers on an empty stack, as cases of that campaign. They use the
+traffic of `orrery_e2e.realistic`, a stand-in with the figures of a recorded run; the
+frozen twins stay, as the record of what the old fixtures assumed.
+
+A judge is orrery's own `llm_judge` through the chat bridge, on a backfilled rule. Nobody
+judges its own work: Luna judges Haiku, Terra judges Luna, and Haiku judges Terra's first
+repeat while its run cap allows, then Luna. Its verdict is compared with what the sandbox
+says (`expected` in `judge.json`) and reported, not asserted.
+
+A session is one trace per turn with one thread. Claude gets each message when the turn
+before it has ended: messages queued at once fold into a single turn. Codex gets one
+process per turn through `exec resume`, whose `turn.completed` counts the session so far.
+
+A killed process sends nothing more. On the LangSmith channel what never ended was posted
+and never patched, and on the OTel channel, which exports a span when it ends, it never
+left the process. Both are checked as such, and a channel where nothing arrived says so
+in a `no-traffic-*` file in its run directory.
+
+Sub-agents: Claude's calls and tools carry `parent_tool_use_id`, and their usage exists
+only as start-of-stream placeholders on `assistant` events, so a sub-agent's output
+tokens are low by design of the stream. `--json` of Codex hides a spawn: the child thread
+is found by `parent_thread_id` in the rollouts, and its work hangs under the `wait` item.
+
+In `parent-child` a real second process (`child.py`) joins the parent's trace by
+`langsmith-trace` and `baggage` on the LangSmith channel and by `traceparent` on the OTel
+channel. The native channel gets `TRACEPARENT` in the CLI's environment.
+
 ## Corpus
 
 Real wire bytes are a regression suite that costs no model run. `corpus prove` resends
@@ -131,9 +189,12 @@ becomes a placeholder that a replay binds to its own project.
 Each fixture stores digests of everything orrery reads back. `just reality corpus
 verify` and `pytest reality/tests/test_corpus.py -m e2e` compare them on a clean
 workspace, and the second runs in `just e2e`. A digest change means orrery reads back
-something else: find out why, and regenerate with `corpus build` only if that is
-right. A fix of RL-001 changes these digests on purpose. Fixture runs keep their
-recorded times, so a stack replaying them sets `ORRERY_INGEST_MAX_START_AGE_DAYS`.
+something else: find out why, and regenerate with `corpus refresh` only if that is
+right. It rereads the committed wires, so it needs no raw run. `corpus build` makes
+fixtures from a comparison: a subset row named with `{tag}` comes from the one being
+built, and any other is pinned, so a new campaign adds to the corpus and leaves those
+wires alone. Fixture runs keep their recorded times, so a stack replaying them sets
+`ORRERY_INGEST_MAX_START_AGE_DAYS`.
 
 ## Sandbox
 
@@ -206,5 +267,5 @@ transcript or ledger: run `just secrets` on anything added to `samples/`.
 ## Checks
 
 Unit tests run offline in `just check`, including both real SDKs against a stub.
-`tests/test_regressions.py` holds strict xfails for product findings and needs a
-running orrery (`just e2e`).
+`tests/test_regressions.py` holds the product findings, strict xfails until they are
+fixed and ordinary regressions after, and needs a running orrery (`just e2e`).
