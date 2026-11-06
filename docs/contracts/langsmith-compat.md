@@ -614,7 +614,7 @@ list_projects, delete_project, _get_optional_tenant_id`; JS `createProject`,
 | `POST /sessions[?upsert=true]` | `{name, description, extra: {metadata?, …}, id?, reference_dataset_id?, num_examples?, num_repetitions?, evaluator_keys?, tag_value_ids?}`. Python sends a client `id`; JS does not. | **200** `TracerSession`. Name taken: **409** unless `upsert=true`, which updates and returns the existing project. `num_examples`, `num_repetitions`, `evaluator_keys` are transport-only progress hints (stored in `extra.__progress`); `tag_value_ids` is P2 and ignored. |
 | `GET /sessions/{id}?include_stats=…` | Python also sends `limit=1` | **200** `TracerSessionResult`; **404** unknown. |
 | `GET /sessions?name=&limit=1&include_stats=` | read by name, `has_project` | **200** JSON array (empty array, not 404, when no match: the SDK raises its own not-found). |
-| `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
+| `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` (at most 1,000,000, else **422**) | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
 | `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side), **except the reserved key `__progress`**, which orrery owns and keeps: `evaluate()`'s final PATCH sends `extra: {"metadata": …}` only (`_ExperimentManager._end` → `update_project(metadata=…)`), which would otherwise erase the progress hints and evaluator keys just when the comparison view needs them. A client value for `__progress` is ignored. |
 | `DELETE /sessions/{id}` | | **204**; the project disappears at once (its name is free again). Its runs are not deleted yet: they stay readable by run and trace id, outside every project query. |
 
@@ -1183,8 +1183,9 @@ fields (a run whose end arrived before its start; every OTLP run stores no
 **`POST /runs/query` as implemented.**
 
 - **Scope.** `session` (one id or a list, at most 50) selects projects;
-  without it, `id` (at most 1,000), `trace` or `parent_run` name the runs,
-  and one of the four is required (400 otherwise). The trace store needs a
+  without it, `id`, `trace` or `parent_run` name the runs, and one of the
+  four is required (400 otherwise). `id` holds at most 1,000 runs, alone or
+  narrowing a `session` (400 otherwise). The trace store needs a
   start-time range: for sessions it runs from the earliest project's
   creation minus `ORRERY_INGEST_MAX_START_AGE_DAYS` (ingest refuses runs
   that started earlier) to now plus `ORRERY_INGEST_MAX_START_AHEAD_HOURS`;
