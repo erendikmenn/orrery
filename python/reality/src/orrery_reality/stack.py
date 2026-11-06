@@ -108,6 +108,8 @@ def start(binary: Path = ROOT / "target/debug/orrery") -> None:
     for port in PORTS:
         check_port(port)
         with socket.socket() as listener:
+            # The previous stack's sockets may still be in TIME_WAIT.
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))
     compose("up", "-d", "--wait", "clickhouse", "postgres")
     try:
