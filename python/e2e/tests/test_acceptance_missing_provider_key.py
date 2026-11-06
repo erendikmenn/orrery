@@ -10,6 +10,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from orrery_e2e import providers
+
 pytestmark = pytest.mark.e2e
 
 
@@ -18,6 +20,7 @@ def test_acceptance_missing_provider_key_skips_real_call_tests_cleanly(
 ) -> None:
     assert httpx.get(f"{orrery_endpoint}/healthz").text == "ok"
     root = Path(__file__).resolve().parents[3]
+    provider_env = {provider.key_env for provider in providers.PROVIDERS}
     result = subprocess.run(
         [
             sys.executable,
@@ -34,7 +37,7 @@ def test_acceptance_missing_provider_key_skips_real_call_tests_cleanly(
             "provider_refusal",
         ],
         cwd=root / "python",
-        env={name: value for name, value in os.environ.items() if name != "OPENROUTER_API_KEY"},
+        env={name: value for name, value in os.environ.items() if name not in provider_env},
         capture_output=True,
         text=True,
         timeout=60,
@@ -42,6 +45,6 @@ def test_acceptance_missing_provider_key_skips_real_call_tests_cleanly(
     assert result.returncode == 0
     assert "3 skipped" in result.stdout
     assert "1 deselected" in result.stdout
-    assert "OPENROUTER_API_KEY is not set" in result.stdout
+    assert "no usable LLM provider" in result.stdout
     assert "failed" not in result.stdout.lower()
     assert httpx.get(f"{orrery_endpoint}/healthz").text == "ok"

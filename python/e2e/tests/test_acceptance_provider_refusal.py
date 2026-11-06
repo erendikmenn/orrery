@@ -8,13 +8,13 @@ import uuid
 
 import pytest
 
-from orrery_e2e import OPENROUTER_BASE_URL, api
+from orrery_e2e import api, providers
 
 pytestmark = pytest.mark.e2e
 
 
 def test_acceptance_provider_refusal_cannot_become_a_successful_credential_job(
-    auth_orrery: tuple[str, str, str], openrouter_api_key: None
+    auth_orrery: tuple[str, str, str], llm_provider: providers.Provider
 ) -> None:
     credential = api.post(
         auth_orrery[0],
@@ -22,8 +22,8 @@ def test_acceptance_provider_refusal_cannot_become_a_successful_credential_job(
         {
             "name": f"refusal-{uuid.uuid4().hex}",
             "provider": "openai_compatible",
-            "base_url": OPENROUTER_BASE_URL,
-            "api_key": os.environ["OPENROUTER_API_KEY"],
+            "base_url": providers.base_url(),
+            "api_key": os.environ[providers.key_env()],
             # A deliberately nonexistent model is the refusal boundary.
             "default_model": "orrery/nonexistent-acceptance-model",
         },

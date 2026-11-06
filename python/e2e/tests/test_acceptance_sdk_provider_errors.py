@@ -14,7 +14,7 @@ from langsmith import tracing_context
 from langsmith.wrappers import wrap_openai
 from openai import APIStatusError, OpenAI
 
-from orrery_e2e import OPENROUTER_BASE_URL, api, otlp
+from orrery_e2e import api, otlp, providers
 from orrery_e2e import langsmith as ls
 
 pytestmark = pytest.mark.e2e
@@ -22,7 +22,7 @@ MODEL = "orrery/nonexistent-acceptance-model"
 
 
 def test_acceptance_wrapped_provider_refusal_remains_a_failed_trace(
-    orrery_endpoint: str, openrouter_api_key: None
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     project = ls.unique_project("wrapped-error")
     run_id = uuid.uuid4()
@@ -31,8 +31,8 @@ def test_acceptance_wrapped_provider_refusal_remains_a_failed_trace(
         closing(
             wrap_openai(
                 OpenAI(
-                    base_url=OPENROUTER_BASE_URL,
-                    api_key=os.environ["OPENROUTER_API_KEY"],
+                    base_url=providers.base_url(),
+                    api_key=os.environ[providers.key_env()],
                     max_retries=0,
                 )
             )
@@ -145,13 +145,13 @@ from openai import OpenAI, APIStatusError
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
 from orrery_e2e import otlp
-endpoint, project, base_url, model = sys.argv[1:]
+endpoint, project, base_url, key_env, model = sys.argv[1:]
 provider, memory = otlp.provider(
     OTLPSpanExporter(endpoint=f"{endpoint}/v1/traces", headers={"Langsmith-Project": project}),
     "acceptance-genai-error",
 )
 OpenAIInstrumentor().instrument(tracer_provider=provider)
-with OpenAI(base_url=base_url, api_key=os.environ["OPENROUTER_API_KEY"], max_retries=0) as client:
+with OpenAI(base_url=base_url, api_key=os.environ[key_env], max_retries=0) as client:
     try:
         with provider.get_tracer("acceptance").start_as_current_span("failed-request"):
             client.chat.completions.create(model=model,
@@ -166,11 +166,20 @@ for span in memory.get_finished_spans():
 
 
 def test_acceptance_instrumented_provider_refusal_preserves_error_spans(
-    orrery_endpoint: str, openrouter_api_key: None
+    orrery_endpoint: str, llm_provider: providers.Provider
 ) -> None:
     project = ls.unique_project("genai-error")
     result = subprocess.run(
-        [sys.executable, "-c", GENAI_FAILURE, orrery_endpoint, project, OPENROUTER_BASE_URL, MODEL],
+        [
+            sys.executable,
+            "-c",
+            GENAI_FAILURE,
+            orrery_endpoint,
+            project,
+            providers.base_url(),
+            providers.key_env(),
+            MODEL,
+        ],
         capture_output=True,
         text=True,
         check=False,
