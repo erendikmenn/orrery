@@ -265,3 +265,41 @@ def test_rp05_a_deferred_update_waits_sixty_seconds_of_receive_time(
         topology.ch(f"DROP DATABASE IF EXISTS {target}")
     projects = {row["kind"]: row["project_id"] for row in rows}
     assert (projects["update"] == projects["start"]) is joined
+
+
+def test_ls21_a_clamped_producer_time_lets_a_later_server_timed_update_win(
+    topology: Topology,
+) -> None:
+    api, workspace, tenant = prepared(topology)
+    run = run_operation(uid(), BASE, "injected")
+    skewed = rfc3339(BASE + dt.timedelta(hours=2))
+    later = BASE + dt.timedelta(minutes=6)
+    write_segment(
+        topology,
+        workspace,
+        BASE,
+        [
+            record(workspace, BASE, 100, {"post": [run]}),
+            record(
+                workspace,
+                BASE,
+                200,
+                {"patch": [update_operation(run, end_time=skewed, outputs={"from": "skewed"})]},
+            ),
+            record(
+                workspace,
+                later,
+                300,
+                {"patch": [update_operation(run, outputs={"from": "server"})]},
+            ),
+        ],
+    )
+    target = replay(topology, workspace)
+    try:
+        rebuilt = topology.spawn("api", env={"ORRERY_CLICKHOUSE_DATABASE": target})
+        read = topology.http.get(f"{rebuilt.url}/api/v1/runs/{run['id']}", headers=headers(tenant))
+        assert read.status_code == 200
+        assert read.json()["outputs"]["value"] == {"from": "server"}
+    finally:
+        topology.ch(f"DROP DATABASE IF EXISTS {target}")
+    del api
