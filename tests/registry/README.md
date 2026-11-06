@@ -41,7 +41,7 @@ and `existing_coverage.priorities`.
 
 | Measure | Result |
 | --- | --- |
-| Named scenarios | 180: 168 exercised, 11 partly, 1 not exercised |
+| Named scenarios | 180: 169 exercised, 10 partly, 1 not exercised |
 | P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
@@ -52,7 +52,7 @@ grep '^| P0 ' target/registry/summary.md
 ```
 
 These count assertion presence and a reviewed reading, not passing runs. Of the
-168 exercised scenarios, 139 rest on a static reading of test bodies, which is
+169 exercised scenarios, 139 rest on a static reading of test bodies, which is
 an upper figure, and the rest name their tests in
 [scenarios.jsonl](scenarios.jsonl). A scenario marked partly says in `missing`
 what it lacks.
@@ -173,10 +173,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,229** runner-discovered cases in
-the root test suites: 1,023 Rust, 3,191 pytest (including 2,423 in
-`python/security`), 14 Node e2e and one UI test. The body review maps 3,568 tests
-and retains 661 with empty mappings. One connection-limit case is compiled on
+[existing-tests/](existing-tests/) records **4,234** runner-discovered cases in
+the root test suites: 1,025 Rust, 3,194 pytest (including 2,426 in
+`python/security`), 14 Node e2e and one UI test. The body review maps 3,575 tests
+and retains 659 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`

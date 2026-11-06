@@ -92,6 +92,20 @@ pub enum FieldKind {
     Status,
 }
 
+impl FieldKind {
+    /// What a field of this kind takes, for the message that refuses a value.
+    const fn expected(self) -> &'static str {
+        match self {
+            Self::Text => "a string",
+            Self::Id => "a UUID",
+            Self::Time => "an RFC 3339 timestamp",
+            Self::Number => "a number",
+            Self::Bool => "a boolean",
+            Self::Status => "a status name",
+        }
+    }
+}
+
 impl RunField {
     /// Whether the field is a token count or a cost, which run reads roll
     /// up over the run's subtree (`docs/contracts/langsmith-compat.md`
@@ -292,30 +306,26 @@ impl FilterValue {
     pub fn typed(field: RunField, value: &ScalarValue) -> Result<Self, ValidationError> {
         let mismatch =
             |expected: &str| ValidationError::new("value", format!("{field} takes {expected}"));
+        let wrong_type = || mismatch(field.kind().expected());
         match (field.kind(), value) {
             (FieldKind::Text, ScalarValue::String(text)) => {
                 check_string("value", text)?;
                 Ok(Self::Text(text.clone()))
             }
-            (FieldKind::Text, _) => Err(mismatch("a string")),
             (FieldKind::Id, ScalarValue::String(text)) => Uuid::try_parse(text)
                 .map(Self::Id)
-                .map_err(|_| mismatch("a UUID")),
-            (FieldKind::Id, _) => Err(mismatch("a UUID")),
+                .map_err(|_| wrong_type()),
             (FieldKind::Time, ScalarValue::String(text)) => Timestamp::parse(text)
                 .map(Self::Time)
-                .map_err(|_| mismatch("an RFC 3339 timestamp")),
-            (FieldKind::Time, _) => Err(mismatch("an RFC 3339 timestamp")),
+                .map_err(|_| wrong_type()),
             (FieldKind::Number, ScalarValue::Number(n)) if n.is_finite() => Ok(Self::Number(*n)),
-            (FieldKind::Number, _) => Err(mismatch("a number")),
             (FieldKind::Bool, ScalarValue::Bool(b)) => Ok(Self::Bool(*b)),
-            (FieldKind::Bool, _) => Err(mismatch("a boolean")),
             (FieldKind::Status, ScalarValue::String(text)) => RunStatus::ALL
                 .into_iter()
                 .find(|status| status.as_str() == text)
                 .map(Self::Status)
                 .ok_or_else(|| mismatch("pending, success, error or zombie")),
-            (FieldKind::Status, _) => Err(mismatch("a status name")),
+            _ => Err(wrong_type()),
         }
     }
 
@@ -486,6 +496,66 @@ pub enum RunFilter {
     Search(String),
 }
 
+/// The `value` or `values` of a filter node as sent. A list or an object is
+/// kept until the field is known, so that its refusal can name the field;
+/// what it held is dropped, since a message never repeats a value.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+enum RawValue {
+    Scalar(ScalarValue),
+    List(Vec<RawValue>),
+    #[serde(skip_serializing)]
+    Object,
+}
+
+impl<'de> Deserialize<'de> for RawValue {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        fn read(value: serde_json::Value) -> Result<RawValue, serde_json::Error> {
+            match value {
+                serde_json::Value::Array(items) => {
+                    let items = items.into_iter().map(read);
+                    Ok(RawValue::List(items.collect::<Result<_, _>>()?))
+                }
+                serde_json::Value::Object(_) => Ok(RawValue::Object),
+                scalar => ScalarValue::deserialize(scalar).map(RawValue::Scalar),
+            }
+        }
+        read(serde_json::Value::deserialize(decoder)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl RawValue {
+    /// The scalar of a `value` for `field`.
+    fn scalar(self, field: RunField) -> Result<ScalarValue, ValidationError> {
+        match self {
+            Self::Scalar(value) => Ok(value),
+            Self::List(_) | Self::Object => Err(ValidationError::new(
+                "value",
+                format!("{field} takes {}", field.kind().expected()),
+            )),
+        }
+    }
+
+    /// The scalars of the `values` of `in` for `field`.
+    fn scalars(self, field: RunField) -> Result<Vec<ScalarValue>, ValidationError> {
+        let Self::List(values) = self else {
+            return Err(ValidationError::new(
+                "values",
+                format!("{field} takes a list of values"),
+            ));
+        };
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| {
+                value
+                    .scalar(field)
+                    .map_err(|e| ValidationError::new(format!("values[{i}]"), e.message))
+            })
+            .collect()
+    }
+}
+
 /// The `OpenAPI` JSON shape of a filter node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -501,31 +571,31 @@ enum RawFilter {
     },
     Eq {
         field: RunField,
-        value: ScalarValue,
+        value: RawValue,
     },
     Neq {
         field: RunField,
-        value: ScalarValue,
+        value: RawValue,
     },
     Gt {
         field: RunField,
-        value: ScalarValue,
+        value: RawValue,
     },
     Gte {
         field: RunField,
-        value: ScalarValue,
+        value: RawValue,
     },
     Lt {
         field: RunField,
-        value: ScalarValue,
+        value: RawValue,
     },
     Lte {
         field: RunField,
-        value: ScalarValue,
+        value: RawValue,
     },
     In {
         field: RunField,
-        values: Vec<ScalarValue>,
+        values: RawValue,
     },
     Exists {
         field: RunField,
@@ -672,13 +742,19 @@ impl TryFrom<RawFilter> for RunFilter {
             RawFilter::And { filters } => Ok(Self::And(filters)),
             RawFilter::Or { filters } => Ok(Self::Or(filters)),
             RawFilter::Not { filter } => Ok(Self::Not(filter)),
-            RawFilter::Eq { field, value } => compare(CompareOp::Eq, field, &value),
-            RawFilter::Neq { field, value } => compare(CompareOp::Neq, field, &value),
-            RawFilter::Gt { field, value } => compare(CompareOp::Gt, field, &value),
-            RawFilter::Gte { field, value } => compare(CompareOp::Gte, field, &value),
-            RawFilter::Lt { field, value } => compare(CompareOp::Lt, field, &value),
-            RawFilter::Lte { field, value } => compare(CompareOp::Lte, field, &value),
-            RawFilter::In { field, values } => membership(field, &values),
+            RawFilter::Eq { field, value } => compare(CompareOp::Eq, field, &value.scalar(field)?),
+            RawFilter::Neq { field, value } => {
+                compare(CompareOp::Neq, field, &value.scalar(field)?)
+            }
+            RawFilter::Gt { field, value } => compare(CompareOp::Gt, field, &value.scalar(field)?),
+            RawFilter::Gte { field, value } => {
+                compare(CompareOp::Gte, field, &value.scalar(field)?)
+            }
+            RawFilter::Lt { field, value } => compare(CompareOp::Lt, field, &value.scalar(field)?),
+            RawFilter::Lte { field, value } => {
+                compare(CompareOp::Lte, field, &value.scalar(field)?)
+            }
+            RawFilter::In { field, values } => membership(field, &values.scalars(field)?),
             RawFilter::Exists { field } => Ok(Self::IsNull {
                 field,
                 is_null: false,
@@ -754,7 +830,7 @@ impl From<RunFilter> for RawFilter {
             RunFilter::Or(filters) => Self::Or { filters },
             RunFilter::Not(filter) => Self::Not { filter },
             RunFilter::Compare { op, field, value } => {
-                let value = value.to_scalar();
+                let value = RawValue::Scalar(value.to_scalar());
                 match op {
                     CompareOp::Eq => Self::Eq { field, value },
                     CompareOp::Neq => Self::Neq { field, value },
@@ -782,6 +858,7 @@ impl From<RunFilter> for RawFilter {
                 if includes_null {
                     values.push(ScalarValue::Null);
                 }
+                let values = RawValue::List(values.into_iter().map(RawValue::Scalar).collect());
                 Self::In { field, values }
             }
             RunFilter::HasTag(tag) => Self::HasTag { tag },
@@ -1000,6 +1077,59 @@ mod tests {
             }
         );
         assert!(parse(json!({"op": "gt", "field": "latency_ms", "value": null})).is_err());
+    }
+
+    #[test]
+    fn a_list_or_an_object_is_refused_by_the_field_it_was_given_to() {
+        let secret = "canary-value";
+        for op in ["eq", "neq", "gt", "gte", "lt", "lte"] {
+            for value in [
+                json!([secret]),
+                json!({"nested": secret}),
+                json!([[secret]]),
+            ] {
+                let error = parse(json!({"op": op, "field": "total_tokens", "value": value}));
+                let error = error.unwrap_err();
+                assert!(error.contains("total_tokens takes a number"), "{error}");
+                assert!(!error.contains(secret), "{error}");
+            }
+        }
+        for (field, expected) in [
+            ("name", "name takes a string"),
+            ("id", "id takes a UUID"),
+            ("start_time", "start_time takes an RFC 3339 timestamp"),
+            ("is_root", "is_root takes a boolean"),
+            ("status", "status takes a status name"),
+        ] {
+            let error = parse(json!({"op": "eq", "field": field, "value": [1]})).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_list_or_an_object_in_the_values_of_in_is_refused_by_its_field() {
+        let secret = "canary-value";
+        for value in [json!([secret]), json!({"nested": secret})] {
+            let values = json!([1, value]);
+            let error = parse(json!({"op": "in", "field": "total_tokens", "values": values}));
+            let error = error.unwrap_err();
+            assert!(
+                error.contains("values[1]: total_tokens takes a number"),
+                "{error}"
+            );
+            assert!(!error.contains(secret), "{error}");
+        }
+        for values in [
+            json!({"nested": secret}),
+            json!(secret),
+            json!(1),
+            json!(null),
+        ] {
+            let error = parse(json!({"op": "in", "field": "model", "values": values}));
+            let error = error.unwrap_err();
+            assert!(error.contains("model takes a list of values"), "{error}");
+            assert!(!error.contains(secret), "{error}");
+        }
     }
 
     #[test]

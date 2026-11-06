@@ -395,16 +395,29 @@ def test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value(
         answer = query(stack, tenant, filter_of(op, field, value))
         assert answer.status_code == 400, (field, op, value)
         assert secret not in answer.text, (field, op)
+        assert names(answer, field), (field, op, answer.text[:200])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QY-01 finding, expires 2027-06-01: a list or object value is refused while the "
-    "filter is decoded, as `filter: must be a JSON scalar`, which names no RunField",
-)
 @pytest.mark.parametrize("value", [["x"], {"nested": "x"}], ids=["list", "object"])
 def test_qy01_a_list_or_object_value_names_the_field(stack: Stack, value: object) -> None:
     answer = query(stack, stack.tenants[0], filter_of("eq", "total_tokens", value))
+    assert answer.status_code == 400
+    assert names(answer, "total_tokens"), answer.text[:200]
+
+
+@pytest.mark.parametrize(
+    "run_filter",
+    [
+        {"op": "in", "field": "total_tokens", "values": [["x"]]},
+        {"op": "in", "field": "total_tokens", "values": [{"nested": "x"}]},
+        {"op": "in", "field": "total_tokens", "values": {"nested": "x"}},
+    ],
+    ids=["list-among-values", "object-among-values", "object-for-values"],
+)
+def test_qy01_a_list_or_object_in_the_values_of_in_names_the_field(
+    stack: Stack, run_filter: dict[str, object]
+) -> None:
+    answer = query(stack, stack.tenants[0], run_filter)
     assert answer.status_code == 400
     assert names(answer, "total_tokens"), answer.text[:200]
 
