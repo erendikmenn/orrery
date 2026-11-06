@@ -1,6 +1,9 @@
 //! The metadata store handle.
 
+use std::time::Duration;
+
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 
 use crate::annotations::AnnotationQueues;
 use crate::api_keys::ApiKeys;
@@ -17,6 +20,9 @@ use crate::runners::ExperimentRunners;
 use crate::tenancy::{Organizations, Workspaces};
 use crate::worker_tokens::WorkerTokens;
 
+/// Connections for feedback locks: how many feedback writes run at once.
+pub const DEFAULT_FEEDBACK_LOCK_CONNECTIONS: u32 = 16;
+
 /// The connections of the metadata store's pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoolStats {
@@ -28,17 +34,43 @@ pub struct PoolStats {
     pub max: u32,
 }
 
-/// The metadata store: a Postgres connection pool and the repositories
-/// over it. Cheap to clone; every clone shares the pool.
+/// The metadata store: Postgres connection pools and the repositories
+/// over them. Cheap to clone; every clone shares the pools.
 #[derive(Clone, Debug)]
 pub struct MetaStore {
     pool: PgPool,
+    /// Where feedback writers hold their advisory locks, across trace-store
+    /// and archive writes: a store that stalls keeps these connections
+    /// busy, never those of the routes, leases and key lookups on `pool`.
+    feedback_locks: PgPool,
 }
 
 impl MetaStore {
-    /// A store over `pool` (see [`crate::connect`]).
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    /// A store over `pool` (see [`crate::connect`]), with the default
+    /// number of connections for feedback locks. They are opened on demand,
+    /// with the settings of `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self::with_lock_connections(pool, DEFAULT_FEEDBACK_LOCK_CONNECTIONS)
+    }
+
+    /// A store over `pool` whose feedback writers hold at most `connections`
+    /// connections: more writers wait for one, for as long as `pool`'s
+    /// connections are waited for, then fail as unavailable.
+    pub fn with_lock_connections(pool: PgPool, connections: u32) -> Self {
+        let feedback_locks = PgPoolOptions::new()
+            .max_connections(connections)
+            .acquire_timeout(pool.options().get_acquire_timeout())
+            .idle_timeout(Duration::from_secs(60))
+            .connect_lazy_with((*pool.connect_options()).clone());
+        Self {
+            pool,
+            feedback_locks,
+        }
+    }
+
+    /// The pool feedback writers take their locks on.
+    pub(crate) const fn feedback_lock_pool(&self) -> &PgPool {
+        &self.feedback_locks
     }
 
     /// Annotation queues, their rubric and review items.
@@ -68,6 +100,7 @@ impl MetaStore {
 
     /// Closes the pool, waiting for checked-out connections.
     pub async fn close(&self) {
+        self.feedback_locks.close().await;
         self.pool.close().await;
     }
 

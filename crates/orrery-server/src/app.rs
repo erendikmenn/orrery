@@ -68,7 +68,7 @@ impl App {
         let pool = orrery_meta::connect(&config.postgres)
             .await
             .context("cannot connect to Postgres")?;
-        let meta = MetaStore::new(pool);
+        let meta = MetaStore::with_lock_connections(pool, config.feedback_lock_connections);
         let blob = BlobStore::open(&config.blob_url)
             .await
             .map_err(|err| blob_error(&err).context("cannot open the blob store"))?;

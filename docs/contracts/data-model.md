@@ -969,7 +969,10 @@ experiment (as in LangSmith, which locates runs by the same fields).
   serialize feedback IDs across processes through transaction-scoped Postgres
   advisory locks. Locks use at most 256 sorted stripes per workspace; unrelated
   IDs can share a stripe without changing their data. Locks span preparation,
-  archive durability and trace-store completion, and are released on crash.
+  archive durability and trace-store completion, and are released on crash. They
+  are held on a connection pool of their own, so a stalled store reaches no route
+  beyond feedback writes; annotation submissions keep them on their own
+  transaction, as ADR 0018 orders.
   The trace store remains independent of Postgres; its low-level prepare/write
   operations require this caller-held serialization.
   Pre-existing IDs with several historical filings choose the earliest retained

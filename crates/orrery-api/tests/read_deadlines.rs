@@ -97,3 +97,64 @@ async fn unanswering_trace_transport_returns_503_and_retry_after_on_both_surface
     held.abort();
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_stuck_on_the_trace_store_leaves_postgres_routes_alone() {
+    let f = Fixture::new().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let held = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            sockets.push(socket);
+        }
+    });
+    let mut config = f.ch.storage.config().clone();
+    config.url = format!("http://{addr}");
+    let storage = ClickHouseStorage::new(config).unwrap();
+    let router = orrery_api::router(AppState::new(AppParts {
+        storage: Arc::new(storage.clone()),
+        meta: f.pg.meta.clone(),
+        blob: f.blob.clone(),
+        archive: Arc::clone(&f.archive),
+        auth: Arc::clone(&f.auth),
+        api: Some(ApiConfig::default()),
+        ingest: Some(f.ingest.clone()),
+        url_signer: None,
+        public_url: None,
+    }));
+    // More writers than the metadata pool has connections, all stuck
+    // preparing their rows against a store that does not answer.
+    let mut writers = Vec::new();
+    for _ in 0..48 {
+        let (router, key) = (router.clone(), f.key.clone());
+        writers.push(tokio::spawn(async move {
+            let body = json!({"run_id": RunId::new_v7(), "key": "stuck", "score": 1});
+            send(
+                &router,
+                request(Method::POST, "/langsmith/feedback", Some(&key), Some(&body)),
+            )
+            .await
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for _ in 0..20 {
+        let read = tokio::time::timeout(
+            Duration::from_millis(500),
+            send(
+                &router,
+                request(Method::GET, "/api/v1/datasets", Some(&f.key), None),
+            ),
+        )
+        .await
+        .expect("a Postgres route waited behind feedback writers");
+        assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    }
+    for writer in &writers {
+        writer.abort();
+    }
+    storage.shutdown().await;
+    held.abort();
+    f.drop().await;
+}

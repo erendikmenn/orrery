@@ -98,7 +98,7 @@ pub use rules::{
     RULE_PROJECT_CONSTRAINT, Rule, RuleFilter, RuleWrite, ScanPass,
 };
 pub use runners::{DueRunner, ExperimentRunners, NewRunner, Runner};
-pub use store::{MetaStore, PoolStats};
+pub use store::{DEFAULT_FEEDBACK_LOCK_CONNECTIONS, MetaStore, PoolStats};
 
 /// A transaction of the metadata store: the crates above open one on
 /// [`MetaStore::pool`] and pass it to the `_with` functions of this crate

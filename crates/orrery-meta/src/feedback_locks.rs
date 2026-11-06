@@ -5,13 +5,14 @@ use orrery_core::ids::{FeedbackId, WorkspaceScope};
 impl MetaStore {
     /// Acquire feedback stripes in one transaction; dropping it releases them.
     /// Preparation, archive durability and trace-store completion happen while
-    /// the caller holds this guard. No second metadata connection is required.
+    /// the caller holds this guard, so it holds a connection of the store's
+    /// separate pool for feedback locks, never one of the shared pool.
     pub async fn lock_feedback(
         &self,
         scope: &WorkspaceScope,
         ids: &[FeedbackId],
     ) -> Result<Transaction<'static>, MetaError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.feedback_lock_pool().begin().await?;
         lock_feedback_with(&mut tx, scope, ids).await?;
         Ok(tx)
     }

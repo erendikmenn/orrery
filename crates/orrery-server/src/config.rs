@@ -186,6 +186,16 @@ pub struct Settings {
     )]
     pub database_max_connections: u32,
 
+    /// Postgres connections feedback writers hold their locks on, apart
+    /// from the pool: how many feedback writes run at once.
+    #[arg(
+        long,
+        default_value_t = orrery_meta::DEFAULT_FEEDBACK_LOCK_CONNECTIONS,
+        env = "ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS",
+        global = true
+    )]
+    pub database_feedback_lock_connections: u32,
+
     /// Blob store root (`file://` or `s3://`).
     #[arg(
         long,
@@ -474,6 +484,8 @@ pub struct Config {
     pub clickhouse: ClickHouseConfig,
     /// Metadata store.
     pub postgres: PostgresConfig,
+    /// Postgres connections feedback writers hold their locks on.
+    pub feedback_lock_connections: u32,
     /// Blob store root.
     pub blob_url: Url,
     /// OTLP gRPC listener (the `all` and `ingest` roles).
@@ -595,6 +607,9 @@ impl Settings {
         if !(1..=1_000).contains(&self.database_max_connections) {
             problems.add("ORRERY_DATABASE_MAX_CONNECTIONS must be between 1 and 1000");
         }
+        if !(1..=1_000).contains(&self.database_feedback_lock_connections) {
+            problems.add("ORRERY_DATABASE_FEEDBACK_LOCK_CONNECTIONS must be between 1 and 1000");
+        }
         let writer = self.writer_config(&mut problems);
         let ingest = self.ingest_config(&mut problems);
         self.check_process_limits(&mut problems);
@@ -658,6 +673,7 @@ impl Settings {
                 max_connections: self.database_max_connections,
                 acquire_timeout: Duration::from_secs(10),
             },
+            feedback_lock_connections: self.database_feedback_lock_connections,
             blob_url,
             otlp_grpc_listen: self.otlp_grpc_listen,
             metrics_listen: self.metrics_listen,
