@@ -229,7 +229,8 @@ class Provider(ThreadingHTTPServer):
     "refused target, RunExperimentTargetResult says completion always enqueues them",
 )
 def test_rn03_a_refused_target_is_an_error_run_and_starts_no_evaluator(topology: Topology) -> None:
-    port = int(topology.env["ORRERY_E2E_PORT"]) + 90
+    port = topology.next_port
+    topology.next_port += 2
     provider = Provider(("127.0.0.1", port), Refusing)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
