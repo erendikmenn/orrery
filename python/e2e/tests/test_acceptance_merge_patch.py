@@ -11,19 +11,7 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("family", ["projects", "datasets"])
-@pytest.mark.parametrize(
-    "invalid",
-    [
-        False,
-        pytest.param(
-            True,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="B2-API-001 / API-010: null name is accepted and sibling patch applies",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("invalid", [False, True])
 def test_acceptance_merge_patch_nullability_boundary(
     orrery_endpoint: str, family: str, invalid: bool
 ) -> None:

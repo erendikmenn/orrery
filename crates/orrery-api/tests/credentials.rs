@@ -249,6 +249,20 @@ async fn credentials_are_write_only_and_checked() {
     .await;
     assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.body);
     assert_eq!(rotated.body["default_model"], Value::Null);
+    // Null clears only nullable fields, and a refused patch changes nothing.
+    for field in ["name", "base_url", "extra_headers", "api_key"] {
+        let mut body = json!({"default_model": "must-not-apply"});
+        body[field] = Value::Null;
+        let refused = call(
+            &router,
+            Method::PATCH,
+            &format!("/api/v1/provider-credentials/{id}"),
+            &f.key,
+            Some(body),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{field}");
+    }
     // The direct test calls with the rotated secret.
     let tested = call(
         &router,

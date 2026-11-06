@@ -214,11 +214,11 @@ pub async fn get(
 /// `ProjectUpdate` (JSON Merge Patch).
 #[derive(Deserialize)]
 pub struct ProjectPatch {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     name: Option<String>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     description: Patch<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     metadata: Option<Map<String, Value>>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     end_time: Patch<Timestamp>,

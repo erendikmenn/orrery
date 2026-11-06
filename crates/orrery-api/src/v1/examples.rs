@@ -17,7 +17,7 @@ use orrery_core::dataset::VersionRef;
 use orrery_core::error::{ErrorCode, ValidationError};
 use orrery_core::ids::{DatasetId, ExampleId, RunId, TraceId, WorkspaceScope};
 use orrery_core::page::{DEFAULT_PAGE_SIZE, validate_limit};
-use orrery_core::patch::Patch;
+use orrery_core::patch::{self, Patch};
 use orrery_core::time::Timestamp;
 use orrery_meta::{Example, ExampleFilter, ExamplePaging, ResolvedVersion, WrittenVersion};
 use serde::Deserialize;
@@ -367,7 +367,7 @@ pub async fn get(
 pub struct ExamplePatch {
     #[serde(
         default,
-        deserialize_with = "orrery_core::json::deserialize_optional_object"
+        deserialize_with = "orrery_core::json::deserialize_present_object"
     )]
     inputs: Option<Map<String, Value>>,
     #[serde(
@@ -375,9 +375,9 @@ pub struct ExamplePatch {
         deserialize_with = "orrery_core::json::deserialize_patch_object"
     )]
     outputs: Patch<Map<String, Value>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     metadata: Option<Map<String, Value>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     splits: Option<Vec<String>>,
 }
 

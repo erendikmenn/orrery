@@ -126,6 +126,16 @@ pub fn deserialize_optional_object<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
+/// A non-nullable merge-patch payload; combine with serde(default) so an
+/// omitted field stays `None`. A `null` is an error.
+pub fn deserialize_present_object<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
+    deserialize_optional_object(decoder)?
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("must not be null"))
+}
+
 /// A merge-patch payload; combine with serde(default) for Unchanged.
 pub fn deserialize_patch_object<'de, D: serde::Deserializer<'de>>(
     decoder: D,

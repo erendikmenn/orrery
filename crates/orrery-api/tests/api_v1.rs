@@ -17,7 +17,7 @@ use axum::http::{Method, StatusCode};
 use orrery_core::feedback::{NewFeedback, Score};
 use orrery_core::ids::FeedbackId;
 use orrery_storage::Storage as _;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{Fixture, request, send};
 
 #[tokio::test]
@@ -349,6 +349,77 @@ async fn projects_are_created_listed_patched_and_deleted() {
     )
     .await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn merge_patches_refuse_null_on_non_nullable_fields_and_apply_nothing() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let create = async |path: &str, body: Value| {
+        let answer = send(&router, request(Method::POST, path, key, Some(&body))).await;
+        assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
+        answer.body
+    };
+    let project = create("/api/v1/projects", json!({"name": "null-patch"})).await;
+    let dataset = create("/api/v1/datasets", json!({"name": "null-patch"})).await;
+    let dataset = format!("/api/v1/datasets/{}", dataset["id"].as_str().unwrap());
+    let examples = format!("{dataset}/examples");
+    let written = create(&examples, json!({"examples": [{"inputs": {"q": 1}}]})).await;
+    let example = format!("{examples}/{}", written["example_ids"][0].as_str().unwrap());
+    let project = format!("/api/v1/projects/{}", project["id"].as_str().unwrap());
+    let workspaces = send(
+        &router,
+        request(Method::GET, "/api/v1/workspaces", key, None),
+    )
+    .await;
+    let workspace = format!(
+        "/api/v1/workspaces/{}",
+        workspaces.body["items"][0]["id"].as_str().unwrap()
+    );
+
+    let cases = [
+        (&project, "name", json!({"description": "must-not-apply"})),
+        (
+            &project,
+            "metadata",
+            json!({"description": "must-not-apply"}),
+        ),
+        (&dataset, "name", json!({"description": "must-not-apply"})),
+        (
+            &dataset,
+            "metadata",
+            json!({"description": "must-not-apply"}),
+        ),
+        (
+            &example,
+            "inputs",
+            json!({"outputs": {"must": "not-apply"}}),
+        ),
+        (
+            &example,
+            "metadata",
+            json!({"outputs": {"must": "not-apply"}}),
+        ),
+        (
+            &example,
+            "splits",
+            json!({"outputs": {"must": "not-apply"}}),
+        ),
+        (&workspace, "name", json!({})),
+    ];
+    for (path, field, mut body) in cases {
+        let before = send(&router, request(Method::GET, path, key, None)).await;
+        assert_eq!(before.status, StatusCode::OK, "{path}");
+        body[field] = Value::Null;
+        let answer = send(&router, request(Method::PATCH, path, key, Some(&body))).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{path} {field}");
+        assert_eq!(answer.body["error"]["code"], "invalid_request");
+        let after = send(&router, request(Method::GET, path, key, None)).await;
+        assert_eq!(after.body, before.body, "{path} {field}");
+    }
     f.drop().await;
 }
 

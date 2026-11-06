@@ -54,6 +54,18 @@ where
     Option::<T>::deserialize(deserializer).map(|value| value.map_or(Patch::Clear, Patch::Set))
 }
 
+/// `deserialize_with` helper for a non-nullable field of a merge patch;
+/// combine with `#[serde(default)]` so an omitted field stays `None`. A `null`
+/// is an error, since it would otherwise read as omitted and leave the rest
+/// of the patch applied.
+pub fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
@@ -91,5 +103,18 @@ mod tests {
         assert_eq!(field.as_deref(), Some("new"));
         Patch::Clear.apply_to(&mut field);
         assert_eq!(field, None);
+    }
+
+    #[test]
+    fn a_non_nullable_field_refuses_null_and_may_be_omitted() {
+        #[derive(Debug, Deserialize)]
+        struct Body {
+            #[serde(default, deserialize_with = "super::present")]
+            name: Option<String>,
+        }
+        let parse = serde_json::from_str::<Body>;
+        assert_eq!(parse("{}").unwrap().name, None);
+        assert_eq!(parse(r#"{"name":"x"}"#).unwrap().name.as_deref(), Some("x"));
+        assert!(parse(r#"{"name":null}"#).is_err());
     }
 }

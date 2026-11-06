@@ -246,20 +246,20 @@ pub async fn get(
 /// `ProviderCredentialUpdate` (JSON Merge Patch).
 #[derive(Deserialize)]
 pub struct CredentialPatch {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     base_url: Option<String>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     default_model: Patch<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     extra_headers: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     requests_per_minute: Patch<u32>,
     #[serde(default, deserialize_with = "patch::deserialize")]
     tokens_per_minute: Patch<u32>,
     /// Moved into a [`SecretString`] at once.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patch::present")]
     api_key: Option<String>,
 }
 
