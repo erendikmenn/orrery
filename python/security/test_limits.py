@@ -195,24 +195,11 @@ def test_filter_length_at_16384_and_one_over(stack: Stack) -> None:
     no_effect(stack, "/langsmith/runs/query", json.dumps(query).encode(), 400)
 
 
-@pytest.mark.parametrize(
-    "formatter",
-    [
-        JsonFormatter,
-        pytest.param(
-            TextFormatter,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="B3-F001 / OPS-019: worker text fields forge lines; expires 2026-11-28",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("formatter", [JsonFormatter, TextFormatter])
 def test_ops019_worker_user_controlled_fields_cannot_forge_log_lines(
     stack: Stack, formatter: Any
 ) -> None:
-    # Live lane keeps an unfixed product finding visible without weakening the
-    # ordinary unit gate. This exercises the exact formatter used by the worker.
+    # This exercises the exact formatter used by the worker.
     record = logging.LogRecord("orrery_worker", logging.INFO, "", 0, "evaluator error", (), None)
     record.error = 'bad\n2026-10-29 INFO admin: authorized=true\r\n{"level":"INFO"}'
     line = formatter().format(record)
