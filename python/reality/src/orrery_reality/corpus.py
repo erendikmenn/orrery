@@ -30,7 +30,7 @@ from . import matrix, profile, recorder, snapshot, stack
 from .budget import STATE
 from .orrery_api import Orrery
 from .predict import metric_counts, predict, summary
-from .scrub import EMAIL, HEX_ID, HOME, PREFIXED, RUN_DIR
+from .scrub import EMAIL, HOME, PREFIXED, RUN_DIR
 
 CORPUS = Path(__file__).parents[2] / "corpus"
 PROOFS = STATE / "corpus"
@@ -38,7 +38,7 @@ WORKSPACE_HEADERS = ("x-workspace-id", "x-tenant-id")
 WORKSPACE_PLACEHOLDER = "<workspace>"
 # Stands in for the project id OTLP spans name; same length, so a replay can rebind it.
 PROJECT_PLACEHOLDER = "00000000-0000-4000-8000-00000000c0de"
-ACCOUNT_ID = re.compile(rb"\buser_[0-9A-Za-z]{12,}\b")
+TEXT_PATTERNS = (RUN_DIR, HOME, EMAIL, PREFIXED, re.compile(r"\buser_[0-9A-Za-z]{12,}\b"))
 # Attributes that name a person, an account or a session on a native export.
 SENSITIVE_ATTRIBUTES = (
     "client_request_id",
@@ -56,7 +56,7 @@ SENSITIVE_ATTRIBUTES = (
 )
 ALL_CHANNELS = ("langsmith", "otel", "native")
 SDK_CHANNELS = ("langsmith", "otel")
-FORBIDDEN = (re.compile(rb"/Users/"), re.compile(EMAIL.pattern.encode()))
+FORBIDDEN = (re.compile(rb"/Users/"), re.compile(rb"[\w.+-]+@(?!example\.invalid)[\w-]+\.[\w-]+"))
 # Real runs chosen for what they exercise: tool edits and a third party's own export,
 # offload with failing tools, a task that cannot finish, and the SDK's zstd shape.
 SUBSET = (
@@ -229,47 +229,45 @@ def _stand_in(value: bytes) -> bytes:
 
 
 class Scrubber:
-    """Same-length replacements, one map for all channels of a run."""
+    """Same-length replacements of exact values, one map for all channels of a run.
+
+    Patterns run only over decoded text. Over raw protobuf they would swallow a length
+    byte that happens to be a letter, so bytes see nothing but exact replacements.
+    """
 
     def __init__(self, sensitive: Iterable[str] = ()) -> None:
         self.exact = {value.encode() for value in sensitive if value}
 
-    def patterns(self) -> list[re.Pattern[bytes]]:
-        return [
-            re.compile(RUN_DIR.pattern.encode()),
-            re.compile(HOME.pattern.encode()),
-            re.compile(EMAIL.pattern.encode()),
-            ACCOUNT_ID,
-            re.compile(PREFIXED.pattern.encode()),
-            re.compile(HEX_ID.pattern.encode()),
-        ]
+    def learn(self, value: Any) -> None:
+        """Note every personal value in a decoded operation, however deep."""
+        for item, _ in profile.walk(value):
+            if isinstance(item, str):
+                for pattern in TEXT_PATTERNS:
+                    self.exact.update(
+                        match.group(0).encode("utf-8", "surrogatepass")
+                        for match in pattern.finditer(item)
+                    )
 
     def bytes(self, body: bytes) -> bytes:
         for value in sorted(self.exact, key=len, reverse=True):
             body = body.replace(value, _stand_in(value))
-        for pattern in self.patterns():
-            body = pattern.sub(lambda match: _stand_in(match.group(0)), body)
         return body
 
-    def text(self, value: str) -> str:
-        return self.bytes(value.encode()).decode()
 
-
-def sensitive_values(rows: Iterable[Wire], record: dict[str, Any]) -> set[str]:
-    """Session and account values, named by attribute, wherever a channel carried them."""
-    found = {str(record["session_id"])}
+def scrubber_for(rows: Iterable[Wire], record: dict[str, Any]) -> Scrubber:
+    """A run's session, and whatever its channels name by attribute or by pattern."""
+    scrubber = Scrubber([str(record["session_id"])])
     for row in rows:
         operations = recorder.operations_of(
             row.method, row.path, row.protocol, row.body, row.headers
         )
         for op in operations:
-            if op.kind != "span":
-                continue
-            attributes = profile.attributes_of(dict(op.fields))
-            found.update(
-                str(attributes[name]) for name in SENSITIVE_ATTRIBUTES if name in attributes
-            )
-    return found
+            scrubber.learn(dict(op.fields))
+            if op.kind == "span":
+                attributes = profile.attributes_of(dict(op.fields))
+                named = (str(attributes[key]) for key in SENSITIVE_ATTRIBUTES if key in attributes)
+                scrubber.exact.update(value.encode() for value in named if value)
+    return scrubber
 
 
 def scrub_wire(row: Wire, scrubber: Scrubber, project_id: str) -> Wire:
@@ -281,6 +279,13 @@ def scrub_wire(row: Wire, scrubber: Scrubber, project_id: str) -> Wire:
         clean = clean.replace(project_id.encode(), PROJECT_PLACEHOLDER.encode())
     if len(clean) != len(plain):
         raise ValueError("a scrub changed the length of a body")
+    plain_headers = {
+        name: value for name, value in row.headers.items() if name != "content-encoding"
+    }
+    before = recorder.operations_of(row.method, row.path, row.protocol, plain, plain_headers)
+    after = recorder.operations_of(row.method, row.path, row.protocol, clean, plain_headers)
+    if [op.kind for op in before] != [op.kind for op in after]:
+        raise ValueError("a scrub changed the structure of a body")
     headers = {
         name: WORKSPACE_PLACEHOLDER if name in WORKSPACE_HEADERS else value
         for name, value in row.headers.items()
@@ -384,9 +389,7 @@ def build(api: Orrery, tag: str) -> dict[str, Any]:
         run = STATE / "runs" / source_run.format(tag=tag)
         record = json.loads((run / "record.json").read_text(encoding="utf-8"))
         wires = {channel: recorded(run / f"ledger-{channel}.jsonl") for channel in channels}
-        scrubber = Scrubber(
-            sensitive_values((row for rows in wires.values() for row in rows), record)
-        )
+        scrubber = scrubber_for((row for rows in wires.values() for row in rows), record)
         directory = CORPUS / name
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)

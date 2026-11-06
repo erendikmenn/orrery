@@ -9,6 +9,7 @@ from orrery_oracle_live.drivers import Operation, langsmith
 
 from orrery_reality import corpus
 
+MAX_CORPUS_BYTES = 1_000_000
 EMAIL = "someone@mail.example"
 HOME = "/Users/someone/Projects/thing"
 SESSION = "5767cf54-2c7c-4f47-b549-bb3133a68c05"
@@ -28,11 +29,22 @@ def body_with_secrets() -> bytes:
 
 def test_a_scrub_keeps_every_length_and_removes_the_values() -> None:
     body = body_with_secrets()
-    clean = corpus.Scrubber([SESSION]).bytes(body)
+    scrubber = corpus.Scrubber([SESSION])
+    scrubber.learn(json.loads(body))
+    clean = scrubber.bytes(body)
     assert len(clean) == len(body)
     for value in (EMAIL, "/Users/", SESSION, "msg_01ABCDEFGH"):
         assert value.encode() not in clean
     assert json.loads(clean)["id"].startswith("msg_")
+
+
+def test_a_scrub_leaves_binary_framing_alone() -> None:
+    value = "msg_01ABCDEFGH"
+    scrubber = corpus.Scrubber()
+    scrubber.learn({"id": value})
+    # A length byte that reads as a letter follows the value, as protobuf can have it.
+    body = value.encode() + b"Jrest"
+    assert scrubber.bytes(body).endswith(b"Jrest")
 
 
 def test_a_scrub_is_stable_within_a_run() -> None:
