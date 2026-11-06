@@ -47,6 +47,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -205,7 +206,7 @@ fn payload(rng: &mut Rng, scenario: Scenario, bytes: usize) -> serde_json::Value
     let mut text = String::from("{\"values\":[0");
     while text.len() < bytes {
         let n = rng.next() % 1_000_000;
-        text.push_str(&format!(",{n},0.{n:06}"));
+        write!(text, ",{n},0.{n:06}").unwrap();
     }
     text.push_str("]}");
     orrery_core::json::parse(&text).unwrap()
