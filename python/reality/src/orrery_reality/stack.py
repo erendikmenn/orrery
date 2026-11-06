@@ -6,6 +6,7 @@ same two rules are enforced below for those values.
 """
 
 import base64
+import errno
 import json
 import os
 import shutil
@@ -55,11 +56,32 @@ BINARY = ROOT / (
 DIRECTORY = STATE / "stack"
 BLOBS = DIRECTORY / "blobs"
 PROBE_USER = "reality_probe"
+# Linux hands out 32768-60999 as source ports, so a client of this very stack can hold one
+# of ours, and a closed connection keeps it in TIME_WAIT for 60 s.
+BIND_WAIT_S = 90.0
 
 
 def check_port(port: int) -> None:
     if not 49000 <= port <= 49999:
         raise RuntimeError(f"port {port} is outside 49000-49999")
+
+
+def wait_free(port: int, deadline_s: float = BIND_WAIT_S) -> None:
+    """Return once a listener can have this port, or name the port that stayed taken."""
+    check_port(port)
+    end = time.monotonic() + deadline_s
+    while True:
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("127.0.0.1", port))
+                return
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+        if time.monotonic() >= end:
+            raise RuntimeError(f"port {port} stayed in use for {deadline_s:.0f} s")
+        time.sleep(min(1.0, deadline_s))
 
 
 def environment() -> dict[str, str]:
@@ -134,8 +156,8 @@ def replayed_reader(binary: Path = BINARY) -> Iterator[str]:
     It runs no worker, and the first server keeps the rule scheduler's lead. Only `all`
     serves both read APIs: the `api` role answers LangSmith routes with 501.
     """
-    check_port(REPLAY_HTTP_PORT)
-    check_port(REPLAY_GRPC_PORT)
+    wait_free(REPLAY_HTTP_PORT)
+    wait_free(REPLAY_GRPC_PORT)
     env = {
         **{k: v for k, v in server_environment().items() if k != "ORRERY_WORKER_COMMAND"},
         "ORRERY_CLICKHOUSE_DATABASE": REPLAY_DATABASE,
@@ -204,11 +226,7 @@ def start(binary: Path = BINARY, extra: dict[str, str] | None = None) -> None:
     if pid_file.exists():
         raise RuntimeError("a server PID is recorded: stop this stack first")
     for port in PORTS:
-        check_port(port)
-        with socket.socket() as listener:
-            # The previous stack's sockets may still be in TIME_WAIT.
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(("127.0.0.1", port))
+        wait_free(port)
     compose("up", "-d", "--wait", "clickhouse", "postgres")
     try:
         with (DIRECTORY / "server.log").open("ab") as log:

@@ -33,6 +33,7 @@ from typing import Any
 from . import claude, codex, transcript, truth
 from .budget import HAIKU, PROVIDERS, Budget, BudgetStop
 from .scenario import Scenario
+from .stack import wait_free
 from .transcript import Completed, RunRejected, events_of
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -207,6 +208,8 @@ class Bridge(ThreadingHTTPServer):
         runner: Runner = execute,
         timeout_s: float = CLI_TIMEOUT_S,
     ) -> None:
+        if port:
+            wait_free(port)
         super().__init__(("127.0.0.1", port), Handler)
         self.token = token
         self.budget = budget

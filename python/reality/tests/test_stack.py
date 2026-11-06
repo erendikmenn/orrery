@@ -1,15 +1,44 @@
 """The stack refuses to leave its own compose project and port range."""
 
 import base64
+import socket
+import threading
 
 import pytest
 
-from orrery_reality import stack
+from orrery_reality import recorder, stack
 
 
 def test_project_and_ports_are_the_assigned_ones() -> None:
     assert stack.PROJECT == "orrery-w8"
     assert all(49000 <= port <= 49999 for port in stack.PORTS)
+
+
+def held(port: int) -> socket.socket:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", port))
+    listener.listen()
+    return listener
+
+
+def test_a_port_a_client_held_for_a_moment_is_waited_for() -> None:
+    port = recorder.free_port()
+    listener = held(port)
+    threading.Timer(0.2, listener.close).start()
+    stack.wait_free(port, deadline_s=10)
+    with socket.socket() as again:
+        again.bind(("127.0.0.1", port))
+
+
+def test_a_port_that_stays_taken_is_named() -> None:
+    port = recorder.free_port()
+    with held(port), pytest.raises(RuntimeError, match=str(port)):
+        stack.wait_free(port, deadline_s=0.1)
+
+
+def test_waiting_for_a_port_keeps_to_the_assigned_range() -> None:
+    with pytest.raises(RuntimeError, match="outside"):
+        stack.wait_free(48999)
 
 
 def test_ports_outside_the_range_are_refused() -> None:
