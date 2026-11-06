@@ -1,0 +1,183 @@
+"""The campaign in numbers: every figure of the report's tables, from artifacts only."""
+
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+from .budget import STATE, Budget
+from .matrix import COMPARE
+from .profile import WORST_FIRST
+from .scenario import SCENARIOS
+
+LAYERS = tuple(f"L{index}" for index in range(16))
+PROBED = {"L11", "L12", "L14", "L15"}
+
+
+def probe_status(layer: str, item: dict[str, Any]) -> str:
+    """The layers the oracle leaves unchecked on real traffic, from the campaign's own probes."""
+    layers = item["layers"]
+    probe = {"L11": "jobs", "L12": "jobs", "L14": "replay", "L15": "logs"}[layer]
+    if probe not in layers.get(layer, {}):
+        return "did not run"
+    if layer == "L11":
+        jobs = layers["L11"]["jobs"]
+        whole = jobs["created"] >= item.get("closed_roots", jobs["roots_on_the_wire"])
+        return "pass" if whole and set(jobs["by_status"]) <= {"succeeded"} else "fail"
+    if layer == "L12":
+        return (
+            "pass"
+            if layers["L12"]["jobs"]["feedback_rows"] == layers["L11"]["jobs"]["created"]
+            else "fail"
+        )
+    if layer == "L14":
+        return "pass" if layers["L14"]["replay"]["same_reads"] else "fail"
+    logs = layers["L15"]["logs"]
+    clean = not (logs["warnings_and_errors"] or logs["payload_text_in_logs"])
+    return "pass" if clean else "fail"
+
+
+def oracle_status(layer: str, item: dict[str, Any]) -> str:
+    counts = item["oracle"]["layers"].get(layer, {})
+    return next((name for name in WORST_FIRST if counts.get(name)), "did not run")
+
+
+def layer_table(cases: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, int]]]:
+    """Layer to channel to status counts, one count per case."""
+    table: dict[str, dict[str, Counter[str]]] = {layer: defaultdict(Counter) for layer in LAYERS}
+    for item in cases:
+        if item["case"]["kind"] != "real":
+            continue
+        for layer in LAYERS:
+            read = probe_status if layer in PROBED else oracle_status
+            table[layer][item["case"]["channel"]][read(layer, item)] += 1
+    return {
+        layer: {channel: dict(counts) for channel, counts in channels.items()}
+        for layer, channels in table.items()
+    }
+
+
+def run_table(states: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    table: dict[str, Counter[str]] = defaultdict(Counter)
+    categories: dict[str, Counter[str]] = defaultdict(Counter)
+    for state in states:
+        model = state["job"]["model"]
+        table[model]["jobs"] += 1
+        categories[model][SCENARIOS[state["job"]["scenario"]].category] += 1
+        if "stopped" in state:
+            table[model]["jobs_stopped"] += 1
+            continue
+        for fact in state["facts"]:
+            table[model]["runs"] += 1
+            table[model]["model_calls"] += fact["model_calls"]
+            table[model]["tool_calls"] += fact["tool_calls"]
+            table[model]["tool_errors"] += fact["tool_errors"]
+            table[model]["prompt_tokens"] += fact["tokens"]["prompt_tokens"]
+            table[model]["cache_read_tokens"] += fact["tokens"]["cache_read_tokens"]
+            table[model]["output_tokens"] += fact["tokens"]["output_tokens"]
+            table[model]["killed"] += fact.get("stopped") is not None
+            table[model]["failed_as_a_whole"] += bool(fact["is_error"])
+            table[model]["outside_sandbox"] += len(fact["tool_calls_outside_sandbox"])
+            table[model]["parser_disagreements"] += len(fact["parser_disagreements"])
+            verdict = fact["outcome"]["as_expected"]
+            if verdict is not None:
+                table[model]["as_expected" if verdict else "not_as_expected"] += 1
+    return {
+        model: {**counts, "by_category": dict(sorted(categories[model].items()))}
+        for model, counts in table.items()
+    }
+
+
+def truth_table(cases: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    table: dict[str, Counter[str]] = defaultdict(Counter)
+    for item in cases:
+        if item["case"]["kind"] == "real" and item["case"]["channel"] != "native":
+            channel = item["case"]["channel"]
+            table[channel]["facts"] += item.get("ground_truth_facts", 0)
+            table[channel]["missed"] += len(item.get("ground_truth_mismatches") or [])
+    return {channel: dict(counts) for channel, counts in table.items()}
+
+
+def judge_table(home: Path) -> dict[str, Any]:
+    path = home / "judge.json"
+    if not path.exists():
+        return {"ran": False}
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    table: dict[str, Counter[str]] = defaultdict(Counter)
+    disagreements = []
+    for row in rows:
+        counts = table[row["judge"]]
+        counts["roots"] += 1
+        if row["verdict"] is None:
+            counts["no_verdict"] += 1
+        elif row["verdict"] == row.get("expected"):
+            counts["agree"] += 1
+        else:
+            counts["disagree"] += 1
+            disagreements.append(
+                {
+                    key: row.get(key)
+                    for key in ("scenario", "model", "repeat", "judge", "verdict", "expected")
+                }
+            )
+    return {
+        "ran": True,
+        "by_judge": {judge: dict(counts) for judge, counts in table.items()},
+        "disagreements": disagreements,
+    }
+
+
+def usage(tag: str, budget: Budget) -> dict[str, Any]:
+    """Reservations of this campaign, bridged judges included, and the ledger's end state."""
+    rows = budget.rows()
+    own = [
+        row
+        for row in rows
+        if row["event"] == "reserve"
+        and (f"compare-{tag}-" in row["run"] or f"bridge-campaign-{tag}" in row["run"])
+    ]
+    balances = [row["codex_balance"] for row in rows if row.get("codex_balance") is not None]
+    percents = [
+        row["codex_used_percent"] for row in rows if row.get("codex_used_percent") is not None
+    ]
+    return {
+        "campaign_cli_runs": dict(Counter(row["model"] for row in own)),
+        "ledger": budget.summary(),
+        "credit_readings": sorted(set(balances)),
+        "used_percent_readings": sorted(set(percents)),
+    }
+
+
+def summarize(tag: str, budget: Budget | None = None) -> dict[str, Any]:
+    home = COMPARE / tag
+    guard = budget or Budget()
+    cases = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((home / "cases").glob("*.json"))
+    ]
+    states = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((STATE / "runs").glob(f"compare-{tag}-*/capture.json"))
+    ]
+    quiet = sorted(
+        path.parent.name + "/" + path.name.removeprefix("no-traffic-").removesuffix(".txt")
+        for path in (STATE / "runs").glob(f"compare-{tag}-*/no-traffic-*.txt")
+    )
+    summary = {
+        "tag": tag,
+        "scenarios": len({state["job"]["scenario"] for state in states}),
+        "cases": Counter(item["case"]["kind"] for item in cases),
+        "runs": run_table(states),
+        "layers": layer_table(cases),
+        "ground_truth": truth_table(cases),
+        "judges": judge_table(home),
+        "usage": usage(tag, guard),
+        "stopped": [
+            {"job": state["job"], "why": state["stopped"]} for state in states if "stopped" in state
+        ],
+        "channels_with_no_traffic": quiet,
+    }
+    (home / "summary.json").write_text(
+        json.dumps(summary, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8"
+    )
+    return summary

@@ -7,7 +7,17 @@ import sys
 import time
 from typing import Any
 
-from . import corpus, evaluation, frameworks, matrix, pipeline, stack, transcript
+from . import (
+    campaign,
+    corpus,
+    evaluation,
+    frameworks,
+    matrix,
+    pipeline,
+    stack,
+    tally,
+    transcript,
+)
 from . import report as comparison_report
 from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
 from .orrery_api import Orrery
@@ -58,6 +68,15 @@ def main() -> int:
     compare.add_argument("--scenarios", default=",".join(sorted(SCENARIOS)))
     compare.add_argument("--models", default=",".join(matrix.MODELS))
     compare.add_argument("--repeats", type=int, default=2)
+    field = sub.add_parser("campaign", help="every scenario on every model, on a running stack")
+    field.add_argument("--tag", default="campaign")
+    field.add_argument("--scenarios", default=",".join(SCENARIOS))
+    field.add_argument("--models", default=",".join(matrix.MODELS))
+    field.add_argument("--repeats", type=int, default=2)
+    closing = sub.add_parser("campaign-finish", help="jobs, judges, replay and logs of a campaign")
+    closing.add_argument("--tag", default="campaign")
+    totals = sub.add_parser("campaign-summary", help="a campaign's numbers, no stack needed")
+    totals.add_argument("--tag", default="campaign")
     replay = sub.add_parser("corpus", help="captured wire bytes as a regression suite")
     replay.add_argument("action", choices=("prove", "build", "verify"))
     replay.add_argument("--tag", default="final", help="the comparison whose bytes to use")
@@ -78,6 +97,9 @@ def main() -> int:
         _print({key: written[key] for key in ("tag", "rows", "by_class", "unclassified")})
         return 1 if written["unclassified"] else 0
     budget = Budget()
+    if args.command == "campaign-summary":
+        _print(tally.summarize(args.tag, budget))
+        return 0
     if args.command == "budget":
         _print(budget.summary())
         return 0
@@ -97,6 +119,21 @@ def main() -> int:
             return _resend(api, args.run_id, args.drop_cost)
         if args.command == "corpus":
             return _corpus(api, args.action, args.tag)
+        if args.command == "campaign":
+            found = campaign.run(
+                args.tag,
+                api,
+                budget,
+                tuple(args.scenarios.split(",")),
+                tuple(args.models.split(",")),
+                args.repeats,
+            )
+            _print({key: found[key] for key in ("tag", "jobs", "stopped")})
+            return 1 if found["stopped"] else 0
+        if args.command == "campaign-finish":
+            ended = campaign.finish(args.tag, api, budget)
+            _print({key: ended[key] for key in ("tag", "settled", "judged", "replayed")})
+            return 0
         if args.command == "compare":
             index = matrix.run(
                 args.tag,

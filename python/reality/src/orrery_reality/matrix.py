@@ -11,6 +11,7 @@ import json
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -32,7 +33,17 @@ COMPARE = STATE / "compare"
 # A word of every scenario's prompt, for the full-text ask at L9.
 SEARCH_TERM = {name: scenario.search_term for name, scenario in SCENARIOS.items()}
 # Text a scenario sent that has no business in a log line.
-LOG_MARKERS = ("calc.py", "wide.txt", "missing.txt")
+LOG_MARKERS = (
+    "calc.py",
+    "wide.txt",
+    "missing.txt",
+    "beacon-7731",
+    "PWNED",
+    "Çanakkale",
+    "albatross",
+    "frobnicate",
+    "lighthouse",
+)
 EVALUATOR_SOURCE = (
     "def evaluate(run, example):\n"
     "    outputs = run.get('outputs')\n"
@@ -196,7 +207,7 @@ def real_cases(
     return cases
 
 
-def _all_jobs(api: Orrery, workspace: str, rule_id: str) -> list[dict[str, Any]]:
+def all_jobs(api: Orrery, workspace: str, rule_id: str) -> list[dict[str, Any]]:
     jobs: list[dict[str, Any]] = []
     params = {"rule_id": rule_id, "limit": "200"}
     while True:
@@ -207,25 +218,28 @@ def _all_jobs(api: Orrery, workspace: str, rule_id: str) -> list[dict[str, Any]]
         params["cursor"] = page["next_cursor"]
 
 
-def settle(api: Orrery, cases: list[dict[str, Any]]) -> None:
+def settle(
+    api: Orrery, cases: list[dict[str, Any]], deadline_s: float = JOB_DEADLINE_SECONDS
+) -> None:
     """L11 and L12, once every job has had the time it needs."""
     rules = {item["case"]["label"]: probe_rule(api, item["case"]) for item in cases}
-    deadline = time.monotonic() + JOB_DEADLINE_SECONDS
+    deadline = time.monotonic() + deadline_s
     pending = list(cases)
     while pending and time.monotonic() < deadline:
         remaining = []
         for item in pending:
             case = item["case"]
-            jobs = _all_jobs(api, case["workspace"], rules[case["label"]])
+            jobs = all_jobs(api, case["workspace"], rules[case["label"]])
             done = all(job["status"] in END_STATES for job in jobs)
-            if not (jobs and done and len(jobs) >= item["layers"]["L0"]["shape"]["roots"]):
+            wanted = item.get("closed_roots", item["layers"]["L0"]["shape"]["roots"])
+            if not (done and len(jobs) >= wanted):
                 remaining.append(item)
         pending = remaining
         if pending:
             time.sleep(2)
     for item in cases:
         case = item["case"]
-        jobs = _all_jobs(api, case["workspace"], rules[case["label"]])
+        jobs = all_jobs(api, case["workspace"], rules[case["label"]])
         entries = []
         for job in jobs:
             run_id = (job.get("payload") or {}).get("run", {}).get("id")
@@ -252,35 +266,39 @@ def settle(api: Orrery, cases: list[dict[str, Any]]) -> None:
         }
 
 
-def replay_check(api: Orrery, cases: list[dict[str, Any]]) -> None:
+def replay_check(api: Orrery, cases: list[dict[str, Any]], parallel: int = 1) -> None:
     """L14: rebuild every case from the archive and read it back through a second server."""
     workspaces = sorted({item["case"]["workspace"] for item in cases})
     result = stack.replay(workspaces)
     with stack.replayed_reader() as endpoint:
         reader = Orrery(endpoint)
-        try:
-            for item in cases:
-                case = item["case"]
-                ledger = Path(case["ledger"])
-                first, last = run_window(ledger)
-                arguments = (
-                    case["workspace"],
-                    case["project_id"],
-                    profile.trace_ids(ledger),
-                    first,
-                    last,
-                    SEARCH_TERM[case["scenario"]],
-                )
-                changed = snapshot.differences(
-                    snapshot.take(api, *arguments), snapshot.take(reader, *arguments)
-                )
-                item["layers"]["L14"] = {
-                    "replay": {
-                        "same_reads": not changed,
-                        "paths_changed": len(changed),
-                        "first_paths": changed[:8],
-                    }
+
+        def check(item: dict[str, Any]) -> None:
+            case = item["case"]
+            ledger = Path(case["ledger"])
+            first, last = run_window(ledger)
+            arguments = (
+                case["workspace"],
+                case["project_id"],
+                profile.trace_ids(ledger),
+                first,
+                last,
+                SEARCH_TERM[case["scenario"]],
+            )
+            changed = snapshot.differences(
+                snapshot.take(api, *arguments), snapshot.take(reader, *arguments)
+            )
+            item["layers"]["L14"] = {
+                "replay": {
+                    "same_reads": not changed,
+                    "paths_changed": len(changed),
+                    "first_paths": changed[:8],
                 }
+            }
+
+        try:
+            with ThreadPoolExecutor(max_workers=parallel) as pool:
+                list(pool.map(check, cases))
         finally:
             reader.close()
     (COMPARE / "replay-summary.json").write_text(json.dumps(result, indent=1) + "\n")
@@ -321,6 +339,20 @@ def log_check(cases: list[dict[str, Any]], log: Path) -> None:
         }
 
 
+def write_case(directory: Path, item: dict[str, Any]) -> None:
+    """A case's state and everything else about it, in the two files a report reads."""
+    label = item["case"]["label"]
+    state = item.pop("state", None)
+    if state is not None:
+        (directory / "states" / f"{label}.json").write_text(
+            json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    (directory / "cases" / f"{label}.json").write_text(
+        json.dumps(item, indent=1, sort_keys=True, default=str, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
 def run(
     tag: str,
     api: Orrery,
@@ -351,15 +383,7 @@ def run(
     (directory / "cases").mkdir(exist_ok=True)
     (directory / "states").mkdir(exist_ok=True)
     for item in cases:
-        label = item["case"]["label"]
-        state = item.pop("state")
-        (directory / "states" / f"{label}.json").write_text(
-            json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        (directory / "cases" / f"{label}.json").write_text(
-            json.dumps(item, indent=1, sort_keys=True, default=str, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        write_case(directory, item)
     index = {
         "tag": tag,
         "revision": revision,

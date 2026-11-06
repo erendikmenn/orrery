@@ -19,7 +19,9 @@ import re
 import shutil
 import time
 from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
@@ -122,33 +124,51 @@ def real_labels(tag: str) -> list[str]:
     return [label for label in index["cases"] if _case(tag, label)["case"]["kind"] == "real"]
 
 
-def prove(api: Orrery, tag: str, revision: str) -> dict[str, Any]:
-    """Every real case of a comparison, resent into this stack, against what it produced."""
-    directory = PROOFS / tag
-    directory.mkdir(parents=True, exist_ok=True)
-    workspaces: dict[str, str] = {}
-    rows = []
-    for label in real_labels(tag):
-        item = _case(tag, label)
-        case = item["case"]
-        source = Path(case["ledger"])
-        run = case["directory"]
-        if run not in workspaces:
-            workspaces[run] = api.workspace("replay")
-        workspace = workspaces[run]
-        api.session(workspace, case["project_id"], case["channel"])
-        home = directory / label
-        home.mkdir(exist_ok=True)
-        ledger = home / f"ledger-{case['channel']}.jsonl"
-        ledger.unlink(missing_ok=True)
-        wires = recorded(source)
-        before = metric_counts()
-        with recorder.recording(stack.ENDPOINT, ledger, label, workspace) as (url, _):
-            statuses = send(url, wires, workspace)
-        after = metric_counts()
-        outcome = predict(
-            ledger, case["channel"], workspace, case["project_id"], home, revision, before, after
-        )
+def resend(api: Orrery, tag: str, label: str, workspace: str) -> dict[str, Any]:
+    """One case's bytes into this stack. Serial: L13 needs a metrics window of its own."""
+    item = _case(tag, label)
+    case = item["case"]
+    source = Path(case["ledger"])
+    api.session(workspace, case["project_id"], case["channel"])
+    home = PROOFS / tag / label
+    home.mkdir(parents=True, exist_ok=True)
+    ledger = home / f"ledger-{case['channel']}.jsonl"
+    ledger.unlink(missing_ok=True)
+    wires = recorded(source)
+    before = metric_counts()
+    with recorder.recording(stack.ENDPOINT, ledger, label, workspace) as (url, _):
+        statuses = send(url, wires, workspace)
+    return {
+        "label": label,
+        "workspace": workspace,
+        "home": str(home),
+        "ledger": str(ledger),
+        "before": before,
+        "after": metric_counts(),
+        "statuses": sorted(set(statuses)),
+        "requests": len(wires),
+    }
+
+
+def proven(tag: str, revision: str, sent: dict[str, Any]) -> dict[str, Any]:
+    """What a resent case reads back, against what the real run produced. Reads only."""
+    label, workspace = sent["label"], sent["workspace"]
+    item = _case(tag, label)
+    case = item["case"]
+    source = Path(case["ledger"])
+    ledger = Path(sent["ledger"])
+    outcome = predict(
+        ledger,
+        case["channel"],
+        workspace,
+        case["project_id"],
+        Path(sent["home"]),
+        revision,
+        sent["before"],
+        sent["after"],
+    )
+    api = Orrery(stack.ENDPOINT)
+    try:
         first, last = matrix.run_window(source)
         state = snapshot.take(
             api,
@@ -159,22 +179,43 @@ def prove(api: Orrery, tag: str, revision: str) -> dict[str, Any]:
             last,
             matrix.SEARCH_TERM[case["scenario"]],
         )
-        changed = snapshot.differences(_state(tag, label), state)
-        verdicts = summary(outcome)["layers"]
-        same_bytes = [row.body for row in recorded(ledger)] == [row.body for row in wires]
-        rows.append(
-            {
-                "label": label,
-                "requests": len(wires),
-                "statuses": sorted(set(statuses)),
-                "same_bytes": same_bytes,
-                "same_reads": not changed,
-                "paths_changed": len(changed),
-                "first_paths": changed[:8],
-                "same_verdicts": verdicts == item["oracle"]["layers"],
-                "runs": len(state["runs"]),
-            }
-        )
+    finally:
+        api.close()
+    changed = snapshot.differences(_state(tag, label), state)
+    verdicts = summary(outcome)["layers"]
+    return {
+        "label": label,
+        "requests": sent["requests"],
+        "statuses": sent["statuses"],
+        "same_bytes": [row.body for row in recorded(ledger)]
+        == [row.body for row in recorded(source)],
+        "same_reads": not changed,
+        "paths_changed": len(changed),
+        "first_paths": changed[:8],
+        "same_verdicts": verdicts == item["oracle"]["layers"],
+        "verdicts_changed": sorted(
+            name
+            for name in verdicts.keys() | item["oracle"]["layers"].keys()
+            if verdicts.get(name) != item["oracle"]["layers"].get(name)
+        ),
+        "runs": len(state["runs"]),
+    }
+
+
+def prove(api: Orrery, tag: str, revision: str, parallel: int = 6) -> dict[str, Any]:
+    """Every real case of a comparison, resent into this stack, against what it produced."""
+    directory = PROOFS / tag
+    directory.mkdir(parents=True, exist_ok=True)
+    workspaces: dict[str, str] = {}
+    with ProcessPoolExecutor(max_workers=parallel, mp_context=get_context("spawn")) as pool:
+        futures = []
+        for label in real_labels(tag):
+            run = _case(tag, label)["case"]["directory"]
+            if run not in workspaces:
+                workspaces[run] = api.workspace("replay")
+            sent = resend(api, tag, label, workspaces[run])
+            futures.append(pool.submit(proven, tag, revision, sent))
+        rows = [future.result() for future in futures]
     result = {
         "tag": tag,
         "revision": revision,

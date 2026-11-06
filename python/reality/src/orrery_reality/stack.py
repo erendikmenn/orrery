@@ -48,6 +48,10 @@ REPLAY_ENDPOINT = f"http://127.0.0.1:{REPLAY_HTTP_PORT}"
 REPLAY_DATABASE = "orrery_replayed"
 # A corpus run keeps the times it was recorded at, so a stack that replays one accepts them.
 CORPUS_AGE_DAYS = "36500"
+# A campaign reads every run a few times over, and the release server is what makes that fit.
+BINARY = ROOT / (
+    "target/release/orrery" if os.environ.get("ORRERY_REALITY_RELEASE") else "target/debug/orrery"
+)
 DIRECTORY = STATE / "stack"
 BLOBS = DIRECTORY / "blobs"
 PROBE_USER = "reality_probe"
@@ -107,7 +111,7 @@ def server_environment() -> dict[str, str]:
     }
 
 
-def replay(workspaces: list[str], binary: Path = ROOT / "target/debug/orrery") -> dict[str, Any]:
+def replay(workspaces: list[str], binary: Path = BINARY) -> dict[str, Any]:
     """`orrery replay`: rebuild these workspaces from the archive into a second database."""
     command = [str(binary), "replay", "--clickhouse-database", REPLAY_DATABASE]
     for workspace in workspaces:
@@ -124,7 +128,7 @@ def replay(workspaces: list[str], binary: Path = ROOT / "target/debug/orrery") -
 
 
 @contextmanager
-def replayed_reader(binary: Path = ROOT / "target/debug/orrery") -> Iterator[str]:
+def replayed_reader(binary: Path = BINARY) -> Iterator[str]:
     """A second server over the replayed database, for the length of a check.
 
     It runs no worker, and the first server keeps the rule scheduler's lead. Only `all`
@@ -193,7 +197,7 @@ def _probe_user() -> None:
             client.post("/", content=query).raise_for_status()
 
 
-def start(binary: Path = ROOT / "target/debug/orrery", extra: dict[str, str] | None = None) -> None:
+def start(binary: Path = BINARY, extra: dict[str, str] | None = None) -> None:
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     BLOBS.mkdir(exist_ok=True)
     pid_file = DIRECTORY / "server.pid"
@@ -242,7 +246,7 @@ def stop() -> None:
             ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, check=False
         ).stdout.strip()
         if command:
-            if "/target/debug/orrery " not in command + " ":
+            if f"/{BINARY.parent.name}/orrery " not in command + " ":
                 raise RuntimeError("recorded PID is not this stack's server; refusing to signal")
             os.kill(pid, signal.SIGTERM)
             for _ in range(60):
