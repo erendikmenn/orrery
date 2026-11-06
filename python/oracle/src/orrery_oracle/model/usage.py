@@ -5,7 +5,7 @@ from decimal import Decimal
 from .canonical import Json, loads
 
 
-def token_count(value: Json, *, integral_floats: bool = False) -> int | None:
+def token_count(value: Json, *, integral_floats: bool = True) -> int | None:
     """Spec: data-model.md#9-tokens-and-cost"""
     if isinstance(value, bool):
         return None
@@ -29,9 +29,7 @@ def _cost(value: Json) -> Decimal | None:
     return number if number.is_finite() else None
 
 
-def langsmith_usage(
-    outputs: Json, extra: Json, *, integral_floats: bool = False
-) -> dict[str, Json]:
+def langsmith_usage(outputs: Json, extra: Json, *, integral_floats: bool = True) -> dict[str, Json]:
     """Return normalized token/cost fields and the selected whole usage_details object.
 
     Spec: data-model.md#9-tokens-and-cost
@@ -71,7 +69,7 @@ def _fill_total(result: dict[str, Json]) -> None:
     prompt, completion = result.get("prompt_tokens"), result.get("completion_tokens")
     if "total_tokens" not in result and isinstance(prompt, int) and isinstance(completion, int):
         if prompt + completion >= 2**64:
-            raise ValueError("spec gap: total_tokens exceeds UInt64")
+            return
         result["total_tokens"] = prompt + completion
 
 

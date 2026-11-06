@@ -1,0 +1,140 @@
+"""FeedbackMachine: both APIs, immutable filing, configs, statistics and filters."""
+
+from typing import Any
+from uuid import UUID
+
+from orrery_oracle.model.feedback import FeedbackModel, feedback_stats
+
+from .common import Context
+
+
+class FeedbackMachine:
+    name = "feedback"
+    spec = "data-model.md#10-feedback"
+
+    def __init__(self, context: Context):
+        self.c = context
+        self.model = FeedbackModel()
+        self.recreated: set[str] = set()
+
+    def setup(self) -> None:
+        self.c.setup(self.name, run=True)
+        config: dict[str, Any] = {"type": "continuous", "min": 0, "max": 1}
+        self.c.request("PUT", "/api/v1/feedback-configs/quality", {"config": config})
+        self.model.configs["quality"] = config
+
+    def step(self, action: dict[str, Any]) -> None:
+        c, model = self.c, self.model
+        mode = action["mode"]
+        base = "/langsmith" if action["ls"] else "/api/v1"
+        create_status, invalid = (200, 422) if action["ls"] else (201, 400)
+        index = action["slot"]
+        identity = str(UUID(int=(c.seed << 32) + index + 1))
+        patch = {"score": action["score"], "value": action["value"], "comment": action["comment"]}
+        if mode in ("create", "invalid") or identity not in model.rows or identity in model.deleted:
+            payload = {
+                "id": identity,
+                "run_id": c.run_id,
+                "trace_id": c.run_id,
+                "key": "quality",
+                **patch,
+            }
+            if mode == "invalid":
+                payload["score"] = 2
+                c.request("POST", base + "/feedback", payload, status=invalid)
+                c.hit("config-rejection-" + base)
+            else:
+                if identity in model.deleted:
+                    self.recreated.add(identity)
+                answer = c.request("POST", base + "/feedback", payload, status=create_status)
+                model.create(
+                    {**payload, "project_id": c.project, "target": "run"},
+                    created_at=answer["created_at"],
+                )
+                c.hit("upsert-" + base)
+        elif mode == "delete":
+            c.request("DELETE", base + "/feedback/" + identity, status=200 if action["ls"] else 204)
+            model.delete(identity)
+            c.hit("delete-" + base)
+        else:
+            update: dict[str, Any] = {"comment": None} if mode == "clear" else patch
+            c.request(
+                "PATCH",
+                base + "/feedback/" + identity,
+                update,
+                headers={"Content-Type": "application/merge-patch+json"}
+                if not action["ls"]
+                else None,
+            )
+            model.update(identity, update)
+            c.hit("patch-" + base)
+        self.verify()
+
+    def verify(self) -> None:
+        c = self.c
+        expected = self.model.live()
+        for row in expected:
+            for base in ("/api/v1", "/langsmith"):
+                actual = c.request("GET", base + "/feedback/" + str(row["id"]))
+                fields = ("id", "run_id", "key", "score", "value", "comment")
+                layer = 7 if base == "/langsmith" else 6
+                if str(row["id"]) in self.recreated:
+                    c.known_check(
+                        "F-007",
+                        "recreated feedback created_at " + base,
+                        row["created_at"],
+                        actual["created_at"],
+                        layer,
+                    )
+                else:
+                    c.check(
+                        "feedback created_at " + base,
+                        row["created_at"],
+                        actual["created_at"],
+                        layer,
+                    )
+                c.check(
+                    "feedback content " + base,
+                    {f: row.get(f) for f in fields},
+                    {f: actual.get(f) for f in fields},
+                    7 if base == "/langsmith" else 6,
+                )
+        listed = c.request("GET", "/langsmith/feedback?run=" + c.run_id)
+        c.check(
+            "feedback list excludes tombstones",
+            sorted(str(r["id"]) for r in expected),
+            sorted(r["id"] for r in listed),
+            7,
+        )
+        stats = c.request("GET", "/langsmith/runs/" + c.run_id)["feedback_stats"]
+        c.check("feedback statistics", feedback_stats(expected), stats, 10)
+        query = c.request(
+            "POST",
+            "/api/v1/runs/query",
+            {
+                "project_ids": [c.project],
+                "time_range": {"from": "2026-01-01T00:00:00Z", "to": "2027-01-01T00:00:00Z"},
+                "filter": {"op": "feedback", "key": "quality"},
+                "limit": 100,
+            },
+        )
+        c.check(
+            "feedback filter membership",
+            [c.run_id] if expected else [],
+            sorted(r["id"] for r in query["items"]),
+            9,
+        )
+
+    @staticmethod
+    def plan(c: Context, steps: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "mode": c.random.choice(["create", "update", "delete", "clear", "invalid"]),
+                "ls": bool(c.random.getrandbits(1)),
+                "slot": c.random.randrange(3),
+                "score": c.random.choice([None, False, True, 0.25, 0.75]),
+                "value": c.random.choice([None, "good", "İ😀", {"a": 1}, "x" * 257]),
+                "comment": c.random.choice([None, "", "review"]),
+            }
+            for _ in range(steps)
+        ]

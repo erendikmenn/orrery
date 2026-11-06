@@ -1,0 +1,30 @@
+{
+  "machine": "feedback",
+  "seed": 2026102900,
+  "actions": [
+    {
+      "mode": "create",
+      "ls": true,
+      "slot": 2,
+      "score": false,
+      "value": "good",
+      "comment": ""
+    },
+    {
+      "mode": "delete",
+      "ls": false,
+      "slot": 2,
+      "score": null,
+      "value": null,
+      "comment": ""
+    },
+    {
+      "mode": "create",
+      "ls": true,
+      "slot": 2,
+      "score": true,
+      "value": "\u0130\ud83d\ude00",
+      "comment": ""
+    }
+  ]
+}

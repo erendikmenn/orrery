@@ -14,7 +14,7 @@ _DECODER = json.JSONDecoder()
 
 @dataclass(frozen=True)
 class CanonicalPolicy:
-    """Explicit G1 choices; these defaults are not additional product guarantees.
+    """D1/G1 structural canonicalization with exact wire number spelling.
 
     Spec: data-model.md#41-fields
     """
@@ -23,6 +23,24 @@ class CanonicalPolicy:
     numbers: Literal["preserve", "normalize"] = "preserve"
     duplicate_keys: Literal["last", "reject"] = "last"
     max_depth: int = 1000
+
+
+class _IntegerLexeme(int):
+    lexeme: str
+
+    def __new__(cls, token: str) -> "_IntegerLexeme":
+        value = super().__new__(cls, token)
+        value.lexeme = token
+        return value
+
+
+class _DecimalLexeme(Decimal):
+    lexeme: str
+
+    def __new__(cls, token: str) -> "_DecimalLexeme":
+        value = super().__new__(cls, token)
+        value.lexeme = token
+        return value
 
 
 DEFAULT_POLICY = CanonicalPolicy()
@@ -104,7 +122,9 @@ def loads(data: bytes | str, policy: CanonicalPolicy = DEFAULT_POLICY) -> Json:
             if match is None:
                 raise ValueError("invalid JSON value")
             token = match.group()
-            value = Decimal(token) if any(c in token for c in ".eE") else int(token)
+            value = (
+                _DecimalLexeme(token) if any(c in token for c in ".eE") else _IntegerLexeme(token)
+            )
             position = match.end()
         if frames:
             container, _, key = frames[-1]
@@ -173,6 +193,8 @@ def dumps(
             output.append("null")
         elif isinstance(item, bool):
             output.append("true" if item else "false")
+        elif isinstance(item, _IntegerLexeme | _DecimalLexeme) and policy.numbers == "preserve":
+            output.append(item.lexeme)
         elif isinstance(item, Decimal | float):
             number = Decimal(str(item)) if isinstance(item, float) else item
             if not number.is_finite() or (isinstance(item, float) and not math.isfinite(item)):

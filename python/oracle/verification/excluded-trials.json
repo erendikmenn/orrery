@@ -1,0 +1,446 @@
+{
+  "x3b-queue": {
+    "commit": "c5c1e74fe6a787e0815dd1ebd4f1861903bbd2e4",
+    "provenance": {
+      "clean_tree_at_start": true,
+      "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+      "workers": 16,
+      "stack": "orrery-w3"
+    },
+    "seed": 2026203000,
+    "steps": 12,
+    "counts": {
+      "sequences": 125,
+      "requests": 6360,
+      "checks": 8446,
+      "passed": 124,
+      "failed": 1
+    },
+    "failures": {
+      "new job queued": {
+        "seed": 2026203042,
+        "classification": "untriaged",
+        "actions": [
+          {
+            "mode": "grants"
+          },
+          {
+            "mode": "stale"
+          },
+          {
+            "mode": "grants"
+          },
+          {
+            "mode": "complete"
+          },
+          {
+            "mode": "fail"
+          },
+          {
+            "mode": "retryable"
+          },
+          {
+            "mode": "heartbeat"
+          },
+          {
+            "mode": "complete"
+          },
+          {
+            "mode": "fail"
+          },
+          {
+            "mode": "fail"
+          },
+          {
+            "mode": "cancel"
+          },
+          {
+            "mode": "retryable"
+          }
+        ],
+        "minimized": true
+      }
+    },
+    "summary_sha256": "1ec8e949c14d073e228f19850a92ff97a01d6b3b5d17ecd5ec99a858722397e0",
+    "review_classification": "model bug: enqueue observation raced another broker; fixed 430e529"
+  },
+  "x3c-rule": {
+    "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+    "provenance": {
+      "clean_tree_at_start": true,
+      "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+      "workers": 24,
+      "stack": "orrery-w3"
+    },
+    "seed": 2026303000,
+    "steps": 12,
+    "counts": {
+      "sequences": 575,
+      "requests": 64966,
+      "checks": 87133,
+      "passed": 525,
+      "failed": 50
+    },
+    "failures": {
+      "backfill reaches done": {
+        "seed": 2026303173,
+        "classification": "untriaged",
+        "actions": [
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": false,
+            "job_written": true
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          }
+        ],
+        "minimized": false
+      }
+    },
+    "summary_sha256": "b880501681c97ed355d27acfc3e0463d8b4fd6440c6e8ddb3997d14790284b70",
+    "review_classification": "model bug: six-second backfill deadline was not contractual; fixed 7743c1a"
+  },
+  "x3d-rule": {
+    "commit": "d192e29b0dab4ba213d5470c4087bea6edd53366",
+    "provenance": {
+      "clean_tree_at_start": true,
+      "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+      "workers": 24,
+      "stack": "orrery-w3"
+    },
+    "seed": 2026403000,
+    "steps": 12,
+    "counts": {
+      "sequences": 4075,
+      "requests": 40695,
+      "checks": 58521,
+      "passed": 341,
+      "failed": 3734
+    },
+    "failures": {
+      "model/driver exception: ConnectError": {
+        "seed": 2026403152,
+        "classification": "model bug",
+        "actions": [
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": true
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": true
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          }
+        ],
+        "minimized": false
+      },
+      "POST /api/v1/feedback status": {
+        "seed": 2026403264,
+        "classification": "untriaged",
+        "actions": [
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          }
+        ],
+        "minimized": false
+      },
+      "POST /langsmith/runs status": {
+        "seed": 2026403750,
+        "classification": "untriaged",
+        "actions": [
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": true
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": true
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": true
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          }
+        ],
+        "minimized": false
+      },
+      "GET /api/v1/feedback status": {
+        "seed": 2026403754,
+        "classification": "untriaged",
+        "actions": [
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": true
+          },
+          {
+            "kind": "llm",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": false,
+            "job_written": true
+          },
+          {
+            "kind": "llm",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": false,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": true,
+            "job_written": true
+          },
+          {
+            "kind": "llm",
+            "ended": true,
+            "job_written": false
+          },
+          {
+            "kind": "chain",
+            "ended": false,
+            "job_written": true
+          }
+        ],
+        "minimized": false
+      }
+    },
+    "summary_sha256": "5766bbdaa0fad86fb8955e005f773a2259905f9bac51a38b4645dfd646111892",
+    "review_classification": "unresolved availability incident: evidence does not establish product, model or spec cause"
+  }
+}

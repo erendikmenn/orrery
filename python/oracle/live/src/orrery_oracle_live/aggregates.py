@@ -143,17 +143,14 @@ def check_aggregates(
                     ]
                     exp = stats(members, root_only=root_only)
                     check(10, exp, subset(bucket, exp), "K3/D6 bucket totals")
-            nonempty = {
-                (run.identity.start_us - bucket_origin_us) // width * width + bucket_origin_us
-                for run in runs
-                if not root_only
-                or run.derived["is_root"]
-                or (
-                    run.values.get("run_type") in ("llm", "embedding")
-                    and any(run.values.get(field) for field in ("total_tokens", "total_cost"))
-                )
-            }
-            check(10, True, nonempty <= seen, "D6 nonempty buckets present")
+            first = (anchor - 1 - bucket_origin_us) // width * width + bucket_origin_us
+            last = (anchor + 9 - bucket_origin_us) // width * width + bucket_origin_us
+            check(
+                10,
+                set(range(first, last + width, width)) == seen,
+                True,
+                "D6 dense buckets intersecting the requested range",
+            )
     answer = driver.api(
         "POST",
         f"/api/v1/projects/{project}/threads/query",

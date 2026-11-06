@@ -1,0 +1,841 @@
+{
+  "internal-samples": {
+    "summary_sha256": "4f75217d9e010bcb577f35b39621884470b3a61cfc13c26114a3ae0a3756e31e",
+    "summary": {
+      "provenance": {
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "clean_tree": true,
+        "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+        "stack": "orrery-w3",
+        "clean_tree_at_end": true
+      },
+      "samples": [
+        {
+          "machine": "feedback",
+          "seed": 2026111000,
+          "failure": null,
+          "known_findings": [
+            "F-007"
+          ],
+          "coverage": {
+            "upsert-/langsmith": 2,
+            "config-rejection-/langsmith": 2,
+            "upsert-/api/v1": 3,
+            "patch-/langsmith": 1,
+            "delete-/api/v1": 2,
+            "config-rejection-/api/v1": 1,
+            "patch-/api/v1": 1,
+            "known-F-007": 3,
+            "read-only-sql-feedback": 1,
+            "feedback-archive-records-9": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 98,
+          "checks": 285
+        },
+        {
+          "machine": "feedback",
+          "seed": 2026111001,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "upsert-/langsmith": 2,
+            "upsert-/api/v1": 2,
+            "patch-/langsmith": 4,
+            "patch-/api/v1": 1,
+            "delete-/langsmith": 1,
+            "config-rejection-/langsmith": 2,
+            "read-only-sql-feedback": 1,
+            "feedback-archive-records-10": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 112,
+          "checks": 327
+        },
+        {
+          "machine": "feedback",
+          "seed": 2026111002,
+          "failure": null,
+          "known_findings": [
+            "F-007"
+          ],
+          "coverage": {
+            "config-rejection-/langsmith": 1,
+            "upsert-/api/v1": 4,
+            "upsert-/langsmith": 3,
+            "delete-/api/v1": 2,
+            "known-F-007": 15,
+            "patch-/langsmith": 1,
+            "config-rejection-/api/v1": 1,
+            "read-only-sql-feedback": 1,
+            "feedback-archive-records-10": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 96,
+          "checks": 282
+        },
+        {
+          "machine": "feedback",
+          "seed": 2026111003,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "upsert-/langsmith": 3,
+            "upsert-/api/v1": 1,
+            "patch-/api/v1": 1,
+            "config-rejection-/langsmith": 3,
+            "patch-/langsmith": 2,
+            "config-rejection-/api/v1": 1,
+            "delete-/langsmith": 1,
+            "read-only-sql-feedback": 1,
+            "feedback-archive-records-8": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 108,
+          "checks": 305
+        },
+        {
+          "machine": "feedback",
+          "seed": 2026111004,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "upsert-/langsmith": 3,
+            "patch-/api/v1": 5,
+            "upsert-/api/v1": 2,
+            "patch-/langsmith": 2,
+            "read-only-sql-feedback": 1,
+            "feedback-archive-records-12": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 116,
+          "checks": 350
+        },
+        {
+          "machine": "dataset",
+          "seed": 2026111000,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "legacy-create": 1,
+            "native-create": 1,
+            "legacy-update": 2,
+            "attachment-upload-rename": 3,
+            "historical-tag": 2,
+            "duplicate-rejected": 1,
+            "read-only-sql-dataset": 1
+          },
+          "requests": 207,
+          "checks": 689
+        },
+        {
+          "machine": "dataset",
+          "seed": 2026111001,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "legacy-create": 3,
+            "legacy-update": 1,
+            "native-create": 2,
+            "native-update": 2,
+            "duplicate-rejected": 1,
+            "read-only-sql-dataset": 1
+          },
+          "requests": 224,
+          "checks": 696
+        },
+        {
+          "machine": "dataset",
+          "seed": 2026111002,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "legacy-create": 3,
+            "native-create": 2,
+            "legacy-update": 1,
+            "historical-tag": 2,
+            "native-update": 1,
+            "read-only-sql-dataset": 1
+          },
+          "requests": 214,
+          "checks": 686
+        },
+        {
+          "machine": "dataset",
+          "seed": 2026111003,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "legacy-create": 3,
+            "historical-tag": 3,
+            "attachment-upload-rename": 3,
+            "native-create": 1,
+            "read-only-sql-dataset": 1
+          },
+          "requests": 207,
+          "checks": 647
+        },
+        {
+          "machine": "dataset",
+          "seed": 2026111004,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "legacy-create": 3,
+            "native-create": 2,
+            "native-update": 3,
+            "attachment-upload-rename": 1,
+            "historical-tag": 1,
+            "read-only-sql-dataset": 1
+          },
+          "requests": 228,
+          "checks": 692
+        },
+        {
+          "machine": "queue",
+          "seed": 2026111000,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "lease": 1,
+            "complete": 1,
+            "ended-lease-revoked": 12,
+            "terminal-cancel-fenced": 11,
+            "read-only-sql-queue": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 55,
+          "checks": 77
+        },
+        {
+          "machine": "queue",
+          "seed": 2026111001,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "lease": 1,
+            "stale-heartbeat-complete-fail": 1,
+            "job-grant-check": 1,
+            "complete": 1,
+            "ended-lease-revoked": 10,
+            "terminal-cancel-fenced": 9,
+            "read-only-sql-queue": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 56,
+          "checks": 79
+        },
+        {
+          "machine": "queue",
+          "seed": 2026111002,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "cancel": 1,
+            "manual-retry": 1,
+            "lease": 1,
+            "complete": 1,
+            "ended-lease-revoked": 10,
+            "terminal-cancel-fenced": 9,
+            "read-only-sql-queue": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 51,
+          "checks": 73
+        },
+        {
+          "machine": "queue",
+          "seed": 2026111003,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "lease": 5,
+            "fail": 3,
+            "ended-lease-revoked": 4,
+            "manual-retry": 4,
+            "heartbeat": 1,
+            "stale-heartbeat-complete-fail": 1,
+            "job-grant-check": 2,
+            "cancel": 1,
+            "read-only-sql-queue": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 58,
+          "checks": 85
+        },
+        {
+          "machine": "queue",
+          "seed": 2026111004,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "lease": 2,
+            "heartbeat": 1,
+            "cancel": 1,
+            "ended-lease-revoked": 10,
+            "manual-retry": 1,
+            "complete": 1,
+            "terminal-cancel-fenced": 8,
+            "read-only-sql-queue": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 54,
+          "checks": 77
+        },
+        {
+          "machine": "rule",
+          "seed": 2026111000,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "run-open": 3,
+            "job-written-exclusion": 4,
+            "run-ended": 9,
+            "fresh-window": 1,
+            "deterministic-feedback-upsert": 4,
+            "sampling-0.5": 1,
+            "backfill-idempotency": 1,
+            "read-only-sql-rule": 1,
+            "feedback-archive-records-8": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 68,
+          "checks": 154
+        },
+        {
+          "machine": "rule",
+          "seed": 2026111001,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "run-ended": 10,
+            "job-written-exclusion": 3,
+            "run-open": 2,
+            "fresh-window": 1,
+            "deterministic-feedback-upsert": 3,
+            "sampling-1.0": 1,
+            "backfill-idempotency": 1,
+            "read-only-sql-rule": 1,
+            "feedback-archive-records-6": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 74,
+          "checks": 149
+        },
+        {
+          "machine": "rule",
+          "seed": 2026111002,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "run-open": 4,
+            "job-written-exclusion": 3,
+            "run-ended": 8,
+            "fresh-window": 1,
+            "deterministic-feedback-upsert": 3,
+            "sampling-0.25": 1,
+            "backfill-idempotency": 1,
+            "read-only-sql-rule": 1,
+            "feedback-archive-records-6": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 74,
+          "checks": 148
+        },
+        {
+          "machine": "rule",
+          "seed": 2026111003,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "run-ended": 8,
+            "job-written-exclusion": 2,
+            "run-open": 4,
+            "fresh-window": 1,
+            "deterministic-feedback-upsert": 2,
+            "sampling-0.5": 1,
+            "backfill-idempotency": 1,
+            "read-only-sql-rule": 1,
+            "feedback-archive-records-4": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 66,
+          "checks": 128
+        },
+        {
+          "machine": "rule",
+          "seed": 2026111004,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "run-ended": 9,
+            "run-open": 3,
+            "job-written-exclusion": 2,
+            "fresh-window": 1,
+            "deterministic-feedback-upsert": 8,
+            "sampling-1.0": 1,
+            "backfill-idempotency": 1,
+            "read-only-sql-rule": 1,
+            "feedback-archive-records-16": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 102,
+          "checks": 236
+        },
+        {
+          "machine": "tenancy",
+          "seed": 2026111000,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "header-omitted-matching-foreign-malformed": 7,
+            "authenticated-cross-surface-reads": 5,
+            "reused-run-feedback-example-id": 5,
+            "read-only-sql-tenancy": 1,
+            "feedback-archive-records-1": 4,
+            "allow-existing-feedback-replay": 4
+          },
+          "requests": 152,
+          "checks": 247
+        },
+        {
+          "machine": "tenancy",
+          "seed": 2026111001,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "authenticated-cross-surface-reads": 7,
+            "reused-run-feedback-example-id": 7,
+            "header-omitted-matching-foreign-malformed": 5,
+            "read-only-sql-tenancy": 1,
+            "feedback-archive-records-1": 5,
+            "allow-existing-feedback-replay": 5
+          },
+          "requests": 169,
+          "checks": 292
+        },
+        {
+          "machine": "tenancy",
+          "seed": 2026111002,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "header-omitted-matching-foreign-malformed": 4,
+            "authenticated-cross-surface-reads": 8,
+            "reused-run-feedback-example-id": 8,
+            "read-only-sql-tenancy": 1,
+            "feedback-archive-records-1": 3,
+            "allow-existing-feedback-replay": 3
+          },
+          "requests": 155,
+          "checks": 261
+        },
+        {
+          "machine": "tenancy",
+          "seed": 2026111003,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "header-omitted-matching-foreign-malformed": 5,
+            "authenticated-cross-surface-reads": 7,
+            "reused-run-feedback-example-id": 7,
+            "read-only-sql-tenancy": 1,
+            "feedback-archive-records-1": 4,
+            "allow-existing-feedback-replay": 4
+          },
+          "requests": 160,
+          "checks": 271
+        },
+        {
+          "machine": "tenancy",
+          "seed": 2026111004,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "authenticated-cross-surface-reads": 6,
+            "reused-run-feedback-example-id": 6,
+            "header-omitted-matching-foreign-malformed": 6,
+            "read-only-sql-tenancy": 1,
+            "feedback-archive-records-1": 5,
+            "allow-existing-feedback-replay": 5
+          },
+          "requests": 165,
+          "checks": 281
+        },
+        {
+          "machine": "annotation",
+          "seed": 2026111000,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "submit-skipped": 3,
+            "refuse-400": 3,
+            "reserve-or-renew": 3,
+            "refuse-409": 1,
+            "duplicate-items-no-op": 1,
+            "submit-completed": 1,
+            "read-only-sql-annotation": 1,
+            "feedback-archive-records-1": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 61,
+          "checks": 119
+        },
+        {
+          "machine": "annotation",
+          "seed": 2026111001,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "submit-completed": 3,
+            "reserve-or-renew": 4,
+            "refuse-400": 3,
+            "duplicate-items-no-op": 1,
+            "submit-skipped": 1,
+            "read-only-sql-annotation": 1,
+            "feedback-archive-records-3": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 80,
+          "checks": 172
+        },
+        {
+          "machine": "annotation",
+          "seed": 2026111002,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "refuse-400": 6,
+            "submit-skipped": 2,
+            "reserve-or-renew": 2,
+            "refuse-409": 1,
+            "submit-completed": 1,
+            "read-only-sql-annotation": 1,
+            "feedback-archive-records-1": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 59,
+          "checks": 114
+        },
+        {
+          "machine": "annotation",
+          "seed": 2026111003,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "submit-skipped": 2,
+            "refuse-400": 5,
+            "reserve-or-renew": 1,
+            "duplicate-items-no-op": 3,
+            "submit-completed": 1,
+            "read-only-sql-annotation": 1,
+            "feedback-archive-records-1": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 61,
+          "checks": 117
+        },
+        {
+          "machine": "annotation",
+          "seed": 2026111004,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "reserve-or-renew": 3,
+            "refuse-400": 3,
+            "refuse-409": 4,
+            "submit-skipped": 1,
+            "submit-completed": 1,
+            "read-only-sql-annotation": 1,
+            "feedback-archive-records-1": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 64,
+          "checks": 125
+        }
+      ]
+    }
+  },
+  "internal-final": {
+    "summary_sha256": "f33e0975832f6c15b9636bed101d5a148a07f627409b7c7acb712d59935b5f44",
+    "summary": {
+      "provenance": {
+        "commit": "d192e29b0dab4ba213d5470c4087bea6edd53366",
+        "clean_tree": true,
+        "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+        "stack": "orrery-w3",
+        "clean_tree_at_end": true
+      },
+      "samples": [
+        {
+          "machine": "feedback",
+          "seed": 2026111005,
+          "failure": null,
+          "known_findings": [
+            "F-007"
+          ],
+          "coverage": {
+            "upsert-/langsmith": 2,
+            "config-rejection-/langsmith": 1,
+            "patch-/langsmith": 1,
+            "upsert-/api/v1": 3,
+            "delete-/langsmith": 1,
+            "config-rejection-/api/v1": 1,
+            "known-F-007": 14,
+            "patch-/api/v1": 2,
+            "delete-/api/v1": 1,
+            "read-only-sql-feedback": 1,
+            "feedback-archive-records-10": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 98,
+          "checks": 288
+        },
+        {
+          "machine": "dataset",
+          "seed": 2026111005,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "legacy-create": 2,
+            "historical-tag": 5,
+            "duplicate-rejected": 2,
+            "native-create": 1,
+            "native-update": 1,
+            "read-only-sql-dataset": 1
+          },
+          "requests": 123,
+          "checks": 352
+        },
+        {
+          "machine": "queue",
+          "seed": 2026111005,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "lease": 1,
+            "heartbeat": 1,
+            "complete": 1,
+            "ended-lease-revoked": 11,
+            "terminal-cancel-fenced": 10,
+            "read-only-sql-queue": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 53,
+          "checks": 75
+        },
+        {
+          "machine": "rule",
+          "seed": 2026111005,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "run-open": 5,
+            "job-written-exclusion": 6,
+            "run-ended": 7,
+            "fresh-window": 1,
+            "deterministic-feedback-upsert": 1,
+            "sampling-0.25": 1,
+            "backfill-idempotency": 1,
+            "read-only-sql-rule": 1,
+            "feedback-archive-records-2": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 58,
+          "checks": 107
+        },
+        {
+          "machine": "tenancy",
+          "seed": 2026111005,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "authenticated-cross-surface-reads": 7,
+            "reused-run-feedback-example-id": 7,
+            "header-omitted-matching-foreign-malformed": 5,
+            "read-only-sql-tenancy": 1,
+            "feedback-archive-records-1": 3,
+            "allow-existing-feedback-replay": 3
+          },
+          "requests": 151,
+          "checks": 249
+        },
+        {
+          "machine": "annotation",
+          "seed": 2026111005,
+          "failure": null,
+          "known_findings": [],
+          "coverage": {
+            "reserve-or-renew": 3,
+            "submit-skipped": 2,
+            "refuse-400": 5,
+            "duplicate-items-no-op": 1,
+            "submit-completed": 1,
+            "read-only-sql-annotation": 1,
+            "feedback-archive-records-1": 1,
+            "allow-existing-feedback-replay": 1
+          },
+          "requests": 59,
+          "checks": 115
+        }
+      ]
+    }
+  },
+  "edges-second": {
+    "summary_sha256": "2d8ba996cedbe5de56da9f0037e7c76547f6591a8f97da5873a424df11f9747e",
+    "summary": {
+      "provenance": {
+        "commit": "611cf8ed91ac5358b6e952d04bd5054e3f9329e9",
+        "clean_tree": true,
+        "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+        "stack": "orrery-w3",
+        "clean_tree_at_end": true
+      },
+      "cases": [
+        {
+          "case": "annotation",
+          "failure": null,
+          "coverage": {
+            "same-reviewer-concurrency-expiry-copy": 1
+          }
+        },
+        {
+          "case": "expiry",
+          "failure": null,
+          "coverage": {
+            "expiry-heartbeat-re-lease-fencing": 1
+          }
+        },
+        {
+          "case": "fairness",
+          "failure": null,
+          "coverage": {
+            "two-workspace-fairness-concurrent-leases": 1
+          }
+        },
+        {
+          "case": "dataset",
+          "failure": null,
+          "coverage": {
+            "concurrent-dataset-writes-attachment-atomicity": 1
+          }
+        }
+      ]
+    }
+  },
+  "exhaustion": {
+    "summary_sha256": "7079a22a01f79069e0b6e4924baf06ebbcd66c6cc4788e7da9a8ea5412b3d7c8",
+    "summary": {
+      "provenance": {
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "clean_tree": true,
+        "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+        "stack": "orrery-w3",
+        "clean_tree_at_end": true
+      },
+      "cases": [
+        {
+          "case": "exhaustion",
+          "failure": null,
+          "coverage": {
+            "retry-exhaustion-provider-delay-manual-retry": 1
+          }
+        }
+      ]
+    }
+  },
+  "rule-controls": {
+    "summary_sha256": "d8c370e18acafd8819d8102c644008f4eec2fc9c57bc06882e46eb3125a6c439",
+    "summary": {
+      "provenance": {
+        "commit": "fc80482de5b32bb18ad5b708cccf1d546034af49",
+        "clean_tree": true,
+        "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+        "stack": "orrery-w3",
+        "clean_tree_at_end": true
+      },
+      "cases": [
+        {
+          "case": "rule_controls",
+          "failure": null,
+          "coverage": {
+            "run-ended": 2,
+            "rule-disable-reenable-explicit-backfill": 1
+          }
+        }
+      ]
+    }
+  },
+  "expiry-final": {
+    "summary_sha256": "43c49426c16adb49fc1e989eb223301f93c7f5875578fe3d40a3856d6c5d001b",
+    "summary": {
+      "provenance": {
+        "commit": "d192e29b0dab4ba213d5470c4087bea6edd53366",
+        "clean_tree": true,
+        "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+        "stack": "orrery-w3",
+        "clean_tree_at_end": true
+      },
+      "cases": [
+        {
+          "case": "expiry",
+          "failure": null,
+          "coverage": {
+            "expiry-heartbeat-re-lease-fencing": 1
+          }
+        }
+      ]
+    }
+  },
+  "F-007-final": {
+    "summary_sha256": "d06cd74b975eb88352651d36a77f3d3ba2f4573a52c62216837824fe25713cba",
+    "summary": {
+      "machine": "feedback",
+      "requested_sequences": 1,
+      "stopped_after_failure_limit": false,
+      "commit": "04bad346d38dc6440fd0117ea7e4c73289bc9889",
+      "provenance": {
+        "clean_tree_at_start": true,
+        "binary_sha256": "034eab5245bb3241ccbc62a614e6591fee4547ac1aaa8fe98857060134cfd969",
+        "workers": 1,
+        "stack": "orrery-w3",
+        "clean_tree_at_end": true
+      },
+      "seed": 2026102900,
+      "steps": 12,
+      "counts": {
+        "sequences": 1,
+        "requests": 20,
+        "checks": 37,
+        "known_divergence": 1
+      },
+      "coverage": {
+        "upsert-/langsmith": 2,
+        "delete-/api/v1": 1,
+        "known-F-007": 2
+      },
+      "seconds": 0.4036927499982994,
+      "failures": {},
+      "sequences": [
+        {
+          "seed": 2026102900,
+          "workspace": "01a188fd-24a5-7871-9c4e-43b28fa481e6",
+          "failure": null,
+          "known_findings": [
+            "F-007"
+          ],
+          "exception_chain": [],
+          "requests": 20,
+          "checks": 37
+        }
+      ],
+      "unchecked": [
+        "archive",
+        "SQL rows",
+        "metrics",
+        "replay",
+        "logs"
+      ]
+    }
+  }
+}

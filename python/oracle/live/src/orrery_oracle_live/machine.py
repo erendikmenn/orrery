@@ -42,7 +42,7 @@ class Campaign:
         strict: bool = False,
         campaign_seed: int = 20261029,
         policy: Policy = DEFAULT_POLICY,
-        endpoint: str = "http://127.0.0.1:38484",
+        endpoint: str = "http://127.0.0.1:43484",
     ) -> None:
         if directory.exists() and any(directory.iterdir()):
             raise FileExistsError("campaign output is not empty; choose a fresh --output directory")

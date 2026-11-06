@@ -27,8 +27,8 @@ def test_null_array_is_unset_physical_array_and_time_clamps():
     assert prediction.event.values["end_time"] == 1_000_000_000
 
 
-def test_complete_json_preview_uses_existing_g1_semantic_policy():
-    assert stored({"outputs_preview": '{"cost":1e-6}'}) == {"outputs_preview": '{"cost":0.000001}'}
+def test_complete_json_preview_preserves_accepted_d1_number_spelling():
+    assert stored({"outputs_preview": '{"cost":1e-6}'}) == {"outputs_preview": '{"cost":1e-6}'}
     assert stored({"outputs_preview": '{"partial":'}) == {"outputs_preview": '{"partial":'}
 
 

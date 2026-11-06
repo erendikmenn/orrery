@@ -41,9 +41,8 @@ The output contains `report.json`, `report.html`, `merge-trace.txt`, and a copie
 No server, containers, provider keys or network are needed. Reports escape all
 input text and use no external assets or JavaScript.
 
-This is a report **skeleton**, not a live campaign result: protocol decoding,
-read-only probes, drivers, state machines, live `audit`, live replay, aggregate
-matrix/JUnit reports, and mutation drills remain for later campaign work. The
+This example is a report **skeleton**, not a live campaign result. The live
+adapters and their measured coverage are documented separately below. The
 normalized model snapshots in this demonstration are hand-authored; L0 wire bytes
 are retained but their decoding into snapshots is not yet verified. Unobserved
 layers stay `unchecked`, and a report with missing evidence cannot become `pass`.
@@ -55,3 +54,12 @@ HTTP ingestion, probes storage read-only, and compares it with this model. See
 [coverage](live/COVERAGE.md), [findings and minimal repros](live/FINDINGS.md), and
 [verification](live/VERIFICATION.md). The live package does not import production
 code. Its dependencies and generated evidence stay inside `python/oracle`.
+
+## Remaining-domain campaign
+
+Feedback, datasets, worker queues, rules, tenancy and annotation queues have
+independent model modules and live drivers. The [domain verification record](verification/README.md)
+contains the 27,000-sequence results, clean-tree provenance, accepted F-007
+classification, internal SQL/archive/metrics/replay samples, named edge cases
+and remaining limits. These domain results belong to `campaign/oracle-2`; the
+older tracing record above remains historical evidence from `campaign/oracle`.

@@ -7,7 +7,7 @@ from typing import Literal
 
 from ..model.canonical import Json, dumps
 
-Status = Literal["pass", "fail", "unchecked", "spec_gap"]
+Status = Literal["pass", "fail", "known_divergence", "unchecked", "spec_gap"]
 LAYERS = (
     ("Input", "producer→wire"),
     ("Wire answer", "wire→answer"),
@@ -86,7 +86,9 @@ class LayerCheck:
             "status": self.status,
             "expected": self.expected,
             "observed": self.observed,
-            "diff": diff(self.expected, self.observed) if self.status == "fail" else [],
+            "diff": diff(self.expected, self.observed)
+            if self.status in ("fail", "known_divergence")
+            else [],
             "note": self.note,
             "ms": self.ms,
             "artifacts": list(self.artifacts),
@@ -128,6 +130,8 @@ class TraceReport:
         verdict = (
             "fail"
             if failure
+            else "known_divergence"
+            if any(c.status == "known_divergence" for c in checks)
             else "spec_gap"
             if any(c.status == "spec_gap" for c in checks)
             else "incomplete"

@@ -12,8 +12,8 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[5]
 STATE = ROOT / "python/oracle/.campaign"
-PROJECT = "orrery-oracle"
-PORTS = (38123, 39000, 35432, 38333, 38484, 34317)
+PROJECT = "orrery-w3"
+PORTS = (43123, 43900, 43532, 43333, 43484, 43317)
 
 
 def environment() -> dict[str, str]:
@@ -26,16 +26,18 @@ def environment() -> dict[str, str]:
     env.update(
         {
             "COMPOSE_PROJECT_NAME": PROJECT,
-            "ORRERY_CLICKHOUSE_HTTP_PORT": "38123",
-            "ORRERY_CLICKHOUSE_NATIVE_PORT": "39000",
-            "ORRERY_POSTGRES_PORT": "35432",
-            "ORRERY_S3_PORT": "38333",
+            "ORRERY_CLICKHOUSE_HTTP_PORT": "43123",
+            "ORRERY_CLICKHOUSE_NATIVE_PORT": "43900",
+            "ORRERY_POSTGRES_PORT": "43532",
+            "ORRERY_S3_PORT": "43333",
             "ORRERY_CLICKHOUSE_DB": "orrery",
+            "ORRERY_CLICKHOUSE_USER": "orrery",
+            "ORRERY_CLICKHOUSE_PASSWORD": "orrery-dev",
             "ORRERY_POSTGRES_DB": "orrery",
-            "ORRERY_CLICKHOUSE_URL": "http://127.0.0.1:38123",
-            "ORRERY_DATABASE_URL": "postgres://orrery:orrery-dev@127.0.0.1:35432/orrery",
-            "ORRERY_LISTEN": "127.0.0.1:38484",
-            "ORRERY_OTLP_GRPC_LISTEN": "127.0.0.1:34317",
+            "ORRERY_CLICKHOUSE_URL": "http://127.0.0.1:43123",
+            "ORRERY_DATABASE_URL": "postgres://orrery:orrery-dev@127.0.0.1:43532/orrery",
+            "ORRERY_LISTEN": "127.0.0.1:43484",
+            "ORRERY_OTLP_GRPC_LISTEN": "127.0.0.1:43317",
             "ORRERY_BLOB_URL": "file://" + str(STATE / "blobs"),
             "ORRERY_AUTH": "local",
             "ORRERY_ROLE": "all",
@@ -54,7 +56,7 @@ def compose(*args: str) -> None:
         "--project-name",
         PROJECT,
         "--env-file",
-        "/dev/null",
+        str(ROOT / "deploy/.env"),
         "-f",
         str(ROOT / "deploy/docker-compose.yml"),
         *args,
@@ -67,8 +69,8 @@ def start() -> None:
     if (STATE / "server.pid").exists():
         raise RuntimeError("owned server PID exists; stop this stack first")
     for port in PORTS:
-        if not 30000 <= port <= 39999:
-            raise RuntimeError("campaign port outside 3xxxx")
+        if not 43000 <= port <= 43999:
+            raise RuntimeError("campaign port outside 43000-43999")
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", port))
     compose("up", "-d", "--wait")
@@ -88,7 +90,7 @@ def start() -> None:
                 if child.poll() is not None:
                     raise RuntimeError("orrery exited; inspect campaign server log")
                 try:
-                    if client.get("http://127.0.0.1:38484/readyz").status_code == 200:
+                    if client.get("http://127.0.0.1:43484/readyz").status_code == 200:
                         break
                 except httpx.HTTPError:
                     pass
@@ -100,7 +102,7 @@ def start() -> None:
                 {
                     "project": PROJECT,
                     "pid": child.pid,
-                    "endpoint": "http://127.0.0.1:38484",
+                    "endpoint": "http://127.0.0.1:43484",
                     "ports": PORTS,
                 },
                 indent=2,

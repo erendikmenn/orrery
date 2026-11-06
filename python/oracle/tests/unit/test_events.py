@@ -26,8 +26,7 @@ def test_timestamp_encodings():
     assert timestamp_us(123) == 123000
     with pytest.raises(ValueError, match="boolean"):
         timestamp_us(True)
-    with pytest.raises(ValueError, match="UTC offset"):
-        timestamp_us("2026-10-27T00:00:00")
+    assert timestamp_us("2026-10-27T00:00:00") == timestamp_us("2026-10-27T00:00:00Z")
 
 
 @pytest.mark.parametrize(
