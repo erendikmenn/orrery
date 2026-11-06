@@ -189,15 +189,15 @@ queries), **D** = `trace_runs` (trace and run detail).
 | `parent_run_id` | `Nullable(UUID)` | L D | `parent_run_id` | parent span id ([3.3](#33-otel-ids-and-langsmith-ids)) |
 | `dotted_order` | `Nullable(String)` | L D | `dotted_order` | none; derived at read time ([section 6](#6-dotted_order)) |
 | `end_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | `end_time` (ISO 8601 or epoch ms) | `end_time_unix_nano` (0, an open span: not provided) |
-| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` (RFC 3339, also as JSON text), else the start plus `gen_ai.response.time_to_first_chunk` seconds |
+| `first_token_time` | `Nullable(DateTime64(6, 'UTC'))` | L D | time of the first `new_token` event in `events` | `langfuse.observation.completion_start_time` (RFC 3339, also as JSON text), else the start plus `gen_ai.response.time_to_first_chunk` seconds, else plus `ai.response.msToFirstChunk` milliseconds |
 | `reference_example_id` | `Nullable(UUID)` | L D | `reference_example_id` | `langsmith.reference_example_id`, `orrery.reference_example_id` |
 | `thread_id` | `Nullable(String)` | L D | [section 7](#7-threads) | [section 7](#7-threads) |
-| `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `langsmith.metadata.ls_model_name`, `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name` |
-| `provider` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_provider` | `langsmith.metadata.ls_provider`, `gen_ai.provider.name`, `gen_ai.system`, `llm.provider`, `llm.system` |
+| `model` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_model_name`, `extra.invocation_params.model`, `…model_name` | `langsmith.metadata.ls_model_name`, `gen_ai.response.model`, `gen_ai.request.model`, `llm.model_name`, `langfuse.observation.model.name`; on the model calls of [4.2](#42-run-types) rule 6, `ai.response.model`, `ai.model.id` |
+| `provider` | `LowCardinality(Nullable(String))` | L D | `extra.metadata.ls_provider` | `langsmith.metadata.ls_provider`, `gen_ai.provider.name`, `gen_ai.system`, `llm.provider`, `llm.system`; on those model calls, `ai.model.provider` |
 | `tags` + `tags_set` | `Array(LowCardinality(String))`, `UInt8` | L D | `tags` | `langsmith.span.tags`, `tag.tags`, `langfuse.trace.tags`: an array of strings, a JSON array as text, or comma-separated text (what the LangSmith exporter sends: `"a, b"`) |
-| `metadata` + `metadata_set` | `Map(LowCardinality(String), String)`, `UInt8` | L D | top-level keys of `extra.metadata`: string values raw, other values as compact JSON, each value limited to 1,024 UTF-8 bytes, cut before an incomplete Unicode scalar (a filter index; the exact value stays in `extra`). Filters compare this truncated index text, which need not remain valid JSON | the index of the assembled metadata: the keys of `langsmith.metadata.*`, `langfuse.observation.metadata.*`, `langfuse.trace.metadata.*` (Langfuse sends every value as JSON text, strings included; parsed), `traceloop.association.properties.*`, then the objects of OpenInference `metadata` (JSON text) and older Langfuse SDKs' `langfuse.observation.metadata` / `langfuse.trace.metadata`; for a key two sources set, the earlier wins. A span that names a model also gets `ls_model_name` and `ls_provider` (unless sent), an agent (4.2) `ls_agent = "true"`. Always provided. |
-| `inputs` + `inputs_ref` | `Nullable(String)` ×2 | D (L: `inputs_preview`) | `inputs` (JSON object) | the first of: `input.value` (parsed when `input.mime_type` is JSON, else `{"input": value}`); `gen_ai.input.messages` + `gen_ai.system_instructions` → `{"messages": [...], "system": [...]}`; `gen_ai.prompt` (the LangSmith exporter's inputs as JSON text; also GenAI ≤ 1.26); indexed `gen_ai.prompt.{i}.*` (Traceloop) / `llm.input_messages.{i}.*` (OpenInference, `message.` wrappers removed) → `{"messages": [...]}`; `langfuse.observation.input`; `langfuse.trace.input` (roots); `traceloop.entity.input`; `gen_ai.tool.call.arguments`; `gen_ai.retrieval.query.text` → `{"query": text}`; span events: `gen_ai.client.inference.operation.details` (its message attributes), `gen_ai.content.prompt` (`gen_ai.prompt`), else the `gen_ai.{system,user,assistant,tool}.message` events as messages. JSON text is parsed; an object is the payload, an array of objects with a `role` is `{"messages": [...]}`, anything else `{"input": value}` |
-| `outputs` + `outputs_ref` | `Nullable(String)` ×2 | D (L: `outputs_preview`) | `outputs` | likewise, with `{"output": value}`: `output.value`; `gen_ai.output.messages` → `{"messages": [...]}`; `gen_ai.completion`; indexed `gen_ai.completion.{i}.*` / `llm.output_messages.{i}.*`; OpenInference `retrieval.documents.{i}.document.*` → `{"documents": [...]}`; `gen_ai.retrieval.documents`; `langfuse.observation.output`; `langfuse.trace.output` (roots); `traceloop.entity.output`; `gen_ai.tool.call.result`; span events: operation details, `gen_ai.content.completion` (`gen_ai.completion`), else `gen_ai.choice` events as assistant messages |
+| `metadata` + `metadata_set` | `Map(LowCardinality(String), String)`, `UInt8` | L D | top-level keys of `extra.metadata`: string values raw, other values as compact JSON, each value limited to 1,024 UTF-8 bytes, cut before an incomplete Unicode scalar (a filter index; the exact value stays in `extra`). Filters compare this truncated index text, which need not remain valid JSON | the index of the assembled metadata: the keys of `langsmith.metadata.*`, `langfuse.observation.metadata.*`, `langfuse.trace.metadata.*` (Langfuse sends every value as JSON text, strings included; parsed), `traceloop.association.properties.*`, `ai.telemetry.metadata.*`, then the objects of OpenInference `metadata` (JSON text) and older Langfuse SDKs' `langfuse.observation.metadata` / `langfuse.trace.metadata`; for a key two sources set, the earlier wins. A span that names a model also gets `ls_model_name` and `ls_provider` (unless sent), an agent (4.2) `ls_agent = "true"`. Always provided. |
+| `inputs` + `inputs_ref` | `Nullable(String)` ×2 | D (L: `inputs_preview`) | `inputs` (JSON object) | the first of: `input.value` (parsed when `input.mime_type` is JSON, else `{"input": value}`); `gen_ai.input.messages` + `gen_ai.system_instructions` → `{"messages": [...], "system": [...]}`; `gen_ai.prompt` (the LangSmith exporter's inputs as JSON text; also GenAI ≤ 1.26); indexed `gen_ai.prompt.{i}.*` (Traceloop) / `llm.input_messages.{i}.*` (OpenInference, `message.` wrappers removed) → `{"messages": [...]}`; `langfuse.observation.input`; `langfuse.trace.input` (roots); `traceloop.entity.input`; `gen_ai.tool.call.arguments`; `gen_ai.retrieval.query.text` → `{"query": text}`; span events: `gen_ai.client.inference.operation.details` (its message attributes), `gen_ai.content.prompt` (`gen_ai.prompt`), else the `gen_ai.{system,user,assistant,tool}.message` events as messages; then the Vercel AI SDK's `ai.prompt.messages`, `ai.prompt`, `ai.toolCall.args`, `ai.values`, `ai.value`. JSON text is parsed; an object is the payload, an array of objects with a `role` is `{"messages": [...]}`, anything else `{"input": value}` |
+| `outputs` + `outputs_ref` | `Nullable(String)` ×2 | D (L: `outputs_preview`) | `outputs` | likewise, with `{"output": value}`: `output.value`; `gen_ai.output.messages` → `{"messages": [...]}`; `gen_ai.completion`; indexed `gen_ai.completion.{i}.*` / `llm.output_messages.{i}.*`; OpenInference `retrieval.documents.{i}.document.*` → `{"documents": [...]}`; `gen_ai.retrieval.documents`; `langfuse.observation.output`; `langfuse.trace.output` (roots); `traceloop.entity.output`; `gen_ai.tool.call.result`; span events: operation details, `gen_ai.content.completion` (`gen_ai.completion`), else `gen_ai.choice` events as assistant messages; then the Vercel AI SDK's `ai.response.text` (kept as text), `ai.response.object`, `ai.response.toolCalls`, `ai.toolCall.result` |
 | `error` + `error_ref` | `Nullable(String)` ×2 | D (L: `error_preview`) | `error` (string) | status `ERROR`: `status.message`, else `"<exception.type>: <exception.message>"` of the last `exception` span event, else `"error"` |
 | `events` + `events_ref` | `Nullable(String)` ×2 | D | `events` (JSON array) | span events as `[{"name", "time", "kwargs": <attributes>}]` |
 | `extra` + `extra_ref` | `Nullable(String)` ×2 | D | `extra` (full object, `metadata` included) | `{"metadata": <the assembled metadata>, "invocation_params": ...}`; `invocation_params` from `llm.invocation_parameters` or `langfuse.observation.model.parameters` (JSON objects), else the `gen_ai.request.*` attributes other than the model, prefix removed |
@@ -224,7 +224,9 @@ queries), **D** = `trace_runs` (trace and run detail).
   in the archive envelope, so replay can use either the recorded or the
   current rules, under the replay rule in [8.4](#84-raw-event-archive).
   Explicit OpenInference attributes win over values inferred from
-  `gen_ai.*`, and LangSmith's (the SDK's own values) over both.
+  `gen_ai.*`, and LangSmith's (the SDK's own values) over both. The rules from
+  version 5 on read the Vercel AI SDK's `ai.*` attributes, which rank last; a
+  record of an earlier version replays without them.
 - Attribute values are read from the span; repeated keys keep their last
   value. Text that is not UTF-8 is decoded with U+FFFD (OTLP protobuf and
   JSON alike), so one bad string never refuses a request.
@@ -260,7 +262,14 @@ For OTLP spans the first rule that applies wins:
 5. `langfuse.observation.type`: `generation` → `llm`, `embedding` →
    `embedding`, `tool` → `tool`, `retriever` → `retriever`, anything else →
    `chain`.
-6. Otherwise `chain`.
+6. `ai.operationId` (the Vercel AI SDK): a model call
+   (`ai.generateText.doGenerate`, `ai.streamText.doStream`,
+   `ai.generateObject.doGenerate`, `ai.streamObject.doStream`) → `llm`;
+   `ai.embed.doEmbed`, `ai.embedMany.doEmbed` → `embedding`; `ai.toolCall` →
+   `tool`. The operations around them (`ai.generateText` and so on) repeat
+   their calls' usage as `ai.usage.*` and stay `chain`, so they count nothing
+   twice.
+7. Otherwise `chain`.
 
 ### 4.3 Full-text search
 
@@ -744,7 +753,8 @@ boundary checks are engine conformance, not an independent matching oracle.
     fraction, as JavaScript exporters send):
     - input: `gen_ai.usage.input_tokens`, deprecated
       `gen_ai.usage.prompt_tokens`, `llm.token_count.prompt`
-      (OpenInference); output: `gen_ai.usage.output_tokens`,
+      (OpenInference), `ai.usage.tokens` on an embedding of [4.2](#42-run-types)
+      rule 6; output: `gen_ai.usage.output_tokens`,
       `gen_ai.usage.completion_tokens`, `llm.token_count.completion`;
       total: `gen_ai.usage.total_tokens` (Traceloop, the LangSmith
       exporter), `llm.usage.total_tokens` (Traceloop's older
