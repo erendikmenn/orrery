@@ -30,8 +30,9 @@ uv run --directory python --locked orrery-reality budget
 `scripts/reality.sh` builds the server, starts compose project `orrery-w8` on ports
 49000-49999, and removes its containers and volumes on exit. The campaign guard is
 not used: it accepts only `orrery-campaign-*` names on ports 30000-39999. The stack
-module enforces the project name and port range itself. Needs Docker, the `claude`
-CLI signed in to a subscription, and the Codex CLI inside ChatGPT.app.
+module enforces the project name and port range itself. Needs Docker, and on PATH the
+`claude` CLI signed in to a subscription and the `codex` CLI signed in to a ChatGPT plan.
+Each run's record, and `capture.json` in a campaign, names the version it used.
 
 ## Guards
 
@@ -43,7 +44,7 @@ is kept.
 | Model | Path | Limit | Stop |
 | --- | --- | --- | --- |
 | `claude-haiku-5-5` | `claude` CLI, subscription | 300 runs for the workflow | any rate-limit or usage-limit message |
-| `gpt-6-luna`, `gpt-6.1-terra` | `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`, ChatGPT plan | none | `credits.balance` below its first reading: paid credits are being spent |
+| `gpt-6-luna`, `gpt-6.1-terra` | `codex` CLI on PATH, ChatGPT plan | none | `credits.balance` below its first reading: paid credits are being spent |
 
 `used_percent` is written to the ledger for information only. Any other model is
 refused. Do not substitute `gpt-5.6-terra`; if `gpt-6.1-terra` stops working, stop
@@ -51,9 +52,9 @@ and report it. A run fails unless the stream shows `apiKeySource: none` and the
 requested model (Claude) or the session rollout shows the requested model (Codex).
 Provider variables never reach a child: its environment is built from an allowlist.
 
-The Homebrew `codex` on PATH is older and refuses `gpt-6.1-terra` with a ChatGPT
-account. `--model haiku` resolves to a wrong id. OpenRouter and API-key paths are
-not used here.
+An older `codex`, such as the Homebrew one on the Mac, refused `gpt-6.1-terra` with a
+ChatGPT account, so a run names the version it used. `--model haiku` resolves to a
+wrong id. OpenRouter and API-key paths are not used here.
 
 ## Chat bridge
 

@@ -1,5 +1,6 @@
 """Isolation of the agent: its directory, its environment, its time limit."""
 
+import shutil
 import signal
 import sys
 import time
@@ -44,6 +45,24 @@ def test_inherited_provider_keys_never_reach_a_child(monkeypatch: pytest.MonkeyP
         monkeypatch.setenv(name, "value")
     env = child_environment()
     assert not set(ENV_FORBIDDEN) & set(env)
+
+
+@pytest.mark.parametrize("name", ["claude", "codex"])
+def test_a_child_finds_a_cli_where_a_node_manager_or_a_user_keeps_it(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    fnm = home / ".local/share/fnm/aliases/default/bin"
+    local = home / ".local/bin"
+    fnm.mkdir(parents=True)
+    local.mkdir(parents=True)
+    (fnm if name == "codex" else local).joinpath(name).write_text("#!/bin/sh\n")
+    (fnm if name == "codex" else local).joinpath(name).chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{fnm}:{local}:/usr/bin")
+    env = child_environment()
+    assert env["HOME"] == str(home)
+    assert shutil.which(name, path=env["PATH"])
 
 
 def test_a_provider_key_cannot_be_added_explicitly() -> None:

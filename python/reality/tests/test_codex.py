@@ -25,9 +25,41 @@ def sessions(tmp_path: Path) -> Path:
     return path
 
 
-def test_arguments_use_the_pinned_binary_and_the_required_switches() -> None:
+def fake_cli(directory: Path, script: str) -> None:
+    path = directory / "codex"
+    path.write_text("#!/bin/sh\n" + script + "\n")
+    path.chmod(0o755)
+
+
+def test_the_version_comes_from_the_cli_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_cli(tmp_path, "echo 'codex-cli 9.8.7'")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert codex.version() == "9.8.7"
+
+
+def test_a_run_is_refused_without_a_cli_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(RunRejected, match="not on PATH"):
+        codex.version()
+
+
+@pytest.mark.parametrize("script", ["exit 1", "exit 0"])
+def test_a_cli_that_cannot_say_its_version_refuses_the_run(
+    script: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_cli(tmp_path, script)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(RunRejected, match="no version"):
+        codex.version()
+
+
+def test_arguments_use_the_cli_on_path_and_the_required_switches() -> None:
     argv = codex.arguments(TERRA, FIX_CALC, Path("/box"), None)
-    assert argv[0] == "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+    assert argv[0] == "codex"
     assert argv[1:3] == ["exec", "--json"]
     assert argv[argv.index("--model") + 1] == "gpt-6.1-terra"
     assert argv[argv.index("--sandbox") + 1] == "workspace-write"

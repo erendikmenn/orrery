@@ -1,12 +1,14 @@
 """The real Codex CLI on the user's ChatGPT plan, read from its --json events.
 
-Observed on 0.166.0-alpha.6: --json carries no model name and no per-response
+The CLI is the one on PATH, and every run records its version. Observed from
+0.166.0-alpha.6 to 0.167.0: --json carries no model name and no per-response
 usage, so the session rollout, which the CLI writes anyway, is read for both.
 Only the named fields are taken from it. The rollout also holds account ids
 and the full instructions, so it is never copied.
 """
 
 import json
+import shutil
 import subprocess
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -28,7 +30,7 @@ from .transcript import (
     events_of,
 )
 
-CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+CODEX = "codex"
 KNOWN_EVENTS = {
     "thread.started",
     "turn.started",
@@ -51,8 +53,15 @@ AGENT_TOOLS = {"spawn_agent", "wait_agent", "close_agent", "send_message", "foll
 
 
 def version() -> str:
-    done = subprocess.run([CODEX, "--version"], capture_output=True, text=True, timeout=30)
-    return done.stdout.strip().removeprefix("codex-cli ")
+    """Refuses before anything is reserved: a run must say which CLI made it."""
+    binary = shutil.which(CODEX)
+    if binary is None:
+        raise RunRejected("codex CLI is not on PATH")
+    done = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30)
+    found = done.stdout.strip().removeprefix("codex-cli ")
+    if done.returncode != 0 or not found:
+        raise RunRejected("codex CLI reports no version")
+    return found
 
 
 def _toml_string(value: str) -> str:
