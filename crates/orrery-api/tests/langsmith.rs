@@ -305,6 +305,10 @@ async fn authentication_and_unimplemented_endpoints() {
         ("POST", "/langsmith/info".to_owned()),
         ("GET", "/langsmith/runs/multipart".to_owned()),
         ("GET", "/langsmith/otel/v1/traces".to_owned()),
+        // Presigned feedback is P2, and `tokens` is not a feedback id.
+        ("GET", "/langsmith/feedback/tokens".to_owned()),
+        ("POST", "/langsmith/feedback/tokens".to_owned()),
+        ("GET", "/langsmith/feedback/tokens/some-token".to_owned()),
     ] {
         let (status, body, _) = send(&router, empty(method, &path, &key_header(&f.key))).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");

@@ -31,22 +31,7 @@ def test_revoked_expired_and_missing_keys_cannot_use_any_implemented_operation(
 P2 = [op for op in inventory() if op.p2]
 
 
-@pytest.mark.parametrize(
-    "operation",
-    [
-        pytest.param(
-            op,
-            id=op.label,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="B3-F003 / D7: feedback tokens GET is parsed as a UUID; expires 2026-11-28",
-            ),
-        )
-        if op.label == "GET /langsmith/feedback/tokens"
-        else pytest.param(op, id=op.label)
-        for op in P2
-    ],
-)
+@pytest.mark.parametrize("operation", [pytest.param(op, id=op.label) for op in P2])
 def test_documented_p2_routes_return_501_detail_without_store_effects(
     stack: Stack,
     operation: Operation,
