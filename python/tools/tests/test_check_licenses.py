@@ -195,6 +195,30 @@ def test_test_only_exceptions_never_apply_to_runtime_or_other_packages(
     assert checker.check([package("python", name, "1", "GPL-3.0-only", True)])
 
 
+def test_font_exception_admits_the_two_ui_fonts_and_no_other_ofl_package() -> None:
+    package = checker.Package
+    fonts = [
+        package("ui", "@fontsource/inter", "5.3.0", "OFL-1.1"),
+        package("ui", "@fontsource/jetbrains-mono", "5.3.0", "OFL-1.1"),
+    ]
+    assert checker.check(fonts) == []
+    others = [
+        package("ui", "@fontsource/roboto", "5.3.0", "OFL-1.1"),
+        package("ui", "@fontsource-variable/inter", "5.3.0", "OFL-1.1"),
+        package("ui", "inter", "1.0.0", "OFL-1.1"),
+        package("js-e2e", "@fontsource/inter", "5.3.0", "OFL-1.1"),
+        package("js-lab", "@fontsource/jetbrains-mono", "5.3.0", "OFL-1.1"),
+        package("python", "inter", "1.0", "OFL-1.1"),
+        package("rust", "jetbrains-mono", "1.0.0", "OFL-1.1"),
+    ]
+    problems = checker.check(others)
+    assert len(problems) == len(others)
+    assert all("'OFL-1.1' is not allowed" in problem for problem in problems)
+    # The exception is the font license, not any license of those packages.
+    assert checker.check([package("ui", "@fontsource/inter", "5.4.0", "GPL-3.0-only")])
+    assert not checker.allowed("OFL-1.1")
+
+
 @pytest.mark.parametrize("license_id", ["CDLA-Permissive-2.0", "CC-BY-4.0", "ODC-BY-1.0"])
 def test_data_licenses_are_not_code_exceptions(license_id: str) -> None:
     assert not checker.allowed(license_id)

@@ -162,6 +162,11 @@ authorizes numpy (0BSD), Pillow (MIT-CMU), PSF-2.0 and CNRI-Python
 in test-only dependency groups,
 CDLA-Permissive-2.0 downloaded test data, and CC-BY-4.0 / ODC-BY committed
 fixtures with a NOTICE. These exceptions never extend to shipped code.
+[ADR 0032](docs/adr/0032-inter-and-jetbrains-mono-under-the-ofl.md) allows exactly
+two fonts under the SIL Open Font License (OFL-1.1), in the UI only: Inter
+(`@fontsource/inter`) and JetBrains Mono (`@fontsource/jetbrains-mono`). They must
+ship as self-hosted font files, each copy with their license text and a NOTICE; no
+other package under the OFL passes.
 Unreadable license metadata needs a reviewed exact-version entry in
 `python/tools/manual_licenses.json`; a version change requires re-verification.
 

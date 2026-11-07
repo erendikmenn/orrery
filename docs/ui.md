@@ -272,9 +272,12 @@ Settings offers three choices: System, Paper and Night.
 | `@tanstack/react-table` | Tables | MIT |
 | `@tanstack/react-virtual` | Row virtualization | MIT |
 | `openapi-typescript` (dev) | Types from the contract | MIT |
+| `@fontsource/inter`, `@fontsource/jetbrains-mono` | The fonts of section 2.4, self-hosted | OFL-1.1, [ADR 0032](adr/0032-inter-and-jetbrains-mono-under-the-ofl.md) |
 
 Each goes in its own `build:` commit and must pass
-`python/tools/check_licenses.py`. No new licence exception will be added.
+`python/tools/check_licenses.py`. The only licence exception the UI adds is
+[ADR 0032](adr/0032-inter-and-jetbrains-mono-under-the-ofl.md), for its two fonts
+under the SIL Open Font License (`@fontsource/inter` and `@fontsource/jetbrains-mono`).
 
 `openapi-typescript` reaches `js-yaml`, which depends on `argparse` (Python-2.0, not
 on the [allowlist](adr/0009-dependency-license-policy-and-private-first-repo.md)).

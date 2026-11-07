@@ -3,7 +3,7 @@
 Usage: python tools/check_licenses.py <repository root>
 
 The policy is ADR 0009 (an allowlist of permissive licenses) plus the
-exceptions recorded in ADR 0011 and ADR 0020. Five package sets are checked:
+exceptions recorded in ADR 0011, ADR 0020 and ADR 0032. Five package sets are checked:
 
 - Rust: every package with a source in `cargo metadata --locked` (its SPDX
   `license` field; a crate with only a license file fails).
@@ -54,10 +54,14 @@ ALLOWED = frozenset(
 # exception).
 ALLOWED_EXCEPTIONS = frozenset({"LLVM-exception"})
 
-# ADR 0011: per-package exceptions, (ecosystem, normalized name) -> license.
+# Per-package exceptions, (ecosystem, normalized name) -> license. ADR 0011:
+# isbot and typing_extensions. ADR 0032: the UI's two fonts, under the SIL Open
+# Font License, in ui/ only; no other package under the OFL passes.
 PACKAGE_EXCEPTIONS = {
     ("ui", "isbot"): "Unlicense",
     ("python", "typing-extensions"): "PSF-2.0",
+    ("ui", "@fontsource/inter"): "OFL-1.1",
+    ("ui", "@fontsource/jetbrains-mono"): "OFL-1.1",
 }
 
 # ADR 0020: these are never global or shipped-code exceptions.
@@ -452,7 +456,7 @@ def main(argv: list[str]) -> int:
         )
     }
     summary = ", ".join(f"{count} {ecosystem}" for ecosystem, count in counts.items())
-    print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011, ADR 0020)")
+    print(f"licenses: {summary} packages, all allowed (ADR 0009, ADR 0011, ADR 0020, ADR 0032)")
     return 0
 
 

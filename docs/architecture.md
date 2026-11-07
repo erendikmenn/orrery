@@ -1757,6 +1757,9 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
   [ADR 0020](adr/0020-test-only-license-and-fixture-exceptions.md) authorizes
   test-only numpy/Pillow exceptions and licensed test-data use; the shipped
   dependency allowlist is unchanged.
+  [ADR 0032](adr/0032-inter-and-jetbrains-mono-under-the-ofl.md) allows the UI's two
+  fonts, Inter and JetBrains Mono, under the SIL Open Font License, and no other
+  package under it.
 
 ## 14. Deployment: local now, AWS later
 
