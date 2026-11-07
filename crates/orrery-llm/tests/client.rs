@@ -26,9 +26,13 @@ use orrery_llm::{
     CallError, ChatCall, EgressError, EgressPolicy, LlmClient, LlmConfig, Roots, StaticResolver,
     reported_usage,
 };
+use tokio::io::AsyncReadExt as _;
 use url::Url;
 
 const KEY: &str = "sk-fake-provider-key-0123456789";
+
+/// The first byte of a TLS handshake record.
+const TLS_HANDSHAKE_RECORD: u8 = 0x16;
 
 #[derive(Clone, Default)]
 struct Seen(Arc<Mutex<Vec<(HeaderMap, Bytes)>>>);
@@ -242,27 +246,42 @@ async fn the_policy_refuses_what_resolves_to_private_addresses() {
     assert!(seen.0.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
+/// A peer that takes the connection and the `ClientHello` and then says
+/// nothing ends the call at the connect deadline, with the total limit
+/// far away. The clock is the runtime's paused one, so the promise is
+/// about which deadline ends the call, not about how soon a loaded
+/// machine runs this thread: with a client that leaves the handshake out
+/// of the deadline, the only timer left is the total limit, and the call
+/// ends there as a `Timeout`.
+#[tokio::test(start_paused = true)]
 async fn the_connect_deadline_includes_a_stalled_tls_handshake() {
+    const CONNECT: Duration = Duration::from_millis(100);
+    const TOTAL: Duration = Duration::from_secs(3_600);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let (hello, heard) = std::sync::mpsc::channel();
     let stall = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let _held = stream;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        hello.send(stream.read_u8().await.unwrap()).unwrap();
         std::future::pending::<()>().await;
     });
+    // A paused clock jumps whenever the runtime is idle, except during a
+    // blocking task: this one holds it until the handshake has begun, so
+    // the deadline can only fire in the handshake. The real time limit
+    // bounds a client that never gets there.
+    let handshake = tokio::task::spawn_blocking(move || heard.recv_timeout(TOTAL / 60));
     let client = LlmClient::with_resolver(
         EgressPolicy::new(&["127.0.0.1".to_owned()], false).unwrap(),
         LlmConfig {
-            connect_timeout: Duration::from_millis(100),
-            timeout: Duration::from_secs(2),
+            connect_timeout: CONNECT,
+            timeout: TOTAL,
             max_response_bytes: 1024,
         },
         Arc::new(orrery_llm::SystemResolver),
         Roots::Empty,
     )
     .unwrap();
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let answer = client
         .chat_completion(ChatCall {
             base_url: &Url::parse(&format!("https://{address}/v1")).unwrap(),
@@ -272,12 +291,14 @@ async fn the_connect_deadline_includes_a_stalled_tls_handshake() {
         })
         .await;
     let elapsed = started.elapsed();
+    let first_byte = handshake.await.unwrap();
     stall.abort();
     let _ = stall.await;
+    assert_eq!(first_byte, Ok(TLS_HANDSHAKE_RECORD));
     assert!(matches!(answer, Err(CallError::Connect)), "{answer:?}");
     assert!(
-        elapsed < Duration::from_millis(800),
-        "connect took {elapsed:?}"
+        (CONNECT..CONNECT * 2).contains(&elapsed),
+        "the call ended {elapsed:?} into the paused clock"
     );
 }
 
