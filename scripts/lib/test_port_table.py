@@ -38,6 +38,8 @@ NOT_A_PORT = {
     "python/e2e/tests/test_acceptance_limits.py": {42499},
     "python/tools/tests/test_chaos_catalog.py": {45001},
     "python/tools/tests/test_robustness.py": {36878},
+    # The tails of the CVE identifiers the OSV gate accepts.
+    "python/tools/audit_dependencies.py": {45829, 45830, 45831, 45833},
     # Old and out-of-range ports the guards must refuse, and the table's own bounds.
     "deploy/ports.toml": {32768, 49152, 60999, 65535},
     "python/security/test_preflight.py": {44484},
