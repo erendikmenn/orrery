@@ -25,6 +25,7 @@ use orrery_core::time::Timestamp;
 use orrery_meta::NewCredential;
 use orrery_meta::testing::TestDatabase;
 use orrery_queue::{Holder, JobQueue, LeaseRequest, NewJob, QueueConfig};
+use orrery_storage::Storage as _;
 use orrery_storage::testing::{TestClickHouse, config as clickhouse_config};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -95,7 +96,18 @@ impl World {
     }
 
     async fn start(&self) -> Child {
+        self.serve(self.command(&self.ch.name)).await
+    }
+
+    /// Starts a server that archives as node `node`: within a receive hour,
+    /// replay reads the nodes in name order.
+    async fn start_as(&self, node: &str) -> Child {
         let mut command = self.command(&self.ch.name);
+        command.env("HOSTNAME", node);
+        self.serve(command).await
+    }
+
+    async fn serve(&self, mut command: Command) -> Child {
         command.args([
             "--role",
             "all",
@@ -141,6 +153,14 @@ impl World {
 
     /// Replays the archive into a fresh database: what it reports.
     async fn replay(&self) -> Value {
+        let (fresh, report) = self.replay_into_fresh().await;
+        fresh.drop().await;
+        report
+    }
+
+    /// Replays the archive into a fresh database: that database, to read
+    /// what the replay wrote, and what it reports.
+    async fn replay_into_fresh(&self) -> (TestClickHouse, Value) {
         let fresh = TestClickHouse::create().await;
         let output = self
             .command(&fresh.name)
@@ -149,7 +169,6 @@ impl World {
             .output()
             .await
             .unwrap();
-        fresh.drop().await;
         assert!(output.status.success());
         let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
         let workspace = self.scope.workspace_id().to_string();
@@ -159,7 +178,7 @@ impl World {
             report.is_null() || report["failed"] == json!({}),
             "{summary}"
         );
-        report
+        (fresh, report)
     }
 
     async fn drop(self) {
@@ -319,7 +338,7 @@ async fn a_delete_whose_acknowledgement_was_lost_repeats_without_a_second_effect
 #[ignore = "needs containers: just test-integration"]
 async fn a_patch_after_the_server_restarts_still_finds_its_tombstone() {
     let w = World::new().await;
-    let mut server = w.start().await;
+    let mut server = w.start_as("zzz-create").await;
     let (run, project) = w.open_run("restarted").await;
     let read = format!("/api/v1/runs/{run}");
     let (_, open) = call(w.port, "GET", &read, None).await.unwrap();
@@ -328,7 +347,7 @@ async fn a_patch_after_the_server_restarts_still_finds_its_tombstone() {
     server.kill().await.unwrap();
 
     // Neither the identity nor the name is cached in the new process.
-    let _server = w.start().await;
+    let _server = w.start_as("aaa-patch").await;
     let patch = json!({"patch": [{"id": run, "trace_id": open["trace_id"],
         "dotted_order": open["dotted_order"], "session_name": "restarted",
         "end_time": Timestamp::now(), "outputs": {"late": true}}]});
@@ -339,10 +358,20 @@ async fn a_patch_after_the_server_restarts_still_finds_its_tombstone() {
     let (_, stored) = call(w.port, "GET", &read, None).await.unwrap();
     assert_eq!(stored["status"], "success", "{stored}");
     assert_eq!(stored["project_id"], json!(project));
-    // Two processes wrote the archive, so the patch may replay before the
-    // create; either way the record is read and nothing fails.
-    let report = w.replay().await;
-    assert_eq!(report["records"], 2, "{report}");
+
+    // The name lives again. Two processes wrote the archive and the patch's
+    // replays first, where it resolves to this project: the refused create
+    // must still take it along.
+    let (reborn_run, reborn) = w.open_run("restarted").await;
+    assert_ne!(reborn, project);
+    let (fresh, report) = w.replay_into_fresh().await;
+    assert_eq!(report["records"], 3, "{report}");
+    assert_eq!(report["skipped"]["project deleted since"], 1, "{report}");
+    let replayed = fresh.storage.get_run(&w.scope, run, None).await.unwrap();
+    assert_eq!(replayed, None, "{report}");
+    let replayed = fresh.storage.get_run(&w.scope, reborn_run, None).await;
+    assert_eq!(replayed.unwrap().unwrap().summary.project_id, reborn);
+    fresh.drop().await;
     w.drop().await;
 }
 
