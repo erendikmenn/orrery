@@ -284,9 +284,9 @@ impl ClickHouseStorage {
         result
     }
 
-    /// Ends when the store stops answering during an aggregate (a page has
-    /// a deadline as short as this check): its deadline is for slow work,
-    /// not for a store that takes no calls.
+    /// Ends when the store stops answering during an aggregate: its deadline
+    /// is for slow work, not for a store that takes no calls. A page's
+    /// deadline ends it sooner than any silence would.
     async fn stalled(&self, class: HeavyRead) {
         if class == HeavyRead::Page {
             return std::future::pending().await;
@@ -303,16 +303,10 @@ impl ClickHouseStorage {
         self.config.reads.deadline.max(MIN_LIVENESS_PERIOD)
     }
 
-    /// One liveness check of an aggregate. The server limit is its own,
-    /// not the read deadline's: a check the server stops says nothing
-    /// about the store, and a 1 ms limit stops every `SELECT 1`.
-    #[doc(hidden)]
-    pub async fn liveness_check(&self) -> Result<u8, clickhouse::error::Error> {
-        self.limited(liveness_silence(self.liveness_period()))
-            .client
-            .query("SELECT 1")
-            .fetch_one::<u8>()
-            .await
+    /// One liveness check of an aggregate, under the server limit of a read:
+    /// a check the server stops has still heard from it ([`is_answer`]).
+    async fn liveness_check(&self) -> Result<u8, clickhouse::error::Error> {
+        self.client.query("SELECT 1").fetch_one::<u8>().await
     }
 
     /// Runs a read within both the explicit client deadline and the
@@ -1310,6 +1304,28 @@ mod tests {
         assert!(!is_answer(&Err(Error::Network(
             std::io::Error::other("connection reset").into()
         ))));
+    }
+
+    /// The real server's refusal, as the client hands it over. `SELECT 1`
+    /// passes its 1 ms limit only now and then, so a slower read proves the
+    /// rule, and the checks themselves must be answers either way.
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn a_read_clickhouse_stops_is_an_answer() {
+        let mut config = crate::testing::config("default");
+        config.reads.deadline = Duration::from_micros(1);
+        let store = ClickHouseStorage::new(config).unwrap();
+        for _ in 0..20 {
+            let stopped = store
+                .client
+                .query("SELECT toUInt8(sleep(0.01))")
+                .fetch_one::<u8>()
+                .await;
+            assert!(stopped.is_err() && is_answer(&stopped), "{stopped:?}");
+            let check = store.liveness_check().await;
+            assert!(is_answer(&check), "{check:?}");
+        }
+        store.shutdown().await;
     }
 
     #[test]
