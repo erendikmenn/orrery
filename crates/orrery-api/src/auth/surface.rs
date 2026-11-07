@@ -331,6 +331,14 @@ mod tests {
     }
 
     #[test]
+    fn otlp_takes_the_same_key_in_both_headers() {
+        assert_eq!(
+            otlp(&[("x-api-key", "orr_k"), ("authorization", "Bearer orr_k")]),
+            Ok(Some("orr_k".into()))
+        );
+    }
+
+    #[test]
     fn both_otlp_surfaces_read_credentials_and_answer_as_otlp() {
         let pairs = headers(&[("x-api-key", "orr_k")]);
         let read = [
