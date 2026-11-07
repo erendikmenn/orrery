@@ -8,19 +8,26 @@
 //! taken as of the receive time). It is not archived again. Records are
 //! replayed one at a time in archive order (by receive hour, node and
 //! segment), so a create is stored before the updates that follow it.
+//!
+//! A workspace's replay remembers the runs whose create it refused and drops
+//! their updates, whatever project those name ([`ReplayState`]). Its deferred
+//! updates stay out of the live queue, which expires by the wall clock: they
+//! are released by receive time.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
 use orrery_core::ids::{RunId, WorkspaceId, WorkspaceScope};
 use orrery_core::seq::SeqBlock;
+use orrery_core::time::Timestamp;
 
 use tracing::Instrument as _;
 
 use super::langsmith::boundary_of;
 use super::{InFlight, Ingest, MAPPING_RULES};
 use crate::body::ContentEncoding;
+use crate::deferred::{DEFER_WINDOW, DeferredEvent};
 use crate::error::IngestError;
 use crate::feedback::StartWindow;
 use crate::feedback::writer::{FeedbackError, FeedbackReplay, FeedbackWriter};
@@ -55,8 +62,93 @@ pub struct ReplayReport {
     pub failed: BTreeMap<&'static str, usize>,
 }
 
+/// Why an operation whose project is gone is skipped.
+const PROJECT_DELETED_REASON: &str = "project deleted since";
 /// A single operation whose project is gone, like a feedback change's.
-const PROJECT_DELETED: Replayed = Replayed::Skipped("project deleted since");
+const PROJECT_DELETED: Replayed = Replayed::Skipped(PROJECT_DELETED_REASON);
+/// Why updates that could not be written are counted as failed.
+const UNWRITTEN_REASON: &str = "deferred_update";
+/// The microseconds of an archive segment's receive hour.
+const HOUR_MICROS: i64 = 3_600_000_000;
+
+/// The receive hour of `at`, as archive segments split them.
+fn receive_hour(at: Timestamp) -> i64 {
+    at.as_micros().div_euclid(HOUR_MICROS)
+}
+
+/// What a workspace's replay keeps between its records. The set of refused
+/// runs lives in memory, about 50 bytes a run.
+#[derive(Debug, Default)]
+pub(super) struct ReplayState {
+    inner: Mutex<ReplayMemory>,
+}
+
+#[derive(Debug, Default)]
+struct ReplayMemory {
+    /// The runs whose create was refused.
+    refused: HashSet<RunId>,
+    /// Updates whose run is not known yet.
+    deferred: Vec<DeferredEvent>,
+    /// Updates of a batch dropped because their project is gone.
+    dropped: usize,
+}
+
+impl ReplayState {
+    /// Records that the create of `run` was refused.
+    pub(super) fn refuse(&self, run: RunId) {
+        if let Ok(mut memory) = self.inner.lock() {
+            memory.refused.insert(run);
+        }
+    }
+
+    /// Whether the create of `run` was refused.
+    pub(super) fn is_refused(&self, run: RunId) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|memory| memory.refused.contains(&run))
+    }
+
+    /// Counts `updates` dropped with their refused run.
+    pub(super) fn count_dropped(&self, updates: usize) {
+        if let Ok(mut memory) = self.inner.lock() {
+            memory.dropped += updates;
+        }
+    }
+
+    /// Keeps `events` until their run can be known.
+    pub(super) fn defer(&self, events: Vec<DeferredEvent>) {
+        if let Ok(mut memory) = self.inner.lock() {
+            memory.deferred.extend(events);
+        }
+    }
+
+    /// Takes the deferred updates that are due: with `hour`, those whose
+    /// [`DEFER_WINDOW`] ended before that receive hour, which is how far
+    /// the archive's order is reliable across nodes; without, all of them.
+    fn due(&self, hour: Option<i64>) -> Vec<DeferredEvent> {
+        let Ok(mut memory) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let Some(hour) = hour else {
+            return std::mem::take(&mut memory.deferred);
+        };
+        let window = i64::try_from(DEFER_WINDOW.as_micros()).unwrap_or(i64::MAX);
+        let (due, kept) = std::mem::take(&mut memory.deferred).into_iter().partition(
+            |deferred: &DeferredEvent| {
+                receive_hour(deferred.event.received_at.saturating_add_micros(window)) < hour
+            },
+        );
+        memory.deferred = kept;
+        due
+    }
+
+    /// Takes the count of dropped updates.
+    fn take_dropped(&self) -> usize {
+        self.inner
+            .lock()
+            .map_or(0, |mut memory| std::mem::take(&mut memory.dropped))
+    }
+}
 
 /// The run id of a `PATCH /runs/{run_id}` path.
 fn patched_run(path: &str) -> Option<RunId> {
@@ -64,8 +156,22 @@ fn patched_run(path: &str) -> Option<RunId> {
 }
 
 impl Ingest {
-    /// Replays one archived request into the trace store.
+    /// Replays one archived request into the trace store, on its own: no
+    /// later record can resolve an update it leaves waiting, so that update
+    /// is released at once.
     pub async fn replay_record(&self, record: ArchiveRecord) -> Result<Replayed, IngestError> {
+        let state = Arc::new(ReplayState::default());
+        let replayed = self.replay_one(record, &state).await;
+        self.inner.release_replayed(state.due(None), &state).await;
+        replayed
+    }
+
+    /// Replays one archived request of the replay that keeps `state`.
+    async fn replay_one(
+        &self,
+        record: ArchiveRecord,
+        state: &Arc<ReplayState>,
+    ) -> Result<Replayed, IngestError> {
         let envelope = record.envelope;
         let protocol = envelope.protocol;
         let expected_rules = match protocol {
@@ -109,6 +215,7 @@ impl Ingest {
                 count: envelope.seq_count,
             }),
             replay: true,
+            replay_state: Some(Arc::clone(state)),
             rejected_feedback: envelope.rejected_feedback,
             feedback_materialized: envelope.feedback_materialized,
         };
@@ -191,22 +298,26 @@ impl Ingest {
         })
     }
 
-    /// Replays every archive segment of `workspace`, in key order, then
-    /// resolves the updates still waiting for their run's project. A record
-    /// that fails is counted and the replay goes on; a segment that cannot
-    /// be read fails the replay.
+    /// Replays every archive segment of `workspace`, in key order. Updates
+    /// waiting for their run's project are released once the archive has
+    /// passed the receive hour their window ends in, and the rest at the
+    /// end. A record that fails is counted and the replay goes on; a segment
+    /// that cannot be read fails the replay.
     pub async fn replay_workspace(
         &self,
         workspace: WorkspaceId,
     ) -> Result<ReplayReport, IngestError> {
         let blob = &self.inner.stores.blob;
         let mut report = ReplayReport::default();
+        let state = Arc::new(ReplayState::default());
         for key in blob.list_archive_segments(workspace).await? {
             let records = blob.read_archive_segment(&key).await?;
             report.segments += 1;
             for record in records {
                 report.records += 1;
-                match self.replay_record(record).await {
+                let hour = receive_hour(record.envelope.received_at);
+                self.release_due(&state, Some(hour), &mut report).await;
+                match self.replay_one(record, &state).await {
                     Ok(Replayed::Written) => report.written += 1,
                     Ok(Replayed::Duplicate) => report.duplicates += 1,
                     Ok(Replayed::Skipped(reason)) => {
@@ -219,6 +330,11 @@ impl Ingest {
                 }
             }
         }
+        self.release_due(&state, None, &mut report).await;
+        let dropped = state.take_dropped();
+        if dropped > 0 {
+            *report.skipped.entry(PROJECT_DELETED_REASON).or_default() += dropped;
+        }
         tracing::info!(
             %workspace,
             segments = report.segments,
@@ -228,11 +344,89 @@ impl Ingest {
         );
         Ok(report)
     }
+
+    /// Releases the deferred updates of `state` that are due.
+    async fn release_due(&self, state: &ReplayState, hour: Option<i64>, report: &mut ReplayReport) {
+        let due = state.due(hour);
+        if due.is_empty() {
+            return;
+        }
+        let unwritten = self.inner.release_replayed(due, state).await;
+        if unwritten > 0 {
+            *report.failed.entry(UNWRITTEN_REASON).or_default() += unwritten;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use orrery_core::ids::{EventId, ProjectId, RequestId, TraceId};
+    use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity};
+
     use super::*;
+
+    fn deferred(received_at: Timestamp) -> DeferredEvent {
+        let run = RunId::new_v7();
+        let workspace = WorkspaceId::new_v7();
+        let request_id = RequestId::new_v7();
+        DeferredEvent {
+            scope: WorkspaceScope::new(workspace),
+            event: RunEvent {
+                identity: RunIdentity {
+                    workspace_id: workspace,
+                    project_id: ProjectId::from_uuid(uuid::Uuid::nil()),
+                    trace_id: TraceId::from_uuid(run.as_uuid()),
+                    run_id: run,
+                    start_time: received_at,
+                },
+                event_id: EventId::derive(request_id, 0),
+                seq: 1,
+                kind: EventKind::Update,
+                event_time: received_at,
+                received_at,
+                source: EventSource::Langsmith,
+                request_id,
+                fields: RunFields::default(),
+            },
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn deferred_updates_are_due_only_after_the_hour_their_window_ends_in() {
+        let hour = 493_000 * HOUR_MICROS;
+        let state = ReplayState::default();
+        // Early in the hour its window ends in that hour; one minute before
+        // the next hour its window ends in the next one.
+        let early = Timestamp::from_micros(hour);
+        let late = Timestamp::from_micros(hour + HOUR_MICROS - 30_000_000);
+        state.defer(vec![deferred(early), deferred(late)]);
+
+        let same_hour = receive_hour(early);
+        assert!(state.due(Some(same_hour)).is_empty());
+        let due = state.due(Some(same_hour + 1));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].event.received_at, early);
+        assert!(state.due(Some(same_hour + 1)).is_empty());
+        let due = state.due(Some(same_hour + 2));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].event.received_at, late);
+        state.defer(vec![deferred(late)]);
+        assert_eq!(state.due(None).len(), 1);
+    }
+
+    #[test]
+    fn refused_runs_and_their_dropped_updates_are_remembered() {
+        let state = ReplayState::default();
+        let run = RunId::new_v7();
+        assert!(!state.is_refused(run));
+        state.refuse(run);
+        assert!(state.is_refused(run));
+        state.count_dropped(2);
+        state.count_dropped(1);
+        assert_eq!(state.take_dropped(), 3);
+        assert_eq!(state.take_dropped(), 0);
+    }
 
     #[test]
     fn patch_paths_name_their_run() {

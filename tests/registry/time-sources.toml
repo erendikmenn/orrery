@@ -593,9 +593,9 @@ criterion_ids = ["ING-040", "ING-042"]
 controls = "Periodic deferred resolution and wall-time comparison against each update receipt plus 60 s; shutdown forces final pass."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. deferred_interval is configurable; received_at can be backdated in component tests; resolve_workspace receives now internally and final_pass bypasses delay."
 sites = [
-  { function = "resolve_loop", line = 22, code = "let mut ticks = tokio::time::interval(inner.config.deferred_interval);" },
-  { function = "resolve_deferred", line = 63, code = "let now = Timestamp::now();" },
-  { function = "resolve_workspace", line = 135, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
+  { function = "resolve_loop", line = 27, code = "let mut ticks = tokio::time::interval(inner.config.deferred_interval);" },
+  { function = "resolve_deferred", line = 68, code = "let now = Timestamp::now();" },
+  { function = "resolve_workspace", line = 230, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
 ]
 
 [[source]]
@@ -605,14 +605,14 @@ criterion_ids = ["ING-055", "ING-040", "CST-010"]
 controls = "Ingest defaults: budget wait5s, age400d/lead24h, project TTL60s, deferred tick250ms, price poll30s; receive stamps wall time and UUIDv7."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. IngestConfig exposes durations. Replay supplies archived received_at/seq/request_id; it does not advance receive clock."
 sites = [
-  { function = "default", line = 132, code = "buffer_wait: Duration::from_secs(5)," },
-  { function = "default", line = 134, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
-  { function = "default", line = 135, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
-  { function = "default", line = 137, code = "project_cache_ttl: Duration::from_secs(60)," },
-  { function = "default", line = 139, code = "deferred_interval: Duration::from_millis(250)," },
-  { function = "default", line = 140, code = "price_refresh_interval: Duration::from_secs(30)," },
-  { function = "receive", line = 448, code = "let request_id = RequestId::new_v7();" },
-  { function = "receive", line = 460, code = "received_at: Timestamp::now()," },
+  { function = "default", line = 133, code = "buffer_wait: Duration::from_secs(5)," },
+  { function = "default", line = 135, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
+  { function = "default", line = 136, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
+  { function = "default", line = 138, code = "project_cache_ttl: Duration::from_secs(60)," },
+  { function = "default", line = 140, code = "deferred_interval: Duration::from_millis(250)," },
+  { function = "default", line = 141, code = "price_refresh_interval: Duration::from_secs(30)," },
+  { function = "receive", line = 451, code = "let request_id = RequestId::new_v7();" },
+  { function = "receive", line = 463, code = "received_at: Timestamp::now()," },
 ]
 
 [[source]]
@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 362, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 365, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 363, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 366, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -644,8 +644,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 176, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 177, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 283, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 284, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]

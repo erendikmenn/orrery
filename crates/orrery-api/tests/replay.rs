@@ -32,7 +32,7 @@ use orrery_ingest::{Ingest, IngestConfig, IngestStores};
 use orrery_meta::NewModelPrice;
 use orrery_storage::testing::TestClickHouse;
 use orrery_storage::{RunKey, Storage};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{Child, Fixture, ago, child_run, ended, export_otlp, request, root_run, send, usage};
 
 #[tokio::test]
@@ -535,6 +535,197 @@ async fn replay_leaves_deleted_projects_deleted_and_creates_none() {
         live.id
     );
     assert!(read(kept).await.unwrap().is_some());
+    fresh.drop().await;
+    f.drop().await;
+}
+
+/// A replayer into a fresh ClickHouse database over `f`'s archive.
+async fn replay(f: &Fixture) -> (TestClickHouse, orrery_ingest::ReplayReport) {
+    let fresh = TestClickHouse::create().await;
+    let replayer = Ingest::start(
+        IngestStores {
+            storage: Arc::new(fresh.storage.clone()),
+            meta: f.pg.meta.clone(),
+            blob: f.blob.clone(),
+            archive: Arc::clone(&f.archive),
+        },
+        IngestConfig::default(),
+    );
+    let report = replayer
+        .replay_workspace(f.scope.workspace_id())
+        .await
+        .unwrap();
+    replayer.shutdown().await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    (fresh, report)
+}
+
+/// What `RunTree.patch` sends, naming the project as `project` says.
+fn late_patch(id: RunId, start: orrery_core::time::Timestamp, project: Option<&str>) -> Value {
+    let mut patch = json!({
+        "id": id, "trace_id": id, "dotted_order": dotted_order(None, start, id),
+        "end_time": orrery_core::time::Timestamp::now(), "outputs": {"a": 1},
+    });
+    if let Some(project) = project {
+        patch["session_name"] = json!(project);
+    }
+    patch
+}
+
+async fn delete_project(f: &Fixture, name: &str) -> orrery_core::ids::ProjectId {
+    let projects = f.pg.meta.projects();
+    let id = projects
+        .get_by_name(&f.scope, name)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    assert!(projects.delete(&f.scope, id).await.unwrap());
+    f.ingest.forget_project(&f.scope, id);
+    id
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn replay_drops_every_update_of_a_run_whose_create_it_refused() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let start = ago(30);
+    let (before, after, named, reborn) = (
+        RunId::new_v7(),
+        RunId::new_v7(),
+        RunId::new_v7(),
+        RunId::new_v7(),
+    );
+    for run in [before, after, named] {
+        let body = json!({"post": [root_run(run, start, "refused", "root", "chain")]});
+        f.ingest_batch(&router, &body).await;
+    }
+    let reborn_body = json!({"post": [root_run(reborn, start, "refused-reborn", "root", "chain")]});
+    f.ingest_batch(&router, &reborn_body).await;
+
+    // A project-less patch received before the deletion and one after it.
+    let body = json!({"patch": [late_patch(before, start, None)]});
+    f.ingest_batch(&router, &body).await;
+    let tombstone = delete_project(&f, "refused").await;
+    let body = json!({"patch": [late_patch(after, start, None)]});
+    f.ingest_batch(&router, &body).await;
+    // Named, and with the name not recreated: nothing live to land in.
+    let body = json!({"patch": [late_patch(named, start, Some("refused"))]});
+    f.ingest_batch(&router, &body).await;
+    assert!(
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "refused")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Named, with the name alive again under a new project.
+    let reborn_tombstone = delete_project(&f, "refused-reborn").await;
+    let fresh_run = RunId::new_v7();
+    let body = json!({"post": [root_run(fresh_run, ago(1), "refused-reborn", "new", "chain")]});
+    f.ingest_batch(&router, &body).await;
+    let live =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "refused-reborn")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_ne!(live.id, reborn_tombstone);
+    let body = json!({"patch": [late_patch(reborn, start, Some("refused-reborn"))]});
+    f.ingest_batch(&router, &body).await;
+    // Live, each run completed under its tombstone.
+    for (run, project) in [
+        (before, tombstone),
+        (after, tombstone),
+        (named, tombstone),
+        (reborn, reborn_tombstone),
+    ] {
+        let stored = f.ch.storage.get_run(&f.scope, run, None).await.unwrap();
+        assert_eq!(stored.unwrap().summary.project_id, project);
+    }
+
+    let (fresh, report) = replay(&f).await;
+    assert_eq!(
+        report.skipped.get("project deleted since"),
+        Some(&4),
+        "{report:?}"
+    );
+    for run in [before, after, named, reborn] {
+        let replayed = fresh.storage.get_run(&f.scope, run, None).await.unwrap();
+        assert!(replayed.is_none(), "{run} survived the replay");
+    }
+    let default =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "default")
+            .await
+            .unwrap()
+            .unwrap();
+    let range = TimeRange {
+        from: ago(3_600),
+        to: ago(-60),
+    };
+    assert!(
+        run_keys(&fresh.storage, f.scope, &[default.id], range)
+            .await
+            .is_empty()
+    );
+    let keys = run_keys(&fresh.storage, f.scope, &[live.id], range).await;
+    assert_eq!(keys.len(), 1, "a fragment in the live project: {keys:?}");
+    assert_eq!(keys[0].run_id, fresh_run);
+    fresh.drop().await;
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn replay_resolves_a_patch_before_its_post_and_sends_a_true_orphan_to_default() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let start = ago(30);
+    let (early, orphan) = (RunId::new_v7(), RunId::new_v7());
+    // The patch is received first: its project is known only from the post
+    // that follows, later in the archive.
+    let body = json!({"patch": [late_patch(early, start, None)]});
+    f.ingest_batch(&router, &body).await;
+    let post = json!({"post": [root_run(early, start, "ordered", "root", "chain")]});
+    f.ingest_batch(&router, &post).await;
+    let body = json!({"patch": [late_patch(orphan, start, None)]});
+    f.ingest_batch(&router, &body).await;
+
+    let (fresh, report) = replay(&f).await;
+    assert_eq!(report.skipped.get("project deleted since"), None);
+    let ordered =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "ordered")
+            .await
+            .unwrap()
+            .unwrap();
+    let default =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "default")
+            .await
+            .unwrap()
+            .unwrap();
+    let range = TimeRange {
+        from: ago(3_600),
+        to: ago(-60),
+    };
+    let keys = run_keys(&fresh.storage, f.scope, &[ordered.id], range).await;
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].run_id, early);
+    let stored = fresh.storage.get_run(&f.scope, early, None).await.unwrap();
+    let stored = stored.unwrap();
+    assert_eq!(stored.summary.project_id, ordered.id);
+    assert!(stored.outputs.is_some(), "the patch reached its run");
+    let keys = run_keys(&fresh.storage, f.scope, &[default.id], range).await;
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].run_id, orphan);
     fresh.drop().await;
     f.drop().await;
 }

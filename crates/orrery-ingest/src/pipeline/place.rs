@@ -20,6 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use orrery_blob::ArchiveProtocol;
 use orrery_core::ids::{EventId, ProjectId, RunId, WorkspaceScope};
 use orrery_core::run::{EventKind, EventSource, RunAttachment, RunEvent, RunIdentity, event_time};
 use orrery_core::seq::SeqBlock;
@@ -446,6 +447,31 @@ impl Known<'_> {
             })
     }
 
+    /// Whether a replay drops `candidate`: an update of a run whose create
+    /// it refused, whatever project the update names.
+    fn update_of_refused_run(&self, candidate: &Candidate) -> bool {
+        let Some(state) = &self.request.replay_state else {
+            return false;
+        };
+        let refused = candidate.head.kind == OpKind::Patch && state.is_refused(candidate.head.id);
+        // A single patch reports its own drop, as the record it is.
+        if refused && self.request.protocol != ArchiveProtocol::LangsmithPatch {
+            state.count_dropped(1);
+        }
+        refused
+    }
+
+    /// Remembers a create a replay refused for its project, for its run's
+    /// updates.
+    fn remember_refused(&self, candidate: &Candidate, reason: RejectReason) {
+        if let Some(state) = &self.request.replay_state
+            && candidate.head.kind == OpKind::Post
+            && matches!(reason, RejectReason::UnknownProject)
+        {
+            state.refuse(candidate.head.id);
+        }
+    }
+
     /// Places one candidate.
     fn place(
         &mut self,
@@ -453,9 +479,18 @@ impl Known<'_> {
         project: ResolvedProject,
     ) -> Result<Placed, IngestError> {
         let run_id = candidate.head.id;
+        if self.update_of_refused_run(&candidate) {
+            return Ok(Placed::Dropped(Dropped::new(
+                RejectReason::UnknownProject,
+                Some(run_id),
+            )));
+        }
         let mut project = match project {
             Some(Ok(project)) => Some(project),
-            Some(Err(reason)) => return Ok(Placed::Dropped(Dropped::new(reason, Some(run_id)))),
+            Some(Err(reason)) => {
+                self.remember_refused(&candidate, reason);
+                return Ok(Placed::Dropped(Dropped::new(reason, Some(run_id))));
+            }
             None => None,
         };
         let cached = self.cached.get(&run_id).copied();

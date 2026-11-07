@@ -405,6 +405,7 @@ impl Inner {
     ) -> Result<IngestOutcome, IngestError> {
         let scope = request.scope;
         let protocol = request.protocol;
+        let replay_state = request.replay_state.clone();
         let mut outcome = IngestOutcome::default();
         // Stamped by position first, so refusing entries changes no
         // other entry's version.
@@ -473,7 +474,11 @@ impl Inner {
         self.counters.accepted(outcome.accepted);
         self.counters.duplicates(outcome.duplicates);
         self.counters.feedback(outcome.feedback);
-        if !deferred.is_empty() {
+        if let Some(state) = replay_state {
+            // Live deferrals expire by the wall clock, which says nothing
+            // about archived records: replay resolves these by receive time.
+            state.defer(deferred);
+        } else if !deferred.is_empty() {
             self.counters.deferred(deferred.len());
             let overflow = self.deferred.push(deferred);
             if !overflow.is_empty() {

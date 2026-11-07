@@ -56,6 +56,7 @@ use self::decode::{Candidate, Decoded};
 use self::drops::DropSummary;
 pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
+use self::replay::ReplayState;
 pub use self::replay::{ReplayReport, Replayed};
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};
@@ -209,6 +210,8 @@ struct InFlight {
     pinned_seq: Option<SeqBlock>,
     /// A request replayed from the archive: it is not archived again.
     replay: bool,
+    /// What the replay of this request's workspace keeps between records.
+    replay_state: Option<Arc<ReplayState>>,
     /// The positions of the feedback entries refused when the request was
     /// received, for a replayed request ([`ArchiveEnvelope`]'s
     /// `rejected_feedback`).
@@ -473,6 +476,7 @@ impl Inner {
             project_hint: None,
             pinned_seq: None,
             replay: false,
+            replay_state: None,
             rejected_feedback: Vec::new(),
             feedback_materialized: false,
         })
