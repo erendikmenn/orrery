@@ -8,6 +8,8 @@
 mod cursor;
 mod experiments;
 mod feedback;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod quantiles;
 mod query;
 mod read_rows;

@@ -1,0 +1,1 @@
+and(eq(status, "error"), gt(latency, 1.5), neq(error, null))

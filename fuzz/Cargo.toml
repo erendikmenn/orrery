@@ -1,0 +1,137 @@
+# The fuzz targets: an independent workspace with its own Cargo.lock, like
+# harness/. It is not built by `just check`; `just fuzz` builds it with
+# `cargo afl` (fuzz/README.md). Stable Rust, AFL++ through afl.rs:
+# no libFuzzer, so no NCSA code and no license exception (campaign D13).
+[workspace]
+resolver = "3"
+members = ["."]
+
+[package]
+name = "orrery-fuzz"
+description = "AFL++ fuzz targets of orrery"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[features]
+# The binaries link AFL++'s runtime, which only `cargo afl build` provides;
+# plain `cargo test` replays the corpora through the library without it.
+afl = ["dep:afl"]
+
+[dependencies]
+afl = { version = "=0.18.2", optional = true }
+arbitrary = { version = "1.5", features = ["derive"] }
+axum = "0.8.9"
+base64 = "0.22"
+blake3 = "1.8"
+bytes = "1.12"
+flate2 = "1.1"
+libc = "0.2"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+memchr = "2.7"
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
+orrery-api = { path = "../crates/orrery-api" }
+orrery-blob = { path = "../crates/orrery-blob", features = ["fuzzing"] }
+orrery-core = { path = "../crates/orrery-core" }
+orrery-ingest = { path = "../crates/orrery-ingest", features = ["testing"] }
+orrery-meta = { path = "../crates/orrery-meta" }
+orrery-storage = { path = "../crates/orrery-storage", features = ["fuzzing"] }
+prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.145", features = ["unbounded_depth", "arbitrary_precision", "raw_value"] }
+tokio = { version = "1.54", features = ["macros", "rt", "time"] }
+url = "2.5"
+uuid = { version = "1.18", features = ["v7"] }
+zstd = "0.14"
+
+[[bin]]
+name = "langsmith_multipart"
+required-features = ["afl"]
+
+[[bin]]
+name = "langsmith_batch"
+required-features = ["afl"]
+
+[[bin]]
+name = "lenient_json"
+required-features = ["afl"]
+
+[[bin]]
+name = "body_decode"
+required-features = ["afl"]
+
+[[bin]]
+name = "prescan_bounds"
+required-features = ["afl"]
+
+[[bin]]
+name = "otlp_proto"
+required-features = ["afl"]
+
+[[bin]]
+name = "otlp_json"
+required-features = ["afl"]
+
+[[bin]]
+name = "otlp_normalize"
+required-features = ["afl"]
+
+[[bin]]
+name = "dotted_order"
+required-features = ["afl"]
+
+[[bin]]
+name = "langsmith_filter"
+required-features = ["afl"]
+
+[[bin]]
+name = "filter_sql"
+required-features = ["afl"]
+
+[[bin]]
+name = "archive_segment"
+required-features = ["afl"]
+
+[[bin]]
+name = "blob_pointer_and_payload"
+required-features = ["afl"]
+
+[[bin]]
+name = "signed_url"
+required-features = ["afl"]
+
+[[bin]]
+name = "prefixed_secrets"
+required-features = ["afl"]
+
+[[bin]]
+name = "evaluator_template"
+required-features = ["afl"]
+
+[[bin]]
+name = "evaluator_schema"
+required-features = ["afl"]
+
+[[bin]]
+name = "feedback_config"
+required-features = ["afl"]
+
+[[bin]]
+name = "cursors"
+required-features = ["afl"]
+
+[[bin]]
+name = "usage_and_pricing"
+required-features = ["afl"]
+
+[[bin]]
+name = "merge_permutations"
+required-features = ["afl"]
+
+[[bin]]
+name = "datasets_multipart"
+required-features = ["afl"]
+
+[[bin]]
+name = "timestamps"
+required-features = ["afl"]

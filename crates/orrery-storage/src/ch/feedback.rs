@@ -72,6 +72,14 @@ struct Position {
     id: Uuid,
 }
 
+/// `cursor` decoded as a feedback cursor and encoded again
+/// (`crate::fuzzing`).
+#[cfg(feature = "fuzzing")]
+pub(super) fn cursor_again(cursor: &str) -> Result<String, StorageError> {
+    let position: Position = cursor::decode(CURSOR_KIND, cursor)?;
+    Ok(cursor::encode(CURSOR_KIND, &position))
+}
+
 /// Run feedback of `projects` (an `IN` list) not filed at a known time:
 /// filed under no project, or under one of them at the epoch.
 fn unfiled(projects: &str) -> String {

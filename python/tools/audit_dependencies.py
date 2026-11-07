@@ -18,6 +18,7 @@ OSV_LOCKFILES = {
     "js/e2e/pnpm-lock.yaml": "npm",
     "Cargo.lock": "crates.io",
     "harness/Cargo.lock": "crates.io",
+    "fuzz/Cargo.lock": "crates.io",
 }
 # The maintainer's affected range starts at 0.11.0; OSV imports an incorrect
 # introduced=0. Keep this exact tuple visible in reports, not an OSV suppression.
@@ -197,7 +198,11 @@ def audit() -> int:
     REPORTS.mkdir(parents=True, exist_ok=True)
     failed = False
     cargo_deny = tool("cargo-deny")
-    for name, manifest in (("rust", "Cargo.toml"), ("rust-harness", "harness/Cargo.toml")):
+    for name, manifest in (
+        ("rust", "Cargo.toml"),
+        ("rust-harness", "harness/Cargo.toml"),
+        ("rust-fuzz", "fuzz/Cargo.toml"),
+    ):
         result = execute(
             [
                 str(cargo_deny),
@@ -235,7 +240,7 @@ def main() -> int:
     started = time.monotonic()
     try:
         # Remove prior reports so an interrupted/failed run cannot look current.
-        for name in ("rust", "rust-harness", "ui", "js-e2e", "python", "osv"):
+        for name in ("rust", "rust-harness", "rust-fuzz", "ui", "js-e2e", "python", "osv"):
             (REPORTS / f"{name}.json").unlink(missing_ok=True)
         return audit()
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

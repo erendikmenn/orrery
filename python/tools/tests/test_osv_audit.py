@@ -167,7 +167,7 @@ def test_audit_really_executes_osv_and_blocks_planted_vulnerability(
     monkeypatch.setattr(audit, "execute", execute)
     assert audit.main() == 1
     assert len(calls) == 1
-    assert calls[0].count("--lockfile") == 5
+    assert calls[0].count("--lockfile") == 6
     result = json.loads((audit.REPORTS / "osv.json").read_text())
     assert result["status"] == "failed"
     assert result["findings"][0]["advisory_id"] == "PYSEC-2099-1"
@@ -178,4 +178,4 @@ def test_audit_really_executes_osv_and_blocks_planted_vulnerability(
     assert len(calls) == 2
     result = json.loads((audit.REPORTS / "osv.json").read_text())
     assert result["status"] == "passed"
-    assert len(result["sources"]) == 5
+    assert len(result["sources"]) == 6

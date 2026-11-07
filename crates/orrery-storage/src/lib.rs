@@ -15,6 +15,8 @@ mod storage;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+#[cfg(feature = "fuzzing")]
+pub use ch::fuzzing;
 pub use ch::{ClickHouseConfig, ClickHouseStorage, ReadLimits, WriterConfig};
 pub use error::StorageError;
 pub use storage::{

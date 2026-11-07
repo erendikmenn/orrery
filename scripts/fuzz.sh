@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Fuzzes one target with AFL++ through cargo-afl, or works on the corpora
+# (fuzz/README.md). Runs natively on Linux as an ordinary user: it changes no
+# host setting, so it tolerates what afl-system-config would have changed.
+#
+# Usage: scripts/fuzz.sh <target> [seconds]    fuzz for a budget (default 60)
+#        scripts/fuzz.sh --list                the target names
+#        scripts/fuzz.sh --build               build the instrumented binaries
+#        scripts/fuzz.sh --replay              replay the corpora (no AFL++)
+#        scripts/fuzz.sh --seeds               rewrite the deterministic seeds
+#        scripts/fuzz.sh --cmin <target>       minimize a corpus in place
+#        scripts/fuzz.sh --reproduce <target> <file>...
+#                                              print a crash's panic (no AFL++)
+#
+# A run writes under target/fuzz/: AFL++'s state in out/<target>/, its log in
+# logs/<target>-<UTC time>.log. It fails when the run left a crash or a hang.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+root="$(pwd)"
+build_dir="${root}/target/fuzz/afl"
+out_root="${root}/target/fuzz/out"
+log_root="${root}/target/fuzz/logs"
+
+# The plan's -rss_limit_mb=1024 is AFL++'s address-space limit, in MiB; the
+# single-allocation limit (-malloc_limit_mb=512) is fuzz/src/alloc.rs.
+memory_limit_mb="${ORRERY_FUZZ_MEMORY_MB:-1024}"
+# A hang is an input slower than this (ms), so a decoder that goes quadratic
+# on a small input is a finding.
+timeout_ms="${ORRERY_FUZZ_TIMEOUT_MS:-2000}"
+
+targets() {
+  sed -n 's/^name = "\([a-z0-9_]*\)"$/\1/p' fuzz/Cargo.toml | grep -v '^orrery'
+}
+
+dictionary_of() {
+  case "$1" in
+    langsmith_multipart | datasets_multipart) echo fuzz/dict/multipart.dict ;;
+    langsmith_filter | filter_sql) echo fuzz/dict/filter.dict ;;
+    otlp_proto | otlp_json | otlp_normalize) echo fuzz/dict/otlp.dict ;;
+    *) echo fuzz/dict/json.dict ;;
+  esac
+}
+
+require_afl() {
+  if ! cargo afl --version >/dev/null 2>&1; then
+    echo "error: cargo-afl is missing: cargo install cargo-afl --version 0.18.2 --locked" >&2
+    exit 1
+  fi
+}
+
+# AFL++'s own tools. `cargo afl fuzz` always adds `-c0`, a CMPLOG run per queue
+# entry, which a binary built on stable has no instrumentation for.
+afl_tool() {
+  local version
+  version="$(rustc -V | cut -d' ' -f2)"
+  find "${XDG_DATA_HOME:-${HOME}/.local/share}/afl.rs" -path "*/rustc-${version}-*/afl/bin/$1" |
+    sort | tail -n 1
+}
+
+build() {
+  require_afl
+  cargo afl build --manifest-path fuzz/Cargo.toml --release --features afl --bins --locked \
+    --target-dir "${build_dir}"
+}
+
+afl_environment() {
+  # What afl-system-config would change is not ours to change on a shared
+  # machine: tolerate the CPU governor and the core_pattern pipe.
+  export AFL_SKIP_CPUFREQ=1
+  export AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1
+  export AFL_NO_AFFINITY=1
+  export AFL_NO_UI=1
+}
+
+fuzz() {
+  local target="$1" seconds="$2"
+  if ! targets | grep -x "${target}" >/dev/null; then
+    echo "error: no target ${target} (scripts/fuzz.sh --list)" >&2
+    exit 2
+  fi
+  [ -x "${build_dir}/release/${target}" ] || build
+  afl_environment
+  local out="${out_root}/${target}"
+  local log
+  log="${log_root}/${target}-$(date -u +%Y%m%dT%H%M%SZ).log"
+  mkdir -p "${out}" "${log_root}"
+  # A fresh run each time: a corpus worth keeping is committed with --cmin.
+  rm -rf "${out:?}/default"
+  echo "fuzzing ${target} for ${seconds} s; log: ${log}"
+  nice -n 10 "$(afl_tool afl-fuzz)" -i "fuzz/corpus/${target}" -o "${out}" -x "$(dictionary_of "${target}")" \
+    -m "${memory_limit_mb}" -t "${timeout_ms}" -V "${seconds}" -- \
+    "${build_dir}/release/${target}" >"${log}" 2>&1 || {
+    tail -n 20 "${log}" >&2
+    echo "error: afl-fuzz failed for ${target}; log: ${log}" >&2
+    exit 1
+  }
+  report "${target}" "${log}"
+}
+
+stat_of() {
+  sed -n "s/^$1 *: *//p" "$2" | head -n 1
+}
+
+report() {
+  local target="$1" log="$2"
+  local run="${out_root}/${target}/default"
+  local crashes hangs
+  crashes="$(find "${run}/crashes" -type f -name 'id:*' | wc -l | tr -d ' ')"
+  # AFL++ drops a seed that crashes at its dry run and goes on without it.
+  crashes="$((crashes + $(grep -ac 'program crashed with one of the test cases' "${log}" || true)))"
+  hangs="$(find "${run}/hangs" -type f -name 'id:*' | wc -l | tr -d ' ')"
+  {
+    echo "target=${target}"
+    echo "execs_done=$(stat_of execs_done "${run}/fuzzer_stats")"
+    echo "execs_per_sec=$(stat_of execs_per_sec "${run}/fuzzer_stats")"
+    echo "corpus_count=$(stat_of corpus_count "${run}/fuzzer_stats")"
+    echo "edges_found=$(stat_of edges_found "${run}/fuzzer_stats")"
+    echo "bitmap_cvg=$(stat_of bitmap_cvg "${run}/fuzzer_stats")"
+    echo "run_time=$(stat_of run_time "${run}/fuzzer_stats")"
+    echo "crashes=${crashes}"
+    echo "hangs=${hangs}"
+  } | tee -a "${log}"
+  if [ "${crashes}" != 0 ] || [ "${hangs}" != 0 ]; then
+    echo "error: ${target} left ${crashes} crashes and ${hangs} hangs in ${run}" >&2
+    exit 1
+  fi
+}
+
+cmin() {
+  local target="$1"
+  [ -x "${build_dir}/release/${target}" ] || build
+  afl_environment
+  local kept="${out_root}/${target}/cmin"
+  rm -rf "${kept}"
+  mkdir -p "${out_root}/${target}"
+  local inputs="fuzz/corpus/${target}"
+  # The queue of the last run holds what it found; a target with none
+  # minimizes its committed corpus.
+  if [ -d "${out_root}/${target}/default/queue" ]; then
+    inputs="${out_root}/${target}/default/queue"
+  fi
+  nice -n 10 "$(afl_tool afl-cmin)" -i "${inputs}" -o "${kept}" -m "${memory_limit_mb}" -t "${timeout_ms}" -- \
+    "${build_dir}/release/${target}"
+  local size
+  size="$(du -sm "${kept}" | cut -f1)"
+  if [ "${size}" -gt 10 ]; then
+    echo "error: ${target}'s corpus is ${size} MiB, over the 10 MiB to commit" >&2
+    exit 1
+  fi
+  rm -rf "fuzz/corpus/${target}"
+  mkdir -p "fuzz/corpus/${target}"
+  for input in "${kept}"/*; do
+    cp "${input}" "fuzz/corpus/${target}/$(sha256sum "${input}" | cut -c1-16)"
+  done
+}
+
+case "${1:-}" in
+  "" | -h | --help)
+    sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+    ;;
+  --list) targets ;;
+  --build) build ;;
+  --replay)
+    cargo test --manifest-path fuzz/Cargo.toml --locked --lib --target-dir target/fuzz/replay
+    ;;
+  --seeds)
+    cargo run --manifest-path fuzz/Cargo.toml --locked --target-dir target/fuzz/replay --bin seeds -- \
+      write fuzz/corpus
+    ;;
+  --cmin) cmin "${2:?usage: scripts/fuzz.sh --cmin <target>}" ;;
+  --reproduce)
+    shift
+    cargo run --manifest-path fuzz/Cargo.toml --locked --target-dir target/fuzz/replay --bin replay -- "$@"
+    ;;
+  *) fuzz "$1" "${2:-60}" ;;
+esac

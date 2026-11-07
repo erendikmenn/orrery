@@ -26,6 +26,9 @@ uuid.workspace = true
 # A fresh, migrated database per test, for the integration tests of other
 # crates (`orrery_storage::testing`).
 testing = []
+# Filter rendering and cursor decoding, for the fuzz targets of `fuzz/`
+# (`orrery_storage::fuzzing`).
+fuzzing = []
 
 [dev-dependencies]
 # The benchmark shares its workload with other crates' benchmarks

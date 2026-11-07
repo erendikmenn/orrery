@@ -92,6 +92,18 @@ impl Params {
         format!("({})", list.join(", "))
     }
 
+    /// Every parameter's name and value.
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn named_values(&self) -> Vec<(String, serde_json::Value)> {
+        self.values
+            .iter()
+            .map(|(name, value)| {
+                let value = serde_json::to_value(value).unwrap_or_default();
+                (name.clone(), value)
+            })
+            .collect()
+    }
+
     /// Attaches every parameter to `query`.
     pub(crate) fn apply(self, mut query: Query) -> Query {
         for (name, value) in self.values {

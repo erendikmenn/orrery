@@ -37,6 +37,14 @@ use crate::storage::MAX_TRACE_LOOKUP;
 
 const CURSOR_KIND: &str = "cmp1";
 
+/// `cursor` decoded as a comparison cursor and encoded again
+/// (`crate::fuzzing`).
+#[cfg(feature = "fuzzing")]
+pub(super) fn cursor_again(cursor: &str) -> Result<String, StorageError> {
+    let after: Uuid = cursor::decode(CURSOR_KIND, cursor)?;
+    Ok(cursor::encode(CURSOR_KIND, &after))
+}
+
 /// The run aggregates of one experiment.
 #[derive(Debug, clickhouse::Row, Deserialize)]
 struct RunStatsRow {

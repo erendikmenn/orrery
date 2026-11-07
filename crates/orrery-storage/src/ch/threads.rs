@@ -105,6 +105,21 @@ struct TurnPosition {
     run_id: Uuid,
 }
 
+/// `cursor` decoded as a thread cursor and encoded again
+/// (`crate::fuzzing`).
+#[cfg(feature = "fuzzing")]
+pub(super) fn thread_cursor_again(cursor: &str) -> Result<String, StorageError> {
+    let position: ThreadPosition = cursor::decode(THREADS_CURSOR, cursor)?;
+    Ok(cursor::encode(THREADS_CURSOR, &position))
+}
+
+/// `cursor` decoded as a turn cursor and encoded again (`crate::fuzzing`).
+#[cfg(feature = "fuzzing")]
+pub(super) fn turn_cursor_again(cursor: &str) -> Result<String, StorageError> {
+    let position: TurnPosition = cursor::decode(TURNS_CURSOR, cursor)?;
+    Ok(cursor::encode(TURNS_CURSOR, &position))
+}
+
 /// Nano-dollars of a `Decimal(38, 9)` sum, saturating.
 fn nanos(sum: i128) -> Usd {
     Usd::from_nanos(i64::try_from(sum).unwrap_or(if sum < 0 { i64::MIN } else { i64::MAX }))

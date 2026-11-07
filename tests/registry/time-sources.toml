@@ -1279,10 +1279,10 @@ controls = "Expand feedback filing query range by one day; direct storage feedba
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Query range and FeedbackRowChange times are explicit; prepare_feedback_rows wrapper stamps now."
 sites = [
   { function = "<module>", line = 52, code = "const START_SLACK_MICROS: i64 = 86_400_000_000;" },
-  { function = "filter_sql", line = 159, code = "let from = params.time(query.range.from.saturating_add_micros(-START_SLACK_MICROS));" },
-  { function = "filter_sql", line = 160, code = "let to = params.time(query.range.to.saturating_add_micros(START_SLACK_MICROS));" },
-  { function = "prepare_feedback_rows", line = 468, code = "let now = Timestamp::now();" },
-  { function = "prepare_feedback_row_change", line = 554, code = "at: Timestamp::now()," },
+  { function = "filter_sql", line = 167, code = "let from = params.time(query.range.from.saturating_add_micros(-START_SLACK_MICROS));" },
+  { function = "filter_sql", line = 168, code = "let to = params.time(query.range.to.saturating_add_micros(START_SLACK_MICROS));" },
+  { function = "prepare_feedback_rows", line = 476, code = "let now = Timestamp::now();" },
+  { function = "prepare_feedback_row_change", line = 562, code = "at: Timestamp::now()," },
 ]
 
 [[source]]
@@ -1292,26 +1292,26 @@ criterion_ids = ["QRY-015", "OPS-010"]
 controls = "CH server max_execution_time below an independent client deadline per kind of read: three seconds for reads and pages, 36 seconds for aggregates, the query timeout for ingest identities, plus 20 percent for feedback mutations. Aggregates have a liveness check; an abandoned heavy read keeps its turn for one second. connect5s, TCP keepalive60s, idle pool2s; query latency metrics."
 test_control = "ClickHouseConfig.query_timeout, ReadLimits.deadline and ReadLimits.aggregate_deadline independently control server/client limits; endpoints can stall. Network constants, the liveness period and the cancellation grace are fixed, real-time Tokio/std timers."
 sites = [
-  { function = "<module>", line = 72, code = "pub query_timeout: Duration," },
-  { function = "default", line = 118, code = "aggregate_deadline: Duration::from_secs(36)," },
-  { function = "local", line = 135, code = "query_timeout: Duration::from_secs(30)," },
-  { function = "heavy", line = 262, code = "let turn = tokio::time::timeout(limit, Arc::clone(&self.heavy).acquire_owned())" },
-  { function = "heavy", line = 269, code = "answered = tokio::time::timeout(left, read) => answered.ok()," },
-  { function = "heavy", line = 274, code = "tokio::time::sleep(CANCELLATION_GRACE).await;" },
-  { function = "stalled", line = 294, code = "tokio::time::sleep(period).await;" },
-  { function = "stalled", line = 296, code = "if !matches!(tokio::time::timeout(period, ping).await, Ok(Ok(_))) {" },
-  { function = "timed", line = 344, code = "let result = tokio::time::timeout(limit, read)" },
-  { function = "<module>", line = 726, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 729, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
-  { function = "execution_limit", line = 742, code = "config.query_timeout + config.query_timeout / 5" },
-  { function = "server_limit", line = 748, code = "left.saturating_sub(left / 10).min(query_timeout)" },
-  { function = "record", line = 773, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 783, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 790, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 791, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 795, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 806, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 807, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 74, code = "pub query_timeout: Duration," },
+  { function = "default", line = 120, code = "aggregate_deadline: Duration::from_secs(36)," },
+  { function = "local", line = 137, code = "query_timeout: Duration::from_secs(30)," },
+  { function = "heavy", line = 264, code = "let turn = tokio::time::timeout(limit, Arc::clone(&self.heavy).acquire_owned())" },
+  { function = "heavy", line = 271, code = "answered = tokio::time::timeout(left, read) => answered.ok()," },
+  { function = "heavy", line = 276, code = "tokio::time::sleep(CANCELLATION_GRACE).await;" },
+  { function = "stalled", line = 296, code = "tokio::time::sleep(period).await;" },
+  { function = "stalled", line = 298, code = "if !matches!(tokio::time::timeout(period, ping).await, Ok(Ok(_))) {" },
+  { function = "timed", line = 346, code = "let result = tokio::time::timeout(limit, read)" },
+  { function = "<module>", line = 728, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 731, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
+  { function = "execution_limit", line = 744, code = "config.query_timeout + config.query_timeout / 5" },
+  { function = "server_limit", line = 750, code = "left.saturating_sub(left / 10).min(query_timeout)" },
+  { function = "record", line = 775, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 785, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 792, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 793, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 797, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 808, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 809, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]

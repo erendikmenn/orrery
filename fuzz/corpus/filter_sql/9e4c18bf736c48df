@@ -1,0 +1,1 @@
+or(has(tags, "a"), not(in(run_type, ["llm", "chain", null])))

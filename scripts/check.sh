@@ -49,6 +49,8 @@ lint() {
   step "harness: cargo clippy"
   cargo clippy --manifest-path harness/Cargo.toml --workspace --all-targets --locked \
     --target-dir "${CARGO_TARGET_DIR:-target}" -- -D warnings
+  step "fuzz: cargo fmt --check"
+  cargo fmt --manifest-path fuzz/Cargo.toml --all --check
   step "python: ruff check"
   uv run --directory python --locked ruff check
   step "python: ruff format --check"

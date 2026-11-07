@@ -158,7 +158,7 @@ def test_main_checks_both_locked_rust_workspaces(
         assert check
         assert capture_output
         assert text
-        assert cwd in (repo, repo / "harness")
+        assert cwd in (repo, repo / "harness", repo / "fuzz")
         checked_workspaces.append(cwd)
         packages = [
             {"source": None, "name": "local-crate", "version": "0.1", "license": None},
@@ -176,7 +176,7 @@ def test_main_checks_both_locked_rust_workspaces(
     monkeypatch.setattr(checker, "pnpm_packages", lambda *_args: iter(()))
 
     assert checker.main(["check_licenses.py", str(repo)]) == expected_status
-    assert checked_workspaces == [repo, repo / "harness"]
+    assert checked_workspaces == [repo, repo / "harness", repo / "fuzz"]
     assert expected_message in capsys.readouterr().out
 
 

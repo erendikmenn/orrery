@@ -146,6 +146,15 @@ fn after(params: &mut Params, sort: RunSort, position: &Position) -> Result<Stri
     )
 }
 
+/// `cursor` decoded as a run cursor, rendered into the page condition of
+/// `sort` and encoded again (`crate::fuzzing`).
+#[cfg(feature = "fuzzing")]
+pub(super) fn cursor_again(cursor: &str, sort: RunSort) -> Result<String, StorageError> {
+    let position: Position = cursor::decode(CURSOR_KIND, cursor)?;
+    after(&mut Params::default(), sort, &position)?;
+    Ok(cursor::encode(CURSOR_KIND, &position))
+}
+
 /// A `DateTime64(6)` literal text for a parameterized view argument.
 fn view_time(time: Timestamp) -> String {
     time.to_datetime()
