@@ -1,10 +1,14 @@
 # orrery UI plan
 
-**Status: a plan.** Nothing described here is built. The repository holds a Vite
-scaffold with one placeholder route, and the binary serves nothing at `/`
+**Status: a plan, partly built.** The repository holds a Vite scaffold with one
+placeholder route, and the binary serves nothing at `/`
 ([architecture, implementation status](architecture.md#implementation-status)).
-Every "will", "must" and imperative below is work to do. As each part lands, its
-commit updates this document and that status table.
+Everything below is work to do unless this table says it is built. As each part
+lands, its commit updates this table and the architecture status table.
+
+| Part | Status |
+| --- | --- |
+| Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
 
 This document is what the UI is built from. It extends
 [architecture section 12](architecture.md#12-ui-architecture), and section 11
@@ -213,6 +217,15 @@ Settings offers three choices: System, Paper and Night.
 Each goes in its own `build:` commit and must pass
 `python/tools/check_licenses.py`. No new licence exception will be added.
 
+`openapi-typescript` reaches `js-yaml`, which depends on `argparse` (Python-2.0, not
+on the [allowlist](adr/0009-dependency-license-policy-and-private-first-repo.md)).
+`js-yaml` requires it only in `bin/js-yaml.js`, its own command line tool, which
+nothing here runs. So `ui/pnpm-workspace.yaml` overrides that one edge to nothing and
+`argparse` is not installed. This is not an exception: the package is absent, and
+ADR 0009 allows choosing a form of a dependency that avoids an unlisted licence. The
+override must go if a `js-yaml` upgrade starts to need `argparse` as a library, which
+would show up as `pnpm api:check` failing.
+
 Deliberately not added:
 
 - **A fetch client library.** A small typed wrapper over the generated `paths` type
@@ -225,8 +238,8 @@ Deliberately not added:
 ### 3.2 Generated types
 
 `openapi-typescript` writes `ui/src/api/schema.gen.ts` from `api/openapi.yaml`. The
-file is committed. A `pnpm api:types` script regenerates it, and a step of
-`just lint` fails if it is stale, as
+file is committed. `pnpm --dir ui api:types` regenerates it, and `just lint` runs
+`pnpm --dir ui api:check`, which fails if it is stale, as
 [architecture section 11.1](architecture.md#111-orrery-api) requires.
 
 ### 3.3 Layout

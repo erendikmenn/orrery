@@ -62,6 +62,8 @@ lint() {
   pnpm --dir ui lint
   step "ui: typecheck"
   pnpm --dir ui typecheck
+  step "ui: generated API types match api/openapi.yaml"
+  pnpm --dir ui api:check
   step "api: OpenAPI lint"
   uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
   step "tests: campaign registry"

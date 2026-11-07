@@ -1,0 +1,5 @@
+overrides:
+  # argparse (Python-2.0) is not on the license allowlist. js-yaml needs it only
+  # for its own command line tool, which nothing here runs, so it is left out.
+  # js-yaml comes in through openapi-typescript. See docs/ui.md section 3.1.
+  js-yaml>argparse: "-"

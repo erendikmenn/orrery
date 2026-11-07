@@ -14,6 +14,8 @@
     "lint": "oxlint --deny-warnings && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc -b",
+    "api:types": "openapi-typescript ../api/openapi.yaml --output src/api/schema.gen.ts",
+    "api:check": "openapi-typescript ../api/openapi.yaml --output src/api/schema.gen.ts --check",
     "test": "vitest"
   },
   "dependencies": {
@@ -31,6 +33,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "happy-dom": "^21.0.4",
+    "openapi-typescript": "7.13.0",
     "oxlint": "^1.89.0",
     "prettier": "^3.9.10",
     "tailwindcss": "^4.3.3",

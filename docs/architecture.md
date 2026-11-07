@@ -1631,8 +1631,9 @@ attempt (ADR 0016).
   integration test drives every operation
   against real stores and validates each response's status and body
   against the document, with every object schema made strict so an
-  undeclared field fails. The UI's TypeScript types will be generated from
-  it with `openapi-typescript`, and CI will fail when they are stale.
+  undeclared field fails. The UI's TypeScript types are generated from it
+  with `openapi-typescript` (`ui/src/api/schema.gen.ts`), and `just lint`
+  fails when they are stale.
 - Requests are read in the API's error shape: JSON bodies must be declared
   JSON (415 otherwise, which also makes a cross-site browser request
   preflighted, so a web page cannot drive a local-mode orrery with a
