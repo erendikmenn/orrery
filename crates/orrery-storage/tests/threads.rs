@@ -960,6 +960,7 @@ async fn walk_turns(db: &TestDb, scope: WorkspaceScope, thread: &str, limit: u32
             .unwrap()
             .unwrap();
         seen.extend(detail.turns.iter().map(|t| t.id));
+        assert!(seen.len() < 100, "the walk repeats turns: {seen:?}");
         match detail.next_cursor {
             Some(cursor) => query.cursor = Some(cursor),
             None => return seen,
@@ -1244,5 +1245,210 @@ async fn one_thread_outgrows_one_query_parameter_of_turns() {
         .unwrap();
     assert_eq!(page.items.len(), 2);
     assert!(page.items.iter().all(|t| t.turn_count == 4_000));
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn rootless_turns_walk_once_among_root_turns() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let missing = RunId::new_v7();
+    let head = |thread: &str, start: i64| {
+        let run = RunId::new_v7();
+        let trace = TraceId::from_uuid(Uuid::now_v7());
+        let event = span(
+            scope,
+            trace,
+            run,
+            Some(missing),
+            start,
+            Some(thread),
+            RunFields::default(),
+        );
+        (run, event)
+    };
+    let (root, mut events) = turn(scope, Some("mixed"), 20, "q", false, 1);
+    let mut expected = Vec::new();
+    for start in [10, 30, 40, 50] {
+        let (run, event) = head("mixed", start);
+        expected.push(run);
+        events.push(event);
+    }
+    expected.insert(1, root.run_id);
+    let mut alone = Vec::new();
+    for start in [10, 20, 30] {
+        let (run, event) = head("heads", start);
+        alone.push(run);
+        events.push(event);
+    }
+    store(&db, scope, events).await;
+    for limit in 1..=6 {
+        assert_eq!(
+            walk_turns(&db, scope, "mixed", limit).await,
+            expected,
+            "limit {limit}"
+        );
+        assert_eq!(
+            walk_turns(&db, scope, "heads", limit).await,
+            alone,
+            "limit {limit}"
+        );
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_thread_read_holds_the_heads_of_its_project_alone() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let elsewhere = ProjectId::from_uuid(Uuid::now_v7());
+    let missing = RunId::new_v7();
+    let (here, there) = (RunId::new_v7(), RunId::new_v7());
+    let mut foreign = span(
+        scope,
+        TraceId::from_uuid(Uuid::now_v7()),
+        there,
+        Some(missing),
+        20,
+        Some("t"),
+        RunFields::default(),
+    );
+    foreign.identity.project_id = elsewhere;
+    let own = span(
+        scope,
+        TraceId::from_uuid(Uuid::now_v7()),
+        here,
+        Some(missing),
+        10,
+        Some("t"),
+        RunFields::default(),
+    );
+    store(&db, scope, vec![own, foreign]).await;
+    for (project_id, head) in [(project(), here), (elsewhere, there)] {
+        let detail = db
+            .storage
+            .get_thread(
+                &scope,
+                project_id,
+                "t",
+                &ThreadTurnsQuery::default(),
+                at(100),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.thread.turn_count, 1);
+        assert_eq!(detail.thread.rootless_turn_count, 1);
+        let turns: Vec<RunId> = detail.turns.iter().map(|t| t.id).collect();
+        assert_eq!(turns, [head]);
+    }
+    let unrelated = ProjectId::from_uuid(Uuid::now_v7());
+    let nothing = db
+        .storage
+        .get_thread(
+            &scope,
+            unrelated,
+            "t",
+            &ThreadTurnsQuery::default(),
+            at(100),
+        )
+        .await
+        .unwrap();
+    assert!(nothing.is_none());
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_head_before_the_range_is_no_turn_of_it() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let head = RunId::new_v7();
+    store(
+        &db,
+        scope,
+        vec![
+            span(
+                scope,
+                trace,
+                head,
+                Some(RunId::new_v7()),
+                5,
+                Some("t"),
+                RunFields::default(),
+            ),
+            span(
+                scope,
+                trace,
+                RunId::new_v7(),
+                Some(head),
+                50,
+                Some("t"),
+                RunFields::default(),
+            ),
+        ],
+    )
+    .await;
+    let threads = |query: ThreadQuery| {
+        let storage = &db.storage;
+        async move {
+            let page = storage
+                .query_threads(&scope, project(), &query)
+                .await
+                .unwrap();
+            page.items
+                .into_iter()
+                .map(|t| t.turn_count)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(threads(ThreadQuery::new(range(40, 100))).await, [0_u64; 0]);
+    assert_eq!(threads(ThreadQuery::new(range(0, 100))).await, [1]);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_page_of_threads_reads_on_past_threads_read_by_name() {
+    // "x1" and "x2" sort first among root runs and past every other thread
+    // only through a rootless turn: on the page after them, they fill the
+    // root runs' rows and leave, and "y" and "z" must still come.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let missing = RunId::new_v7();
+    let mut events = Vec::new();
+    for (thread, root, head) in [("x1", 90, 200), ("x2", 89, 199)] {
+        events.extend(turn(scope, Some(thread), root, "q", false, 1).1);
+        events.push(span(
+            scope,
+            TraceId::from_uuid(Uuid::now_v7()),
+            RunId::new_v7(),
+            Some(missing),
+            head,
+            Some(thread),
+            RunFields::default(),
+        ));
+    }
+    events.extend(turn(scope, Some("y"), 50, "q", false, 1).1);
+    events.extend(turn(scope, Some("z"), 40, "q", false, 1).1);
+    store(&db, scope, events).await;
+    let mut names = Vec::new();
+    let mut query = ThreadQuery { limit: 1, ..wide() };
+    loop {
+        let page = db
+            .storage
+            .query_threads(&scope, project(), &query)
+            .await
+            .unwrap();
+        names.extend(page.items.iter().map(|t| t.thread_id.clone()));
+        match page.next_cursor {
+            Some(cursor) => query.cursor = Some(cursor),
+            None => break,
+        }
+    }
+    assert_eq!(names, ["x1", "x2", "y", "z"]);
     db.drop().await;
 }

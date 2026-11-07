@@ -25,7 +25,7 @@ use orrery_core::stats::{StatsInterval, StatsQuery};
 use orrery_core::thread::ThreadQuery;
 use orrery_core::time::Timestamp;
 use orrery_core::trace::{ROOT_WAIT_PERIOD, RootState, TraceQuery, TraceSort, TraceSummary};
-use orrery_core::usage::{TokenUsage, Usd};
+use orrery_core::usage::{CostUsage, TokenUsage, Usd};
 use orrery_storage::{MAX_TRACE_RUNS, Storage, WriteBatch};
 use uuid::Uuid;
 
@@ -51,7 +51,7 @@ fn langsmith_run(
             total_tokens: tokens,
             ..TokenUsage::default()
         },
-        cost: orrery_core::usage::CostUsage {
+        cost: CostUsage {
             total_cost: tokens.map(|t| Usd::from_nanos(i64::try_from(t).unwrap() * 1_000)),
             ..Default::default()
         },
@@ -1354,6 +1354,89 @@ async fn a_late_child_does_not_hide_a_newer_head() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn heads_tied_at_the_edge_of_a_read_reach_the_page() {
+    // 65 traces of one start, read 64 at a time. The first read fills the
+    // page, and the trace it leaves out holds the head that leads it: each
+    // direction leaves out the other end of the ids.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let id = |n: u128| Uuid::from_u128(0x0190_f3a0_0000_7000_8000_0000_0000_0000 + n);
+    let mut events = Vec::new();
+    for i in 1..=65 {
+        let (trace, run) = (TraceId::from_uuid(id(i)), RunId::from_uuid(id(1_000 - i)));
+        events.push(span(scope, trace, run, None, 10, RunFields::default()));
+    }
+    store(&db, scope, events).await;
+    for (direction, first) in [(SortDirection::Asc, 65), (SortDirection::Desc, 1)] {
+        let query = TraceQuery {
+            limit: 1,
+            sort: TraceSort {
+                direction,
+                ..TraceSort::default()
+            },
+            ..TraceQuery::new(vec![project()], window())
+        };
+        let page = db
+            .storage
+            .query_traces(&scope, &query, at(2_000))
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items[0].trace_id,
+            TraceId::from_uuid(id(first)),
+            "{direction:?}"
+        );
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_new_head_with_an_old_child_leads_the_page() {
+    // Newest first, a trace is bounded by its latest run in scope. Its
+    // earliest run would put this one behind 70 others and past the stop.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let mut events = Vec::new();
+    for i in 0..70 {
+        let trace = TraceId::from_uuid(Uuid::now_v7());
+        let root = RunId::from_uuid(trace.as_uuid());
+        events.push(span(
+            scope,
+            trace,
+            root,
+            None,
+            100 + i,
+            RunFields::default(),
+        ));
+    }
+    let newest = TraceId::from_uuid(Uuid::now_v7());
+    let root = RunId::from_uuid(newest.as_uuid());
+    events.push(span(scope, newest, root, None, 500, RunFields::default()));
+    events.push(span(
+        scope,
+        newest,
+        RunId::new_v7(),
+        Some(root),
+        1,
+        RunFields::default(),
+    ));
+    store(&db, scope, events).await;
+    let query = TraceQuery {
+        limit: 1,
+        ..TraceQuery::new(vec![project()], window())
+    };
+    let page = db
+        .storage
+        .query_traces(&scope, &query, at(2_000))
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].trace_id, newest);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_scan_reads_on_past_a_window_of_traces_headed_elsewhere() {
     // More candidates than the first window lists sort before the one
     // trace of the page, and every one of them is headed before the range.
@@ -1543,6 +1626,58 @@ async fn rootless_counts_go_by_the_head_and_leave_stats_alone() {
     let second = counts.buckets[&query.interval.bucket_start(at(70))];
     assert_eq!(second.rootless_trace_count, 1);
     assert_eq!(second.rootless_error_trace_count, 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn rootless_counts_leave_out_a_head_before_their_range() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let head = RunId::new_v7();
+    store(
+        &db,
+        scope,
+        vec![
+            span(
+                scope,
+                trace,
+                head,
+                Some(RunId::new_v7()),
+                5,
+                RunFields::default(),
+            ),
+            span(
+                scope,
+                trace,
+                RunId::new_v7(),
+                Some(head),
+                50,
+                RunFields::default(),
+            ),
+        ],
+    )
+    .await;
+    let counts = |from: i64| {
+        let storage = &db.storage;
+        async move {
+            let query = StatsQuery {
+                from: at(from),
+                to: at(120),
+                interval: StatsInterval::OneMinute,
+                root_only: true,
+            };
+            storage
+                .project_rootless_counts(&scope, project(), &query)
+                .await
+                .unwrap()
+        }
+    };
+    let late = counts(40).await;
+    assert_eq!(late.totals.rootless_trace_count, 0);
+    assert!(late.buckets.is_empty());
+    assert_eq!(counts(0).await.totals.rootless_trace_count, 1);
     db.drop().await;
 }
 
