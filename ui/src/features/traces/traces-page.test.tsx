@@ -522,6 +522,23 @@ describe("the view, sort and range", () => {
     expect(router.state.location.search).toEqual({ range: "1h" });
   });
 
+  it("keeps Custom open while it is being filled in, and a preset closes it", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    const range = await screen.findByLabelText<HTMLSelectElement>("Range");
+
+    fireEvent.change(range, { target: { value: "custom" } });
+    expect(range.value).toBe("custom");
+    expect(screen.getByLabelText("From")).toBeDefined();
+    expect(router.state.location.search).toEqual({});
+
+    fireEvent.change(range, { target: { value: "24h" } });
+    await waitFor(() => expect(screen.queryByLabelText("From")).toBeNull());
+    expect(range.value).toBe("24h");
+  });
+
   it("asks for a custom range and sends it as given", async () => {
     const { api } = renderApp(
       TRACES,
@@ -628,6 +645,19 @@ describe("empty", () => {
       const { from, to } = lastQuery(api)?.time_range ?? { from: "", to: "" };
       expect(Date.parse(to) - Date.parse(from)).toBe(2_592_000_000);
     });
+  });
+
+  it("shows 30 d in the range control after Show 30 days from a custom range", async () => {
+    const { router } = renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(() => page([])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show 30 days" }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ range: "30d" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Range").value).toBe("30d");
+    expect(screen.queryByLabelText("From")).toBeNull();
   });
 
   it("offers Clear filters when a filter matched nothing", async () => {

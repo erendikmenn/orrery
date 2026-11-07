@@ -112,7 +112,10 @@ export function TimeRange({
   value: TimeRangeValue;
   onChange: (value: TimeRangeValue) => void;
 }) {
-  const [custom, setCustom] = useState(value.range === "custom");
+  // Custom shows before it applies, so it is local, but only for the range it was picked
+  // on: when the URL moves to another one, that wins.
+  const [pickedOn, setPickedOn] = useState<RangeChoice | null>(null);
+  const custom = value.range === "custom" || pickedOn === value.range;
 
   return (
     <>
@@ -122,7 +125,7 @@ export function TimeRange({
           value={custom ? "custom" : value.range}
           onChange={(event) => {
             const range = event.target.value as RangeChoice;
-            setCustom(range === "custom");
+            setPickedOn(range === "custom" ? value.range : null);
             if (range !== "custom") {
               onChange({ range });
             }
