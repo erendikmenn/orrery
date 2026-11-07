@@ -547,11 +547,33 @@ impl FeedbackWriter {
     pub async fn create(
         &self,
         scope: &WorkspaceScope,
+        entry: NewFeedback,
+    ) -> Result<Feedback, FeedbackError> {
+        self.create_filed(scope, entry, true).await
+    }
+
+    /// The feedback of a leased job, on a run its grants name: a project
+    /// deleted since the job was enqueued is a hint it drops, as LangSmith
+    /// feedback does, because a tombstone does not invalidate the target
+    /// (data model 12.1, rows 10 and 17).
+    pub async fn create_for_job(
+        &self,
+        scope: &WorkspaceScope,
+        entry: NewFeedback,
+    ) -> Result<Feedback, FeedbackError> {
+        self.create_filed(scope, entry, false).await
+    }
+
+    /// Validates and writes `entry`, filed as [`Self::file`] says.
+    async fn create_filed(
+        &self,
+        scope: &WorkspaceScope,
         mut entry: NewFeedback,
+        strict: bool,
     ) -> Result<Feedback, FeedbackError> {
         entry.validate().map_err(FeedbackError::Invalid)?;
         let received_at = Timestamp::now();
-        self.file(scope, &mut entry, received_at, true).await?;
+        self.file(scope, &mut entry, received_at, strict).await?;
         self.check_fits(scope, &entry).await?;
         let _held = self.meta.lock_feedback(scope, &[entry.id]).await?;
         self.write_entry(scope, entry, received_at).await

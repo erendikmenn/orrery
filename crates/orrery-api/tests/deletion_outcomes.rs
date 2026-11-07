@@ -1,5 +1,5 @@
 //! The HTTP outcomes of deleting a dependency (data model 12.1, rows 3, 7, 8,
-//! 10, 13 and 14) over real Postgres/ClickHouse.
+//! 10, 13, 14 and 17) over real Postgres/ClickHouse.
 #![allow(
     clippy::expect_used,
     clippy::disallowed_methods,
@@ -14,7 +14,7 @@ use axum::{
     Router,
     http::{Method, StatusCode},
 };
-use orrery_core::ids::RunId;
+use orrery_core::ids::{FeedbackId, RuleId, RunId};
 use orrery_core::job::{EvaluatorGrant, JobGrants, JobKind};
 use orrery_queue::{JobQueue, NewJob, QueueConfig};
 use serde_json::{Value, json};
@@ -391,5 +391,135 @@ async fn a_leased_job_keeps_its_pinned_revision_after_the_evaluator_is_deleted()
     let read = send(&router, request(Method::GET, &uri, Some(key), None)).await;
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
     call(&f, &router, Method::GET, &uri, None, StatusCode::NOT_FOUND).await;
+    f.drop().await;
+}
+
+/// The evaluator of `rule`'s jobs and a rule of it on `project`.
+async fn project_rule(f: &Fixture, router: &Router, project: &str, name: &str) -> (String, RuleId) {
+    let body = json!({"name": name, "kind": "code", "feedback_keys": ["score"],
+        "config": {"source": "def evaluate(run, example):\n    return {'score': 1}\n"}});
+    let evaluator = call(
+        f,
+        router,
+        Method::POST,
+        "/api/v1/evaluators",
+        Some(&body),
+        StatusCode::CREATED,
+    )
+    .await;
+    let evaluator = evaluator["id"].as_str().unwrap().to_owned();
+    let body = json!({"name": name, "evaluator_id": evaluator, "target_kind": "project",
+        "project_id": project});
+    let rule = call(
+        f,
+        router,
+        Method::POST,
+        "/api/v1/evaluator-rules",
+        Some(&body),
+        StatusCode::CREATED,
+    )
+    .await;
+    (evaluator, rule["id"].as_str().unwrap().parse().unwrap())
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_leased_rule_job_files_its_feedback_once_after_its_project_is_deleted() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let target = run(&f, &router, "late-feedback").await;
+    let run_id: RunId = target["id"].as_str().unwrap().parse().unwrap();
+    let project = target["project_id"].as_str().unwrap().to_owned();
+    let (_, rule) = project_rule(&f, &router, &project, "late-feedback").await;
+
+    let idempotency = "rule:late-feedback";
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), idempotency);
+    job.rule_id = Some(rule);
+    job.grants = JobGrants {
+        runs: vec![run_id],
+        feedback_runs: vec![run_id],
+        ..JobGrants::default()
+    };
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+    let token = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let token = token.token.expose().clone();
+    let lease = json!({"worker_id": "w", "kinds": ["evaluate_run"], "wait_seconds": 0});
+    let leased = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/worker/jobs/lease",
+            Some(&token),
+            Some(&lease),
+        ),
+    )
+    .await;
+    assert_eq!(leased.status, StatusCode::OK, "{}", leased.body);
+    let key = leased.body["jobs"][0]["job_key"].as_str().unwrap();
+    let job_id = leased.body["jobs"][0]["id"].as_str().unwrap();
+
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    // The worker names the project its job was enqueued with.
+    let body = json!({"run_id": run_id, "project_id": project, "key": "score", "score": 1});
+    let uri = "/api/v1/feedback";
+    let first = send(&router, request(Method::POST, uri, Some(key), Some(&body))).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    assert_eq!(
+        first.body["id"],
+        FeedbackId::for_job(idempotency, "score").to_string()
+    );
+    // The hint is dropped; the row is filed by the run's own identity.
+    assert_eq!(first.body["project_id"], project.as_str());
+    // A second attempt overwrites the same feedback: it is filed once.
+    let again = send(&router, request(Method::POST, uri, Some(key), Some(&body))).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+    assert_eq!(feedback_of(&f, &router, &target).await, 1);
+
+    let done = send(
+        &router,
+        request(
+            Method::POST,
+            &format!("/api/v1/worker/jobs/{job_id}/complete"),
+            Some(&token),
+            Some(&json!({"worker_id": "w", "attempt": 1, "result": {}})),
+        ),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert_eq!(done.body["status"], "succeeded", "{}", done.body);
+
+    // A tenant caller naming the deleted project stays refused, and
+    // without that hint it may still write on the run (row 17).
+    let human = json!({"run_id": run_id, "project_id": project, "key": "human", "score": 1});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        uri,
+        Some(&human),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let human = json!({"run_id": run_id, "key": "human", "score": 1});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        uri,
+        Some(&human),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(feedback_of(&f, &router, &target).await, 2);
     f.drop().await;
 }
