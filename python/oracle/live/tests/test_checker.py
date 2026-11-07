@@ -72,3 +72,17 @@ def test_an_unreviewed_mapping_version_fails_l2_and_stops_the_step(tmp_path):
 def test_the_reviewed_mapping_version_passes_l2_and_reaches_the_model(tmp_path):
     with pytest.raises(Reached):
         step(tmp_path, REVIEWED_RULES["langsmith"])
+
+
+@pytest.mark.parametrize(
+    ("payload", "found"),
+    [
+        ('{"text":"plain"}', True),
+        ('{"output":"{\\"text\\":\\"plain\\"}"}', True),
+        ('{"text":"PLAIN_tail"}', True),
+        ('{"text":"plainly"}', False),
+        ('{"text":"éplain"}', False),
+    ],
+)
+def test_the_search_expectation_splits_tokens_as_section_4_3_does(payload, found):
+    assert ("plain" in checker_module.search_tokens(payload)) is found
