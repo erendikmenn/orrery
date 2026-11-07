@@ -48,6 +48,10 @@ log_dir="target/e2e"
 log_file="${log_dir}/orrery.log"
 auth_log_file="${log_dir}/orrery-auth.log"
 
+# A worktree's project owns a lane: without its ports in deploy/.env, the defaults above
+# would put two worktrees on the same listeners.
+python3 scripts/lib/e2e_lane.py "${port}" "${grpc_port}" "${auth_port}" "${auth_grpc_port}"
+
 docker compose -f deploy/docker-compose.yml up -d --wait
 cargo build --locked -p orrery-server
 

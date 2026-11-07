@@ -68,11 +68,14 @@ The file holds `ORRERY_CLICKHOUSE_HTTP_PORT`, `ORRERY_CLICKHOUSE_NATIVE_PORT`,
 set, and the URLs `ORRERY_CLICKHOUSE_URL`, `ORRERY_DATABASE_URL` and
 `AWS_ENDPOINT_URL`.
 
+The four `ORRERY_E2E_*` ports are not optional in a lane. Their defaults belong to the
+`orrery` lane, so without them two worktrees would meet on 18484. Add them if the file
+lacks them; the [`.env.example`](../../deploy/.env.example) does not list them.
+
 A worktree that has not moved is refused before anything starts: by
-`security.preflight`, by `scripts/lab.sh` and by the campaign guard. `scripts/e2e.sh`
-has no lane guard and runs on any ports, but `free_ports` then draws from the old
-block, so move it all the same. Worktrees already on 26xxx, 27xxx or 28xxx keep their
-file.
+`security.preflight`, by `scripts/lab.sh`, by the campaign guard and, for a project in
+the table, by `scripts/e2e.sh`, which also refuses a lane without its `ORRERY_E2E_*`
+ports. Worktrees already on 26xxx, 27xxx or 28xxx keep their file.
 
 ## Adding a lane
 

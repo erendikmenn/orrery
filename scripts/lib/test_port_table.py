@@ -43,6 +43,7 @@ NOT_A_PORT = {
     "python/security/test_preflight.py": {44484},
     "scripts/lib/campaign_guard.py": {32768},
     "scripts/lib/test_campaign_guard.py": {32768, 39999, 40000, 45001},
+    "scripts/lib/test_e2e_lane.py": {45484},
     # Sizes, counts, durations, offsets, names and SQLSTATE codes.
     "crates/orrery-api/benches/datasets.rs": {50000},
     "crates/orrery-api/tests/acceptance_worker.rs": {65528, 65529},
