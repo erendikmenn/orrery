@@ -10,6 +10,7 @@ lands, its commit updates this table and the architecture status table.
 | --- | --- |
 | Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
 | Colour, type and breakpoint tokens with the contrast test ([sections 2.2 to 2.4](#22-colour-tokens)) | Built |
+| Theme rule and the script that applies it before first paint ([section 2.8](#28-theme-selection)) | Built; the Settings page that shows the control is not |
 
 This document is what the UI is built from. It extends
 [architecture section 12](architecture.md#12-ui-architecture), and section 11
@@ -203,9 +204,12 @@ Settings offers three choices: System, Paper and Night.
   anything else gives paper.
 - The choice is a per-browser convenience in `localStorage`, read inside
   `try/catch`. If storage fails, behave as if nothing was chosen.
-- `<html data-theme>` carries the result. A small same-origin script in `<head>`
-  sets it before first paint, since the content security policy forbids inline
-  script ([section 5](#5-serving-the-assets)).
+- `<html data-theme>` carries the result. `ui/public/theme-init.js`, a small
+  same-origin script in `<head>`, sets it before first paint, since the content
+  security policy forbids inline script ([section 5](#5-serving-the-assets)). A unit
+  test runs that file and holds it to the rule of `ui/src/design/theme.ts`.
+- A choice made in another tab, and a change of the browser's preference while
+  nothing is chosen, apply at once.
 
 ## 3. Stack and code layout
 
