@@ -192,6 +192,8 @@ particular.
   offset -2 px, on `:focus-visible`.
 - Rows that open something are real links, so they can open in a new tab and are
   shareable. Toggles use `aria-pressed`.
+- A Skip to content link comes first, visible only on focus, and lands on the page's
+  `h1`.
 - A change of path moves focus to the new page's `h1`, which is also how a screen
   reader hears that the page changed. A change of search params leaves focus alone, and
   so does opening the app, until the first click or key.

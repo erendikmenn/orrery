@@ -7,6 +7,7 @@ import { PageHeader } from "../../design/page-header.tsx";
 import { StateView } from "../../design/state-view.tsx";
 import { InFrame } from "./in-frame.ts";
 import { lastWorkspace, rememberProject, rememberWorkspace } from "./last-used.ts";
+import { focusPage } from "./route-focus.ts";
 import { type Project, type Workspace, useCurrentProject, useWorkspaces } from "./session.ts";
 import { Switcher } from "./switcher.tsx";
 
@@ -132,11 +133,28 @@ function Sidebar({ workspaces, workspace }: { workspaces: Workspace[]; workspace
   );
 }
 
+function SkipLink() {
+  return (
+    <a
+      href="#main"
+      onClick={(event) => {
+        event.preventDefault();
+        focusPage();
+      }}
+      className="absolute top-2 left-2 z-20 flex min-h-11 items-center rounded-md bg-panel px-3 font-medium text-ink not-focus:sr-only"
+    >
+      Skip to content
+    </a>
+  );
+}
+
 function Frame({ sidebar, children }: { sidebar?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex h-dvh flex-col overflow-hidden wide:flex-row">
+      {sidebar ? <SkipLink /> : null}
       {sidebar}
       <main
+        id="main"
         tabIndex={-1}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto wide:flex-[999_1_560px]"
       >

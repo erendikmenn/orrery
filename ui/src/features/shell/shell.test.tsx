@@ -277,6 +277,35 @@ describe("moving between pages", () => {
   });
 });
 
+describe("skipping the sidebar", () => {
+  it("offers it first, and it lands on the page heading", async () => {
+    renderApp(TRACES, routes());
+    const heading = await screen.findByRole("heading", { level: 1, name: "Traces" });
+
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+
+    expect(document.body.querySelector("a, button")).toBe(skip);
+    fireEvent.click(skip);
+    expect(document.activeElement).toBe(heading);
+  });
+
+  it("is hidden until the keyboard reaches it", async () => {
+    renderApp(TRACES, routes());
+
+    const skip = await screen.findByRole("link", { name: "Skip to content" });
+
+    expect(skip.className).toContain("not-focus:sr-only");
+  });
+
+  it("is not there without a sidebar to skip", async () => {
+    renderApp("/", { "GET /workspaces": () => ({ items: [] }) });
+
+    await screen.findByText("There is no workspace yet");
+
+    expect(screen.queryByRole("link", { name: "Skip to content" })).toBeNull();
+  });
+});
+
 describe("switching", () => {
   const openSwitcher = async () =>
     fireEvent.click(await screen.findByRole("button", { name: /^Switch workspace or project/ }));
