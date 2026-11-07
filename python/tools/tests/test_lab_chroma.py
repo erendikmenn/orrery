@@ -15,8 +15,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lab"))
 run_app = importlib.import_module("orrery_lab.run_app")
 tripwire = importlib.import_module("orrery_lab.tripwire")
 
+# Written out: a list read from the set would follow it when a module left it.
+CLIENT_MODULES = (
+    "chromadb_rust_bindings",
+    "chromadb.api.rust",
+    "chromadb.api.fastapi",
+    "chromadb.api.async_fastapi",
+)
 
-@pytest.mark.parametrize("module", sorted(tripwire.CLIENT_MODULES))
+
+@pytest.mark.parametrize("module", CLIENT_MODULES)
 def test_a_client_module_trips_the_wire(module: str) -> None:
     assert tripwire.started_clients(["crewai", module]) == [module]
 
