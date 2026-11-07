@@ -28,7 +28,7 @@
 {"basis":"test","id":"DS-09","missing":"","tests":["pytest:security/test_dataset_scenarios.py::test_ds09_an_example_from_a_run_copies_its_whole_output_and_attachments"],"verdict":"exercised"}
 {"basis":"test","id":"DS-10","missing":"","tests":["pytest:security/test_dataset_scenarios.py::test_ds10_a_bulk_delete_across_two_datasets_is_one_version_each"],"verdict":"exercised"}
 {"basis":"test","id":"DS-11","missing":"","tests":["pytest:security/test_process_scenarios.py::test_ds11_writers_on_two_processes_get_strictly_ordered_versions"],"verdict":"exercised"}
-{"basis":"test","id":"DS-12","missing":"strict xfail: an explicit split named `base` is stored, while the contract text and both catalogs refuse it; the rule is undecided","tests":["pytest:security/test_dataset_scenarios.py::test_ds12_too_many_splits_and_attachments_are_refused","pytest:security/test_dataset_scenarios.py::test_ds12_a_split_named_base_is_refused"],"verdict":"partly"}
+{"basis":"test","id":"DS-12","missing":"","tests":["pytest:security/test_dataset_scenarios.py::test_ds12_too_many_splits_and_attachments_are_refused","pytest:security/test_dataset_scenarios.py::test_ds12_a_split_named_base_is_the_default_split"],"verdict":"exercised"}
 {"basis":"reading","id":"DS-13","missing":"","tests":[],"verdict":"exercised"}
 {"basis":"test","id":"DS-14","missing":"no 24 h clock: the orphan's removal is tested apart, by the sweep's own tests","tests":["pytest:security/test_dataset_scenarios.py::test_ds14_a_write_failing_after_its_attachments_leaves_no_reference"],"verdict":"partly"}
 {"basis":"reading","id":"DS-15","missing":"","tests":[],"verdict":"exercised"}

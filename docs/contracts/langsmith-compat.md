@@ -896,7 +896,9 @@ platform endpoints:
   (`schemas.py › UpsertExamplesResponse`). One request is one new dataset
   version. `use_source_run_io: true` copies the source run's inputs and
   outputs server side; `split` is a string or a list, stored as the example's
-  splits and returned in `metadata.dataset_split`.
+  splits and returned in `metadata.dataset_split`. A write that names none is
+  in the default split `base`, which is also a valid name
+  ([data-model.md 11](data-model.md#11-datasets-examples-and-experiments)).
 
   **Creating an example whose id exists.** Example ids are unique per
   workspace ([data-model.md 2](data-model.md#2-tenancy-keys)). The request is
@@ -973,7 +975,8 @@ API):
   reads nothing). With `id` alone (repeated, at most 1,000), each example
   is read at its own dataset's newest version created at or before
   `as_of`, which must then be a time. `splits` (repeated) keeps examples
-  in any of them, `metadata` (a JSON object) those whose metadata as read,
+  in any of them (`base` selects the default split, whether given or
+  defaulted), `metadata` (a JSON object) those whose metadata as read,
   `dataset_split` included, holds every key with an equal value (a list
   matches when it holds the listed items); `limit` 1 to 100 (else 422),
   `offset` at most 1,000,000. Newest first by the example's (`created_at`, `id`);
@@ -1013,6 +1016,15 @@ P2: `POST /v1/platform/examples/multipart` (upsert),
 `GET /datasets/{id}/versions/diff`, `GET|PUT /datasets/{id}/splits`,
 `POST /datasets/upload` (CSV), dataset sharing and `/public/...` endpoints,
 `GET /datasets/{id}/openai_ft`.
+
+`PUT /datasets/{id}/splits`, when built: adding an example whose only split is
+`base` replaces `base`, as `split` on an update does; adding any other example
+appends the split, and adding to `base` appends `base`. Removing an example's
+last split leaves it in `base`, so removing `base` from an example only in
+`base` changes nothing and succeeds. The handler writes `base` itself, because
+the column refuses an empty list. Since a given and a defaulted `base` are one
+state, an example that named only `base` also leaves it when added elsewhere;
+adding it to `base` afterwards keeps both.
 
 `create_example_from_run` reads the run (`GET /runs/{id}`) and creates the
 example client side, so it needs no endpoint of its own.

@@ -1072,7 +1072,7 @@ paths:
         - $ref: '#/components/parameters/AsOfTime'
         - name: split
           in: query
-          description: Only examples in these splits.
+          description: Only examples in these splits (`base` is the default split).
           schema:
             type: array
             items:
@@ -4181,7 +4181,7 @@ components:
         splits:
           type: array
           readOnly: true
-          description: The split names of the examples at the latest version, sorted (`base` when an example has no other split). For split filters and experiment creation.
+          description: The split names of the examples at the latest version, sorted (`base` for an example with no other split, or one that names it). For split filters and experiment creation.
           items:
             type: string
         experiment_count:

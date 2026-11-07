@@ -578,6 +578,21 @@ mod tests {
         let mut metadata = map(&json!({"dataset_split": 3}));
         assert!(resolve_splits(None, Some(&mut metadata)).is_err());
         assert!(resolve_splits(Some(vec![String::new()]), None).is_err());
+
+        // An empty list is a value: it leaves `base`, and an empty `split`
+        // still wins over the metadata, whose key goes either way.
+        let mut metadata = map(&json!({"dataset_split": ["train"]}));
+        assert_eq!(
+            resolve_splits(Some(Vec::new()), Some(&mut metadata)).unwrap(),
+            Some(vec!["base".to_owned()])
+        );
+        assert!(metadata.is_empty());
+        let mut metadata = map(&json!({"dataset_split": []}));
+        assert_eq!(
+            resolve_splits(None, Some(&mut metadata)).unwrap(),
+            Some(vec!["base".to_owned()])
+        );
+        assert!(metadata.is_empty());
     }
 
     #[test]

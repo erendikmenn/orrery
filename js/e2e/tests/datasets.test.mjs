@@ -86,6 +86,11 @@ test("datasets and examples round-trip through multipart", { skip }, async () =>
     byTest.map((e) => e.id),
     [second.id],
   );
+  const byDefault = await collect(client.listExamples({ datasetId: dataset.id, splits: ["base"] }));
+  assert.deepEqual(
+    byDefault.map((e) => e.id),
+    [third.id],
+  );
   const byMetadata = await collect(
     client.listExamples({ datasetId: dataset.id, metadata: { n: 3 } }),
   );

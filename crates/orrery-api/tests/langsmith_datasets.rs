@@ -710,6 +710,7 @@ async fn examples_are_written_by_multipart_and_read_as_of_versions() {
             1,
         ),
         (format!("dataset={dataset}&splits=dev&splits=test"), 2),
+        (format!("dataset={dataset}&splits=base"), 2),
         (
             format!("dataset={dataset}&metadata={}", urlencode(r#"{"k":"new"}"#)),
             1,
@@ -835,6 +836,93 @@ async fn examples_are_written_by_multipart_and_read_as_of_versions() {
         .ok(Method::GET, &format!("/datasets/{dataset}"), None)
         .await;
     assert_eq!(dataset_now["example_count"], 1);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn base_is_the_default_split_and_an_ordinary_name() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let c = Client {
+        router: &router,
+        key: &f.key,
+    };
+    let dataset = c
+        .ok(Method::POST, "/datasets", Some(&json!({"name": "base"})))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (implicit, explicit, both) = (
+        ExampleId::new_v7(),
+        ExampleId::new_v7(),
+        ExampleId::new_v7(),
+    );
+    let created = c
+        .examples(
+            Method::POST,
+            &dataset,
+            Body64::new()
+                .json(&implicit.to_string(), &json!({}))
+                .json(&format!("{implicit}.inputs"), &json!({}))
+                .json(&explicit.to_string(), &json!({"split": "base"}))
+                .json(&format!("{explicit}.inputs"), &json!({}))
+                .json(&both.to_string(), &json!({"split": ["train", "base"]}))
+                .json(&format!("{both}.inputs"), &json!({})),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let as_of = created.body["as_of"].as_str().unwrap().to_owned();
+    let splits_of = async |id: ExampleId| {
+        c.ok(Method::GET, &format!("/examples/{id}"), None).await["metadata"]["dataset_split"]
+            .clone()
+    };
+    assert_eq!(splits_of(implicit).await, json!(["base"]));
+    assert_eq!(splits_of(explicit).await, json!(["base"]));
+    assert_eq!(splits_of(both).await, json!(["train", "base"]));
+    let in_base = c
+        .ok(
+            Method::GET,
+            &format!("/examples?dataset={dataset}&splits=base"),
+            None,
+        )
+        .await;
+    assert_eq!(in_base.as_array().unwrap().len(), 3);
+
+    let update = async |id: ExampleId, main: Value| {
+        let answer = c
+            .examples(
+                Method::PATCH,
+                &dataset,
+                Body64::new().json(&id.to_string(), &main),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    };
+    // An empty `split` leaves the example in `base`, over the metadata too.
+    update(
+        both,
+        json!({"split": [], "metadata": {"dataset_split": ["train"], "k": 1}}),
+    )
+    .await;
+    let read = c.ok(Method::GET, &format!("/examples/{both}"), None).await;
+    assert_eq!(read["metadata"], json!({"k": 1, "dataset_split": ["base"]}));
+
+    // Writing a current read back keeps the splits; a stale one restores
+    // the list it holds.
+    update(both, json!({"metadata": read["metadata"]})).await;
+    assert_eq!(splits_of(both).await, json!(["base"]));
+    let old = c
+        .ok(
+            Method::GET,
+            &format!("/examples/{both}?as_of={}", urlencode(&as_of)),
+            None,
+        )
+        .await;
+    assert_eq!(old["metadata"]["dataset_split"], json!(["train", "base"]));
+    update(both, json!({"metadata": old["metadata"]})).await;
+    assert_eq!(splits_of(both).await, json!(["train", "base"]));
     f.drop().await;
 }
 

@@ -154,20 +154,24 @@ def test_ds12_too_many_splits_and_attachments_are_refused(stack: Stack) -> None:
     assert before == stack.snapshot()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DS-12 finding, expires 2027-06-01: data-model.md says of split names 'none is `base`' "
-    "and both catalogs read that as a refusal; the product stores an explicit `base`",
-)
-def test_ds12_a_split_named_base_is_refused(stack: Stack) -> None:
+def test_ds12_a_split_named_base_is_the_default_split(stack: Stack) -> None:
     tenant = stack.tenants[0]
-    path = f"/api/v1/datasets/{new_dataset(stack, tenant)}/examples"
-    before = stack.snapshot()
-    answer = stack.request(
+    dataset = new_dataset(stack, tenant)
+    path = f"/api/v1/datasets/{dataset}/examples"
+    named = stack.request(
         tenant, "POST", path, body={"examples": [{"inputs": {}, "splits": ["base"]}]}
     )
-    assert answer.status_code == 400
-    assert before == stack.snapshot()
+    assert named.status_code == 201, named.text[:200]
+    defaulted = stack.request(tenant, "POST", path, body={"examples": [{"inputs": {}}]})
+    assert defaulted.status_code == 201, defaulted.text[:200]
+    listed = stack.request(tenant, "GET", path + "?split=base")
+    assert listed.status_code == 200
+    assert {item["id"] for item in listed.json()["items"]} == {
+        *named.json()["example_ids"],
+        *defaulted.json()["example_ids"],
+    }
+    assert [item["splits"] for item in listed.json()["items"]] == [["base"], ["base"]]
+    assert stack.request(tenant, "GET", f"/api/v1/datasets/{dataset}").json()["splits"] == ["base"]
 
 
 def test_ds14_a_write_failing_after_its_attachments_leaves_no_reference(stack: Stack) -> None:

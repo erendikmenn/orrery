@@ -57,6 +57,7 @@ The contracts, ADRs and implementation records supersede that baseline text.
 | 27 | D6 / IO G3 / oracle G3 | DONE (`0d4ed18`) — UTF-8 byte index limits and full-extra fidelity |
 | 28 | D6 / IO G8 / oracle G8 | DONE (`44bef3d`, `b76ba8e`) — Unicode scalar previews across producers, comment preview unit |
 | 29 | C3 | DONE (`f1b79ab`) — optional workspace header matrix |
+| 31 | DS-12 | DONE (`16da398`, `031ec2b`) — `base` is the default split and an ordinary name; native empty-list refusal; `dataset_split` in the metadata filter |
 
 D6 is DONE through its seven rows; it is not a separate behavior change.
 The additional campaign findings are closed by:
@@ -975,6 +976,18 @@ the turn rule and the counts. A rule's default filter stays `is_root = true`.
 **AC:** MRG-041, MRG-042, MRG-043, QRY-047, QRY-048, STA-011, THR-001, THR-009,
 THR-010.
 
+## 31. Decision DS-12 (2026-11-07)
+
+`base` is the default split and an ordinary name; a given and a defaulted `base`
+are one state. 'none is `base`' meant that naming none gives `base`; it was never
+a ban. Basis: reads always return `dataset_split` and writes accept it, so a read's
+`["base"]` must be writable; neither SDK reserves the name; experiments must select
+the default split. Consequences: `/api/v1` refuses an empty
+`metadata.dataset_split`, the metadata filter sees `dataset_split`, and
+`PUT /datasets/{id}/splits` follows the rule in
+[langsmith-compat 7.2](../contracts/langsmith-compat.md#72-examples). This is an
+orrery decision, not LangSmith parity evidence.
+
 ## Decision index and review gates
 
 | Source gap | Entry |
@@ -995,6 +1008,7 @@ THR-010.
 | Oracle L1/L2 | 23 / 22 and 24 |
 | Coverage C1/C2/C3 | 13 / 10 / 29 |
 | RL-015 | 30 |
+| DS-12 | 31 |
 
 Approval should identify the chosen option, exact contract amendment and any
 version/migration boundary. A change to canonical bytes, sample membership,

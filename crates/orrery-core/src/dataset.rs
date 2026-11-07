@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ValidationError;
 use crate::time::Timestamp;
 
-/// The split of an example that names none.
+/// The split of an example that names none; a write may also name it.
 pub const DEFAULT_SPLIT: &str = "base";
 /// The longest split name.
 pub const MAX_SPLIT_BYTES: usize = 256;
@@ -217,6 +217,15 @@ mod tests {
             ["train", "test"]
         );
         assert_eq!(normalize_splits("split", Vec::new()).unwrap(), ["base"]);
+        // `base` is an ordinary name, alone or with others.
+        assert_eq!(
+            normalize_splits("split", strings(&["base"])).unwrap(),
+            ["base"]
+        );
+        assert_eq!(
+            normalize_splits("split", strings(&["train", "base"])).unwrap(),
+            ["train", "base"]
+        );
         for bad in [
             vec![String::new()],
             strings(&["a\0b"]),

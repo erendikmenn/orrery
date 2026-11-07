@@ -1895,6 +1895,17 @@ async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
         )
         .await;
     assert_eq!(old["items"].as_array().unwrap().len(), 1);
+    // `base` selects an example that named no split.
+    let default = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/datasets/{dataset}/examples?version=1&split=base"),
+            None,
+        )
+        .await;
+    assert_eq!(default["items"][0]["id"], json!(b));
+    assert_eq!(default["items"].as_array().unwrap().len(), 1);
     for (query, status) in [
         ("tag=nope", StatusCode::NOT_FOUND),
         ("tag=a&version=1", StatusCode::BAD_REQUEST),

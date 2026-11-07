@@ -1151,12 +1151,24 @@ experiment (as in LangSmith, which locates runs by the same fields).
   reopen of a deleted example of the same dataset on the same row).
   `created_at` is the client's (LangSmith sends one) or the version's
   time, and never changes, also not on a reopen.
-- **Splits:** 1 to 64 names of 1 to 256 bytes without control characters,
-  in the order given, duplicates dropped; none is `base`. They are
-  returned to the SDKs as `metadata.dataset_split` (always a list); a
-  client's `metadata.dataset_split` (a string or a list) is the example's
-  splits when the write names no `split`, and is never stored as
-  metadata.
+- **Splits:** an example belongs to 1 to 64 distinct splits, each named by
+  1 to 256 bytes without control characters, in the order given, duplicates
+  dropped before counting. `base` is the default split: an example left with
+  no other split is in it. It is also an ordinary name a write may give,
+  alone or with others. The store does not record whether `base` was given
+  or defaulted, so reads, split filters and experiments treat both alike.
+  A write's splits are its `split` (`splits` on `/api/v1`), else its
+  `metadata.dataset_split` (a string or a list, never stored as metadata),
+  and they replace the example's splits. A write with neither is in `base`
+  on a create and keeps the splits on an update; a `null` counts as absent,
+  except that a `/api/v1` PATCH refuses `splits: null`. An empty list is a
+  value, not an absence. On the LangSmith surface it leaves the example in
+  `base`, and an empty `split` still wins over `metadata.dataset_split`.
+  `/api/v1` answers **400** for an empty `splits`, and for an empty
+  `metadata.dataset_split` without `splits`. Splits are returned to the SDKs
+  as `metadata.dataset_split` (always a list), so writing that key back sets
+  the splits: a current read's list keeps them, and a stale one (an `as_of`
+  read, or a read before another write) restores the list it holds.
 - **Attachments:** name (1 to 1,024 bytes without control characters,
   periods allowed) → content type (at most 255 bytes), size, BLAKE3 and
   blob key; at most 100 per example (a write that would leave more is
