@@ -17,9 +17,9 @@ def main() -> None:
                 "prompt_tokens": 84,
                 "completion_tokens": 15,
                 "total_tokens": 99,
-                "prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 0},
+                "prompt_tokens_details": {"cached_tokens": 16, "audio_tokens": 0},
                 "completion_tokens_details": {
-                    "reasoning_tokens": 0,
+                    "reasoning_tokens": 4,
                     "audio_tokens": 0,
                     "accepted_prediction_tokens": 0,
                     "rejected_prediction_tokens": 0,
@@ -35,8 +35,13 @@ def main() -> None:
     )
     usage = model._map_usage(response)
     assert (usage.input_tokens, usage.output_tokens) == (84, 15)
-    assert usage.opentelemetry_attributes()["gen_ai.usage.input_tokens"] == 84
-    assert usage.opentelemetry_attributes()["gen_ai.usage.output_tokens"] == 15
+    assert usage.cache_read_tokens == 16
+    assert usage.details["reasoning_tokens"] == 4
+    attributes = usage.opentelemetry_attributes()
+    assert attributes["gen_ai.usage.input_tokens"] == 84
+    assert attributes["gen_ai.usage.output_tokens"] == 15
+    assert attributes["gen_ai.usage.cache_read.input_tokens"] == 16
+    assert attributes["gen_ai.usage.details.reasoning_tokens"] == 4
 
 
 if __name__ == "__main__":

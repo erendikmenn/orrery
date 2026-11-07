@@ -39,6 +39,15 @@ socket connections are guarded to permit loopback only; OpenAI Agents' default
 cloud trace processors are replaced. This is verification of well-behaved SDK
 exporters, not an OS sandbox for hostile programs or subprocesses.
 
+## Stub provider
+
+`just e2e` starts the unchanged `pydantic-ai` app as the lab does and reconciles
+it against the running orrery, with no provider key. Its provider is
+[`stub_provider.py`](orrery_lab/stub_provider.py), a loopback server scripted as
+a tool call, a `final_result` the output type refuses, then a valid one, with
+real-shaped usage. This proves the trace path and the validation retry. It says
+nothing about a real provider, so it never counts toward admission.
+
 ## Applications and independent checks
 
 Each cycle rotates through synthetic orders 42, 43 and 44, with known statuses
