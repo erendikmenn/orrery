@@ -19,7 +19,9 @@ attachments; SDK `evaluate()` experiments and comparison; native chat-target
 experiments; LLM and sandboxed code evaluators with online rules; and annotation
 queues with rubrics, reservations and human feedback. The Postgres job queue,
 worker API, encrypted provider credentials and LLM proxy support these workflows.
-The React UI is still a scaffold; use the APIs and SDKs described below.
+The React UI has its shell, sign-in and the traces table, served by the binary at
+`/` once `pnpm --dir ui build` has run; [docs/ui.md](docs/ui.md) says what is built.
+For everything else, use the APIs and SDKs described below.
 
 ## Stack at a glance
 
@@ -30,7 +32,7 @@ The React UI is still a scaffold; use the APIs and SDKs described below.
 | Metadata and job queue | Postgres |
 | Blob store | `object_store` (local filesystem, or S3 and S3-compatible services) |
 | Eval workers | Python 3.12 + uv |
-| UI | React 19 + TypeScript + Vite, TanStack Router/Query, Tailwind CSS v4 |
+| UI | React 19 + TypeScript + Vite, TanStack Router/Query/Table/Virtual, Tailwind CSS v4 |
 
 ## Repository layout
 

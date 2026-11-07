@@ -4,7 +4,7 @@
 > 2026-10-29. Milestones 2a and 2b implement tracing, feedback, versioned
 > datasets and examples, SDK and native experiments, evaluators and rules,
 > annotation queues, the job queue, worker API and Python worker. The UI
-> remains a scaffold ([implementation status](#implementation-status)).
+> is being built ([implementation status](#implementation-status)).
 > This document describes the implementation and the constraints every
 > change must respect. Decisions are recorded under `docs/adr/`
 > ([ADR 0001](adr/0001-record-architecture-decisions.md)); unresolved
@@ -1720,7 +1720,7 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Rust unit | Parsers (LangSmith JSON and multipart, OTLP protobuf and JSON), normalization rules, merge semantics (including property tests that permute event order), filter AST, crypto envelope, queue state machine | `just test`, CI `check` |
 | Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical runs and feedback from requests of both protocols and feedback changes of both APIs (built; project tombstones join the test with that feature) | `just test-integration` (`scripts/test-integration.sh`; tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
 | Python unit | The worker's settings, API client, LLM adapter, lease loop (against a fake orrery on `httpx.MockTransport`: completion, failures, lost leases, shutdown, backoff, logs without secrets) and registry; schema validation and the code-evaluator subprocess with their job kinds | `just test` |
-| UI | vitest component and hook tests (planned with the UI; today the scaffold's) | `just test` |
+| UI | vitest component tests of whole screens against a fetch typed by the contract | `just test` |
 | End-to-end | A freshly built `orrery --role all` supervising the real `orrery-worker`, and a second process with API keys on the same stores; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` and `aevaluate()` with a client-side LLM judge; with an orrery-side judge), native runner experiments, authenticated attachment evaluation and annotation reviews through both SDKs; and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); a provider credential stored through the API whose connection test runs as a job leased by the worker, through the LLM proxy, with its usage recorded and its token bucket corrected; real LLM calls through the shared provider chain | `just e2e`, CI `e2e` |
 
 - LLM tests must use the ordered OpenAI → Anthropic → OpenRouter provider

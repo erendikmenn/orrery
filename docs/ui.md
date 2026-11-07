@@ -1,10 +1,9 @@
 # orrery UI plan
 
-**Status: a plan, partly built.** The repository holds a Vite scaffold with one
-placeholder route, and the binary serves nothing at `/`
-([architecture, implementation status](architecture.md#implementation-status)).
-Everything below is work to do unless this table says it is built. As each part
-lands, its commit updates this table and the architecture status table.
+**Status: a plan, partly built.** Everything below is work to do unless this table
+says it is built. As each part lands, its commit updates this table and the
+[architecture status table](architecture.md#implementation-status). A route whose
+screen is still to come exists, and says so.
 
 | Part | Status |
 | --- | --- |
