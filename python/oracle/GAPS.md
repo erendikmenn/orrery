@@ -24,6 +24,7 @@ No production source or tests were consulted.
 | L2 threads | RESOLVED — oracle L2, §24 | Maximum known end among selected root turns. |
 | IO G4 | RESOLVED — D6 / IO G4, §21 | Portable bottom-8,192 SHA-256 sampling is accepted. Exact predictions above 8,192 remain explicitly unsupported here, as the decision permits until implementation. |
 | IO G5 | RESOLVED — D6 / IO G5, §20 | SHA-256 of ASCII domain plus raw rule/run UUID bytes; first eight digest bytes big-endian, binary64 division by 2^64, strict comparison. |
+| RL-015 | OPEN — ADR 0031, §30 | Traces without a root are not modeled yet: the oracle knows neither the head, `root_state`, the rootless turn rule nor the rootless counts. |
 | IO G7 | RESOLVED — D6 / IO G7, §25 | ASCII letters/digits and all non-ASCII scalars form tokens; ASCII punctuation delimits. Search coverage remains limited to the existing live adapter. |
 
 The other accepted decisions govern HTTP authorization, dependency deletion, job

@@ -1257,6 +1257,11 @@ reads included, is served by the processes that run ingest (`all`,
 `ingest`); in other processes those routes, like every unimplemented
 path under `/langsmith`, answer 501.
 
+`is_root` is the stored fact. A rootless trace is not listed by `is_root:
+true` and not counted in session stats; read it by `trace`, or through
+orrery's `POST /api/v1/traces/query`. /api/v1 `rootless_*` counts have no
+LangSmith field.
+
 ### 9.1 Token and cost rollups
 
 **LangSmith's semantics, as established.** The SDK schemas give a run

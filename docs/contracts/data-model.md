@@ -447,7 +447,9 @@ last-writer-wins). The merge key is compared lexicographically:
   Correctness never depends on duplicate detection.
 - **Out-of-order across requests and processes:** no buffering; children may
   precede parents, and the trace view shows them under a placeholder until
-  the parent arrives (or forever, if its process crashed).
+  the parent arrives (or forever, if its process crashed). A trace may
+  therefore have no root for part or all of its life
+  ([5.7](#57-traces-without-a-root)).
 
 ### 5.5 Derived fields
 
@@ -538,6 +540,65 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
 - Engine independence: these semantics are defined here and in
   `orrery-core`; another engine must pass the same conformance tests.
 
+### 5.7 Traces without a root
+
+A trace is **rootless** when none of its selected runs has `is_root`, over the
+whole trace in the workspace (every project, every start time). This is
+ordinary. An OTLP exporter sends a span when it ends, so a trace is rootless
+from its first delivered child until its root is delivered. It stays rootless
+if the root is never delivered: the process died, the exporter lost the span,
+or the parent runs in a process that does not export here.
+
+Orrery never invents a root. `parent_run_id`, `is_root`, stored events and the
+archive do not change, and no synthetic run or event is written. Every run read
+returns the same values for a run whether or not its trace has a root.
+
+Each trace has one **head**. With a root, it is the first root in sibling order
+([6](#6-dotted_order)). Without one, it is the first run in sibling order whose
+parent is not stored, or the trace's first run when every parent is stored (a
+cycle). A placeholder is never a head. A head locates and names a trace. Unless
+it is a root, it is not the trace's input, output or outcome.
+
+`POST /api/v1/traces/query` returns one `TraceSummary` per trace, under its
+head's project and `start_time`:
+
+- `status`, `end_time`, `latency_ms`, `inputs_preview` and `outputs_preview` are
+  the head's when it is a root, and null for a rootless trace. Null means
+  unknown: a rootless trace never reads as `success`.
+- `run_count`, `error_run_count`, `first_token_time`, `last_received_at`,
+  `total_tokens` and `total_cost` cover every selected run of the trace, with
+  the totals a root returns
+  ([langsmith-compat.md 9.1](langsmith-compat.md#91-token-and-cost-rollups)).
+- `filter` and `search` match a trace when any of its runs in the query's
+  projects and time range matches.
+
+`root_state` is `present` when the trace has a root; else `awaiting` while the
+greatest `last_received_at` over the whole trace is less than 1 hour old; else
+`absent`. Server receive time decides, and a capped tree is never the source. A
+later event returns `absent` to `awaiting`, and a root makes it `present`.
+`absent` says only that no root has arrived. It does not say that an agent
+stopped or failed, and it changes no run's `status`.
+
+`remote_parent` is true when the trace has no root and every run whose parent
+is not stored carries OTLP `flags` with both 0x100 and 0x200: each such parent
+runs in another process. False does not prove a parent is local, since a
+producer may omit the flags.
+
+A root's arrival can change a trace's head, and with it the trace's project,
+start time, stats bucket and position in a page. Lists and counts must not
+assume otherwise.
+
+Project stats keep `run_count`, `error_count`, `error_rate` and the quantiles as
+they are. A rootless trace is never counted there under `root_only`.
+`rootless_trace_count` counts rootless traces by their head, and
+`rootless_error_trace_count` counts those holding an error run.
+
+Unchanged: `root_only`, the `is_root` filter, experiment root runs
+([11](#11-datasets-examples-and-experiments)), every LangSmith-compatible read,
+and a rule's default filter. That default stays `is_root = true`, because a
+head's payload is a child's and a judge would score the wrong input and output.
+An explicit rule filter reaches any ended run, as before.
+
 ## 6. `dotted_order`
 
 - LangSmith runs: stored as sent after validation
@@ -568,10 +629,20 @@ newest open turn does not erase known history. This field never declares the
 thread complete; future thread liveness requires a separate field. Thread
 detail summarizes all turns; pagination of the turns does not clip its summary.
 
-- A **thread** is the set of **root runs of one project that share a
-  `thread_id`**. No separate table: the threads view groups `runs_merged`
-  rows with `is_root AND thread_id IS NOT NULL` (first and last activity,
-  turn count, tokens, cost, errors, feedback).
+- A **thread** is the set of **turns** of one project that share a
+  `thread_id`. A turn is a root run, or the head of a rootless trace. A
+  rootless trace's thread id is that of its first run, in sibling order, that
+  has one, and its turn belongs to its head's project. A child run of a trace
+  with a root never forms a turn. No separate table: the threads view groups
+  `runs_merged` rows.
+- `turn_count`, `first_start_time`, `last_start_time`, `total_tokens` and
+  `total_cost` cover every turn; a rootless turn adds its whole trace's totals.
+  `rootless_turn_count` counts rootless turns. `error_count`, `last_end_time`,
+  `first_inputs_preview` and `last_outputs_preview` cover root turns only;
+  `rootless_error_turn_count` counts rootless turns holding an error run. A
+  turn can appear or vanish when a root lands, if the producer sets the thread
+  id on only one side. Feedback on a head stays on that run, so it leaves the
+  thread's turn feedback when a root takes over.
 - `thread_id` is derived per event from the first present of:
   - LangSmith `extra.metadata.thread_id`, `extra.metadata.session_id`,
     `extra.metadata.conversation_id` (LangSmith's thread keys; the SDK

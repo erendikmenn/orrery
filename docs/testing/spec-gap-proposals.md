@@ -948,6 +948,33 @@ optional. ADR **no**. Code: retain auth behavior; no generated-type change neede
 foreign/malformed header in both modes and SDK surfaces. Oracle: distinguish
 omission from an invalid supplied value. **AC:** TEN-009, TEN-011, TEN-013.
 
+## 30. RL-015 — Traces whose root never arrives
+
+**Contract.** Data model 5.4 says children may precede parents, forever if a
+process crashed, and 6 forbids a synthetic parent. No section said what a trace
+without a root is, so a per-trace view had no rule for it.
+
+**Today.** `is_root` is `parent_run_id IS NULL`, and `root_only`, stats and threads
+filter on it, so a killed agent and every live OTel agent stay out of them. The
+real-model ledgers hold 83 rootless traces under `field` and 104 under
+`field-linux`, and a head would read `success` in all of them while four hold an
+error run.
+
+**Options / recommendation.** Document only; redefine `is_root`; write a synthetic
+root; list the placeholder; a head inside run reads; a run-level scope; or a
+separate trace read. Recommend the **separate trace read**, without an `external`
+state: `POST /api/v1/traces/query` returns `TraceSummary` with null outcome fields
+for a rootless trace, `root_state` (`present`, `awaiting`, `absent`) and a separate
+`remote_parent` that needs every top run to be remote.
+
+**Decision effect.** New data model 5.7, amended 5.4 and 7, langsmith-compat 9 and
+architecture 16.1. ADR **yes**: [0031](../adr/0031-traces-without-a-root.md). Code:
+trace read, thread turns and stats counts; no migration, event, archive or mapping
+change. Tests: real ClickHouse and HTTP; the oracle models the head, `root_state`,
+the turn rule and the counts. A rule's default filter stays `is_root = true`.
+**AC:** MRG-041, MRG-042, MRG-043, QRY-047, QRY-048, STA-011, THR-001, THR-009,
+THR-010.
+
 ## Decision index and review gates
 
 | Source gap | Entry |
@@ -967,6 +994,7 @@ omission from an invalid supplied value. **AC:** TEN-009, TEN-011, TEN-013.
 | Oracle O1/O2/O3/O4/O5/O6/O7 | 18 / 6 / 19 / 9 / 7 / 26 / 8 |
 | Oracle L1/L2 | 23 / 22 and 24 |
 | Coverage C1/C2/C3 | 13 / 10 / 29 |
+| RL-015 | 30 |
 
 Approval should identify the chosen option, exact contract amendment and any
 version/migration boundary. A change to canonical bytes, sample membership,
