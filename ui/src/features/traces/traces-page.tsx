@@ -320,7 +320,10 @@ export function TracesPage() {
       ) : null}
       {runs.isError && hasRows ? (
         <div className="pt-2">
-          <StaleNote error={runs.error} onRetry={() => runs.refetch()} />
+          <StaleNote
+            error={runs.error}
+            onRetry={() => (runs.isFetchNextPageError ? runs.fetchNextPage() : runs.refetch())}
+          />
         </div>
       ) : null}
       {hasRows ? (
@@ -336,7 +339,7 @@ export function TracesPage() {
           rowHasAttention={rowHasAttention}
           hasMore={runs.hasNextPage}
           loadingMore={runs.isFetchingNextPage}
-          onLoadMore={runs.fetchNextPage}
+          onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
           listKey={listKey}
         />
       ) : runs.isPending ? (

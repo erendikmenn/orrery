@@ -606,6 +606,36 @@ describe("large data", () => {
     expect(second?.time_range).toEqual(first?.time_range);
   });
 
+  it("stops asking when a next page fails, until asked to try again", async () => {
+    const items = Array.from({ length: 50 }, () => run());
+    let failing = true;
+    const { api } = renderApp(
+      TRACES,
+      routes(async (request) => {
+        if (!(request.body as RunQuery).cursor) {
+          return page(items, "next");
+        }
+        // A real network takes a moment, which is what lets the table see it loading.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return failing ? new ApiFailure(500, "internal", "the read failed") : page([run()]);
+      }),
+    );
+    await table();
+    await scrollToEnd();
+    const nextPages = () => queries(api).filter((body) => body.cursor === "next");
+
+    await screen.findByText(/may be out of date/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(nextPages()).toHaveLength(1);
+    expect(screen.getByText(/loaded/).textContent).toBe("50 loaded, more to load");
+
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.getByText(/loaded/).textContent).toBe("51 loaded"));
+    expect(nextPages()).toHaveLength(2);
+  });
+
   it("renders only the rows in view", async () => {
     renderApp(TRACES, routes(paged(1)));
 
