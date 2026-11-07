@@ -20,10 +20,11 @@ use axum::body::Body;
 use axum::extract::FromRef;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
-use orrery_api::auth::LangSmithApi;
-use orrery_api::{AuthConfig, AuthMode, Authenticator, Principal, Tenant};
+use orrery_api::auth::{LangSmithApi, OrreryApi};
+use orrery_api::{AuthConfig, AuthError, AuthMode, Authenticator, Principal, Tenant};
 use orrery_core::api_key::ApiKey;
 use orrery_core::time::Timestamp;
+use orrery_core::worker_token::WorkerToken;
 use orrery_meta::testing::TestDatabase;
 use orrery_meta::{LocalTenant, Workspace};
 use serde_json::{Value, json};
@@ -493,6 +494,124 @@ async fn a_used_key_records_its_last_use() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(last_used.is_some());
+
+    f.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_used_worker_token_records_its_last_use() {
+    let f = fixture().await;
+    let tokens = f.db.meta.worker_tokens();
+    let created = tokens.create("fleet").await.unwrap();
+    let auth = Authenticator::new(f.db.meta.clone(), AuthMode::ApiKey, AuthConfig::default());
+    auth.authenticate_worker(Some(created.token.expose()))
+        .await
+        .unwrap();
+    // The write happens in the background.
+    let mut last_used = None;
+    for _ in 0..50 {
+        last_used = tokens.list().await.unwrap()[0].last_used_at;
+        if last_used.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(last_used.is_some());
+
+    f.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn forgetting_all_records_refuses_what_was_revoked_elsewhere() {
+    let f = fixture().await;
+    #[allow(clippy::disallowed_methods)]
+    let scope = f.a.scope();
+    let token = f.db.meta.worker_tokens().create("fleet").await.unwrap();
+    // Long enough that only forgetting can end a cached record here.
+    let config = AuthConfig {
+        key_cache_ttl: Duration::from_secs(3_600),
+        ..AuthConfig::default()
+    };
+    let auth = Authenticator::new(f.db.meta.clone(), AuthMode::ApiKey, config);
+    let use_key = || auth.authenticate::<OrreryApi>(Some(&f.key_a), None);
+    let use_token = || auth.authenticate_worker(Some(token.token.expose()));
+    use_key().await.unwrap();
+    use_token().await.unwrap();
+
+    let key_id = f.db.meta.api_keys().list(&scope).await.unwrap()[0].id;
+    let keys = f.db.meta.api_keys();
+    keys.revoke(&scope, key_id).await.unwrap().unwrap();
+    let tokens = f.db.meta.worker_tokens();
+    tokens.revoke(token.record.id).await.unwrap().unwrap();
+    assert!(use_key().await.is_ok(), "the cached record was in use");
+    assert!(use_token().await.is_ok(), "the cached record was in use");
+
+    auth.forget_all();
+    assert_eq!(use_key().await.unwrap_err(), AuthError::RevokedKey);
+    assert_eq!(
+        use_token().await.unwrap_err(),
+        AuthError::InvalidWorkerToken
+    );
+
+    f.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn worker_tokens_and_job_keys_are_refused_by_name_outside_their_routes() {
+    let f = fixture().await;
+    let router = router(Authenticator::new(
+        f.db.meta.clone(),
+        AuthMode::ApiKey,
+        uncached(),
+    ));
+    let (status, body) = send(&router, "/api/v1/whoami", &[("x-api-key", "orrw_x")]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        body["error"]["message"],
+        "worker tokens are accepted only by the worker API"
+    );
+    let (status, body) = send(&router, "/api/v1/whoami", &[("x-api-key", "orrj_x")]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body["error"]["message"],
+        "a job key cannot use this endpoint"
+    );
+
+    f.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn local_mode_reads_nothing_for_its_own_default_workspace() {
+    let f = fixture().await;
+    let meta = f.db.meta.clone();
+    let auth = Authenticator::new(
+        meta.clone(),
+        AuthMode::Local {
+            organization_id: f.a.organization_id,
+            workspace_id: f.a.id,
+        },
+        uncached(),
+    );
+    meta.close().await;
+    let header = f.a.id.to_string();
+    let tenant = auth.authenticate::<OrreryApi>(None, Some(&header)).await;
+    assert_eq!(tenant.unwrap().workspace_id(), f.a.id);
+
+    f.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_authenticator_prints_its_mode_and_no_credentials() {
+    let f = fixture().await;
+    let token = WorkerToken::generate().unwrap();
+    let auth = Authenticator::new(f.db.meta.clone(), AuthMode::ApiKey, AuthConfig::default())
+        .with_local_worker_token(&token);
+    assert_eq!(format!("{auth:?}"), "Authenticator { mode: ApiKey, .. }");
 
     f.db.drop().await;
 }
