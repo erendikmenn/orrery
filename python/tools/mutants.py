@@ -42,6 +42,8 @@ ROOT = Path(__file__).resolve().parents[2]
 GROUPS_FILE = ".cargo/mutant-groups.toml"
 CONFIG_FILE = ".cargo/mutants.toml"
 OUTPUT_DIR = ROOT / "target" / "mutants"
+MUTATION_PROJECT = ROOT / "python" / "mutation"
+WORKER = ROOT / "python" / "worker"
 
 # Each job holds a full copy of the tree and its build output (robustness plan
 # 8.1, campaign disk budget).
@@ -55,6 +57,7 @@ BUILD_TASKS = "6"
 TEST_THREADS = "4"
 
 CARGO_TOOL = "cargo-mutants"
+MUTMUT_TOOL = "mutmut"
 # cargo-mutants exit codes for a run that reached the end of its mutants.
 CARGO_FINISHED = (0, 2, 3)
 EXIT_PASSED, EXIT_BELOW_THRESHOLD, EXIT_UNFINISHED = 0, 1, 3
@@ -195,7 +198,7 @@ def validate(root: Path = ROOT) -> list[str]:
         return [f"{GROUPS_FILE}: {error!r}"]
     problems = []
     for group in groups.values():
-        if group.tool != CARGO_TOOL:
+        if group.tool not in (CARGO_TOOL, MUTMUT_TOOL):
             problems.append(f"{group.id}: unknown tool {group.tool}")
         for scope in group.scopes:
             if scope.threshold is not None and not 0 < scope.threshold <= 100:
@@ -248,6 +251,18 @@ def tally_cargo(group: Group, outcomes: Mapping[str, Any]) -> tuple[dict[str, Ta
         if field in ("missed", "timeout"):
             missed.append(f"{field}: {mutant['name']}")
     return {name: Tally(**fields_) for name, fields_ in counts.items()}, sorted(missed)
+
+
+def tally_mutmut(stats: Mapping[str, int]) -> Tally:
+    """A mutant no test reaches, or a suspicious result, is not a kill."""
+    if stats["check_was_interrupted_by_user"]:
+        raise RunError("the mutmut run was interrupted")
+    return Tally(
+        caught=stats["killed"] + stats["segfault"],
+        missed=stats["survived"] + stats["no_tests"] + stats["suspicious"],
+        timeout=stats["timeout"],
+        unviable=stats["skipped"],
+    )
 
 
 def verdicts(group: Group, tallies: Mapping[str, Tally]) -> tuple[list[dict[str, Any]], bool]:
@@ -382,6 +397,34 @@ def mutant_environment(base: Mapping[str, str], scratch: Path) -> dict[str, str]
     return env
 
 
+def stage_worker(stage: Path) -> Path:
+    """Copy the worker so that mutmut can add a level without breaking test paths.
+
+    mutmut runs the tests from a `mutants/` copy, one directory deeper, and
+    tests/test_evaluators.py finds docs/contracts by depth. In this layout
+    worker/mutants/tests resolves `parents[3]` to the stage, which holds docs/.
+    It also keeps mutmut's output out of the source tree.
+    """
+    shutil.rmtree(stage, ignore_errors=True)
+    work = stage / "worker"
+    skip = shutil.ignore_patterns("__pycache__", "*.pyc")
+    for name in ("src", "tests"):
+        shutil.copytree(WORKER / name, work / name, ignore=skip)
+    shutil.copy2(WORKER / "pyproject.toml", work / "pyproject.toml")
+    shutil.copytree(ROOT / "docs" / "contracts", stage / "docs" / "contracts")
+    return work
+
+
+def mutmut_command(*arguments: str) -> list[str]:
+    project = ["uv", "run", "--project", str(MUTATION_PROJECT), "--group", "test", "--locked"]
+    return [*project, "mutmut", *arguments]
+
+
+def uv_environment(base: Mapping[str, str]) -> dict[str, str]:
+    """Without the outer `uv run`'s environment, which is not the mutation project's."""
+    return {key: value for key, value in base.items() if key != "VIRTUAL_ENV"}
+
+
 def git_head() -> str:
     return tool_version(["git", "-C", str(ROOT), "rev-parse", "HEAD"])
 
@@ -422,6 +465,31 @@ def run_cargo_group(
     return code, tallies, missed
 
 
+def run_mutmut_group(
+    group: Group, jobs: int, extra: list[str], output: Path, floor_gib: float
+) -> tuple[int | None, dict[str, Tally], list[str]]:
+    work = stage_worker(output / "stage")
+    env = uv_environment(os.environ)
+    code = supervise(
+        mutmut_command("run", "--max-children", str(jobs), *extra),
+        cwd=work,
+        env=env,
+        log=output / "run.log",
+        floor_gib=floor_gib,
+        free=lambda: free_gib(output),
+    )
+    if code != 0:
+        return code, {}, []
+    subprocess.run(mutmut_command("export-cicd-stats"), cwd=work, env=env, check=True)
+    stats = json.loads((work / "mutants" / "mutmut-cicd-stats.json").read_text())
+    results = subprocess.run(
+        mutmut_command("results"), cwd=work, env=env, check=True, capture_output=True, text=True
+    ).stdout
+    (output / "results.txt").write_text(results)
+    missed = sorted(line.strip() for line in results.splitlines() if line.strip())
+    return code, {group.scopes[-1].name: tally_mutmut(stats)}, missed
+
+
 def output_directory(group: Group, extra: list[str]) -> Path:
     """Extra arguments can narrow a run: it must not replace a group's full result."""
     return OUTPUT_DIR / (f"{group.id}-partial" if extra else group.id)
@@ -436,9 +504,10 @@ def run_group(group: Group, jobs: int, extra: list[str]) -> int:
         return EXIT_UNFINISHED
     (output / "run.log").unlink(missing_ok=True)
     started = time.time()
+    runner = run_cargo_group if group.tool == CARGO_TOOL else run_mutmut_group
     reason = "see log"
     try:
-        code, tallies, missed = run_cargo_group(group, jobs, extra, output, floor_gib)
+        code, tallies, missed = runner(group, jobs, extra, output, floor_gib)
     except RunError as error:
         code, tallies, missed, reason = None, {}, [], str(error)
     else:
@@ -485,8 +554,12 @@ def count_groups(groups: Mapping[str, Group]) -> dict[str, Any]:
             "threshold": group.threshold_label,
             "needs_stack": group.needs_stack,
         }
-        scopes = count_cargo_group(group)
-        row.update(generated=sum(scopes.values()), scopes=scopes)
+        if group.tool == CARGO_TOOL:
+            scopes = count_cargo_group(group)
+            row.update(generated=sum(scopes.values()), scopes=scopes)
+        else:
+            row["generated"] = None
+            row["note"] = "mutmut lists its mutants only by running them"
         rows[group.id] = row
     return rows
 
@@ -530,7 +603,8 @@ def main(argv: list[str]) -> int:
         return 2
     if arguments.command == "needs-stack":
         return 0 if groups[arguments.group].needs_stack else 1
-    missing = rust_tool_problems()
+    wants_rust = arguments.command == "count" or groups[arguments.group].tool == CARGO_TOOL
+    missing = rust_tool_problems() if wants_rust else []
     if missing:
         print("error: pinned tools are missing, run:", *missing, sep="\n  ", file=sys.stderr)
         return 2

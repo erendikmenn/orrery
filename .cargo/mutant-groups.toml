@@ -9,6 +9,7 @@
 #   needs_stack     the run brings up ClickHouse, Postgres and S3 and includes
 #                   the ignored tests. Must be true when a package of the group
 #                   has tests marked `needs containers`.
+#   tool            cargo-mutants (default) or mutmut
 #
 # [[group.scope]] holds files with their own minimum. The rest of the group is
 # scored on its own against mutation_score, so a strict file cannot be averaged
@@ -185,6 +186,15 @@ files = [
   "crates/orrery-core/src/evaluator/*.rs",
   "crates/orrery-core/src/rule.rs",
 ]
+
+[[group]]
+id = "python-worker"
+name = "Python worker"
+tool = "mutmut"
+needs_stack = false
+line_coverage = 90.0
+mutation_score = 80.0
+files = ["python/worker/src/orrery_worker/**/*.py"]
 
 # Reported, not gated: the plan gives this row coverage only.
 [[group]]

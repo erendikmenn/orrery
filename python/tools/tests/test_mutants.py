@@ -81,6 +81,7 @@ def test_thresholds_are_those_of_the_plan() -> None:
         "decoders": {"budget.rs": 90.0, "others": 85.0},
         "filters": {"all": 85.0},
         "scheduler": {"all": 85.0},
+        "python-worker": {"all": 80.0},
         "workspace": {"all": None},
     }
 
@@ -184,6 +185,31 @@ def test_an_unknown_outcome_cannot_be_scored() -> None:
         mutants.tally_cargo(group(), outcomes(outcome("crates/x/src/policy.rs", "Failure")))
 
 
+def mutmut_stats(**overrides: int) -> dict[str, int]:
+    stats = {
+        "killed": 8,
+        "survived": 1,
+        "no_tests": 1,
+        "suspicious": 1,
+        "timeout": 1,
+        "segfault": 0,
+        "skipped": 2,
+        "check_was_interrupted_by_user": 0,
+    }
+    return {**stats, **overrides}
+
+
+def test_a_mutant_no_test_reaches_counts_against_the_score() -> None:
+    tally = mutants.tally_mutmut(mutmut_stats())
+    assert tally == mutants.Tally(caught=8, missed=3, timeout=1, unviable=2)
+    assert tally.viable == 12
+
+
+def test_an_interrupted_mutmut_run_cannot_be_scored() -> None:
+    with pytest.raises(mutants.RunError, match="interrupted"):
+        mutants.tally_mutmut(mutmut_stats(check_was_interrupted_by_user=1))
+
+
 def test_a_stack_group_runs_the_ignored_tests() -> None:
     stack = mutants.cargo_command(group(needs_stack=True), 3, Path("out"), [])
     plain = mutants.cargo_command(group(), 3, Path("out"), ["--shard", "1/4"])
@@ -209,6 +235,14 @@ def test_copies_build_apart_and_on_the_big_disk() -> None:
     env = mutants.mutant_environment({"CARGO_TARGET_DIR": "/shared"}, Path("/big/scratch"))
     assert "CARGO_TARGET_DIR" not in env
     assert env["TMPDIR"] == "/big/scratch"
+
+
+def test_the_stage_keeps_paths_tests_find_by_depth(tmp_path: Path) -> None:
+    work = mutants.stage_worker(tmp_path / "stage")
+    copied = work / "mutants" / "tests" / "test_evaluators.py"
+    assert (copied.parents[3] / "docs" / "contracts" / "evaluator-templates.json").is_file()
+    assert (work / "src" / "orrery_worker" / "runtime.py").is_file()
+    assert (work / "tests" / "test_evaluators.py").is_file()
 
 
 def test_a_run_is_stopped_when_the_disk_fills(tmp_path: Path) -> None:

@@ -18,6 +18,9 @@ cargo install --locked cargo-mutants --version 27.1.0
 cargo install --locked cargo-nextest --version 0.9.148
 ```
 
+mutmut needs no install: `python/mutation` locks it in its own environment
+(ADR 0020 says why it is not in `python/uv.lock`).
+
 ## Files
 
 | File | Holds |
@@ -38,7 +41,8 @@ reports that it is not a gate result.
 `score = caught / (caught + missed + timeout)`, per scope. Unviable mutants,
 which do not build, are outside the score. Only a failing test is a kill. A
 timeout stays in the denominator because under load it can be the machine and
-not the mutant, so it needs a look; `summary.json` lists it.
+not the mutant, so it needs a look; `summary.json` lists it. For mutmut, a mutant
+no test reaches counts as missed.
 
 A file with its own threshold (`policy.rs`, `budget.rs`) is scored apart from
 the rest of its group, so a strict file cannot be averaged away.
@@ -73,3 +77,10 @@ in `exclude_re` in `.cargo/mutants.toml`, directly below a comment that starts
 with `# equivalent:` and says why no test can tell it apart. `just lint`
 rejects an entry with no such comment. Excluding a mutant takes it out of the
 denominator, so read the reason as carefully as a code change.
+
+## The Python worker
+
+mutmut runs from a staging copy in `target/mutants/python-worker/stage`, because
+it runs tests one directory deeper than they sit and `test_evaluators.py` finds
+`docs/contracts` by depth. It runs `python/worker/tests` only; the end-to-end
+suite does not count towards the worker's score.
