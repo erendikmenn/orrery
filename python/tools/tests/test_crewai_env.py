@@ -1,7 +1,9 @@
-"""The offline CrewAI smoke's detectors and verdict, without CrewAI.
+"""The offline CrewAI smoke, without CrewAI.
 
-The crew itself needs the CrewAI environment, so `python/lab/checks/crewai_env.py`
-runs there. Everything that decides pass or fail is tested here.
+The crew itself needs the CrewAI environment, so only a run of
+`python/lab/checks/crewai_env.py` there exercises it. Here the detectors and the
+verdict run directly, `parent` runs against a fake child that leaves a chosen
+record, and `child` runs against stubs of what it imports.
 """
 
 from __future__ import annotations
@@ -265,3 +267,173 @@ def test_the_child_uses_the_lab_switches(tmp_path: Path) -> None:
     assert env["CREWAI_TRACING_ENABLED"] == "false"
     assert env["CREWAI_STORAGE_DIR"] == str(tmp_path / "crewai-storage")
     assert env["HF_HUB_OFFLINE"] == "1"
+
+
+CLEAN_EVENTS = [["resolve", smoke.PROBE_HOST], ["import", smoke.PROBE_MODULE]]
+SUCCESS = "no egress and no excluded import"
+
+
+def clean_report() -> dict[str, Any]:
+    return report(crewai="1.0", instrumentation="2.0", calls=3, spans=7)
+
+
+def fake_child(
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[list[str]],
+    written: dict[str, Any] | None,
+    exit_code: int = 0,
+) -> None:
+    """Make `parent` start a child that leaves this record and exits with this code."""
+    script = path / "fake_child.py"
+    script.write_text(
+        "import json, os, pathlib, sys\n"
+        f"with open(os.environ[{smoke.EVENTS_VARIABLE!r}], 'a') as log:\n"
+        f"    for event in {events!r}:\n"
+        "        log.write(json.dumps(event) + '\\n')\n"
+        f"written = {written!r}\n"
+        "if written is not None:\n"
+        f"    pathlib.Path(os.environ[{smoke.REPORT_VARIABLE!r}]).write_text(json.dumps(written))\n"
+        "print('the child speaks', file=sys.stderr)\n"
+        f"sys.exit({exit_code})\n"
+    )
+    monkeypatch.setattr(smoke, "__file__", str(script))
+
+
+@pytest.mark.usefixtures("isolated_path")
+def test_the_parent_passes_a_clean_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_child(tmp_path, monkeypatch, CLEAN_EVENTS, clean_report())
+    assert smoke.parent() == 0
+    out = capsys.readouterr().out
+    assert out.startswith("crewai-env: crewai 1.0, instrumentation 2.0, answer 'Shipped', ")
+    assert SUCCESS in out
+
+
+@pytest.mark.usefixtures("isolated_path")
+@pytest.mark.parametrize(
+    ("events", "written", "exit_code", "failure"),
+    [
+        (
+            [*CLEAN_EVENTS, *[["resolve", "telemetry.crewai.com"]] * 8],
+            clean_report(),
+            0,
+            "unexpected resolve of telemetry.crewai.com, 8 time(s)",
+        ),
+        (CLEAN_EVENTS, clean_report(), 3, "the child exited with 3"),
+        (CLEAN_EVENTS, None, 0, "the child wrote no report"),
+        ([], clean_report(), 0, "the detector is dead: no resolve event"),
+    ],
+)
+def test_the_parent_fails_on_what_the_child_left(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    events: list[list[str]],
+    written: dict[str, Any] | None,
+    exit_code: int,
+    failure: str,
+) -> None:
+    fake_child(tmp_path, monkeypatch, events, written, exit_code)
+    assert smoke.parent() == 1
+    captured = capsys.readouterr()
+    assert f"crewai-env: {failure}" in captured.out
+    assert SUCCESS not in captured.out
+    assert "the child speaks" in captured.err
+
+
+CHILD_STUBS = {
+    "opentelemetry/__init__.py": "",
+    "opentelemetry/sdk/__init__.py": "",
+    "opentelemetry/sdk/trace/__init__.py": (
+        "class TracerProvider:\n"
+        "    def add_span_processor(self, processor):\n"
+        "        pass\n"
+        "    def shutdown(self):\n"
+        "        pass\n"
+    ),
+    "opentelemetry/sdk/trace/export/__init__.py": (
+        "class SimpleSpanProcessor:\n    def __init__(self, exporter):\n        pass\n"
+    ),
+    "opentelemetry/sdk/trace/export/in_memory_span_exporter.py": (
+        "class Span:\n"
+        "    attributes = {'openinference.span.kind': 'AGENT'}\n"
+        "class InMemorySpanExporter:\n"
+        "    def get_finished_spans(self):\n"
+        "        return [Span()]\n"
+    ),
+    "orrery_lab/__init__.py": "",
+    "orrery_lab/applications.py": (
+        "ORDER_ID = 42\n"
+        "STATUS = 'shipped'\n"
+        "def crewai_app(client, project, provider):\n"
+        "    return 'Shipped'\n"
+    ),
+    "crewai-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: crewai\nVersion: 1.0\n",
+    "openinference_instrumentation_crewai-2.0.dist-info/METADATA": (
+        "Metadata-Version: 2.1\nName: openinference-instrumentation-crewai\nVersion: 2.0\n"
+    ),
+}
+
+
+def run_child(tmp_path: Path, extra: dict[str, str]) -> tuple[dict[str, Any], Counter[Any]]:
+    """Run the real `--child` over stubs of its imports, plus ``extra`` files."""
+    stubs = tmp_path / "stubs"
+    for relative, source in {**CHILD_STUBS, **extra}.items():
+        path = stubs / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+    events = tmp_path / "events.log"
+    written = tmp_path / "report.json"
+    result = subprocess.run(
+        [sys.executable, str(CHECK), "--child"],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": str(stubs),
+            smoke.EVENTS_VARIABLE: str(events),
+            smoke.REPORT_VARIABLE: str(written),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(written.read_text()), smoke.parse_events(events.read_text())
+
+
+def test_the_child_reports_its_probes_failing_as_planned(tmp_path: Path) -> None:
+    written, events = run_child(tmp_path, {})
+    assert written == {
+        "crewai": "1.0",
+        "instrumentation": "2.0",
+        "answer": "Shipped",
+        "calls": 0,
+        "spans": 1,
+        "kinds": ["AGENT"],
+        "probe_resolved": False,
+        "probe_imported": False,
+    }
+    assert events == smoke.SENTINELS
+
+
+def test_the_child_reports_a_probe_host_that_resolves(tmp_path: Path) -> None:
+    # A resolve that reaches no audit hook: the case the flag is there to catch.
+    written, events = run_child(
+        tmp_path, {"sitecustomize.py": "import socket\nsocket.getaddrinfo = lambda *_: []\n"}
+    )
+    assert written["probe_resolved"] is True
+    assert smoke.verdict(0, written | {"kinds": sorted(smoke.REQUIRED_KINDS)}, events) == [
+        "egress-probe.invalid resolved: the egress detector did not deny it",
+        "the detector is dead: no resolve event for egress-probe.invalid",
+    ]
+
+
+def test_the_child_reports_a_probe_module_that_imports(tmp_path: Path) -> None:
+    written, events = run_child(tmp_path, {"pdfplumber.py": ""})
+    assert written["probe_imported"] is True
+    assert smoke.verdict(0, written | {"kinds": sorted(smoke.REQUIRED_KINDS)}, events) == [
+        "pdfplumber imported: the exclusion failed"
+    ]
