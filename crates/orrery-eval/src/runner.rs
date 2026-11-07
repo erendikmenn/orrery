@@ -386,6 +386,15 @@ impl ExperimentRunner {
         self.queue
             .cancel_experiment_with(tx, &runner.scope(), runner.project_id)
             .await?;
+        // A cancel can beat the tick that would have counted the items its
+        // dataset's deletion left without a job.
+        if runner.state == RunnerState::Running
+            && !ExperimentRunners::dataset_live_with(tx, runner).await?
+        {
+            let abandoned = runner.planned_runs.saturating_sub(counts.targets.total());
+            ExperimentRunners::abandon_with(tx, &runner.scope(), runner.project_id, abandoned)
+                .await?;
+        }
         if runner.state != RunnerState::Cancelled {
             ExperimentRunners::set_state_with(
                 tx,

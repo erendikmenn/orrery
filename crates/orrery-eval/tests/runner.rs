@@ -605,6 +605,12 @@ async fn the_stop_reason_survives_every_ending_of_a_running_experiment() {
         .unwrap();
     assert_eq!(stored.state, RunnerState::Cancelled);
     assert_eq!(stored.stop_reason.as_deref(), Some("dataset_deleted"));
+    // Row 6 holds for this ending too: what the window held back is failed.
+    assert_eq!(
+        stored.abandoned_targets,
+        stored.planned_runs - u64::from(config.max_concurrency)
+    );
+    assert!(stored.abandoned_targets > 0);
     db.drop().await;
 
     // Ended before the deletion: that deletion did not stop it.
@@ -619,6 +625,8 @@ async fn the_stop_reason_survives_every_ending_of_a_running_experiment() {
         .delete(&scope, config.dataset_id)
         .await
         .unwrap();
+    // Cancelling again changes nothing: the deletion stopped no running work.
+    runner.cancel(&scope, config.project_id).await.unwrap();
     let stored = db
         .meta
         .experiment_runners()
@@ -627,6 +635,7 @@ async fn the_stop_reason_survives_every_ending_of_a_running_experiment() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.stop_reason, None);
+    assert_eq!(stored.abandoned_targets, 0);
     db.drop().await;
 }
 
