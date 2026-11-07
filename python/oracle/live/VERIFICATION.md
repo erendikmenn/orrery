@@ -143,6 +143,10 @@ All seven transports and all ten payload variants ran. L0 to L9 and L13 passed a
 [FINDINGS.md](FINDINGS.md): `/latency_p99_ms` in project totals and in bucket totals,
 48 failures each, on 24 steps.
 
+This run moved the model to the current rules; it did not compare what they added. No
+generator sends an `ai.*` attribute, so no rules 5 mapping was compared here. The
+lockstep sends no feedback, so rules 4 was left to the audits below.
+
 At ab9f11f, on a clean tree, all six domain machines passed 12 of 12 sequences at
 seed 11 (5,298 requests, 10,130 checks) and all six audits passed 3 of 3 samples at
 seeds 11 to 13, archive, SQL rows, metrics and replay included. The domain machines

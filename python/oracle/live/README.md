@@ -50,12 +50,13 @@ Every report states the policy used. Changing policies is not a product fix.
 Each protocol family counts its own versions, and `normalize.REVIEWED_RULES` names
 the one this model was read against: LangSmith 4, OTLP 5. A new version is refused
 until it has been read and added here; `capture-schema` is the same kind of review.
+Read is not compared: the table says what the model does with each version.
 
 | Version | What it changed (data-model) | Model |
 | --- | --- | --- |
 | 2 | Payload number tokens are preserved (ADR 0024) | Payloads are compared semantically under G2, and offloaded bytes exactly, so it predicts this unchanged |
 | 3 | Counts are finite mathematical integers: `3`, `3.0`, `3e0` (section 9) | `token_count` already reads these, and drops the rest |
-| 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The archive reader accepts the marker; the traffic sends no feedback |
+| 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The lockstep sends no feedback; the feedback audit requires the marker and one early companion, and reaches a companion's content only through the replay it compares |
 | 5 | OTLP `ai.*` attributes are read, ranked last (section 4.1) | Not modelled: `normalize` refuses such a span, and the traffic sends none |
 
 Verification for this nested workspace (in addition to the root `just check`):
