@@ -184,9 +184,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,467** runner-discovered cases in
-the root test suites: 1,177 Rust, 3,272 pytest (including 2,461 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,731 tests
+[existing-tests/](existing-tests/) records **4,469** runner-discovered cases in
+the root test suites: 1,179 Rust, 3,272 pytest (including 2,461 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,733 tests
 and retains 736 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
@@ -220,6 +220,8 @@ stay unmapped.
 The review of D24 adds 14 cases, with the same clause link for those
 [f-del.toml](families/f-del.toml) names; the one known gap it states stays
 unmapped.
+D23 adds two compactor cases mapped to QUE-026, a locked row that no longer
+ends a run and a receipt repaired from its job row, and extends one runner case.
 RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
 `python/security`, and eight criteria with their rows, BHV-1353 to
 1360, plus BHV-1361, a negative row under EVL-016; THR-001 and BHV-1041 now name

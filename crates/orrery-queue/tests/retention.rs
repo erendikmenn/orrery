@@ -184,3 +184,104 @@ async fn compaction_and_duplicate_enqueue_never_reexecute_or_lose_identity() {
     assert_eq!(counts, (0, 32));
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_locked_row_does_not_end_a_compactor_run() {
+    let db = TestDatabase::create().await;
+    let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+    let scope = workspace(&db, "locked").await;
+    let jobs: Vec<NewJob> = (0..600).map(|n| job(&format!("old-{n}"))).collect();
+    for chunk in jobs.chunks(200) {
+        q.enqueue(&scope, chunk).await.unwrap();
+    }
+    sqlx::query("UPDATE jobs SET status = 'succeeded', finished_at = now() - interval '2 hours'")
+        .execute(db.meta.pool())
+        .await
+        .unwrap();
+    // Another transaction holds the first candidate of the first pass.
+    let mut holder = db.meta.pool().begin().await.unwrap();
+    let held: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM jobs ORDER BY finished_at, id LIMIT 1 FOR UPDATE")
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+    let hour = std::time::Duration::from_secs(3_600);
+    let budget = std::time::Duration::from_secs(60);
+
+    // The first pass compacts 499 of a full batch and the run goes on.
+    assert_eq!(q.compact_backlog(hour, budget).await.unwrap(), 599);
+    let left: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM jobs")
+        .fetch_all(db.meta.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, vec![held]);
+
+    holder.rollback().await.unwrap();
+    assert_eq!(q.compact_backlog(hour, budget).await.unwrap(), 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn compaction_repairs_a_missing_or_misattributed_receipt() {
+    let db = TestDatabase::create().await;
+    let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+    let scope = workspace(&db, "repair").await;
+    let requests = [job("missing"), job("phantom"), job("taken")];
+    let jobs = q.enqueue(&scope, &requests).await.unwrap();
+    for enqueued in &jobs {
+        q.cancel(&scope, enqueued.id).await.unwrap();
+    }
+    let pool = db.meta.pool();
+    // No receipt at all, as an enqueuer older than the receipts could leave.
+    sqlx::query("DELETE FROM job_receipts WHERE job_id = $1")
+        .bind(jobs[0].id.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    // The key claimed under an id no row has (a duplicate enqueue whose
+    // insert the receipt trigger let through but the conflict dropped).
+    sqlx::query("UPDATE job_receipts SET job_id = gen_random_uuid() WHERE job_id = $1")
+        .bind(jobs[1].id.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    // The job id already names another key's receipt: no receipt of its own
+    // can be written, so the row must stay.
+    sqlx::query("UPDATE job_receipts SET idempotency_key = 'elsewhere' WHERE job_id = $1")
+        .bind(jobs[2].id.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    let before = Timestamp::parse("2100-01-01T00:00:00Z").unwrap();
+
+    assert_eq!(q.compact_before(before, 2).await.unwrap(), 2);
+    for enqueued in &jobs[..2] {
+        assert!(q.get(&scope, enqueued.id).await.unwrap().is_none());
+        assert!(matches!(
+            q.retry(&scope, enqueued.id).await,
+            Err(QueueError::Conflict(_))
+        ));
+    }
+    let again = q.enqueue(&scope, &requests[..2]).await.unwrap();
+    for (old, new) in jobs.iter().zip(&again) {
+        assert_eq!(old.id, new.id);
+        assert!(!new.created);
+    }
+    let receipts: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE compacted AND status = 'cancelled') \
+         FROM job_receipts WHERE idempotency_key IN ('missing', 'phantom')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, (2, 2));
+
+    assert!(matches!(
+        q.compact_before(before, 500).await,
+        Err(QueueError::Store(_))
+    ));
+    assert!(q.get(&scope, jobs[2].id).await.unwrap().is_some());
+    db.drop().await;
+}
