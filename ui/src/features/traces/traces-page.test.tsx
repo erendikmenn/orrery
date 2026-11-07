@@ -526,6 +526,21 @@ describe("empty", () => {
     expect(steps).toContain(`OTEL_EXPORTER_OTLP_ENDPOINT=${window.location.origin}`);
   });
 
+  it("wraps the steps at phone width, so no address runs off the screen", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => project(PROJECT_ID, "support-agent"),
+      }),
+    );
+
+    const steps = await screen.findByText(/LANGSMITH_ENDPOINT/);
+
+    expect(steps.className).toContain("wrap-anywhere");
+    expect(steps.className).toContain("whitespace-pre-wrap");
+    expect(steps.className).not.toContain("overflow-x-auto");
+  });
+
   it("names the latest run and offers a wider range when this one is empty", async () => {
     const { api } = renderApp(
       TRACES,

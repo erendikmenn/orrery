@@ -151,7 +151,7 @@ function SendTraces({ projectName }: { projectName: string }) {
   return (
     <>
       <p>Point an SDK at this server, and traces appear here.</p>
-      <pre className="mt-2 overflow-x-auto rounded-md bg-panel p-3 font-mono text-label leading-[1.55] whitespace-pre-wrap text-ink">
+      <pre className="mt-2 rounded-md bg-panel p-3 font-mono text-label leading-[1.55] wrap-anywhere whitespace-pre-wrap text-ink">
         {`LANGSMITH_ENDPOINT=${origin}/langsmith\nLANGSMITH_PROJECT=${projectName}\n\nOTEL_EXPORTER_OTLP_ENDPOINT=${origin}`}
       </pre>
     </>
