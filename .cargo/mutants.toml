@@ -28,10 +28,12 @@ exclude_re = [
   'crates/orrery-core/src/ids\.rs:431:29: replace \| with \^ in decode_hex',
   # equivalent: a rank tie means the same full identity, and storage returns one row per run id (LIMIT 1 BY run_id) merged before selection, so first and last are one row; only rows of one identity with different fields could differ, which data-model 5.5 rules out and gives no winner for.
   'crates/orrery-core/src/trace\.rs:210:27: replace > with >= in selected_rows',
+  # equivalent: equal claims name the same id, start, project and parent, so the placeholder written on a tie is the one already held and < and <= leave the same node.
+  'crates/orrery-core/src/trace\.rs:247:95: replace < with <= in add_stored_ancestors',
   # equivalent: when the tuples are equal the assignment writes the values the node already holds, so < and <= leave the same placeholder.
-  'crates/orrery-core/src/trace\.rs:311:45: replace < with <= in build_trace_tree',
+  'crates/orrery-core/src/trace\.rs:332:45: replace < with <= in build_trace_tree',
   # equivalent: flatten is private and called only from build_trace_tree, where placeholders have made every parent a node and break_cycles has cut every self-parent, so both sides of && are always true and || gives the same result.
-  'crates/orrery-core/src/trace\.rs:376:57: replace && with \|\| in flatten',
+  'crates/orrery-core/src/trace\.rs:397:57: replace && with \|\| in flatten',
   # equivalent: without full_paths nothing is inserted into paths, so the lookup in this arm is always None and yields own, the same value as the arm the guard skips to.
-  'crates/orrery-core/src/trace\.rs:426:21: replace match guard full_paths with true in flatten',
+  'crates/orrery-core/src/trace\.rs:447:21: replace match guard full_paths with true in flatten',
 ]

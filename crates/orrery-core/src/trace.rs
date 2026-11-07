@@ -220,6 +220,40 @@ fn selected_rows(trace: TraceId, rows: Vec<SkeletonRow>) -> Vec<SkeletonRow> {
     selected.into_values().collect()
 }
 
+/// Placeholders for every missing ancestor a stored `dotted_order` names
+/// (their start times are known exactly). Stored orders can disagree on an
+/// ancestor and arrive in hash order, so the smallest claim wins: every read
+/// renders the same forest.
+fn add_stored_ancestors(
+    nodes: &mut HashMap<RunId, Node>,
+    stored_orders: &[(DottedOrder, ProjectId)],
+) {
+    for (stored, project_id) in stored_orders {
+        let ancestors = stored.ancestors();
+        for (index, segment) in ancestors.iter().enumerate() {
+            let parent = index
+                .checked_sub(1)
+                .and_then(|i| ancestors.get(i))
+                .map(|parent| parent.run_id);
+            let claimed = || placeholder(segment.run_id, parent, *project_id, segment.start_time);
+            nodes
+                .entry(segment.run_id)
+                .and_modify(|node| {
+                    let held = (
+                        node.skeleton.start_time,
+                        node.skeleton.project_id,
+                        node.parent,
+                    );
+                    if node.skeleton.placeholder && (segment.start_time, *project_id, parent) < held
+                    {
+                        *node = claimed();
+                    }
+                })
+                .or_insert_with(claimed);
+        }
+    }
+}
+
 /// Builds the tree of a trace from the skeletons of its stored runs.
 /// `run_count` is the number of stored runs (at least `rows.len()`).
 pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u64) -> TraceTree {
@@ -276,20 +310,7 @@ pub fn build_trace_tree(trace_id: TraceId, rows: Vec<SkeletonRow>, run_count: u6
         );
     }
 
-    // Placeholders for every missing ancestor a stored dotted_order names
-    // (their start times are known exactly).
-    for (stored, project_id) in &stored_orders {
-        let ancestors = stored.ancestors();
-        for (index, segment) in ancestors.iter().enumerate() {
-            let parent = index
-                .checked_sub(1)
-                .and_then(|i| ancestors.get(i))
-                .map(|parent| parent.run_id);
-            nodes.entry(segment.run_id).or_insert_with(|| {
-                placeholder(segment.run_id, parent, *project_id, segment.start_time)
-            });
-        }
-    }
+    add_stored_ancestors(&mut nodes, &stored_orders);
     // A placeholder for every other missing parent, starting with its
     // earliest child.
     let missing: Vec<(RunId, ProjectId, Timestamp)> = order
@@ -846,5 +867,65 @@ mod tests {
             result.recv_timeout(std::time::Duration::from_secs(60)),
             Ok(50_000)
         );
+    }
+
+    #[test]
+    fn stored_orders_that_disagree_render_one_placeholder_on_every_read() {
+        // ADR 0025: runs of one trace come from several processes and projects
+        // and can name a parent that never arrives, and the forest stays the
+        // same from read to read. Rows arrive in hash order, which differs per
+        // build. (id, project, ancestors as (id, start)).
+        let stored = |n: u128, project: u128, ancestors: [(u128, i64); 2]| {
+            let at = |start| row(0, None, start).start_time;
+            let [(root, root_start), (middle, middle_start)] = ancestors;
+            let mut child = row(n, None, 100);
+            child.project_id = ProjectId::from_uuid(Uuid::from_u128(project));
+            let order = DottedOrder::root(at(root_start), id(root))
+                .child(at(middle_start), id(middle))
+                .child(child.start_time, child.id);
+            child.dotted_order = Some(order.to_text());
+            child
+        };
+        let rows = vec![
+            stored(10, 300, [(1, 0), (3, 10)]),
+            stored(11, 200, [(2, 0), (3, 10)]),
+            stored(12, 200, [(1, 0), (3, 10)]),
+            stored(13, 100, [(1, 0), (3, 20)]),
+        ];
+        let first = build_trace_tree(trace(), rows.clone(), 4);
+        assert_eq!(
+            ids(&first),
+            [
+                (1, 0, true),
+                (3, 1, true),
+                (10, 2, false),
+                (11, 2, false),
+                (12, 2, false),
+                (13, 2, false),
+                (2, 0, true),
+            ]
+        );
+        // The earliest start, then the smallest project, then the smallest parent.
+        assert_eq!(first.runs[1].start_time, row(0, None, 10).start_time);
+        assert_eq!(
+            first.runs[1].project_id,
+            ProjectId::from_uuid(Uuid::from_u128(200))
+        );
+        assert_eq!(first.runs[1].parent_run_id, Some(id(1)));
+        for _ in 0..64 {
+            assert_eq!(build_trace_tree(trace(), rows.clone(), 4), first);
+        }
+
+        // A stored order never rewrites a run that did arrive.
+        let arrived = row(3, None, 50);
+        let mut rows = rows;
+        rows.push(arrived.clone());
+        for _ in 0..64 {
+            let tree = build_trace_tree(trace(), rows.clone(), 5);
+            let run = tree.runs.iter().find(|run| run.id == id(3)).unwrap();
+            assert!(!run.placeholder);
+            assert_eq!(run.start_time, arrived.start_time);
+            assert_eq!(run.project_id, arrived.project_id);
+        }
     }
 }
