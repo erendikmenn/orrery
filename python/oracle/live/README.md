@@ -11,8 +11,10 @@ uv run --project python/oracle/live orrery-oracle-live up
 uv run --project python/oracle/live orrery-oracle-live down
 ```
 
-The launcher owns only compose project `orrery-oracle`, ports 38123/39000,
-35432, 38333, 38484 and 34317, and its recorded server PID. It strips inherited
+The launcher owns only its lane's compose project and ports, and its recorded
+server PID. `ORACLE_LANE=N` selects the lane of worktree N: project `orrery-wN`,
+ports 40000 + 1000 N + 123/900 (ClickHouse), 532 (Postgres), 333 (S3), 484 (HTTP)
+and 317 (gRPC); the default is lane 3. It strips inherited
 product configuration and credentials. Generated state goes in the ignored
 `python/oracle/.campaign` directory. `down` removes only this project's volumes.
 
@@ -56,6 +58,6 @@ uv run --project python/oracle/live pytest python/oracle/live/tests
 live adapter, SQL, schema pin, lockfile and written contracts. It is captured before
 sending campaign operations. Mapping-rule versions other than v1 stop comparison
 at the archive boundary. A supplemental server may be selected with `--endpoint`;
-only loopback HTTP endpoints in the 3xxxx range are accepted. This permits separate
+only loopback HTTP endpoints in the lane's port range are accepted. This permits separate
 per-process metric measurements while using disjoint workspaces in the same owned
 compose project. It never selects the shared default-port instance.

@@ -22,5 +22,5 @@ def test_failure_signature_keeps_boundary_and_field_not_row_position():
 
 
 def test_shared_default_ports_are_refused_before_connecting(tmp_path):
-    with pytest.raises(ValueError, match="3xxxx"):
+    with pytest.raises(ValueError, match="this lane"):
         Campaign(tmp_path, endpoint="http://127.0.0.1:8484")
