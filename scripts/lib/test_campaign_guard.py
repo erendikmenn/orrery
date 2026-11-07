@@ -28,11 +28,13 @@ class CampaignGuardTests(unittest.TestCase):
     def test_assigned_worktree_uses_only_its_reserved_range(self) -> None:
         guard.check_project("orrery-w5")
         ports = guard.allocate_ports({"COMPOSE_PROJECT_NAME": "orrery-w5"})
-        self.assertTrue(all(45000 <= port <= 45999 for port in ports))
+        self.assertTrue(all(26000 <= port <= 26999 for port in ports))
         with self.assertRaises(guard.GuardError):
             guard.allocate_ports({"COMPOSE_PROJECT_NAME": "orrery-w5", "ORRERY_HTTP_PORT": "30001"})
         with self.assertRaises(guard.GuardError):
-            guard.allocate_ports({"ORRERY_HTTP_PORT": "45001"})
+            guard.allocate_ports({"COMPOSE_PROJECT_NAME": "orrery-w5", "ORRERY_HTTP_PORT": "45001"})
+        with self.assertRaises(guard.GuardError):
+            guard.allocate_ports({"ORRERY_HTTP_PORT": "26001"})
         with self.assertRaises(guard.GuardError):
             guard.check_project("orrery-w6")
 
@@ -68,7 +70,9 @@ class CampaignGuardTests(unittest.TestCase):
 
     @unittest.skipUnless(RANGE_FILE.exists(), "needs the Linux ephemeral port setting")
     def test_campaign_ports_stay_out_of_this_hosts_ephemeral_range(self) -> None:
-        self.assertLess(guard.CAMPAIGN_PORTS[1], int(RANGE_FILE.read_text().split()[0]))
+        first = int(RANGE_FILE.read_text().split()[0])
+        self.assertLess(guard.CAMPAIGN_PORTS[1], first)
+        self.assertLess(guard.ASSIGNED_PORTS[1], first)
 
     def test_busy_port_is_rejected(self) -> None:
         selected = guard.allocate_ports({})[0]

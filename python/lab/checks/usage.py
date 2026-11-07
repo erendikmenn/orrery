@@ -30,7 +30,7 @@ def main() -> None:
     model = OpenAIChatModel(
         "gpt-4o-mini",
         provider=OpenAIProvider(
-            base_url="http://127.0.0.1:46600/v1", api_key="fake-local-test-only"
+            base_url="http://127.0.0.1:24600/v1", api_key="fake-local-test-only"
         ),
     )
     usage = model._map_usage(response)

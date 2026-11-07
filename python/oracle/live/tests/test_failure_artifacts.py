@@ -13,7 +13,7 @@ def test_harness_exception_has_repro_and_safe_static_report(tmp_path):
         ValueError("synthetic request content must not be rendered"),
         seed=42,
         revision="fixture",
-        endpoint="http://127.0.0.1:38484",
+        endpoint="http://127.0.0.1:18484",
     )
     report = json.loads((tmp_path / "exception.json").read_text())
     assert "boundary not localized" in report["title"]

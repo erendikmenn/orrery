@@ -187,7 +187,7 @@ def main() -> int:
     endpoint = os.environ["ORRERY_E2E_ENDPOINT"]
     budget = Budget(args.budget)
     gateway = Gateway(
-        int(os.environ.get("ORRERY_LAB_PROVIDER_PORT", "46600")), budget, output / "usage.jsonl"
+        int(os.environ.get("ORRERY_LAB_PROVIDER_PORT", "24600")), budget, output / "usage.jsonl"
     )
     try:
         config = gateway.public_config()

@@ -25,7 +25,8 @@ ruff and mypy. It does not start database containers.
 ## Isolation and artifacts
 
 The live runner owns **only** `orrery-w4` (or an explicitly configured
-`orrery-campaign-security-N`) and ports **44000–44999**. It reads `deploy/.env`;
+`orrery-campaign-security-N`) and ports **23000–23999**. An `orrery-wN` project
+runs in its own lane of [deploy/ports.toml](../deploy/ports.toml) instead. It reads `deploy/.env`;
 when absent, it creates one from the repository's fake development values
 with isolated ports. It rejects shared/default ports and non-loopback store
 URLs before touching Docker. It removes that isolated project's old volumes
@@ -33,11 +34,11 @@ before starting, and removes its volumes on exit. It never uses the default
 Compose project. This is the implementer's allocated port range, overriding
 the generic campaign guard's 30000–32767 range for this suite.
 
-The two regular server processes use 44484/44485 (HTTP) and 44317/44318
+The two regular server processes use 23484/23485 (HTTP) and 23317/23318
 (gRPC) by default. Heavy fixtures reserve offsets +10, +20, +30, +40 and +60 from those ports.
 Fake providers, relays and connection probes bind a free port, so they cannot
 collide with another worktree. Run lanes sequentially. The read-only ZAP bridge
-uses 44487, which `ORRERY_SECURITY_ZAP_PORT` can override within the checked
+uses 23487, which `ORRERY_SECURITY_ZAP_PORT` can override within the checked
 range. The server children do
 not inherit OpenRouter/OpenAI/Anthropic or AWS provider credentials. Generated
 server keys stay in memory/environment; no key file is written.

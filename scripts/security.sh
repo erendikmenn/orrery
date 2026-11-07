@@ -22,10 +22,10 @@ if [[ ! -f deploy/.env ]]; then
   python3 - <<'PY'
 from pathlib import Path
 value = Path('deploy/.env.example').read_text()
-for old, new in [('18123', '44123'), ('19000', '44900'), ('15432', '44432'), ('18333', '44333')]:
+for old, new in [('18123', '23123'), ('19000', '23900'), ('15432', '23432'), ('18333', '23333')]:
     value = value.replace(old, new)
-value += '\nCOMPOSE_PROJECT_NAME=orrery-w4\nORRERY_E2E_PORT=44484\nORRERY_E2E_GRPC_PORT=44317\n'
-value += 'ORRERY_E2E_AUTH_PORT=44485\nORRERY_E2E_AUTH_GRPC_PORT=44318\n'
+value += '\nCOMPOSE_PROJECT_NAME=orrery-w4\nORRERY_E2E_PORT=23484\nORRERY_E2E_GRPC_PORT=23317\n'
+value += 'ORRERY_E2E_AUTH_PORT=23485\nORRERY_E2E_AUTH_GRPC_PORT=23318\n'
 Path('deploy/.env').write_text(value)
 PY
 fi

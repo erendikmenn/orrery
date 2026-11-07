@@ -1,0 +1,81 @@
+# Host port lanes
+
+[deploy/ports.toml](../../deploy/ports.toml) is the one table of who owns which
+host ports. The guards read it, so changing a range there moves their check too.
+
+## Why below 32768
+
+Linux hands out 32768-60999 as source ports for outbound connections
+(`sysctl net.ipv4.ip_local_port_range`). A lane port inside that range stops being
+ours whenever no process holds it. A loopback client takes it as its source port,
+and then two things block the server that wants it:
+
+- the connection itself while it is open;
+- the TIME-WAIT socket it leaves for 60 seconds.
+
+`SO_REUSEADDR` does not help. Linux lets a bind pass another socket on the port only
+if both have the option set, and a client's socket does not. orrery's listener and a
+Docker publish both set it and still fail, with os error 98.
+
+Ports below the range are never given to a source port. The only sockets left on one
+are those of the server that owned it, which do carry `SO_REUSEADDR`, so a rerun's
+bind passes them. A probe in front of that server must bind the same way: see
+`refuse_occupied` in [preflight.py](../../python/security/preflight.py).
+
+## macOS
+
+The macOS ephemeral range is 49152-65535 (`sysctl net.inet.ip.portrange.first`), so
+every lane is below it as well, and nothing in the table needs a macOS variant. The
+old lanes at 41000-49999 were also below it, apart from the top of the last one, which
+is why they only began to fail once work moved to Linux.
+
+## Taking a free port
+
+A test's own processes take free ports, with no number in the source:
+
+- A listener the test holds itself binds port 0 and reads the address back.
+- A child process cannot be handed a held socket, so it needs a number first.
+  `free_ports` in [acceptance.py](../../python/e2e/src/orrery_e2e/acceptance.py) picks
+  from the upper half of the stack's lane. Port 0 would answer from the ephemeral
+  range, where a source port can take the number before the child binds it.
+
+A lane's lower half holds the stack's own ports. The security fixtures add their
+offsets to those ports and so reach into the upper half, which is safe because
+security and e2e share no lane at the same time.
+
+## Moving an existing worktree
+
+`deploy/.env` is gitignored, so each worktree moves its own. Stop the stack first, as
+`docker compose -p <project> -f deploy/docker-compose.yml down -v`, then swap the
+first two digits of every port in the file, URLs included:
+
+| Project | Old | New |
+| --- | --- | --- |
+| `orrery-w1` | `41xxx` | `20xxx` |
+| `orrery-w2` | `42xxx` | `21xxx` |
+| `orrery-w3` | `43xxx` | `22xxx` |
+| `orrery-w4` | `44xxx` | `23xxx` |
+| `orrery-w5` | `45xxx` | `26xxx` |
+| `orrery-w6` | `46xxx` | `24xxx` |
+| `orrery-w7` | `47xxx` | `27xxx` |
+| `orrery-w8` | `49xxx` | `25xxx` |
+
+The file holds `ORRERY_CLICKHOUSE_HTTP_PORT`, `ORRERY_CLICKHOUSE_NATIVE_PORT`,
+`ORRERY_POSTGRES_PORT`, `ORRERY_S3_PORT`, `ORRERY_E2E_PORT`, `ORRERY_E2E_GRPC_PORT`,
+`ORRERY_E2E_AUTH_PORT`, `ORRERY_E2E_AUTH_GRPC_PORT`, `ORRERY_LAB_PROVIDER_PORT` if
+set, and the URLs `ORRERY_CLICKHOUSE_URL`, `ORRERY_DATABASE_URL` and
+`AWS_ENDPOINT_URL`.
+
+A worktree that has not moved is refused before anything starts: by
+`security.preflight`, by `scripts/lab.sh` and by the campaign guard. `scripts/e2e.sh`
+has no lane guard and runs on any ports, but `free_ports` then draws from the old
+block, so move it all the same. Worktrees already on 26xxx, 27xxx or 28xxx keep their
+file.
+
+## Adding a lane
+
+Add a row with a range nobody holds and run
+`python3 -m unittest discover -s scripts/lib -p 'test_*.py'`. It refuses overlapping
+ranges, a range at or above the floor, and a fixed port outside every lane. It also
+scans the scripts, the deployment files and the Python and JS test trees for a host
+port literal at or above the floor.

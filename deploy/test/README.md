@@ -35,7 +35,8 @@ filesystem); there is no bypass or lower threshold. It needs Bash and Python
 for validation alone; source it and call `campaign_guard` to retain exports.
 
 Ports below are chosen dynamically from 30000..32767 when absent, or validated
-when explicitly set. The range ends below the Linux ephemeral ports (32768..60999
+when explicitly set; [deploy/ports.toml](../ports.toml) gives every lane its range.
+The range ends below the Linux ephemeral ports (32768..60999
 by default): any outbound connection on the host can take an ephemeral port while
 a run has it unpublished, and the TIME-WAIT socket it leaves blocks a Docker
 publish for about 60 seconds. Each is bound on all IPv4 interfaces during preflight.

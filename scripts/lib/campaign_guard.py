@@ -9,16 +9,19 @@ import re
 import shutil
 import socket
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
 MIN_FREE_BYTES = 80 * 1024**3
-# Stops below the ephemeral range Linux assigns by default (32768..60999). A port in
-# that range can be taken by any outbound connection while a run has it unpublished,
-# and the TIME-WAIT socket that connection leaves blocks a Docker publish for 60 s.
-CAMPAIGN_PORTS = (30000, 32767)
-ASSIGNED_PORTS = (45000, 45999)
+# deploy/ports.toml stops below the ephemeral range Linux assigns by default
+# (32768..60999). A port in that range can be taken by any outbound connection while a
+# run has it unpublished, and the TIME-WAIT socket that connection leaves blocks a
+# Docker publish for 60 s.
+LANES = tomllib.loads((Path(__file__).parents[2] / "deploy/ports.toml").read_text())["lanes"]
+CAMPAIGN_PORTS = tuple(LANES["orrery-campaign"]["ports"])
+ASSIGNED_PORTS = tuple(LANES["orrery-w5"]["ports"])
 PORT_VARIABLES = (
     "ORRERY_HTTP_PORT",
     "ORRERY_GRPC_PORT",

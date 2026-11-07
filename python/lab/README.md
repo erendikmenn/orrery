@@ -10,7 +10,7 @@ also scans these manifests and locks. No LiteLLM dependency or extra is used.
 
 Create `deploy/.env` from `deploy/.env.example`, set
 `COMPOSE_PROJECT_NAME=orrery-w6`, and assign **every** database, S3, HTTP and
-gRPC host port to 46000–46999. The lab reserves 46600 for its provider gateway
+gRPC host port to 24000–24999. The lab reserves 24600 for its provider gateway
 (`ORRERY_LAB_PROVIDER_PORT` overrides it). Never share this project with another
 running test stack. The script starts the databases, builds the server, runs
 `--role all` with its supervised evaluator worker, and removes its containers

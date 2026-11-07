@@ -1,4 +1,4 @@
-"""A worktree's allocated range (orrery-wN owns 40000 + 1000 N) overrides generic campaign ports."""
+"""A worktree's lane in deploy/ports.toml overrides generic campaign ports."""
 
 from __future__ import annotations
 
@@ -6,9 +6,12 @@ import errno
 import os
 import re
 import socket
+import tomllib
 from collections.abc import Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
 
+TABLE = Path(__file__).resolve().parents[2] / "deploy/ports.toml"
 PORTS = (
     "ORRERY_CLICKHOUSE_HTTP_PORT",
     "ORRERY_CLICKHOUSE_NATIVE_PORT",
@@ -29,12 +32,16 @@ def validate(env: Mapping[str, str]) -> None:
         raise ValueError(
             "security requires its own orrery-wN or orrery-campaign-security-N project"
         )
-    base = 40000 + 1000 * int(project[1]) if project[1] else 44000
+    lanes = tomllib.loads(TABLE.read_text())["lanes"]
+    lane = f"orrery-w{project[1]}" if project[1] else "orrery-w4"
+    if lane not in lanes:
+        raise ValueError(f"security requires a project with a lane in deploy/ports.toml: {lane}")
+    base, last = lanes[lane]["ports"]
     ports = [int(env[name]) for name in PORTS]
     ports.append(int(env.get("ORRERY_SECURITY_ZAP_PORT", str(base + 487))))
     ports += [int(env[name]) + 10 for name in PORTS[4:]]  # crash-isolated depth fixture
-    if len(set(ports)) != len(ports) or not all(base <= port <= base + 999 for port in ports):
-        raise ValueError(f"all security ports must be distinct and inside {base}..{base + 999}")
+    if len(set(ports)) != len(ports) or not all(base <= port <= last for port in ports):
+        raise ValueError(f"all security ports must be distinct and inside {base}..{last}")
     for url, port in (
         ("ORRERY_CLICKHOUSE_URL", PORTS[0]),
         ("ORRERY_DATABASE_URL", PORTS[2]),

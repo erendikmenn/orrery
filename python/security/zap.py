@@ -147,7 +147,7 @@ def run(stack: Stack) -> None:
             self.end_headers()
             self.wfile.write(response.content)
 
-    port = int(os.getenv("ORRERY_SECURITY_ZAP_PORT", "44487"))
+    port = int(os.getenv("ORRERY_SECURITY_ZAP_PORT", "23487"))
     server = ThreadingHTTPServer(("0.0.0.0", port), Bridge)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

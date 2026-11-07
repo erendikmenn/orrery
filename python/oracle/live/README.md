@@ -13,8 +13,9 @@ uv run --project python/oracle/live orrery-oracle-live down
 
 The launcher owns only its lane's compose project and ports, and its recorded
 server PID. `ORACLE_LANE=N` selects the lane of worktree N: project `orrery-wN`,
-ports 40000 + 1000 N + 123/900 (ClickHouse), 532 (Postgres), 333 (S3), 484 (HTTP)
-and 317 (gRPC); the default is lane 3. It strips inherited
+ports at the start of its range in [deploy/ports.toml](../../../deploy/ports.toml)
+plus 123/900 (ClickHouse), 532 (Postgres), 333 (S3), 484 (HTTP) and 317 (gRPC);
+the default is lane 3. It strips inherited
 product configuration and credentials. Generated state goes in the ignored
 `python/oracle/.campaign` directory. `down` removes only this project's volumes.
 

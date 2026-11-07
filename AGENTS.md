@@ -220,6 +220,9 @@ Test conventions:
 - Python end-to-end tests are marked `@pytest.mark.e2e` and use the
   `orrery_endpoint` fixture; they are deselected by plain `pytest`.
 - Tests that call an LLM must use the shared provider fixture (ADR 0008).
+- Host ports belong to lanes in `deploy/ports.toml`, all below Linux's ephemeral
+  range; [docs/testing/port-lanes.md](docs/testing/port-lanes.md) says why and how
+  a worktree moves. A process a test starts takes a free port, not a fixed one.
 
 The underlying commands, if you need to run one directly:
 

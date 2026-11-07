@@ -6,16 +6,18 @@ import signal
 import socket
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 
 import httpx
 
 ROOT = Path(__file__).resolve().parents[5]
 STATE = ROOT / "python/oracle/.campaign"
-# A worktree's lane: orrery-wN owns 40000 + 1000 N, so stacks of two worktrees cannot meet.
+# A worktree's lane: deploy/ports.toml gives orrery-wN its own range, so stacks of two
+# worktrees cannot meet.
 LANE = int(os.environ.get("ORACLE_LANE", "3"))
-BASE = 40000 + 1000 * LANE
 PROJECT = f"orrery-w{LANE}"
+BASE, LAST = tomllib.loads((ROOT / "deploy/ports.toml").read_text())["lanes"][PROJECT]["ports"]
 CLICKHOUSE_PORT, POSTGRES_PORT, HTTP_PORT, GRPC_PORT = (
     BASE + 123,
     BASE + 532,
@@ -79,9 +81,11 @@ def start() -> None:
     if (STATE / "server.pid").exists():
         raise RuntimeError("owned server PID exists; stop this stack first")
     for port in PORTS:
-        if not BASE <= port < BASE + 1000:
+        if not BASE <= port <= LAST:
             raise RuntimeError("campaign port outside this lane")
+        # As the server and a Docker publish bind, so a last run's TIME-WAIT passes.
         with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))
     compose("up", "-d", "--wait")
     try:
