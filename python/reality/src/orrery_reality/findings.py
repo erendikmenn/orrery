@@ -599,6 +599,8 @@ LIMITS_HTML = (
     "<li>On a case of more than 200 runs, replay compared listings, trees, statistics, threads "
     "and queries whole and run details for an even sample of 200.</li>"
     "<li>Not run on real traffic: OTLP gRPC and JSON.</li>"
+    "<li>Improved twins go through a stack of their own, emptied first, after the campaign's "
+    "stack is finished with: the stack named above holds the frozen twins and the real runs.</li>"
     "<li>Codex's native export is not in the committed corpus: it is large, and it names the "
     "tools and servers of the account that ran it.</li>"
 )
