@@ -141,4 +141,40 @@ mod tests {
         assert!(check_extra_headers(&many).is_err());
         assert!(check_extra_headers(&headers(&[("X-Big", &"v".repeat(4_097))])).is_err());
     }
+
+    #[test]
+    fn each_limit_admits_its_exact_size_and_nothing_more() {
+        let many = |count: usize| -> BTreeMap<String, String> {
+            (0..count)
+                .map(|i| (format!("X-{i}"), "v".to_owned()))
+                .collect()
+        };
+        let name_rule = Err(InvalidHeaders("header names are 1 to 128 token characters"));
+        let value_rule = Err(InvalidHeaders(
+            "header values are at most 4096 visible ASCII characters",
+        ));
+
+        assert_eq!(check_extra_headers(&many(32)), Ok(()));
+        assert_eq!(
+            check_extra_headers(&many(33)),
+            Err(InvalidHeaders("at most 32 headers"))
+        );
+
+        let name = |len: usize| "n".repeat(len);
+        assert_eq!(check_extra_headers(&headers(&[(&name(128), "v")])), Ok(()));
+        assert_eq!(
+            check_extra_headers(&headers(&[(&name(129), "v")])),
+            name_rule
+        );
+
+        let value = |len: usize| "v".repeat(len);
+        assert_eq!(
+            check_extra_headers(&headers(&[("X-Big", &value(4_096))])),
+            Ok(())
+        );
+        assert_eq!(
+            check_extra_headers(&headers(&[("X-Big", &value(4_097))])),
+            value_rule
+        );
+    }
 }
