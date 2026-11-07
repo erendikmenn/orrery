@@ -1647,7 +1647,6 @@ async fn experiments(f: &Fixture, r: &Recorder) {
     );
 }
 
-/// The dataset and example operations: successes and common failures.
 /// `/api/v1` refuses an empty list of splits in `splits` and in the
 /// `metadata.dataset_split` that stands in for it, and leaves the example
 /// as it was; `splits` wins over that metadata, also when it is empty.
@@ -1726,6 +1725,7 @@ async fn empty_split_lists(r: &Recorder) {
     assert_eq!(read["metadata"], json!({}));
 }
 
+/// The dataset and example operations: successes and common failures.
 async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
     let (get, post, patch, delete, put) = (
         Method::GET,
