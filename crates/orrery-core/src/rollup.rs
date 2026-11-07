@@ -239,4 +239,63 @@ mod tests {
         assert_eq!(rolled[&a].tokens.total_tokens, Some(2));
         assert_eq!(rolled[&b].tokens.total_tokens, Some(2));
     }
+
+    #[test]
+    fn a_rollup_with_tokens_or_a_cost_is_not_empty() {
+        assert!(Rollup::default().is_empty());
+        let only_tokens = Rollup {
+            tokens: tokens(3),
+            ..Rollup::default()
+        };
+        assert!(!only_tokens.is_empty());
+        let only_cost = Rollup {
+            cost: CostUsage {
+                total_cost: Some(Usd::from_nanos(1)),
+                ..CostUsage::default()
+            },
+            ..Rollup::default()
+        };
+        assert!(!only_cost.is_empty());
+    }
+
+    #[test]
+    fn a_dotted_order_counts_only_when_it_ends_at_its_run() {
+        let (root, named, parent, llm) = (
+            RunId::new_v7(),
+            RunId::new_v7(),
+            RunId::new_v7(),
+            RunId::new_v7(),
+        );
+        let t = Timestamp::from_micros(1_793_000_000_000_000);
+        let total = |rolled: &HashMap<RunId, Rollup>, id: RunId| rolled[&id].tokens.total_tokens;
+        let read = |order: String| {
+            let mut leaf = node(llm, Some(parent), "llm", Some(7));
+            leaf.dotted_order = Some(order);
+            rollups(&[
+                node(root, None, "chain", None),
+                node(named, Some(root), "chain", None),
+                node(parent, Some(root), "chain", None),
+                leaf,
+            ])
+        };
+
+        // Its own order wins over the stored parent.
+        let rolled = read(format!(
+            "{}.{}.{}",
+            segment_text(t, root),
+            segment_text(t, named),
+            segment_text(t, llm)
+        ));
+        assert_eq!(total(&rolled, named), Some(7));
+        assert_eq!(total(&rolled, parent), None);
+
+        // An order that ends at another run says nothing about this one.
+        let rolled = read(format!(
+            "{}.{}",
+            segment_text(t, root),
+            segment_text(t, named)
+        ));
+        assert_eq!(total(&rolled, named), None);
+        assert_eq!(total(&rolled, parent), Some(7));
+    }
 }
