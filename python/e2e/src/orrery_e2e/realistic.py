@@ -6,6 +6,9 @@ holds thousands of mostly cached tokens with their zero and reasoning fields, ha
 model, provider, thread and tags, a first-token time on every call and one session cost
 on the last call. Tool turns have empty text, a failure is what the tool printed, and the
 OTel side exports in batches, children before parents.
+
+A real run states a cost or it does not: Claude reports one for the session, Codex none,
+so orrery prices it. `CLAUDE` and `CODEX` are those two shapes.
 """
 
 from __future__ import annotations
@@ -33,6 +36,21 @@ CLI_VERSION = "2.1.291"
 SESSION_COST = 0.018424799999999998
 ANSWER = "Fixed `add` in calc.py — it now returns `a + b`, and NOTES.txt says “fixed”."
 FAILED_READ = "<tool_use_error>File does not exist. Note: your current working directory is …"
+
+
+@dataclass(frozen=True)
+class Shape:
+    """Who produced a run: its names on the wire, and the cost it states, if any."""
+
+    model: str
+    provider: str
+    agent: str
+    tag: str
+    cost: float | None
+
+
+CLAUDE = Shape(MODEL, PROVIDER, AGENT, "claude", SESSION_COST)
+CODEX = Shape("gpt-6-luna", "openai", "codex", "codex", None)
 
 
 @dataclass(frozen=True)
@@ -76,7 +94,8 @@ def calls_for(tools: Sequence[Tool]) -> list[Call]:
     return [FIRST, *[MIDDLE] * (len(tools) - 1), LAST]
 
 
-def usage(call: Call, cost: float) -> dict[str, Any]:
+def usage(call: Call, cost: float | None) -> dict[str, Any]:
+    stated = {} if cost is None else {"total_cost": cost}
     return {
         "input_tokens": call.prompt_tokens,
         "output_tokens": call.output,
@@ -86,8 +105,15 @@ def usage(call: Call, cost: float) -> dict[str, Any]:
             "cache_creation": call.cache_creation,
         },
         "output_token_details": {"reasoning": call.reasoning},
-        "total_cost": cost,
+        **stated,
     }
+
+
+def cost_of(shape: Shape, final: bool) -> float | None:
+    """A stated cost rides on the last call of a session, and a call before it says 0."""
+    if shape.cost is None:
+        return None
+    return shape.cost if final else 0.0
 
 
 def _ms(moment: datetime.datetime, amount: int) -> datetime.datetime:
@@ -126,13 +152,14 @@ def send_langsmith(
     tools: Sequence[Tool],
     answer: str = ANSWER,
     thread: str | None = None,
+    shape: Shape = CLAUDE,
 ) -> Sent:
     """One agent run through the SDK's own run tree, with its real times."""
     start = default_start(tools)
     spans, tool_starts, end = _timeline(start, tools)
     session = thread or str(uuid.uuid4())
     root = RunTree(
-        name=AGENT,
+        name=shape.agent,
         run_type="chain",
         inputs={"prompt": prompt},
         start_time=start,
@@ -141,12 +168,12 @@ def send_langsmith(
         extra={
             "metadata": {
                 "thread_id": session,
-                "ls_provider": PROVIDER,
-                "ls_model_name": MODEL,
+                "ls_provider": shape.provider,
+                "ls_model_name": shape.model,
                 "cli_version": CLI_VERSION,
             }
         },
-        tags=["recorded-shape", "claude"],
+        tags=["recorded-shape", shape.tag],
     )
     root.post()
     plan = calls_for(tools)
@@ -160,14 +187,14 @@ def send_langsmith(
             else [{"role": "tool", "tool_call_id": f"toolu_{index}", "content": previous.output}]
         )
         child = root.create_child(
-            name=MODEL,
+            name=shape.model,
             run_type="llm",
             inputs={"messages": messages},
             start_time=spans[index][0],
             extra={
                 "metadata": {
-                    "ls_provider": PROVIDER,
-                    "ls_model_name": MODEL,
+                    "ls_provider": shape.provider,
+                    "ls_model_name": shape.model,
                     "stop_reason": "end_turn" if final else "tool_use",
                 }
             },
@@ -179,7 +206,7 @@ def send_langsmith(
         child.end(
             outputs={
                 "messages": [message],
-                "usage_metadata": usage(call, SESSION_COST if final else 0.0),
+                "usage_metadata": usage(call, cost_of(shape, final)),
             },
             end_time=spans[index][1],
         )
@@ -226,6 +253,7 @@ def send_otel(
     tools: Sequence[Tool],
     answer: str = ANSWER,
     thread: str | None = None,
+    shape: Shape = CLAUDE,
 ) -> int:
     """One agent run as spans with GenAI attributes. Returns the OTel trace id."""
     start = default_start(tools)
@@ -233,14 +261,14 @@ def send_otel(
     tracer_provider = batch_provider(exporter, "recorded-shape")
     tracer = tracer_provider.get_tracer("orrery-e2e")
     root = tracer.start_span(
-        f"invoke_agent {AGENT}",
+        f"invoke_agent {shape.agent}",
         start_time=_ns(start),
         attributes={
             "langsmith.trace.session_id": project_id,
             "gen_ai.operation.name": "invoke_agent",
-            "gen_ai.provider.name": PROVIDER,
-            "gen_ai.request.model": MODEL,
-            "gen_ai.agent.name": AGENT,
+            "gen_ai.provider.name": shape.provider,
+            "gen_ai.request.model": shape.model,
+            "gen_ai.agent.name": shape.agent,
             "gen_ai.conversation.id": thread or str(uuid.uuid4()),
             "gen_ai.input.messages": json.dumps(
                 [{"role": "user", "content": prompt}], ensure_ascii=False
@@ -260,16 +288,17 @@ def send_otel(
             if previous is None
             else [{"role": "tool", "tool_call_id": f"toolu_{index}", "content": previous.output}]
         )
+        cost = cost_of(shape, final)
         span = tracer.start_span(
-            f"chat {MODEL}",
+            f"chat {shape.model}",
             context=context,
             start_time=_ns(spans[index][0]),
             attributes={
                 "langsmith.trace.session_id": project_id,
                 "gen_ai.operation.name": "chat",
-                "gen_ai.provider.name": PROVIDER,
-                "gen_ai.request.model": MODEL,
-                "gen_ai.response.model": MODEL,
+                "gen_ai.provider.name": shape.provider,
+                "gen_ai.request.model": shape.model,
+                "gen_ai.response.model": shape.model,
                 "gen_ai.response.id": f"msg_{index}",
                 "gen_ai.usage.input_tokens": call.prompt_tokens,
                 "gen_ai.usage.output_tokens": call.output,
@@ -282,7 +311,7 @@ def send_otel(
                 ),
                 "gen_ai.response.finish_reasons": ("end_turn" if final else "tool_use",),
                 "gen_ai.response.time_to_first_chunk": call.first_token_ms / 1000,
-                "llm.cost.total": SESSION_COST if final else 0.0,
+                **({} if cost is None else {"llm.cost.total": cost}),
             },
         )
         span.end(end_time=_ns(spans[index][1]))

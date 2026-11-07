@@ -97,3 +97,24 @@ def test_a_recorded_shape_through_the_otel_sdk(orrery_endpoint: str) -> None:
     calls = [node for node in tree["runs"] if node["run_type"] == "llm"]
     for call in calls:
         check_call(api.run(orrery_endpoint, call["id"]))
+
+
+def test_a_run_that_states_no_cost_is_priced_on_both_channels(orrery_endpoint: str) -> None:
+    project = "realistic-" + uuid.uuid4().hex[:8]
+    client = ls.client(orrery_endpoint)
+    sent = realistic.send_langsmith(client, project, PROMPT, TOOLS, shape=realistic.CODEX)
+    client.flush()
+    client.cleanup()
+    settled_tree(orrery_endpoint, sent.trace_id)
+    call = api.run(orrery_endpoint, sent.calls[-1])
+    assert call["model"] == realistic.CODEX.model
+    assert "total_cost" not in call["outputs"]["value"]["usage_metadata"]
+    assert call["prompt_cost"] > 0
+    assert call["completion_cost"] > 0
+    name = "realistic-" + uuid.uuid4().hex[:8]
+    otel_project = api.post(orrery_endpoint, "/projects", {"name": name})["id"]
+    exporter = OTLPSpanExporter(endpoint=f"{orrery_endpoint}/v1/traces")
+    trace_id = realistic.send_otel(exporter, otel_project, PROMPT, TOOLS, shape=realistic.CODEX)
+    tree = settled_tree(orrery_endpoint, otlp.trace_uuid(trace_id))
+    calls = [node for node in tree["runs"] if node["run_type"] == "llm"]
+    assert all(api.run(orrery_endpoint, node["id"])["prompt_cost"] > 0 for node in calls)

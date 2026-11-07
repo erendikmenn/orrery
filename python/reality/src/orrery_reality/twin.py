@@ -304,21 +304,35 @@ def recorded_tools(scenario: Scenario) -> list[realistic.Tool]:
     ]
 
 
-def e2e_langsmith_recorded(scenario: Scenario, target: Target) -> None:
+def e2e_langsmith_recorded(shape: realistic.Shape) -> Callable[[Scenario, Target], None]:
     """`test_realistic_traffic.py`: the same work with the shape of a recorded run."""
-    client = langsmith.Client(
-        api_url=target.url + "/langsmith", api_key=None, workspace_id=target.workspace
-    )
-    realistic.send_langsmith(client, target.project, scenario.prompt, recorded_tools(scenario))
-    client.flush()
-    client.cleanup()
+
+    def send(scenario: Scenario, target: Target) -> None:
+        client = langsmith.Client(
+            api_url=target.url + "/langsmith", api_key=None, workspace_id=target.workspace
+        )
+        realistic.send_langsmith(
+            client, target.project, scenario.prompt, recorded_tools(scenario), shape=shape
+        )
+        client.flush()
+        client.cleanup()
+
+    return send
 
 
-def e2e_otlp_recorded(scenario: Scenario, target: Target) -> None:
+def e2e_otlp_recorded(shape: realistic.Shape) -> Callable[[Scenario, Target], None]:
     """The OTel half of `test_realistic_traffic.py`."""
-    realistic.send_otel(
-        _exporter(target), target.project_id, scenario.prompt, recorded_tools(scenario)
-    )
+
+    def send(scenario: Scenario, target: Target) -> None:
+        realistic.send_otel(
+            _exporter(target),
+            target.project_id,
+            scenario.prompt,
+            recorded_tools(scenario),
+            shape=shape,
+        )
+
+    return send
 
 
 @dataclass(frozen=True)
@@ -339,6 +353,15 @@ TWINS = (
 # Made after the campaign's first comparison, to answer its findings. They do not replace
 # the frozen twins, whose differences stay on the record as what the old fixtures assumed.
 IMPROVED_TWINS = (
-    Twin("recorded-langsmith", "langsmith", E2E_REALISTIC, e2e_langsmith_recorded),
-    Twin("recorded-otlp", "otel", E2E_REALISTIC, e2e_otlp_recorded),
+    Twin(
+        "recorded-langsmith", "langsmith", E2E_REALISTIC, e2e_langsmith_recorded(realistic.CLAUDE)
+    ),
+    Twin("recorded-otlp", "otel", E2E_REALISTIC, e2e_otlp_recorded(realistic.CLAUDE)),
+    Twin(
+        "recorded-codex-langsmith",
+        "langsmith",
+        E2E_REALISTIC,
+        e2e_langsmith_recorded(realistic.CODEX),
+    ),
+    Twin("recorded-codex-otlp", "otel", E2E_REALISTIC, e2e_otlp_recorded(realistic.CODEX)),
 )

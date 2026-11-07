@@ -56,7 +56,7 @@ def within_a_model(row: Row) -> bool:
 NATIVE = r"^lab-raw-otel\|"
 ORACLE_OTLP = r"^oracle-otlp\|"
 ORACLE_ANY = r"^oracle-(multipart|otlp)\|"
-LANGSMITH_TWIN = r"^(e2e-langsmith|recorded-langsmith|oracle-multipart)\|"
+LANGSMITH_TWIN = r"^(e2e-langsmith|recorded-langsmith|recorded-codex-langsmith|oracle-multipart)\|"
 TOKEN_FIELDS = r"(prompt|completion|total)_tokens|usage_details"
 COST_FIELDS = r"(prompt|completion|total)_cost|with_cost|llm\.cost|input_cost|output_cost"
 
