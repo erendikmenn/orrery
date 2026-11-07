@@ -276,7 +276,9 @@ pub struct Settings {
         value_parser = clap::value_parser!(u32).range(1..=36500), global = true)]
     pub job_retention_days: u32,
 
-    /// Enable only after every enqueueing process understands receipts.
+    /// Compact terminal-job detail past the retention period. Off until the
+    /// gates of ADR 0033 pass; the first run starts at boot and its
+    /// deletions are final. False holds compaction in this process.
     #[arg(long, env = "ORRERY_JOB_COMPACTION_ENABLED", default_value_t = false,
         action = clap::ArgAction::Set, global = true)]
     pub job_compaction_enabled: bool,
@@ -517,7 +519,8 @@ pub struct Config {
     pub api_read_buffer_bytes: usize,
     /// Retention of terminal-job detail.
     pub job_retention: Duration,
-    /// Rolling-upgrade gate for job detail compaction.
+    /// Whether this process compacts job detail (ADR 0033: off until its
+    /// gates pass; false is an operator hold).
     pub job_compaction_enabled: bool,
     /// The LLM proxy's egress allowlist.
     pub llm_allowed_hosts: Vec<String>,

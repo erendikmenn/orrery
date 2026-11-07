@@ -1427,8 +1427,11 @@ full retention period after it ends. The horizon bounds job detail only. See
 [ADR 0033](adr/0033-compact-terminal-jobs-by-default.md) for cutoff, pin and
 rollout rules.
 `ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
-`ORRERY_JOB_COMPACTION_ENABLED` defaults to false during the rolling upgrade;
-enable it only after all enqueueing processes understand receipts. One process
+`ORRERY_JOB_COMPACTION_ENABLED` defaults to false until the gates of ADR 0033
+pass ([benchmarks](benchmarks.md#seeded-retention-horizon-2026-11-07)). Setting
+it true compacts at boot and removes detail past the horizon for good; false
+holds compaction per process, so a hold is set on every `worker` and `all`
+process before boot. One process
 at a time runs compaction: each hourly worker/all run takes a Postgres advisory
 lock, and a process that does not get it skips the run. A run compacts passes
 of at most 500 rows until a pass finds fewer, compacts none, or 30 minutes are

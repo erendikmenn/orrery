@@ -76,7 +76,8 @@ outcome, but both race orders are exercised only for rows 1 and 8, and the
 complete race/crash matrix and long-duration retention soak are campaign work,
 not established by these regressions. Terminal compaction remains operator-enabled
 by the rollout setting in ADR 0023, so the 30-day horizon takes effect only after
-an operator enables it. Quantile cost increased; [the rollout measurements](quantile-rollout.md)
+an operator enables it; ADR 0033 turns it on by default once its measured gates
+pass. Quantile cost increased; [the rollout measurements](quantile-rollout.md)
 record that tradeoff and do not promise a service latency bound. The oracle was
 not modified. Registry links describe reviewed assertion clauses, not passing
 exhaustive campaign coverage.

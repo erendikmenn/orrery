@@ -61,7 +61,8 @@ pub(crate) struct LoopConfig {
     pub orphan_grace: Duration,
     /// Between job compactor runs.
     pub compaction_interval: Duration,
-    /// Terminal detail retention and the rolling-upgrade activation gate.
+    /// Terminal detail retention, and whether this process compacts it
+    /// (false holds it; ADR 0033).
     pub job_retention: Duration,
     pub job_compaction_enabled: bool,
     /// The rule scheduler's tuning.
