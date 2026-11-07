@@ -26,3 +26,17 @@
     opacity: 1;
   }
 }
+
+/* The only motion in the app: docs/ui.md section 2.6. */
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-moving {
+    animation: orbit 3s linear infinite;
+    transform-origin: 10px 10px;
+  }
+}
+
+@keyframes orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
