@@ -173,10 +173,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,308** runner-discovered cases in
-the root test suites: 1,043 Rust, 3,250 pytest (including 2,460 in
+[existing-tests/](existing-tests/) records **4,309** runner-discovered cases in
+the root test suites: 1,044 Rust, 3,250 pytest (including 2,460 in
 `python/security`), 14 Node e2e and one UI test. The body review maps 3,588 tests
-and retains 720 with empty mappings. One connection-limit case is compiled on
+and retains 721 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -185,7 +185,7 @@ The fixes of the campaign's findings add 17 cases, retire one raw Vercel usage
 case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
 The fix of the aggregates' liveness check adds six unmapped cases, and its
-review three more.
+review four more.
 The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
 The robustness catalog, archive-audit, baseline-comparison and results-export

@@ -744,6 +744,9 @@ const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);
 /// still well short of the 36 s the aggregate would wait anyway.
 const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(18);
 
+/// The fewest tries that a silence has room for.
+const MIN_LIVENESS_TRIES: u32 = 6;
+
 /// How long the store may say nothing before an aggregate fails. With
 /// the wait for the first check, a stalled store fails an aggregate after
 /// `period` and this: 21 s with the default limits.
@@ -753,17 +756,20 @@ fn liveness_silence(period: Duration) -> Duration {
 
 /// Ends once `ask` has gone `silence` without an answer, asking every
 /// `period`. An answer within `silence` starts over however slow it was; a
-/// failed try is repeated, as a connection can break under a healthy store.
+/// failed try is repeated, as a connection can break under a healthy store,
+/// and sooner than `period` when that is long: at least
+/// [`MIN_LIVENESS_TRIES`] fit in `silence`.
 async fn watch_liveness<F, Fut>(period: Duration, silence: Duration, ask: F)
 where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
+    let retry = period.min(silence / MIN_LIVENESS_TRIES);
     loop {
         tokio::time::sleep(period).await;
         let answered = async {
             while !ask().await {
-                tokio::time::sleep(period).await;
+                tokio::time::sleep(retry).await;
             }
         };
         if tokio::time::timeout(silence, answered).await.is_err() {
@@ -1212,9 +1218,18 @@ mod tests {
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
+        stalled_every(PERIOD, ask).await
+    }
+
+    /// The same with a check every `period`.
+    async fn stalled_every<F, Fut>(period: Duration, ask: F) -> Option<Duration>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
         let started = tokio::time::Instant::now();
-        let silence = liveness_silence(PERIOD);
-        tokio::time::timeout(HOUR, watch_liveness(PERIOD, silence, ask))
+        let silence = liveness_silence(period);
+        tokio::time::timeout(HOUR, watch_liveness(period, silence, ask))
             .await
             .ok()
             .map(|()| started.elapsed())
@@ -1262,6 +1277,32 @@ mod tests {
             stalled_after(always_breaks).await,
             Some(PERIOD + MIN_LIVENESS_SILENCE)
         );
+    }
+
+    /// A long read deadline makes the period as long as the silence, or
+    /// nearly: a connection that breaks must still not end the watch.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_try_is_repeated_inside_the_silence_however_long_the_period() {
+        for seconds in [9, 15, 18, 30, 60, 300] {
+            let period = Duration::from_secs(seconds);
+            let tries = std::cell::Cell::new(0);
+            let breaks_twice = || async {
+                tries.set(tries.get() + 1);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                tries.get() % 3 == 0
+            };
+            assert_eq!(
+                stalled_every(period, breaks_twice).await,
+                None,
+                "{period:?}"
+            );
+            assert!(tries.get() >= 3, "{period:?}");
+            let always_breaks = || async { false };
+            assert_eq!(
+                stalled_every(period, always_breaks).await,
+                Some(period + liveness_silence(period))
+            );
+        }
     }
 
     #[test]
