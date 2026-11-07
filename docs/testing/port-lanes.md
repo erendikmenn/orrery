@@ -78,9 +78,16 @@ file.
 
 Add a row with a range nobody holds and run
 `python3 -m unittest discover -s scripts/lib -p 'test_*.py'`. It refuses overlapping
-ranges, a range at or above the floor, and a fixed port outside every lane. It also
-scans the scripts, the deployment files and the Python and JS test trees for a host
-port literal at or above the floor.
+ranges, a range at or above the floor, and a fixed port outside every lane. It holds
+`deploy/test/chaos.yml`, `deploy/test/proxy.sh` and the fault proxy's defaults to the
+`[fixed]` section.
+
+It also reads every tracked or new file under `scripts`, `deploy`, `harness`, `python`,
+`js`, `crates`, `ui` and `.github`, and `justfile`, apart from Markdown, lockfiles and
+the oracle's verification records. Any five digits on their own from the floor up to
+65535 fail it, however they are written, unless `NOT_A_PORT` in
+[test_port_table.py](../../scripts/lib/test_port_table.py) names that file and number.
+A number glued to a word is not seen, and neither is a fixed port below the floor.
 
 ## What held the old ports
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import tomllib
 import unittest
 from pathlib import Path
@@ -16,32 +17,86 @@ LANES = {name: tuple(lane["ports"]) for name, lane in TABLE["lanes"].items()}
 FLOOR = TABLE["ephemeral_floor"]
 RANGE_FILE = Path("/proc/sys/net/ipv4/ip_local_port_range")
 
-SCANNED = ("scripts", "deploy", "harness", "python", "js")
-SUFFIXES = {".py", ".sh", ".yml", ".yaml", ".rs", ".mjs", ".ts"}
-SKIPPED = {".venv", "node_modules", "target", ".campaign", "__pycache__"}
-LITERAL = re.compile(r"(?:127\.0\.0\.1|0\.0\.0\.0|localhost):(\d{5})\b|_PORT\W{1,6}(\d{5})\b")
-# Numbers that never reach a bind: Docker's error text, a URL the egress policy refuses,
-# and an old lane port the preflight must refuse.
-NEVER_BOUND = {
-    ("python/security/test_preflight.py", 44484),
-    ("python/tools/tests/test_robustness.py", 36878),
-    ("python/e2e/tests/test_acceptance_auth_cli.py", 42499),
-    ("python/e2e/tests/test_acceptance_limits.py", 42499),
+# What starts a process, in every tracked and new file. Documents are history, and the
+# oracle's verification records hold measured numbers.
+SCANNED = ("scripts", "deploy", "harness", "python", "js", "crates", "ui", ".github", "justfile")
+SKIPPED_SUFFIXES = {".md", ".lock"}
+SKIPPED_NAMES = {"pnpm-lock.yaml"}
+SKIPPED_TREES = ("python/oracle/verification/",)
+# Any five digits on their own, so a port is seen however it is written: a tuple, a default,
+# a compose publish, a host in a URL, /dev/tcp/host/port. Glued to a word it is not seen.
+NUMBER = re.compile(r"(?<![\w.])\d{5}(?!\w|\.\d)")
+# Numbers at or above the floor that never reach a bind. A new entry needs that reason.
+NOT_A_PORT = {
+    # Docker's error text, and URLs, addresses and arguments only parsed, refused or faked.
+    "crates/orrery-api/tests/acceptance_credentials.rs": {42499},
+    "crates/orrery-server/src/admission.rs": {41484, 41485, 41486},
+    "crates/orrery-server/src/config.rs": {36500, 36501, 41486, 60000},
+    "crates/orrery-server/src/lib.rs": {41484},
+    "crates/orrery-server/tests/security_limits.rs": {40000, 44484},
+    "python/e2e/tests/test_acceptance_auth_cli.py": {42499},
+    "python/e2e/tests/test_acceptance_limits.py": {42499},
+    "python/tools/tests/test_chaos_catalog.py": {45001},
+    "python/tools/tests/test_robustness.py": {36878},
+    # Old and out-of-range ports the guards must refuse, and the table's own bounds.
+    "deploy/ports.toml": {32768, 49152, 60999, 65535},
+    "python/security/test_preflight.py": {44484},
+    "scripts/lib/campaign_guard.py": {32768},
+    "scripts/lib/test_campaign_guard.py": {32768, 39999, 40000, 45001},
+    # Sizes, counts, durations, offsets, names and SQLSTATE codes.
+    "crates/orrery-api/benches/datasets.rs": {50000},
+    "crates/orrery-api/tests/acceptance_worker.rs": {65528, 65529},
+    "crates/orrery-api/tests/error_payloads.rs": {65535},
+    "crates/orrery-api/tests/numeric_payloads.rs": {65535},
+    "crates/orrery-meta/src/error.rs": {40001},
+    "crates/orrery-meta/tests/restart_errors.rs": {53300},
+    "crates/orrery-queue/src/calls.rs": {40001},
+    "crates/orrery-queue/tests/settlement.rs": {40001},
+    "crates/orrery-storage/tests/clickhouse_schema.rs": {54321},
+    "crates/orrery-storage/tests/security_limits.rs": {50000, 50001},
+    "python/oracle/live/src/orrery_oracle_live/machine.py": {35000},
+    "python/oracle/src/orrery_oracle/model/rollup.py": {50000},
+    "python/oracle/tests/unit/test_offload.py": {65535},
+    "python/security/test_scenarios.py": {60000},
+    "python/tools/soak/run.py": {45000},
+    "python/tools/tests/test_lab_budget.py": {50000},
+    "scripts/security.sh": {40000},
 }
 
 
-def literals() -> set[tuple[str, int]]:
-    """Every host port written out in the trees that start processes."""
-    found = set()
-    for top in SCANNED:
-        for path in (ROOT / top).rglob("*"):
-            if path.suffix not in SUFFIXES or SKIPPED & set(path.parts) or not path.is_file():
-                continue
-            relative = path.relative_to(ROOT).as_posix()
-            if relative == "scripts/lib/test_campaign_guard.py":
-                continue  # Holds out-of-range ports to prove the guard refuses them.
-            for match in LITERAL.finditer(path.read_text(errors="ignore")):
-                found.add((relative, int(match[1] or match[2])))
+def high_numbers(text: str) -> set[int]:
+    """Every number in `text` that could be a port at or above the floor."""
+    return {int(number) for number in NUMBER.findall(text) if FLOOR <= int(number) <= 65535}
+
+
+def scanned_files() -> list[str]:
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *SCANNED],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [
+        name
+        for name in listed.split("\0")
+        if name
+        and name != Path(__file__).relative_to(ROOT).as_posix()  # Holds the examples.
+        and Path(name).suffix not in SKIPPED_SUFFIXES
+        and Path(name).name not in SKIPPED_NAMES
+        and not name.startswith(SKIPPED_TREES)
+    ]
+
+
+def high_numbers_in_the_tree() -> dict[str, set[int]]:
+    found = {}
+    for name in scanned_files():
+        try:
+            text = (ROOT / name).read_text()
+        except (UnicodeDecodeError, FileNotFoundError):
+            continue  # A binary fixture, or a tracked file deleted in this working tree.
+        if numbers := high_numbers(text):
+            found[name] = numbers
     return found
 
 
@@ -75,6 +130,16 @@ class PortTableTests(unittest.TestCase):
         proxy = (ROOT / "deploy/test/proxy.sh").read_text()
         self.assertIn(f"--listen 0.0.0.0:{fixed['faultproxy-listen']}", proxy)
         self.assertIn(f"--control 127.0.0.1:{fixed['faultproxy-control']}", proxy)
+        self.assertIn(f"/dev/tcp/127.0.0.1/{fixed['faultproxy-control']}", proxy)
+        harness = (ROOT / "harness/orrery-faultproxy/src/main.rs").read_text()
+        self.assertIn(f'default_value = "127.0.0.1:{fixed["faultproxy-listen"]}"', harness)
+        self.assertIn(f'default_value = "127.0.0.1:{fixed["faultproxy-control"]}"', harness)
+
+    def test_the_chaos_overlay_reaches_the_proxy_where_it_listens(self) -> None:
+        overlay = (ROOT / "deploy/test/chaos.yml").read_text()
+        links = re.findall(r"[\w-]+-proxy:(\d+)", overlay)
+        self.assertEqual(len(links), 3)
+        self.assertEqual(set(links), {str(TABLE["fixed"]["faultproxy-listen"])})
 
     def test_the_shell_guards_name_their_lanes(self) -> None:
         lower, upper = LANES["orrery-w6"]
@@ -88,10 +153,40 @@ class PortTableTests(unittest.TestCase):
         self.assertEqual(len(ports), 8)
         self.assertTrue(all(lower <= port <= upper for port in ports))
 
+    def test_the_scan_sees_a_port_however_it_is_written(self) -> None:
+        for text in (
+            'ThreadingHTTPServer(("0.0.0.0", 44487), Bridge)',
+            "port: int = 44487",
+            'ports: ["44487:8123"]',
+            "ORRERY_CLICKHOUSE_URL: http://clickhouse-proxy:44487",
+            "exec 3<>/dev/tcp/127.0.0.1/44487",
+            "--listen 0.0.0.0:44487 --other",
+            "ORRERY_E2E_PORT=44487",
+            'PORT = "44487"',
+            "http://[::1]:44487/.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(high_numbers(text), {44487})
+
+    def test_the_scan_leaves_what_cannot_be_a_port(self) -> None:
+        for text in ("31999", "65536", "0.44487", "44487.5", "a44487", "44487a", "444870"):
+            with self.subTest(text=text):
+                self.assertEqual(high_numbers(text), set())
+
     def test_no_host_port_is_written_at_or_above_the_floor(self) -> None:
-        high = {(path, port) for path, port in literals() if port >= FLOOR}
-        self.assertEqual(high - NEVER_BOUND, set())
-        self.assertEqual(NEVER_BOUND - high, set(), "an entry here no longer has a literal")
+        found = high_numbers_in_the_tree()
+        unexplained = {
+            name: numbers - NOT_A_PORT.get(name, set()) for name, numbers in found.items()
+        }
+        self.assertEqual({name: left for name, left in unexplained.items() if left}, {})
+        stale = {
+            name: numbers - found.get(name, set()) for name, numbers in NOT_A_PORT.items()
+        }
+        self.assertEqual(
+            {name: left for name, left in stale.items() if left},
+            {},
+            "an entry here no longer has a number",
+        )
 
 
 if __name__ == "__main__":
