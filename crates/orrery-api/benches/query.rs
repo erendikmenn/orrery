@@ -20,8 +20,10 @@
 //! (256 concurrent producers loading the data), `ORRERY_BENCH_ITERATIONS`
 //! (50 per query, after one warm-up), `ORRERY_BENCH_SERVER_THREADS` (8),
 //! `ORRERY_BENCH_SETTLE_SECS` (0) waits before measuring, so the load's
-//! background merges finish, `ORRERY_BENCH_KEEP=1` keeps the databases
-//! (their names are printed).
+//! background merges finish, `ORRERY_BENCH_ROOTLESS_PERCENT` (0) delivers
+//! that share of the traces without their root runs (100: every trace is
+//! rootless; a mixed live shape in between), `ORRERY_BENCH_KEEP=1` keeps
+//! the databases (their names are printed).
 //! Connection: `ORRERY_CLICKHOUSE_*`, `ORRERY_DATABASE_URL`.
 
 // Benchmark code: failures panic.
@@ -359,6 +361,7 @@ fn main() {
             scope,
             project,
             now: Timestamp::now(),
+            rootless_percent: env_u64("ORRERY_BENCH_ROOTLESS_PERCENT", 0).min(100),
         });
         let started = Instant::now();
         let samples = load(&ch.storage, &workload, events, feedback, writers).await;
@@ -433,7 +436,35 @@ fn main() {
             now.saturating_add_micros(-7 * DAY_MICROS).to_rfc3339(),
             now.saturating_add_micros(1).to_rfc3339(),
         );
+        let traces_uri = format!("{base}/api/v1/traces/query");
+        let traces = json!({"project_ids": [project], "time_range": day, "limit": 50});
+        let (_, first) = call(&client, Method::POST, &traces_uri, &key, Some(&traces)).await;
+        let first: Value = serde_json::from_slice(&first).unwrap();
+        let mut next_traces = traces.clone();
+        next_traces["cursor"] = first["next_cursor"].clone();
         let probes = vec![
+            Probe::post(
+                "Traces query: last 24 h, newest 50",
+                traces_uri.clone(),
+                traces.clone(),
+            ),
+            Probe::post(
+                "Traces query, second page (cursor)",
+                traces_uri.clone(),
+                next_traces,
+            ),
+            Probe::post(
+                "Traces query: rootless traces, last 24 h, newest 50",
+                traces_uri.clone(),
+                json!({"project_ids": [project], "time_range": day, "limit": 50,
+                    "root_state": ["awaiting", "absent"]}),
+            ),
+            Probe::post(
+                "Traces query: holding an error run, last 7 days, newest 50",
+                traces_uri.clone(),
+                json!({"project_ids": [project], "time_range": week, "limit": 50, "filter":
+                    {"op": "eq", "field": "status", "value": "error"}}),
+            ),
             Probe::post(
                 "Runs list: root runs, last 24 h, newest 50, with feedback stats",
                 runs_uri.clone(),

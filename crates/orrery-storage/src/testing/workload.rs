@@ -5,7 +5,9 @@
 //! orders, tags, user metadata, a thread id on every fourth trace, model,
 //! tokens and cost on the `llm` runs, JSON inputs and outputs of 20 to 40
 //! words, 1 % failed roots and 1 % of root inputs containing "refund",
-//! started uniformly over the 7 days before `now`.
+//! started uniformly over the 7 days before `now`. A share of the traces
+//! can lose their root runs: the shape of live and killed agents
+//! (`docs/contracts/data-model.md` section 5.7).
 
 // One function builds one trace, top to bottom.
 #![allow(
@@ -108,6 +110,8 @@ pub struct Workload {
     pub project: ProjectId,
     /// The end of the 7 days the traces start in, and their receive time.
     pub now: Timestamp,
+    /// The percentage of traces delivered without their root run.
+    pub rootless_percent: u64,
 }
 
 impl Workload {
@@ -246,6 +250,9 @@ impl Workload {
                 ..root_fields
             },
         );
+        if index % 100 < self.rootless_percent {
+            events.retain(|event| event.identity.run_id != root_id);
+        }
         (trace, events)
     }
 }
