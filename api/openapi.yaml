@@ -536,7 +536,7 @@ paths:
       tags: [Threads]
       operationId: queryThreads
       summary: Query threads
-      description: Threads of a project (root runs grouped by `thread_id`) active in a time range.
+      description: Threads of a project (turns grouped by `thread_id`) active in a time range. A turn is a root run or the head of a rootless trace.
       requestBody:
         required: true
         content:
@@ -572,7 +572,7 @@ paths:
       tags: [Threads]
       operationId: getThread
       summary: Get a thread
-      description: The thread's summary and its turns (root runs) in start order.
+      description: The thread's summary and its turns (root runs and heads of rootless traces) in start order.
       responses:
         '200':
           description: The thread.

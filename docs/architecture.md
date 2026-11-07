@@ -1070,11 +1070,13 @@ needed for SaaS.
 
 ### 6.7 Threads
 
-A thread is the set of root runs in a project that share a `thread_id`
-([section 6.3](#63-derived-fields)). The threads view groups root runs by
-`thread_id`: first and last activity, turn count, total tokens and cost, error
-count, and feedback. Threads need no separate table; the query groups the
-merged `runs` state.
+A thread is the set of turns in a project that share a `thread_id`
+([section 6.3](#63-derived-fields)): its root runs and the heads of its rootless
+traces ([data model 7](contracts/data-model.md#7-threads)). The threads view
+groups turns by `thread_id`: first and last activity, turn count, total tokens
+and cost, error count, and feedback. Threads need no separate table; the query
+groups the merged `runs` state, and rootless turns come from reading those
+traces whole.
 
 ### 6.8 Feedback
 
