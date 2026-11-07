@@ -41,8 +41,8 @@ def test_complete_json_preview_preserves_accepted_d1_number_spelling():
         ("post", 5),
         ("patch", 5),
         ("span", 1),
-        ("span", 4),
-        ("span", 6),
+        ("span", 5),
+        ("span", 7),
     ],
 )
 def test_only_the_reviewed_mapping_rules_of_a_family_are_read(kind, rules):
@@ -58,8 +58,8 @@ def test_only_the_reviewed_mapping_rules_of_a_family_are_read(kind, rules):
         ("langsmith-run", 4),
         ("langsmith-batch", 4),
         ("langsmith-multipart", 4),
-        ("otlp-http-json", 5),
-        ("otlp-http-protobuf", 5),
+        ("otlp-http-json", 6),
+        ("otlp-http-protobuf", 6),
     ],
 )
 def test_each_protocol_family_expects_its_own_reviewed_version(protocol, rules):
@@ -68,7 +68,7 @@ def test_each_protocol_family_expects_its_own_reviewed_version(protocol, rules):
 
 def test_rules_five_inputs_are_refused_not_ignored():
     rid = UUID("00000000-0000-4000-8000-000000000001")
-    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=5)
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=6)
     fields = {"attributes": [{"key": "ai.model.id", "value": {"stringValue": "m"}}]}
     with pytest.raises(ValueError, match="rules v5 read ai"):
         normalize(Operation("span", fields), env, 0)

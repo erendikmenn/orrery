@@ -48,7 +48,7 @@ Every report states the policy used. Changing policies is not a product fix.
 ## Reviewed mapping rules
 
 Each protocol family counts its own versions, and `normalize.REVIEWED_RULES` names
-the one this model was read against: LangSmith 4, OTLP 5. A new version is refused
+the one this model was read against: LangSmith 4, OTLP 6. A new version is refused
 until it has been read and added here; `capture-schema` is the same kind of review.
 Read is not compared: the table says what the model does with each version.
 
@@ -58,6 +58,7 @@ Read is not compared: the table says what the model does with each version.
 | 3 | Counts are finite mathematical integers: `3`, `3.0`, `3e0` (section 9) | `token_count` already reads these, and drops the rest |
 | 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The lockstep sends no feedback; the feedback audit requires the marker and one early companion, and reaches a companion's content only through the replay it compares |
 | 5 | OTLP `ai.*` attributes are read, ranked last (section 4.1) | Not modelled: `normalize` refuses such a span, and the traffic sends none |
+| 6 | A reported OTLP cost keeps its source number in `usage_details` (section 9) | `model.usage` always kept the source number in `detail`, so it predicts this unchanged |
 
 Verification for this nested workspace (in addition to the root `just check`):
 

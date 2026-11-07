@@ -34,7 +34,7 @@ from .drivers import Operation, object_json
 # The mapping rules this model was read against, per protocol family. Any other version
 # stops at the archive boundary, so nobody runs the model on rules nobody read; README.md
 # says what each version changed and how the model answers it.
-REVIEWED_RULES = {"langsmith": 4, "otlp": 5}
+REVIEWED_RULES = {"langsmith": 4, "otlp": 6}
 
 SCALARS = (
     "name",

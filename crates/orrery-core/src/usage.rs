@@ -8,6 +8,17 @@
 mod count;
 pub use count::CountPolicy;
 
+/// How a reported OTLP cost reaches `usage_details`, recorded in the mapping
+/// version. The Decimal columns take [`Usd`] under either policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CostPolicy {
+    /// Versions 1 to 5: the cost rounded to 1e-9 USD, Langfuse text parsed
+    /// by `serde_json`.
+    Rounded,
+    /// Version 6: the source number, Langfuse text parsed as a payload.
+    Source,
+}
+
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -248,6 +259,11 @@ fn cost(value: Option<&Value>) -> Option<Usd> {
         .filter(|usd| !usd.is_negative())
 }
 
+/// An accepted cost and the number it came from.
+fn reported(value: Option<&Value>) -> Option<(Usd, &Value)> {
+    Some((cost(value)?, value?))
+}
+
 /// The OTLP attributes of each token count, in order of preference
 /// (`docs/contracts/data-model.md` section 9): the current OpenTelemetry
 /// generative-AI names, their deprecated predecessors, Traceloop's and
@@ -336,27 +352,29 @@ const LANGFUSE_TOTAL: [&str; 2] = ["total", "total_tokens"];
 /// `input_token_details` with `cache_read`, `cache_creation` and
 /// `audio`, `output_token_details` with `reasoning` and `audio`, and
 /// `input_cost`, `output_cost`, `total_cost`), so both protocols read the
-/// same; it is `None` when the span reports no usage.
+/// same; it is `None` when the span reports no usage. A reported cost keeps
+/// its source number there ([`CostPolicy`]); a derived total is the typed sum.
 pub fn usage_from_otel<'a>(attribute: impl Fn(&str) -> Option<&'a Value>) -> ExtractedUsage {
-    usage_from_otel_with(attribute, CountPolicy::Exact)
+    usage_from_otel_with(attribute, CountPolicy::Exact, CostPolicy::Source)
 }
 
-/// Extract OTLP usage with the recorded historical or current count policy.
+/// Extract OTLP usage with the recorded historical or current policies.
 pub fn usage_from_otel_with<'a>(
     attribute: impl Fn(&str) -> Option<&'a Value>,
     policy: CountPolicy,
+    cost_policy: CostPolicy,
 ) -> ExtractedUsage {
     let lenient_count = |value| policy.otel(value);
     let first_count = |names: &[&str]| names.iter().find_map(|name| lenient_count(attribute(name)));
-    let first_cost = |names: &[&str]| names.iter().find_map(|name| cost(attribute(name)));
-    let langfuse_usage = json_object(attribute(otel_names::LANGFUSE_USAGE));
-    let langfuse_cost = json_object(attribute(otel_names::LANGFUSE_COST));
+    let first_cost = |names: &[&str]| names.iter().find_map(|name| reported(attribute(name)));
+    let langfuse_usage = json_object(attribute(otel_names::LANGFUSE_USAGE), cost_policy);
+    let langfuse_cost = json_object(attribute(otel_names::LANGFUSE_COST), cost_policy);
     let langfuse_count = |keys: &[&str]| {
         langfuse_usage
             .as_ref()
             .and_then(|usage| keys.iter().find_map(|key| lenient_count(usage.get(*key))))
     };
-    let langfuse_cost_of = |key: &str| langfuse_cost.as_ref().and_then(|c| cost(c.get(key)));
+    let langfuse_cost_of = |key: &str| langfuse_cost.as_ref().and_then(|c| reported(c.get(key)));
 
     let tokens = TokenUsage {
         prompt_tokens: first_count(&otel_names::INPUT_TOKENS)
@@ -367,11 +385,13 @@ pub fn usage_from_otel_with<'a>(
             .or_else(|| langfuse_count(&LANGFUSE_TOTAL)),
     }
     .normalized();
+    let input_cost = first_cost(&otel_names::INPUT_COST).or_else(|| langfuse_cost_of("input"));
+    let output_cost = first_cost(&otel_names::OUTPUT_COST).or_else(|| langfuse_cost_of("output"));
+    let total_cost = first_cost(&otel_names::TOTAL_COST).or_else(|| langfuse_cost_of("total"));
     let costs = CostUsage {
-        prompt_cost: first_cost(&otel_names::INPUT_COST).or_else(|| langfuse_cost_of("input")),
-        completion_cost: first_cost(&otel_names::OUTPUT_COST)
-            .or_else(|| langfuse_cost_of("output")),
-        total_cost: first_cost(&otel_names::TOTAL_COST).or_else(|| langfuse_cost_of("total")),
+        prompt_cost: input_cost.map(|(amount, _)| amount),
+        completion_cost: output_cost.map(|(amount, _)| amount),
+        total_cost: total_cost.map(|(amount, _)| amount),
     }
     .normalized();
 
@@ -430,12 +450,15 @@ pub fn usage_from_otel_with<'a>(
             details.insert(key.to_owned(), Value::Object(map));
         }
     }
-    for (key, amount) in [
-        ("input_cost", costs.prompt_cost),
-        ("output_cost", costs.completion_cost),
-        ("total_cost", costs.total_cost),
+    for (key, amount, source) in [
+        ("input_cost", costs.prompt_cost, input_cost),
+        ("output_cost", costs.completion_cost, output_cost),
+        ("total_cost", costs.total_cost, total_cost),
     ] {
-        if let Some(amount) = amount {
+        let source = source.filter(|_| cost_policy == CostPolicy::Source);
+        if let Some((_, number)) = source {
+            details.insert(key.to_owned(), number.clone());
+        } else if let Some(amount) = amount {
             details.insert(key.to_owned(), Value::from(amount.to_dollars()));
         }
     }
@@ -447,13 +470,22 @@ pub fn usage_from_otel_with<'a>(
 }
 
 /// A JSON object given as an object or as JSON text.
-fn json_object(value: Option<&Value>) -> Option<serde_json::Map<String, Value>> {
+fn json_object(
+    value: Option<&Value>,
+    policy: CostPolicy,
+) -> Option<serde_json::Map<String, Value>> {
     match value? {
         Value::Object(map) => Some(map.clone()),
-        Value::String(text) => match serde_json::from_str(text) {
-            Ok(Value::Object(map)) => Some(map),
-            _ => None,
-        },
+        Value::String(text) => {
+            let parsed = match policy {
+                CostPolicy::Rounded => serde_json::from_str(text).ok(),
+                CostPolicy::Source => crate::json::parse(text).ok(),
+            };
+            match parsed {
+                Some(Value::Object(map)) => Some(map),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -651,6 +683,79 @@ mod tests {
             "langfuse.observation.usage_details": {"input": 1, "output": 2},
         }));
         assert_eq!(usage.tokens.total_tokens, Some(3));
+    }
+
+    fn cost_details(attributes: &str, policy: CostPolicy) -> ExtractedUsage {
+        let attributes = crate::json::parse(attributes).unwrap();
+        usage_from_otel_with(|name| attributes.get(name), CountPolicy::Exact, policy)
+    }
+
+    #[test]
+    fn a_reported_cost_keeps_its_number_and_only_the_columns_round_it() {
+        let usage = cost_details(
+            r#"{"llm.cost.prompt":4e-10,"llm.cost.completion":0.004560000000000001,
+                "llm.cost.total":0.023993399999999998}"#,
+            CostPolicy::Source,
+        );
+        assert_eq!(
+            usage.details.unwrap().to_string(),
+            r#"{"input_cost":4e-10,"output_cost":0.004560000000000001,"total_cost":0.023993399999999998}"#
+        );
+        assert_eq!(usage.cost.prompt_cost, Some(Usd::ZERO));
+        assert_eq!(usage.cost.completion_cost, Some(Usd::from_nanos(4_560_000)));
+        assert_eq!(usage.cost.total_cost, Some(Usd::from_nanos(23_993_400)));
+    }
+
+    #[test]
+    fn langfuse_cost_text_keeps_its_tokens_and_counts_read_as_a_payload() {
+        let attributes = json!({
+            "langfuse.observation.cost_details": r#"{"input":1E-06,"output":2.50E-6,"total":3.5e-6}"#,
+            "langfuse.observation.usage_details": r#"{"$serde_json::private::Number":"1","input":1E+001}"#,
+        })
+        .to_string();
+        let usage = cost_details(&attributes, CostPolicy::Source);
+        assert_eq!(
+            usage.details.unwrap().to_string(),
+            r#"{"input_cost":1E-06,"input_tokens":10,"output_cost":2.50E-6,"total_cost":3.5e-6}"#
+        );
+        assert_eq!(usage.cost.total_cost, Some(Usd::from_nanos(3_500)));
+        // Version 5 lost that spelling, and refused the key.
+        let usage = cost_details(&attributes, CostPolicy::Rounded);
+        assert_eq!(
+            usage.details.unwrap().to_string(),
+            r#"{"input_cost":1e-6,"output_cost":2.5e-6,"total_cost":3.5e-6}"#
+        );
+    }
+
+    #[test]
+    fn a_refused_cost_stays_out_and_a_derived_total_is_the_typed_sum() {
+        let usage = cost_details(
+            r#"{"llm.cost.prompt":0.1,"llm.cost.completion":0.2,"llm.cost.total":-1}"#,
+            CostPolicy::Source,
+        );
+        assert_eq!(
+            usage.details.unwrap().to_string(),
+            r#"{"input_cost":0.1,"output_cost":0.2,"total_cost":0.3}"#
+        );
+        for refused in ["-0.1", "1e400", "1e10", r#""0.1""#, "null"] {
+            let usage = cost_details(
+                &format!(r#"{{"llm.cost.total":{refused}}}"#),
+                CostPolicy::Source,
+            );
+            assert_eq!(usage, ExtractedUsage::default(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn versions_up_to_five_keep_the_rounded_cost() {
+        let usage = cost_details(
+            r#"{"llm.cost.prompt":4e-10,"llm.cost.total":0.023993399999999998}"#,
+            CostPolicy::Rounded,
+        );
+        assert_eq!(
+            usage.details.unwrap().to_string(),
+            r#"{"input_cost":0.0,"total_cost":0.0239934}"#
+        );
     }
 
     #[test]

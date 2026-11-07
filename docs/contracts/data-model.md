@@ -185,7 +185,7 @@ Every field below is nullable in an event: NULL (for arrays and maps,
 where the merged value is available: **L** = `runs` / `runs_merged` (list
 queries), **D** = `trace_runs` (trace and run detail).
 
-| Field | ClickHouse type | In | LangSmith source | OTLP source (first present wins; mapping rules v1) |
+| Field | ClickHouse type | In | LangSmith source | OTLP source (first present wins) |
 | --- | --- | --- | --- | --- |
 | `name` | `Nullable(String)` | L D | `name` | `langsmith.trace.name`, `traceloop.entity.name`, `langfuse.trace.name` (roots), span `name` |
 | `run_type` | `LowCardinality(Nullable(String))` | L D | `run_type` | [4.2](#42-run-types) |
@@ -245,7 +245,7 @@ queries), **D** = `trace_runs` (trace and run detail).
 - The raw OTel attribute map is always kept in `attributes`, whatever the
   mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
-  protocol (`otlp::MAPPING_RULES`, 1); an event's rule version is recorded
+  protocol (`otlp::MAPPING_RULES`); an event's rule version is recorded
   in the archive envelope, so replay can use either the recorded or the
   current rules, under the replay rule in [8.4](#84-raw-event-archive).
   Explicit OpenInference attributes win over values inferred from
@@ -901,8 +901,15 @@ boundary checks are engine conformance, not an independent matching oracle.
       `usage_metadata` (`input_tokens`, `output_tokens`, `total_tokens`,
       `input_token_details` with `cache_read`, `cache_creation`, `audio`,
       `output_token_details` with `reasoning`, `audio`, and `input_cost`,
-      `output_cost`, `total_cost`), so runs of both protocols read back the
-      same.
+      `output_cost`, `total_cost`), so runs of both protocols carry the same
+      fields. From mapping version 6 a reported cost in `usage_details` is the
+      source number: the attribute's stored number, or the token of Langfuse's
+      JSON text, which is parsed as a payload. A cost the rules refuse stays
+      out of `usage_details` and remains in `attributes`. A `total_cost`
+      derived from its parts is the typed sum. Versions 1 to 5 replay with
+      costs rounded to 1e-9 USD and Langfuse text parsed as before; a
+      current-policy remapping requires a fresh target
+      ([8.4](#84-raw-event-archive)).
   - Counts in both protocols, including priced detail counts, accept finite
     mathematical integers in `[0, 2^64-1]`: `3`, `3.0` and `3e0` mean the same
     count. Conversion uses exact decimal arithmetic, without rounding a fraction
@@ -917,8 +924,11 @@ boundary checks are engine conformance, not an independent matching oracle.
     remains lossless as introduced in version 2. A current-policy remapping of
     old records requires a fresh target under §8.4.
 - **Cost:** a cost reported by the producer (any of `prompt_cost`,
-  `completion_cost`, `total_cost`) is stored as is, and nothing is
-  computed for that event. Otherwise ingest computes the costs of an event
+  `completion_cost`, `total_cost`) is kept in `usage_details` and stored in the
+  Decimal columns as its binary64 value times 10^9, rounded half away from
+  zero, and nothing is computed for that event. A reported cost below 5e-10
+  USD reads 0 there: a known amount, unlike an unknown cost, which stays NULL.
+  Otherwise ingest computes the costs of an event
   that itself provides `run_type` `llm` or `embedding`, a `model` and
   `prompt_tokens` or `completion_tokens`, from the model prices
   (`model_prices`, [section 12](#12-postgres-schema)). LangSmith computes

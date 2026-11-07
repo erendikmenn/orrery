@@ -614,6 +614,7 @@ fn span_usage(attributes: &Attributes, ai_sdk_embedding: bool) -> ExtractedUsage
             _ => attributes.get(name),
         },
         crate::json::count_policy(),
+        crate::json::cost_policy(),
     )
 }
 

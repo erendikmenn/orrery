@@ -26,11 +26,15 @@ pub mod value;
 /// The version of the OTLP mapping rules, recorded in the archive
 /// envelope of every OTLP request: a change to what an attribute maps to
 /// is a new version (`docs/contracts/data-model.md` sections 4.1 and 8.4).
-pub const MAPPING_RULES: u32 = 5;
+pub const MAPPING_RULES: u32 = 6;
 
 /// The first version of the mapping rules that reads the Vercel AI SDK's
 /// `ai.*` attributes.
 pub(crate) const AI_SDK_RULES: u32 = 5;
+
+/// The first version of the mapping rules that keeps a reported cost's source
+/// number in `usage_details`.
+pub(crate) const SOURCE_COST_RULES: u32 = 6;
 
 /// How an OTLP/HTTP body is encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
