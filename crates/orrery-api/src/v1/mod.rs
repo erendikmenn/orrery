@@ -125,6 +125,7 @@ fn table() -> Routes {
         .serve(get, "/runs/{run_id}", runs::get)
         .serve(get, "/runs/{run_id}/payloads/{field}", runs::payload)
         .serve(get, "/runs/{run_id}/attachments/{name}", runs::attachment)
+        .serve(post, "/traces/query", traces::query)
         .serve(get, "/traces/{trace_id}", traces::get)
         .serve(post, "/projects/{project_id}/threads/query", threads::query)
         .serve(

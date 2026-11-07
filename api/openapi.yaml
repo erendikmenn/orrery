@@ -467,6 +467,38 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /traces/query:
+    post:
+      tags: [Traces]
+      operationId: queryTraces
+      summary: Query traces
+      description: |
+        One `TraceSummary` per trace whose head lies in the projects and the
+        time range, under its head's project and `start_time`. This is the
+        read for a trace's own facts: run reads return the same values for a
+        run whether or not its trace has a root. A root's arrival can change
+        a trace's head, and with it the trace's project, start time and
+        position in a page.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TraceQuery'
+      responses:
+        '200':
+          description: A page of traces.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TracePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /traces/{trace_id}:
     parameters:
       - name: trace_id
@@ -583,7 +615,7 @@ paths:
             default: 1h
         - name: root_only
           in: query
-          description: Count root runs only (traces). Token and cost totals always count model runs only.
+          description: Count root runs only. Traces without a root are in `rootless_trace_count`. Token and cost totals always count model runs only.
           schema:
             type: boolean
             default: true
@@ -3620,10 +3652,17 @@ components:
           description: True for a parent that is referenced but has not arrived.
     TraceTree:
       type: object
-      required: [trace_id, runs, run_count]
+      required: [trace_id, runs, run_count, head_run_id, root_state, remote_parent]
       properties:
         trace_id:
           $ref: '#/components/schemas/Uuid'
+        head_run_id:
+          $ref: '#/components/schemas/Uuid'
+        root_state:
+          $ref: '#/components/schemas/RootState'
+        remote_parent:
+          type: boolean
+          description: As in `TraceSummary`. This, `head_run_id` and `root_state` read the whole trace, past the 50,000 runs of `runs`.
         runs:
           type: array
           description: Runs in `dotted_order` order.
@@ -3651,6 +3690,53 @@ components:
         returns `absent` to `awaiting`, and a root makes it `present`.
         `absent` says only that no root has arrived: not that an agent
         stopped or failed, and no run's `status` changes with it.
+    TraceSort:
+      type: object
+      properties:
+        field:
+          type: string
+          enum: [start_time]
+          default: start_time
+        direction:
+          type: string
+          enum: [asc, desc]
+          default: desc
+    TraceQuery:
+      type: object
+      required: [project_ids, time_range]
+      properties:
+        project_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/Uuid'
+        time_range:
+          description: The range of the head's `start_time`.
+          allOf:
+            - $ref: '#/components/schemas/TimeRange'
+        filter:
+          description: Matches a trace when any of its runs in these projects and this range matches.
+          oneOf:
+            - $ref: '#/components/schemas/RunFilter'
+            - type: 'null'
+        search:
+          type: [string, 'null']
+          description: Full-text search, matching a trace like `filter`.
+        root_state:
+          type: array
+          description: The root states to return; empty or absent returns every state.
+          items:
+            $ref: '#/components/schemas/RootState'
+        sort:
+          $ref: '#/components/schemas/TraceSort'
+        cursor:
+          type: [string, 'null']
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
     TraceSummary:
       type: object
       description: |
@@ -3714,6 +3800,17 @@ components:
           description: Feedback on the head run, per key.
           allOf:
             - $ref: '#/components/schemas/FeedbackStats'
+
+    TracePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TraceSummary'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
 
     ThreadQuery:
       type: object
@@ -3812,7 +3909,7 @@ components:
         Totals aggregate the selected runs directly: additive fields sum;
         rates and percentiles are recomputed, never summed from buckets.
       type: object
-      required: [start, run_count, error_count]
+      required: [start, run_count, error_count, rootless_trace_count, rootless_error_trace_count]
       properties:
         start:
           $ref: '#/components/schemas/Timestamp'
@@ -3820,6 +3917,12 @@ components:
           type: integer
         error_count:
           type: integer
+        rootless_trace_count:
+          type: integer
+          description: Rootless traces whose head's project is this one and whose head started here. They are never in `run_count` under `root_only`.
+        rootless_error_trace_count:
+          type: integer
+          description: Those of them holding an error run.
         error_rate:
           type: [number, 'null']
         latency_p50_ms:

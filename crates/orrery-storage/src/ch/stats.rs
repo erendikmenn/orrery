@@ -96,6 +96,8 @@ impl BucketRow {
             prompt_cost: self.prompt_cost.map(usd),
             completion_cost: self.completion_cost.map(usd),
             total_cost: self.total_cost.map(usd),
+            rootless_trace_count: 0,
+            rootless_error_trace_count: 0,
         }
     }
 }

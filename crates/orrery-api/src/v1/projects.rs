@@ -325,11 +325,13 @@ pub async fn stats(
         from: query.from,
         to: query.to,
     };
-    let (project_stats, feedback) = tokio::join!(
+    let (project_stats, rootless, feedback) = tokio::join!(
         storage.project_stats(tenant.scope(), project.id, &query),
+        storage.project_rootless_counts(tenant.scope(), project.id, &query),
         storage.project_feedback_stats(tenant.scope(), project.id, Some(&range)),
     );
-    let (project_stats, feedback) = (project_stats?, feedback?);
+    let (mut project_stats, feedback) = (project_stats?, feedback?);
+    project_stats.add_rootless(&rootless?);
     let Ok(Value::Object(mut body)) = serde_json::to_value(&project_stats) else {
         tracing::error!("project stats did not serialize to an object");
         return Err(ApiError::new(ErrorCode::Internal, "internal error"));

@@ -218,6 +218,14 @@ pub struct StatsBucket {
     pub completion_cost: Option<Usd>,
     /// Total cost of model runs; `None` likewise.
     pub total_cost: Option<Usd>,
+    /// Rootless traces whose head started here (data model 5.7). They are
+    /// never in `run_count` under `root_only`. Only `/api/v1` reads them;
+    /// a store's stats leave them 0.
+    #[serde(default)]
+    pub rootless_trace_count: u64,
+    /// Those of them holding an error run.
+    #[serde(default)]
+    pub rootless_error_trace_count: u64,
 }
 
 impl StatsBucket {
@@ -237,6 +245,8 @@ impl StatsBucket {
             prompt_cost: None,
             completion_cost: None,
             total_cost: None,
+            rootless_trace_count: 0,
+            rootless_error_trace_count: 0,
         }
     }
 }
@@ -256,6 +266,23 @@ pub struct ProjectStats {
     pub totals: StatsBucket,
     /// One bucket per interval, gaps included, in order.
     pub buckets: Vec<StatsBucket>,
+}
+
+impl ProjectStats {
+    /// Sets the rootless counts of the totals and of each bucket.
+    pub fn add_rootless(&mut self, counts: &RootlessCounts) {
+        self.totals.rootless_trace_count = counts.totals.rootless_trace_count;
+        self.totals.rootless_error_trace_count = counts.totals.rootless_error_trace_count;
+        for bucket in &mut self.buckets {
+            let count = counts
+                .buckets
+                .get(&bucket.start)
+                .copied()
+                .unwrap_or_default();
+            bucket.rootless_trace_count = count.rootless_trace_count;
+            bucket.rootless_error_trace_count = count.rootless_error_trace_count;
+        }
+    }
 }
 
 #[cfg(test)]

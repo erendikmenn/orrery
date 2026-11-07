@@ -360,6 +360,27 @@ async fn ingest(f: &Fixture, router: &Router) -> (RunId, RunId, RunId, RunId) {
         &otlp::request(Vec::new(), vec![exported]),
     )
     .await;
+    // A span whose parent was never delivered: a rootless trace, and a turn
+    // of its own thread.
+    let (orphan_trace, orphan) = (otlp::trace_id(), otlp::span_id());
+    support::export_otlp(
+        router,
+        &f.key,
+        "contract",
+        &otlp::request(
+            Vec::new(),
+            vec![otlp::span(
+                orphan_trace,
+                orphan,
+                Some(otlp::span_id()),
+                "tool",
+                ago(30),
+                Some(ago(29)),
+                otlp::attributes(&[("session.id", json!("t-rootless"))]),
+            )],
+        ),
+    )
+    .await;
     (root, child, attached, otlp::run_id(trace, span))
 }
 
@@ -643,6 +664,26 @@ async fn every_response_matches_the_contract() {
     );
 
     // Traces and threads.
+    let route = "/traces/query";
+    let traces = r
+        .ok(
+            post.clone(),
+            route,
+            route,
+            Some(&json!({"project_ids": [project], "time_range": time_range, "limit": 1})),
+        )
+        .await;
+    assert_eq!(traces["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        r.status(
+            post.clone(),
+            route,
+            route,
+            Some(&json!({"project_ids": [], "time_range": time_range}))
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
     let route = "/traces/{trace_id}";
     r.ok(get.clone(), route, &format!("/traces/{root}"), None)
         .await;
@@ -660,7 +701,10 @@ async fn every_response_matches_the_contract() {
             Some(&json!({"time_range": time_range})),
         )
         .await;
-    assert_eq!(threads["items"][0]["turn_count"], 2);
+    assert_eq!(threads["items"][0]["thread_id"], "t-rootless");
+    assert_eq!(threads["items"][0]["rootless_turn_count"], 1);
+    assert_eq!(threads["items"][1]["thread_id"], "t-1");
+    assert_eq!(threads["items"][1]["turn_count"], 2);
     for (uri, body, status) in [
         (
             format!("/projects/{project}/threads/query"),
@@ -686,6 +730,15 @@ async fn every_response_matches_the_contract() {
         None,
     )
     .await;
+    let rootless = r
+        .ok(
+            get.clone(),
+            route,
+            &format!("/projects/{project}/threads/t-rootless"),
+            None,
+        )
+        .await;
+    assert_eq!(rootless["rootless_traces"].as_array().unwrap().len(), 1);
     assert_eq!(
         r.status(
             get.clone(),

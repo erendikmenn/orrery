@@ -18,7 +18,8 @@ use orrery_core::filter::RunFilter;
 use orrery_core::ids::{
     OtelSpanId, OtelTraceId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope,
 };
-use orrery_core::query::{RunQuery, SortDirection, TimeRange};
+use orrery_core::query::{ChangedRunsQuery, RunQuery, SortDirection, TimeRange};
+use orrery_core::rule::scan_filter;
 use orrery_core::run::{EventKind, EventSource, Payload, RunEvent, RunFields, RunStatus, RunType};
 use orrery_core::stats::{StatsInterval, StatsQuery};
 use orrery_core::time::Timestamp;
@@ -570,6 +571,16 @@ async fn a_child_before_its_root_is_a_trace_with_an_unknown_outcome() {
     assert_eq!(summary.outputs_preview, None);
     assert_eq!(summary.run_count, 1);
     assert_eq!(summary.total_tokens, Some(5));
+    // Another workspace sees nothing of it.
+    let other = WorkspaceScope::new(WorkspaceId::new_v7());
+    assert_eq!(summaries(&db, other).await, Vec::new());
+    assert!(
+        db.storage
+            .trace_facts(&other, &[trace], at(2_000))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // Runs read as ever: the child is no root, and `root_only` skips it.
     let roots = RunQuery {
         root_only: true,
@@ -1397,5 +1408,45 @@ async fn rootless_counts_go_by_the_head_and_leave_stats_alone() {
     let second = counts.buckets[&query.interval.bucket_start(at(70))];
     assert_eq!(second.rootless_trace_count, 1);
     assert_eq!(second.rootless_error_trace_count, 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_default_rule_skips_a_head_and_an_explicit_filter_reaches_it() {
+    // A head's fields are a child's: a judge would score the wrong input
+    // and output, so a rule without a filter stays on root runs.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let head = RunId::new_v7();
+    store(
+        &db,
+        scope,
+        vec![span(
+            scope,
+            trace,
+            head,
+            Some(RunId::new_v7()),
+            10,
+            RunFields::default(),
+        )],
+    )
+    .await;
+    let changed = |filter: Option<RunFilter>| {
+        let storage = &db.storage;
+        async move {
+            let query = ChangedRunsQuery {
+                filter: Some(scan_filter(filter.as_ref())),
+                ..ChangedRunsQuery::new(project(), at(-1), 10)
+            };
+            let runs = storage.changed_runs(&scope, &query).await.unwrap();
+            runs.into_iter().map(|run| run.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(changed(None).await, Vec::new());
+    let explicit = serde_json::json!({"op": "eq", "field": "run_type", "value": "chain"});
+    let explicit = serde_json::from_value(explicit).unwrap();
+    assert_eq!(changed(Some(explicit)).await, vec![head]);
     db.drop().await;
 }
