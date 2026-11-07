@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -238,6 +239,37 @@ def test_aq02_fb15_a_thread_item_of_an_otlp_thread_lands_in_thread_stats(stack: 
     read = stack.request(tenant, "GET", f"/api/v1/projects/{project}/threads/{thread}")
     assert read.status_code == 200
     assert read.json()["thread"]["feedback_stats"][key]["n"] == 1
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open decision, expires 2027-06-01: data-model 13 gives R7 without saying whether it "
+    "is exact or Float64; ClickHouse answers 582099.9999999999 where exact R7 is 582100",
+)
+def test_a_stats_quantile_is_the_exact_r7_value(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    project = stack.create(tenant, "/api/v1/projects", {"name": "quantile-" + uid()})
+    start = datetime.fromisoformat(timestamp(-700).replace("Z", "+00:00"))
+    runs = []
+    for latency_ms in (100, 100, 100, 600100):
+        run = run_body()
+        end = start + timedelta(milliseconds=latency_ms)
+        run.update(
+            {
+                "session_name": project["name"],
+                "start_time": start.isoformat().replace("+00:00", "Z"),
+                "end_time": end.isoformat().replace("+00:00", "Z"),
+                "dotted_order": start.strftime("%Y%m%dT%H%M%S%fZ") + str(run["id"]),
+            }
+        )
+        runs.append(run)
+    sent = stack.request(tenant, "POST", "/langsmith/runs/batch", body={"post": runs, "patch": []})
+    assert sent.status_code == 202, sent.text[:200]
+    window = urlencode({"from": timestamp(-800), "to": timestamp(10), "interval": "1h"})
+    stats = stack.request(tenant, "GET", f"/api/v1/projects/{project['id']}/stats?{window}")
+    assert stats.status_code == 200, stats.text[:200]
+    assert stats.json()["totals"]["run_count"] == 4
+    assert stats.json()["totals"]["latency_p99_ms"] == 582100
 
 
 def test_aq04_copying_an_offloaded_run_to_a_dataset_keeps_the_whole_value(stack: Stack) -> None:

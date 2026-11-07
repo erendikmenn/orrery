@@ -126,3 +126,34 @@ faults/backpressure, deferred identity windows, pricing-table changes, full OTLP
 mapping families, large/deep traces and other campaign machines. Native response
 fields shared with the model are compared; exhaustive OpenAPI-schema validation
 and the full random filter grammar remain follow-up work.
+
+# Live verification record — 2026-11-07
+
+On `campaign/fixes` at 6b4156e, lane 7, with the binary built in that worktree and
+the reviewed rules of the [README](README.md#reviewed-mapping-rules). Before them, a
+five-sequence run stopped all 70 steps at L2 (`/mapping_rules`, expected 1, observed
+5), with L3 and everything after unchecked.
+
+| Run | Seed | Requested | Completed sequences | Ingest requests | Operations | Exact resends |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Main | 20261029 | 500 × 12 | 507 | 5,593 | 6,964 | 1,930 |
+
+All seven transports and all ten payload variants ran. L0 to L9 and L13 passed all
+168,132 of their observations. L10 passed 65,206 and failed 96, all one group, G4 in
+[FINDINGS.md](FINDINGS.md): `/latency_p99_ms` in project totals and in bucket totals,
+48 failures each, on 24 steps.
+
+At ab9f11f, on a clean tree, all six domain machines passed 12 of 12 sequences at
+seed 11 (5,298 requests, 10,130 checks) and all six audits passed 3 of 3 samples at
+seeds 11 to 13, archive, SQL rows, metrics and replay included. The domain machines
+alone do not check those layers; the audits do.
+
+```sh
+export ORACLE_LANE=7
+uv run --project python/oracle/live orrery-oracle-live up
+uv run --project python/oracle/live orrery-oracle-live run --sequences 500 --steps 12 --seed 20261029
+uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/quantile-rounding.json --strict
+uv run --project python/oracle/live python -m orrery_oracle_live.domains.runner feedback --sequences 12 --steps 8 --seed 11 --workers 2
+uv run --project python/oracle/live python -m orrery_oracle_live.domains.audit --machine feedback --seed 11 --samples 3
+uv run --project python/oracle/live orrery-oracle-live down
+```
