@@ -303,14 +303,29 @@ def replay_note(index: dict[str, Any]) -> str:
         return ""
     judges = index.get("judges") or {}
     judged = ", ".join(f"{judge} judged {worker}" for worker, judge in judges.items())
+    silent = sorted(set(index.get("models", [])) - set(judges.values())) if judges else []
+    idle = f" {e(', '.join(silent))} judged nothing, to keep its runs." if silent else ""
+    missing = unverified(index)
+    first = (
+        f" {missing} of its jobs were never verified on their original stack." if missing else ""
+    )
     return (
         f"<p class=finding><strong>This is a byte replay, not new model runs.</strong> Campaign "
         f"<code>{e(source)}</code> was captured on another machine, at "
-        f"{e(', '.join(index['source_revisions']))}. Its recorded bytes were sent again into a "
-        f"new stack built from {e(index['revision'])}, so this page measures today's product on "
-        "real traffic, and says nothing new about the models. The live rerun on Linux is still "
-        f"pending. {e(judged)}{'.' if judged else ''}</p>"
+        f"{e(', '.join(index['source_revisions']))}.{first} Its recorded bytes were sent again "
+        f"into a new stack built from {e(index['revision'])}, so this page measures today's "
+        "product on real traffic, and says nothing new about the models. The live rerun on "
+        f"Linux is still pending. {e(judged)}{'.' if judged else ''}{idle}</p>"
     )
+
+
+def unverified(index: dict[str, Any]) -> int | None:
+    """Jobs of a replay's source that its own log never calls verified."""
+    log = matrix.COMPARE / str(index["replay_of"]) / "campaign.log"
+    if not log.exists() or "jobs" not in index:
+        return None
+    lines = log.read_text(encoding="utf-8").splitlines()
+    return int(index["jobs"]) - sum(line.endswith(" verified") for line in lines)
 
 
 def versus_html(result: dict[str, Any] | None) -> str:

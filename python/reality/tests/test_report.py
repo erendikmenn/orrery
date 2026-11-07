@@ -202,6 +202,25 @@ def test_a_replay_says_first_that_no_model_ran() -> None:
     assert "b judged a" in note
 
 
+def test_a_replay_counts_what_its_source_never_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(report.matrix, "COMPARE", tmp_path)
+    (tmp_path / "field").mkdir()
+    (tmp_path / "field/campaign.log").write_text("t a captured\nt a verified\nt b captured\n")
+    index = {
+        "replay_of": "field",
+        "source_revisions": ["40a6dd0"],
+        "revision": "abc1234",
+        "jobs": 3,
+        "models": ["a", "b", "c"],
+        "judges": {"a": "b", "b": "c", "c": "b"},
+    }
+    note = report.replay_note(index)
+    assert "2 of its jobs were never verified" in note
+    assert "a judged nothing" in note
+
+
 def test_a_campaign_that_ran_on_models_has_no_such_note() -> None:
     assert report.replay_note({"revision": "abc1234"}) == ""
 
