@@ -602,9 +602,17 @@ impl Scheduler {
             if queued >= self.config.backfill_queue_limit {
                 break;
             }
-            let project = match position.0 {
-                Some(project) => Some(project),
-                None => self.next_backfill_project(rule, None).await?,
+            // A project deleted since the backfill reached it has no scan
+            // left: step past it. Its jobs would fail admission on every
+            // tick. Filtering `experiment_datasets` instead would not do:
+            // a run without a dataset gets no `experiment_id` and no
+            // example, so it would pass admission as a reference-less job.
+            let (project, cursor) = match position.0 {
+                Some(project) if self.meta.projects().get(&scope, project).await?.is_some() => {
+                    (Some(project), position.1.clone())
+                }
+                Some(gone) => (self.next_backfill_project(rule, Some(gone)).await?, None),
+                None => (self.next_backfill_project(rule, None).await?, None),
             };
             let (runs, next, done) = match project {
                 None => (Vec::new(), (None, None), true),
@@ -622,7 +630,7 @@ impl Scheduler {
                         direction: SortDirection::Asc,
                     };
                     query.include_feedback_stats = false;
-                    query.cursor.clone_from(&position.1);
+                    query.cursor = cursor;
                     query.limit = self.config.backfill_page;
                     let page = self.storage.query_runs(&scope, &query).await?;
                     match page.next_cursor {

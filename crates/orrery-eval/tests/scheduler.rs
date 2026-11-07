@@ -763,6 +763,114 @@ async fn backfill_keeps_examples_beyond_the_online_experiment_limit() {
 }
 
 #[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_backfill_steps_past_an_experiment_deleted_under_it() {
+    let f = Fixture::new().await;
+    let dataset = f
+        .meta()
+        .datasets()
+        .create(
+            &f.scope,
+            NewDataset {
+                name: "walked".to_owned(),
+                description: None,
+                data_type: DataType::Kv,
+                inputs_schema: None,
+                outputs_schema: None,
+                transformations: None,
+                metadata: serde_json::Map::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut experiments = Vec::new();
+    for i in 0..3 {
+        let mut project = NewProject::named(format!("walked-{i}"));
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        experiments.push(f.meta().projects().create(&f.scope, project).await.unwrap());
+    }
+    experiments.sort_by_key(|project| project.id);
+    let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    let mut events = Vec::new();
+    let mut runs = Vec::new();
+    for experiment in &experiments {
+        let mut of_experiment = HashSet::new();
+        for i in 0..2 {
+            let (run, mut event) = ended(f.scope, experiment.id, past.saturating_add_micros(i));
+            event.fields.reference_example_id = Some(ExampleId::new_v7());
+            of_experiment.insert(run);
+            events.push(event);
+        }
+        runs.push(of_experiment);
+    }
+    f.write(events).await;
+    let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+    f.meta()
+        .evaluator_rules()
+        .start_backfill(
+            &f.scope,
+            rule,
+            past.saturating_add_micros(-2_000_000),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let scheduler = f.scheduler(SchedulerConfig {
+        backfill_page: 1,
+        backfill_pages: 1,
+        ..quick()
+    });
+    // Walk until the cursor points into the second experiment, then delete
+    // that experiment under it.
+    let rule_row = || async {
+        f.meta()
+            .evaluator_rules()
+            .get(&f.scope, rule)
+            .await
+            .unwrap()
+    };
+    for _ in 0..8 {
+        scheduler.tick().await.unwrap();
+        let backfill = rule_row().await.unwrap().backfill.unwrap();
+        if backfill.project_id == Some(experiments[1].id) && backfill.cursor.is_some() {
+            break;
+        }
+    }
+    let position = rule_row().await.unwrap().backfill.unwrap();
+    assert_eq!(position.project_id, Some(experiments[1].id));
+    assert!(position.cursor.is_some());
+    f.meta()
+        .projects()
+        .delete(&f.scope, experiments[1].id)
+        .await
+        .unwrap();
+
+    for _ in 0..6 {
+        assert_eq!(scheduler.tick().await.unwrap().failed, 0);
+    }
+    let stored = rule_row().await.unwrap();
+    let backfill = stored.backfill.as_ref().unwrap();
+    let last_error = stored.last_error.clone();
+    let enabled = stored.enabled;
+    let status = backfill.status;
+    let evaluated = f.evaluated(rule).await;
+    let jobs = f.jobs(rule).await;
+    f.drop().await;
+    assert_eq!(status, BackfillStatus::Done);
+    assert_eq!(last_error, None);
+    assert!(enabled, "a rule of a live dataset stays enabled");
+    // Everything of the live experiments, and of the deleted one only what
+    // the walk read before the deletion.
+    let live: HashSet<RunId> = runs[0].union(&runs[2]).copied().collect();
+    assert!(live.is_subset(&evaluated));
+    assert_eq!(evaluated.difference(&live).count(), 1);
+    assert!(jobs.iter().all(|job| job.payload.get("example").is_some()));
+}
+
+#[tokio::test]
 #[ignore = "needs containers: just security limits"]
 async fn lim043_backfill_default_and_lowered_page_and_queue_boundaries() {
     for (page, cap) in [(200, 2000), (3, 6)] {
