@@ -152,6 +152,17 @@ must be reviewed together. Confirmed findings should retain their minimized
 reproducer and criterion/invariant/CWE references before becoming active rows;
 this registry does not execute findings or treat them as verified bugs.
 
+## Parameterized families
+
+[families/](families/) holds one TOML file per family whose rows come from a
+contract table. [f-del.toml](families/f-del.toml) lists the eighteen rows of
+[data model 12.1](../../docs/contracts/data-model.md#121-deletion-fences-and-retained-history)
+with the tests that assert each outcome, the tests that prove both orders of a
+race (eleven rows) and the five tests that kill the real binary. `just registry`
+fails when the contract table and the file differ, or when a named test is not in
+the inventory, so the table cannot grow past its tests. CNF-0068 is owned by
+`family:f-del`. Naming a test is a reviewed reading, not a passing run.
+
 ## Time control inventory
 
 [time-sources.toml](time-sources.toml) records 492 temporal source anchors across
@@ -173,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,351** runner-discovered cases in
-the root test suites: 1,088 Rust, 3,246 pytest (including 2,453 in
+[existing-tests/](existing-tests/) records **4,356** runner-discovered cases in
+the root test suites: 1,088 Rust, 3,251 pytest (including 2,453 in
 `python/security`), 16 Node e2e and one UI test. The body review maps 3,588 tests
-and retains 763 with empty mappings. One connection-limit case is compiled on
+and retains 713 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -194,6 +205,9 @@ twelve token-audit/configuration cases, nineteen block-observer cases and six
 scoped-license cases. D16 adds eleven provider-policy cases and removes the
 obsolete OpenRouter-only key-presence case. Pricing clause links removed from
 the migrated wrapped-call test are still exercised elsewhere.
+D24 (ADR 0030) adds 68 cases. The 52 that [f-del.toml](families/f-del.toml) names
+have a clause link to FAM-006; its unit, oracle model and registry tool cases
+stay unmapped.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original

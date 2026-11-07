@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .discovery import verify_discovery
 from .existing import coverage, read_existing
+from .families import validate_families
 from .importer import deduplicate, import_catalogs
 from .matrix import build_matrix, markdown
 from .model import read_json, write_json
@@ -109,11 +110,14 @@ def main(argv: list[str] | None = None) -> int:
                 records = read_existing(existing_path, {c["id"] for c in data["criteria"]}, REPO)
                 matrix["existing_coverage"] = coverage(data["criteria"], records)
                 scenarios = args.registry / "scenarios.jsonl"
+                known = {record["id"] for record in records}
                 if scenarios.exists():
-                    known = {record["id"] for record in records}
                     matrix["named_scenarios"] = scenario_summary(
                         read_scenarios(scenarios, data["rows"], known)
                     )
+                families = args.registry / "families"
+                if families.exists():
+                    matrix["families"] = validate_families(families, known, REPO)
             write_json(args.output / "matrix.json", matrix)
             (args.output / "summary.md").write_text(markdown(matrix))
             print(

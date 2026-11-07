@@ -6,6 +6,7 @@ from collections import Counter
 from typing import Any
 
 from .existing import markdown as existing_markdown
+from .families import markdown as family_markdown
 from .model import LAYERS, ORACLES, PROVENANCE, VERSION, strings, validate
 from .scenarios import markdown as scenario_markdown
 
@@ -175,6 +176,8 @@ def markdown(matrix: dict[str, Any]) -> str:
         lines.extend(["", *existing_markdown(matrix["existing_coverage"])])
     if "named_scenarios" in matrix:
         lines.extend(["", *scenario_markdown(matrix["named_scenarios"])])
+    if "families" in matrix:
+        lines.extend(["", *family_markdown(matrix["families"])])
     lines.extend(["", "## Campaign acceptance gate (execution evidence)", ""])
     for priority, ids in matrix["uncovered"].items():
         lines.append(

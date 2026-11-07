@@ -1,3 +1,6 @@
+{"decision":"campaign D24 / ADR 0030","expected":"A running experiment's target and the credentials of its pinned evaluator revisions also fence the delete: 409 with details.experiment_ids naming up to ten running blockers. Finishing or cancelling the experiment releases it.","id":"AC:BYK-012"}
+{"decision":"campaign D24 / ADR 0030","expected":"A judge lets go of its credential unless a running experiment pinned it; that experiment keeps evaluating with the pinned revision until it ends.","id":"AC:EVL-006"}
+{"decision":"campaign D24 / ADR 0030","expected":"The family is the eighteen rows of data model 12.1, listed with their tests in tests/registry/families/f-del.toml; no row of AC 28.6 stays open.","id":"AC:FAM-006"}
 {"decision":"campaign-plan A.2 / D17","expected":"Restore automatically reapplies crypto-shredding from archived tombstones. A manual runbook step does not satisfy this case.","id":"RB:B-08"}
 {"decision":"campaign-plan A.2 / D17","expected":"Probe restore against the automatic archived-tombstone shredding requirement; restoring a DEK must not resurrect shredded secrets.","id":"RB:H-10"}
 {"decision":"campaign-plan A.2 / D15","expected":"Rolling upgrades are required: binary N-1 must work against schema N using expand/contract migrations. Stop-the-world is not an allowed alternative.","id":"RB:U-05"}

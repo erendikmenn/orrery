@@ -1,0 +1,216 @@
+# F-DEL: the rows of data model 12.1 and the tests that assert each outcome.
+# `orders` proves both orders of a race; `kill_points` kill the real binary.
+# Naming a test is a reviewed reading, not a passing run (README.md).
+schema_version = 1
+family = "F-DEL"
+contract = "docs/contracts/data-model.md"
+heading = "### 12.1 Deletion fences and retained history"
+kill_points = [
+  "rust:orrery-server:deletion_kill_points::a_server_killed_inside_a_delete_leaves_the_deletion_whole_or_absent",
+  "rust:orrery-server:deletion_kill_points::a_delete_whose_acknowledgement_was_lost_repeats_without_a_second_effect",
+  "rust:orrery-server:deletion_kill_points::a_patch_after_the_server_restarts_still_finds_its_tombstone",
+  "rust:orrery-server:deletion_kill_points::a_worker_killed_between_lease_and_complete_ends_by_the_fence",
+  "rust:orrery-server:deletion_kill_points::a_runner_tick_killed_mid_transaction_leaves_the_experiment_to_the_next_one",
+]
+
+[[row]]
+row = 1
+name = "Project → online rule"
+tests = [
+  "rust:orrery-api:deletion_outcomes::a_rule_of_a_deleted_target_reports_its_stopped_backfill_and_refuses_another",
+  "rust:orrery-api:deletion_outcomes::a_rule_of_a_deleted_target_cannot_be_enabled_until_it_points_at_a_live_one",
+  "rust:orrery-meta:deletion_fences::deleting_a_target_ends_its_running_backfills_with_a_reason",
+]
+orders = [
+  "rust:orrery-meta:deletion_fences::project_deletion_and_job_admission_serialize_in_both_orders",
+  "rust:orrery-meta:deletion_fences::project_deletion_and_backfill_start_serialize_in_both_orders",
+]
+
+[[row]]
+row = 2
+name = "Project → AQ item"
+tests = [
+  "rust:orrery-api:annotations::deleted_project_items_are_hidden_and_submission_has_no_feedback_side_effect",
+  "rust:orrery-api:annotations::progress_and_the_sdk_size_omit_the_items_of_a_deleted_project",
+]
+orders = []
+
+[[row]]
+row = 3
+name = "Project → experiment"
+tests = [
+  "rust:orrery-api:deletion_outcomes::comparing_a_deleted_experiment_is_not_found_never_a_server_error",
+  "rust:orrery-eval:runner::project_deletion_cancels_leases_and_clears_job_associations_before_acknowledgement",
+]
+orders = [
+  "rust:orrery-meta:deletion_fences::row_3_experiment_deletion_and_its_job_admission_race_in_both_orders",
+]
+
+[[row]]
+row = 4
+name = "Project → deferred ingest"
+tests = [
+  "rust:orrery-ingest:late_patches::a_late_patch_by_name_completes_its_run_and_creates_no_project",
+  "rust:orrery-ingest:late_patches::a_late_patch_splits_no_row_when_the_name_lives_again",
+  "rust:orrery-ingest:late_patches::a_late_patch_finds_its_identity_in_the_trace_store",
+  "rust:orrery-ingest:late_patches::a_patch_without_dotted_order_follows_the_same_rule",
+  "rust:orrery-ingest:late_patches::a_patch_without_project_stays_on_the_tombstone_and_naming_its_id_is_refused",
+  "rust:orrery-ingest:late_patches::the_name_resolves_as_usual_for_every_run_outside_its_tombstones",
+  "rust:orrery-ingest:late_patches::a_notified_process_sees_a_name_it_knew_without_a_project_lose_another",
+  "rust:orrery-api:deletion_outcomes::a_run_completed_under_a_tombstone_reads_by_id_and_in_no_project",
+  "rust:orrery-api:deletion_outcomes::a_job_trace_follows_the_same_rule_after_the_evaluators_project_is_deleted",
+  "rust:orrery-api:replay::replay_drops_every_update_of_a_run_whose_create_it_refused",
+  "rust:orrery-api:replay::replay_resolves_a_patch_before_its_post_and_sends_a_true_orphan_to_default",
+  "rust:orrery-ingest:replay_counts::replayed_deferrals_follow_receive_time_not_the_wall_clock",
+  "pytest:e2e/tests/test_late_patches.py::test_late_patch_of_a_deleted_project_creates_no_project",
+  "pytest:e2e/tests/test_late_patches.py::test_late_patch_leaves_no_fragment_in_a_recreated_project",
+  "node:js/e2e/tests/late-patches.test.mjs::a late patch of a deleted project creates no project",
+  "node:js/e2e/tests/late-patches.test.mjs::a late patch leaves no fragment in a recreated project",
+]
+orders = [
+  "rust:orrery-api:deletion_outcomes::a_patch_before_the_deletion_and_one_after_it_end_the_same_run",
+]
+
+[[row]]
+row = 5
+name = "Dataset → rule"
+tests = [
+  "rust:orrery-api:deletion_outcomes::a_dataset_rule_stops_like_a_project_rule_when_its_dataset_is_deleted",
+  "rust:orrery-meta:deletion_fences::dataset_deletion_disables_rules_cancels_pending_work_and_fences_new_work",
+]
+orders = [
+  "rust:orrery-meta:deletion_fences::row_5_dataset_deletion_and_its_rule_job_admission_race_in_both_orders",
+]
+
+[[row]]
+row = 6
+name = "Dataset → runner"
+tests = [
+  "rust:orrery-eval:runner::a_deleted_dataset_terminates_targets_that_never_got_a_job",
+  "rust:orrery-eval:runner::the_stop_reason_survives_every_ending_of_a_running_experiment",
+  "rust:orrery-eval:runner::expired_targets_of_a_deleted_dataset_fail_without_retry",
+  "rust:orrery-eval:runner::an_evaluator_job_already_queued_outlives_its_datasets_deletion",
+  "rust:orrery-api:experiments::progress_reports_the_items_a_deleted_dataset_left_without_a_job",
+  "rust:orrery-api:experiments::progress_names_the_deleted_dataset_when_every_item_had_a_job",
+  "rust:orrery-api:experiments::retrying_an_experiment_of_a_deleted_dataset_is_a_conflict",
+  "rust:orrery-api:deletion_outcomes::a_job_keys_read_of_a_deleted_datasets_example_is_not_found",
+]
+orders = [
+  "rust:orrery-meta:deletion_fences::row_6_dataset_deletion_and_a_target_job_race_in_both_orders",
+]
+
+[[row]]
+row = 7
+name = "Dataset → AQ default"
+tests = [
+  "rust:orrery-api:deletion_outcomes::a_deleted_default_dataset_refuses_copies_before_any_write",
+]
+orders = [
+  "rust:orrery-api:deletion_outcomes::a_submission_racing_its_default_dataset_deletion_writes_nothing_when_it_loses",
+]
+
+[[row]]
+row = 8
+name = "Dataset → from-runs write"
+tests = [
+  "rust:orrery-api:deletion_outcomes::from_runs_after_a_dataset_deletion_is_not_found_and_hides_earlier_copies",
+]
+orders = [
+  "rust:orrery-meta:deletion_fences::dataset_deletion_and_example_commit_serialize_in_both_orders",
+]
+
+[[row]]
+row = 9
+name = "Evaluator → rule"
+tests = [
+  "rust:orrery-api:deletion_outcomes::a_leased_job_keeps_its_pinned_revision_after_the_evaluator_is_deleted",
+  "rust:orrery-eval:runner::a_deleted_evaluator_keeps_judging_a_running_experiment_with_its_pinned_revision",
+]
+orders = [
+  "rust:orrery-meta:deletion_fences::row_9_evaluator_deletion_and_its_rule_job_admission_race_in_both_orders",
+]
+
+[[row]]
+row = 10
+name = "Evaluator → leased job"
+tests = [
+  "rust:orrery-api:deletion_outcomes::a_leased_job_keeps_its_pinned_revision_after_the_evaluator_is_deleted",
+  "rust:orrery-api:deletion_outcomes::a_leased_rule_job_files_its_feedback_once_after_its_project_is_deleted",
+]
+orders = []
+
+[[row]]
+row = 11
+name = "Credential → configuration"
+tests = [
+  "rust:orrery-eval:runner::a_running_experiment_retains_the_credentials_of_its_pinned_judges",
+  "rust:orrery-api:experiments::deleting_a_running_experiments_credential_names_its_blockers",
+]
+orders = [
+  "rust:orrery-eval:runner::deleting_a_credential_and_pinning_it_serialize_in_both_orders",
+]
+
+[[row]]
+row = 12
+name = "Credential → old job"
+tests = [
+  "rust:orrery-api:credentials::a_leased_job_outliving_its_credential_gets_422_naming_no_provider",
+  "rust:orrery-eval:runner::finishing_an_experiment_releases_its_pinned_credentials_and_a_retry_needs_them",
+]
+orders = []
+
+[[row]]
+row = 13
+name = "Feedback config → feedback"
+tests = [
+  "rust:orrery-api:deletion_outcomes::rubric_configs_are_fenced_and_queue_deletion_keeps_submitted_feedback",
+]
+orders = []
+
+[[row]]
+row = 14
+name = "AQ → reservation/items"
+tests = [
+  "rust:orrery-api:deletion_outcomes::rubric_configs_are_fenced_and_queue_deletion_keeps_submitted_feedback",
+]
+orders = [
+  "rust:orrery-api:deletion_outcomes::a_submission_racing_its_queue_deletion_writes_nothing_when_it_loses",
+]
+
+[[row]]
+row = 15
+name = "Rule/experiment → job"
+tests = [
+  "rust:orrery-meta:deletion_fences::soft_deleting_an_experiment_clears_its_jobs_association_and_keeps_their_provenance",
+  "rust:orrery-meta:deletion_fences::project_deletion_and_job_admission_serialize_in_both_orders",
+]
+orders = []
+
+[[row]]
+row = 16
+name = "Worker token → lease"
+tests = [
+  "rust:orrery-api:deletion_outcomes::a_revoked_worker_token_gets_401_and_its_lease_is_reaped_normally",
+]
+orders = []
+
+[[row]]
+row = 17
+name = "Project → run feedback"
+tests = [
+  "rust:orrery-api:deletion_outcomes::feedback_on_a_run_of_a_deleted_project_follows_the_run_not_the_project",
+  "rust:orrery-api:replay::feedback_outlives_a_run_that_a_replay_omits",
+  "rust:orrery-api:deletion_outcomes::a_leased_rule_job_files_its_feedback_once_after_its_project_is_deleted",
+]
+orders = []
+
+[[row]]
+row = 18
+name = "Experiment → dataset rule"
+tests = [
+  "rust:orrery-eval:scheduler::a_backfill_steps_past_an_experiment_deleted_under_it",
+  "rust:orrery-eval:scheduler::a_dataset_rule_outlives_a_deleted_experiment_and_scans_only_the_live_ones",
+]
+orders = [
+  "rust:orrery-meta:deletion_fences::row_18_a_dataset_rule_job_of_a_deleted_experiment_races_in_both_orders",
+]
