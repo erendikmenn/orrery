@@ -411,4 +411,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn an_allowlisted_network_is_no_longer_than_its_address() {
+        for entry in ["10.0.0.0/33", "fd12::/129"] {
+            assert_eq!(
+                EgressPolicy::new(&[entry.to_owned()], false),
+                Err(InvalidAllowlist),
+                "{entry}"
+            );
+        }
+        let policy =
+            EgressPolicy::new(&["10.0.0.5/32".to_owned(), "fd12::5/128".to_owned()], false)
+                .unwrap();
+        assert!(policy.address_allowed("other", ip("10.0.0.5")));
+        assert!(!policy.address_allowed("other", ip("10.0.0.6")));
+        assert!(policy.address_allowed("other", ip("fd12::5")));
+        assert!(!policy.address_allowed("other", ip("fd12::6")));
+    }
 }
