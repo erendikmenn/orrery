@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey, storeApiKey, storedApiKey } from "../../api/auth.ts";
-import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
+import { createQueryClient } from "../../api/query-client.ts";
+import { ApiFailure, type FakeRoutes, fakeApi } from "../../test/fake-api.ts";
 import {
   OTHER_PROJECT_ID,
   OTHER_WORKSPACE_ID,
@@ -12,7 +13,8 @@ import {
   workspace,
 } from "../../test/fixtures.ts";
 import { renderApp } from "../../test/render-app.tsx";
-import { rememberProject, rememberWorkspace } from "./last-used.ts";
+import { lastProject, lastWorkspace, rememberProject, rememberWorkspace } from "./last-used.ts";
+import { workspacesQuery } from "./session.ts";
 import { safeRedirect } from "./sign-in.tsx";
 
 const TRACES = `/w/${WORKSPACE_ID}/p/${PROJECT_ID}/traces`;
@@ -85,6 +87,31 @@ describe("opening the app", () => {
     await screen.findByRole("heading", { name: "Traces" });
 
     expect(pathOf(router)).toBe(TRACES);
+  });
+
+  it("takes the project named default, not the first name that contains it", async () => {
+    const { router } = renderApp(
+      "/",
+      routes({
+        "GET /projects": () => ({
+          items: [project(OTHER_PROJECT_ID, "default-archive"), project()],
+          next_cursor: null,
+        }),
+      }),
+    );
+
+    await screen.findByRole("heading", { name: "Traces" });
+
+    expect(pathOf(router)).toBe(TRACES);
+  });
+
+  it("remembers the workspace and project it opened, for the next visit", async () => {
+    renderApp(TRACES, routes());
+
+    await screen.findByRole("heading", { name: "Traces" });
+
+    await waitFor(() => expect(lastWorkspace()).toBe(WORKSPACE_ID));
+    expect(lastProject(WORKSPACE_ID)).toBe(PROJECT_ID);
   });
 
   it("falls back to the first workspace when the stored one is gone", async () => {
@@ -505,6 +532,23 @@ describe("signing in", () => {
 
     expect(storedApiKey()).toBeNull();
     expect(api.requestsTo("GET /workspaces")).toHaveLength(2);
+  });
+
+  it("answers the first read itself in local mode, without going through sign-in", async () => {
+    storeApiKey("orr_revoked");
+    const api = fakeApi({
+      "GET /workspaces": (request) =>
+        request.headers.has("x-api-key")
+          ? new ApiFailure(401, "unauthorized", "revoked")
+          : { items: [workspace()] },
+    });
+    vi.stubGlobal("fetch", api.fetch);
+
+    const page = await createQueryClient().fetchQuery(workspacesQuery());
+
+    expect(page.items).toHaveLength(1);
+    expect(api.requestsTo("GET /workspaces")).toHaveLength(2);
+    expect(api.requestsTo("GET /workspaces")[1]?.headers.has("x-api-key")).toBe(false);
   });
 
   it("goes to sign-in when a later read is refused, clearing the key", async () => {
