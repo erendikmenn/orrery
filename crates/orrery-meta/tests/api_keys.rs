@@ -169,3 +169,60 @@ async fn last_use_only_moves_forward() {
 
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_taken_prefix_is_retried_with_a_fresh_key() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    db.refuse_inserts("api_keys", API_KEY_PREFIX_CONSTRAINT, 2)
+        .await;
+
+    let created = db.meta.api_keys().create(&scope, "ci", None).await.unwrap();
+    assert_eq!(db.insert_attempts().await, 3);
+    let key = ApiKey::parse(&created.key).unwrap();
+    let stored = db.meta.api_keys().lookup(key.prefix()).await.unwrap();
+    assert_eq!(stored.unwrap().check(&key, Timestamp::now()), Ok(()));
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn creating_a_key_gives_up_after_three_taken_prefixes() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    // A fourth try would pass, so a limit that is not three shows.
+    db.refuse_inserts("api_keys", API_KEY_PREFIX_CONSTRAINT, 3)
+        .await;
+
+    let err = db
+        .meta
+        .api_keys()
+        .create(&scope, "ci", None)
+        .await
+        .unwrap_err();
+    assert!(err.violates(API_KEY_PREFIX_CONSTRAINT), "{err}");
+    assert_eq!(db.insert_attempts().await, 3);
+
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn another_conflict_is_not_retried_as_a_taken_prefix() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    db.refuse_inserts("api_keys", "api_keys_other_key", 1).await;
+
+    let err = db
+        .meta
+        .api_keys()
+        .create(&scope, "ci", None)
+        .await
+        .unwrap_err();
+    assert!(err.violates("api_keys_other_key"), "{err}");
+    assert_eq!(db.insert_attempts().await, 1);
+
+    db.drop().await;
+}
