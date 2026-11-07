@@ -8,11 +8,11 @@ use tokio::{net::TcpListener, sync::watch};
 #[derive(Parser)]
 #[command(about = "Local TCP fault injector with HTTP control at /fault")]
 struct Args {
-    #[arg(long, default_value = "127.0.0.1:39001")]
+    #[arg(long, default_value = "127.0.0.1:29001")]
     listen: SocketAddr,
     #[arg(long)]
     upstream: SocketAddr,
-    #[arg(long, default_value = "127.0.0.1:39002")]
+    #[arg(long, default_value = "127.0.0.1:29002")]
     control: SocketAddr,
     #[arg(long, default_value_t = 1024)]
     max_connections: usize,

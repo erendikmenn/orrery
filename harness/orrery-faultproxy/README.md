@@ -7,15 +7,15 @@ the isolated harness workspace.
 
 ```sh
 cargo run --manifest-path harness/Cargo.toml -p orrery-faultproxy -- \
-  --listen 127.0.0.1:39001 --upstream 127.0.0.1:38123 \
-  --control 127.0.0.1:39002 --max-connections 1024
-curl -sS -X PUT http://127.0.0.1:39002/fault \
+  --listen 127.0.0.1:29001 --upstream 127.0.0.1:18123 \
+  --control 127.0.0.1:29002 --max-connections 1024
+curl -sS -X PUT http://127.0.0.1:29002/fault \
   -H 'Content-Type: application/json' \
   -d '{"latency_ms":200,"bytes_per_second":65536}'
-curl -sS http://127.0.0.1:39002/fault
-curl -sS -X PUT http://127.0.0.1:39002/fault \
+curl -sS http://127.0.0.1:29002/fault
+curl -sS -X PUT http://127.0.0.1:29002/fault \
   -H 'Content-Type: application/json' -d '{"mode":"cut"}'
-curl -sS -X PUT http://127.0.0.1:39002/fault \
+curl -sS -X PUT http://127.0.0.1:29002/fault \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
