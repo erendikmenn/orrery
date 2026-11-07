@@ -351,3 +351,15 @@ impl ClickHouseStorage {
         Ok(rolled)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sum_past_the_bounds_of_usd_saturates_on_its_own_side() {
+        assert_eq!(usd(1_500), Usd::from_nanos(1_500));
+        assert_eq!(usd(i128::from(i64::MAX) + 1), Usd::from_nanos(i64::MAX));
+        assert_eq!(usd(i128::from(i64::MIN) - 1), Usd::from_nanos(i64::MIN));
+    }
+}
