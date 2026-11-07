@@ -22,15 +22,17 @@ from orrery_oracle_live.drivers import object_json
 
 from . import corpus, profile, snapshot, tally
 from .artifacts import read_case
-from .difference import flatten
+from .difference import ORDER_ONLY, flatten
 from .matrix import COMPARE
 
 PRODUCT = "product fix"
 REPLAY = "the replay itself"
+RULE = "our rule was wrong"
 NEW_FIELD = "the product added a field"
 NOT_MEASURED = "the source never measured it"
 TWIN = "twin generated again"
 UNEXPLAINED = "unexplained"
+VERDICT_L9 = "L9.oracle.verdict"
 NUMBER = re.compile(rb"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 
 
@@ -43,6 +45,13 @@ class Cause:
 
 
 CAUSES: tuple[Cause, ...] = (
+    Cause(
+        r"^leaf L9\.oracle\.verdict order only$",
+        RULE,
+        "The source was judged by a rule that took a list's order for a gap. RL-013 fired there "
+        "too, so this verdict moved and the answer did not.",
+        ("real",),
+    ),
     Cause(
         r"^leaf L1\.timing\.median_answer_ms",
         REPLAY,
@@ -126,6 +135,13 @@ def explain(subject: str, kind: str, causes: tuple[Cause, ...]) -> tuple[str, st
     return UNEXPLAINED, ""
 
 
+def subject_of(name: str, new: dict[str, Any]) -> str:
+    """What a cause reads: a leaf, and for a verdict at L9 whether only an order failed."""
+    failures = [row[0] for row in new["oracle"].get("failures", []) if row[0].startswith("L9 ")]
+    only_order = failures and all(ORDER_ONLY in text for text in failures)
+    return f"leaf {name} order only" if name == VERDICT_L9 and only_order else "leaf " + name
+
+
 def case_rows(
     old: dict[str, Any], new: dict[str, Any], causes: tuple[Cause, ...]
 ) -> dict[str, Any]:
@@ -136,7 +152,7 @@ def case_rows(
     for leaf in sorted(before.keys() | after.keys()):
         if before.get(leaf) != after.get(leaf):
             name = _key(leaf)
-            moved[(name, explain("leaf " + name, kind, causes)[0])] += 1
+            moved[(name, explain(subject_of(name, new), kind, causes)[0])] += 1
     return {
         "layers": {layer: [status_of(layer, old), status_of(layer, new)] for layer in tally.LAYERS},
         "verdict": [old["oracle"]["verdict"], new["oracle"]["verdict"]],

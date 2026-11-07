@@ -89,3 +89,19 @@ def test_totals_count_what_failed_on_each_side() -> None:
     assert totals["layers"]["real L1"] == {"same": 1}
     assert totals["by_channel"]["real otel"]["failing before"] == 1
     assert totals["by_channel"]["real otel"]["failing after"] == 0
+
+
+def real_case(verdict: str, failures: list[list[Any]]) -> dict[str, Any]:
+    return {
+        "case": {"kind": "real"},
+        "layers": {"L9": {"oracle": {"verdict": verdict}}},
+        "oracle": {"verdict": verdict, "layers": {"L9": {verdict: 1}}, "failures": failures},
+    }
+
+
+def test_a_verdict_our_rule_got_wrong_is_explained_only_if_just_an_order_failed() -> None:
+    old = real_case("spec_gap", [])
+    order = real_case("fail", [[f"L9 D3/D4 native query all; {versus.ORDER_ONLY}: ", 1]])
+    other = real_case("fail", [["L9 D3 native query status: ", 1]])
+    assert versus.case_rows(old, order, versus.CAUSES)["leaves"][0]["cause"] == versus.RULE
+    assert versus.case_rows(old, other, versus.CAUSES)["leaves"][0]["cause"] == versus.UNEXPLAINED

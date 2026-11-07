@@ -22,6 +22,8 @@ MOCK_UNREALISTIC = "mock unrealistic"
 MODEL_VARIANCE = "expected model variance"
 UNCLASSIFIED = "unclassified"
 CLASSES = (ORRERY_BUG, CONTRACT_GAP, MOCK_UNREALISTIC, MODEL_VARIANCE)
+# In an oracle check's note: the two lists hold the same things in another order.
+ORDER_ONLY = "same members in another order"
 TWINS_BY_CHANNEL = {
     "langsmith": ("e2e-langsmith", "oracle-multipart"),
     "otel": ("e2e-otlp", "oracle-otlp"),

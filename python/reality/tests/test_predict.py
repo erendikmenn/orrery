@@ -133,6 +133,55 @@ def test_a_respelled_error_beside_another_difference_stays_a_failure() -> None:
     assert instance.checks[-1].status == "fail"
 
 
+@pytest.mark.parametrize(
+    ("expected", "observed", "note"),
+    [
+        (200, 500, "C1 response status"),
+        ("one valid matching archive and envelope", "no archive", "C1/O9 archive"),
+        (["a", "b"], ["b", "a"], "D3/D4 native query all"),
+        (["a", "b"], ["a"], "D3/D4 native query all"),
+        ([{"event_id": "1"}], [], "C3/C4/T2 request rows"),
+    ],
+)
+def test_a_difference_that_names_no_field_is_a_failure_on_otlp(
+    expected: Any, observed: Any, note: str
+) -> None:
+    instance = checker(predict.OTLP_GAPS)
+    instance.check(9, expected, observed, note)
+    assert instance.checks[0].status == "fail"
+    assert instance.gap_hits == {}
+
+
+def test_the_same_runs_in_another_order_are_named_as_that() -> None:
+    instance = checker(predict.OTLP_GAPS)
+    instance.check(9, ["a", "b"], ["b", "a"], "D3/D4 native query all")
+    assert instance.checks[0].note == f"D3/D4 native query all; {predict.ORDER_ONLY}"
+
+
+def test_a_run_gone_from_a_list_is_not_called_an_order() -> None:
+    instance = checker(predict.OTLP_GAPS)
+    instance.check(9, ["a", "b"], ["a", "c"], "D3/D4 native query all")
+    assert predict.ORDER_ONLY not in instance.checks[0].note
+
+
+def test_thread_membership_is_a_gap_where_thread_id_is_one() -> None:
+    instance = checker(predict.OTLP_GAPS)
+    instance.check(10, ["t"], [], "D5 thread membership", list_of="thread_id")
+    assert instance.checks[0].status == "spec_gap"
+    assert instance.gap_hits["thread_id"] == 1
+
+
+def test_thread_membership_fails_where_thread_id_is_modeled() -> None:
+    instance = checker(predict.LANGSMITH_GAPS)
+    instance.check(10, ["t"], [], "D5 thread membership", list_of="thread_id")
+    assert instance.checks[0].status == "fail"
+
+
+def test_no_gap_table_excuses_a_path_with_no_field() -> None:
+    assert "" not in predict.OTLP_GAPS
+    assert "" not in predict.LANGSMITH_GAPS
+
+
 def test_agreement_is_a_pass() -> None:
     instance = checker({})
     instance.check(3, {"a": 1}, {"a": 1}, "note")

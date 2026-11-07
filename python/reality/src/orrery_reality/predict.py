@@ -32,6 +32,7 @@ from orrery_oracle.model.offload import PAYLOAD_FIELDS
 from orrery_oracle.report.render_html import render
 from orrery_oracle.report.trace_report import LayerCheck, TraceReport, compare, diff
 
+from .difference import ORDER_ONLY
 from .orrery_api import patient_client
 from .recorder import operations_of
 from .stack import BLOBS, CLICKHOUSE_PORT, ENDPOINT, PROBE_USER
@@ -106,7 +107,6 @@ OTLP_GAPS = {
     "prompt_tokens": "rollups count model runs, which the oracle cannot recognize here",
     "completion_tokens": "rollups count model runs, which the oracle cannot recognize here",
     "total_tokens": "rollups count model runs, which the oracle cannot recognize here",
-    "": "thread membership follows thread_id",
 }
 
 
@@ -182,6 +182,39 @@ def respelled_error(expected: Json, observed: Json) -> bool:
         return False
 
 
+def same_members(expected: Json, observed: Json) -> bool:
+    """Two lists holding the same things in another order."""
+    if not (isinstance(expected, list) and isinstance(observed, list)):
+        return False
+    return expected != observed and Counter(map(dumps, expected)) == Counter(map(dumps, observed))
+
+
+def judged(
+    layer: int, expected: Json, observed: Json, note: str, gaps: dict[str, str], list_of: str = ""
+) -> tuple[LayerCheck, set[str]]:
+    """One comparison's verdict, with the fields that excused it.
+
+    A difference is a gap only if each of its paths names a field the oracle has no model
+    for. A status, or a position in a list of ids, names no field, so it stays a failure:
+    the check itself must say what such a list stands for, with `list_of`.
+    """
+    result = compare(layer, expected, observed, note=note)
+    if result.status != "fail":
+        return result, set()
+    fields = {
+        field_of(str(object_json(item)["path"])) or list_of for item in diff(expected, observed)
+    }
+    if fields == {"error"} and respelled_error(expected, observed):
+        note += "; " + ORACLE_RESPELLS_ERROR
+        return LayerCheck(layer, "spec_gap", expected, observed, note), fields
+    if fields and fields <= gaps.keys():
+        note += "; no oracle model for: " + ",".join(sorted(fields))
+        return LayerCheck(layer, "spec_gap", expected, observed, note), fields
+    if same_members(expected, observed):
+        return LayerCheck(layer, "fail", expected, observed, f"{note}; {ORDER_ONLY}"), set()
+    return result, set()
+
+
 def reviewed_rules(protocol: str) -> int:
     return REVIEWED_RULES["otlp" if protocol.startswith("otlp") else "langsmith"]
 
@@ -210,24 +243,11 @@ class RealChecker(Checker):
         self.first_us: int | None = None
         self.last_us: int | None = None
 
-    def check(self, layer: int, expected: Json, observed: Json, note: str) -> None:
-        result = compare(layer, expected, observed, note=note)
-        if result.status == "fail":
-            fields = {field_of(str(object_json(item)["path"])) for item in diff(expected, observed)}
-            if fields == {"error"} and respelled_error(expected, observed):
-                self.gap_hits["error"] += 1
-                result = LayerCheck(
-                    layer, "spec_gap", expected, observed, note + "; " + ORACLE_RESPELLS_ERROR
-                )
-            elif fields <= self.gaps.keys():
-                self.gap_hits.update(fields)
-                result = LayerCheck(
-                    layer,
-                    "spec_gap",
-                    expected,
-                    observed,
-                    note + "; no oracle model for: " + ",".join(sorted(fields)),
-                )
+    def check(
+        self, layer: int, expected: Json, observed: Json, note: str, list_of: str = ""
+    ) -> None:
+        result, excused = judged(layer, expected, observed, note, self.gaps, list_of)
+        self.gap_hits.update(excused)
         self.checks.append(result)
 
     def deliver(self, row: dict[str, Any], workspace: str, project_id: str, narrow: Any) -> None:
@@ -374,7 +394,7 @@ class RealChecker(Checker):
             list(sorted(expected_threads)),
             list(sorted(rows)),
         )
-        self.check(10, members[0], members[1], "D5 thread membership")
+        self.check(10, members[0], members[1], "D5 thread membership", list_of="thread_id")
         for name, exp in expected_threads.items():
             self.check(10, exp, subset(rows.get(name, {}), exp), "K3/D5 thread summary")
 

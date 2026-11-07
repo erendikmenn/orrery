@@ -14,6 +14,7 @@ from . import (
     frameworks,
     matrix,
     pipeline,
+    rejudge,
     reverify,
     stack,
     tally,
@@ -86,6 +87,8 @@ def main() -> int:
     against = sub.add_parser("campaign-versus", help="a campaign against its replay, no stack")
     against.add_argument("--from", dest="source", required=True)
     against.add_argument("--tag", required=True)
+    again_judged = sub.add_parser("campaign-rejudge", help="stored verdicts again, no stack")
+    again_judged.add_argument("--tag", required=True)
     closing = sub.add_parser("campaign-finish", help="jobs, judges, replay and logs of a campaign")
     closing.add_argument("--tag", default="campaign")
     closing.add_argument(
@@ -121,6 +124,9 @@ def main() -> int:
         written = comparison_report.generate(args.tag)
         _print({key: written[key] for key in ("tag", "rows", "by_class", "unclassified")})
         return 1 if written["unclassified"] else 0
+    if args.command == "campaign-rejudge":
+        _print(rejudge.run(args.tag))
+        return 0
     if args.command == "campaign-versus":
         result = versus.compare(args.source, args.tag)
         path = versus.write(result)
