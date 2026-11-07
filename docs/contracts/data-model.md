@@ -1350,7 +1350,9 @@ queue).
 | `experiment_runners` | orrery's runner ([ADR 0017](../adr/0017-orrery-s-experiment-runner.md)), one row per experiment it started, keyed like its project: the pinned dataset version and splits, the target (JSON text, as its jobs carry it), the pinned evaluator revisions, repetitions, the concurrency window, the planned runs, the cursor through the items (an example's place in the dataset's order and the repetition), whether every item was enqueued, the state (`running`, `finished` or `cancelled`, `finished_at` set exactly when not running), the time of the last retry request (migration 0016; tested) and why it stopped (`stop_reason`, stamped by the dataset fence; migration 0026). `jobs_experiment_progress_idx` supports counting an experiment's own jobs (its targets and its evaluators', not its rules') by kind and status. Migration 0017 records that ownership as `jobs.runner_owned`, so deleting a rule and clearing its job's `rule_id` cannot transfer that job into runner progress or cancellation. |
 | `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, ordered rubric bound to workspace feedback configs, items targeting a run (`run_id`, `trace_id`, `run_start_time`) or a thread (`project_id`, `thread_id`); status `pending`/`completed`/`skipped`. Migration 0018 adds queue `reservation_seconds` (default 900, 1–86400) and item `reserved_by`/`reserved_until`; only pending items may hold reservations. Queue-row locks serialize reservation renewal, membership changes and reviews across API processes (tested). |
 | `model_prices` | Per model pattern and optional provider, in USD per million tokens, with optional per-token-type breakdowns (`input_price_details`, `output_price_details`: JSON objects of non-negative numbers); `source` `api` (workspace rows, at most 500 per workspace: 409 beyond; creates of a workspace are serialized by an advisory lock), `seed` or `openrouter` (global rows only); added, never changed, so costs are reproducible as of a receive time; workspace rows override global ones ([section 9](#9-tokens-and-cost)). |
-| `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, grants (what the job key allows), workspace, priority, fairness key, rate-limit (provider) keys, estimated units, attempts, `run_after`, `locked_by`/`locked_until`, the current lease's job key hash (`lease_key_sha256`, set exactly while leased) and unused reservation (`lease_reserved`), the usage of its LLM calls, its rule and experiment (cleared, not cascaded, when they are deleted; a deleted rule's queued jobs are cancelled first), when it was first leased (`first_leased_at`, kept across attempts; migration 0015), unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). A trigger notifies `orrery_jobs` with the kind when a job becomes eligible now. Buckets count `requests` or `tokens` (migration 0010). |
+| `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, grants (what the job key allows), workspace, priority, fairness key, rate-limit (provider) keys, estimated units, attempts, `run_after`, `locked_by`/`locked_until`, the current lease's job key hash (`lease_key_sha256`, set exactly while leased) and unused reservation (`lease_reserved`), the usage of its LLM calls, its rule and experiment (cleared, not cascaded, when they are deleted; a deleted rule's queued jobs are cancelled first), when it was first leased (`first_leased_at`, kept across attempts; migration 0015), unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). A trigger notifies `orrery_jobs` with the kind when a job becomes eligible now. Buckets count `requests` or `tokens` (migration 0010). Terminal rows are compacted past the retention period ([section 12.2](#122-terminal-job-retention)). |
+| `job_receipts` | One row per admitted idempotency key, primary key `(workspace_id, idempotency_key)`, with the `job_id` that holds it (unique): a `BEFORE INSERT` trigger on `jobs` claims the key and drops a duplicate insert, and enqueue resolves a taken key to that id (migration 0021; tested). Compaction fills the rest from the job row and sets `compacted`: kind, outcome, priority, `runner_owned`, origin rule and experiment, usage (`prompt_tokens`, `completion_tokens`, `llm_calls`), `created_at` and `finished_at`; never payload, result, error text or grants. Kept until workspace erasure (cascade). Rule and experiment counts read compacted receipts through covering partial indexes (migration 0029; tested). |
+| `job_audit` (view) | Live jobs and compacted receipts in one relation, a receipt's origin rule and experiment standing for the job's (migration 0021). Kept for the previous binary; the count reads of this version name only the columns they group by, because the view's branches differ in column types and Postgres reads every column of it. |
 
 ### 12.1 Deletion fences and retained history
 
@@ -1388,6 +1390,38 @@ A database deadlock or serialization conflict is retryable service unavailabilit
 idempotent operation. Queue provenance survives clearing mutable associations;
 older history whose association was already cleared cannot recover that missing
 identity retroactively.
+
+### 12.2 Terminal job retention
+
+[ADR 0023](../adr/0023-terminal-job-retention.md) and
+[ADR 0033](../adr/0033-compact-terminal-jobs-by-default.md). Terminal detail is
+kept `ORRERY_JOB_RETENTION_DAYS` (1-36500, default 30). The horizon bounds job
+detail only, not traces, feedback, blobs, runner targets or the raw archive.
+
+- **Eligible:** a `succeeded`, `failed` or `cancelled` job whose `finished_at`
+  is strictly before the cutoff, now minus the retention by the database's clock
+  (tested at minus, equal and plus one microsecond). A job of an experiment
+  runner is eligible only once that runner is not running and its own
+  `finished_at` is strictly before the cutoff as well (tested). Queued and
+  leased jobs never are.
+- **Compaction:** one job per transaction, the runner's row locked before the
+  job's, a job locked by another transaction skipped. The receipt is upserted
+  from the job row, a missing or misattributed receipt repaired, and the row
+  deleted only once exactly one receipt row was written (tested).
+- **After compaction:** `GET /jobs/{job_id}` is 404, `GET /jobs` omits the job,
+  a job retry is 409, cancel and worker calls find no job, an experiment retry
+  that needs a compacted failure is 409, and `last_job_error` no longer reflects
+  it. Enqueueing the key again returns the original id with `created: false`
+  and runs nothing, whatever the outcome; a backfill skips the run. A live
+  rule's or experiment's counts by status and the retained usage do not change
+  (tested).
+- **The run:** hourly in the `worker` and `all` roles, one process at a time
+  under an advisory lock, passes of at most 500 until a pass finds fewer,
+  compacts none, or 30 minutes are spent. Each run is logged and counted by
+  outcome (`ok`, `partial`, `error`, `held`; [architecture section
+  15](../architecture.md#15-self-observability)). `ORRERY_JOB_COMPACTION_ENABLED`
+  is false by default until the gates of ADR 0033 pass; a held run compacts
+  nothing and samples the backlog.
 
 ## 13. Portable quantile sampling v1
 

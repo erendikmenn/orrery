@@ -1410,7 +1410,8 @@ paths:
         finished experiment runs again. A target error is a result, not a
         failure (its run carries the error), so it is not retried. An
         experiment of the SDK, a cancelled one and one whose dataset is
-        deleted are 409.
+        deleted are 409, and so is one with a failure it would retry whose
+        job has been compacted (past the job retention period).
       responses:
         '200':
           description: The experiment.
@@ -1802,7 +1803,10 @@ paths:
         them a page at a time at backfill priority, with the rule's
         filter and sampling, while the rule has fewer than 2,000 queued
         backfill jobs, and resumes where it stopped after a restart. A run
-        the rule evaluated already is not evaluated again. The range may
+        that already has a job for this rule and evaluator is skipped,
+        whatever that job's outcome. Retry a failed or cancelled job with
+        `POST /jobs/{job_id}/retry` within the retention period; after that
+        only a new rule evaluates the run. The range may
         span at most 400 days and may not end in the future. A rule whose
         target is deleted is 404; deleting the target of a running backfill
         ends it `done` with `stop_reason: target_deleted`.
@@ -2462,7 +2466,8 @@ paths:
       description: |
         The workspace's jobs, newest first by creation. Jobs are created by
         orrery itself (rules, the experiment runner, credential checks),
-        never through this API.
+        never through this API. Jobs past the retention period are omitted
+        once compacted.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
         - name: kind
@@ -5240,7 +5245,7 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         last_job_error:
           type: [string, 'null']
-          description: The error of the rule's latest failed job.
+          description: The error of the rule's latest failed job. Compacted jobs are not considered.
         last_job_error_at:
           $ref: '#/components/schemas/NullableTimestamp'
         backfill:
