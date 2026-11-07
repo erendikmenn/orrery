@@ -157,8 +157,8 @@ impl Inner {
     /// Whether a `patch` of a run started at `start` (unknown without a
     /// `dotted_order`) naming `name` waits for the run's identity. Only runs
     /// older than a deletion of that name do, so ordinary patches add no
-    /// lookup. Replay has no such patch to hold: it refuses a create naming
-    /// a project deleted since, and with it the run's updates.
+    /// lookup. A replay gates nothing: it refuses a create naming a project
+    /// deleted since, and with it the run's updates.
     async fn gated(
         &self,
         request: &InFlight,
