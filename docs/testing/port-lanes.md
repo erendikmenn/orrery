@@ -115,13 +115,21 @@ three stacks were busy. Each pass tried every port of 20000-29999 and 40000-4999
 a `SO_REUSEADDR` bind on 127.0.0.1, as orrery's listener does, and named each blocked
 port's sockets with `ss`:
 
-| Range | Ports blocked with no listener on them, per pass |
+| Range | Blocks with no listener seen, over all passes |
 | --- | --- |
-| 40000-49999 | mean 130, highest 554, never none; 3,277 distinct ports, 303 of them in 47000-47999 |
-| 20000-29999 | none in any pass |
+| 40000-49999 | 69,257: mean 130 and highest 554 per pass, never none; 3,277 distinct ports, 303 of them in 47000-47999 |
+| 20000-29999 | 4, in two passes, with no socket left for `ss` to name |
 
-Every holder in 40000-49999 was a loopback connection with no listener behind it, 92 %
-of them in TIME-WAIT. The peers that dominate are the lanes' own servers: the real-LLM stack's orrery and
+The four in 20000-29999 are 26513 and 26566 at 09:36:00 and 26617 and 26981 at 09:36:07
+UTC. An e2e subset was running on the `orrery-w5` lane until 09:36:28, and `free_ports`
+draws from those numbers, so short-lived listeners of its children fit. Nothing recorded
+proves it. Every other block in that range had a listener on it.
+
+The 40000-49999 row counts the blocks with a loopback socket and no listener among
+those `ss` named. There were 72,832 blocks in that range in all: those 69,257, 3,144 with
+a listener, 423 with no socket left to name, and 8 held only by the TIME-WAIT of a
+Docker bridge address (172.x). Of the sockets in the 69,257, 92 % were in TIME-WAIT. The
+peers that dominate are the lanes' own servers: the real-LLM stack's orrery and
 ClickHouse (49484, 49123) and its bridge (49600), and the Postgres and ClickHouse of
 `orrery-w9` and `orrery-w7` (28432, 28123, 27432, 27123). So the lanes blocked each
 other: a client of one stack took a source port that was a server port of another.
