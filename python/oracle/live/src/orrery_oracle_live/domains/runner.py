@@ -17,7 +17,7 @@ from orrery_oracle.model.canonical import Json
 from orrery_oracle.report.render_html import render as render_html
 from orrery_oracle.report.trace_report import TraceReport, compare
 
-from ..stack import ENDPOINT, ROOT, STATE
+from ..stack import ENDPOINT, PROJECT, ROOT, STATE
 from .annotation import AnnotationQueueMachine
 from .common import Context, Divergence
 from .datasets import DatasetMachine
@@ -245,7 +245,7 @@ def main() -> None:
                     "clean_tree_at_start": True,
                     "binary_sha256": binary_hash,
                     "workers": args.workers,
-                    "stack": "orrery-w3",
+                    "stack": PROJECT,
                 },
                 "seed": args.seed,
                 "steps": args.steps,

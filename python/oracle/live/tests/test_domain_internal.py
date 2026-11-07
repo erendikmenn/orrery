@@ -1,5 +1,6 @@
 """Internal observations must detect corruption independently of HTTP reads."""
 
+import base64
 import json
 from types import SimpleNamespace
 from uuid import UUID
@@ -60,6 +61,77 @@ def test_accepted_feedback_requires_an_archive_record(tmp_path, monkeypatch):
     finally:
         probes.close()
         context.close()
+
+
+def langsmith_feedback(context, *, materialized=True):
+    body = b'{"id":"f"}'
+    context.log.append(
+        {
+            "method": "POST",
+            "path": "/langsmith/feedback",
+            "workspace": context.workspace,
+            "status": 202,
+            "role": None,
+            "body_base64": base64.b64encode(body).decode(),
+            "acked_us": 2_000,
+        }
+    )
+    envelope = SimpleNamespace(
+        seq_base=7, seq_count=1, workspace_id=context.workspace, received_us=1_000
+    )
+    original = SimpleNamespace(
+        path="/langsmith/feedback",
+        protocol="langsmith-feedback",
+        body=body,
+        envelope=envelope,
+        feedback_materialized=materialized,
+    )
+    companion = SimpleNamespace(
+        path="/internal/feedback-materialization",
+        protocol="orrery-feedback",
+        body=b'{"op":"create","version":7,"feedback":{"id":"f"}}',
+        envelope=envelope,
+        feedback_materialized=False,
+    )
+    return original, companion
+
+
+def archive_context():
+    context = Context("http://oracle.invalid", 1)
+    context.workspace = str(UUID(int=1))
+    return context
+
+
+def probes_with(records):
+    return SimpleNamespace(archives=lambda workspace: records)
+
+
+def test_a_langsmith_change_and_its_companion_explain_each_other():
+    context = archive_context()
+    original, companion = langsmith_feedback(context)
+    feedback_archive(context, probes_with([original, companion]))
+
+
+def test_a_langsmith_change_without_its_companion_is_a_divergence():
+    context = archive_context()
+    original, _ = langsmith_feedback(context)
+    with pytest.raises(Divergence, match="one companion"):
+        feedback_archive(context, probes_with([original]))
+
+
+def test_a_langsmith_change_without_the_marker_is_a_divergence():
+    context = archive_context()
+    original, companion = langsmith_feedback(context, materialized=False)
+    with pytest.raises(Divergence, match="materialized"):
+        feedback_archive(context, probes_with([original, companion]))
+
+
+def test_a_companion_nothing_explains_is_a_divergence():
+    context = archive_context()
+    original, companion = langsmith_feedback(context)
+    stray = SimpleNamespace(**{**vars(companion), "envelope": SimpleNamespace(seq_base=8)})
+    with pytest.raises(Divergence, match="no unexplained"):
+        feedback_archive(context, probes_with([original, companion, stray]))
 
 
 def test_raw_feedback_selection_retains_deletions(tmp_path, monkeypatch):
