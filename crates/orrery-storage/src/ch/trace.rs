@@ -134,7 +134,11 @@ impl ClickHouseStorage {
             let total = totals.get(&tree.trace_id).copied().unwrap_or_default();
             tree.total_tokens = total.tokens.total_tokens;
             tree.total_cost = total.cost.total_cost;
-            for root in tree.runs.iter_mut().filter(|r| r.parent_run_id.is_none()) {
+            let roots = tree
+                .runs
+                .iter_mut()
+                .filter(|r| r.parent_run_id.is_none() && !r.placeholder);
+            for root in roots {
                 root.total_tokens = total.tokens.total_tokens;
                 root.total_cost = total.cost.total_cost;
             }

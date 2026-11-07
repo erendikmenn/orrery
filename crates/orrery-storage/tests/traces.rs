@@ -336,6 +336,54 @@ async fn huge_traces_are_capped_but_counted() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_placeholder_past_the_cap_observes_no_usage() {
+    // A rootless trace over the cap: its totals come from every run, and
+    // the missing parent's placeholder, which has no parent of its own
+    // either, is not the root those totals belong to.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let missing = RunId::new_v7();
+    let total = MAX_TRACE_RUNS + 2;
+    let base = Timestamp::parse("2026-10-27T00:00:00Z").unwrap();
+    let events: Vec<RunEvent> = (0..total)
+        .map(|i| {
+            let start = base.saturating_add_micros(i64::try_from(i).unwrap());
+            event(
+                identity(scope, trace, RunId::new_v7(), start),
+                EventKind::Start,
+                i,
+                start,
+                RunFields {
+                    parent_run_id: Some(missing),
+                    run_type: Some(RunType::new("llm")),
+                    tokens: TokenUsage {
+                        // The last run lies past the cap.
+                        total_tokens: (i == total - 1).then_some(7),
+                        ..TokenUsage::default()
+                    },
+                    ..RunFields::default()
+                },
+            )
+        })
+        .collect();
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let tree = db.storage.get_trace(&scope, trace).await.unwrap().unwrap();
+    assert_eq!(tree.run_count, total);
+    assert_eq!(tree.total_tokens, Some(7));
+    let placeholder = tree.runs.iter().find(|run| run.id == missing).unwrap();
+    assert!(placeholder.placeholder);
+    assert_eq!(placeholder.parent_run_id, None);
+    assert_eq!(placeholder.total_tokens, None);
+    assert_eq!(placeholder.total_cost, None);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_run_split_across_projects_reads_as_its_start_everywhere() {
     // The create went to the run's project; its end, received later, to
     // another (a patch naming another session, or a deferred update
