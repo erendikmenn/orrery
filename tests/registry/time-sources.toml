@@ -247,14 +247,14 @@ controls = "Validate grace, bound backfill to 400 days with a 60-second future t
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Caller sets backfill bounds/grace and can seed watermarks. Current 60-second future tolerance is recorded as implementation behavior, not a spec amendment."
 sites = [
   { function = "rule_json", line = 70, code = "\"grace_seconds\": rule.grace_seconds," },
-  { function = "<module>", line = 107, code = "grace_seconds: u32," },
-  { function = "into_write", line = 127, code = "if self.grace_seconds > MAX_GRACE_SECONDS {" },
-  { function = "into_write", line = 128, code = "return Err(invalid(\"grace_seconds\", \"must be 0 to 3600\"));" },
-  { function = "into_write", line = 179, code = "grace_seconds: self.grace_seconds," },
-  { function = "backfill", line = 331, code = "let now = Timestamp::now();" },
-  { function = "backfill", line = 333, code = "if end > now {" },
-  { function = "backfill", line = 339, code = "if end.micros_since(body.start_time) > MAX_BACKFILL_DAYS * 86_400_000_000 {" },
-  { function = "stats", line = 365, code = "let lag_ms = Timestamp::now().micros_since(rule.fresh.received_at).max(0) / 1_000;" },
+  { function = "<module>", line = 110, code = "grace_seconds: u32," },
+  { function = "into_write", line = 130, code = "if self.grace_seconds > MAX_GRACE_SECONDS {" },
+  { function = "into_write", line = 131, code = "return Err(invalid(\"grace_seconds\", \"must be 0 to 3600\"));" },
+  { function = "into_write", line = 182, code = "grace_seconds: self.grace_seconds," },
+  { function = "backfill", line = 334, code = "let now = Timestamp::now();" },
+  { function = "backfill", line = 336, code = "if end > now {" },
+  { function = "backfill", line = 342, code = "if end.micros_since(body.start_time) > MAX_BACKFILL_DAYS * 86_400_000_000 {" },
+  { function = "stats", line = 368, code = "let lag_ms = Timestamp::now().micros_since(rule.fresh.received_at).max(0) / 1_000;" },
 ]
 
 [[source]]

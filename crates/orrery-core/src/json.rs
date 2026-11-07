@@ -213,6 +213,33 @@ pub fn deserialize_patch_object<'de, D: serde::Deserializer<'de>>(
         .map(|value| value.map_or(crate::patch::Patch::Clear, crate::patch::Patch::Set))
 }
 
+/// A schema-typed finite float: the nearest binary64 value of its token. A
+/// plain `f64` field takes `serde_json`'s own float parsing, which is not
+/// correctly rounded in the binary (no `float_roundtrip`):
+/// `0.018424799999999998` would read `0.0184248`.
+pub fn deserialize_f64<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<f64, D::Error> {
+    use serde::Deserialize as _;
+    finite(&serde_json::Number::deserialize(decoder)?)
+}
+
+/// A map of schema-typed finite floats, each read as [`deserialize_f64`].
+pub fn deserialize_f64_map<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<std::collections::BTreeMap<String, f64>, D::Error> {
+    use serde::Deserialize as _;
+    std::collections::BTreeMap::<String, serde_json::Number>::deserialize(decoder)?
+        .into_iter()
+        .map(|(key, number)| Ok((key, finite(&number)?)))
+        .collect()
+}
+
+fn finite<E: serde::de::Error>(number: &serde_json::Number) -> Result<f64, E> {
+    number
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| E::custom("number must be finite"))
+}
+
 /// Schema-typed finite floats nested in tagged serde enums need to recognize
 /// the arbitrary-precision number representation before converting to f64.
 pub fn deserialize_optional_f64<'de, D: serde::Deserializer<'de>>(
@@ -417,6 +444,38 @@ mod tests {
         }
         for out_of_range in ["1e400", "1e309", "1.7976931348623159e308"] {
             assert_eq!(binary64_numbers(parse(out_of_range).unwrap()), None);
+        }
+    }
+
+    /// Tells the helpers from a plain `f64` only without `float_roundtrip`:
+    /// the crate-alone step of `scripts/check.sh`.
+    #[test]
+    fn typed_floats_take_the_nearest_value_of_their_token() {
+        #[derive(serde::Deserialize)]
+        struct Typed {
+            #[serde(deserialize_with = "deserialize_f64")]
+            x: f64,
+            #[serde(deserialize_with = "deserialize_f64_map")]
+            m: std::collections::BTreeMap<String, f64>,
+        }
+        let text = r#"{"x":0.018424799999999998,"m":{"a":0.023993399999999998,"b":1E+003}}"#;
+        for typed in [
+            serde_json::from_str::<Typed>(text).unwrap(),
+            serde_json::from_value::<Typed>(parse(text).unwrap()).unwrap(),
+        ] {
+            assert_eq!(typed.x.to_bits(), 0.018_424_799_999_999_998_f64.to_bits());
+            assert_eq!(
+                typed.m["a"].to_bits(),
+                0.023_993_399_999_999_998_f64.to_bits()
+            );
+            assert_eq!(typed.m["b"].to_bits(), 1000_f64.to_bits());
+        }
+        for refused in [
+            r#"{"x":1e400,"m":{}}"#,
+            r#"{"x":1,"m":{"a":1e400}}"#,
+            r#"{"x":"1","m":{}}"#,
+        ] {
+            assert!(serde_json::from_str::<Typed>(refused).is_err(), "{refused}");
         }
     }
 
