@@ -34,6 +34,9 @@ def test_base_is_an_ordinary_name_and_duplicates_do_not_count():
     assert splits(["base"]) == ["base"]
     assert splits(["train", "base"]) == ["train", "base"]
     assert splits(["x"] * 65) == ["x"]
+    names = [f"s{i}" for i in range(64)]
+    assert splits(names) == names
+    assert splits([*names, "s0"]) == names
 
 
 def test_split_order_and_utf8_limit():
