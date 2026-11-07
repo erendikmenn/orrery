@@ -118,6 +118,15 @@ def test_a_rejudged_case_carries_the_new_verdict_through_every_summary(tmp_path:
     assert path.with_suffix(".html").exists()
 
 
+def test_a_rejudged_case_gets_no_verdict_a_later_stage_took_away(tmp_path: Path) -> None:
+    stored_report(tmp_path, "spec_gap", "D3/D4 native query all" + BLANK)
+    item = stored_case(tmp_path)
+    item["layers"]["L11"] = {"jobs": {"created": 1}}
+    rejudge.rejudge_case(item, tmp_path / "before")
+    assert "L11" in item["oracle"]["layers"]
+    assert item["layers"]["L11"] == {"jobs": {"created": 1}}
+
+
 def test_a_second_pass_changes_nothing(tmp_path: Path) -> None:
     stored_report(tmp_path, "spec_gap", "D3/D4 native query all" + BLANK)
     item = stored_case(tmp_path)

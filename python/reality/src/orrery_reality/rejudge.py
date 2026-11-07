@@ -122,8 +122,10 @@ def rejudge_case(item: dict[str, Any], before: Path) -> list[dict[str, Any]]:
     outcome = Outcome(fresh_value, gaps, item["oracle"].get("unmodeled_input") or {})
     item["oracle"] = {**summary(outcome), "rejudged": True}
     for layer, counts in item["oracle"]["layers"].items():
-        worst = next((name for name in WORST_FIRST if counts.get(name)), "unchecked")
-        item["layers"].setdefault(layer, {})["oracle"] = {"verdict": worst}
+        held = item["layers"].get(layer, {})
+        if "oracle" in held:  # A later stage replaced L11 and on, and left no verdict there.
+            worst = next((name for name in WORST_FIRST if counts.get(name)), "unchecked")
+            held["oracle"] = {"verdict": worst}
     return changes
 
 
