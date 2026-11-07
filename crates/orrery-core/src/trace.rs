@@ -754,4 +754,34 @@ mod tests {
         assert_eq!(ids(&tree), [(1, 0, false), (2, 1, false)]);
         assert!(tree.runs[1].dotted_order.contains('.'));
     }
+
+    #[test]
+    fn a_conflict_storage_flagged_survives_either_row_order() {
+        // Both rows are the same identity, so only the flag says there was a
+        // conflict: storage selected a winner before these rows got here.
+        let mut flagged = row(1, None, 0);
+        flagged.identity_conflict = true;
+        for rows in [
+            vec![flagged.clone(), row(1, None, 0)],
+            vec![row(1, None, 0), flagged.clone()],
+        ] {
+            let tree = build_trace_tree(trace(), rows, 1);
+            assert_eq!(ids(&tree), [(1, 0, false)]);
+            assert!(tree.runs[0].identity_conflict);
+        }
+    }
+
+    #[test]
+    fn skeletons_show_the_cost_of_their_subtree() {
+        let mut llm = row(2, Some(1), 10);
+        llm.run_type = Some(RunType::new("llm"));
+        llm.total_tokens = Some(7);
+        llm.total_cost = Usd::from_dollars(0.5);
+        let tree = build_trace_tree(trace(), vec![row(1, None, 0), llm], 2);
+        assert_eq!(ids(&tree), [(1, 0, false), (2, 1, false)]);
+        for run in &tree.runs {
+            assert_eq!(run.total_tokens, Some(7));
+            assert_eq!(run.total_cost, Usd::from_dollars(0.5));
+        }
+    }
 }
