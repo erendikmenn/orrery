@@ -1730,6 +1730,95 @@ async fn the_traces_query_reads_rootless_traces_and_run_reads_do_not_change() {
     f.drop().await;
 }
 
+/// A trace rooted in a project now deleted, with an llm child in a live
+/// one. Returns the query of each project's traces, deleted one first.
+async fn trace_headed_in_a_deleted_project(f: &Fixture, router: &axum::Router) -> [Value; 2] {
+    let key = Some(f.key.as_str());
+    let (root, llm) = (RunId::new_v7(), RunId::new_v7());
+    let start = support::ago(600);
+    let head = support::root_run(root, start, "gone", "agent", "chain");
+    let child = support::child_run(
+        &support::Child {
+            id: llm,
+            trace: root,
+            parent: root,
+            parent_order: head["dotted_order"].as_str().unwrap(),
+            start: start.saturating_add_micros(10),
+        },
+        "kept",
+        "llm",
+        "llm",
+    );
+    f.ingest_batch(
+        router,
+        &json!({"post": [
+            support::ended(head, 100, &json!({"ok": true}), None),
+            support::ended(child, 100, &support::usage(6, 4), None),
+        ]}),
+    )
+    .await;
+    let (gone, kept) = (project_id(f, "gone").await, project_id(f, "kept").await);
+    let uri = format!("/api/v1/projects/{gone}");
+    let answer = send(router, request(Method::DELETE, &uri, key, None)).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    [gone, kept].map(|project| {
+        json!({
+            "project_ids": [project],
+            "time_range": {
+                "from": support::ago(3_600).to_rfc3339(),
+                "to": support::ago(-60).to_rfc3339(),
+            },
+        })
+    })
+}
+
+/// A strict expected failure of an open issue (data model section 14): the
+/// delete handler calls these runs unreachable through their project, and
+/// 12.1 keeps them out of project queries. When the read refuses or hides
+/// them, this test fails: drop `should_panic` then.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+#[should_panic(expected = "a deleted project still lists its traces")]
+async fn a_deleted_project_lists_no_traces() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let [gone, _] = trace_headed_in_a_deleted_project(&f, &router).await;
+    let uri = "/api/v1/traces/query";
+    let key = Some(f.key.as_str());
+    let answer = send(&router, request(Method::POST, uri, key, Some(&gone))).await;
+    f.drop().await;
+    assert!(
+        answer.status == StatusCode::NOT_FOUND || answer.body["items"] == json!([]),
+        "a deleted project still lists its traces: {}",
+        answer.body
+    );
+}
+
+/// A strict expected failure of an open issue (data model section 14): a
+/// live run under a head in a deleted project has no per-trace entry, while
+/// its project's stats count its usage. Whether it should have one is not
+/// decided; this states one answer. When a decision changes it, this test
+/// fails: drop `should_panic` or replace the test then.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+#[should_panic(expected = "a live run has no trace entry")]
+async fn a_live_run_keeps_a_trace_entry_when_its_heads_project_is_deleted() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let [_, kept] = trace_headed_in_a_deleted_project(&f, &router).await;
+    let uri = "/api/v1/traces/query";
+    let key = Some(f.key.as_str());
+    let answer = send(&router, request(Method::POST, uri, key, Some(&kept))).await;
+    f.drop().await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        answer.body["items"].as_array().map(Vec::len),
+        Some(1),
+        "a live run has no trace entry: {}",
+        answer.body
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn a_killed_trace_counts_as_no_run_and_as_one_rootless_trace() {

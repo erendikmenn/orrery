@@ -1407,6 +1407,13 @@ reads retain their complete payloads.
   identities of the run are in scope. When the selected one is outside it, the
   trace stays out of those reads, though a read with no `root_state` filter
   lists it. Telling the two apart takes a read of every trace with a root.
+- A deleted project's runs stay in the trace store
+  ([12.1](#121-deletion-fences-and-retained-history)), and whole-trace reads
+  count them. `POST /traces/query` and `POST /runs/query` do not check that a
+  project is live, so a deleted project's id still lists its runs and traces. A
+  trace headed in a deleted project has no entry under a live project that holds
+  its other runs, while that project's stats count their usage. Which of these
+  should change is not decided.
 
 ### Time authority clarification (campaign C1)
 

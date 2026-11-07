@@ -541,8 +541,8 @@ impl ClickHouseStorage {
         let mut summaries = Vec::with_capacity(shapes.len());
         for shape in shapes {
             let head = shape.head;
-            // A head's run can be gone only if its project was deleted
-            // since the shape was read.
+            // The trace store erases nothing, a deleted project's runs
+            // included, but an insert reaches `runs` just after `run_events`.
             let Some(run) = runs.remove(&(head.project_id, head.start_time, head.run_id)) else {
                 continue;
             };
