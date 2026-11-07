@@ -978,4 +978,56 @@ mod tests {
         };
         assert!(book.price_fields(&mut embedding, workspace, t(1), t(2)));
     }
+
+    #[test]
+    fn decimal_prices_refuse_what_integer_parsing_would_take() {
+        // `i128::from_str` takes a sign, so the digit checks must refuse it
+        // on each side of the point.
+        for bad in ["+1", "1.+5", "0.-5", "1.5x"] {
+            assert_eq!(UsdPerMillion::parse(bad), None, "{bad}");
+        }
+        // The whole part may be 12 digits long and no longer, whatever its
+        // value. 36 digits fit an i128 but not once scaled to nano-dollars.
+        assert_eq!(
+            UsdPerMillion::parse("000000000001"),
+            Some(UsdPerMillion::from_nanos(NANOS))
+        );
+        assert_eq!(UsdPerMillion::parse("0000000000001"), None);
+        assert_eq!(UsdPerMillion::parse(&"1".repeat(36)), None);
+    }
+
+    #[test]
+    fn per_token_prices_hold_their_length_and_digit_limits() {
+        let dollar_per_token = UsdPerMillion::from_nanos(MAX_USD_PER_MILLION * NANOS);
+        assert_eq!(
+            UsdPerMillion::parse_per_token("000000000001"),
+            Some(dollar_per_token)
+        );
+        assert_eq!(UsdPerMillion::parse_per_token("0000000000001"), None);
+        // Scaled by 1e15, 36 digits would overflow.
+        assert_eq!(UsdPerMillion::parse_per_token(&"1".repeat(36)), None);
+        // At most 30 fractional digits, far past the 16 that count.
+        let zeros = |n: usize| format!("0.{}", "0".repeat(n));
+        assert_eq!(
+            UsdPerMillion::parse_per_token(&zeros(30)),
+            Some(UsdPerMillion::ZERO)
+        );
+        assert_eq!(UsdPerMillion::parse_per_token(&zeros(31)), None);
+        for bad in ["+1", "0.000000000x", "0.-"] {
+            assert_eq!(UsdPerMillion::parse_per_token(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn float_prices_refuse_a_negative_that_rounds_to_zero() {
+        assert_eq!(UsdPerMillion::from_f64(-1e-10), None);
+    }
+
+    #[test]
+    fn prices_read_back_as_dollars_for_json() {
+        let dollars = UsdPerMillion::parse("2.5").unwrap().to_f64();
+        assert!((dollars - 2.5).abs() < 1e-12, "{dollars}");
+        let dollars = UsdPerMillion::from_nanos(1).to_f64();
+        assert!((dollars - 1e-9).abs() < 1e-15, "{dollars}");
+    }
 }
