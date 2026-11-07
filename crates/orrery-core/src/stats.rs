@@ -307,4 +307,32 @@ mod tests {
         assert_eq!(parsed.interval, StatsInterval::OneHour);
         assert_eq!(StatsBucket::empty(query.from).run_count, 0);
     }
+
+    #[test]
+    fn intervals_read_back_from_json() {
+        for interval in StatsInterval::ALL {
+            let text = serde_json::to_string(&interval).unwrap();
+            assert_eq!(
+                serde_json::from_str::<StatsInterval>(&text).unwrap(),
+                interval
+            );
+        }
+    }
+
+    #[test]
+    fn a_range_may_span_exactly_the_most_buckets() {
+        let from = at("2026-10-27T00:00:00Z");
+        let width = StatsInterval::OneMinute.micros();
+        let query = |buckets: i64| StatsQuery {
+            from,
+            to: from.saturating_add_micros(buckets * width),
+            interval: StatsInterval::OneMinute,
+            root_only: true,
+        };
+        let most = query(MAX_STATS_BUCKETS);
+        assert_eq!(most.bucket_count(), MAX_STATS_BUCKETS);
+        assert!(most.validate().is_ok());
+        let over = query(MAX_STATS_BUCKETS + 1);
+        assert_eq!(over.validate().unwrap_err().field, "interval");
+    }
 }
