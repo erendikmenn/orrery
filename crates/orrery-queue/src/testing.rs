@@ -7,10 +7,50 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use orrery_core::ids::JobId;
+use uuid::Uuid;
 
 use crate::JobQueue;
 
 impl JobQueue {
+    /// The plans of the count statements of `rule` and of `experiment` in
+    /// `workspace`, on a connection that may not scan a table or a bitmap:
+    /// an index that covers a read shows as an index-only scan.
+    pub async fn explain_stats_reads(
+        &self,
+        workspace: Uuid,
+        rule: Uuid,
+        experiment: Uuid,
+    ) -> (String, String) {
+        let mut conn = self.pool().acquire().await.expect("a connection");
+        for setting in ["SET enable_seqscan = off", "SET enable_bitmapscan = off"] {
+            sqlx::query(setting)
+                .execute(&mut *conn)
+                .await
+                .expect("a plan setting");
+        }
+        let rule: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN {}",
+            crate::rules::RULE_COUNTS
+        )))
+        .bind(workspace)
+        .bind(rule)
+        .fetch_all(&mut *conn)
+        .await
+        .expect("the rule counts plan");
+        let experiment: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN {}",
+            crate::experiments::EXPERIMENT_COUNTS
+        )))
+        .bind(workspace)
+        .bind(vec![experiment])
+        .fetch_all(&mut *conn)
+        .await
+        .expect("the experiment counts plan");
+        // The settings must not reach the pool's next borrower.
+        let _ = conn.close().await;
+        (rule.join("\n"), experiment.join("\n"))
+    }
+
     /// Ends the lease of `job` now, as if its holder had stopped
     /// heartbeating long ago (the reaper requeues it).
     pub async fn expire_lease(&self, job: JobId) {

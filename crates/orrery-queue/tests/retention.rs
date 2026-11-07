@@ -297,3 +297,51 @@ async fn compaction_repairs_a_missing_or_misattributed_receipt() {
     assert!(matches!(run.error, Some(QueueError::Store(_))));
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn rule_and_experiment_stats_read_receipts_from_the_index_alone() {
+    let db = TestDatabase::create().await;
+    let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+    let scope = workspace(&db, "stats").await;
+    // Compacted receipts of fifty rules and fifty experiments, vacuumed so
+    // that an index-only scan need not visit the table.
+    sqlx::query(
+        "INSERT INTO job_receipts (workspace_id, idempotency_key, job_id, compacted, kind, \
+             status, priority, runner_owned, origin_rule_id, origin_experiment_id, \
+             prompt_tokens, completion_tokens, llm_calls, created_at, finished_at) \
+         SELECT $1, 'key-' || g, gen_random_uuid(), true, 'evaluate_run', \
+             (ARRAY['succeeded', 'failed', 'cancelled'])[g % 3 + 1], (g % 3)::smallint, \
+             g % 2 = 0, md5('rule-' || g % 50)::uuid, md5('experiment-' || g % 50)::uuid, \
+             1, 1, 1, now(), now() FROM generate_series(1, 5000) AS g",
+    )
+    .bind(scope.workspace_id().as_uuid())
+    .execute(db.meta.pool())
+    .await
+    .unwrap();
+    for table in ["job_receipts", "jobs"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM ANALYZE {table}")))
+            .execute(db.meta.pool())
+            .await
+            .unwrap();
+    }
+    let (rule, experiment): (uuid::Uuid, uuid::Uuid) =
+        sqlx::query_as("SELECT md5('rule-7')::uuid, md5('experiment-7')::uuid")
+            .fetch_one(db.meta.pool())
+            .await
+            .unwrap();
+    let (rule, experiment) = q
+        .explain_stats_reads(scope.workspace_id().as_uuid(), rule, experiment)
+        .await;
+    for (plan, index) in [
+        (&rule, "Index Only Scan using job_receipts_rule_stats_idx"),
+        (&rule, "Index Only Scan using jobs_rule_status_idx"),
+        (
+            &experiment,
+            "Index Only Scan using job_receipts_experiment_stats_idx",
+        ),
+    ] {
+        assert!(plan.contains(index), "{index}:\n{plan}");
+    }
+    db.drop().await;
+}

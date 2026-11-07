@@ -73,6 +73,18 @@ pub async fn cancel_rule_jobs_with(
     Ok(u64::try_from(kinds.len()).unwrap_or(u64::MAX))
 }
 
+/// A rule's job counts by status and priority (`$1` workspace, `$2` rule):
+/// its live jobs and its compacted receipts, in one statement, so a job
+/// compacted meanwhile counts once. The receipts branch reads only
+/// `job_receipts_rule_stats_idx` and the jobs branch only
+/// `jobs_rule_status_idx`; the `job_audit` view cannot, since its branches'
+/// column types differ and Postgres then reads every column of each.
+pub(crate) const RULE_COUNTS: &str = "SELECT status, priority, count(*) FROM (\
+     SELECT status, priority FROM jobs WHERE workspace_id = $1 AND rule_id = $2 \
+     UNION ALL SELECT status, priority FROM job_receipts \
+     WHERE workspace_id = $1 AND origin_rule_id = $2 AND compacted) AS audit \
+     GROUP BY status, priority";
+
 impl JobQueue {
     /// The queued jobs of rule `rule_id` with priority `priority`.
     pub async fn queued_rule_jobs(
@@ -93,21 +105,19 @@ impl JobQueue {
         Ok(count(queued))
     }
 
-    /// The job statistics of rule `rule_id`: counts by status (from the
-    /// index alone) and its latest failure.
+    /// The job statistics of rule `rule_id`: counts by status, of live
+    /// jobs and compacted receipts (each branch from its index alone), and
+    /// its latest failure among the live jobs.
     pub async fn rule_stats(
         &self,
         scope: &WorkspaceScope,
         rule_id: RuleId,
     ) -> Result<RuleJobStats, QueueError> {
-        let rows: Vec<(String, i16, i64)> = sqlx::query_as(
-            "SELECT status, priority, count(*) FROM job_audit \
-             WHERE workspace_id = $1 AND rule_id = $2 GROUP BY status, priority",
-        )
-        .bind(scope.workspace_id().as_uuid())
-        .bind(rule_id.as_uuid())
-        .fetch_all(self.pool())
-        .await?;
+        let rows: Vec<(String, i16, i64)> = sqlx::query_as(RULE_COUNTS)
+            .bind(scope.workspace_id().as_uuid())
+            .bind(rule_id.as_uuid())
+            .fetch_all(self.pool())
+            .await?;
         let mut stats = RuleJobStats::default();
         for (status, priority, n) in rows {
             let n = count(n);

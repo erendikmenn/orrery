@@ -13,6 +13,18 @@ use uuid::Uuid;
 
 use crate::{JobQueue, QueueError};
 
+/// The experiments' own job counts by kind and status (`$1` workspace, `$2`
+/// experiment ids): live jobs and compacted receipts, in one statement, so
+/// a job compacted meanwhile counts once. The receipts branch reads only
+/// `job_receipts_experiment_stats_idx`; the `job_audit` view cannot, since
+/// its branches' column types differ and Postgres then reads every column.
+pub(crate) const EXPERIMENT_COUNTS: &str = "SELECT experiment_id, kind, status, count(*) FROM (\
+     SELECT experiment_id, kind, status FROM jobs \
+     WHERE workspace_id = $1 AND experiment_id = ANY($2) AND runner_owned \
+     UNION ALL SELECT origin_experiment_id, kind, status FROM job_receipts \
+     WHERE workspace_id = $1 AND origin_experiment_id = ANY($2) AND runner_owned AND compacted) \
+     AS audit GROUP BY experiment_id, kind, status";
+
 /// Counts the workspace's experiments' own jobs, in the caller's
 /// transaction when counting slots for a refill.
 pub async fn experiment_stats_with(
@@ -24,15 +36,11 @@ pub async fn experiment_stats_with(
         return Ok(HashMap::new());
     }
     let ids: Vec<Uuid> = ids.iter().map(ProjectId::as_uuid).collect();
-    let rows: Vec<(Uuid, String, String, i64)> = sqlx::query_as(
-        "SELECT experiment_id, kind, status, count(*) FROM job_audit \
-         WHERE workspace_id = $1 AND experiment_id = ANY($2) AND runner_owned \
-         GROUP BY experiment_id, kind, status",
-    )
-    .bind(scope.workspace_id().as_uuid())
-    .bind(&ids)
-    .fetch_all(&mut *conn)
-    .await?;
+    let rows: Vec<(Uuid, String, String, i64)> = sqlx::query_as(EXPERIMENT_COUNTS)
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&ids)
+        .fetch_all(&mut *conn)
+        .await?;
     let mut result: HashMap<ProjectId, ExperimentJobs> = HashMap::new();
     for (id, kind, status, count) in rows {
         let totals = result.entry(ProjectId::from_uuid(id)).or_default();
