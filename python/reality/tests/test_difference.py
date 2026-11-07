@@ -105,3 +105,28 @@ def test_a_finding_lists_the_classes_order_and_its_layers() -> None:
     value = finding.to_json()
     assert value["layers"] == {"L0": 1, "L3": 1}
     assert value["rows"] == 2
+
+
+def failing(layer: str, text: str) -> dict[str, Any]:
+    return {
+        "case": {"source": "m"},
+        "layers": {layer: {"oracle": {"verdict": "fail"}}},
+        "oracle": {"failures": [[text, 1]]},
+    }
+
+
+def test_a_row_carries_what_the_failed_checks_of_its_layer_said() -> None:
+    mock = {"case": {"source": "t"}, "layers": {"L9": {"oracle": {"verdict": "pass"}}}}
+    real = [failing("L9", "L9 D3/D4 native query all: "), failing("L3", "L3 stored: /a")]
+    rows = difference.compare(mock, real, "s", "native", "t")
+    assert [row.failures for row in rows if row.key == "L9.oracle.verdict"] == [
+        ("L9 D3/D4 native query all: ",)
+    ]
+
+
+def test_a_miss_is_named_without_its_ids_and_with_its_size() -> None:
+    fact = "r6.call.msg_011Cgms9Zj4MTNAKXFDjvEXK.first_token_us"
+    assert difference.miss_of({"fact": fact, "expected": 10, "observed": 9}) == (
+        "first_token_us off by 1"
+    )
+    assert difference.miss_of({"fact": "root.status", "expected": "a", "observed": "b"}) == "status"

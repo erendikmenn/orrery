@@ -7,6 +7,7 @@ hand. A difference no rule explains stays unclassified and fails the report.
 """
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -17,6 +18,7 @@ from .difference import (
     CONTRACT_GAP,
     MOCK_UNREALISTIC,
     MODEL_VARIANCE,
+    ORDER_ONLY,
     ORRERY_BUG,
     Finding,
     Row,
@@ -31,8 +33,30 @@ def real_fails(row: Row) -> bool:
     return "fail" in row.values
 
 
+def says(row: Row, pattern: str) -> bool:
+    """Whether every failed check of the row's layer says this, and there is at least one."""
+    return bool(row.failures) and all(re.search(pattern, text) for text in row.failures)
+
+
+def tie_order_fails(row: Row) -> bool:
+    return real_fails(row) and says(row, ORDER_ONLY)
+
+
+def number_fails(row: Row) -> bool:
+    """A value of a payload or a cost, and not the shape of a run or of a list."""
+    return real_fails(row) and says(row, r"/(inputs|outputs|total_cost)")
+
+
+def first_token_misses(row: Row) -> bool:
+    return says(row, r"^first_token_us off by 1$")
+
+
 def mock_fails(row: Row) -> bool:
-    return bool(row.mock == "fail")
+    return row.mock == "fail" and not real_fails(row)
+
+
+def oracle_gaps(row: Row) -> bool:
+    return not real_fails(row) and row.mock != "fail"
 
 
 def varies(row: Row) -> bool:
@@ -73,7 +97,7 @@ def in_categories(*names: str) -> Callable[[Row], bool]:
 
 
 def family_fails(row: Row) -> bool:
-    return real_fails(row) and row.scenario == "parent-child"
+    return real_fails(row) and row.scenario == "parent-child" and says(row, r"/metadata")
 
 
 RULES: tuple[Rule, ...] = (
@@ -89,7 +113,7 @@ RULES: tuple[Rule, ...] = (
         "Order by UUIDToNum(run_id) wherever the contract says (start_time, run_id). The strict "
         "xfail is in python/reality/tests/test_regressions.py.",
         ("Repro: python/reality/repros/rl-013-uuid-tie-order.py",),
-        real_fails,
+        tie_order_fails,
     ),
     Rule(
         r"L(3|5|6|7)\.oracle\.verdict",
@@ -120,13 +144,16 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         r"\.truth\.facts_missed",
-        ORRERY_BUG,
+        CONTRACT_GAP,
         "RL-002: a first-token time lands one microsecond early",
-        "Reality gives orrery first-token offsets as doubles, and orrery truncates them. "
-        "A fixture never sends one, so it can never show this.",
-        "Round instead of truncating, or write the rule into data-model 4.1. The strict xfail "
+        "Our OTel adapter writes a first-token offset as seconds in a double, and orrery "
+        "truncates it to a microsecond. Data-model 4.1 says only start plus seconds and names "
+        "no rounding, so neither reading breaks the contract. No real exporter here sent this "
+        "attribute, and a fixture never does, so only the adapter shows it.",
+        "Write the rule into data-model 4.1, then round or keep truncating. The strict xfail "
         "is in python/reality/tests/test_regressions.py.",
         ("Repro: python/reality/repros/rl-002-first-token-microsecond.py",),
+        first_token_misses,
     ),
     Rule(
         r"\.oracle\.verdict",
@@ -140,7 +167,7 @@ RULES: tuple[Rule, ...] = (
         "campaign captured before it still shows this; the regression is in "
         "python/reality/tests/test_regressions.py.",
         ("Repro: python/reality/repros/rl-001-json-number-digits.py",),
-        real_fails,
+        number_fails,
     ),
     Rule(
         r"\.oracle\.verdict",
@@ -163,6 +190,7 @@ RULES: tuple[Rule, ...] = (
         "reality get different verdicts because they use different fields, not because either "
         "is wrong.",
         "Extend the live normalizer with the GenAI attribute tables; predict.py lists each gap.",
+        when=oracle_gaps,
     ),
     Rule(
         NATIVE + r"L0\.fields\.attributes:(user\.|organization\.|session\.id|terminal\.)",
@@ -301,8 +329,8 @@ RULES: tuple[Rule, ...] = (
         r"|L5\.fields\.trace_view:events",
         MOCK_UNREALISTIC,
         "No fixture sends a first-token time",
-        "Every real model call has one, and the project stats gain a first-token percentile "
-        "from it. No twin ever reaches that code.",
+        "Nearly every Claude call and about half of Codex's have one, and the project stats "
+        "gain a first-token percentile from it. No twin ever reaches that code.",
         "Send a new_token event and gen_ai.response.time_to_first_chunk from the fixtures.",
     ),
     Rule(

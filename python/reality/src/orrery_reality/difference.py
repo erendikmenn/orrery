@@ -22,8 +22,12 @@ MOCK_UNREALISTIC = "mock unrealistic"
 MODEL_VARIANCE = "expected model variance"
 UNCLASSIFIED = "unclassified"
 CLASSES = (ORRERY_BUG, CONTRACT_GAP, MOCK_UNREALISTIC, MODEL_VARIANCE)
+# Classes that say nothing is wrong with orrery, and so can never explain a failed check.
+HARMLESS = (MOCK_UNREALISTIC, MODEL_VARIANCE)
 # In an oracle check's note: the two lists hold the same things in another order.
 ORDER_ONLY = "same members in another order"
+FAILED_JOBS = ("L11.jobs.by_status.failed", "L11.jobs.by_status.dead")
+LOG_FINDINGS = ("L15.logs.warnings_and_errors", "L15.logs.payload_text_in_logs")
 TWINS_BY_CHANNEL = {
     "langsmith": ("e2e-langsmith", "oracle-multipart"),
     "otel": ("e2e-otlp", "oracle-otlp"),
@@ -46,6 +50,7 @@ class Row:
     real: dict[str, list[Any]]
     real_only: bool = False
     mock_only: bool = False
+    failures: tuple[str, ...] = ()  # What the real side's failed checks of this layer said.
 
     @property
     def key(self) -> str:
@@ -82,6 +87,18 @@ def _text(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str)
 
 
+def carries_failure(row: Row) -> bool:
+    """A real side that failed a check. No fixture's shortcoming or model's mood explains it."""
+    values = row.values
+    if row.dimension == "oracle":
+        return "fail" in values
+    if row.key == "L14.replay.same_reads":
+        return False in values
+    if row.key in (*FAILED_JOBS, *LOG_FINDINGS, "L6.truth.facts_missed"):
+        return any(value for value in values)
+    return False
+
+
 def flatten(layers: dict[str, Any]) -> dict[tuple[str, str, str], Any]:
     """Layer, dimension and name to a leaf; a mapping's members are leaves of their own."""
     leaves: dict[tuple[str, str, str], Any] = {}
@@ -102,12 +119,27 @@ def compare(
     """Every leaf where a twin and its real runs do not say the same thing."""
     mock_leaves = flatten(mock["layers"])
     real_leaves = [(item["case"]["source"], flatten(item["layers"])) for item in real]
+    said = {
+        layer: tuple(
+            sorted(
+                {
+                    text
+                    for item in real
+                    for text, _ in item.get("oracle", {}).get("failures", [])
+                    if text.startswith(layer + " ")
+                }
+            )
+        )
+        for layer in mock["layers"].keys() | {key for item in real for key in item["layers"]}
+    }
+    truth = tuple(sorted({text for item in real for text in item.get("truth_misses", ())}))
     keys = set(mock_leaves)
     for _, leaves in real_leaves:
         keys |= set(leaves)
     rows: list[Row] = []
     for key in sorted(keys):
         layer, dimension, name = key
+        failures = {"oracle": said.get(layer, ()), "truth": truth}.get(dimension, ())
         values: dict[str, list[Any]] = defaultdict(list)
         for model, leaves in real_leaves:
             values[model].append(leaves.get(key))
@@ -138,11 +170,23 @@ def compare(
                         dict(seen),
                         real_only=not in_mock,
                         mock_only=in_mock and not any(in_real),
+                        failures=failures,
                     )
                 )
         elif any(_text(value) != _text(left) for value in flat):
             rows.append(
-                Row(layer, dimension, name, "", scenario, channel, twin, left, dict(values))
+                Row(
+                    layer,
+                    dimension,
+                    name,
+                    "",
+                    scenario,
+                    channel,
+                    twin,
+                    left,
+                    dict(values),
+                    failures=failures,
+                )
             )
     return rows
 
@@ -191,12 +235,22 @@ class Finding:
         }
 
 
+def miss_of(row: dict[str, Any]) -> str:
+    """A ground-truth miss without its ids: which fact, and by how much if it is a number."""
+    fact = str(row["fact"]).rsplit(".", 1)[-1]
+    left, right = row.get("expected"), row.get("observed")
+    if isinstance(left, int) and isinstance(right, int):
+        return f"{fact} off by {left - right}"
+    return fact
+
+
 def load(directory: Path) -> list[dict[str, Any]]:
     """Every case of a comparison. A fact ground truth missed is a value like any other."""
     cases = [read_case(path) for path in sorted((directory / "cases").glob("*.json"))]
     for item in cases:
         missed = item.get("ground_truth_mismatches") or []
         item["layers"].setdefault("L6", {})["truth"] = {"facts_missed": len(missed)}
+        item["truth_misses"] = [miss_of(row) for row in missed]
     return cases
 
 
@@ -219,12 +273,18 @@ def rows_of(cases: list[dict[str, Any]]) -> list[Row]:
 
 
 def classify(rows: list[Row], rules: tuple[Rule, ...]) -> tuple[list[Finding], list[Row]]:
-    """Group rows by the first rule that explains them; the rest stay unclassified."""
+    """Group rows by the first rule that explains them; the rest stay unclassified.
+
+    A failed check is explained by a rule about that failure or not at all: the broad rules
+    of the harmless classes pass it by, so a new bug in their scenarios stays unclassified.
+    """
     compiled = [(re.compile(rule.pattern), rule) for rule in rules]
     findings: dict[str, Finding] = {}
     rest: list[Row] = []
     for row in rows:
         for pattern, rule in compiled:
+            if rule.klass in HARMLESS and carries_failure(row):
+                continue
             if pattern.search(row.subject) and (rule.when is None or rule.when(row)):
                 finding = findings.setdefault(
                     rule.title, Finding(rule.title, rule.klass, rule.why, rule.fix, rule.proof)

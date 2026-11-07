@@ -10,12 +10,20 @@ from orrery_reality.difference import (
     CONTRACT_GAP,
     MOCK_UNREALISTIC,
     MODEL_VARIANCE,
+    ORDER_ONLY,
     ORRERY_BUG,
     Row,
 )
 
 
-def row(key: str, twin: str, mock: Any, real: dict[str, list[Any]], item: str = "") -> Row:
+def row(
+    key: str,
+    twin: str,
+    mock: Any,
+    real: dict[str, list[Any]],
+    item: str = "",
+    failures: tuple[str, ...] = (),
+) -> Row:
     layer, dimension, name = key.split(".", 2)
     in_mock = bool(mock) if item else False
     hits = [hit for values in real.values() for hit in values]
@@ -31,6 +39,7 @@ def row(key: str, twin: str, mock: Any, real: dict[str, list[Any]], item: str = 
         real,
         real_only=bool(item) and not in_mock,
         mock_only=bool(item) and in_mock and not any(hits),
+        failures=failures,
     )
 
 
@@ -41,8 +50,12 @@ def classify(item: Row) -> tuple[str, str]:
 
 
 def test_a_real_failure_at_a_layer_is_the_number_bug() -> None:
-    item = row("L3.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail", "fail"]})
-    assert classify(item)[0] == ORRERY_BUG
+    said = ("L3 C3/C4 raw event conservation: /outputs,/total_cost",)
+    item = row("L3.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail", "fail"]}, "", said)
+    assert classify(item) == (
+        ORRERY_BUG,
+        "RL-001: a number in a payload changes value on the way in",
+    )
 
 
 def test_a_mock_failure_alone_is_the_spelling_gap() -> None:
@@ -50,9 +63,18 @@ def test_a_mock_failure_alone_is_the_spelling_gap() -> None:
     assert classify(item) == (CONTRACT_GAP, "G2: the same number, spelled differently")
 
 
-def test_a_ground_truth_miss_is_a_bug() -> None:
-    item = row("L6.truth.facts_missed", "e2e-otlp", 0, {"m": [0, 1]})
-    assert classify(item)[0] == ORRERY_BUG
+def test_a_first_token_a_microsecond_early_is_a_gap_in_the_contract() -> None:
+    said = ("first_token_us off by 1",)
+    item = row("L6.truth.facts_missed", "e2e-otlp", 0, {"m": [0, 1]}, "", said)
+    assert classify(item)[0] == CONTRACT_GAP
+
+
+@pytest.mark.parametrize(
+    "said", [(), ("first_token_us off by 2",), ("first_token_us off by 1", "total_tokens off by 5")]
+)
+def test_a_ground_truth_miss_of_any_other_kind_stays_unclassified(said: tuple[str, ...]) -> None:
+    item = row("L6.truth.facts_missed", "e2e-otlp", 0, {"m": [0, 1]}, "", said)
+    assert difference.classify([item], findings.RULES)[1] == [item]
 
 
 def test_tokens_that_never_reach_a_rollup_are_the_contract_gap() -> None:
@@ -92,15 +114,56 @@ def test_variance_allows_a_factor_around_the_real_range(
 
 
 def test_a_real_failure_of_the_runs_query_is_the_tie_order_bug() -> None:
-    item = row("L9.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail"]})
+    said = (f"L9 D3/D4 native query all; {ORDER_ONLY}: ",)
+    item = row("L9.oracle.verdict", "lab-raw-otel", "pass", {"m": ["fail"]}, "", said)
     klass, title = classify(item)
     assert klass == ORRERY_BUG
     assert title.startswith("RL-013")
 
 
+@pytest.mark.parametrize(
+    ("key", "said"),
+    [
+        ("L9.oracle.verdict", ("L9 D3/D4 native query all: ",)),
+        ("L9.oracle.verdict", ("L9 D3 native query status: ",)),
+        ("L3.oracle.verdict", ("L3 C3/C4/T2 request rows: /seq",)),
+        ("L1.oracle.verdict", ("L1 C1 response status: ",)),
+        ("L5.oracle.verdict", ()),
+    ],
+)
+def test_a_real_failure_no_rule_speaks_for_stays_unclassified(
+    key: str, said: tuple[str, ...]
+) -> None:
+    item = row(key, "e2e-langsmith", "pass", {"m": ["fail"]}, "", said)
+    assert difference.classify([item], findings.RULES)[1] == [item]
+
+
+@pytest.mark.parametrize("scenario", ["kill-in-tool", "bad-schema", "burst", "subagent"])
+@pytest.mark.parametrize(
+    ("key", "real"),
+    [
+        ("L3.oracle.verdict", ["fail"]),
+        ("L14.replay.same_reads", [False]),
+        ("L15.logs.warnings_and_errors", [2]),
+        ("L15.logs.payload_text_in_logs", [1]),
+    ],
+)
+def test_a_category_rule_never_explains_a_failure(scenario: str, key: str, real: list[Any]) -> None:
+    item = replace(row(key, "e2e-langsmith", 0, {"m": real}), scenario=scenario)
+    assert difference.classify([item], findings.RULES)[1] == [item]
+
+
+def test_a_varying_failure_is_not_variance() -> None:
+    item = row("L14.replay.same_reads", "e2e-langsmith", True, {"m": [True, False]})
+    assert findings.varies(item)
+    assert difference.classify([item], findings.RULES)[1] == [item]
+
+
 def test_a_family_that_fails_the_oracle_is_the_patch_gap_not_the_number_bug() -> None:
+    said = ("L5 V1 runs_merged: /metadata/revision_id",)
     item = replace(
-        row("L5.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail"]}), scenario="parent-child"
+        row("L5.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail"]}, "", said),
+        scenario="parent-child",
     )
     klass, title = classify(item)
     assert klass == CONTRACT_GAP
