@@ -6,7 +6,8 @@
 //! decoded, so only messages count. Malformed input counts what came
 //! before the malformation (decoding then fails anyway), and nesting
 //! deeper than prost's recursion limit is not followed (prost refuses
-//! it).
+//! it). Whatever prost skips is skipped here, groups included: a body
+//! that hid its spans behind one would be admitted uncounted.
 
 use crate::shape::Shape;
 
@@ -67,6 +68,32 @@ fn varint(bytes: &[u8]) -> Option<(u64, &[u8])> {
     None
 }
 
+/// The bytes after the value of a field with wire type `wire` that starts
+/// `rest`: what prost skips of an unknown field. Groups are fields too: a
+/// request may hold one anywhere, and the messages after it still decode.
+fn skip(wire: u64, field: u64, rest: &[u8], depth: usize) -> Option<&[u8]> {
+    match wire {
+        0 => Some(varint(rest)?.1),
+        1 => rest.get(8..),
+        5 => rest.get(4..),
+        2 => {
+            let (length, rest) = varint(rest)?;
+            rest.get(usize::try_from(length).ok()?..)
+        }
+        3 if depth < MAX_NESTING => {
+            let mut bytes = rest;
+            loop {
+                let (key, after) = varint(bytes)?;
+                if key & 7 == 4 {
+                    return (key >> 3 == field).then_some(after);
+                }
+                bytes = skip(key & 7, key >> 3, after, depth + 1)?;
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Counts the messages of `bytes`, a message of type `message` nested
 /// `depth` levels deep, into `shape`. `None` on malformed input.
 fn count(mut bytes: &[u8], message: Message, depth: usize, shape: &mut Shape) -> Option<()> {
@@ -74,9 +101,6 @@ fn count(mut bytes: &[u8], message: Message, depth: usize, shape: &mut Shape) ->
         let (key, rest) = varint(bytes)?;
         let field = key >> 3;
         bytes = match key & 7 {
-            0 => varint(rest)?.1,
-            1 => rest.get(8..)?,
-            5 => rest.get(4..)?,
             2 => {
                 let (length, rest) = varint(rest)?;
                 let length = usize::try_from(length).ok()?;
@@ -93,7 +117,7 @@ fn count(mut bytes: &[u8], message: Message, depth: usize, shape: &mut Shape) ->
                 }
                 rest.get(length..)?
             }
-            _ => return None,
+            wire => skip(wire, field, rest, depth)?,
         };
     }
     Some(())
@@ -121,6 +145,40 @@ mod tests {
         KeyValue {
             key: Bytes::from_static(b"k"),
             value: Some(AnyValue { value }),
+        }
+    }
+
+    /// A span after an unknown field of each wire type, groups nested.
+    #[test]
+    fn spans_behind_unknown_fields_are_counted() {
+        let span = |rest: &[u8]| -> Vec<u8> {
+            // A ResourceSpans with one ScopeSpans with one empty span.
+            let mut bytes = rest.to_vec();
+            bytes.extend_from_slice(&[0x0a, 0x04, 0x12, 0x02, 0x12, 0x00]);
+            bytes
+        };
+        for unknown in [
+            &b"\x78\x01"[..],                        // 15: varint
+            b"\x79\x01\x02\x03\x04\x05\x06\x07\x08", // 15: 64 bits
+            b"\x7d\x01\x02\x03\x04",                 // 15: 32 bits
+            b"\x7a\x01\x00",                         // 15: bytes
+            b"\x7b\x7c",                             // 15: an empty group
+            b"\x7b\x78\x01\x73\x74\x7c",             // a group in a group
+        ] {
+            let body = span(unknown);
+            let decoded = ExportTraceServiceRequest::decode(Bytes::from(body.clone())).unwrap();
+            assert_eq!(decoded.resource_spans.len(), 1, "{unknown:?}");
+            assert_eq!(proto_shape(&body).operations, 1, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_groups_stop_the_count_as_they_stop_decoding() {
+        for broken in [&b"\x7b"[..], b"\x7b\x74", b"\x7c"] {
+            let mut body = broken.to_vec();
+            body.extend_from_slice(&[0x0a, 0x04, 0x12, 0x02, 0x12, 0x00]);
+            assert!(ExportTraceServiceRequest::decode(Bytes::from(body.clone())).is_err());
+            assert_eq!(proto_shape(&body).operations, 0);
         }
     }
 
