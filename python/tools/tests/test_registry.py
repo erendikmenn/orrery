@@ -387,7 +387,7 @@ def test_split_dedup_roundtrip_and_deterministic_serialization(tmp_path: Path) -
     storage.write_dedup(tmp_path, data)
     assert storage.read_dedup(tmp_path) == data
     assert len(data["groups"]) == 28
-    assert len(data["amendments"]) == 11
+    assert len(data["amendments"]) == 14
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     data["groups"].reverse()
     storage.write_dedup(tmp_path, data)
