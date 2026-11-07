@@ -4308,6 +4308,7 @@ components:
         splits:
           type: array
           minItems: 1
+          description: Leave it out for `base`. Without it, `metadata.dataset_split` gives the splits, and an empty one is 400.
           items:
             type: string
         source_run_id:
@@ -4326,6 +4327,7 @@ components:
         splits:
           type: array
           minItems: 1
+          description: Replaces the example's splits; leave it out to keep them. Without it, `metadata.dataset_split` gives the splits, and an empty one is 400.
           items:
             type: string
     ExamplesFromRuns:

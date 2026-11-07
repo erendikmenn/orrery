@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::{Actor, Tenant};
 use crate::datasets::render::{self, Values};
-use crate::datasets::write::{self, Draft, DraftCreate, DraftUpdate, Upload};
+use crate::datasets::write::{self, Draft, DraftCreate, DraftUpdate, SPLIT_METADATA_KEY, Upload};
 use crate::error::ApiError;
 use crate::langsmith::request::QueryParams;
 use crate::state::AppState;
@@ -217,15 +217,24 @@ fn check_count(field: &str, count: usize) -> Result<(), ApiError> {
 }
 
 /// Splits as the orrery API takes them: a list names at least one
-/// (`ExampleCreate.splits` has `minItems: 1`; leave it out for `base`).
-fn named_splits(splits: Option<Vec<String>>) -> Result<Option<Vec<String>>, ApiError> {
-    if splits.as_ref().is_some_and(Vec::is_empty) {
-        return Err(ApiError::invalid(&ValidationError::new(
-            "splits",
-            "must name at least one split (leave it out for base)",
-        )));
+/// (`ExampleCreate.splits` has `minItems: 1`), and so does the
+/// `metadata.dataset_split` a write gives instead of `splits`.
+fn named_splits(
+    splits: Option<Vec<String>>,
+    metadata: Option<&Map<String, Value>>,
+) -> Result<Option<Vec<String>>, ApiError> {
+    const NAMES_ONE: &str = "must name at least one split";
+    match &splits {
+        Some(names) if names.is_empty() => Err(invalid("splits", NAMES_ONE)),
+        None if metadata
+            .and_then(|metadata| metadata.get(SPLIT_METADATA_KEY))
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty) =>
+        {
+            Err(invalid("metadata.dataset_split", NAMES_ONE))
+        }
+        _ => Ok(splits),
     }
-    Ok(splits)
 }
 
 /// `POST /datasets/{dataset_id}/examples`: one new version.
@@ -244,8 +253,8 @@ pub async fn create(
             let mut draft = DraftCreate::new(example.id.unwrap_or_else(ExampleId::new_v7));
             draft.inputs = Some(Value::Object(example.inputs));
             draft.outputs = example.outputs.map(Value::Object);
+            draft.split = named_splits(example.splits, example.metadata.as_ref())?;
             draft.metadata = example.metadata.unwrap_or_default();
-            draft.split = named_splits(example.splits)?;
             draft.source_run_id = example.source_run_id;
             Ok(Draft::Create(draft))
         })
@@ -286,7 +295,7 @@ pub async fn from_runs(
 ) -> Result<Response, ApiError> {
     let dataset = live_dataset(&state, tenant.scope(), &dataset_id).await?;
     check_count("runs", body.runs.len())?;
-    let splits = named_splits(body.splits)?;
+    let splits = named_splits(body.splits, None)?;
     let drafts = body
         .runs
         .into_iter()
@@ -409,8 +418,8 @@ pub async fn update(
         Patch::Clear => Patch::Clear,
         Patch::Set(map) => Patch::Set(Value::Object(map)),
     };
+    draft.split = named_splits(body.splits, body.metadata.as_ref())?;
     draft.metadata = body.metadata;
-    draft.split = named_splits(body.splits)?;
     let written = write(&state, scope, dataset, vec![Draft::Update(draft)]).await?;
     let version = written
         .first()

@@ -1648,6 +1648,84 @@ async fn experiments(f: &Fixture, r: &Recorder) {
 }
 
 /// The dataset and example operations: successes and common failures.
+/// `/api/v1` refuses an empty list of splits in `splits` and in the
+/// `metadata.dataset_split` that stands in for it, and leaves the example
+/// as it was; `splits` wins over that metadata, also when it is empty.
+async fn empty_split_lists(r: &Recorder) {
+    let (get, post, patch) = (Method::GET, Method::POST, Method::PATCH);
+    let created = r
+        .ok(
+            post.clone(),
+            "/datasets",
+            "/datasets",
+            Some(&json!({"name": "contract splits", "data_type": "kv"})),
+        )
+        .await;
+    let dataset = created["id"].as_str().unwrap().to_owned();
+    let route = "/datasets/{dataset_id}/examples";
+    let uri = format!("/datasets/{dataset}/examples");
+    let id = uuid::Uuid::now_v7();
+    r.ok(
+        post.clone(),
+        route,
+        &uri,
+        Some(&json!({"examples": [{"id": id, "inputs": {}, "splits": ["train"]}]})),
+    )
+    .await;
+    let empty = json!({"dataset_split": []});
+    for example in [
+        json!({"inputs": {}, "metadata": empty}),
+        json!({"inputs": {}, "splits": null, "metadata": empty}),
+    ] {
+        let body = json!({"examples": [example]});
+        assert_eq!(
+            r.status(post.clone(), route, &uri, Some(&body)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let one = "/datasets/{dataset_id}/examples/{example_id}";
+    let example = format!("{uri}/{id}");
+    for body in [
+        json!({"metadata": empty}),
+        json!({"splits": null}),
+        json!({"splits": []}),
+    ] {
+        assert_eq!(
+            r.status(patch.clone(), one, &example, Some(&body)).await,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    let read = r.ok(get.clone(), one, &example, None).await;
+    assert_eq!(
+        (&read["splits"], &read["version"]),
+        (&json!(["train"]), &json!(1))
+    );
+
+    let patched = r
+        .ok(
+            patch.clone(),
+            one,
+            &example,
+            Some(&json!({"splits": ["dev"], "metadata": empty})),
+        )
+        .await;
+    assert_eq!(patched["splits"], json!(["dev"]));
+    assert_eq!(patched["metadata"], json!({}));
+    let written = r
+        .ok(
+            post.clone(),
+            route,
+            &uri,
+            Some(&json!({"examples": [{"inputs": {}, "splits": ["dev"], "metadata": empty}]})),
+        )
+        .await;
+    let other = format!("{uri}/{}", written["example_ids"][0].as_str().unwrap());
+    let read = r.ok(get.clone(), one, &other, None).await;
+    assert_eq!(read["splits"], json!(["dev"]));
+    assert_eq!(read["metadata"], json!({}));
+}
+
 async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
     let (get, post, patch, delete, put) = (
         Method::GET,
@@ -1996,6 +2074,7 @@ async fn datasets(r: &Recorder, root: RunId, attached: RunId) {
             status
         );
     }
+    empty_split_lists(r).await;
 }
 
 #[test]

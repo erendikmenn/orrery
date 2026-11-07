@@ -200,8 +200,8 @@ criterion_ids = ["DST-011"]
 controls = "Server-generated example UUIDv7 for create/from-runs."
 test_control = "UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create", line = 244, code = "let mut draft = DraftCreate::new(example.id.unwrap_or_else(ExampleId::new_v7));" },
-  { function = "from_runs", line = 294, code = "let mut draft = DraftCreate::new(ExampleId::new_v7());" },
+  { function = "create", line = 253, code = "let mut draft = DraftCreate::new(example.id.unwrap_or_else(ExampleId::new_v7));" },
+  { function = "from_runs", line = 303, code = "let mut draft = DraftCreate::new(ExampleId::new_v7());" },
 ]
 
 [[source]]
