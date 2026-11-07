@@ -20,8 +20,7 @@ from .twin import STEPS
 
 TEMPLATE = Template((Path(__file__).parent / "report_template.html").read_text(encoding="utf-8"))
 SCRUB = Scrubber()
-REPORT = STATE / "report.html"
-SUMMARY = STATE / "report.json"
+REPORTS = STATE / "reports"  # One page per campaign, so a report never replaces another's.
 # The input the page follows from start to end, with the twin that stands opposite it.
 STORY_SCENARIO = "fix-calc"
 STORY_MODEL = "claude-haiku-5-5"
@@ -482,7 +481,10 @@ def page(data: dict[str, Any]) -> str:
 
 def generate(tag: str) -> dict[str, Any]:
     data = build(tag)
-    REPORT.write_text(page(data), encoding="utf-8")
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    (REPORTS / f"{tag}.html").write_text(page(data), encoding="utf-8")
     summary = {key: value for key, value in data.items() if key not in ("cases", "versus")}
-    SUMMARY.write_text(json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8")
+    (REPORTS / f"{tag}.json").write_text(
+        json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8"
+    )
     return summary

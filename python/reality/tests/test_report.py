@@ -176,10 +176,9 @@ def test_the_page_follows_one_input_and_fails_on_an_unclassified_row(
     (home / "index.json").write_text(json.dumps(index))
     monkeypatch.setattr(matrix, "COMPARE", compare)
     monkeypatch.setattr(corpus, "PROOFS", tmp_path / "corpus")
-    monkeypatch.setattr(report, "REPORT", tmp_path / "report.html")
-    monkeypatch.setattr(report, "SUMMARY", tmp_path / "report.json")
+    monkeypatch.setattr(report, "REPORTS", tmp_path / "reports")
     summary = report.generate("t")
-    page = (tmp_path / "report.html").read_text()
+    page = (tmp_path / "reports/t.html").read_text()
     assert "a real answer &lt;here&gt;" in page
     assert "Corpus replay did not run" in page
     assert summary["rows"] > 0

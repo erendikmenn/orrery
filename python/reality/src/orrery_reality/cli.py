@@ -108,7 +108,7 @@ def main() -> int:
     replay.add_argument(
         "--detail-limit", type=int, help="runs of a case read in detail, and when the oracle runs"
     )
-    page = sub.add_parser("report", help="write target/real-llm/report.html, no stack needed")
+    page = sub.add_parser("report", help="write target/real-llm/reports/<tag>.html, no stack")
     page.add_argument("--tag", default="final")
     resend = sub.add_parser("resend", help="send a stored run through both SDKs, no model call")
     resend.add_argument("run_id")
