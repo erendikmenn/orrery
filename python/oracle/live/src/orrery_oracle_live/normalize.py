@@ -34,7 +34,7 @@ from .drivers import Operation, object_json
 # The mapping rules this model was read against, per protocol family. Any other version
 # stops at the archive boundary, so nobody runs the model on rules nobody read; README.md
 # says what each version changed and how the model answers it.
-REVIEWED_RULES = {"langsmith": 4, "otlp": 5}
+REVIEWED_RULES = {"langsmith": 5, "otlp": 5}
 
 SCALARS = (
     "name",
@@ -145,6 +145,9 @@ def normalize(
     if envelope.mapping_rules != REVIEWED_RULES[source]:
         raise ValueError("unsupported mapping rules version; update the independent model")
     if source == "langsmith":
+        # LangSmith rules 5: a patch's empty `extra` provides nothing (LS 4.2, data-model 5.3).
+        if op.kind == "patch" and fields.get("extra") == {}:
+            fields = {key: value for key, value in fields.items() if key != "extra"}
         supported = {
             "id",
             "trace_id",
@@ -175,9 +178,10 @@ def normalize(
             values["end_time"] = timestamp(fields["end_time"])
         extra = fields.get("extra")
         if isinstance(extra, dict):
+            # Every provided `extra` sets the map: one without `metadata` provides an empty one.
             metadata = extra.get("metadata")
+            values["metadata"] = metadata_index(metadata) if isinstance(metadata, dict) else {}
             if isinstance(metadata, dict):
-                values["metadata"] = metadata_index(metadata)
                 values["model"] = metadata.get("ls_model_name")
                 values["provider"] = metadata.get("ls_provider")
                 for key in ("thread_id", "session_id", "conversation_id"):

@@ -142,7 +142,7 @@ SPAN = recorded(
 
 @pytest.mark.parametrize(
     ("protocol", "rules", "row"),
-    [("langsmith-run", 4, RUN), ("otlp-http-json", 5, SPAN)],
+    [("langsmith-run", 5, RUN), ("otlp-http-json", 5, SPAN)],
     ids=("langsmith", "otlp"),
 )
 def test_a_reviewed_rules_version_reaches_the_oracle_as_it_was_archived(
@@ -158,12 +158,13 @@ def test_a_reviewed_rules_version_reaches_the_oracle_as_it_was_archived(
     ("protocol", "rules", "row"),
     [
         ("langsmith-run", 1, RUN),
-        ("langsmith-run", 5, RUN),
+        ("langsmith-run", 4, RUN),
+        ("langsmith-run", 6, RUN),
         ("otlp-http-json", 1, SPAN),
         ("otlp-http-json", 4, SPAN),
         ("otlp-http-json", 6, SPAN),
     ],
-    ids=("langsmith-1", "langsmith-5", "otlp-1", "otlp-4", "otlp-6"),
+    ids=("langsmith-1", "langsmith-4", "langsmith-6", "otlp-1", "otlp-4", "otlp-6"),
 )
 def test_a_rules_version_nobody_read_is_still_refused_by_the_oracle(
     protocol: str, rules: int, row: dict[str, Any]
