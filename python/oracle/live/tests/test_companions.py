@@ -14,6 +14,7 @@ from orrery_oracle_live.domains.companions import (
     multipart_feedback,
     multipart_operations,
     refused_positions,
+    sent_columns,
 )
 
 FEEDBACK = str(UUID(int=7))
@@ -47,6 +48,17 @@ def archived(op, version, received, **content):
         "value": None,
         "comment": None,
         "correction": None,
+        "thread_id": None,
+        "source_type": "api",
+        "source_user_id": None,
+        "source_user_name": None,
+        "source_metadata": None,
+        "source_run_id": None,
+        "comparative_experiment_id": None,
+        "feedback_group_id": None,
+        "feedback_config": None,
+        "extra": None,
+        "is_error": False,
         "created_at": iso(created),
         "modified_at": iso(received),
         **content,
@@ -64,13 +76,13 @@ def envelope(seq_base, received):
     return SimpleNamespace(seq_base=seq_base, received_us=1_794_009_600_000_000 + received)
 
 
-def create_write(**overrides):
+def create_write(sent=None, base="/langsmith", **overrides):
+    """A create of FEEDBACK through `base`, sending `sent` beside its content."""
     body = {"id": FEEDBACK, "run_id": RUN, "trace_id": RUN, "key": "quality", "score": 0.5}
     record = SimpleNamespace(envelope=envelope(10, 5))
     resolved = archived("create", 10, 5, score=0.5, **overrides)
-    return ArchivedWrite(
-        row("POST", "/langsmith/feedback", json.dumps(body).encode()), record, [resolved]
-    )
+    payload = json.dumps({**body, **(sent or {})}).encode()
+    return ArchivedWrite(row("POST", base + "/feedback", payload), record, [resolved])
 
 
 def clickhouse_time(text):
@@ -81,9 +93,10 @@ def stored_row_of(record):
     """The `feedback_v2` row a companion describes, as the SQL probe returns it."""
     body = json.loads(record.body)
     row = dict(body["feedback"])
-    for field in ("value", "correction"):
+    for field in ("value", "correction", "extra", "feedback_config", "source_metadata"):
         if row[field] is not None:
             row[field] = json.dumps(row[field])
+    row["is_error"] = int(row["is_error"])
     for field in ("created_at", "modified_at", "run_start_time"):
         row[field] = clickhouse_time(row[field])
     return {
@@ -190,6 +203,128 @@ def test_a_companion_with_other_content_is_a_divergence(overrides, label):
     write.resolved[0].body = json.dumps(body).encode()
     with pytest.raises(Divergence, match=label):
         compare([write])
+
+
+SOURCE_RUN = str(UUID(int=12))
+PAIRWISE = str(UUID(int=13))
+CONFIG = {"type": "continuous", "min": 0, "max": 1}
+
+
+@pytest.mark.parametrize(
+    ("field", "garbage"),
+    [
+        ("extra", {"error": True}),
+        ("is_error", True),
+        ("feedback_config", {"type": "freeform"}),
+        ("source_metadata", {"x": 1}),
+        ("thread_id", "t"),
+        ("source_user_id", "u"),
+        ("source_user_name", "n"),
+        ("source_run_id", SOURCE_RUN),
+        ("comparative_experiment_id", PAIRWISE),
+        ("feedback_group_id", PAIRWISE),
+    ],
+)
+def test_a_column_that_was_not_sent_is_null_in_the_companion(field, garbage):
+    write = create_write(**{field: garbage})
+    with pytest.raises(Divergence, match="archived feedback row"):
+        compare([write], merged_store([create_write()]))
+
+
+@pytest.mark.parametrize(
+    ("field", "garbage"),
+    [("extra", {"note": "other"}), ("is_error", True), ("feedback_config", {"type": "freeform"})],
+)
+def test_a_stored_column_that_was_not_sent_is_null(field, garbage):
+    write = create_write()
+    (stored,) = merged_store([create_write(**{field: garbage})])
+    with pytest.raises(Divergence, match="stored feedback row"):
+        compare([write], [stored])
+
+
+LANGSMITH_SENT = {
+    "extra": {"note": "İ"},
+    "error": True,
+    "feedback_config": CONFIG,
+    "feedback_source": {
+        "type": "model",
+        "metadata": {"__run": {"run_id": SOURCE_RUN}, "step": 1},
+        "user_id": "u-1",
+        "user_name": "Ünal",
+    },
+    "comparative_experiment_id": PAIRWISE,
+    "feedback_group_id": PAIRWISE,
+}
+LANGSMITH_ROW = {
+    "extra": {"note": "İ"},
+    "is_error": True,
+    "feedback_config": CONFIG,
+    "source_type": "model",
+    "source_metadata": {"__run": {"run_id": SOURCE_RUN}, "step": 1},
+    "source_run_id": SOURCE_RUN,
+    "source_user_id": "u-1",
+    "source_user_name": "Ünal",
+    "comparative_experiment_id": PAIRWISE,
+    "feedback_group_id": PAIRWISE,
+}
+
+
+def test_a_langsmith_create_keeps_every_column_it_sent():
+    write = create_write(LANGSMITH_SENT, **LANGSMITH_ROW)
+    assert compare([write]).coverage == {"compared-row-create": 1, "compared-store-create": 1}
+
+
+@pytest.mark.parametrize("field", sorted(LANGSMITH_ROW))
+def test_a_langsmith_column_lost_on_the_way_is_a_divergence(field):
+    write = create_write(LANGSMITH_SENT, **{**LANGSMITH_ROW, field: None})
+    with pytest.raises(Divergence, match="archived feedback row"):
+        compare([write], merged_store([create_write(LANGSMITH_SENT, **LANGSMITH_ROW)]))
+
+
+@pytest.mark.parametrize(
+    ("sent", "is_error"),
+    [
+        ({"error": True}, True),
+        ({"extra": {"error": True}}, True),
+        ({"error": False, "extra": {"error": False}}, False),
+        ({"extra": {"error": "yes"}}, False),
+    ],
+)
+def test_is_error_is_the_error_flag_or_extra_error(sent, is_error):
+    assert sent_columns(sent, langsmith=True)["is_error"] is is_error
+
+
+def test_a_native_create_keeps_its_source_type_and_extra():
+    sent = {"source_type": "model", "extra": {"error": True}, "feedback_config": CONFIG}
+    columns = {"source_type": "model", "extra": {"error": True}, "is_error": True}
+    write = create_write(sent, "/api/v1", feedback_config=CONFIG, **columns)
+    assert compare([write]).coverage == {"compared-row-create": 1, "compared-store-create": 1}
+    lost = create_write(sent, "/api/v1", feedback_config=CONFIG, **{**columns, "is_error": False})
+    with pytest.raises(Divergence, match="archived feedback row"):
+        compare([lost], merged_store([write]))
+
+
+def test_a_source_type_that_was_not_sent_is_not_compared():
+    assert "source_type" not in sent_columns({}, langsmith=True)
+    assert "source_type" not in sent_columns({"feedback_source": {}}, langsmith=True)
+    assert "source_type" not in sent_columns({}, langsmith=False)
+    write = create_write(source_type="app")
+    assert compare([write]).coverage == {"compared-row-create": 1, "compared-store-create": 1}
+
+
+@pytest.mark.parametrize(
+    ("sent", "langsmith"),
+    [
+        ({"error": True}, False),
+        ({"feedback_source": {"type": "api"}}, False),
+        ({"source_run_id": SOURCE_RUN}, False),
+        ({"thread_id": "t"}, True),
+        ({"feedbackConfig": CONFIG}, True),
+    ],
+)
+def test_a_column_this_model_does_not_read_is_refused(sent, langsmith):
+    with pytest.raises(ValueError, match="outside declared feedback columns"):
+        sent_columns(sent, langsmith=langsmith)
 
 
 def test_a_companion_of_another_version_is_a_divergence():

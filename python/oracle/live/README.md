@@ -78,12 +78,15 @@ The contract leaves these open, and the traffic stays off them:
 - How a first chunk rounds below a microsecond. The SDK's doubles reach that far, so
   `span_mapping` refuses them and the traffic sends whole microseconds.
 
-The audit compares a feedback record's `id`, `target`, `run_id`, `trace_id`, `project_id`,
-`run_start_time`, `key`, `score`, `value`, `comment`, `correction`, `created_at` and
-`modified_at`, and adds `is_deleted` for the stored row. Batched `feedback.{id}` parts are
-included, with a refused entry keeping its position. Thread and project feedback, the
-`feedback_source` columns, `extra`, `feedback_config` and pairwise ids are not compared.
-Annotation submissions and evaluator jobs get the conservation checks only.
+The audit compares every column data-model 10 defines for run feedback, in the archived
+record and in the stored row, which adds `is_deleted`. The feedback machine's creates send
+`extra` (with and without `error`), LangSmith's `error` flag and `feedback_source`, the
+key's own `feedback_config`, pairwise ids, and the native `source_type`. `source_type` is
+compared only when sent, because the contract gives it no default. Batched `feedback.{id}`
+parts are included, with a refused entry keeping its position and the request's run
+operations ahead of its entries. Thread and project feedback and the native
+`source_run_id` are not sent. Annotation submissions and evaluator jobs get the
+conservation checks only.
 
 Verification for this nested workspace (in addition to the root `just check`):
 

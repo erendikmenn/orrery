@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from email import policy
 from email.parser import BytesParser
-from typing import Any
+from typing import Any, cast
 
 from orrery_oracle.model.events import timestamp_us
 from orrery_oracle.model.feedback import FeedbackModel, fits
@@ -20,6 +20,28 @@ from .common import Context
 
 MULTIPART_PATH = "/langsmith/runs/multipart"
 CONTENT = ("key", "score", "value", "comment", "correction")
+JSON_COLUMNS = ("extra", "feedback_config", "source_metadata")
+UUID_COLUMNS = ("source_run_id", "comparative_experiment_id", "feedback_group_id")
+# What each API's create may carry beside the content this model reads.
+DECLARED = {
+    True: frozenset(
+        {
+            "id",
+            "run_id",
+            "trace_id",
+            *CONTENT,
+            "extra",
+            "error",
+            "feedback_config",
+            "feedback_source",
+            "comparative_experiment_id",
+            "feedback_group_id",
+        }
+    ),
+    False: frozenset(
+        {"id", "run_id", "trace_id", *CONTENT, "extra", "feedback_config", "source_type"}
+    ),
+}
 OPERATIONS = {"POST": "create", "PATCH": "update", "DELETE": "delete"}
 
 
@@ -87,18 +109,61 @@ def refused_positions(entries: list[dict[str, Any]], configs: dict[str, Any]) ->
     }
 
 
+def sent_columns(entry: dict[str, Any], *, langsmith: bool) -> dict[str, Any]:
+    """Data-model 10's other columns of the row a create writes, from what it sent.
+
+    `extra`, `feedback_config` and `source_metadata` are as sent, `is_error` is the
+    LangSmith `error` flag or `extra.error`, `thread_id` is null for run feedback, and
+    the `source_*` columns come from LangSmith's `feedback_source`. `source_type` is
+    left out unless sent: the contract gives it no default.
+    """
+    undeclared = entry.keys() - DECLARED[langsmith]
+    if undeclared:
+        raise ValueError("outside declared feedback columns: " + ", ".join(sorted(undeclared)))
+    extra = entry.get("extra")
+    columns: dict[str, Any] = {
+        "thread_id": None,
+        "extra": extra,
+        "feedback_config": entry.get("feedback_config"),
+        "source_user_id": None,
+        "source_user_name": None,
+        "source_metadata": None,
+        "source_run_id": None,
+        "comparative_experiment_id": entry.get("comparative_experiment_id"),
+        "feedback_group_id": entry.get("feedback_group_id"),
+        "is_error": entry.get("error") is True
+        or (isinstance(extra, dict) and extra.get("error") is True),
+    }
+    source = entry.get("feedback_source") if langsmith else None
+    if isinstance(source, dict):
+        metadata = source.get("metadata")
+        run = metadata.get("__run") if isinstance(metadata, dict) else None
+        columns.update(
+            source_user_id=source.get("user_id"),
+            source_user_name=source.get("user_name"),
+            source_metadata=metadata,
+            source_run_id=run.get("run_id") if isinstance(run, dict) else None,
+        )
+        if source.get("type") is not None:
+            columns["source_type"] = source["type"]
+    if not langsmith and entry.get("source_type") is not None:
+        columns["source_type"] = entry["source_type"]
+    return columns
+
+
 def apply(
     model: FeedbackModel, write: ArchivedWrite, configs: dict[str, Any]
 ) -> list[tuple[str, int, str]]:
     """Fold one write into the model: (operation, version, id) for each row it wrote."""
     row, record = write.row, write.record
     received, base = str(record.envelope.received_us), record.envelope.seq_base
+    langsmith = str(row["path"]).startswith("/langsmith")
     entries = multipart_feedback(row)
     if entries:
         refused = refused_positions(entries, configs)
         first = base + multipart_operations(row)
         return [
-            ("create", first + position, _create(model, entry, received))
+            ("create", first + position, _create(model, entry, received, langsmith))
             for position, entry in enumerate(entries)
             if position not in refused
         ]
@@ -106,7 +171,7 @@ def apply(
     body = body_of(row)
     identity = str(row["path"]).rsplit("/", 1)[-1]
     if operation == "create":
-        return [("create", base, _create(model, json.loads(body), received))]
+        return [("create", base, _create(model, json.loads(body), received, langsmith))]
     if operation == "update":
         model.update(identity, json.loads(body))
     else:
@@ -114,8 +179,9 @@ def apply(
     return [(operation, base, identity)]
 
 
-def _create(model: FeedbackModel, entry: dict[str, Any], received: str) -> str:
-    model.create({**entry, "target": "run"}, created_at=received)
+def _create(model: FeedbackModel, entry: dict[str, Any], received: str, langsmith: bool) -> str:
+    columns = sent_columns(entry, langsmith=langsmith)
+    model.create({**entry, "target": "run", "columns": columns}, created_at=received)
     return str(entry["id"])
 
 
@@ -131,6 +197,7 @@ def expected_row(
         "project_id": filing["project_id"],
         "run_start_time": timestamp_us(filing["run_start_time"]),
         **{field: row.get(field) for field in CONTENT},
+        **cast(dict[str, Any], row["columns"]),
         "created_at": int(str(row["created_at"])),
         "modified_at": received_us,
     }
@@ -149,9 +216,13 @@ def stored_row(row: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
     actual = {key: row.get(key) for key in expected if key != "target"}
     if row["score_is_bool"] and row["score"] is not None:
         actual["score"] = bool(row["score"])
-    for field in ("value", "correction"):
+    for field in ("value", "correction", *JSON_COLUMNS):
         if actual[field] is not None:
             actual[field] = json.loads(str(actual[field]))
+    for field in UUID_COLUMNS:
+        if actual[field] is not None:
+            actual[field] = str(actual[field])
+    actual["is_error"] = bool(actual["is_error"])
     for field in ("created_at", "modified_at", "run_start_time"):
         actual[field] = timestamp_us(str(actual[field]).replace(" ", "T") + "Z")
     return actual
