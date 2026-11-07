@@ -187,4 +187,39 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert!(cache.get("orr_late", later).is_some());
     }
+
+    #[test]
+    fn a_full_cache_drops_only_what_has_expired() {
+        let ttl = Duration::from_secs(10);
+        let cache = KeyCache::new(ttl, Duration::from_secs(60));
+        let start = Instant::now();
+        let now = start + ttl * 2;
+        let fresh = MAX_CACHED_KEYS / 4;
+        for i in 0..MAX_CACHED_KEYS - fresh - 1 {
+            cache.insert(&format!("orr_old_{i}"), record(), start);
+        }
+        // Exactly one time-to-live old is expired, as in `get`.
+        cache.insert("orr_edge", record(), start + ttl);
+        for i in 0..fresh {
+            cache.insert(&format!("orr_fresh_{i}"), record(), start + ttl + ttl / 2);
+        }
+        assert_eq!(cache.len(), MAX_CACHED_KEYS);
+
+        cache.insert("orr_new", record(), now);
+        assert_eq!(cache.len(), fresh + 1);
+        assert!(cache.get("orr_fresh_0", now).is_some());
+        assert!(cache.get("orr_new", now).is_some());
+    }
+
+    #[test]
+    fn refreshing_a_record_of_a_full_cache_keeps_the_others() {
+        let cache = KeyCache::new(Duration::from_secs(10), Duration::from_secs(60));
+        let start = Instant::now();
+        for i in 0..MAX_CACHED_KEYS {
+            cache.insert(&format!("orr_{i}"), record(), start);
+        }
+        cache.insert("orr_0", record(), start);
+        assert_eq!(cache.len(), MAX_CACHED_KEYS);
+        assert!(cache.get("orr_1", start).is_some());
+    }
 }
