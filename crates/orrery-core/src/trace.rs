@@ -807,4 +807,44 @@ mod tests {
             assert_eq!(tree.runs[0].project_id, project(200));
         }
     }
+
+    fn chain(levels: u128) -> Vec<SkeletonRow> {
+        (1..=levels)
+            .map(|n| row(n, (n > 1).then(|| n - 1), i64::try_from(n).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn derived_paths_stop_exactly_at_the_byte_budget() {
+        let need = |levels: usize| (1..=levels).map(|l| l * (SEGMENT_LEN + 1)).sum::<usize>();
+        assert!(need(1_066) <= MAX_DERIVED_DOTTED_ORDER_BYTES);
+        assert!(need(1_067) > MAX_DERIVED_DOTTED_ORDER_BYTES);
+
+        let fits = build_trace_tree(trace(), chain(1_066), 1_066);
+        assert_eq!(
+            fits.runs[1_065].dotted_order.len(),
+            1_066 * (SEGMENT_LEN + 1) - 1
+        );
+        let over = build_trace_tree(trace(), chain(1_067), 1_067);
+        assert_eq!(over.runs[1_066].dotted_order.len(), SEGMENT_LEN);
+        assert_eq!(over.runs[1_066].depth, 1_066);
+    }
+
+    #[test]
+    fn cycle_discovery_stays_linear_on_a_long_chain() {
+        // ADR 0025 bounds it by nodes and edges; 50,000 is the most runs a
+        // trace returns (LIM-033). Revisiting finished nodes builds the same
+        // tree, so only the time can show it: the linear walk takes about a
+        // second under load, and a quadratic one does not finish in the limit.
+        const LEVELS: u128 = 50_000;
+        let (finished, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let tree = build_trace_tree(trace(), chain(LEVELS), 50_000);
+            finished.send(tree.runs.len()).unwrap();
+        });
+        assert_eq!(
+            result.recv_timeout(std::time::Duration::from_secs(60)),
+            Ok(50_000)
+        );
+    }
 }
