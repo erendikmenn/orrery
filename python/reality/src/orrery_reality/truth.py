@@ -21,6 +21,8 @@ TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "collab_tool_
 # The arguments that say where a tool goes. What it writes into a file is data, not a place.
 PLACE_ARGUMENTS = ("command", "file_path", "path", "pattern", "input", "changes", "notebook_path")
 PATH = re.compile(r"""(?<![\w.$/:@*-])(?:~|\$HOME|\.\.|/)(?:/?[^\s'"`;|&<>()\\,]*)""")
+# A lone slash before an operand is arithmetic in an inline script, not the root directory.
+DIVISION = re.compile(r"\s+[\w(]")
 # A shell's own plumbing, which reads nothing of anybody's: `/bin/zsh -lc`, `2>/dev/null`.
 PLUMBING = re.compile(r"^(/bin/|/usr/bin/|/usr/local/bin/|/opt/homebrew/bin/|/dev/(null|std))")
 BOX = re.compile(r"""[^\s'"`;|&<>()\\,]*/target/real-llm/sandbox/run-[^/\s'"`;|&<>()\\,]+""")
@@ -151,7 +153,12 @@ def named_paths(arguments: dict[str, Any]) -> list[str]:
     for key in PLACE_ARGUMENTS:
         if key in arguments:
             value = arguments[key]
-            found += PATH.findall(value if isinstance(value, str) else json.dumps(value))
+            text = value if isinstance(value, str) else json.dumps(value)
+            found += [
+                match.group(0)
+                for match in PATH.finditer(text)
+                if not (match.group(0) == "/" and DIVISION.match(text, match.end()))
+            ]
     return found
 
 

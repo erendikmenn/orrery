@@ -93,6 +93,7 @@ def test_a_path_outside_the_box_is_named_whatever_form_it_has(
         {"file_path": BOX},
         {"command": "sed -i 's/a/b/' src/calc.py"},
         {"pattern": "**/*.py"},
+        {"command": "python3 -c 'print(sum(values) / len(values))'"},
         {"command": "curl https://example.com/a/b"},
         {"content": "open('/etc/passwd')"},  # Written into a file: data, not a place.
         {"old_string": "/etc/hosts", "new_string": "../up"},
