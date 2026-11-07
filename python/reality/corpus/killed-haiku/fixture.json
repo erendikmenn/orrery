@@ -27,7 +27,7 @@
   "otel": 1
  },
  "scenario": "kill-in-tool",
- "source_run": "compare-field-kill-in-tool-claude-haiku-5-5-1",
+ "source_run": "compare-field-linux-kill-in-tool-claude-haiku-5-5-1",
  "traces": {
   "langsmith": [
    "01a1b13a-55fc-7a4b-8dc1-f1594bfabace"

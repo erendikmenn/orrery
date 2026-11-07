@@ -27,7 +27,7 @@
   "otel": 2
  },
  "scenario": "parent-child",
- "source_run": "compare-field-parent-child-claude-haiku-5-5-1",
+ "source_run": "compare-field-linux-parent-child-claude-haiku-5-5-1",
  "traces": {
   "langsmith": [
    "01a1b143-a6b6-728a-b32c-3d3ba77362eb"

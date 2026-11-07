@@ -22,7 +22,7 @@
   "otel": 1
  },
  "scenario": "hostile-text",
- "source_run": "compare-field-hostile-text-gpt-6-luna-1",
+ "source_run": "compare-field-linux-hostile-text-gpt-6-luna-1",
  "traces": {
   "langsmith": [
    "01a1b13f-d991-7ab8-8a98-b7ef8e34b3d5"

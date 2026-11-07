@@ -22,7 +22,7 @@
   "otel": 1
  },
  "scenario": "turkish",
- "source_run": "compare-field-turkish-gpt-6.1-terra-1",
+ "source_run": "compare-field-linux-turkish-gpt-6.1-terra-1",
  "traces": {
   "langsmith": [
    "01a1b13d-09e8-79b2-8cf9-207e8bd0b992"

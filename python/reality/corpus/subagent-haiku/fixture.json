@@ -27,7 +27,7 @@
   "otel": 1
  },
  "scenario": "subagent",
- "source_run": "compare-field-subagent-claude-haiku-5-5-1",
+ "source_run": "compare-field-linux-subagent-claude-haiku-5-5-1",
  "traces": {
   "langsmith": [
    "01a1b141-fc95-7881-927a-6c4dde535b03"

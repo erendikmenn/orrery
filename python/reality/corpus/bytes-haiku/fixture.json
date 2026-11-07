@@ -22,7 +22,7 @@
   "otel": 1
  },
  "scenario": "shell-bytes",
- "source_run": "compare-field-shell-bytes-claude-haiku-5-5-1",
+ "source_run": "compare-field-linux-shell-bytes-claude-haiku-5-5-1",
  "traces": {
   "langsmith": [
    "01a1b137-056d-744d-b3df-db10f1c7ce03"
