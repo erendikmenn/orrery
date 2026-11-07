@@ -144,6 +144,16 @@ describe("in a short window", () => {
   });
 });
 
+describe("the padding of the design", () => {
+  it("is 4 px 8 px 24 px around the table", () => {
+    renderTable(items(1));
+
+    const scroller = screen.getByRole("table").parentElement as HTMLElement;
+
+    expect(scroller.className).toMatch(/\bpx-2 pt-1 pb-6\b/);
+  });
+});
+
 describe("the sticky head", () => {
   it("leaves room above a focused row, so the head cannot cover it", () => {
     renderTable(items(3));

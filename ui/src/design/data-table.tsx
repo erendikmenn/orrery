@@ -171,7 +171,7 @@ export function DataTable<Row extends RowData>({
   const gridStyle = { "--table-grid": template, minWidth } as CSSProperties;
 
   return (
-    <div ref={scrollRef} className="min-h-64 flex-1 scroll-pt-15 overflow-auto px-2 pb-6">
+    <div ref={scrollRef} className="min-h-64 flex-1 scroll-pt-15 overflow-auto px-2 pt-1 pb-6">
       <div
         ref={tableRef}
         role="table"

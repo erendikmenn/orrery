@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import indexCss from "../index.css?raw";
 import tokensCss from "./tokens.css?raw";
 
 const COLOUR_TOKENS = [
@@ -193,5 +194,11 @@ describe("component code", () => {
     const sizes = [...tokensCss.matchAll(/--text-([a-z]+):/g)].map((match) => match[1]);
     expect(sizes.length).toBeGreaterThan(0);
     expect(sizes.filter((size) => COLOUR_TOKENS.some((token) => token === size))).toEqual([]);
+  });
+});
+
+describe("the base rules of the design", () => {
+  it("gives a button the pointer of a link, unless it is disabled", () => {
+    expect(indexCss).toMatch(/button:not\(:disabled\)\s*\{\s*cursor: pointer;\s*\}/);
   });
 });
