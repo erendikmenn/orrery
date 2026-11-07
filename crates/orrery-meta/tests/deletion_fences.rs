@@ -11,7 +11,7 @@ use orrery_meta::{
     WriteRejection,
 };
 use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use uuid::Uuid;
@@ -623,5 +623,390 @@ async fn soft_deleting_an_experiment_clears_its_jobs_association_and_keeps_their
         kept,
         ("succeeded".into(), None, Some(experiment.id.as_uuid()))
     );
+    db.drop().await;
+}
+
+/// One row of the race matrix: the admission of dependent work and the
+/// deletion that fences it, as the statements each side runs.
+struct Race {
+    admit: String,
+    delete: String,
+}
+
+impl Race {
+    async fn run(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(AssertSqlSafe(sql.to_owned()))
+            .execute(pool)
+            .await
+            .map(|_| ())
+    }
+
+    /// Runs `first` in an open transaction, checks that `second` waits for
+    /// it, commits, and returns what `second` did.
+    async fn second_of(pool: &PgPool, first: &str, second: &str) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(AssertSqlSafe(first.to_owned()))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let (waiting, sql) = (pool.clone(), second.to_owned());
+        let mut task = tokio::spawn(async move { Self::run(&waiting, &sql).await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut task)
+                .await
+                .is_err(),
+            "{second} did not wait for {first}"
+        );
+        tx.commit().await.unwrap();
+        task.await.unwrap()
+    }
+
+    /// Deletion first: the admission waits for it, then is refused.
+    async fn delete_first(&self, pool: &PgPool) {
+        let refused = Self::second_of(pool, &self.delete, &self.admit)
+            .await
+            .unwrap_err();
+        let refused = MetaError::from(refused);
+        assert!(refused.violates("job_live_dependency"), "{refused}");
+    }
+
+    /// Admission first: the deletion waits for it, then fences what it did.
+    async fn admit_first(&self, pool: &PgPool) {
+        Self::second_of(pool, &self.admit, &self.delete)
+            .await
+            .unwrap();
+    }
+}
+
+fn job_sql(
+    scope: &WorkspaceScope,
+    key: &str,
+    kind: &str,
+    rule: Option<Uuid>,
+    experiment: Option<ProjectId>,
+    runner_owned: bool,
+) -> String {
+    let id = |value: Option<String>| value.map_or("NULL".to_owned(), |id| format!("'{id}'"));
+    format!(
+        "INSERT INTO jobs (workspace_id, kind, fairness_key, idempotency_key, rule_id, \
+             experiment_id, runner_owned) VALUES ('{ws}', '{kind}', '{ws}', '{key}', {rule}, \
+             {experiment}, {runner_owned})",
+        ws = scope.workspace_id(),
+        rule = id(rule.map(|rule| rule.to_string())),
+        experiment = id(experiment.map(|project| project.to_string())),
+    )
+}
+
+/// The status and error of the job with idempotency key `key`.
+async fn job_state(pool: &PgPool, key: &str) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, last_error FROM jobs WHERE idempotency_key = $1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn dataset_named(db: &TestDb, scope: &WorkspaceScope, name: &str) -> DatasetId {
+    db.meta
+        .datasets()
+        .create(
+            scope,
+            NewDataset {
+                name: name.into(),
+                ..NewDataset::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+async fn experiment_of(
+    db: &TestDb,
+    scope: &WorkspaceScope,
+    dataset: DatasetId,
+    name: &str,
+) -> ProjectId {
+    db.meta
+        .projects()
+        .create(
+            scope,
+            NewProject {
+                experiment: Some(orrery_meta::ExperimentDataset {
+                    dataset_id: dataset,
+                    version: None,
+                }),
+                ..NewProject::named(name)
+            },
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+fn delete_project(id: ProjectId) -> String {
+    format!("UPDATE projects SET deleted_at = clock_timestamp() WHERE id = '{id}'")
+}
+
+fn delete_dataset(id: DatasetId) -> String {
+    format!("UPDATE datasets SET deleted_at = clock_timestamp() WHERE id = '{id}'")
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn row_3_experiment_deletion_and_its_job_admission_race_in_both_orders() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    group(db.pool(), &scope).await;
+    let dataset = dataset_named(&db, &scope, "row-3").await;
+    let first = experiment_of(&db, &scope, dataset, "row-3-a").await;
+    let job = job_sql(&scope, "row-3-a", "evaluate_run", None, Some(first), false);
+    Race {
+        admit: job,
+        delete: delete_project(first),
+    }
+    .delete_first(db.pool())
+    .await;
+    let second = experiment_of(&db, &scope, dataset, "row-3-b").await;
+    let job = job_sql(&scope, "row-3-b", "evaluate_run", None, Some(second), false);
+    Race {
+        admit: job,
+        delete: delete_project(second),
+    }
+    .admit_first(db.pool())
+    .await;
+    assert_eq!(
+        job_state(db.pool(), "row-3-b").await,
+        ("cancelled".into(), Some("project_deleted".into()))
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn row_5_dataset_deletion_and_its_rule_job_admission_race_in_both_orders() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    group(db.pool(), &scope).await;
+    let first = dataset_named(&db, &scope, "row-5-a").await;
+    let rule_a = rule(&db, &scope, None, Some(first)).await;
+    Race {
+        admit: job_sql(&scope, "row-5-a", "evaluate_run", Some(rule_a), None, false),
+        delete: delete_dataset(first),
+    }
+    .delete_first(db.pool())
+    .await;
+    let second = dataset_named(&db, &scope, "row-5-b").await;
+    let rule_b = rule(&db, &scope, None, Some(second)).await;
+    Race {
+        admit: job_sql(&scope, "row-5-b", "evaluate_run", Some(rule_b), None, false),
+        delete: delete_dataset(second),
+    }
+    .admit_first(db.pool())
+    .await;
+    assert_eq!(
+        job_state(db.pool(), "row-5-b").await,
+        ("cancelled".into(), Some("dataset_deleted".into()))
+    );
+    db.drop().await;
+}
+
+/// A running runner of experiment `project` on `dataset`.
+async fn runner(db: &TestDb, scope: &WorkspaceScope, project: ProjectId, dataset: DatasetId) {
+    sqlx::query(
+        "INSERT INTO experiment_runners (project_id, workspace_id, dataset_id, dataset_version, \
+             target, repetitions, max_concurrency, planned_runs) \
+         VALUES ($1, $2, $3, 1, '{}', 1, 1, 1)",
+    )
+    .bind(project.as_uuid())
+    .bind(scope.workspace_id().as_uuid())
+    .bind(dataset.as_uuid())
+    .execute(db.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn row_6_dataset_deletion_and_a_target_job_race_in_both_orders() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    group(db.pool(), &scope).await;
+    let target = "run_experiment_target";
+    let first = dataset_named(&db, &scope, "row-6-a").await;
+    let experiment_a = experiment_of(&db, &scope, first, "row-6-a").await;
+    runner(&db, &scope, experiment_a, first).await;
+    Race {
+        admit: job_sql(&scope, "row-6-a", target, None, Some(experiment_a), true),
+        delete: delete_dataset(first),
+    }
+    .delete_first(db.pool())
+    .await;
+    let second = dataset_named(&db, &scope, "row-6-b").await;
+    let experiment_b = experiment_of(&db, &scope, second, "row-6-b").await;
+    runner(&db, &scope, experiment_b, second).await;
+    Race {
+        admit: job_sql(&scope, "row-6-b", target, None, Some(experiment_b), true),
+        delete: delete_dataset(second),
+    }
+    .admit_first(db.pool())
+    .await;
+    assert_eq!(
+        job_state(db.pool(), "row-6-b").await,
+        ("failed".into(), Some("dataset_deleted".into()))
+    );
+    let reason: Option<String> =
+        sqlx::query_scalar("SELECT stop_reason FROM experiment_runners WHERE project_id = $1")
+            .bind(experiment_b.as_uuid())
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(reason.as_deref(), Some("dataset_deleted"));
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn row_9_evaluator_deletion_and_its_rule_job_admission_race_in_both_orders() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    group(db.pool(), &scope).await;
+    let project = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("row-9"))
+        .await
+        .unwrap();
+    let evaluator_of = async |rule: Uuid| -> Uuid {
+        sqlx::query_scalar("SELECT evaluator_id FROM evaluator_rules WHERE id = $1")
+            .bind(rule)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    };
+    let delete_evaluator = |id: Uuid| {
+        format!(
+            "UPDATE evaluators SET deleted_at = clock_timestamp(), provider_credential_id = NULL WHERE id = '{id}'"
+        )
+    };
+    let rule_a = rule(&db, &scope, Some(project.id), None).await;
+    // The rule goes with its evaluator, which is what admission finds.
+    Race {
+        admit: job_sql(&scope, "row-9-a", "evaluate_run", Some(rule_a), None, false),
+        delete: delete_evaluator(evaluator_of(rule_a).await),
+    }
+    .delete_first(db.pool())
+    .await;
+    let rule_b = rule(&db, &scope, Some(project.id), None).await;
+    Race {
+        admit: job_sql(&scope, "row-9-b", "evaluate_run", Some(rule_b), None, false),
+        delete: delete_evaluator(evaluator_of(rule_b).await),
+    }
+    .admit_first(db.pool())
+    .await;
+    assert_eq!(
+        job_state(db.pool(), "row-9-b").await,
+        ("cancelled".into(), Some("rule_deleted".into()))
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn row_18_a_dataset_rule_job_of_a_deleted_experiment_races_in_both_orders() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    group(db.pool(), &scope).await;
+    let dataset = dataset_named(&db, &scope, "row-18").await;
+    let dataset_rule = rule(&db, &scope, None, Some(dataset)).await;
+    let first = experiment_of(&db, &scope, dataset, "row-18-a").await;
+    Race {
+        admit: job_sql(
+            &scope,
+            "row-18-a",
+            "evaluate_run",
+            Some(dataset_rule),
+            Some(first),
+            false,
+        ),
+        delete: delete_project(first),
+    }
+    .delete_first(db.pool())
+    .await;
+    let second = experiment_of(&db, &scope, dataset, "row-18-b").await;
+    Race {
+        admit: job_sql(
+            &scope,
+            "row-18-b",
+            "evaluate_run",
+            Some(dataset_rule),
+            Some(second),
+            false,
+        ),
+        delete: delete_project(second),
+    }
+    .admit_first(db.pool())
+    .await;
+    assert_eq!(
+        job_state(db.pool(), "row-18-b").await,
+        ("cancelled".into(), Some("project_deleted".into()))
+    );
+    let enabled: bool = sqlx::query_scalar("SELECT enabled FROM evaluator_rules WHERE id = $1")
+        .bind(dataset_rule)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(enabled, "a rule of a live dataset stays enabled");
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_deletion_fences_only_its_own_workspace() {
+    let db = TestDb::new().await;
+    let (mine, theirs) = (db.scope().await, db.scope().await);
+    assert_ne!(mine.workspace_id(), theirs.workspace_id());
+    group(db.pool(), &mine).await;
+    group(db.pool(), &theirs).await;
+    let rules = db.meta.evaluator_rules();
+    let (from, to) = (Timestamp::from_micros(1), Timestamp::from_micros(2));
+    let mut targets = Vec::new();
+    for scope in [&mine, &theirs] {
+        let project = db
+            .meta
+            .projects()
+            .create(scope, NewProject::named("same-name"))
+            .await
+            .unwrap();
+        let dataset = dataset_named(&db, scope, "same-name").await;
+        let of_project = rule(&db, scope, Some(project.id), None).await;
+        let of_dataset = rule(&db, scope, None, Some(dataset)).await;
+        for id in [of_project, of_dataset] {
+            rules
+                .start_backfill(scope, RuleId::from_uuid(id), from, to)
+                .await
+                .unwrap();
+        }
+        let key = scope.workspace_id().to_string();
+        let job = job_sql(scope, &key, "evaluate_run", Some(of_project), None, false);
+        Race::run(db.pool(), &job).await.unwrap();
+        targets.push((project.id, dataset, of_project, of_dataset, key));
+    }
+    let (project, dataset, ..) = &targets[0];
+    assert!(db.meta.projects().delete(&mine, *project).await.unwrap());
+    assert!(db.meta.datasets().delete(&mine, *dataset).await.unwrap());
+    // The ids of one workspace mean nothing in the other.
+    let foreign = &targets[1];
+    assert!(!db.meta.projects().delete(&mine, foreign.0).await.unwrap());
+    assert!(!db.meta.datasets().delete(&mine, foreign.1).await.unwrap());
+
+    let (_, _, of_project, of_dataset, key) = &targets[1];
+    for rule in [of_project, of_dataset] {
+        assert_eq!(
+            backfill_of(db.pool(), *rule).await,
+            ("running".to_owned(), false, None)
+        );
+    }
+    assert_eq!(job_state(db.pool(), key).await, ("queued".into(), None));
     db.drop().await;
 }

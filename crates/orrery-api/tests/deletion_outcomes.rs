@@ -573,6 +573,121 @@ async fn a_leased_rule_job_files_its_feedback_once_after_its_project_is_deleted(
     f.drop().await;
 }
 
+/// Sends `body` to `uri` while a transaction of the test holds `lock`, and
+/// checks that it waits for that transaction, which commits `lock`.
+async fn waits_for(f: &Fixture, router: &Router, lock: String, uri: String, body: Value) -> u16 {
+    let mut tx = f.pg.meta.pool().begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(lock))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let (router, key) = (router.clone(), f.key.clone());
+    let mut waiting = tokio::spawn(async move {
+        send(
+            &router,
+            request(Method::POST, &uri, Some(&key), Some(&body)),
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err(),
+        "the submission did not wait for the deletion"
+    );
+    tx.commit().await.unwrap();
+    waiting.await.unwrap().status.as_u16()
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_submission_racing_its_default_dataset_deletion_writes_nothing_when_it_loses() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = run(&f, &router, "row-7").await;
+    let dataset = dataset(&f, &router, "row-7").await;
+    let mut settings = rubric("row-7");
+    settings["default_dataset_id"] = json!(dataset);
+    let (base, items) = queue(&f, &router, &settings, &[&run]).await;
+    let review = json!({"status": "completed", "add_to_dataset": true,
+                        "scores": [{"key": "quality", "score": 1}]});
+    let lock = format!("UPDATE datasets SET deleted_at = clock_timestamp() WHERE id = '{dataset}'");
+    let status = waits_for(
+        &f,
+        &router,
+        lock,
+        format!("{base}/items/{}/submit", items[0]),
+        review,
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(feedback_of(&f, &router, &run).await, 0);
+    let read = call(&f, &router, Method::GET, &base, None, StatusCode::OK).await;
+    assert_eq!(read["item_counts"]["pending"], 1);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_submission_racing_its_queue_deletion_writes_nothing_when_it_loses() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = run(&f, &router, "row-14").await;
+    let (base, items) = queue(&f, &router, &rubric("row-14"), &[&run]).await;
+    let id = base.rsplit('/').next().unwrap();
+    let review = json!({"status": "completed", "scores": [{"key": "quality", "score": 1}]});
+    let lock = format!("DELETE FROM annotation_queues WHERE id = '{id}'");
+    let status = waits_for(
+        &f,
+        &router,
+        lock,
+        format!("{base}/items/{}/submit", items[0]),
+        review,
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(feedback_of(&f, &router, &run).await, 0);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_patch_before_the_deletion_and_one_after_it_end_the_same_run() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let name = "row-4-orders";
+    let start = ago(10);
+    let (before, after) = (RunId::new_v7(), RunId::new_v7());
+    for id in [before, after] {
+        let body = json!({"post": [root_run(id, start, name, "open", "chain")]});
+        f.ingest_batch(&router, &body).await;
+    }
+    let read = async |id: RunId, f: &Fixture, router: &Router| {
+        let uri = format!("/api/v1/runs/{id}");
+        call(f, router, Method::GET, &uri, None, StatusCode::OK).await
+    };
+    let early = read(before, &f, &router).await;
+    let late = read(after, &f, &router).await;
+    let project = early["project_id"].as_str().unwrap().to_owned();
+    f.ingest_batch(&router, &named_patch(&early, name)).await;
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    f.ingest_batch(&router, &named_patch(&late, name)).await;
+    for id in [before, after] {
+        let stored = read(id, &f, &router).await;
+        assert_eq!(stored["project_id"], project.as_str());
+        assert_eq!(stored["status"], "success", "{stored}");
+    }
+    f.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn a_rule_of_a_deleted_target_cannot_be_enabled_until_it_points_at_a_live_one() {
