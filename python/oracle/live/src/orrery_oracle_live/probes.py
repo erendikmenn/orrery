@@ -55,7 +55,8 @@ class Probes:
             content=query + " FORMAT JSONEachRow",
         )
         response.raise_for_status()
-        return [object_json(loads(line)) for line in response.text.splitlines() if line]
+        # Only a newline ends a row: `splitlines` also breaks at U+0085, left unescaped here.
+        return [object_json(loads(line)) for line in response.text.split("\n") if line]
 
     async def _postgres(self, name: str, workspace: UUID | None) -> list[dict[str, Json]]:
         conn = await asyncpg.connect(
