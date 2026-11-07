@@ -88,3 +88,15 @@ def test_a_live_listener_is_still_refused(address: str) -> None:
         listener.listen()
         with pytest.raises(OSError, match=r"in use|has a listener"):
             refuse_occupied(listener.getsockname()[1])
+
+
+def test_a_listener_is_refused_where_the_bind_alone_would_pass_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A BSD stack lets the probe's bind sit beside a wildcard listener; Linux cannot.
+    with socket.socket() as listener:
+        listener.bind(("0.0.0.0", 0))
+        listener.listen()
+        monkeypatch.setattr(socket.socket, "bind", lambda *_: None)
+        with pytest.raises(OSError, match="has a listener"):
+            refuse_occupied(listener.getsockname()[1])
