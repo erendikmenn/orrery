@@ -7,7 +7,14 @@ from uuid import UUID
 
 from .canonical import Json
 from .ids import parse_dotted_order
-from .merge import MergedRun
+from .merge import (
+    MergedRun,
+    head_of,
+    remote_parent,
+    root_state,
+    select_identities,
+    trace_thread,
+)
 
 FIELDS = (
     "prompt_tokens",
@@ -99,3 +106,37 @@ def rollup(
         if run.identity.run_id in ancestors:
             contributions.append(candidate)
     return totals(contributions)
+
+
+def trace_summary(trace: Iterable[MergedRun], now_us: int) -> dict[str, Json]:
+    """A trace's facts: a rootless trace's outcome is unknown, never a child's.
+
+    Spec: data-model.md#57-traces-without-a-root
+    """
+    rows = list(select_identities(trace).values())
+    head = head_of(rows)
+    if head is None:
+        raise ValueError("a trace has at least one run")
+    rooted = bool(head.derived["is_root"])
+    aggregate = totals(rows)
+    first_tokens = [
+        row.values["first_token_time"] for row in rows if row.values.get("first_token_time")
+    ]
+    received = [row.derived["last_received_at"] for row in rows]
+    return {
+        "head_run_id": str(head.identity.run_id),
+        "project_id": str(head.identity.project_id),
+        "start_time": head.identity.start_us,
+        "root_state": root_state(rows, now_us),
+        "remote_parent": remote_parent(rows),
+        "thread_id": head.values.get("thread_id") if rooted else trace_thread(rows),
+        "status": head.derived["status"] if rooted else None,
+        "end_time": head.values.get("end_time") if rooted else None,
+        "latency_ms": head.derived["latency_ms"] if rooted else None,
+        "run_count": len(rows),
+        "error_run_count": sum(row.derived["status"] == "error" for row in rows),
+        "first_token_time": min(first_tokens, default=None),  # type: ignore[type-var]
+        "last_received_at": max(received),  # type: ignore[type-var]
+        "total_tokens": aggregate["total_tokens"],
+        "total_cost": aggregate["total_cost"],
+    }

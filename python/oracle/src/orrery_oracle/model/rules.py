@@ -33,7 +33,11 @@ def expected_jobs(
     explicit_filter: bool = False,
     enabled: bool = True,
 ) -> set[str]:
-    """Spec: data-model.md#11-datasets-examples-and-experiments"""
+    """A head of a rootless trace is no root: only an explicit filter reaches it.
+
+    Spec: data-model.md#11-datasets-examples-and-experiments
+    Spec: data-model.md#57-traces-without-a-root
+    """
     return {
         f"rule:{rule}:run:{run.identity}:evaluator:{evaluator}"
         for run in runs

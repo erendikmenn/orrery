@@ -6,7 +6,7 @@ import pytest
 from orrery_oracle.model.events import Envelope, Identity, make_event
 from orrery_oracle.model.ids import Segment, build_dotted_order, uuid7
 from orrery_oracle.model.merge import merge
-from orrery_oracle.model.rollup import RollupPolicy, rollup, totals
+from orrery_oracle.model.rollup import RollupPolicy, rollup, totals, trace_summary
 
 T = 1_798_000_000_000_000
 
@@ -63,3 +63,23 @@ def test_cycles_and_conflicting_ids_are_spec_gaps():
         rollup(one, [one, two])
     with pytest.raises(ValueError, match="resolved row"):
         rollup(one, [one, one])
+
+
+def test_a_rootless_summary_keeps_its_outcome_unknown_and_totals_every_run():
+    first = run(2, 99, kind="llm", total_tokens=17_494, end_time=T + 1)
+    second = run(3, 99, kind="llm", total_tokens=17_591, error="boom")
+    summary = trace_summary([first, second], T)
+    assert summary["head_run_id"] == str(UUID(int=2))
+    assert summary["root_state"] == "awaiting"
+    assert summary["status"] is None
+    assert summary["end_time"] is None
+    assert summary["latency_ms"] is None
+    assert summary["run_count"] == 2
+    assert summary["error_run_count"] == 1
+    # A head with its trace's totals on top of its own would show 52,676.
+    assert summary["total_tokens"] == 35_085
+    rooted = trace_summary([first, second, run(99, end_time=T + 5)], T)
+    assert rooted["head_run_id"] == str(UUID(int=99))
+    assert rooted["root_state"] == "present"
+    assert rooted["status"] == "success"
+    assert rooted["end_time"] == T + 5

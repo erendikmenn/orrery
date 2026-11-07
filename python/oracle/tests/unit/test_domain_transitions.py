@@ -140,3 +140,12 @@ def test_a_deleted_projects_items_leave_counts_next_and_submission():
     assert model.reserve("alice", 1, 10) == "kept"
     assert model.submit("gone", "alice", "completed", 1) == 404
     assert model.states["gone"] == "pending"
+
+
+def test_a_default_rule_skips_a_rootless_head_and_an_explicit_filter_reaches_it():
+    rule, evaluator, head = UUID(int=1), UUID(int=2), UUID(int=3)
+    runs = [RuleRun(head, root=False)]
+    assert expected_jobs(rule, evaluator, runs, 1) == set()
+    assert expected_jobs(rule, evaluator, runs, 1, explicit_filter=True) == {
+        f"rule:{rule}:run:{head}:evaluator:{evaluator}"
+    }
