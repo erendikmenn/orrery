@@ -1018,3 +1018,34 @@ async fn a_deleted_evaluator_keeps_judging_a_running_experiment_with_its_pinned_
     assert_eq!(revisions[0]["revision"], json!(pinned.revision));
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn an_evaluator_job_already_queued_outlives_its_datasets_deletion() {
+    let (db, queue, runner, scope, config) = setup().await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let leased = queue.lease(&request()).await.unwrap();
+    let key = &leased[0].job.idempotency_key;
+    let run = orrery_core::runner::target_run_id(key);
+    runner
+        .complete(&fence(&leased[0].job), &json!({"run_id": run}))
+        .await
+        .unwrap();
+    db.meta
+        .datasets()
+        .delete(&scope, config.dataset_id)
+        .await
+        .unwrap();
+    let statuses: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM jobs WHERE origin_experiment_id = $1 AND kind = 'evaluate_run'",
+    )
+    .bind(config.project_id.as_uuid())
+    .fetch_all(db.meta.pool())
+    .await
+    .unwrap();
+    assert_eq!(statuses, ["queued"]);
+    db.drop().await;
+}

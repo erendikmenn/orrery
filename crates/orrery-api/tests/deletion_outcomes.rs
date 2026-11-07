@@ -15,7 +15,9 @@ use axum::{
     http::{Method, StatusCode},
 };
 use orrery_core::ids::{FeedbackId, RuleId, RunId};
-use orrery_core::job::{EvaluatorGrant, JobGrants, JobKind, ProjectGrant, TraceGrant};
+use orrery_core::job::{
+    EvaluatorGrant, ExampleGrant, JobGrants, JobKind, ProjectGrant, TraceGrant,
+};
 use orrery_ingest::testing::dotted_order;
 use orrery_queue::{JobQueue, NewJob, QueueConfig};
 use serde_json::{Value, json};
@@ -1114,5 +1116,62 @@ async fn a_job_trace_follows_the_same_rule_after_the_evaluators_project_is_delet
         .unwrap()
         .unwrap();
     assert_ne!(reborn.id, evaluators.id);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_job_keys_read_of_a_deleted_datasets_example_is_not_found() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let dataset = dataset(&f, &router, "row-6-evaluator").await;
+    let written = call(
+        &f,
+        &router,
+        Method::POST,
+        "/langsmith/examples/bulk",
+        Some(&json!([{"dataset_id": dataset, "inputs": {"q": 1}, "outputs": {"a": 1}}])),
+        StatusCode::OK,
+    )
+    .await;
+    let example = written[0]["id"].as_str().unwrap().to_owned();
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), "row-6-evaluator");
+    job.grants = JobGrants {
+        examples: vec![ExampleGrant {
+            dataset_id: dataset.parse().unwrap(),
+            example_id: example.parse().unwrap(),
+        }],
+        ..JobGrants::default()
+    };
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+    let token = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let lease = json!({"worker_id": "w", "kinds": ["evaluate_run"], "wait_seconds": 0});
+    let leased = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/worker/jobs/lease",
+            Some(token.token.expose()),
+            Some(&lease),
+        ),
+    )
+    .await;
+    let key = leased.body["jobs"][0]["job_key"].as_str().unwrap();
+    let uri = format!("/api/v1/datasets/{dataset}/examples/{example}");
+    let read = send(&router, request(Method::GET, &uri, Some(key), None)).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/datasets/{dataset}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    // The worker turns this answer into error feedback on the run.
+    let read = send(&router, request(Method::GET, &uri, Some(key), None)).await;
+    assert_eq!(read.status, StatusCode::NOT_FOUND, "{}", read.body);
     f.drop().await;
 }
