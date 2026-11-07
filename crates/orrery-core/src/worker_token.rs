@@ -117,4 +117,25 @@ mod tests {
         assert!(WorkerToken::parse_str("orrw_").is_err());
         assert_eq!(InvalidWorkerToken.error_code(), ErrorCode::Unauthorized);
     }
+
+    #[test]
+    fn the_debug_form_names_the_prefix_and_hides_the_secret() {
+        let token = WorkerToken::generate().unwrap();
+        assert_eq!(
+            format!("{token:?}"),
+            format!(
+                r#"WorkerToken {{ prefix: "{}", secret: [redacted] }}"#,
+                token.prefix()
+            )
+        );
+    }
+
+    #[test]
+    fn verification_needs_the_hash_of_the_same_secret() {
+        let token = WorkerToken::generate().unwrap();
+        let other = WorkerToken::generate().unwrap();
+        assert!(token.verify(&token.secret_sha256()));
+        assert!(!token.verify(&other.secret_sha256()));
+        assert!(!token.verify(&[]));
+    }
 }
