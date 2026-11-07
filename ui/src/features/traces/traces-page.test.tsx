@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -556,6 +557,61 @@ describe("loading", () => {
 
     expect(screen.getByRole("link", { name: first.name ?? "" })).toBeDefined();
     act(() => finish(page([])));
+  });
+});
+
+describe("coming back to the list", () => {
+  beforeEach(() => useTheClock());
+  afterEach(() => vi.useRealTimers());
+
+  const leaveAndComeBack = async (router: ReturnType<typeof renderApp>["router"]) => {
+    await act(() => router.history.push(`/w/${WORKSPACE_ID}/settings/general`));
+    await screen.findByRole("heading", { name: "Settings" });
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    await act(() => router.history.back());
+    await screen.findByRole("heading", { name: "Traces" });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+  };
+
+  it("does not read every loaded page again", async () => {
+    const { api, router } = renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    await screen.findByRole("button", { name: "Refresh" });
+    const before = queries(api).length;
+
+    await leaveAndComeBack(router);
+
+    expect(queries(api)).toHaveLength(before);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDefined();
+  });
+
+  it("does not read them again when the connection returns", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    await screen.findByRole("button", { name: "Refresh" });
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = queries(api).length;
+
+    await act(async () => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("reads a single page again once it is out of date", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    await leaveAndComeBack(router);
+
+    expect(queries(api).length).toBeGreaterThan(before);
   });
 });
 

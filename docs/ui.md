@@ -595,6 +595,7 @@ selection, or "all matching" through `run_filter` and `max_items`.
   whatever has rolled up so far. Polling refreshes the first page only. Once the user
   loads a second page, polling stops and a Refresh button takes over, so rows do not
   move under them. Refresh returns to the top with one fresh page, and polling resumes.
+  Coming back to a list with several pages, or reconnecting, reads nothing again.
   A next page loads when the user has scrolled near the end, however tall the window.
   Only a first page too short to fill the view loads the next one by itself, because
   nothing could scroll to it.

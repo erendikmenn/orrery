@@ -40,6 +40,10 @@ function nextPageFailed(state: {
   return state.status === "error" && state.fetchMeta?.fetchMore?.direction === "forward";
 }
 
+/** A refetch reads every loaded page in turn, and rows move: Refresh is how that is asked for. */
+const onlyOnePage = (query: { state: { data?: { pages: unknown[] } } }): boolean =>
+  (query.state.data?.pages.length ?? 0) <= 1;
+
 export function useRuns(workspaceId: string, projectId: string, search: TracesSearch) {
   const queryClient = useQueryClient();
   const { view, q, sort, dir } = search;
@@ -83,6 +87,8 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
       previousQuery?.queryKey[0] === workspaceId && previousQuery.queryKey[2] === projectId
         ? previous
         : undefined,
+    refetchOnMount: onlyOnePage,
+    refetchOnReconnect: onlyOnePage,
     refetchInterval: (query) =>
       nextPageFailed(query.state)
         ? false
