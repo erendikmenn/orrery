@@ -391,11 +391,15 @@ last-writer-wins). The merge key is compared lexicographically:
   as an absent key.
 - **Explicit empty values do overwrite:** `tags: []`, `extra.metadata: {}`,
   `name: ""` are values (tested). Arrays and maps therefore carry a
-  `*_set` flag instead of using emptiness as "absent".
+  `*_set` flag instead of using emptiness as "absent". The one exception is
+  a LangSmith patch whose whole `extra` is empty, which provides nothing
+  ([langsmith-compat 4.2](langsmith-compat.md#42-the-run-operation-wire-fields)).
 - **Objects and arrays are whole values.** `extra`, `outputs`, `tags`,
-  `events` and the `metadata` map are replaced, never deep-merged (the SDKs
-  send full values on every patch). The `metadata` map and `extra` come from
-  the same event field and so always agree.
+  `events` and the `metadata` map are replaced, never deep-merged: a client
+  that changes one resends it whole, as `RunTree` does and as the SDKs' own
+  post-and-patch combining assumes. The `metadata` map and `extra` come from
+  the same event field and so always agree: an `extra` without a `metadata`
+  key provides an empty map.
 - **A payload and its blob pointer move together:** `inputs` and
   `inputs_ref` are chosen by the same condition (`inputs` provided), so a
   later inline value also clears an older pointer (tested).
@@ -726,7 +730,12 @@ original request body bytes are never replaced. Acknowledgement requires both.
 `mapping_rules` is the version of the rules of the record's protocol
 family (LangSmith and OTLP each count their own versions from 1). Version 2
 preserves payload number tokens; version 1 replay retains its original numeric
-conversion and overflow rejection. Raw archive bytes are never rewritten.
+conversion and overflow rejection. LangSmith version 5 treats an empty
+`extra` on a patch as not provided ([5.3](#53-the-rule)). Replay keeps each
+record's version, so a run stored under LangSmith version 4 keeps what its `{}`
+patch wiped; restoring it means replaying into fresh tables under version 5,
+which needs a replay mode that does not exist yet. Raw archive bytes are never
+rewritten.
 An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected
 while decoding (OTLP/JSON spans with a field of the wrong type) take no
@@ -876,7 +885,7 @@ boundary checks are engine conformance, not an independent matching oracle.
     modeled: the row's price applies to every token.
   - Without a matching row the costs stay NULL: unknown, never 0. The
     event that provides the token counts must also provide the model and
-    run type: both SDKs repeat `run_type` and `extra` (with
+    run type: both SDKs repeat `run_type` and a non-empty `extra` (with
     `ls_model_name`, `ls_provider`) in their end patch, and an OTLP span
     is one event; a run whose usage arrives in an event without them is
     not priced.

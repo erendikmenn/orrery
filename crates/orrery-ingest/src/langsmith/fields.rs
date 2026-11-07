@@ -6,9 +6,11 @@
 //! id, the model and the provider; `outputs` and `extra` yield token
 //! usage; `events` yields the first-token time. A derived field is only
 //! provided when its source is, so an event without `extra` never clears
-//! the thread id another event set.
+//! the thread id another event set. A patch's empty `extra` provides nothing
+//! (`docs/contracts/langsmith-compat.md` section 4.2).
 
 use orrery_core::ids::RunId;
+use orrery_core::metrics::metrics;
 use orrery_core::run::{Payload, RunFields, RunType, metadata_index};
 use orrery_core::thread::thread_id_from_metadata;
 use orrery_core::time::Timestamp;
@@ -17,6 +19,10 @@ use serde_json::{Map, Value};
 
 use crate::json::canonical;
 use crate::langsmith::op::{OpKind, RunOp, timestamp};
+
+/// The first version of the mapping rules that reads an empty `extra` on a
+/// patch as not provided.
+const EMPTY_EXTRA_RULES: u32 = 5;
 
 /// The identity-related part of an operation, resolved separately
 /// ([`crate::langsmith::identity`]).
@@ -55,7 +61,16 @@ pub fn normalize(op: RunOp) -> (OpHead, RunFields) {
         session_name: op.session_name,
     };
     let outputs = op.outputs.map(Value::Object);
-    let extra = op.extra.map(Value::Object);
+    let extra = op
+        .extra
+        .filter(|extra| {
+            let provided = provides_extra(op.kind, extra);
+            if !provided {
+                metrics().ingest_ignored_empty_extras.inc();
+            }
+            provided
+        })
+        .map(Value::Object);
     let mut fields = RunFields {
         name: op.name,
         run_type: op.run_type.map(RunType::new),
@@ -97,6 +112,13 @@ pub fn normalize(op: RunOp) -> (OpHead, RunFields) {
         .serialized
         .map(|serialized| payload(&Value::Object(serialized)));
     (head, fields)
+}
+
+/// Whether an operation's `extra` is a value: an SDK keeps the `extra` it
+/// stamped on a post's copy only, so a patch's `{}` says nothing. A post's
+/// `{}`, and any other `extra`, is one.
+fn provides_extra(kind: OpKind, extra: &Map<String, Value>) -> bool {
+    kind == OpKind::Post || !extra.is_empty() || crate::json::mapping_rules() < EMPTY_EXTRA_RULES
 }
 
 fn payload(value: &Value) -> Payload {
@@ -215,6 +237,54 @@ mod tests {
         assert_eq!(fields.thread_id, None);
         assert_eq!(fields.model.as_deref(), Some("m2"));
         assert_eq!(fields.provider, None);
+    }
+
+    #[test]
+    fn a_patch_with_an_empty_extra_provides_nothing() {
+        let before = metrics().ingest_ignored_empty_extras.get();
+        let (_, fields) = normalize(op(OpKind::Patch, json!({"extra": {}, "name": "kept"})));
+        assert_eq!(fields.extra, None);
+        assert_eq!(fields.metadata, None);
+        assert_eq!(fields.thread_id, None);
+        assert_eq!(fields.model, None);
+        assert_eq!(fields.provider, None);
+        assert_eq!(fields.name.as_deref(), Some("kept"));
+        // Other tests of this process may count too, never fewer than this one.
+        assert!(metrics().ingest_ignored_empty_extras.get() > before);
+    }
+
+    #[test]
+    fn a_post_with_an_empty_extra_stays_a_value() {
+        let (_, fields) = normalize(op(OpKind::Post, json!({"extra": {}})));
+        assert_eq!(fields.extra.unwrap().text, "{}");
+        assert_eq!(fields.metadata, Some(std::collections::BTreeMap::default()));
+    }
+
+    #[test]
+    fn a_patch_keeps_every_other_empty_value() {
+        let (_, fields) = normalize(op(
+            OpKind::Patch,
+            json!({"extra": {"metadata": {}}, "outputs": {}, "events": [], "tags": []}),
+        ));
+        assert_eq!(fields.extra.unwrap().text, r#"{"metadata":{}}"#);
+        assert_eq!(fields.metadata, Some(std::collections::BTreeMap::default()));
+        assert_eq!(fields.outputs.unwrap().text, "{}");
+        assert_eq!(fields.events.unwrap().text, "[]");
+        assert_eq!(fields.tags, Some(Vec::new()));
+    }
+
+    #[test]
+    fn rules_before_five_keep_a_patchs_empty_extra() {
+        let body = json!({"extra": {}});
+        let (_, fields) = crate::json::with_mapping_rules(EMPTY_EXTRA_RULES - 1, || {
+            normalize(op(OpKind::Patch, body.clone()))
+        });
+        assert_eq!(fields.extra.unwrap().text, "{}");
+        assert_eq!(fields.metadata, Some(std::collections::BTreeMap::default()));
+        let (_, fields) = crate::json::with_mapping_rules(EMPTY_EXTRA_RULES, || {
+            normalize(op(OpKind::Patch, body))
+        });
+        assert_eq!(fields.extra, None);
     }
 
     #[test]

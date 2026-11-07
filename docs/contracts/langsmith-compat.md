@@ -334,7 +334,7 @@ contract](data-model.md#31-run-identity) for the other parser surfaces.
 | `inputs` | JSON object | always | only if `LANGSMITH_EXCLUDE_INPUTS_ON_PATCH=false` (default `true`, `run_trees.py › _exclude_inputs_on_patch`) | Multipart: separate part. |
 | `outputs` | JSON object | `{}` at start | final outputs | Wrappers put token usage in `outputs.usage_metadata`. |
 | `error` | string or `null` | | on failure | Error message / traceback. |
-| `extra` | JSON object | always | always (full value) | `extra.metadata` (user metadata, inherited by children; `usage_metadata` may also appear here), `extra.runtime` (SDK/platform info), `extra.invocation_params`. |
+| `extra` | JSON object | always | `RunTree.patch`: the current value, `{}` when the caller gave none; see below | `extra.metadata` (user metadata, inherited by children; `usage_metadata` may also appear here), `extra.runtime` (SDK/platform info), `extra.invocation_params`. |
 | `events` | JSON array | | full list | `[{name, time, kwargs?}]`; `new_token` events have `kwargs` stripped client side. |
 | `tags` | array of strings | always | full list | |
 | `serialized` | JSON object | `llm`/`prompt` runs only (`_run_transform`) | | Manifest of the runnable; other run types drop it. |
@@ -345,10 +345,37 @@ contract](data-model.md#31-run-identity) for the other parser surfaces.
 **Null means "not provided".** Patches contain keys with `null` values
 (observed: `session_id: null`, `parent_run_id: null` on roots; Python's
 non-multipart `update_run` sends `name`, `run_type`, `tags`, … as `null` when
-not given). A `null` never clears a stored value. Objects and arrays
-(`extra`, `outputs`, `tags`, `events`) are **replaced as a whole**, never
-deep-merged: `RunTree.patch` always sends the full current value. Merge
-semantics: [data-model.md section 5](data-model.md#5-merge-semantics).
+not given). A `null` never clears a stored value.
+
+**An empty `extra` on a patch also means "not provided".** `RunTree.extra`
+holds only what the caller gave it. The Python SDK adds `extra.runtime` and its
+environment metadata (`revision_id`, `LANGSMITH_*`) to a copy for the post, and
+`update_run` adds them only to a non-empty `extra`, so a `RunTree` without
+metadata posts a populated `extra` and patches `extra: {}`. orrery ignores that
+`{}`: the request is accepted, and the event provides no `extra`, no `metadata`
+map and no field derived from them. A caller's own Python `update_run(extra={})`
+therefore changes nothing. On a post, `{}` stays a value. To clear over raw
+HTTP, send `extra: {"metadata": {}}`. Both SDKs add `runtime` and their
+environment metadata to that value, so through an SDK it removes the caller's
+keys and stores the stamp.
+
+Any other object or array (`extra`, `outputs`, `tags`, `events`) is **replaced
+as a whole**, never deep-merged: a client that changes one resends it whole.
+
+Two SDK paths lose data this rule cannot recover:
+
+- When a post and its patch share a batch, the SDK combines them client-side
+  and the patch's `extra` replaces the post's, `{}` included. A `RunTree`
+  without metadata therefore stores `{}` when they share a batch and the
+  stamped value when they do not.
+- JS `updateRun` without `extra` on the batched path, like Python
+  `batch_ingest_runs` / `multipart_ingest` update dicts without it, sends a
+  stamped `{runtime, metadata}`. That is a non-empty value, so it replaces the
+  stored one: the caller's keys leave `extra` and the `metadata` map, while
+  `thread_id`, `model` and `provider` keep their values because nulls never
+  overwrite.
+
+Merge semantics: [data-model.md section 5](data-model.md#5-merge-semantics).
 
 **Token usage** reaches the server as data, not as dedicated fields:
 `outputs.usage_metadata` and/or `extra.metadata.usage_metadata`

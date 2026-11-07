@@ -42,7 +42,7 @@ and `existing_coverage.priorities`.
 | Measure | Result |
 | --- | --- |
 | Named scenarios | 180: 168 exercised, 11 partly, 1 not exercised |
-| P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
+| P0 criteria with an assertion | 406 of 409: 340 both polarities, 49 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
 ```sh
@@ -140,7 +140,7 @@ skipped/xfail results and `establishes` rows never satisfy acceptance coverage.
 No existing tests are tagged or edited. The separate existing-test inventory
 below measures reviewed assertion presence. JUnit/result adapters remain a
 later step. Without explicit passing campaign results, the stricter acceptance
-gate still lacks evidence for all 408 P0 and 289 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
+gate still lacks evidence for all 409 P0 and 289 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
 or an invented percentage; imported prose cannot establish executed pairs.
 The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
@@ -173,8 +173,8 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **5,139** runner-discovered cases in
-the root test suites: 1,045 Rust, 4,079 pytest (including 2,453 in
+[existing-tests/](existing-tests/) records **5,147** runner-discovered cases in
+the root test suites: 1,053 Rust, 4,079 pytest (including 2,453 in
 `python/security` and 837 in `python/reality`), 14 Node e2e and one UI test. The
 body review maps 3,592 tests and retains 1,547 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.

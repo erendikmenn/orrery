@@ -218,6 +218,8 @@ pub struct Metrics {
     pub ingest_deferred_updates: Gauge,
     /// Run events whose cost ingest computed from model prices.
     pub ingest_priced_events: Counter,
+    /// LangSmith patches whose empty `extra` provided nothing.
+    pub ingest_ignored_empty_extras: Counter,
     /// The size of each memory budget.
     pub budget_bytes: Family<BudgetLabels, Gauge>,
     /// Bytes reserved from each memory budget.
@@ -326,6 +328,7 @@ impl Metrics {
             ingest_unresolved_project: Counter::default(),
             ingest_deferred_updates: Gauge::default(),
             ingest_priced_events: Counter::default(),
+            ingest_ignored_empty_extras: Counter::default(),
             budget_bytes: Family::default(),
             budget_reserved_bytes: Family::default(),
             budget_rejections: Family::default(),
@@ -423,6 +426,11 @@ impl Metrics {
             "ingest_priced_events",
             "Run events whose cost ingest computed from model prices",
             metrics.ingest_priced_events.clone(),
+        );
+        registry.register(
+            "ingest_ignored_empty_extras",
+            "LangSmith patches whose empty extra provided nothing",
+            metrics.ingest_ignored_empty_extras.clone(),
         );
         registry.register_with_unit(
             "memory_budget",
