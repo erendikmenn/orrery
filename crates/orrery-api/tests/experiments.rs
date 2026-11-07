@@ -936,6 +936,82 @@ async fn progress_names_the_deleted_dataset_when_every_item_had_a_job() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn retrying_an_experiment_of_a_deleted_dataset_is_a_conflict() {
+    let f = Fixture::new().await;
+    let state = f
+        .state(orrery_api::ApiConfig::default())
+        .with_byok(support::local_byok());
+    let queue = state.queue().clone();
+    let router = orrery_api::router(state);
+    let (dataset_id, _) = dataset(&f, &router, &[2]).await;
+    let mut experiments = Vec::new();
+    for name in ["stops-first", "stays-running"] {
+        let body = runner_body(&f, &router, &dataset_id, name).await;
+        let created = call(
+            &f,
+            &router,
+            Method::POST,
+            "/api/v1/experiments",
+            Some(&body),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        experiments.push(created["id"].as_str().unwrap().to_owned());
+    }
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/datasets/{dataset_id}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    // One still running, before any tick saw the deletion.
+    let uri = format!("/api/v1/experiments/{}", experiments[1]);
+    let read = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    assert_eq!(read["progress"]["state"], "running");
+    let retry = format!("{uri}/retry");
+    let running = call(
+        &f,
+        &router,
+        Method::POST,
+        &retry,
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(
+        running["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("dataset")
+    );
+
+    // One finished by the tick: the retry neither reopens nor changes it.
+    orrery_eval::runner::ExperimentRunner::new(f.pg.meta.clone(), queue)
+        .tick()
+        .await
+        .unwrap();
+    let uri = format!("/api/v1/experiments/{}", experiments[0]);
+    let read = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    assert_eq!(read["progress"]["state"], "finished");
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{uri}/retry"),
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let again = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    assert_eq!(again["progress"], read["progress"]);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn native_runner_validates_references_and_isolates_its_lifecycle_by_workspace() {
     let f = Fixture::new().await;
     let router = orrery_api::router(

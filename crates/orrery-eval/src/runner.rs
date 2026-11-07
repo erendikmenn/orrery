@@ -425,6 +425,9 @@ impl ExperimentRunner {
         if locked.state == RunnerState::Cancelled {
             return Err(QueueError::Conflict("a cancelled experiment cannot be retried").into());
         }
+        if !ExperimentRunners::dataset_live_with(&mut tx, &locked).await? {
+            return Err(QueueError::Conflict("the experiment's dataset is deleted").into());
+        }
         self.queue
             .ensure_experiment_retryable_with(&mut tx, scope, id)
             .await?;

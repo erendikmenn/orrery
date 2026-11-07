@@ -1377,7 +1377,8 @@ paths:
         items, each with more attempts (as `POST /jobs/{job_id}/retry`); a
         finished experiment runs again. A target error is a result, not a
         failure (its run carries the error), so it is not retried. An
-        experiment of the SDK and a cancelled one are 409.
+        experiment of the SDK, a cancelled one and one whose dataset is
+        deleted are 409.
       responses:
         '200':
           description: The experiment.
