@@ -27,7 +27,7 @@ use orrery_ingest::otlp::shape::proto_shape;
 use orrery_ingest::shape::{
     JSON_VALUE_BYTES, LANGSMITH_JSON_TEXT_COPIES, OTLP_JSON_TEXT_COPIES, OTLP_JSON_VALUE_BYTES,
     OTLP_MESSAGE_BYTES, OPERATION_BYTES, PROTOBUF_TEXT_COPIES, Shape, decoding_bytes,
-    json_array_elements, json_values, repaired_bytes,
+    json_array_elements, json_shape, repaired_bytes,
 };
 use prost::Message as _;
 use serde_json::{Map, Value};
@@ -73,7 +73,7 @@ fn batch(body: &[u8]) {
         let text = json::repair(body);
         let shape = Shape {
             operations: json_array_elements(&text, &[&["post", "patch"]]),
-            values: json_values(text.as_bytes()),
+            ..json_shape(text.as_bytes())
         };
         (text.len(), shape)
     };
@@ -92,7 +92,7 @@ fn batch(body: &[u8]) {
 }
 
 fn single(body: &[u8]) {
-    let shape = Shape { operations: 1, values: json_values(body) };
+    let shape = Shape { operations: 1, ..json_shape(body) };
     let (_, built) = peak_during(|| {
         parse_single(body)
             .ok()
@@ -106,7 +106,7 @@ fn otlp_json(body: &[u8]) {
         let text = json::repair(body);
         Shape {
             operations: json_array_elements(&text, SPANS),
-            values: json_values(text.as_bytes()),
+            ..json_shape(text.as_bytes())
         }
     };
     let (_, built) = peak_during(|| {

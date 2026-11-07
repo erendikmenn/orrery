@@ -492,13 +492,14 @@ sequenceDiagram
   for a window over 8 MiB (what levels 1 to 19 use; 422 otherwise).
   What a body decodes into is not proportional to its bytes (a 3-byte
   `{}` operation becomes about 3 KiB of candidate, placement and event, a
-  2-byte `0,` a 32-byte JSON value), so before a body is decoded its
-  operations and values are counted without building anything (a scan
+  2-byte `0,` a 32-byte JSON value, an 8-byte `{"a":0},` a map of about
+  640 bytes), so before a body is decoded its operations, values and JSON
+  objects are counted without building anything (a scan
   of the JSON text, a walk of the protobuf wire format): a request may
   hold at most `ORRERY_INGEST_MAX_OPERATIONS` operations (and a multipart
   request 8 parts per operation of that limit; 413 beyond), and it
-  reserves 3 KiB per operation and 128 to 256 bytes per value on top of
-  its bytes before decoding, and five to eight copies of its text as lenient
+  reserves 3 KiB per operation, 128 to 256 bytes per value and 640 bytes
+  per JSON object on top of its bytes before decoding, and five to eight copies of its text as lenient
   decoding reads it, capped at twice the decoded limit (413 when that exceeds
   the whole budget).
   Dropped operations are counted, never kept one by one.

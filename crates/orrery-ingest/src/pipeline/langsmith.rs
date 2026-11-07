@@ -16,14 +16,14 @@ use crate::error::IngestError;
 use crate::json;
 use crate::langsmith::multipart::{AttachmentSink, PartLimits, read_multipart};
 use crate::langsmith::op::OpKind;
-use crate::shape::{JSON_VALUE_BYTES, Shape, json_array_elements, json_values};
+use crate::shape::{JSON_VALUE_BYTES, Shape, json_array_elements, json_shape};
 
 /// The shape of a decoded `/runs/batch` body: its operations and values.
 fn batch_shape(body: &[u8]) -> Shape {
     let text = json::repair(body);
     Shape {
         operations: json_array_elements(&text, &[&["post", "patch"]]),
-        values: json_values(text.as_bytes()),
+        ..json_shape(text.as_bytes())
     }
 }
 
@@ -31,7 +31,7 @@ fn batch_shape(body: &[u8]) -> Shape {
 fn single_shape(body: &[u8]) -> Shape {
     Shape {
         operations: 1,
-        values: json_values(body),
+        ..json_shape(body)
     }
 }
 

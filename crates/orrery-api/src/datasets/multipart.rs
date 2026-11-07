@@ -33,7 +33,7 @@ use orrery_ingest::IngestError;
 use orrery_ingest::body::{BodyLimits, ContentEncoding, decode_stream, read_raw};
 use orrery_ingest::budget::Reservation;
 use orrery_ingest::parts::{MAX_CONTENT_TYPE_BYTES, Part, Parts};
-use orrery_ingest::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_values};
+use orrery_ingest::shape::{JSON_VALUE_BYTES, OPERATION_BYTES, json_shape};
 use orrery_meta::{KeptAttachments, MAX_EXAMPLES_PER_WRITE};
 use serde_json::{Map, Value};
 
@@ -182,7 +182,7 @@ async fn read_json(
         bytes.extend_from_slice(&chunk);
         tokio::task::coop::consume_budget().await;
     }
-    *held = held.saturating_add(json_values(&bytes).saturating_mul(JSON_VALUE_BYTES));
+    *held = held.saturating_add(json_shape(&bytes).memory(JSON_VALUE_BYTES));
     charge(reservation, *held).await?;
     orrery_ingest::json::parse(&bytes).map_err(|err| Failure::invalid(what, err.to_string()))
 }

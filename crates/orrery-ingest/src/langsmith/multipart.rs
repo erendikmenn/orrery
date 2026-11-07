@@ -35,7 +35,7 @@ use crate::json;
 use crate::langsmith::op::{OpKind, timestamp};
 use crate::parts::{Part, Parts};
 use crate::shape::{
-    JSON_VALUE_BYTES, LANGSMITH_JSON_TEXT_COPIES, OPERATION_BYTES, decoding_bytes, json_values,
+    JSON_VALUE_BYTES, LANGSMITH_JSON_TEXT_COPIES, OPERATION_BYTES, decoding_bytes, json_shape,
     repaired_bytes,
 };
 
@@ -223,7 +223,7 @@ async fn read_json_part(
     let share = text.decoding().saturating_sub(before);
     *held = held
         .saturating_add(share.saturating_sub(bytes.len().saturating_mul(2)))
-        .saturating_add(json_values(&bytes).saturating_mul(JSON_VALUE_BYTES));
+        .saturating_add(json_shape(&bytes).memory(JSON_VALUE_BYTES));
     charge(reservation, *held).await?;
     Ok(bytes.freeze())
 }

@@ -35,7 +35,7 @@ use crate::otlp::shape::proto_shape;
 use crate::otlp::{self, OtlpFormat};
 use crate::shape::{
     OTLP_JSON_TEXT_COPIES, OTLP_JSON_VALUE_BYTES, OTLP_MESSAGE_BYTES, PROTOBUF_TEXT_COPIES, Shape,
-    json_array_elements, json_values,
+    json_array_elements, json_shape,
 };
 
 /// How an OTLP request arrived.
@@ -126,7 +126,7 @@ fn otlp_shape(body: &[u8], format: OtlpFormat) -> (Shape, usize) {
             let text = crate::json::repair(body);
             let shape = Shape {
                 operations: json_array_elements(&text, JSON_SPANS),
-                values: json_values(text.as_bytes()),
+                ..json_shape(text.as_bytes())
             };
             (shape, OTLP_JSON_VALUE_BYTES)
         }

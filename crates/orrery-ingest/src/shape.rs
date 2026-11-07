@@ -5,14 +5,15 @@
 //! body and its decoded body. What decoding builds is not proportional to
 //! those bytes: a 3-byte `{}` operation or a 2-byte empty OTLP span
 //! becomes a candidate, a placement and a run event of about a kilobyte
-//! each, and a 2-byte `0,` becomes a 32-byte JSON value. So before a body
-//! is decoded, its [`Shape`] is counted without building anything: its
-//! operations (LangSmith runs, OTLP spans) and its other values (JSON
-//! values, protobuf messages). A request may hold at most
+//! each, a 2-byte `0,` becomes a 32-byte JSON value, and an 8-byte
+//! `{"a":0},` becomes a map of about 640 bytes. So before a body is decoded,
+//! its [`Shape`] is counted without building anything: its operations
+//! (LangSmith runs, OTLP spans), its other values (JSON values, protobuf
+//! messages) and its JSON objects. A request may hold at most
 //! `ORRERY_INGEST_MAX_OPERATIONS` operations (413 beyond), and it
 //! reserves [`OPERATION_BYTES`] per operation and a fixed amount per
-//! value on top of its bytes before decoding, so the budget bounds what
-//! it builds, not only what it read.
+//! value and object on top of its bytes before decoding, so the budget
+//! bounds what it builds, not only what it read.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -31,6 +32,13 @@ pub const OPERATION_BYTES: usize = 3 * 1024;
 /// `serde_json::Value` (32 bytes) in an array, or an entry of an object's
 /// map with its key, with the slack of growing collections.
 pub const JSON_VALUE_BYTES: usize = 128;
+
+/// Memory a JSON object occupies once parsed, besides its entries: the node
+/// of its `serde_json::Map`, a `BTreeMap` that allocates room for eleven
+/// entries at its first one (632 bytes), so an object of one entry takes
+/// the same as one of eleven. An object with more entries splits into more
+/// nodes, which [`JSON_VALUE_BYTES`] of its entries cover.
+pub const JSON_OBJECT_BYTES: usize = 640;
 
 /// Memory an OTLP/JSON value may take once parsed and converted: the JSON
 /// value, and its share of the protobuf message and normalized attribute
@@ -65,6 +73,9 @@ pub struct Shape {
     pub operations: usize,
     /// Other values: JSON values, or protobuf messages other than spans.
     pub values: usize,
+    /// JSON objects, which are also values: each takes
+    /// [`JSON_OBJECT_BYTES`] on top of what a value takes.
+    pub objects: usize,
 }
 
 impl Shape {
@@ -74,6 +85,7 @@ impl Shape {
         self.operations
             .saturating_mul(OPERATION_BYTES)
             .saturating_add(self.values.saturating_mul(value_bytes))
+            .saturating_add(self.objects.saturating_mul(JSON_OBJECT_BYTES))
     }
 }
 
@@ -105,12 +117,13 @@ pub const fn decoding_bytes(text: usize, copies: usize, max_decoded: usize) -> u
     if capped > floor { capped } else { floor }
 }
 
-/// An upper bound on the number of JSON values in `text`: every value but
-/// the first of an array or object follows a comma, every array or object
-/// starts with a bracket. Brackets and commas inside strings do not
-/// count. Linear, without allocating.
-pub fn json_values(text: &[u8]) -> usize {
+/// An upper bound on the JSON values and objects in `text`, with no
+/// operations: every value but the first of an array or object follows a
+/// comma, every array or object starts with a bracket. Brackets and commas
+/// inside strings do not count. Linear, without allocating.
+pub fn json_shape(text: &[u8]) -> Shape {
     let mut values: usize = 0;
+    let mut objects: usize = 0;
     let mut in_string = false;
     let mut escaped = false;
     let mut any = false;
@@ -130,12 +143,20 @@ pub fn json_values(text: &[u8]) -> usize {
                 in_string = true;
                 any = true;
             }
-            b'[' | b'{' | b',' => values = values.saturating_add(1),
+            b'{' => {
+                values = values.saturating_add(1);
+                objects = objects.saturating_add(1);
+            }
+            b'[' | b',' => values = values.saturating_add(1),
             b' ' | b'\t' | b'\n' | b'\r' | b']' | b'}' | b':' => {}
             _ => any = true,
         }
     }
-    values.saturating_add(usize::from(any || values > 0))
+    Shape {
+        operations: 0,
+        values: values.saturating_add(usize::from(any || values > 0)),
+        objects,
+    }
 }
 
 /// The number of elements of the arrays found along `path` in the JSON
@@ -366,6 +387,7 @@ mod tests {
 
     #[test]
     fn json_values_bound_what_parses() {
+        let json_values = |text: &[u8]| json_shape(text).values;
         assert_eq!(json_values(b""), 0);
         assert_eq!(json_values(b"  "), 0);
         assert_eq!(json_values(b"1"), 1);
@@ -383,6 +405,17 @@ mod tests {
             let value: serde_json::Value = serde_json::from_str(text).unwrap();
             assert!(json_values(text.as_bytes()) >= values_in(&value), "{text}");
         }
+    }
+
+    #[test]
+    fn json_objects_are_counted_outside_strings() {
+        let json_objects = |text: &[u8]| json_shape(text).objects;
+        assert_eq!(json_objects(b""), 0);
+        assert_eq!(json_objects(b"[0,[1]]"), 0);
+        assert_eq!(json_objects(b"\"{{{\""), 0);
+        assert_eq!(json_objects(br#"["\"{", "{"]"#), 0);
+        assert_eq!(json_objects(br#"{"a": {"b": [{}, {"c": 0}]}}"#), 4);
+        assert_eq!(json_shape(b"{}").operations, 0);
     }
 
     fn values_in(value: &serde_json::Value) -> usize {
@@ -437,15 +470,17 @@ mod tests {
         let shape = Shape {
             operations: usize::MAX,
             values: 1,
+            objects: 1,
         };
         assert_eq!(shape.memory(JSON_VALUE_BYTES), usize::MAX);
         assert_eq!(
             Shape {
                 operations: 2,
-                values: 3
+                values: 3,
+                objects: 4,
             }
             .memory(10),
-            2 * OPERATION_BYTES + 30
+            2 * OPERATION_BYTES + 30 + 4 * JSON_OBJECT_BYTES
         );
     }
 }
