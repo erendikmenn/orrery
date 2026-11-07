@@ -174,6 +174,45 @@ def test_ds12_a_split_named_base_is_the_default_split(stack: Stack) -> None:
     assert stack.request(tenant, "GET", f"/api/v1/datasets/{dataset}").json()["splits"] == ["base"]
 
 
+def test_ds12_an_empty_langsmith_split_list_leaves_the_example_in_base(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    dataset = new_dataset(stack, tenant)
+
+    def multipart(method: str, example: str, main: dict[str, Any]) -> None:
+        parts = [(example, json.dumps(main).encode(), "application/json")]
+        if method == "POST":
+            parts.append((example + ".inputs", b"{}", "application/json"))
+        answer = stack.multipart(tenant, examples_path(dataset), parts, method=method)
+        assert answer.status_code == 200, answer.text[:200]
+
+    def legacy(split: Any) -> str:
+        body = {"dataset_id": dataset, "inputs": {}, "split": split}
+        answer = stack.request(tenant, "POST", "/langsmith/examples", body=body)
+        assert answer.status_code == 200, answer.text[:200]
+        return str(answer.json()["id"])
+
+    def metadata(example: str) -> Any:
+        read = stack.request(tenant, "GET", "/langsmith/examples/" + example)
+        assert read.status_code == 200, read.text[:200]
+        return read.json()["metadata"]
+
+    created = uid()
+    multipart("POST", created, {"split": [], "metadata": {"dataset_split": ["train"], "k": 1}})
+    assert metadata(created) == {"k": 1, "dataset_split": ["base"]}
+    assert metadata(legacy([])) == {"dataset_split": ["base"]}
+
+    updated = uid()
+    multipart("POST", updated, {"split": ["train"]})
+    assert metadata(updated) == {"dataset_split": ["train"]}
+    multipart("PATCH", updated, {"split": []})
+    assert metadata(updated) == {"dataset_split": ["base"]}
+    example = legacy(["train"])
+    answer = stack.request(tenant, "PATCH", "/langsmith/examples/" + example, body={"split": []})
+    assert answer.status_code == 200, answer.text[:200]
+    assert metadata(example) == {"dataset_split": ["base"]}
+    assert stack.request(tenant, "GET", f"/api/v1/datasets/{dataset}").json()["splits"] == ["base"]
+
+
 def test_ds14_a_write_failing_after_its_attachments_leaves_no_reference(stack: Stack) -> None:
     tenant = stack.tenants[0]
     dataset = new_dataset(stack, tenant)
