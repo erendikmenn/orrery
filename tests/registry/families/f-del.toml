@@ -1,6 +1,10 @@
 # F-DEL: the rows of data model 12.1 and the tests that assert each outcome.
 # `orders` proves both orders of a race; `kill_points` kill the real binary.
 # Naming a test is a reviewed reading, not a passing run (README.md).
+# Tenant isolation: rows 1, 3, 4, 5, 6, 9, 11, 17 and 18 name a test with the same
+# names in two workspaces. Rows 2, 7, 8, 10 and 12 to 16 have none, which narrows
+# step 12 of the decision: `tenant_isolation` proves only that their routes hide
+# foreign ids, and their fences key on ids or workspace-scoped names.
 schema_version = 1
 family = "F-DEL"
 contract = "docs/contracts/data-model.md"
@@ -20,6 +24,7 @@ tests = [
   "rust:orrery-api:deletion_outcomes::a_rule_of_a_deleted_target_reports_its_stopped_backfill_and_refuses_another",
   "rust:orrery-api:deletion_outcomes::a_rule_of_a_deleted_target_cannot_be_enabled_until_it_points_at_a_live_one",
   "rust:orrery-meta:deletion_fences::deleting_a_target_ends_its_running_backfills_with_a_reason",
+  "rust:orrery-meta:deletion_fences::a_deletion_fences_only_its_own_workspace",
 ]
 orders = [
   "rust:orrery-meta:deletion_fences::project_deletion_and_job_admission_serialize_in_both_orders",
@@ -41,6 +46,7 @@ name = "Project → experiment"
 tests = [
   "rust:orrery-api:deletion_outcomes::comparing_a_deleted_experiment_is_not_found_never_a_server_error",
   "rust:orrery-eval:runner::project_deletion_cancels_leases_and_clears_job_associations_before_acknowledgement",
+  "rust:orrery-api:tenant_isolation::row_3_deleting_an_experiment_cancels_only_its_own_workspaces_runner",
 ]
 orders = [
   "rust:orrery-meta:deletion_fences::row_3_experiment_deletion_and_its_job_admission_race_in_both_orders",
@@ -72,6 +78,7 @@ tests = [
   "pytest:e2e/tests/test_late_patches.py::test_late_patch_leaves_no_fragment_in_a_recreated_project",
   "node:js/e2e/tests/late-patches.test.mjs::a late patch of a deleted project creates no project",
   "node:js/e2e/tests/late-patches.test.mjs::a late patch leaves no fragment in a recreated project",
+  "rust:orrery-ingest:late_patches::a_deletion_moves_no_patch_of_another_workspace",
 ]
 orders = [
   "rust:orrery-api:deletion_outcomes::a_patch_before_the_deletion_and_one_after_it_end_the_same_run",
@@ -83,6 +90,7 @@ name = "Dataset → rule"
 tests = [
   "rust:orrery-api:deletion_outcomes::a_dataset_rule_stops_like_a_project_rule_when_its_dataset_is_deleted",
   "rust:orrery-meta:deletion_fences::dataset_deletion_disables_rules_cancels_pending_work_and_fences_new_work",
+  "rust:orrery-meta:deletion_fences::a_deletion_fences_only_its_own_workspace",
 ]
 orders = [
   "rust:orrery-meta:deletion_fences::row_5_dataset_deletion_and_its_rule_job_admission_race_in_both_orders",
@@ -100,6 +108,7 @@ tests = [
   "rust:orrery-api:experiments::progress_names_the_deleted_dataset_when_every_item_had_a_job",
   "rust:orrery-api:experiments::retrying_an_experiment_of_a_deleted_dataset_is_a_conflict",
   "rust:orrery-api:deletion_outcomes::a_job_keys_read_of_a_deleted_datasets_example_is_not_found",
+  "rust:orrery-api:tenant_isolation::row_6_deleting_a_dataset_stops_only_its_own_workspaces_runner",
 ]
 orders = [
   "rust:orrery-meta:deletion_fences::row_6_dataset_deletion_and_a_target_job_race_in_both_orders",
@@ -131,6 +140,7 @@ name = "Evaluator → rule"
 tests = [
   "rust:orrery-api:deletion_outcomes::a_leased_job_keeps_its_pinned_revision_after_the_evaluator_is_deleted",
   "rust:orrery-eval:runner::a_deleted_evaluator_keeps_judging_a_running_experiment_with_its_pinned_revision",
+  "rust:orrery-api:tenant_isolation::row_9_deleting_an_evaluator_removes_only_its_own_workspaces_rule",
 ]
 orders = [
   "rust:orrery-meta:deletion_fences::row_9_evaluator_deletion_and_its_rule_job_admission_race_in_both_orders",
@@ -151,6 +161,7 @@ name = "Credential → configuration"
 tests = [
   "rust:orrery-eval:runner::a_running_experiment_retains_the_credentials_of_its_pinned_judges",
   "rust:orrery-api:experiments::deleting_a_running_experiments_credential_names_its_blockers",
+  "rust:orrery-api:tenant_isolation::row_11_a_running_experiment_retains_only_its_own_workspaces_credential",
 ]
 orders = [
   "rust:orrery-eval:runner::deleting_a_credential_and_pinning_it_serialize_in_both_orders",
@@ -207,6 +218,7 @@ tests = [
   "rust:orrery-api:deletion_outcomes::feedback_on_a_run_of_a_deleted_project_follows_the_run_not_the_project",
   "rust:orrery-api:replay::feedback_outlives_a_run_that_a_replay_omits",
   "rust:orrery-api:deletion_outcomes::a_leased_rule_job_files_its_feedback_once_after_its_project_is_deleted",
+  "rust:orrery-api:tenant_isolation::row_17_feedback_on_a_deleted_project_stays_in_its_workspace",
 ]
 orders = []
 
@@ -216,6 +228,7 @@ name = "Experiment → dataset rule"
 tests = [
   "rust:orrery-eval:scheduler::a_backfill_steps_past_an_experiment_deleted_under_it",
   "rust:orrery-eval:scheduler::a_dataset_rule_outlives_a_deleted_experiment_and_scans_only_the_live_ones",
+  "rust:orrery-eval:scheduler::deleting_an_experiment_leaves_the_same_named_one_of_another_workspace_scanned",
 ]
 orders = [
   "rust:orrery-meta:deletion_fences::row_18_a_dataset_rule_job_of_a_deleted_experiment_races_in_both_orders",

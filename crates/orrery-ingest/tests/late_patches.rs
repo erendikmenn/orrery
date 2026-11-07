@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use orrery_blob::{ArchiveConfig, ArchiveWriter};
-use orrery_core::ids::{ProjectId, RunId};
+use orrery_core::ids::{ProjectId, RunId, WorkspaceScope};
 use orrery_core::query::{RunQuery, TimeRange};
 use orrery_core::run::RunStatus;
 use orrery_core::time::Timestamp;
@@ -61,6 +61,14 @@ async fn send(ingest: &Ingest, h: &Harness, posts: Vec<Value>, patches: Vec<Valu
         )
         .await
         .unwrap();
+}
+
+/// A batch of `body` into the workspace of `scope`.
+async fn send_in(h: &Harness, scope: WorkspaceScope, body: Value) {
+    let body = serde_json::to_vec(&body).unwrap();
+    let mut info = h.info("/langsmith/runs/batch", Some("application/json"), None);
+    info.scope = scope;
+    h.ingest.batch(info, chunked(&body)).await.unwrap();
 }
 
 async fn delete(h: &Harness, name: &str) -> ProjectId {
@@ -582,5 +590,52 @@ async fn a_deletion_forgets_that_its_project_was_no_tombstone() {
     let stored = h.run(run).await.unwrap();
     assert_eq!(stored.summary.project_id, second);
     assert_eq!(stored.summary.status, RunStatus::Success);
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_deletion_moves_no_patch_of_another_workspace() {
+    let h = Harness::new().await;
+    let tenant = h.pg.meta.ensure_local_tenant().await.unwrap();
+    let workspaces = h.pg.meta.workspaces();
+    let theirs = workspaces.create(tenant.organization.id, "theirs").await;
+    #[allow(clippy::disallowed_methods)]
+    let theirs = theirs.unwrap().scope();
+
+    let (mine, start) = (RunId::new_v7(), now_minus(5));
+    let (other, other_start) = (RunId::new_v7(), now_minus(5));
+    send(&h.ingest, &h, vec![post(mine, start, "shared")], vec![]).await;
+    send_in(
+        &h,
+        theirs,
+        json!({"post": [post(other, other_start, "shared")]}),
+    )
+    .await;
+    let projects = h.pg.meta.projects();
+    let live = projects.get_by_name(&theirs, "shared").await.unwrap();
+    let live = live.unwrap().id;
+    let tombstone = delete(&h, "shared").await;
+
+    // Their patch names the name that lost a project only here.
+    send_in(
+        &h,
+        theirs,
+        json!({"patch": [patch(other, other_start, "shared")]}),
+    )
+    .await;
+    let stored = h.ch.storage.get_run(&theirs, other, None).await.unwrap();
+    let stored = stored.unwrap();
+    assert_eq!(stored.summary.project_id, live);
+    assert_eq!(stored.summary.status, RunStatus::Success);
+
+    // A run id of this workspace means nothing there: no tombstone keeps it.
+    send_in(&h, theirs, json!({"patch": [patch(mine, start, "shared")]})).await;
+    let stored = h.ch.storage.get_run(&theirs, mine, None).await.unwrap();
+    assert_eq!(stored.unwrap().summary.project_id, live);
+    let stored = h.run(mine).await.unwrap();
+    assert_eq!(stored.summary.project_id, tombstone);
+    assert_eq!(stored.summary.status, RunStatus::Pending);
+    assert_eq!(h.project("shared").await, None);
     h.drop().await;
 }

@@ -943,6 +943,78 @@ async fn a_dataset_rule_outlives_a_deleted_experiment_and_scans_only_the_live_on
 }
 
 #[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deleting_an_experiment_leaves_the_same_named_one_of_another_workspace_scanned() {
+    let mut f = Fixture::new().await;
+    let mine = f.scope;
+    let tenant = f.pg.meta.ensure_local_tenant().await.unwrap();
+    let theirs = f.meta().workspaces();
+    let theirs = theirs
+        .create(tenant.organization.id, "theirs")
+        .await
+        .unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let theirs = theirs.scope();
+    let mut targets = Vec::new();
+    for scope in [mine, theirs] {
+        f.scope = scope;
+        let dataset = NewDataset {
+            name: "same-dataset".to_owned(),
+            description: None,
+            data_type: DataType::Kv,
+            inputs_schema: None,
+            outputs_schema: None,
+            transformations: None,
+            metadata: serde_json::Map::new(),
+        };
+        let dataset = f.meta().datasets().create(&scope, dataset).await.unwrap();
+        let mut project = NewProject::named("same-experiment");
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        let experiment = f.meta().projects().create(&scope, project).await.unwrap();
+        let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+        targets.push((experiment.id, rule));
+    }
+    let ((my_experiment, my_rule), (their_experiment, their_rule)) = (targets[0], targets[1]);
+    f.meta()
+        .projects()
+        .delete(&mine, my_experiment)
+        .await
+        .unwrap();
+
+    let received = Timestamp::now();
+    let (_, gone) = ended(mine, my_experiment, received);
+    let (kept, live) = ended(theirs, their_experiment, received);
+    f.scope = mine;
+    f.write(vec![gone]).await;
+    f.scope = theirs;
+    f.write(vec![live]).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let report = f.scheduler(quick()).tick().await.unwrap();
+    let enabled = |scope, rule| {
+        let meta = f.pg.meta.clone();
+        async move {
+            let rules = meta.evaluator_rules();
+            rules.get(&scope, rule).await.unwrap().unwrap().enabled
+        }
+    };
+    let (their_enabled, my_enabled) = (
+        enabled(theirs, their_rule).await,
+        enabled(mine, my_rule).await,
+    );
+    let evaluated = f.evaluated(their_rule).await;
+    f.scope = mine;
+    let mine_evaluated = f.evaluated(my_rule).await;
+    f.drop().await;
+    assert_eq!(report.failed, 0);
+    assert!(their_enabled && my_enabled);
+    assert_eq!(evaluated, HashSet::from([kept]));
+    assert_eq!(mine_evaluated, HashSet::new());
+}
+
+#[tokio::test]
 #[ignore = "needs containers: just security limits"]
 async fn lim043_backfill_default_and_lowered_page_and_queue_boundaries() {
     for (page, cap) in [(200, 2000), (3, 6)] {

@@ -1000,6 +1000,18 @@ async fn a_deletion_fences_only_its_own_workspace() {
     assert!(!db.meta.projects().delete(&mine, foreign.0).await.unwrap());
     assert!(!db.meta.datasets().delete(&mine, foreign.1).await.unwrap());
 
+    // A name's deletion and tombstones are per workspace too (row 4).
+    let projects = db.meta.projects();
+    let state = projects.name_state(&mine, "same-name").await.unwrap();
+    assert_eq!(state.live, None);
+    assert!(state.deleted_at.is_some());
+    let state = projects.name_state(&theirs, "same-name").await.unwrap();
+    assert_eq!(state.live, Some(foreign.0));
+    assert_eq!(state.deleted_at, None);
+    let of = |scope, id| projects.is_tombstone_of(scope, id, "same-name");
+    assert!(of(&mine, *project).await.unwrap());
+    assert!(!of(&theirs, *project).await.unwrap());
+
     let (_, _, of_project, of_dataset, key) = &targets[1];
     for rule in [of_project, of_dataset] {
         assert_eq!(

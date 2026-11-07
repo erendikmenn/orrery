@@ -64,7 +64,12 @@ The crash and race matrix runs under `just test-integration`
 `crates/orrery-api/tests/deletion_outcomes.rs`,
 `crates/orrery-server/tests/deletion_kill_points.rs`), where the last kills the
 real binary. The robustness harness keeps its own port and project ranges, and
-this matrix does not need its split topology.
+this matrix does not need its split topology. Rows 1, 3, 4, 5, 6, 9, 11, 17 and 18
+also run with the same names in two workspaces. The other rows do not: their fences
+key on ids or workspace-scoped names, and
+`crates/orrery-api/tests/tenant_isolation.rs` shows their routes hide foreign ids.
+That is narrower than tenant isolation for every row, and
+`tests/registry/families/f-del.toml` records it.
 
 ## Alternatives considered
 
