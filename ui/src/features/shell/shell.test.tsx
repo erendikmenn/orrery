@@ -364,7 +364,7 @@ describe("switching", () => {
     expect(api.requestsTo("GET /projects").at(-1)?.query.get("cursor")).toBe("next");
   });
 
-  it("changes the workspace, and sends it on later calls", async () => {
+  it("changes the workspace by a link, and sends it on later calls", async () => {
     const { api, router } = renderApp(
       TRACES,
       routes({
@@ -375,12 +375,32 @@ describe("switching", () => {
     );
     await openSwitcher();
 
-    fireEvent.change(await screen.findByLabelText("Workspace"), {
-      target: { value: OTHER_WORKSPACE_ID },
-    });
+    fireEvent.click(await screen.findByRole("link", { name: "Other" }));
 
     await waitFor(() => expect(pathOf(router)).toContain(`/w/${OTHER_WORKSPACE_ID}/p/`));
     expect(api.requests.at(-1)?.headers.get("x-workspace-id")).toBe(OTHER_WORKSPACE_ID);
+  });
+
+  it("changes nothing until a workspace is picked, so keys can pass over the list", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes({
+        "GET /workspaces": () => ({
+          items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
+        }),
+      }),
+    );
+    await openSwitcher();
+
+    const list = await screen.findByRole("list", { name: "Workspace" });
+
+    expect(within(list).queryByRole("combobox")).toBeNull();
+    expect(
+      within(list)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("aria-current")),
+    ).toEqual(["page", null]);
+    expect(pathOf(router)).toBe(TRACES);
   });
 
   it("offers no workspace choice when there is one", async () => {
@@ -388,7 +408,7 @@ describe("switching", () => {
     await openSwitcher();
 
     await screen.findByLabelText("Find a project");
-    expect(screen.queryByLabelText("Workspace")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Workspace" })).toBeNull();
   });
 });
 

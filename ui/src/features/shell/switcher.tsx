@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
@@ -89,7 +89,6 @@ type SwitcherProps = {
 /** The workspace and project names, which open the way to change them. */
 export function Switcher({ workspaces, workspace, project, onPicked }: SwitcherProps) {
   const [open, setOpen] = useState(false);
-  const navigate = useNavigate();
   const close = () => {
     setOpen(false);
     onPicked();
@@ -100,26 +99,26 @@ export function Switcher({ workspaces, workspace, project, onPicked }: SwitcherP
       {open ? (
         <div className="flex flex-col gap-2">
           {workspaces.length > 1 ? (
-            <label className="flex flex-col gap-1 text-label text-muted">
-              <span className="px-2.5">Workspace</span>
-              <select
-                value={workspace.id}
-                onChange={(event) => {
-                  close();
-                  void navigate({
-                    to: "/w/$workspaceId",
-                    params: { workspaceId: event.target.value },
-                  });
-                }}
-                className="h-11 rounded-md border border-line bg-panel px-2 text-body text-ink"
-              >
+            <div className="flex flex-col gap-1">
+              <span id="switcher-workspaces" className="px-2.5 text-label text-muted">
+                Workspace
+              </span>
+              <ul aria-labelledby="switcher-workspaces" className="flex flex-col">
                 {workspaces.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
+                  <li key={item.id}>
+                    <Link
+                      to="/w/$workspaceId"
+                      params={{ workspaceId: item.id }}
+                      onClick={close}
+                      title={item.name}
+                      className={`${PICK} data-[status=active]:font-medium`}
+                    >
+                      <span className="truncate">{item.name}</span>
+                    </Link>
+                  </li>
                 ))}
-              </select>
-            </label>
+              </ul>
+            </div>
           ) : null}
           <ProjectList workspaceId={workspace.id} onPicked={close} />
         </div>
