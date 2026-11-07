@@ -1,5 +1,6 @@
 """Codex driver cases against a real scrubbed stream and rollout extract."""
 
+import json
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from orrery_reality import codex
 from orrery_reality.budget import LUNA, TERRA, Budget, BudgetStop
 from orrery_reality.fixtures import SAMPLES, finished
+from orrery_reality.process import Line
 from orrery_reality.scenario import FIX_CALC, Scenario
 from orrery_reality.transcript import NativeOtlp, RunRejected
 from orrery_reality.truth import codex_totals
@@ -116,6 +118,36 @@ def test_parser_totals_equal_the_turn_completed_usage(sessions: Path) -> None:
     assert len(record.tool_calls) == totals.tool_calls
     assert record.cost_usd is None
     assert record.unmapped == ()
+
+
+def noted(*notices: dict[str, Any]) -> Any:
+    """The sample stream with these lines after its first, which names the thread."""
+    done = finished(STREAM)
+    extra = tuple(Line(done.lines[0].at_us, json.dumps(item)) for item in notices)
+    lines = (done.lines[0], *extra, *done.lines[1:])
+    return replace(done, lines=lines)
+
+
+def test_a_dropped_websocket_is_not_a_failed_run(sessions: Path) -> None:
+    rollout = codex.read_rollout("thread", sessions)
+    done = noted(
+        {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden)"},
+        {
+            "type": "item.completed",
+            "item": {
+                "id": "notice",
+                "type": "error",
+                "message": "Falling back from WebSockets to HTTPS transport. status 403",
+            },
+        },
+    )
+    assert codex.parse(done, rollout, "prompt", "v", TERRA).error is None
+
+
+def test_a_real_error_on_the_stream_stays_an_error(sessions: Path) -> None:
+    rollout = codex.read_rollout("thread", sessions)
+    done = noted({"type": "error", "message": "You've hit your usage limit."})
+    assert "usage limit" in str(codex.parse(done, rollout, "prompt", "v", TERRA).error)
 
 
 def test_tool_failure_comes_from_the_exit_code() -> None:

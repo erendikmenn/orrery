@@ -53,6 +53,7 @@ AGENT_TOOLS = {"spawn_agent", "wait_agent", "close_agent", "send_message", "foll
 # From 0.167.0 a model's shell work runs inside this one tool, and --json does not carry it.
 CODE_MODE_TOOL = "exec"
 CODE_MODE_FAILED = "Script failed"
+TRANSPORT_NOTICES = ("Reconnecting... ", "Falling back from WebSockets")
 
 
 def version() -> str:
@@ -350,6 +351,12 @@ def child_work(
     return calls, tools
 
 
+def note_error(errors: list[str], message: str) -> None:
+    """A dropped WebSocket says so as an error, and the CLI goes on and finishes the turn."""
+    if not message.startswith(TRANSPORT_NOTICES):
+        errors.append(message)
+
+
 def parse(
     finished: Finished,
     rollout: Rollout,
@@ -382,7 +389,7 @@ def parse(
         elif kind == "turn.failed":
             errors.append(str((event.get("error") or {}).get("message", "turn failed")))
         elif kind == "error":
-            errors.append(str(event.get("message", "error")))
+            note_error(errors, str(event.get("message", "error")))
         elif kind == "item.started":
             started[str(event["item"]["id"])] = at_us
             in_flight[str(event["item"]["id"])] = event["item"]
@@ -394,7 +401,7 @@ def parse(
             elif item["type"] == "agent_message":
                 messages.append(str(item.get("text", "")))
             elif item["type"] == "error":
-                errors.append(str(item.get("message", "error")))
+                note_error(errors, str(item.get("message", "error")))
             elif item["type"] not in TEXT_ITEMS:
                 unmapped.add(f"item/{item['type']}")
     for item_id, item in in_flight.items():
