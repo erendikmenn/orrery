@@ -296,6 +296,40 @@ mod tests {
         assert_eq!(parse(input).unwrap().to_string(), input);
     }
 
+    /// Whether this build's `serde_json` has `float_roundtrip`. `jsonschema`, a
+    /// dev-dependency of orrery-api, turns it on for every workspace test
+    /// build. The binary does not have it, nor does this crate built alone.
+    fn floats_read_correctly_rounded() -> bool {
+        let read = serde_json::from_str::<f64>("0.018424799999999998").unwrap();
+        read.to_bits() == 0.018_424_799_999_999_998_f64.to_bits()
+    }
+
+    /// Legacy as the binary reads it, the path mapping-1 replay reproduces.
+    /// `scripts/check.sh` runs this crate alone with the variable below, so a
+    /// dependency that brought the feature in fails here, not silently.
+    #[test]
+    fn legacy_floats_are_what_the_shipped_binary_reads() {
+        if floats_read_correctly_rounded() {
+            assert!(
+                std::env::var_os("ORRERY_TEST_SHIPPED_FLOATS").is_none(),
+                "this run stands for the shipped binary, yet serde_json has float_roundtrip"
+            );
+            return;
+        }
+        for (token, read) in [
+            ("0.018424799999999998", "0.0184248"),
+            ("0.023993399999999998", "0.0239934"),
+            ("9007199254740993.0", "9007199254740994.0"),
+            ("2.4703282292062328e-324", "0.0"),
+        ] {
+            let number = parse_with(token, NumberPolicy::Legacy).unwrap();
+            assert_eq!(number.to_string(), read, "{token}");
+        }
+        for refused in ["1.7976931348623158e308", "179769313486231570000e288"] {
+            assert!(parse_with(refused, NumberPolicy::Legacy).is_err());
+        }
+    }
+
     #[test]
     fn typed_fields_keep_number_spellings_through_text_and_values() {
         #[derive(serde::Deserialize)]
