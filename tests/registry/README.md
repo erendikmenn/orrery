@@ -184,9 +184,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,472** runner-discovered cases in
-the root test suites: 1,182 Rust, 3,272 pytest (including 2,461 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,735 tests
+[existing-tests/](existing-tests/) records **4,473** runner-discovered cases in
+the root test suites: 1,183 Rust, 3,272 pytest (including 2,461 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,736 tests
 and retains 737 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
@@ -220,10 +220,11 @@ stay unmapped.
 The review of D24 adds 14 cases, with the same clause link for those
 [f-del.toml](families/f-del.toml) names; the one known gap it states stays
 unmapped.
-D23 (ADR 0033) adds four compactor cases mapped to QUE-026: a locked row that
+D23 (ADR 0033) adds five compactor cases mapped to QUE-026: a locked row that
 no longer ends a run, a receipt repaired from its job row, the worker loop's one
-compactor at a time with its run report, and an experiment's failures kept a
-full retention period after it ends. It extends one runner case and adds one
+compactor at a time with its run report, an experiment's failures kept a full
+retention period after it ends, and a rule's counts, usage and backfill after
+compaction. It extends one runner case and adds one
 unmapped plan case: the stats reads scan the covering receipt indexes alone.
 RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
 `python/security`, and eight criteria with their rows, BHV-1353 to

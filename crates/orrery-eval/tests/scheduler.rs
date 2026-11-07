@@ -1246,3 +1246,115 @@ async fn monotonic_budget_keeps_backlogged_rules_fair_across_wall_skew() {
     assert_eq!(f.evaluated(second).await, HashSet::from([run]));
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_backfill_over_compacted_jobs_enqueues_nothing_and_keeps_the_counts() {
+    let f = Fixture::new().await;
+    let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
+    let events = (0..4)
+        .map(|i| {
+            let (_, mut event) = ended(f.scope, f.project, past);
+            event.identity.start_time = past.saturating_add_micros(i);
+            event
+        })
+        .collect();
+    f.write(events).await;
+    let rule = f.rule(RuleTarget::Project(f.project), 0, 1.0).await;
+    let scheduler = f.scheduler(quick());
+    let backfill = || async {
+        f.meta()
+            .evaluator_rules()
+            .start_backfill(
+                &f.scope,
+                rule,
+                past.saturating_add_micros(-1),
+                Timestamp::now(),
+            )
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            scheduler.tick().await.unwrap();
+        }
+    };
+    backfill().await;
+    let jobs = f.jobs(rule).await;
+    assert_eq!(jobs.len(), 4);
+    // Two succeeded with usage, one failed without an LLM call, one
+    // cancelled.
+    let pool = f.pg.meta.pool();
+    for (job, status, calls) in [
+        (&jobs[0], "succeeded", 1),
+        (&jobs[1], "succeeded", 2),
+        (&jobs[2], "failed", 0),
+    ] {
+        sqlx::query(
+            "UPDATE jobs SET status = $2, finished_at = now(), llm_calls = $3, \
+             prompt_tokens = 10 * $3, completion_tokens = 3 * $3, \
+             last_error = CASE WHEN $2 = 'failed' THEN 'judge refused' END WHERE id = $1",
+        )
+        .bind(job.id.as_uuid())
+        .bind(status)
+        .bind(calls)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    f.queue.cancel(&f.scope, jobs[3].id).await.unwrap();
+    let usage = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT sum(prompt_tokens)::bigint, sum(completion_tokens)::bigint, \
+             sum(llm_calls)::bigint FROM job_audit WHERE workspace_id = $1 AND rule_id = $2",
+        )
+        .bind(f.scope.workspace_id().as_uuid())
+        .bind(rule.as_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let stats = f.queue.rule_stats(&f.scope, rule).await.unwrap();
+    assert_eq!((stats.succeeded, stats.failed, stats.cancelled), (2, 1, 1));
+    assert_eq!(stats.last_error.as_deref(), Some("judge refused"));
+    assert_eq!(usage().await, (30, 9, 3));
+
+    let before = Timestamp::parse("2100-01-01T00:00:00Z").unwrap();
+    assert_eq!(f.queue.compact_before(before, 500).await.unwrap(), 4);
+    // The counts and the usage stay; the failure's text went with its detail.
+    let compacted = f.queue.rule_stats(&f.scope, rule).await.unwrap();
+    assert_eq!(
+        compacted,
+        orrery_queue::RuleJobStats {
+            last_error: None,
+            last_error_at: None,
+            ..stats
+        }
+    );
+    assert_eq!(usage().await, (30, 9, 3));
+
+    // A second backfill over the same runs finds every key taken: nothing
+    // runs again, the failed and cancelled ones included.
+    backfill().await;
+    let walked = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap()
+        .unwrap()
+        .backfill
+        .unwrap();
+    assert_eq!(
+        (walked.status, walked.runs_scanned, walked.jobs_enqueued),
+        (BackfillStatus::Done, 4, 0)
+    );
+    assert!(f.jobs(rule).await.is_empty());
+    let rows: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM job_receipts WHERE compacted)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, (0, 4));
+    assert_eq!(f.queue.rule_stats(&f.scope, rule).await.unwrap(), compacted);
+    f.drop().await;
+}
