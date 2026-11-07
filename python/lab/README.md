@@ -54,6 +54,13 @@ Pydantic AI 2.66.0 has passed only against this stub. It is not re-admitted
 until one real-model cycle passes: `scripts/lab.sh --apps pydantic-ai --duration 1`
 with a tool-capable provider key. That cycle has not run.
 
+## Chroma in the CrewAI environment
+
+CrewAI imports `chromadb` at load time, and that package has advisories with no
+fix. No lab code uses it. At the end of a CrewAI run, `run_app.py` fails if a
+Chroma client started ([`tripwire.py`](orrery_lab/tripwire.py)). This runs only in
+key-free app children, never in `just check`, which imports neither package.
+
 ## Applications and independent checks
 
 Each cycle rotates through synthetic orders 42, 43 and 44, with known statuses

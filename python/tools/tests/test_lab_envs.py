@@ -17,8 +17,8 @@ runner = importlib.import_module("orrery_lab.runner")
 checker = importlib.import_module("check_licenses")
 
 CHROMA = re.compile(r"\bchroma", re.IGNORECASE)
-# Sources that may name Chroma. The list is empty until something needs to.
-MAY_NAME_CHROMA: frozenset[str] = frozenset()
+# The one source that may name Chroma: it watches for a client, and imports nothing.
+MAY_NAME_CHROMA = {"python/lab/orrery_lab/tripwire.py"}
 
 
 def tracked(*paths: str) -> list[str]:
