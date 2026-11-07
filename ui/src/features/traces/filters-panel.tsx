@@ -72,6 +72,11 @@ export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanel
       onSubmit={apply}
       className="mx-5 mt-3 flex flex-col gap-3 rounded-md bg-panel p-3"
     >
+      {refusal ? (
+        <p role="alert" className="font-medium text-accent">
+          {refusal}
+        </p>
+      ) : null}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
         <TextField label="Run type" name="run_type" value={fields.run_type} />
         <Field label="Status">
@@ -99,11 +104,6 @@ export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanel
           min=""
         />
       </div>
-      {refusal ? (
-        <p role="alert" className="font-medium text-accent">
-          {refusal}
-        </p>
-      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button strong type="submit">
           Apply filters

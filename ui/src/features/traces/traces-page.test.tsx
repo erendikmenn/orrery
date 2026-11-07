@@ -365,6 +365,48 @@ describe("search and filters", () => {
       "the filter has too many levels",
     );
   });
+
+  it("puts the refusal above the fields, where it is seen on a phone", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "the filter has too many levels", {
+            details: { field: "filter" },
+          }),
+      ),
+    );
+
+    const alert = await screen.findByRole("alert");
+
+    const position = alert.compareDocumentPosition(screen.getByLabelText("Run type"));
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("lets the Filters button close a refused panel, and keeps the refusal on screen", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "the filter has too many levels", {
+            details: { field: "filter" },
+          }),
+      ),
+    );
+    await screen.findByRole("alert");
+    const filters = screen.getByRole("button", { name: "Filters (1)" });
+
+    fireEvent.click(filters);
+
+    expect(screen.queryByRole("form", { name: "Filters" })).toBeNull();
+    expect(filters.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("alert").textContent).toContain("the filter has too many levels");
+
+    fireEvent.click(filters);
+
+    expect(screen.getByRole("form", { name: "Filters" })).toBeDefined();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
 });
 
 describe("the view, sort and range", () => {

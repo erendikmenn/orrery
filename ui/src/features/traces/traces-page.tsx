@@ -224,6 +224,7 @@ export function TracesPage() {
   const search = useSearch({ from: FROM });
   const navigate = useNavigate({ from: FROM });
   const [panelOpen, setPanelOpen] = useState(false);
+  const [dismissedRefusal, setDismissedRefusal] = useState<string | null>(null);
   const { runs, rows, readAt, refresh, listKey } = useRuns(workspaceId, projectId, search);
 
   const change = (next: (current: TracesSearch) => TracesSearch) =>
@@ -276,7 +277,12 @@ export function TracesPage() {
     runs.error instanceof ApiError && refusedField?.startsWith("filter")
       ? runs.error.message
       : null;
-  const filtersShown = panelOpen || refusal !== null;
+  // A refusal opens the panel once. Closed again, the refusal stands where the rows would be.
+  const filtersShown = panelOpen || (refusal !== null && refusal !== dismissedRefusal);
+  const toggleFilters = () => {
+    setPanelOpen(!filtersShown);
+    setDismissedRefusal(filtersShown ? refusal : null);
+  };
   const activeFilters = panelFilterCount(search);
   const pagesLoaded = runs.data?.pages.length ?? 0;
   const hasRows = rows.length > 0;
@@ -313,7 +319,7 @@ export function TracesPage() {
         </Button>
         <Button
           aria-expanded={filtersShown}
-          onClick={() => setPanelOpen(!panelOpen)}
+          onClick={toggleFilters}
           className="aria-expanded:text-ink"
         >
           {activeFilters > 0 ? `Filters (${activeFilters})` : "Filters"}
@@ -364,7 +370,7 @@ export function TracesPage() {
       ) : runs.isPending || runs.isPlaceholderData ? (
         <StateView kind="loading" />
       ) : runs.isError ? (
-        refusal ? null : (
+        refusal && filtersShown ? null : (
           <StateView kind="error" error={runs.error} onRetry={() => runs.refetch()} />
         )
       ) : (
