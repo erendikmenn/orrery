@@ -12,7 +12,7 @@ from orrery_reality import recorder, stack
 
 def test_project_and_ports_are_the_assigned_ones() -> None:
     assert stack.PROJECT == "orrery-w8"
-    assert all(49000 <= port <= 49999 for port in stack.PORTS)
+    assert all(25000 <= port <= 25999 for port in stack.PORTS)
 
 
 def held(port: int) -> socket.socket:
@@ -40,7 +40,7 @@ def test_a_port_that_stays_taken_is_named() -> None:
 
 def test_waiting_for_a_port_keeps_to_the_assigned_range() -> None:
     with pytest.raises(RuntimeError, match="outside"):
-        stack.wait_free(48999)
+        stack.wait_free(24999)
 
 
 def test_ports_outside_the_range_are_refused() -> None:
@@ -54,7 +54,7 @@ def test_inherited_settings_cannot_redirect_the_stack(monkeypatch: pytest.Monkey
     monkeypatch.setenv("OPENAI_API_KEY", "value")
     env = stack.environment()
     assert env["COMPOSE_PROJECT_NAME"] == "orrery-w8"
-    assert "49432" in env["ORRERY_DATABASE_URL"]
+    assert "25432" in env["ORRERY_DATABASE_URL"]
     assert "OPENAI_API_KEY" not in env
 
 

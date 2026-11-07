@@ -54,9 +54,9 @@ def test_an_app_gets_the_bridge_and_no_provider_key(
     for name in ENV_FORBIDDEN:
         monkeypatch.setenv(name, "value")
     env = frameworks.environment(
-        "http://127.0.0.1:49600/v1", HAIKU, 4, tmp_path / "r.json", tmp_path
+        "http://127.0.0.1:25600/v1", HAIKU, 4, tmp_path / "r.json", tmp_path
     )
-    assert env["ORRERY_LAB_GATEWAY"] == "http://127.0.0.1:49600/v1"
+    assert env["ORRERY_LAB_GATEWAY"] == "http://127.0.0.1:25600/v1"
     assert env["ORRERY_LAB_MODEL"] == HAIKU
     assert env["ORRERY_LAB_CASE"] == "1"
     assert not set(ENV_FORBIDDEN) & set(env)

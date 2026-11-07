@@ -56,8 +56,8 @@ def test_environment_disables_parent_memory_and_drops_provider_settings(
 
 
 def test_native_export_sends_traces_only_to_the_given_endpoint() -> None:
-    env = claude.environment(NativeOtlp("http://127.0.0.1:49500/v1/traces", {"a": "b", "c": "d"}))
-    assert env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "http://127.0.0.1:49500/v1/traces"
+    env = claude.environment(NativeOtlp("http://127.0.0.1:25500/v1/traces", {"a": "b", "c": "d"}))
+    assert env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "http://127.0.0.1:25500/v1/traces"
     assert env["OTEL_EXPORTER_OTLP_TRACES_HEADERS"] == "a=b,c=d"
     assert "OTEL_METRICS_EXPORTER" not in env
     assert "OTEL_LOGS_EXPORTER" not in env

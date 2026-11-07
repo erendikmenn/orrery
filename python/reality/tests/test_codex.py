@@ -81,12 +81,12 @@ def test_a_read_only_scenario_gets_the_read_only_sandbox() -> None:
 
 
 def test_native_export_is_a_per_run_override_with_the_headers() -> None:
-    native = NativeOtlp("http://127.0.0.1:49500/v1/traces", {"x-workspace-id": "w"})
+    native = NativeOtlp("http://127.0.0.1:25500/v1/traces", {"x-workspace-id": "w"})
     overrides = codex.otel_overrides(native)
     exporter = overrides[-1]
     assert exporter.startswith("otel.trace_exporter={otlp-http={")
     assert '"x-workspace-id"="w"' in exporter
-    assert 'endpoint="http://127.0.0.1:49500/v1/traces"' in exporter
+    assert 'endpoint="http://127.0.0.1:25500/v1/traces"' in exporter
 
 
 def test_rollout_gives_the_session_model_and_per_response_usage(sessions: Path) -> None:

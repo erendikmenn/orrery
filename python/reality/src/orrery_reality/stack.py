@@ -1,7 +1,7 @@
 """One disposable orrery stack, owned by compose project orrery-w8.
 
 The campaign guard is not used here: it accepts only orrery-campaign-* names on
-ports 30000-39999, and this workflow was given orrery-w8 and 49000-49999. The
+ports 30000-39999, and this workflow was given orrery-w8 and 25000-25999. The
 same two rules are enforced below for those values.
 """
 
@@ -24,15 +24,15 @@ import httpx
 from .budget import ROOT, STATE
 
 PROJECT = "orrery-w8"
-CLICKHOUSE_PORT = 49123
-CLICKHOUSE_NATIVE_PORT = 49900
-POSTGRES_PORT = 49432
-S3_PORT = 49333
-HTTP_PORT = 49484
-GRPC_PORT = 49317
-BRIDGE_PORT = 49600
-REPLAY_HTTP_PORT = 49485
-REPLAY_GRPC_PORT = 49318
+CLICKHOUSE_PORT = 25123
+CLICKHOUSE_NATIVE_PORT = 25900
+POSTGRES_PORT = 25432
+S3_PORT = 25333
+HTTP_PORT = 25484
+GRPC_PORT = 25317
+BRIDGE_PORT = 25600
+REPLAY_HTTP_PORT = 25485
+REPLAY_GRPC_PORT = 25318
 PORTS = (
     CLICKHOUSE_PORT,
     CLICKHOUSE_NATIVE_PORT,
@@ -56,14 +56,14 @@ BINARY = ROOT / (
 DIRECTORY = STATE / "stack"
 BLOBS = DIRECTORY / "blobs"
 PROBE_USER = "reality_probe"
-# Linux hands out 32768-60999 as source ports, so a client of this very stack can hold one
-# of ours, and a closed connection keeps it in TIME_WAIT for 60 s.
+# The range lies below Linux's source ports (32768-60999), so no client takes one of ours.
+# What is left to wait for is a stack of ours that is still going away.
 BIND_WAIT_S = 90.0
 
 
 def check_port(port: int) -> None:
-    if not 49000 <= port <= 49999:
-        raise RuntimeError(f"port {port} is outside 49000-49999")
+    if not 25000 <= port <= 25999:
+        raise RuntimeError(f"port {port} is outside 25000-25999")
 
 
 def wait_free(port: int, deadline_s: float = BIND_WAIT_S) -> None:

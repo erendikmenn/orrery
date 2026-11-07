@@ -55,7 +55,7 @@ BIND_TRIES = 8
 
 def free_port() -> int:
     """A loopback port inside the range this workflow was given."""
-    for port in range(49600, 50000):
+    for port in range(25600, 26000):
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -63,7 +63,7 @@ def free_port() -> int:
             except OSError:
                 continue
             return port
-    raise RuntimeError("no free port in 49600-49999")
+    raise RuntimeError("no free port in 25600-25999")
 
 
 def protocol_of(method: str, target: str, content_type: str) -> str:

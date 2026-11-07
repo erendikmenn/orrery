@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Real CLI traffic through an isolated stack: compose project orrery-w8, ports
-# 49000-49999, removed on exit. Arguments go to orrery-reality; the default is
+# 25000-25999, removed on exit. Arguments go to orrery-reality; the default is
 # the pilot. Models are reached only through the CLIs, and every run is counted
 # in target/real-llm/budget.jsonl before it starts.
 set -euo pipefail

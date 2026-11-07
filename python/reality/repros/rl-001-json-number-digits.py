@@ -3,7 +3,7 @@
 
 Standalone, standard library only, against any orrery in local auth mode:
 
-    python3 rl-001-json-number-digits.py http://127.0.0.1:49484
+    python3 rl-001-json-number-digits.py http://127.0.0.1:25484
 
 Exits 1 while the divergence exists. The number is the real total_cost_usd of
 a Claude Haiku 5.5 run; a CLI that sums binary doubles reports such values.

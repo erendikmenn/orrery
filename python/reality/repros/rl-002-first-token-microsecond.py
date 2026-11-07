@@ -3,7 +3,7 @@
 
 Standalone, standard library only, against any orrery in local auth mode:
 
-    python3 rl-002-first-token-microsecond.py http://127.0.0.1:49484
+    python3 rl-002-first-token-microsecond.py http://127.0.0.1:25484
 
 Exits 1 while the divergence exists. 1.001 s, written as a double, is slightly
 below 1001000 microseconds. Truncating instead of rounding loses a microsecond

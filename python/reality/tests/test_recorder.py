@@ -137,7 +137,7 @@ def test_identical_bytes_are_a_retry_of_the_same_request(tmp_path: Path) -> None
 
 def test_ports_outside_the_assigned_range_are_refused(upstream: Upstream, tmp_path: Path) -> None:
     with (
-        pytest.raises(RuntimeError, match="49000-49999"),
+        pytest.raises(RuntimeError, match="25000-25999"),
         recording(url(upstream), tmp_path / "l.jsonl", "s", "w", port=18484),
     ):
         pass
@@ -173,7 +173,7 @@ def test_gzip_is_removed_before_decoding() -> None:
 def test_a_port_taken_between_the_probe_and_the_bind_is_tried_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    free = iter((49990, 49991))
+    free = iter((25990, 25991))
     monkeypatch.setattr(recorder, "free_port", lambda: next(free))
     real_server = recorder._Server
     tried: list[int] = []
@@ -188,7 +188,7 @@ def test_a_port_taken_between_the_probe_and_the_bind_is_tried_again(
     ledger = Ledger(tmp_path / "l.jsonl", "s", "w")
     with httpx.Client() as client:
         recorder.bound(None, ledger, client).server_close()
-    assert tried == [49990, 49991]
+    assert tried == [25990, 25991]
 
 
 def test_a_port_that_was_asked_for_is_not_replaced(
@@ -200,4 +200,4 @@ def test_a_port_that_was_asked_for_is_not_replaced(
     monkeypatch.setattr(recorder, "_Server", server)
     ledger = Ledger(tmp_path / "l.jsonl", "s", "w")
     with httpx.Client() as client, pytest.raises(OSError, match="taken"):
-        recorder.bound(49990, ledger, client)
+        recorder.bound(25990, ledger, client)

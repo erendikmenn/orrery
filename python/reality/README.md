@@ -32,17 +32,16 @@ uv run --directory python --locked orrery-reality leak-scan   # real run ids in 
 ```
 
 `scripts/reality.sh` builds the server, starts compose project `orrery-w8` on ports
-49000-49999, and removes its containers and volumes on exit. The campaign guard is
+25000-25999, and removes its containers and volumes on exit. The campaign guard is
 not used: it accepts only `orrery-campaign-*` names on ports 30000-39999. The stack
 module enforces the project name and port range itself. Needs Docker, and on PATH the
 `claude` CLI signed in to a subscription and the `codex` CLI signed in to a ChatGPT plan.
 Each run's record, and `capture.json` in a campaign, names the version it used.
 
-The range lies inside Linux's ephemeral ports (32768-60999), so a client's source port can
-take one of them. `recorder.py` then binds the next port and `stack.wait_free` waits up to
-90 s, which `corpus prove` needed once. That the wait also covers a Docker publish was not
-tested, and the base branch moved its own campaign ports below 32768 for this reason.
-This workflow's range is given to it, so it stays until whoever owns the range moves it.
+The range lies below Linux's ephemeral ports (32768-60999), so a client's source port
+cannot take one of them, which the former 49000-49999 allowed and `corpus prove` once met.
+`recorder.py` still binds the next port when one is taken, and `stack.wait_free` still
+waits up to 90 s for a port a stack of ours is giving up.
 
 ## Guards
 
@@ -87,7 +86,7 @@ wrong id. OpenRouter and API-key paths are not used here.
 ## Chat bridge
 
 Orrery's LLM proxy speaks only OpenAI-compatible HTTP and the CLIs speak none.
-`bridge.py` is a test-only `POST /v1/chat/completions` on `127.0.0.1:49600` that
+`bridge.py` is a test-only `POST /v1/chat/completions` on `127.0.0.1:25600` that
 answers each request with one guarded CLI run: the same drivers, guards and ledger
 as any other run, in a fresh sandbox. Claude gets no tools there. Codex has no such switch,
 only its read-only sandbox, so a bridged Codex run can run shell commands and read the
