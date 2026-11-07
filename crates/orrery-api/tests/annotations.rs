@@ -726,6 +726,94 @@ async fn deleted_project_items_are_hidden_and_submission_has_no_feedback_side_ef
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn progress_and_the_sdk_size_omit_the_items_of_a_deleted_project() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let mut runs = Vec::new();
+    for _ in 0..4 {
+        runs.push(run(&f, &router, "counted-away").await);
+    }
+    let kept = run(&f, &router, "counted-kept").await;
+    config(&f, &router, "quality").await;
+    config(&f, &router, "notes").await;
+    let id = queue(&f, &router, "counted").await;
+    let base = format!("/api/v1/annotation-queues/{id}");
+    let mut items = Vec::new();
+    for target in runs.iter().chain([&kept]) {
+        let added = call(
+            &f,
+            &router,
+            Method::POST,
+            &format!("{base}/items"),
+            Some(&json!({"items":[{"target_kind":"run","run_id":target["id"]}]})),
+            StatusCode::CREATED,
+        )
+        .await;
+        items.push(added["items"][0]["id"].as_str().unwrap().to_owned());
+    }
+    let review = json!({"status":"completed","scores":[{"key":"quality","score":1}]});
+    for (item, body) in [
+        (&items[0], &review),
+        (&items[1], &json!({"status":"skipped"})),
+    ] {
+        call(
+            &f,
+            &router,
+            Method::POST,
+            &format!("{base}/items/{item}/submit"),
+            Some(body),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    // Reserves the oldest pending item, one of the project to be deleted.
+    let next = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{base}/items/next"),
+        Some(&json!({})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(next["id"].as_str().unwrap(), items[2]);
+    let size = format!("/langsmith/annotation-queues/{id}/size");
+    let read = call(&f, &router, Method::GET, &base, None, StatusCode::OK).await;
+    assert_eq!(
+        read["item_counts"],
+        json!({"pending":3,"completed":1,"skipped":1,"reserved":1})
+    );
+    assert_eq!(
+        call(&f, &router, Method::GET, &size, None, StatusCode::OK).await,
+        json!({"size":3})
+    );
+
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!(
+            "/api/v1/projects/{}",
+            runs[0]["project_id"].as_str().unwrap()
+        ),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let read = call(&f, &router, Method::GET, &base, None, StatusCode::OK).await;
+    assert_eq!(
+        read["item_counts"],
+        json!({"pending":1,"completed":0,"skipped":0,"reserved":0})
+    );
+    assert_eq!(
+        call(&f, &router, Method::GET, &size, None, StatusCode::OK).await,
+        json!({"size":1})
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn copies_require_opt_in_and_interrupted_submissions_retry_once() {
     let f = Fixture::new().await;
     let router = f.router();
