@@ -1406,6 +1406,11 @@ Canonical payload representation follows
 [ADR 0024](adr/0024-lossless-json-number-tokens.md): structural JSON normalization
 preserves every valid numeric token. Mapping version 2 uses this policy;
 historical version 1 replay retains its original number conversion.
+[ADR 0032](adr/0032-number-fidelity-by-store.md) states the rule by store:
+customer JSON held as text keeps its tokens on every read, an OTLP double is
+its shortest round-trip text, a reported OTLP cost keeps its source number
+from mapping 6, jsonb holds nearest binary64 values, and derived text is
+lexical.
 
 ## 9. Job queue, rate limiting and fairness
 

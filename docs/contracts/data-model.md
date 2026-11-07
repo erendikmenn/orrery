@@ -237,9 +237,14 @@ queries), **D** = `trace_runs` (trace and run detail).
   integers past UInt64 are rounded), and a number whose nearest value is not
   finite, such as `1e400`, refuses the write or filter, naming the field.
   Filters convert their numbers the same way, so a filter can miss a row
-  written by the earlier conversion, which may hold a neighbouring value.
-  Postgres `numeric` would expand exponents to digits or reject them. See
-  [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
+  written before ADR 0032, which may hold a neighbouring value. Postgres
+  `numeric` would expand exponents to digits or reject them. See
+  [ADR 0024](../adr/0024-lossless-json-number-tokens.md) and
+  [ADR 0032](../adr/0032-number-fidelity-by-store.md).
+- Text derived from a token is lexical. The `metadata` map holds the compact
+  JSON of non-string values and feedback stats group `value` by stored text,
+  so `1e-6`, `1e-06` and `0.000001` are different metadata values and
+  different labels. Only the feedback value filter compares numbers by value.
 - In the source lists above, "first present" and "the first of" pass over a
   source whose value is `null` or an empty string: it counts as absent.
 - The raw OTel attribute map is always kept in `attributes`, whatever the

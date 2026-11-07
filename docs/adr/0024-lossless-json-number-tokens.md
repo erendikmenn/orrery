@@ -1,6 +1,6 @@
 # 0024. Preserve JSON number tokens in canonical payloads
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0032](0032-number-fidelity-by-store.md)
 - **Date:** 2026-10-29
 
 ## Context

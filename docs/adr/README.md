@@ -36,7 +36,7 @@ current design as a whole is described in
 
 | [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted |
 
-| [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted |
+| [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted; amended by [0032](0032-number-fidelity-by-store.md) |
 | [0025](0025-run-identity-and-trace-forest.md) | Select conflicting identities and render deterministic trace forests | Accepted |
 | [0026](0026-domain-time-authority.md) | Separate time authority, eligibility and scheduling latency | Accepted |
 
@@ -46,6 +46,7 @@ current design as a whole is described in
 | [0029](0029-attachment-url-origin-outside-local-mode.md) | Attachment URL origins outside local mode | Accepted |
 | [0030](0030-late-work-around-deleted-dependencies.md) | Late work around deleted dependencies | Accepted |
 | [0031](0031-traces-without-a-root.md) | Traces without a root | Accepted |
+| [0032](0032-number-fidelity-by-store.md) | Number fidelity by store | Accepted; amends 0024 |
 
 ## Writing a new ADR
 
