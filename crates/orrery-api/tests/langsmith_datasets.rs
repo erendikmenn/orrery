@@ -900,6 +900,19 @@ async fn base_is_the_default_split_and_an_ordinary_name() {
             .await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     };
+    // An update that names no split keeps the example's splits.
+    let unnamed = c
+        .examples(
+            Method::PATCH,
+            &dataset,
+            Body64::new()
+                .json(&both.to_string(), &json!({}))
+                .json(&format!("{both}.inputs"), &json!({"q": 1})),
+        )
+        .await;
+    assert_eq!(unnamed.status, StatusCode::OK, "{}", unnamed.body);
+    assert_eq!(splits_of(both).await, json!(["train", "base"]));
+
     // An empty `split` leaves the example in `base`, over the metadata too.
     update(
         both,

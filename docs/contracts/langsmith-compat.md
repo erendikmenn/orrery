@@ -896,8 +896,9 @@ platform endpoints:
   (`schemas.py › UpsertExamplesResponse`). One request is one new dataset
   version. `use_source_run_io: true` copies the source run's inputs and
   outputs server side; `split` is a string or a list, stored as the example's
-  splits and returned in `metadata.dataset_split`. A write that names none is
-  in the default split `base`, which is also a valid name
+  splits and returned in `metadata.dataset_split`. A create that names none is
+  in the default split `base`, which is also a valid name, and an update that
+  names none keeps the example's splits
   ([data-model.md 11](data-model.md#11-datasets-examples-and-experiments)).
 
   **Creating an example whose id exists.** Example ids are unique per
