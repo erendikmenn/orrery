@@ -528,10 +528,15 @@ of the all-rooted workload, and the traces query at 198.0 ms and 152.9 ms.
 
 - **The gate passed, so no stored trace index.** The proposed budget was a rooted
   traces query within twice the Threads row (337 ms) and an all-rootless one
-  within twice the Stats row (768 ms). The worst p50 measured were 198.0 ms and
-  144.7 ms, on a slower machine than those rows.
-- **The traces query does not grow with rootless traces**: it reads a page's
-  traces whole, not the range's.
+  within twice the Stats row (768 ms). The worst traces-query p50 in the table
+  are the error filter's 225.9 ms all rooted and 242.5 ms at 10 % rootless, and
+  the rootless filter's 156.2 ms all rootless, on a slower machine than those
+  rows. The list rows alone read at most 198.0 ms (the earlier run above) and
+  144.7 ms.
+- **The unfiltered traces query does not grow with rootless traces**: it reads a
+  page's traces whole, not the range's. A query for rootless traces does: it
+  merges the range to find traces without a root row, then reads them, so it
+  went from 47.4 ms with none to 170.5 ms at 10 %.
 - **Threads pay for finding rootless turns.** On the all-rooted workload, in two
   runs back to back, skipping that read took Threads from 292.6 ms to 207.9 ms,
   and left project stats within noise (942.4 ms against 991.0 ms). At 10 %
@@ -540,6 +545,26 @@ of the all-rooted workload, and the traces query at 198.0 ms and 152.9 ms.
 - **Run queries.** The SQL of `/runs/query` did not change. No controlled
   before-and-after was measured: the root-runs list read 243.3, 204.6 and
   189.5 ms in three all-rooted runs of this build.
+
+A rerun after the review fixes of the same day, which order a thread's turns by
+`UUIDToNum`, keep id lists within one ClickHouse parameter and read a trace with
+two rows of one run, added thread detail, which the gate had not measured. Same
+workload and settings, load average 15 to 23:
+
+| Query, p50 / p99 ms | All rooted | 10 % rootless | All rootless |
+| --- | --- | --- | --- |
+| Traces query: last 24 h, newest 50 | 156.6 / 202.8 | 142.6 / 230.0 | 184.0 / 290.3 |
+| Traces query, second page | 152.3 / 163.2 | 155.5 / 195.6 | 162.6 / 229.3 |
+| Traces query: rootless traces, last 24 h, newest 50 | 39.1 / 44.0 | 190.4 / 240.4 | 184.7 / 215.8 |
+| Traces query: holding an error run, last 7 days, newest 50 | 235.2 / 262.4 | 322.8 / 366.8 | 76.7 / 115.1 |
+| Project stats: 7 days in 1 h buckets | 1,262.4 / 1,527.6 | 2,864.1 / 2,959.3 | 1,396.1 / 1,777.7 |
+| Threads: last 24 h, most recent 50 | 338.7 / 408.7 | 799.1 / 840.0 | 610.1 / 743.5 |
+| Thread detail: the most recent thread | 411.2 / 437.1 | 682.9 / 717.7 | 620.5 / 722.3 |
+
+Every traces-query p50 stays inside the budget, the error filter at 10 % rootless
+by 14 ms on a busier machine. Thread detail has no budget. The workload's threads
+average 16 turns, so that row says nothing of a long thread, and its 2,000 short
+thread ids fit one parameter, so no list here splits across queries.
 
 ## Cost computation at ingest
 
