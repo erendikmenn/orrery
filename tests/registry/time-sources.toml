@@ -280,12 +280,12 @@ controls = "250 ms archive-group flush timer; UUIDv7 segment key; monotonic writ
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. ArchiveConfig.flush_interval is exposed; shutdown forces a flush. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
   { function = "default", line = 83, code = "flush_interval: Duration::from_millis(250)," },
-  { function = "collect", line = 319, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
-  { function = "collect", line = 341, code = "() = tokio::time::sleep_until(deadline) => break," },
-  { function = "write_segment", line = 436, code = "let started = Instant::now();" },
-  { function = "write_segment", line = 441, code = "Uuid::now_v7()," },
-  { function = "write_segment", line = 465, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "write_segment", line = 487, code = "elapsed_ms = started.elapsed().as_millis()," },
+  { function = "collect", line = 328, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
+  { function = "collect", line = 350, code = "() = tokio::time::sleep_until(deadline) => break," },
+  { function = "write_segment", line = 445, code = "let started = Instant::now();" },
+  { function = "write_segment", line = 450, code = "Uuid::now_v7()," },
+  { function = "write_segment", line = 474, code = ".observe(started.elapsed().as_secs_f64());" },
+  { function = "write_segment", line = 496, code = "elapsed_ms = started.elapsed().as_millis()," },
 ]
 
 [[source]]
@@ -555,14 +555,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 426, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 427, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 468, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 483, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 500, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 512, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 544, code = "RequestId::new_v7()," },
-  { function = "create", line = 558, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 429, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 430, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 471, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 486, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 503, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 515, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 547, code = "RequestId::new_v7()," },
+  { function = "create", line = 561, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
