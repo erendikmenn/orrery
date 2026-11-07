@@ -285,6 +285,26 @@ mod tests {
     }
 
     #[test]
+    fn a_token_may_fill_the_length_limit_but_not_pass_it() {
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let key = attachment_key(scope.workspace_id());
+        let signer = signer(1);
+        // The content type is the one part of the length a test chooses.
+        let token = (0..MAX_TOKEN_LEN)
+            .map(|n| signer.sign(&scope, &key, &"x".repeat(n), NOW + 60))
+            .find(|token| token.len() == MAX_TOKEN_LEN)
+            .unwrap();
+        assert_eq!(signer.verify(&token, NOW).unwrap().key, key);
+        // One more character is too long before anything is decoded: the
+        // signature would otherwise be what refuses it.
+        let longer = format!("{token}A");
+        assert_eq!(
+            signer.verify(&longer, NOW).unwrap_err().reason,
+            TokenRejection::Malformed
+        );
+    }
+
+    #[test]
     fn only_attachments_of_the_signed_workspace_are_authorized() {
         let scope = WorkspaceScope::new(WorkspaceId::new_v7());
         let signer = signer(1);
