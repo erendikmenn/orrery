@@ -164,12 +164,19 @@ particular.
 - **Table markup.** `DataTable` (`ui/src/design/data-table.tsx`) uses `div`s with the
   roles `table`, `rowgroup`, `row`, `columnheader` and `cell`, and only the rows in view
   exist. It is not a `<table>`, because virtualized rows sit at absolute positions, and
-  Chromium then spends 52 ms of style work per frame of fast scrolling on `<tr>`
-  elements against 4 ms on `div`s. Measured in headless Chromium on an arm64 server
-  under load, at 100,000 rows, 1360 px and 390 px: 40 rows in the DOM; 120 px per frame
-  scrolls at 16.7 ms a frame with none dropped; 4,000 px per frame, like dragging the
-  scrollbar, at 16.7 ms p50 and 33 ms p95. Appending a page at that size costs 50 to
-  100 ms, because the row model is rebuilt.
+  in one Chromium profile `<tr>` elements laid out that way cost about ten times the
+  style work per frame of fast scrolling, 52 ms against 4 ms on `div`s. That profile's
+  log was not kept.
+
+  The figures here are indicative, not a guarantee. They come from a throwaway harness
+  that is not in this repository, and no test guards them. It renders `DataTable` alone,
+  not the Traces page with its query, with 100,000 rows preloaded, in headless Chromium
+  on a shared arm64 server, at 1360 px and 390 px. At a load average of 9 to 13, over
+  three runs: 40 or 41 rows in the DOM; 120 px per frame scrolls at 16.7 ms p50, with at
+  most 1 of 598 frames over 33 ms; 4,000 px per frame, like dragging the scrollbar, at
+  16.7 ms p50 and 33 ms p95; and appending a page costs 42 to 96 ms, because the row
+  model is rebuilt. An earlier run at a load average of 22 had 8 of 598 frames over
+  33 ms, a p95 of 50 ms when scrolling fast, and appends of 83 to 180 ms.
 - **Traces grid.** `minmax(180px, 2fr) 90px 100px 90px 80px 80px`, minimum width
   640 px.
 - **Steps grid.** `210px minmax(0, 1fr) 64px`, minimum width 540 px. Indent 16 px

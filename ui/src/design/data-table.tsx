@@ -1,6 +1,6 @@
-// Divs with table roles, not <table>: rows sit at absolute positions, and in Chromium
-// <tr> elements laid out that way cost 52 ms of style work per frame of fast scrolling,
-// against 4 ms for these. docs/ui.md section 2.5.
+// Divs with table roles, not <table>: rows sit at absolute positions, and in one Chromium
+// profile <tr> elements laid out that way cost about ten times the style work per frame
+// of fast scrolling. docs/ui.md section 2.5.
 // oxlint-disable jsx-a11y/prefer-tag-over-role
 import { type RowData, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
