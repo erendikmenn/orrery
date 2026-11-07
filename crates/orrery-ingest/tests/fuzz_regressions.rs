@@ -12,19 +12,29 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::stream;
+use orrery_blob::BlobStore;
+use orrery_core::ids::{RequestId, WorkspaceId, WorkspaceScope};
+use orrery_ingest::IngestError;
+use orrery_ingest::budget::MemoryBudget;
 use orrery_ingest::json;
 use orrery_ingest::langsmith::batch::parse_single;
 use orrery_ingest::langsmith::fields::normalize as normalize_op;
 use orrery_ingest::langsmith::identity::draft;
+use orrery_ingest::langsmith::multipart::{AttachmentSink, PartLimits, read_multipart};
 use orrery_ingest::langsmith::op::{OpKind, RunOp};
 use orrery_ingest::otlp::normalize::normalize as normalize_spans;
-use orrery_ingest::otlp::proto::ExportTraceServiceRequest;
+use orrery_ingest::otlp::proto::{
+    AnyValue, ExportTraceServiceRequest, KeyValue, ResourceSpans, ScopeSpans, Span, Value as Any,
+};
 use orrery_ingest::otlp::shape::proto_shape;
 use orrery_ingest::shape::{
-    JSON_VALUE_BYTES, LANGSMITH_JSON_TEXT_COPIES, OTLP_JSON_TEXT_COPIES, OTLP_JSON_VALUE_BYTES,
-    Shape, decoding_bytes, json_shape, repaired_bytes,
+    JSON_VALUE_BYTES, LANGSMITH_JSON_TEXT_COPIES, OPERATION_BYTES, OTLP_JSON_TEXT_COPIES,
+    OTLP_JSON_VALUE_BYTES, OTLP_MESSAGE_BYTES, PROTOBUF_TEXT_COPIES, Shape, decoding_bytes,
+    json_shape, repaired_bytes,
 };
 use prost::Message as _;
 
@@ -80,15 +90,26 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+/// Starts a measurement on this thread: the bytes live now.
+fn mark() -> usize {
+    let start = LIVE.get();
+    PEAK.set(start);
+    start
+}
+
+/// The most bytes held at once on this thread since `start`.
+fn peak_since(start: usize) -> usize {
+    PEAK.get().saturating_sub(start)
+}
+
 /// The most bytes `work` held at once on this thread, what it returned
 /// included.
 fn peak_during<T>(work: impl FnOnce() -> T) -> usize {
-    let start = LIVE.get();
-    PEAK.set(start);
+    let start = mark();
     let kept = work();
-    let peak = PEAK.get();
+    let peak = peak_since(start);
     drop(kept);
-    peak.saturating_sub(start)
+    peak
 }
 
 /// What a request takes whatever its body (an error's box, an empty
@@ -210,4 +231,137 @@ fn prescan_bounds_reservations_cover_objects() {
         let body = format!(r#"{{"resourceSpans":[{{"resource":{{"attributes":[{objects}]}}}}]}}"#);
         assert_otlp_json_within_its_reservation(body.as_bytes());
     }
+}
+
+/// Text just past a power of two, as in the `prescan_bounds` fuzz target,
+/// repeated from `unit`.
+fn large_text(unit: &[u8]) -> Vec<u8> {
+    unit.repeat((2 * 1024 * 1024 + 64) / unit.len() + 1)
+}
+
+/// An OTLP request with one span whose attribute holds `text`: what it
+/// reserves covers what decoding and normalizing it builds.
+fn assert_otlp_proto_within_its_reservation(text: &[u8]) {
+    let span = Span {
+        trace_id: Bytes::from_static(&[1; 16]),
+        span_id: Bytes::from_static(&[1; 8]),
+        name: Bytes::from_static(b"s"),
+        start_time_unix_nano: 1_793_000_000_000_000_000,
+        attributes: vec![KeyValue {
+            key: Bytes::from_static(b"input.value"),
+            value: Some(AnyValue {
+                value: Some(Any::StringValue(Bytes::copy_from_slice(text))),
+            }),
+        }],
+        ..Span::default()
+    };
+    let body = ExportTraceServiceRequest {
+        resource_spans: vec![ResourceSpans {
+            resource: None,
+            scope_spans: vec![ScopeSpans {
+                scope: None,
+                spans: vec![span],
+            }],
+        }],
+    }
+    .encode_to_vec();
+    let shape = proto_shape(&body);
+    let bytes = Bytes::copy_from_slice(&body);
+    let built = peak_during(|| {
+        ExportTraceServiceRequest::decode(bytes)
+            .ok()
+            .map(|request| normalize_spans(&request))
+    });
+    let reserved = decoding_bytes(repaired_bytes(&body), PROTOBUF_TEXT_COPIES, usize::MAX / 8)
+        + shape.memory(OTLP_MESSAGE_BYTES);
+    assert!(
+        built + body.len() <= reserved + FIXED_BYTES,
+        "built {built} of {reserved} for a body of {}: {shape:?}",
+        body.len(),
+    );
+}
+
+/// A multipart request whose main part holds `text`: what it reserves as it
+/// is read covers what reading and decoding it builds.
+async fn assert_multipart_within_its_reservation(text: &[u8]) {
+    const RUN: &str = "01a17e76-9c64-738e-9cc4-e33934b7a2de";
+    let head = format!(r#"{{"id":"{RUN}","start_time":"2026-10-27T17:44:24Z","inputs":{{"t":""#);
+    let part = [head.as_bytes(), text, br#""}}"#].concat();
+    let envelope = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"post.{RUN}\"\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        part.len()
+    );
+    let body = Bytes::from([envelope.as_bytes(), &part, b"\r\n--b--\r\n"].concat());
+    drop(part);
+    let blob = BlobStore::in_memory();
+    let sink = AttachmentSink {
+        blob: &blob,
+        scope: WorkspaceScope::new(WorkspaceId::from_uuid(uuid::Uuid::nil())),
+        request_id: RequestId::from_uuid(uuid::Uuid::nil()),
+        limit: 1024 * 1024,
+    };
+    let budget = MemoryBudget::new(1024 * 1024 * 1024, Duration::ZERO);
+    let mut reservation = budget.reservation();
+    let chunks: Vec<Result<Bytes, IngestError>> = (0..body.len())
+        .step_by(64 * 1024)
+        .map(|at| Ok(body.slice(at..body.len().min(at + 64 * 1024))))
+        .collect();
+    let limits = PartLimits {
+        max_operations: 8,
+        max_parts: 64,
+        max_decoded: usize::MAX / 8,
+    };
+    let start = mark();
+    let request = read_multipart(
+        stream::iter(chunks),
+        "b",
+        &sink,
+        limits,
+        &mut reservation,
+        0,
+    )
+    .await
+    .unwrap();
+    let mut kept = Vec::new();
+    for op in request.ops {
+        let run = RunOp::decode(op.kind, op.main.unwrap(), None, false).unwrap();
+        let (head, fields) = normalize_op(run);
+        let placed = draft(&head);
+        kept.push((head, fields, placed));
+    }
+    assert_eq!(kept.len(), 1);
+    let built = peak_since(start);
+    let reserved = reservation.reserved();
+    assert!(
+        built <= reserved + OPERATION_BYTES,
+        "built {built} of {reserved} reserved for a body of {}",
+        body.len(),
+    );
+}
+
+/// Large valid text with a stray byte at each end: the replacements outgrew
+/// the buffer `String::from_utf8_lossy` started from, which doubled, so two
+/// bytes took another copy of the text.
+#[tokio::test(flavor = "current_thread")]
+async fn prescan_bounds_reservations_cover_text_that_repair_outgrows() {
+    let (mut otlp, mut multipart) = (0, 0);
+    for input in inputs("prescan_bounds_large_text") {
+        // The target's first byte selects the path, the rest is the unit
+        // its large text repeats.
+        let text = large_text(&input[1..]);
+        assert_ne!(json::repair(&text).as_bytes(), text, "needs a repair");
+        match input[0] % 10 {
+            9 => {
+                otlp += 1;
+                assert_otlp_proto_within_its_reservation(&text);
+            }
+            4 => {
+                multipart += 1;
+                assert_multipart_within_its_reservation(&text).await;
+            }
+            other => panic!("no path {other}"),
+        }
+    }
+    assert!(otlp > 0 && multipart > 0);
 }

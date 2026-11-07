@@ -19,6 +19,8 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
+use crate::shape::repaired_bytes;
+
 /// The escape that replaces an unpaired surrogate escape (same length).
 const REPLACEMENT_ESCAPE: &[u8; 6] = b"\\uFFFD";
 
@@ -31,13 +33,32 @@ pub use orrery_core::json::ParseError as JsonError;
 /// `\uFFFD`. Borrows when nothing needs repair.
 pub fn repair(bytes: &[u8]) -> Cow<'_, str> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    match String::from_utf8_lossy(bytes) {
+    match lossy(bytes) {
         Cow::Borrowed(text) => fix_lone_surrogates(text),
         Cow::Owned(text) => match fix_lone_surrogates(&text) {
             Cow::Borrowed(_) => Cow::Owned(text),
             Cow::Owned(fixed) => Cow::Owned(fixed),
         },
     }
+}
+
+/// `bytes` as text, with invalid sequences replaced by U+FFFD: what
+/// `String::from_utf8_lossy` returns, in a buffer of exactly its length.
+/// That one starts at the length of `bytes` and doubles when a replacement
+/// outgrows it, so two stray bytes in a large body would cost another copy
+/// of its text, beyond what a request reserves ([`crate::shape`]).
+pub fn lossy(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Cow::Borrowed(text);
+    }
+    let mut text = String::with_capacity(repaired_bytes(bytes));
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    Cow::Owned(text)
 }
 
 /// Parses one JSON value leniently: [`repair`], then a strict parse of
@@ -241,6 +262,28 @@ mod tests {
         let value = parse(br#"{"t":"x\u0000y"}"#).unwrap();
         assert_eq!(value["t"], "x\u{0}y");
         assert_eq!(canonical(&value), r#"{"t":"x\u0000y"}"#);
+    }
+
+    #[test]
+    fn lossy_text_is_the_standard_one_in_a_buffer_of_its_length() {
+        let large = [b"\xA9", "é".repeat(1_000).as_bytes(), b"\xC3"].concat();
+        for bytes in [
+            &b""[..],
+            b"plain",
+            "é€😀".as_bytes(),
+            b"\xFF",
+            b"\xFF\xFF\xFF",
+            b"a\xF0\x9F\x98b",
+            b"\xE2\x82",
+            &large,
+        ] {
+            assert_eq!(lossy(bytes), String::from_utf8_lossy(bytes), "{bytes:?}");
+        }
+        assert!(matches!(lossy(b"plain"), Cow::Borrowed("plain")));
+        let Cow::Owned(text) = lossy(&large) else {
+            panic!("this input needs a repair");
+        };
+        assert_eq!(text.capacity(), text.len());
     }
 
     #[test]
