@@ -3,7 +3,7 @@ schema_version = 1
 # Implementation inventory at f47b651, with existing anchors refreshed after milestone 2b.
 # Later clock additions are not yet inventoried; associations are not test coverage.
 # Every site is file:function plus a literal source line. <module> denotes constants/SQL DDL.
-# No process-wide test clock or paused Tokio test-util feature is currently available.
+# No process-wide test clock is available; some tests of one timer run on Tokio's paused clock (test-util, dev-only).
 
 [[source]]
 id = "crates/orrery-api/src/attachments.rs"
@@ -697,7 +697,7 @@ id = "crates/orrery-llm/src/connector.rs"
 file = "crates/orrery-llm/src/connector.rs"
 criterion_ids = ["LLM-006"]
 controls = "One connect timeout bounds DNS and connection establishment."
-test_control = "Connector constructor accepts timeout; test resolver/endpoint can stall; real Tokio timer, no current paused-time support."
+test_control = "Connector constructor accepts timeout; test resolver/endpoint can stall; real Tokio timer, which the stalled-handshake test runs on the paused clock."
 sites = [
   { function = "<module>", line = 87, code = "connect_timeout: Duration," },
   { function = "new", line = 95, code = "connect_timeout: Duration," },
@@ -1321,7 +1321,7 @@ id = "crates/orrery-storage/src/ch/writer.rs"
 file = "crates/orrery-storage/src/ch/writer.rs"
 criterion_ids = ["OPS-016", "OFF-013"]
 controls = "Group flush250ms; insert send/end20s; entire retry deadline30s with100ms exponential delay; monotonic write duration metrics."
-test_control = "WriterConfig exposes flush/insert/write durations and retries; shutdown flushes immediately. Retry deadline uses Tokio, metrics std Instant; no enabled virtual-time feature."
+test_control = "WriterConfig exposes flush/insert/write durations and retries; shutdown flushes immediately. Retry deadline uses Tokio, metrics std Instant; no virtual time in these tests."
 sites = [
   { function = "<module>", line = 65, code = "pub insert_timeout: Duration," },
   { function = "default", line = 79, code = "flush_interval: Duration::from_millis(250)," },
