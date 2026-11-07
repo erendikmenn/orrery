@@ -304,4 +304,12 @@ mod tests {
             prop_assert_eq!(Timestamp::parse(&t.to_string()), Ok(t));
         }
     }
+
+    #[test]
+    fn debug_names_the_instant() {
+        assert_eq!(
+            format!("{:?}", Timestamp::from_micros(1_793_123_064_932_410)),
+            "Timestamp(2026-10-27T17:44:24.932410Z)"
+        );
+    }
 }
