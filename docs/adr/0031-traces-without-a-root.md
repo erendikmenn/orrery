@@ -52,7 +52,8 @@ trace, and orrery has no trace entity to hold them.
 - `POST /traces/query` is a new heavy read, and project stats and threads pay for
   finding rootless traces. Whether a trace has a root is known only over all of
   it, so a page reads whole traces until no other can reach it, and a project
-  with no rootless traces pays one more scan. Run queries do not change.
+  with no rootless traces pays one more scan. Run queries do not change. The
+  cost is [measured](../benchmarks.md#traces-without-a-root-2026-11-07).
 - A root's arrival can change a trace's head, and with it its project, start
   time, stats bucket and position in a page. A turn can appear or vanish then,
   if a producer sets the thread id on only one side.

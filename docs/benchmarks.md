@@ -505,6 +505,42 @@ queries (stats 276 and 242 ms p50); the second is shown.
   an in-ClickHouse replay from `run_events`), are the next steps; both
   change the physical schema beyond an added column.
 
+### Traces without a root (2026-11-07)
+
+The workload above with `ORRERY_BENCH_ROOTLESS_PERCENT` of its traces delivered
+without their root runs ([data model 5.7](contracts/data-model.md#57-traces-without-a-root)),
+measured to gate [ADR 0031](adr/0031-traces-without-a-root.md). AWS arm64 server,
+16 vCPU, shared with other jobs (load average 5 to 17), 1,000,000 events, 20
+iterations each after one warm-up, 20 s settle.
+
+| Query, p50 / p99 ms | All rooted | 10 % rootless | All rootless |
+| --- | --- | --- | --- |
+| Traces query: last 24 h, newest 50 | 152.9 / 160.7 | 138.1 / 149.6 | 144.7 / 162.5 |
+| Traces query, second page | 150.3 / 160.9 | 133.3 / 139.4 | 134.4 / 139.4 |
+| Traces query: rootless traces, last 24 h, newest 50 | 47.4 / 51.0 | 170.5 / 177.4 | 156.2 / 177.6 |
+| Traces query: holding an error run, last 7 days, newest 50 | 225.9 / 240.4 | 242.5 / 250.5 | 71.1 / 82.5 |
+| Project stats: 7 days in 1 h buckets | 942.4 / 1,078.0 | 2,260.9 / 2,677.3 | 1,054.1 / 1,249.6 |
+| Threads: last 24 h, most recent 50 | 292.6 / 310.3 | 926.7 / 997.3 | 486.0 / 526.2 |
+
+These numbers do not compare with the 2026-10-28 tables, and only loosely with
+each other: the same build read project stats at 2,142 ms and 942 ms in two runs
+of the all-rooted workload, and the traces query at 198.0 ms and 152.9 ms.
+
+- **The gate passed, so no stored trace index.** The proposed budget was a rooted
+  traces query within twice the Threads row (337 ms) and an all-rootless one
+  within twice the Stats row (768 ms). The worst p50 measured were 198.0 ms and
+  144.7 ms, on a slower machine than those rows.
+- **The traces query does not grow with rootless traces**: it reads a page's
+  traces whole, not the range's.
+- **Threads pay for finding rootless turns.** On the all-rooted workload, in two
+  runs back to back, skipping that read took Threads from 292.6 ms to 207.9 ms,
+  and left project stats within noise (942.4 ms against 991.0 ms). At 10 %
+  rootless Threads take about three times as long as all rooted, since every
+  thread with a rootless turn is read by name.
+- **Run queries.** The SQL of `/runs/query` did not change. No controlled
+  before-and-after was measured: the root-runs list read 243.3, 204.6 and
+  189.5 ms in three all-rooted runs of this build.
+
 ## Cost computation at ingest
 
 ### How to run
