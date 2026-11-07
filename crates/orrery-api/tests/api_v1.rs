@@ -1821,6 +1821,39 @@ async fn a_live_run_keeps_a_trace_entry_when_its_heads_project_is_deleted() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_failed_rootless_trace_counts_in_its_stats_bucket() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let key = Some(f.key.as_str());
+    let (root, llm) = (RunId::new_v7(), RunId::new_v7());
+    let model = orphan("bucketed", llm, root, support::ago(600), "llm");
+    f.ingest_batch(
+        &router,
+        &json!({"post": [support::ended(model, 100, &json!({}), Some("boom"))]}),
+    )
+    .await;
+    let project = project_id(&f, "bucketed").await;
+    let window = format!(
+        "from={}&to={}",
+        support::ago(3_600).to_rfc3339().replace('+', "%2B"),
+        support::ago(-60).to_rfc3339().replace('+', "%2B"),
+    );
+    let uri = format!("/api/v1/projects/{project}/stats?{window}");
+    let stats = send(&router, request(Method::GET, &uri, key, None)).await;
+    assert_eq!(stats.status, StatusCode::OK, "{}", stats.body);
+    let buckets = stats.body["buckets"].as_array().unwrap();
+    let held: Vec<&Value> = buckets
+        .iter()
+        .filter(|b| b["rootless_trace_count"] != 0)
+        .collect();
+    assert_eq!(held.len(), 1, "{}", stats.body);
+    assert_eq!(held[0]["rootless_trace_count"], 1);
+    assert_eq!(held[0]["rootless_error_trace_count"], 1);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_killed_trace_counts_as_no_run_and_as_one_rootless_trace() {
     let f = Fixture::new().await;
     let router = f.router();

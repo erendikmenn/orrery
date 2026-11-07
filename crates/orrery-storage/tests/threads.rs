@@ -1452,3 +1452,58 @@ async fn a_page_of_threads_reads_on_past_threads_read_by_name() {
     assert_eq!(names, ["x1", "x2", "y", "z"]);
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_rootless_turn_with_two_failed_runs_counts_once() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let head = RunId::new_v7();
+    store(
+        &db,
+        scope,
+        vec![
+            span(
+                scope,
+                trace,
+                head,
+                Some(RunId::new_v7()),
+                10,
+                Some("t"),
+                failed(),
+            ),
+            span(
+                scope,
+                trace,
+                RunId::new_v7(),
+                Some(head),
+                11,
+                Some("t"),
+                failed(),
+            ),
+        ],
+    )
+    .await;
+    let page = db
+        .storage
+        .query_threads(&scope, project(), &wide())
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].rootless_error_turn_count, 1);
+    let detail = db
+        .storage
+        .get_thread(
+            &scope,
+            project(),
+            "t",
+            &ThreadTurnsQuery::default(),
+            at(100),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.thread.rootless_error_turn_count, 1);
+    assert_eq!(detail.rootless_traces[0].error_run_count, 2);
+    db.drop().await;
+}

@@ -14,9 +14,10 @@ mod common;
 
 use common::{TestDb, at, event, identity, project, scope};
 use orrery_core::dotted_order::DottedOrder;
+use orrery_core::feedback::{NewFeedback, Score};
 use orrery_core::filter::RunFilter;
 use orrery_core::ids::{
-    OtelSpanId, OtelTraceId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope,
+    FeedbackId, OtelSpanId, OtelTraceId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope,
 };
 use orrery_core::query::{ChangedRunsQuery, RunQuery, SortDirection, TimeRange};
 use orrery_core::rule::scan_filter;
@@ -1095,6 +1096,210 @@ async fn a_parent_is_remote_only_when_every_top_says_so() {
     assert!(!of(killed).remote_parent);
     assert!(!of(bare).remote_parent);
     assert!(!of(rooted).remote_parent);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_remote_parent_needs_both_flag_bits() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let flagged = |flags: u32| RunFields {
+        attributes: Some(format!("{{\"flags\":{flags}}}")),
+        ..RunFields::default()
+    };
+    let (both, unknown) = (
+        TraceId::from_uuid(Uuid::now_v7()),
+        TraceId::from_uuid(Uuid::now_v7()),
+    );
+    let missing = RunId::new_v7();
+    store(
+        &db,
+        scope,
+        vec![
+            span(
+                scope,
+                both,
+                RunId::new_v7(),
+                Some(missing),
+                1,
+                flagged(0x300),
+            ),
+            // The remote bit means nothing while the known bit is off.
+            span(
+                scope,
+                unknown,
+                RunId::new_v7(),
+                Some(missing),
+                2,
+                flagged(0x200),
+            ),
+        ],
+    )
+    .await;
+    let items = summaries(&db, scope).await;
+    let of = |trace: TraceId| items.iter().find(|t| t.trace_id == trace).unwrap();
+    assert!(of(both).remote_parent);
+    assert!(!of(unknown).remote_parent);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_rootless_traces_facts_cover_every_run() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let (head, retried) = (RunId::new_v7(), RunId::new_v7());
+    let model = |nanos: i64, first_token: i64| RunFields {
+        first_token_time: Some(at(first_token)),
+        cost: CostUsage {
+            total_cost: Some(Usd::from_nanos(nanos)),
+            ..CostUsage::default()
+        },
+        ..llm(4)
+    };
+    let failed = || RunFields {
+        error: Some(Payload::inline("\"boom\"")),
+        ..RunFields::default()
+    };
+    let later = event(
+        identity(scope, trace, retried, at(12)),
+        EventKind::Update,
+        2,
+        at(30),
+        RunFields {
+            outputs: Some(Payload::inline("1")),
+            ..RunFields::default()
+        },
+    );
+    store(
+        &db,
+        scope,
+        vec![
+            span(scope, trace, head, Some(RunId::new_v7()), 10, model(5, 15)),
+            span(scope, trace, RunId::new_v7(), Some(head), 11, model(7, 12)),
+            // An error stays an error run under a later event without one.
+            span(scope, trace, retried, Some(head), 12, failed()),
+            later,
+            span(scope, trace, RunId::new_v7(), Some(head), 13, failed()),
+        ],
+    )
+    .await;
+    let items = summaries(&db, scope).await;
+    assert_eq!(items.len(), 1);
+    let summary = &items[0];
+    assert_eq!(summary.run_count, 4);
+    assert_eq!(summary.error_run_count, 2);
+    assert_eq!(summary.first_token_time, Some(at(12)));
+    assert_eq!(summary.total_tokens, Some(8));
+    assert_eq!(summary.total_cost, Some(Usd::from_nanos(12)));
+    let query = StatsQuery {
+        from: at(0),
+        to: at(120),
+        interval: StatsInterval::OneMinute,
+        root_only: true,
+    };
+    let counts = db
+        .storage
+        .project_rootless_counts(&scope, project(), &query)
+        .await
+        .unwrap();
+    assert_eq!(counts.totals.rootless_trace_count, 1);
+    assert_eq!(counts.totals.rootless_error_trace_count, 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_rooted_trace_reads_its_thread_from_its_root() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let (silent, named) = (
+        TraceId::from_uuid(Uuid::now_v7()),
+        TraceId::from_uuid(Uuid::now_v7()),
+    );
+    let in_thread = |thread: &str| RunFields {
+        thread_id: Some(thread.to_owned()),
+        ..RunFields::default()
+    };
+    let (silent_root, named_root) = (
+        RunId::from_uuid(silent.as_uuid()),
+        RunId::from_uuid(named.as_uuid()),
+    );
+    store(
+        &db,
+        scope,
+        vec![
+            span(scope, silent, silent_root, None, 10, RunFields::default()),
+            span(
+                scope,
+                silent,
+                RunId::new_v7(),
+                Some(silent_root),
+                11,
+                in_thread("child"),
+            ),
+            span(scope, named, named_root, None, 20, in_thread("root")),
+            // Started before its root, so the first run with an id.
+            span(
+                scope,
+                named,
+                RunId::new_v7(),
+                Some(named_root),
+                19,
+                in_thread("child"),
+            ),
+        ],
+    )
+    .await;
+    let items = summaries(&db, scope).await;
+    let of = |trace: TraceId| items.iter().find(|t| t.trace_id == trace).unwrap();
+    assert_eq!(of(silent).thread_id, None);
+    assert_eq!(of(named).thread_id.as_deref(), Some("root"));
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_trace_summary_holds_the_feedback_of_its_head() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let (head, child) = (RunId::new_v7(), RunId::new_v7());
+    store(
+        &db,
+        scope,
+        vec![
+            span(
+                scope,
+                trace,
+                head,
+                Some(RunId::new_v7()),
+                10,
+                RunFields::default(),
+            ),
+            span(scope, trace, child, Some(head), 11, RunFields::default()),
+        ],
+    )
+    .await;
+    let scored = |run: RunId, key: &str| {
+        let mut feedback = NewFeedback::new(FeedbackId::new_v7(), key);
+        feedback.run_id = Some(run);
+        feedback.score = Some(Score::Bool(true));
+        feedback
+    };
+    db.storage
+        .create_feedback(
+            &scope,
+            vec![scored(head, "on head"), scored(child, "on child")],
+        )
+        .await
+        .unwrap();
+    let items = summaries(&db, scope).await;
+    let keys: Vec<&str> = items[0].feedback_stats.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["on head"]);
+    assert_eq!(items[0].feedback_stats["on head"].n, 1);
     db.drop().await;
 }
 
