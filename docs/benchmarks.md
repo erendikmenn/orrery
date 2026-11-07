@@ -564,7 +564,10 @@ workload and settings, load average 15 to 23:
 Every traces-query p50 stays inside the budget, the error filter at 10 % rootless
 by 14 ms on a busier machine. Thread detail has no budget. The workload's threads
 average 16 turns, so that row says nothing of a long thread, and its 2,000 short
-thread ids fit one parameter, so no list here splits across queries.
+thread ids fit one parameter, so no list here splits across queries. Apart from
+this workload, on a debug build with a load average near 16, a list of 20,000
+rootless threads with UUID ids took 1.2 s, and one of 100,000 passed the 3 s read
+deadline (503): a thread list's cost follows the rootless threads of its range.
 
 ## Cost computation at ingest
 
