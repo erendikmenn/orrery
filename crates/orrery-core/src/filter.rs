@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -496,31 +497,104 @@ pub enum RunFilter {
     Search(String),
 }
 
-/// The `value` or `values` of a filter node as sent. A list or an object is
-/// kept until the field is known, so that its refusal can name the field;
-/// what it held is dropped, since a message never repeats a value.
+/// The `value` or `values` of a filter node as sent. What no scalar can hold,
+/// an object or a number beyond `f64`, is kept until the field is known, so
+/// that its refusal can name the field; what it held is dropped, since a
+/// message never repeats a value.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 enum RawValue {
     Scalar(ScalarValue),
     List(Vec<RawValue>),
     #[serde(skip_serializing)]
-    Object,
+    Opaque,
+}
+
+/// The key under which `serde_json`'s `arbitrary_precision` hands over a
+/// number read from text: a map of this one entry, holding its digits as a
+/// string. A number from a `serde_json::Value` may come as a plain number.
+const NUMBER_KEY: &str = "$serde_json::private::Number";
+
+impl RawValue {
+    fn number(digits: &str) -> Self {
+        digits
+            .parse::<serde_json::Number>()
+            .ok()
+            .and_then(|number| number.as_f64())
+            .filter(|number| number.is_finite())
+            .map_or(Self::Opaque, |number| {
+                Self::Scalar(ScalarValue::Number(number))
+            })
+    }
+}
+
+/// Reads the shape by hand: `serde_json::Value` would also obey the private
+/// keys of `arbitrary_precision` and `raw_value`, and so turn an object that
+/// spells one into the scalar or list it holds.
+struct RawValueVisitor;
+
+impl<'de> Visitor<'de> for RawValueVisitor {
+    type Value = RawValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<RawValue, E> {
+        Ok(RawValue::Scalar(ScalarValue::Null))
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<RawValue, E> {
+        Ok(RawValue::Scalar(ScalarValue::Bool(value)))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<RawValue, E> {
+        Ok(RawValue::number(&value.to_string()))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<RawValue, E> {
+        Ok(RawValue::number(&value.to_string()))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<RawValue, E> {
+        Ok(RawValue::Scalar(ScalarValue::Number(value)))
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<RawValue, E> {
+        Ok(RawValue::Scalar(ScalarValue::String(value.to_owned())))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<RawValue, A::Error> {
+        let mut list = Vec::new();
+        while let Some(item) = items.next_element()? {
+            list.push(item);
+        }
+        Ok(RawValue::List(list))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<RawValue, A::Error> {
+        let first = match entries.next_key::<String>()?.as_deref() {
+            Some(NUMBER_KEY) => entries.next_value()?,
+            Some(_) => {
+                entries.next_value::<IgnoredAny>()?;
+                RawValue::Opaque
+            }
+            None => RawValue::Opaque,
+        };
+        let mut alone = true;
+        while entries.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+            alone = false;
+        }
+        Ok(match first {
+            RawValue::Scalar(ScalarValue::String(digits)) if alone => RawValue::number(&digits),
+            _ => RawValue::Opaque,
+        })
+    }
 }
 
 impl<'de> Deserialize<'de> for RawValue {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        fn read(value: serde_json::Value) -> Result<RawValue, serde_json::Error> {
-            match value {
-                serde_json::Value::Array(items) => {
-                    let items = items.into_iter().map(read);
-                    Ok(RawValue::List(items.collect::<Result<_, _>>()?))
-                }
-                serde_json::Value::Object(_) => Ok(RawValue::Object),
-                scalar => ScalarValue::deserialize(scalar).map(RawValue::Scalar),
-            }
-        }
-        read(serde_json::Value::deserialize(decoder)?).map_err(serde::de::Error::custom)
+        decoder.deserialize_any(RawValueVisitor)
     }
 }
 
@@ -529,7 +603,7 @@ impl RawValue {
     fn scalar(self, field: RunField) -> Result<ScalarValue, ValidationError> {
         match self {
             Self::Scalar(value) => Ok(value),
-            Self::List(_) | Self::Object => Err(ValidationError::new(
+            Self::List(_) | Self::Opaque => Err(ValidationError::new(
                 "value",
                 format!("{field} takes {}", field.kind().expected()),
             )),
@@ -670,7 +744,7 @@ pub(crate) fn compare(
             }),
             _ => Err(ValidationError::new(
                 "value",
-                "null can only be compared with eq or neq",
+                format!("{field} can only be compared with null by eq or neq"),
             )),
         };
     }
@@ -1076,7 +1150,87 @@ mod tests {
                 is_null: true
             }
         );
-        assert!(parse(json!({"op": "gt", "field": "latency_ms", "value": null})).is_err());
+        for op in ["gt", "gte", "lt", "lte"] {
+            let error = parse(json!({"op": op, "field": "latency_ms", "value": null}));
+            let error = error.unwrap_err();
+            assert!(error.contains("latency_ms can only be"), "{error}");
+        }
+    }
+
+    /// As a request body is read: numbers take another path from text than
+    /// from a `serde_json::Value`, and `json!` cannot write `1e999`.
+    fn parse_text(text: &str) -> Result<RunFilter, String> {
+        serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_number_beyond_range_is_refused_by_its_field() {
+        for (text, expected) in [
+            (
+                r#"{"op":"eq","field":"model","value":1e999}"#,
+                "model takes a string",
+            ),
+            (
+                r#"{"op":"eq","field":"total_tokens","value":-1e999}"#,
+                "total_tokens takes a number",
+            ),
+            (
+                r#"{"op":"eq","field":"total_tokens","value":[1e999]}"#,
+                "total_tokens takes a number",
+            ),
+            (
+                r#"{"op":"in","field":"model","values":[1e999]}"#,
+                "values[0]: model takes a string",
+            ),
+            (
+                r#"{"op":"in","field":"model","values":["a",[1e999]]}"#,
+                "values[1]: model takes a string",
+            ),
+            (
+                r#"{"op":"in","field":"model","values":1e999}"#,
+                "model takes a list of values",
+            ),
+        ] {
+            let error = parse_text(text).unwrap_err();
+            assert!(error.contains(expected), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_object_spelling_a_private_serde_key_is_only_an_object() {
+        let raw = "$serde_json::private::RawValue";
+        let number = "$serde_json::private::Number";
+        let secret = "canary-value";
+        for value in [
+            json!({raw: "\"hello\""}),
+            json!({raw: secret}),
+            json!({number: secret}),
+            json!({number: 5}),
+            json!({number: "5", "more": 1}),
+        ] {
+            let filter = json!({"op": "eq", "field": "model", "value": value});
+            let error = parse_text(&filter.to_string()).unwrap_err();
+            assert!(error.contains("model takes a string"), "{error}");
+            assert!(!error.contains(secret), "{error}");
+        }
+        let filter = json!({"op": "in", "field": "model", "values": {raw: "[\"a\"]"}});
+        let error = parse_text(&filter.to_string()).unwrap_err();
+        assert!(error.contains("model takes a list of values"), "{error}");
+    }
+
+    #[test]
+    fn a_number_keeps_its_value_from_text_and_from_a_json_value() {
+        for (text, expected) in [("5", 5.0), ("-2.5", -2.5), ("1e3", 1000.0)] {
+            let filter = format!(r#"{{"op":"eq","field":"total_tokens","value":{text}}}"#);
+            let expected = RunFilter::Compare {
+                op: CompareOp::Eq,
+                field: RunField::TotalTokens,
+                value: FilterValue::Number(expected),
+            };
+            assert_eq!(parse_text(&filter).unwrap(), expected);
+            let value = serde_json::from_str(&filter).unwrap();
+            assert_eq!(parse(value).unwrap(), expected);
+        }
     }
 
     #[test]

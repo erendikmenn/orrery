@@ -397,6 +397,21 @@ def query(stack: Stack, tenant: Tenant, run_filter: object) -> httpx.Response:
     )
 
 
+def query_text(stack: Stack, tenant: Tenant, run_filter: str) -> httpx.Response:
+    """For what Python's json cannot write: `run_filter` goes out as it stands."""
+    scope = {
+        "project_ids": [tenant.ids["project_id"]],
+        "time_range": {"from": timestamp(-60), "to": timestamp(60)},
+    }
+    return stack.request(
+        tenant,
+        "POST",
+        "/api/v1/runs/query",
+        content=f'{json.dumps(scope)[:-1]}, "filter": {run_filter}}}'.encode(),
+        headers={"content-type": "application/json"},
+    )
+
+
 def names(answer: httpx.Response, field: str) -> bool:
     return re.search(rf"\b{field}\b", answer.json()["error"]["message"]) is not None
 
@@ -418,7 +433,8 @@ def test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value(
     assert right.status_code == (200 if allowed else 400), (field, op, right.text[:200])
     if not allowed:
         assert names(right, field), right.text[:200]
-    for value in wrong_scalars(kind, secret):
+    nulls = [None] if op in ("gt", "gte", "lt", "lte") else []
+    for value in [*wrong_scalars(kind, secret), *nulls]:
         answer = query(stack, tenant, filter_of(op, field, value))
         assert answer.status_code == 400, (field, op, value)
         assert secret not in answer.text, (field, op)
@@ -452,6 +468,61 @@ def test_qy01_a_list_or_object_in_the_values_of_in_names_the_field(
     answer = query(stack, stack.tenants[0], run_filter)
     assert answer.status_code == 400
     assert names(answer, "total_tokens"), answer.text[:200]
+
+
+@pytest.mark.parametrize(
+    ("field", "run_filter"),
+    [
+        ("model", '{"op": "eq", "field": "model", "value": 1e999}'),
+        ("total_tokens", '{"op": "eq", "field": "total_tokens", "value": -1e999}'),
+        ("total_tokens", '{"op": "eq", "field": "total_tokens", "value": [1e999]}'),
+        ("model", '{"op": "in", "field": "model", "values": [1e999]}'),
+        ("model", '{"op": "in", "field": "model", "values": [[1e999]]}'),
+        ("model", '{"op": "in", "field": "model", "values": 1e999}'),
+    ],
+    ids=["text", "number", "in-a-list", "among-values", "in-a-list-among-values", "as-values"],
+)
+def test_qy01_a_number_beyond_range_names_the_field(
+    stack: Stack, field: str, run_filter: str
+) -> None:
+    answer = query_text(stack, stack.tenants[0], run_filter)
+    assert answer.status_code == 400
+    assert names(answer, field), answer.text[:200]
+
+
+@pytest.mark.parametrize(
+    "run_filter",
+    [
+        filter_of("eq", "model", {"$serde_json::private::RawValue": '"canary"'}),
+        filter_of("eq", "model", {"$serde_json::private::RawValue": "canary"}),
+        filter_of("eq", "model", {"$serde_json::private::Number": "canary"}),
+        {
+            "op": "in",
+            "field": "model",
+            "values": {"$serde_json::private::RawValue": '["canary"]'},
+        },
+    ],
+    ids=["raw-text", "raw-junk", "number-junk", "raw-values"],
+)
+def test_qy01_an_object_spelling_a_private_serde_key_names_the_field(
+    stack: Stack, run_filter: dict[str, object]
+) -> None:
+    answer = query(stack, stack.tenants[0], run_filter)
+    assert answer.status_code == 400
+    assert "canary" not in answer.text
+    assert names(answer, "model"), answer.text[:200]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open decision, expires 2027-06-01: with arbitrary_precision serde_json hands over a "
+    "number as this very object, so nothing past the parser can tell them apart; refusing it "
+    "takes a change to how bodies are parsed",
+)
+def test_qy01_an_object_spelling_the_private_number_key_is_refused(stack: Stack) -> None:
+    value = {"$serde_json::private::Number": "5"}
+    answer = query(stack, stack.tenants[0], filter_of("eq", "total_tokens", value))
+    assert answer.status_code == 400
 
 
 @pytest.mark.parametrize("wrapper", ["and", "or", "not"])
