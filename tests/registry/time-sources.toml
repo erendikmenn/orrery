@@ -170,9 +170,9 @@ criterion_ids = ["WRK-021", "BYK-008"]
 controls = "Monotonic credential-check latency and fresh UUIDv7 check-job idempotency key."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. Credential-check provider can delay its response. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "call_test", line = 441, code = "let started = Instant::now();" },
-  { function = "call_test", line = 451, code = "let latency_ms = started.elapsed().as_micros() as f64 / 1_000.0;" },
-  { function = "enqueue_check", line = 495, code = "JobId::new_v7().as_uuid().simple()" },
+  { function = "call_test", line = 472, code = "let started = Instant::now();" },
+  { function = "call_test", line = 482, code = "let latency_ms = started.elapsed().as_micros() as f64 / 1_000.0;" },
+  { function = "enqueue_check", line = 526, code = "JobId::new_v7().as_uuid().simple()" },
 ]
 
 [[source]]
@@ -830,9 +830,9 @@ criterion_ids = ["BYK-008"]
 controls = "Credential UUIDv7 creation, update time and key-shredding retirement time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "create", line = 275, code = "let id = CredentialId::new_v7();" },
-  { function = "update", line = 386, code = "updated_at = now() \\" },
-  { function = "shred", line = 587, code = "retired_at = coalesce(retired_at, now()) \\" },
+  { function = "create", line = 282, code = "let id = CredentialId::new_v7();" },
+  { function = "update", line = 393, code = "updated_at = now() \\" },
+  { function = "shred", line = 620, code = "retired_at = coalesce(retired_at, now()) \\" },
 ]
 
 [[source]]
@@ -897,8 +897,8 @@ criterion_ids = ["CFG-009"]
 controls = "Postgres pool acquisition deadline."
 test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer."
 sites = [
-  { function = "<module>", line = 135, code = "pub acquire_timeout: Duration," },
-  { function = "connect", line = 147, code = ".acquire_timeout(config.acquire_timeout)" },
+  { function = "<module>", line = 137, code = "pub acquire_timeout: Duration," },
+  { function = "connect", line = 149, code = ".acquire_timeout(config.acquire_timeout)" },
 ]
 
 [[source]]

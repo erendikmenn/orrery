@@ -1,6 +1,8 @@
 //! Runner windows and lifecycle against real Postgres, without a provider.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::too_many_lines)]
 
+use orrery_core::ids::CredentialId;
+use orrery_core::secret::SecretString;
 use orrery_core::{
     dataset::DataType,
     ids::{ExampleId, ProjectId, WorkspaceScope},
@@ -9,8 +11,10 @@ use orrery_core::{
 };
 use orrery_eval::runner::ExperimentRunner;
 use orrery_meta::{
-    DatasetWrite, ExampleChange, ExampleValue, ExperimentDataset, NewDataset, NewExample,
-    NewProject, NewRunner, testing::TestDatabase,
+    CREDENTIAL_PINNED_IN_USE_CONSTRAINT, CREDENTIAL_TARGET_IN_USE_CONSTRAINT, CredentialUpdate,
+    DatasetWrite, EvaluatorWrite, Evaluators, ExampleChange, ExampleValue, ExperimentDataset,
+    ExperimentRunners, MetaError, NewCredential, NewDataset, NewExample, NewProject, NewRunner,
+    testing::TestDatabase,
 };
 use orrery_queue::{Failure, Fence, Holder, JobQueue, LeaseRequest, QueueConfig};
 use serde_json::{Map, json};
@@ -713,6 +717,266 @@ async fn retention_protects_running_dependencies_and_preserves_finished_progress
             .unwrap()
             .state,
         RunnerState::Finished
+    );
+    db.drop().await;
+}
+
+fn keys() -> orrery_core::crypto::LocalKeyWrapper {
+    orrery_core::crypto::LocalKeyWrapper::new(
+        orrery_core::crypto::MasterKey::new(&[1; 32]).unwrap(),
+        vec![],
+    )
+}
+
+async fn credential(db: &TestDatabase, scope: &WorkspaceScope, name: &str) -> CredentialId {
+    db.meta
+        .provider_credentials()
+        .create(
+            scope,
+            NewCredential {
+                name: name.into(),
+                base_url: "https://provider.example/v1".into(),
+                default_model: None,
+                extra_headers: BTreeMap::new(),
+                requests_per_minute: None,
+                tokens_per_minute: None,
+                api_key: "fake-local-test-key".to_owned().into(),
+            },
+            &keys(),
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+fn judge_write(name: &str, credential: CredentialId) -> EvaluatorWrite {
+    let config = json!({"kind": "llm_judge", "config": {
+        "messages": [{"role": "user", "content": "Grade {{outputs.answer}}"}],
+        "output_schema": {"type": "object", "properties": {"correct": {"type": "boolean"}}},
+        "model": "fake"}});
+    EvaluatorWrite {
+        name: name.into(),
+        description: None,
+        config: serde_json::from_value(config).unwrap(),
+        provider_credential_id: Some(credential),
+        feedback_keys: vec!["correct".into()],
+    }
+}
+
+/// Pins a judge on `first`, then moves the judge to `second`: its live
+/// reference on `first` is gone, and only the pin can retain it.
+async fn pin_replaced_judge(
+    db: &TestDatabase,
+    scope: &WorkspaceScope,
+    config: &mut NewRunner,
+    first: CredentialId,
+    second: CredentialId,
+) -> orrery_core::ids::EvaluatorId {
+    let judge = db
+        .meta
+        .evaluators()
+        .create(scope, &judge_write("judge", first))
+        .await
+        .unwrap();
+    config.evaluators.push(PinnedEvaluator {
+        evaluator_id: judge.id,
+        revision: 1,
+        name: judge.name.clone(),
+        feedback_keys: judge.feedback_keys.clone(),
+    });
+    db.meta
+        .evaluators()
+        .replace(scope, judge.id, &judge_write("judge", second))
+        .await
+        .unwrap()
+        .unwrap();
+    judge.id
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_running_experiment_retains_the_credentials_of_its_pinned_judges() {
+    let (db, _, runner, scope, mut config) = setup().await;
+    let (first, second) = (
+        credential(&db, &scope, "first").await,
+        credential(&db, &scope, "second").await,
+    );
+    let judge = pin_replaced_judge(&db, &scope, &mut config, first, second).await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let credentials = db.meta.provider_credentials();
+
+    // Replacing the evaluator moved its live reference; the pin retains the
+    // revision's credential.
+    let refused = credentials.delete(&scope, first).await.unwrap_err();
+    assert!(
+        refused.violates(CREDENTIAL_PINNED_IN_USE_CONSTRAINT),
+        "{refused}"
+    );
+    // So does deleting the evaluator, while its new credential goes free.
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    assert!(
+        Evaluators::delete_with(&mut tx, &scope, judge)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    assert!(credentials.delete(&scope, second).await.unwrap());
+    let refused = credentials.delete(&scope, first).await.unwrap_err();
+    assert!(
+        refused.violates(CREDENTIAL_PINNED_IN_USE_CONSTRAINT),
+        "{refused}"
+    );
+    assert_eq!(
+        credentials
+            .running_experiments(&scope, first)
+            .await
+            .unwrap(),
+        [config.project_id]
+    );
+    let target = config.target.llm().unwrap().0;
+    let refused = credentials.delete(&scope, target).await.unwrap_err();
+    assert!(
+        refused.violates(CREDENTIAL_TARGET_IN_USE_CONSTRAINT),
+        "{refused}"
+    );
+    assert_eq!(
+        credentials
+            .running_experiments(&scope, target)
+            .await
+            .unwrap(),
+        [config.project_id]
+    );
+
+    // Emergency response stays open: rotating the secret and shredding the
+    // workspace's keys are updates, not deletions.
+    credentials
+        .update(
+            &scope,
+            first,
+            CredentialUpdate {
+                api_key: Some(SecretString::new("rotated-local-test-key".to_owned())),
+                ..CredentialUpdate::default()
+            },
+            &keys(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(credentials.shred(&scope).await.unwrap() > 0);
+    let refused = credentials.delete(&scope, first).await.unwrap_err();
+    assert!(refused.violates(CREDENTIAL_PINNED_IN_USE_CONSTRAINT));
+
+    // Cancelling releases both.
+    runner.cancel(&scope, config.project_id).await.unwrap();
+    assert!(credentials.delete(&scope, first).await.unwrap());
+    assert!(credentials.delete(&scope, target).await.unwrap());
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn finishing_an_experiment_releases_its_pinned_credentials_and_a_retry_needs_them() {
+    let (db, _, runner, scope, mut config) = setup().await;
+    let (first, second) = (
+        credential(&db, &scope, "first").await,
+        credential(&db, &scope, "second").await,
+    );
+    pin_replaced_judge(&db, &scope, &mut config, first, second).await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    ExperimentRunners::set_state_with(&mut tx, &scope, config.project_id, RunnerState::Finished)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        db.meta
+            .provider_credentials()
+            .delete(&scope, first)
+            .await
+            .unwrap()
+    );
+    // Running again would need what it pinned: a 404 at the API, as for a
+    // deleted target credential.
+    let refused = runner.retry(&scope, config.project_id).await.unwrap_err();
+    assert!(
+        matches!(&refused, orrery_eval::EvalError::Meta(error)
+            if error.violates(CREDENTIAL_PINNED_IN_USE_CONSTRAINT)),
+        "{refused}"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deleting_a_credential_and_pinning_it_serialize_in_both_orders() {
+    // Deletion first: the experiment's pin finds the credential gone.
+    let (db, _, runner, scope, mut config) = setup().await;
+    let (first, second) = (
+        credential(&db, &scope, "first").await,
+        credential(&db, &scope, "second").await,
+    );
+    pin_replaced_judge(&db, &scope, &mut config, first, second).await;
+    let mut deleting = db.meta.pool().begin().await.unwrap();
+    sqlx::query("DELETE FROM provider_credentials WHERE id = $1")
+        .bind(first.as_uuid())
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let scope_copy = scope;
+    let pinned = config.clone();
+    let mut create = tokio::spawn(async move {
+        runner
+            .create(&scope_copy, project(&pinned), &pinned)
+            .await
+            .map(|_| ())
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut create)
+            .await
+            .is_err()
+    );
+    deleting.commit().await.unwrap();
+    let refused = create.await.unwrap().unwrap_err();
+    assert!(
+        matches!(&refused, orrery_eval::EvalError::Meta(error)
+            if error.violates(CREDENTIAL_PINNED_IN_USE_CONSTRAINT)),
+        "{refused}"
+    );
+    db.drop().await;
+
+    // The pin first: the deletion waits for it, then is refused.
+    let (db, _, _, scope, mut config) = setup().await;
+    let (first, second) = (
+        credential(&db, &scope, "first").await,
+        credential(&db, &scope, "second").await,
+    );
+    pin_replaced_judge(&db, &scope, &mut config, first, second).await;
+    let mut pinning = db.meta.pool().begin().await.unwrap();
+    orrery_meta::Projects::create_with(&mut pinning, &scope, project(&config))
+        .await
+        .unwrap();
+    ExperimentRunners::create_with(&mut pinning, &scope, &config)
+        .await
+        .unwrap();
+    let meta = db.meta.clone();
+    let mut deletion =
+        tokio::spawn(async move { meta.provider_credentials().delete(&scope, first).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut deletion)
+            .await
+            .is_err()
+    );
+    pinning.commit().await.unwrap();
+    let refused: MetaError = deletion.await.unwrap().unwrap_err();
+    assert!(
+        refused.violates(CREDENTIAL_PINNED_IN_USE_CONSTRAINT),
+        "{refused}"
     );
     db.drop().await;
 }

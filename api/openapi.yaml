@@ -1585,7 +1585,7 @@ paths:
         Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
         Soft delete: the name is free again, its rules are deleted and
         their queued jobs cancelled (leased ones finish), and a judge lets
-        go of its provider credential.
+        go of its provider credential, unless a running experiment pinned it.
       responses:
         '204':
           description: Deleted.
@@ -2217,11 +2217,15 @@ paths:
       summary: Delete a provider credential
       description: |
         Dependency deletion follows [data model 12.1](../docs/contracts/data-model.md#121-deletion-fences-and-retained-history).
-        Returns 409 while a live evaluator or running experiment configuration
-        references the credential. Finished/cancelled runner configurations and
-        historical job revisions alone do not prevent deletion. Deletion and
-        admission of a live reference serialize; a later proxy use of a removed
-        credential returns 422. Retrying a runner requires its credential again.
+        Returns 409 while a live evaluator, or a running experiment's target or
+        pinned evaluator revisions, reference the credential;
+        `details.experiment_ids` names up to ten running blockers, and
+        finishing or cancelling them releases it. Finished/cancelled runner
+        configurations and historical job revisions alone do not prevent
+        deletion. Changing the secret and shredding workspace keys stay
+        allowed. Deletion and admission of a live reference serialize; a later
+        proxy use of a removed credential returns 422. Retrying a runner
+        requires its credentials again.
       responses:
         '204':
           description: Deleted.

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use orrery_core::crypto::{CryptoError, DataKey, KeyWrapper, NONCE_LEN, Sealed, WrappedKey};
-use orrery_core::ids::{CredentialId, WorkspaceId, WorkspaceScope};
+use orrery_core::ids::{CredentialId, ProjectId, WorkspaceId, WorkspaceScope};
 use orrery_core::patch::Patch;
 use orrery_core::secret::SecretString;
 use orrery_core::time::Timestamp;
@@ -33,6 +33,13 @@ pub const CREDENTIAL_NAME_CONSTRAINT: &str = "provider_credentials_workspace_id_
 /// evaluator uses cannot be deleted.
 pub const CREDENTIAL_IN_USE_CONSTRAINT: &str =
     "evaluators_provider_credential_id_workspace_id_fkey";
+/// The foreign key of a running experiment's target on its credential.
+pub const CREDENTIAL_TARGET_IN_USE_CONSTRAINT: &str = "runner_credential_in_use";
+/// The foreign key of a running experiment's pins on the credentials of its
+/// pinned evaluator revisions.
+pub const CREDENTIAL_PINNED_IN_USE_CONSTRAINT: &str = "runner_pinned_credential_in_use";
+/// The running experiments a refused deletion names, at most.
+pub const CREDENTIAL_BLOCKERS: u32 = 10;
 /// The `master_key_id` of a shredded data key.
 pub const SHREDDED_KEY_ID: &str = "shredded";
 
@@ -409,8 +416,10 @@ impl<'a> ProviderCredentials<'a> {
 
     /// Deletes credential `id` of the workspace; `false` when there is no
     /// such credential. Fails with a conflict on
-    /// [`CREDENTIAL_IN_USE_CONSTRAINT`] while an evaluator uses it, or
-    /// `runner_credential_in_use` while a running runner uses it.
+    /// [`CREDENTIAL_IN_USE_CONSTRAINT`] while an evaluator uses it,
+    /// [`CREDENTIAL_TARGET_IN_USE_CONSTRAINT`] while a running experiment's
+    /// target uses it, or [`CREDENTIAL_PINNED_IN_USE_CONSTRAINT`] while a
+    /// running experiment pinned an evaluator revision that uses it.
     pub async fn delete(
         &self,
         scope: &WorkspaceScope,
@@ -429,6 +438,30 @@ impl<'a> ProviderCredentials<'a> {
                     other => other,
                 })?;
         Ok(deleted.rows_affected() > 0)
+    }
+
+    /// The running experiments that retain credential `id` of the
+    /// workspace, through their target or a pinned evaluator revision: at
+    /// most [`CREDENTIAL_BLOCKERS`], in id order.
+    pub async fn running_experiments(
+        &self,
+        scope: &WorkspaceScope,
+        id: CredentialId,
+    ) -> Result<Vec<ProjectId>, MetaError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT project_id FROM experiment_runners \
+                 WHERE workspace_id = $1 AND live_credential_id = $2 \
+             UNION \
+             SELECT project_id FROM experiment_runner_credentials \
+                 WHERE workspace_id = $1 AND credential_id = $2 \
+             ORDER BY project_id LIMIT $3",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(id.as_uuid())
+        .bind(i64::from(CREDENTIAL_BLOCKERS))
+        .fetch_all(self.pool)
+        .await?;
+        Ok(ids.into_iter().map(ProjectId::from_uuid).collect())
     }
 
     /// Credential `id` of the workspace with its secret decrypted, for one

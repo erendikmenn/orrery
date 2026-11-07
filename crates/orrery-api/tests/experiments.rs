@@ -1012,6 +1012,79 @@ async fn retrying_an_experiment_of_a_deleted_dataset_is_a_conflict() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn deleting_a_running_experiments_credential_names_its_blockers() {
+    let f = Fixture::new().await;
+    let router = orrery_api::router(
+        f.state(orrery_api::ApiConfig::default())
+            .with_byok(support::local_byok()),
+    );
+    let (dataset_id, _) = dataset(&f, &router, &[2]).await;
+    let body = runner_body(&f, &router, &dataset_id, "blocker").await;
+    let credential = body["target"]["provider_credential_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut blockers = Vec::new();
+    for i in 0..11 {
+        let mut body = body.clone();
+        body["name"] = json!(format!("blocker-{i}"));
+        let created = call(
+            &f,
+            &router,
+            Method::POST,
+            "/api/v1/experiments",
+            Some(&body),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        blockers.push(created["id"].as_str().unwrap().to_owned());
+    }
+    let uri = format!("/api/v1/provider-credentials/{credential}");
+    let refused = call(
+        &f,
+        &router,
+        Method::DELETE,
+        &uri,
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    let named = refused["error"]["details"]["experiment_ids"]
+        .as_array()
+        .unwrap();
+    assert_eq!(named.len(), 10, "{refused}");
+    assert!(
+        named
+            .iter()
+            .all(|id| blockers.contains(&id.as_str().unwrap().to_owned()))
+    );
+
+    for id in &blockers {
+        call(
+            &f,
+            &router,
+            Method::POST,
+            &format!("/api/v1/experiments/{id}/cancel"),
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    }
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &uri,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn native_runner_validates_references_and_isolates_its_lifecycle_by_workspace() {
     let f = Fixture::new().await;
     let router = orrery_api::router(

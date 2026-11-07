@@ -60,8 +60,10 @@ pub use bootstrap::{
     BOOTSTRAP_KEY_NAME, BOOTSTRAP_TENANT_NAME, BootstrappedTenant, KeyBootstrap, LocalTenant,
 };
 pub use credentials::{
-    CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT, CredentialUpdate, NewCredential,
-    ProviderCredential, ProviderCredentials, RewrapReport, SHREDDED_KEY_ID, UsableCredential,
+    CREDENTIAL_BLOCKERS, CREDENTIAL_IN_USE_CONSTRAINT, CREDENTIAL_NAME_CONSTRAINT,
+    CREDENTIAL_PINNED_IN_USE_CONSTRAINT, CREDENTIAL_TARGET_IN_USE_CONSTRAINT, CredentialUpdate,
+    NewCredential, ProviderCredential, ProviderCredentials, RewrapReport, SHREDDED_KEY_ID,
+    UsableCredential,
 };
 pub use datasets::{
     DATASET_NAME_CONSTRAINT, Dataset, DatasetFilter, DatasetSummary, DatasetUpdate, DatasetVersion,
@@ -169,7 +171,7 @@ mod tests {
             versions,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26
+                24, 25, 26, 27
             ]
         );
         for migration in MIGRATOR.iter() {
