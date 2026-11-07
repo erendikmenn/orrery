@@ -1,5 +1,6 @@
 """Disposable stack ownership; never operate on the developer's compose project."""
 
+import errno
 import json
 import os
 import signal
@@ -76,6 +77,19 @@ def compose(*args: str) -> None:
     subprocess.run(command, cwd=ROOT, env=environment(), check=True)
 
 
+def refuse_occupied(port: int) -> None:
+    """Raise OSError for a listener; pass over the TIME-WAIT a last run's server left."""
+    # As the server and a Docker publish bind.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+    # BSD stacks let that bind sit beside a wildcard listener, so ask for the listener too.
+    with socket.socket() as client:
+        client.settimeout(1)
+        if client.connect_ex(("127.0.0.1", port)) == 0:
+            raise OSError(errno.EADDRINUSE, f"port {port} has a listener")
+
+
 def start() -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     if (STATE / "server.pid").exists():
@@ -83,10 +97,7 @@ def start() -> None:
     for port in PORTS:
         if not BASE <= port <= LAST:
             raise RuntimeError("campaign port outside this lane")
-        # As the server and a Docker publish bind, so a last run's TIME-WAIT passes.
-        with socket.socket() as listener:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(("127.0.0.1", port))
+        refuse_occupied(port)
     compose("up", "-d", "--wait")
     try:
         with (STATE / "server.log").open("ab") as log:
