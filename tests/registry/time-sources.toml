@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 254, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 257, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 362, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 365, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -667,9 +667,9 @@ criterion_ids = ["ING-040"]
 controls = "Project name/existence cache validity uses monotonic time and configurable TTL (default60s)."
 test_control = "ProjectResolver TTL constructor input; internal cache get accepts Instant, public lookups read std Instant, not virtualized. Invalidation notifications bypass TTL."
 sites = [
-  { function = "get", line = 38, code = ".filter(|(_, at)| now.duration_since(*at) < ttl)" },
-  { function = "by_name", line = 104, code = "let now = Instant::now();" },
-  { function = "exists", line = 118, code = "let now = Instant::now();" },
+  { function = "get", line = 41, code = ".filter(|(_, at)| now.duration_since(*at) < ttl)" },
+  { function = "by_name", line = 109, code = "let now = Instant::now();" },
+  { function = "exists", line = 128, code = "let now = Instant::now();" },
 ]
 
 [[source]]
@@ -921,12 +921,12 @@ criterion_ids = ["PRJ-003", "EXP-003"]
 controls = "Default project start, SDK ended_at mark, project updated/deleted timestamps; heartbeat TTL is stored for a future feature."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "try_from", line = 325, code = ".map_err(|_| MetaError::Corrupt(\"negative heartbeat TTL\"))?," },
-  { function = "create_with", line = 387, code = "let id = project.id.unwrap_or_else(ProjectId::new_v7);" },
-  { function = "create_with", line = 406, code = "coalesce($9, now()), $10, $11 \\" },
-  { function = "update", line = 700, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
-  { function = "update", line = 709, code = "updated_at = now() \\" },
-  { function = "delete", line = 748, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
+  { function = "try_from", line = 334, code = ".map_err(|_| MetaError::Corrupt(\"negative heartbeat TTL\"))?," },
+  { function = "create_with", line = 396, code = "let id = project.id.unwrap_or_else(ProjectId::new_v7);" },
+  { function = "create_with", line = 415, code = "coalesce($9, now()), $10, $11 \\" },
+  { function = "update", line = 750, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
+  { function = "update", line = 759, code = "updated_at = now() \\" },
+  { function = "delete", line = 798, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
 ]
 
 [[source]]

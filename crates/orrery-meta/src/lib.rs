@@ -90,8 +90,8 @@ pub use model_prices::{
 };
 pub use notify::{CACHE_CHANNEL, JOBS_CHANNEL, Notice, Notifications};
 pub use projects::{
-    DATASET_VERSION_KEY, DEFAULT_PROJECT_NAME, ENDED_AT_KEY, ExperimentDataset, NewProject,
-    PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,
+    DATASET_VERSION_KEY, DEFAULT_PROJECT_NAME, ENDED_AT_KEY, ExperimentDataset, NameState,
+    NewProject, PROGRESS_KEY, PROJECT_DATASET_CONSTRAINT, PROJECT_DATASET_VERSION_CONSTRAINT,
     PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project, ProjectFilter, ProjectKind,
     ProjectUpdate, Projects,
 };
@@ -171,7 +171,7 @@ mod tests {
             versions,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27
+                24, 25, 26, 27, 28
             ]
         );
         for migration in MIGRATOR.iter() {

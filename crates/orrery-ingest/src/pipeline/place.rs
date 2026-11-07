@@ -4,8 +4,9 @@
 //! Projects are resolved first. Then the stored identities the request
 //! needs and does not have are fetched in one lookup: the parents of
 //! creates that name only their parent, updates without `dotted_order`,
-//! and updates without project, unless the request itself creates the
-//! run (or the parent), or the identity cache knows it. Each operation
+//! updates without project, and updates of runs older than the deletion of
+//! a project they name, unless the request itself creates the run (or the
+//! parent), or the identity cache knows it. Each operation
 //! then becomes a run event: its identity, `event_id` and `seq` from the
 //! request, its kind and event time. A create of a run that this request
 //! or this process already stored is a duplicate; an update whose project
@@ -82,6 +83,25 @@ pub(super) fn unknown_project() -> ProjectId {
 /// A project resolution: `None` for an update that names none.
 type ResolvedProject = Option<Result<ProjectId, RejectReason>>;
 
+/// A `patch` naming a project by a name that lost a project after the run
+/// started. Its resolution waits for the run's identity (LC section 4.7):
+/// a run in a tombstone of that name stays there, and only a run elsewhere
+/// (or unknown) may create or join the name's live project.
+struct NameGate {
+    /// The operation's place among the candidates.
+    position: usize,
+    name: String,
+}
+
+/// The start time a draft already knows.
+fn draft_start(draft: &Draft) -> Option<Timestamp> {
+    match draft {
+        Draft::Placed(placement) => Some(placement.start_time),
+        Draft::UnderParent { start_time, .. } => Some(*start_time),
+        Draft::Stored { .. } => None,
+    }
+}
+
 /// What a request knows about the runs it places.
 struct Known<'a> {
     /// The projects the request's creates name, by run.
@@ -127,19 +147,47 @@ impl Inner {
         })
     }
 
+    /// Whether a `patch` of a run started at `start` (unknown without a
+    /// `dotted_order`) naming `name` waits for the run's identity. Only runs
+    /// older than a deletion of that name do, so ordinary patches add no
+    /// lookup. Replay has no such patch to hold: it refuses a create naming
+    /// a project deleted since, and with it the run's updates.
+    async fn gated(
+        &self,
+        request: &InFlight,
+        name: &str,
+        start: Option<Timestamp>,
+        deletions: &mut HashMap<String, Option<Timestamp>>,
+    ) -> Result<bool, IngestError> {
+        if request.replay {
+            return Ok(false);
+        }
+        let deleted_at = if let Some(deleted_at) = deletions.get(name) {
+            *deleted_at
+        } else {
+            let state = self.projects.name_state(&request.scope, name).await?;
+            deletions.insert(name.to_owned(), state.deleted_at);
+            state.deleted_at
+        };
+        Ok(deleted_at.is_some_and(|deleted| start.is_none_or(|start| start < deleted)))
+    }
+
     /// Resolves the projects the candidates name, each distinct name or
-    /// id once.
+    /// id once. A patch that must wait for its run's identity stays
+    /// unresolved, and is returned as a gate.
     async fn resolve_projects(
         &self,
         request: &InFlight,
         candidates: &[Candidate],
-    ) -> Result<Vec<ResolvedProject>, IngestError> {
+    ) -> Result<(Vec<ResolvedProject>, Vec<NameGate>), IngestError> {
         let scope = &request.scope;
         let mut by_id: HashMap<ProjectId, bool> = HashMap::new();
         let mut by_name: HashMap<String, Result<ProjectId, RejectReason>> = HashMap::new();
+        let mut deletions = HashMap::new();
         let mut default = None;
+        let mut gates = Vec::new();
         let mut resolved = Vec::with_capacity(candidates.len());
-        for candidate in candidates {
+        for (position, candidate) in candidates.iter().enumerate() {
             let project = match ProjectRef::of(&candidate.head) {
                 ProjectRef::Id(id) => {
                     let exists = if let Some(exists) = by_id.get(&id) {
@@ -154,6 +202,20 @@ impl Inner {
                     } else {
                         Err(RejectReason::UnknownProject)
                     })
+                }
+                ProjectRef::Name(name)
+                    if candidate.head.kind == OpKind::Patch
+                        && self
+                            .gated(
+                                request,
+                                &name,
+                                draft_start(&candidate.draft),
+                                &mut deletions,
+                            )
+                            .await? =>
+                {
+                    gates.push(NameGate { position, name });
+                    None
                 }
                 ProjectRef::Name(name) => Some(if let Some(id) = by_name.get(&name) {
                     *id
@@ -173,7 +235,7 @@ impl Inner {
             };
             resolved.push(project);
         }
-        Ok(resolved)
+        Ok((resolved, gates))
     }
 
     /// The stored identities of `run_ids`, one per run: a stored create
@@ -210,7 +272,7 @@ impl Inner {
     ) -> Result<Vec<Placed>, IngestError> {
         let scope = request.scope;
         let workspace = scope.workspace_id();
-        let projects = self.resolve_projects(request, &candidates).await?;
+        let (mut projects, gates) = self.resolve_projects(request, &candidates).await?;
 
         let mut created_in = HashMap::new();
         let mut created_ids = HashSet::new();
@@ -242,8 +304,54 @@ impl Inner {
                 }
             })
             .collect();
+        let stored = self.stored_identities(&scope, wanted).await?;
+        for gate in gates {
+            let Some(candidate) = candidates.get(gate.position) else {
+                continue;
+            };
+            let run_id = candidate.head.id;
+            let same = |trace_id, start_time| match &candidate.draft {
+                Draft::Placed(placement) => {
+                    trace_id == placement.trace_id && start_time == placement.start_time
+                }
+                Draft::UnderParent { .. } | Draft::Stored { .. } => true,
+            };
+            let identity = created_in
+                .get(&run_id)
+                .copied()
+                .or_else(|| {
+                    cached
+                        .get(&run_id)
+                        .filter(|c| same(c.trace_id, c.start_time))
+                        .map(|c| c.project_id)
+                })
+                .or_else(|| {
+                    stored
+                        .get(&run_id)
+                        .filter(|s| same(s.identity.trace_id, s.identity.start_time))
+                        .map(|s| s.identity.project_id)
+                });
+            let kept = match identity {
+                Some(project)
+                    if self
+                        .projects
+                        .tombstone_of(&scope, project, &gate.name)
+                        .await? =>
+                {
+                    Some(project)
+                }
+                _ => None,
+            };
+            let project = match kept {
+                Some(project) => Ok(project),
+                None => self.named_project(request, &gate.name).await?,
+            };
+            if let Some(slot) = projects.get_mut(gate.position) {
+                *slot = Some(project);
+            }
+        }
         let mut known = Known {
-            stored: self.stored_identities(&scope, wanted).await?,
+            stored,
             created_in,
             cached,
             placed_creates: HashMap::new(),
