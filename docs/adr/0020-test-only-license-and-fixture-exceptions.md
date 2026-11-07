@@ -147,3 +147,22 @@ evidence, they earn no credit toward any acceptance scenario, and `just lab`
 remains the admission gate. A pin change needs a new review of the row and a new
 lab admission. If upstream drops the requirement, remove the row and the
 exclusion together.
+
+## Amendment: what the canary calls latest (2026-11-07)
+
+`uv lock` does not fail when a kept constraint rules out the newest release: it
+backtracks to the newest one it can use. The canary kept the OpenTelemetry and
+langsmith pins, so a CrewAI release that raised a floor above them left it green
+on an old CrewAI, printed as the latest. Two changes close that:
+
+- The canary lifts every pin in its scratch copy, so a release that needs more
+  of a co-pinned package is run, not avoided. The scratch lock keeps preferring
+  the versions it holds, so only what the release needs moves.
+- `python/tools/check_canary_latest.py` fails the canary unless the scratch lock
+  holds the release PyPI names as newest for CrewAI and for its OpenInference
+  instrumentation. This covers what the first change cannot lift, such as the
+  environment's Python bound, and a failure means upstream moved, like any other
+  canary failure.
+
+The environment's own pins do not change, and the canary still never blocks a
+push.
