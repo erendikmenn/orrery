@@ -184,6 +184,112 @@ async fn protobuf_spans_are_stored_as_runs_with_offload_and_archive() {
     h.drop().await;
 }
 
+/// A double has no lexeme: protobuf and JSON store the same bytes, however the
+/// JSON spelled it. A change of this text is a mapping change.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn doubles_store_their_shortest_text_on_both_transports() {
+    let h = Harness::new().await;
+    let trace = trace_id();
+    let hex = |bytes: &[u8]| {
+        bytes.iter().fold(String::new(), |mut text, b| {
+            use std::fmt::Write as _;
+            let _ = write!(text, "{b:02x}");
+            text
+        })
+    };
+    // The attribute, its double, the text a JSON exporter may send, what is
+    // stored.
+    let doubles: [(&str, f64, &str, &str); 7] = [
+        ("a", 1e-6, "1e-06", "1e-6"),
+        ("b", 1000.0, "1E+003", "1000.0"),
+        ("c", 1e15, "1000000000000000", "1000000000000000.0"),
+        ("d", 1e16, "1e16", "1e+16"),
+        ("e", -0.0, "-0.0", "-0.0"),
+        ("f", 1e-6, r#""1e-06""#, "1e-6"),
+        ("g", 0.1, "0.1000000000000000055", "0.1"),
+    ];
+    let stored = doubles
+        .iter()
+        .map(|(key, _, _, text)| format!(r#""{key}":{text}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let binary = span_id();
+    let pairs: Vec<(&str, Value)> = doubles
+        .iter()
+        .map(|(key, double, _, _)| (*key, json!(double)))
+        .collect();
+    let spans = vec![span(
+        trace,
+        binary,
+        None,
+        "binary",
+        now_minus(5),
+        None,
+        attributes(&pairs),
+    )];
+    let request = request(vec![], spans);
+    h.ingest
+        .otlp(
+            h.otlp("/v1/traces", PROTOBUF, None, Some("doubles")),
+            chunked(&encode(&request)),
+        )
+        .await
+        .unwrap();
+
+    let text = span_id();
+    let wire = doubles
+        .iter()
+        .map(|(key, _, wire, _)| format!(r#"{{"key":"{key}","value":{{"doubleValue":{wire}}}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let refused = span_id();
+    let infinite = span_id();
+    let body = format!(
+        r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[
+        {{"traceId":"{trace_hex}","spanId":"{text_id}","name":"text","startTimeUnixNano":"{start}","attributes":[{wire}]}},
+        {{"traceId":"{trace_hex}","spanId":"{refused_id}","name":"refused","startTimeUnixNano":"{start}","attributes":[{{"key":"x","value":{{"doubleValue":1e400}}}}]}},
+        {{"traceId":"{trace_hex}","spanId":"{infinite_id}","name":"infinite","startTimeUnixNano":"{start}","attributes":[{{"key":"x","value":{{"doubleValue":"1e400"}}}}]}}
+        ]}}]}}]}}"#,
+        trace_hex = hex(&trace),
+        text_id = hex(&text),
+        refused_id = hex(&refused),
+        infinite_id = hex(&infinite),
+        start = now_minus(5).as_micros() * 1_000,
+    );
+    let outcome = h
+        .ingest
+        .otlp(
+            h.otlp("/v1/traces", JSON, None, Some("doubles")),
+            chunked(body.as_bytes()),
+        )
+        .await
+        .unwrap();
+    // The number `1e400` is no double; the string reads as IEEE infinity.
+    assert_eq!((outcome.accepted, outcome.rejected), (2, 1));
+
+    for id in [binary, text] {
+        let attributes = h.run(run_id(trace, id)).await.unwrap().attributes.unwrap();
+        assert!(
+            attributes.contains(&format!(r#""span":{{{stored}}}"#)),
+            "{attributes}"
+        );
+    }
+    let attributes = h
+        .run(run_id(trace, infinite))
+        .await
+        .unwrap()
+        .attributes
+        .unwrap();
+    assert!(
+        attributes.contains(r#""span":{"x":"Infinity"}"#),
+        "{attributes}"
+    );
+    assert!(h.run(run_id(trace, refused)).await.is_none());
+    h.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn json_spans_are_rejected_one_by_one() {

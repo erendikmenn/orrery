@@ -225,7 +225,12 @@ queries), **D** = `trace_runs` (trace and run detail).
   read into a schema-typed field follows that field's rule instead: timestamps,
   token counts, the Decimal cost columns ([section 9](#9-tokens-and-cost)),
   model prices and configuration stored as text. Its JSON spelling is not
-  contractual. OTLP numeric attributes retain their own conversion rules.
+  contractual.
+- An OTLP double has no lexeme. It is stored as the shortest text that
+  round-trips its binary64 value (`1e-6`, `1000.0`, `1000000000000000.0`,
+  `1e+16`), and the spelling of an OTLP/JSON `doubleValue` is not kept, so
+  protobuf and JSON store the same bytes. A change of that spelling is a
+  mapping change. An OTLP string carrying JSON uses the payload rule.
 - Postgres jsonb metadata is structural JSON, not a lexical payload store. An
   integer that fits UInt64 or Int64 stays an integer, except `-0`. Every other
   number becomes the nearest binary64 value (`1e-200000` reads back `0.0`,
