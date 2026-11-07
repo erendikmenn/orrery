@@ -15,6 +15,7 @@ from orrery_oracle.report.trace_report import TraceReport, compare
 from ..probes import Probes
 from ..stack import ENDPOINT, PROJECT, ROOT, STATE, environment
 from .common import Context, Divergence
+from .companions import compare_rows
 from .internal import feedback_archive, feedback_rows, metadata, metric_delta, metrics
 from .runner import MACHINES
 
@@ -94,7 +95,12 @@ def sample(name: str, seed: int, output: Path, origin: dict[str, Any]) -> dict[s
         archive_count = 0
         for workspace in workspaces:
             c.workspace = workspace
-            if name in ("feedback", "tenancy", "rule", "annotation"):
+            if name == "feedback":
+                configs = machine.model.configs
+                compare_rows(
+                    c, probes, feedback_archive(c, probes, configs), machine.filing(), configs
+                )
+            elif name in ("tenancy", "rule", "annotation"):
                 feedback_archive(c, probes)
             archive_count += len(probes.archives(workspace))
         after = metrics(c)

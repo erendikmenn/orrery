@@ -85,6 +85,7 @@ def langsmith_feedback(context, *, materialized=True):
         body=body,
         envelope=envelope,
         feedback_materialized=materialized,
+        rejected_feedback=frozenset(),
     )
     companion = SimpleNamespace(
         path="/internal/feedback-materialization",
@@ -169,7 +170,8 @@ def test_a_langsmith_change_without_the_marker_is_a_divergence():
 def test_a_companion_nothing_explains_is_a_divergence():
     context = archive_context()
     original, companion = langsmith_feedback(context)
-    stray = SimpleNamespace(**{**vars(companion), "envelope": SimpleNamespace(seq_base=8)})
+    body = b'{"op":"create","version":8,"feedback":{"id":"f"}}'
+    stray = SimpleNamespace(**{**vars(companion), "body": body})
     with pytest.raises(Divergence, match="no unexplained"):
         feedback_archive(context, probes_with([original, companion, stray]))
 

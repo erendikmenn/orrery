@@ -3,9 +3,9 @@
 These classifications come from wire bytes, independently decoded archives,
 read-only SQL and the written contracts. No product source or production test
 was opened, and no product code was changed. Lower-layer discrepancies are
-retained even when public reads happen to agree. P3 and G5 came later: the model of
-mapping rules 5 was written from the contract first, and the product source was opened
-afterwards, to place mutants and to describe these two.
+retained even when public reads happen to agree. P3, G5 and G6 came later: the model of
+mapping rules 5 and of feedback companions was written from the contract first, and
+the product source was opened afterwards, to place mutants and to describe these three.
 
 ## Product divergences
 
@@ -137,6 +137,15 @@ A first 25-sequence run showed these as `/model` and `/provider` differences acr
 layers. The traffic now leaves them out, so a regression of a settled reading has a
 signature of its own; [ai_traffic.py](src/orrery_oracle_live/ai_traffic.py) `settled`
 is the exclusion, and strict xfails in `tests/test_ai_traffic.py` turn red when it goes.
+
+### G6 — A companion of a `PATCH` says `create`
+
+Data-model 8.4 gives an `orrery-feedback` record's `op` as the normalized write's
+`create`, `update` or `delete`. The companion of a LangSmith `PATCH` says `create`; its row
+is the update's, and native updates say `update`. Replay treats both as a row to write, so
+no stored value differs. The contract does not say a companion keeps the original's
+operation, so the audit records this as `known_findings: ["G6"]` and goes on to compare
+the row.
 
 ## Status at mapping rules 4 and 5
 

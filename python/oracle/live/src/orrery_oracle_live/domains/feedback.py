@@ -5,7 +5,8 @@ from uuid import UUID
 
 from orrery_oracle.model.feedback import FeedbackModel, feedback_stats
 
-from .common import Context
+from .common import Context, compact
+from .companions import MULTIPART_PATH
 
 
 class FeedbackMachine:
@@ -30,8 +31,17 @@ class FeedbackMachine:
         create_status, invalid = (200, 422) if action["ls"] else (201, 400)
         index = action["slot"]
         identity = str(UUID(int=(c.seed << 32) + index + 1))
-        patch = {"score": action["score"], "value": action["value"], "comment": action["comment"]}
-        if mode in ("create", "invalid") or identity not in model.rows or identity in model.deleted:
+        patch = {
+            "score": action["score"],
+            "value": action["value"],
+            "comment": action["comment"],
+            "correction": action.get("correction"),
+        }
+        if mode == "batched":
+            self.batched(identity, patch, refused_first=bool(index % 2))
+        elif (
+            mode in ("create", "invalid") or identity not in model.rows or identity in model.deleted
+        ):
             payload = {
                 "id": identity,
                 "run_id": c.run_id,
@@ -70,13 +80,52 @@ class FeedbackMachine:
             c.hit("patch-" + base)
         self.verify()
 
+    def batched(self, identity: str, patch: dict[str, Any], *, refused_first: bool) -> None:
+        """Compatibility 4.4: `feedback.{id}` parts, one of which its key's config refuses."""
+        c, model = self.c, self.model
+        payload: dict[str, Any] = {
+            "id": identity,
+            "run_id": c.run_id,
+            "trace_id": c.run_id,
+            "key": "quality",
+            **patch,
+        }
+        refused = {**payload, "id": str(UUID(int=(c.seed << 32) + 99)), "score": 2}
+        entries = [refused, payload] if refused_first else [payload, refused]
+        c.request(
+            "POST",
+            MULTIPART_PATH,
+            files=[
+                ("feedback." + entry["id"], (None, compact(entry), "application/json"))
+                for entry in entries
+            ],
+            status=202,
+        )
+        if identity in model.deleted:
+            self.recreated.add(identity)
+        # A 202 carries no row: a new entry's time comes from the read, and the audit
+        # holds it to the request's archived receive time.
+        stored = c.request("GET", "/api/v1/feedback/" + identity)
+        model.create(
+            {**payload, "project_id": c.project, "target": "run"}, created_at=stored["created_at"]
+        )
+        c.hit("batched-refused-first" if refused_first else "batched-refused-last")
+
+    def filing(self) -> dict[str, Any]:
+        """Data-model 10: where the run this machine scores files its feedback."""
+        return {
+            "project_id": self.c.project,
+            "run_id": self.c.run_id,
+            "run_start_time": self.c.anchor.isoformat(),
+        }
+
     def verify(self) -> None:
         c = self.c
         expected = self.model.live()
         for row in expected:
             for base in ("/api/v1", "/langsmith"):
                 actual = c.request("GET", base + "/feedback/" + str(row["id"]))
-                fields = ("id", "run_id", "key", "score", "value", "comment")
+                fields = ("id", "run_id", "key", "score", "value", "comment", "correction")
                 layer = 7 if base == "/langsmith" else 6
                 if str(row["id"]) in self.recreated:
                     c.known_check(
@@ -129,12 +178,15 @@ class FeedbackMachine:
     def plan(c: Context, steps: int) -> list[dict[str, Any]]:
         return [
             {
-                "mode": c.random.choice(["create", "update", "delete", "clear", "invalid"]),
+                "mode": c.random.choice(
+                    ["create", "update", "delete", "clear", "invalid", "batched"]
+                ),
                 "ls": bool(c.random.getrandbits(1)),
                 "slot": c.random.randrange(3),
                 "score": c.random.choice([None, False, True, 0.25, 0.75]),
                 "value": c.random.choice([None, "good", "İ😀", {"a": 1}, "x" * 257]),
                 "comment": c.random.choice([None, "", "review"]),
+                "correction": c.random.choice([None, "better", {"fixed": 1}]),
             }
             for _ in range(steps)
         ]

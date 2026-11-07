@@ -15,6 +15,13 @@ from orrery_oracle.model.events import timestamp_us
 
 from ..probes import Probes
 from .common import Context
+from .companions import (
+    MULTIPART_PATH,
+    ArchivedWrite,
+    multipart_feedback,
+    record_version,
+    refused_positions,
+)
 
 
 def feedback_rows(c: Context, probes: Probes, workspace: str | None = None) -> list[Any]:
@@ -185,8 +192,12 @@ def metadata(c: Context, probes: Probes, machine: Any) -> None:
 COMPANION_PATH = "/internal/feedback-materialization"
 
 
-def feedback_archive(c: Context, probes: Probes) -> None:
+def feedback_archive(
+    c: Context, probes: Probes, configs: dict[str, Any] | None = None
+) -> list[ArchivedWrite]:
+    """Conservation of a workspace's feedback writes; returns each with its records."""
     records = probes.archives(c.workspace)
+    archived: list[ArchivedWrite] = []
     roles = {row["role"] for row in c.log if row["role"] and row["role"] in os.environ}
     c.check(
         "archive excludes active credential values",
@@ -199,7 +210,7 @@ def feedback_archive(c: Context, probes: Probes) -> None:
         row
         for row in c.log
         if row["method"] in ("POST", "PATCH", "DELETE")
-        and "/feedback" in row["path"]
+        and ("/feedback" in row["path"] or multipart_feedback(row))
         and "feedback-configs" not in row["path"]
         and row["workspace"] == c.workspace
         and 200 <= row["status"] < 300
@@ -215,6 +226,7 @@ def feedback_archive(c: Context, probes: Probes) -> None:
                     {
                         **row,
                         "path": "/api/v1/feedback",
+                        "synthetic": True,
                         "body_base64": base64.b64encode(
                             json.dumps({"id": feedback["id"]}).encode()
                         ).decode(),
@@ -242,7 +254,13 @@ def feedback_archive(c: Context, probes: Probes) -> None:
         record = matches[0]
         available.remove(record)
         c.check("archive workspace", c.workspace, str(record.envelope.workspace_id), 2)
-        c.check("feedback archive sequence count", 1, record.envelope.seq_count, 2)
+        entries = multipart_feedback(row)
+        c.check(
+            "feedback archive sequence count",
+            len(entries) if row["path"] == MULTIPART_PATH else 1,
+            record.envelope.seq_count,
+            2,
+        )
         c.check(
             "feedback archive precedes acknowledgment",
             True,
@@ -252,14 +270,29 @@ def feedback_archive(c: Context, probes: Probes) -> None:
         if record.protocol != "orrery-feedback":
             # Rules 4: a LangSmith change is acknowledged with its resolved row beside it.
             c.check("LangSmith feedback is materialized", True, record.feedback_materialized, 2)
+            refused = refused_positions(entries, configs or {})
+            c.check(
+                "archive names the refused feedback entries",
+                sorted(refused),
+                sorted(record.rejected_feedback),
+                2,
+            )
+            block = range(
+                record.envelope.seq_base, record.envelope.seq_base + record.envelope.seq_count
+            )
             companions = [
                 r
                 for r in available
                 if r.path == COMPANION_PATH
                 and r.protocol == "orrery-feedback"
-                and r.envelope.seq_base == record.envelope.seq_base
+                and record_version(json.loads(r.body)) in block
             ]
-            c.check("materialized feedback has one companion", 1, len(companions), 2)
+            c.check(
+                "materialized feedback has one companion per stored entry",
+                max(len(entries), 1) - len(refused),
+                len(companions),
+                2,
+            )
             for companion in companions:
                 available.remove(companion)
                 c.check(
@@ -268,6 +301,9 @@ def feedback_archive(c: Context, probes: Probes) -> None:
                     companion.envelope.received_us <= row["acked_us"],
                     2,
                 )
+            archived.append(ArchivedWrite(row, record, companions))
+        else:
+            archived.append(ArchivedWrite(row, record, [record]))
         if record.protocol == "orrery-feedback":
             normalized = json.loads(record.body)
             # The current wire wrapper carries version alongside feedback. Retain the
@@ -275,7 +311,7 @@ def feedback_archive(c: Context, probes: Probes) -> None:
             c.check(
                 "archive recorded write version",
                 record.envelope.seq_base,
-                normalized.get("version", normalized["feedback"].get("version")),
+                record_version(normalized),
                 2,
             )
     c.check(
@@ -285,6 +321,7 @@ def feedback_archive(c: Context, probes: Probes) -> None:
         2,
     )
     c.hit("feedback-archive-records-" + str(len(writes)))
+    return archived
 
 
 def metrics(c: Context) -> dict[str, float]:

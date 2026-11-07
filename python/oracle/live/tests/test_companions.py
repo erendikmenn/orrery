@@ -1,0 +1,219 @@
+"""What a companion must hold, against records built by hand from data-model 8.4 and 10."""
+
+import base64
+import json
+from types import SimpleNamespace
+from uuid import UUID
+
+import pytest
+from orrery_oracle_live.domains import companions
+from orrery_oracle_live.domains.common import Context, Divergence
+from orrery_oracle_live.domains.companions import (
+    ArchivedWrite,
+    compare_rows,
+    multipart_feedback,
+    refused_positions,
+)
+
+FEEDBACK = str(UUID(int=7))
+RUN = str(UUID(int=8))
+PROJECT = str(UUID(int=9))
+START = "2026-11-07T00:00:00.000001+00:00"
+CONFIGS = {"quality": {"type": "continuous", "min": 0, "max": 1}}
+FILING = {"project_id": PROJECT, "run_id": RUN, "run_start_time": START}
+
+
+def row(method, path, body, content_type="application/json"):
+    return {
+        "method": method,
+        "path": path,
+        "body_base64": base64.b64encode(body).decode(),
+        "content_type": content_type,
+    }
+
+
+def archived(op, version, received, **content):
+    created = content.pop("created", received)
+    feedback = {
+        "id": FEEDBACK,
+        "target": "run",
+        "run_id": RUN,
+        "trace_id": RUN,
+        "project_id": PROJECT,
+        "run_start_time": START,
+        "key": "quality",
+        "score": None,
+        "value": None,
+        "comment": None,
+        "correction": None,
+        "created_at": iso(created),
+        "modified_at": iso(received),
+        **content,
+    }
+    body = json.dumps({"op": op, "version": version, "feedback": feedback}).encode()
+    return SimpleNamespace(body=body)
+
+
+def iso(received):
+    return f"2026-11-07T00:00:00.{received:06d}Z"
+
+
+def envelope(seq_base, received):
+    # Epoch microseconds of `iso(received)`.
+    return SimpleNamespace(seq_base=seq_base, received_us=1_794_009_600_000_000 + received)
+
+
+def create_write(**overrides):
+    body = {"id": FEEDBACK, "run_id": RUN, "trace_id": RUN, "key": "quality", "score": 0.5}
+    record = SimpleNamespace(envelope=envelope(10, 5))
+    resolved = archived("create", 10, 5, score=0.5, **overrides)
+    return ArchivedWrite(
+        row("POST", "/langsmith/feedback", json.dumps(body).encode()), record, [resolved]
+    )
+
+
+def compare(writes, stored=()):
+    context = Context("http://oracle.invalid", 1)
+    context.workspace = str(UUID(int=1))
+    probes = SimpleNamespace(clickhouse=lambda *args, **kwargs: list(stored))
+    try:
+        compare_rows(context, probes, writes, FILING, CONFIGS)
+    finally:
+        context.close()
+    return context
+
+
+def test_a_companion_holding_what_was_sent_passes():
+    assert compare([create_write()]).coverage == {"compared-row-create": 1}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "label"),
+    [
+        ({"comment": "not sent"}, "archived feedback row"),
+        ({"score": 0.75}, "archived feedback row"),
+        ({"project_id": str(UUID(int=10))}, "archived feedback row"),
+        ({"created": 6}, "archived feedback row"),
+    ],
+)
+def test_a_companion_with_other_content_is_a_divergence(overrides, label):
+    write = create_write()
+    body = json.loads(write.resolved[0].body)
+    for key, value in overrides.items():
+        if key == "created":
+            body["feedback"]["created_at"] = iso(value)
+        else:
+            body["feedback"][key] = value
+    write.resolved[0].body = json.dumps(body).encode()
+    with pytest.raises(Divergence, match=label):
+        compare([write])
+
+
+def test_a_companion_of_another_version_is_a_divergence():
+    write = create_write()
+    write.resolved[0].body = archived("create", 11, 5, score=0.5).body
+    with pytest.raises(Divergence, match="archived feedback version"):
+        compare([write])
+
+
+def test_a_write_without_its_row_is_a_divergence():
+    write = create_write()
+    missing = ArchivedWrite(write.row, write.record, [])
+    with pytest.raises(Divergence, match="archived feedback operation"):
+        compare([missing])
+
+
+def test_an_update_keeps_filing_and_first_write_time_and_changes_only_the_patch():
+    first = create_write()
+    patch = row("PATCH", "/langsmith/feedback/" + FEEDBACK, b'{"comment":"later"}')
+    update = ArchivedWrite(
+        patch,
+        SimpleNamespace(envelope=envelope(20, 9)),
+        [archived("update", 20, 9, created=5, score=0.5, comment="later")],
+    )
+    assert compare([first, update]).coverage["compared-row-update"] == 1
+
+
+def test_a_delete_is_a_tombstone_of_the_last_content():
+    first = create_write()
+    delete = ArchivedWrite(
+        row("DELETE", "/langsmith/feedback/" + FEEDBACK, b""),
+        SimpleNamespace(envelope=envelope(30, 11)),
+        [archived("delete", 30, 11, created=5, score=0.5)],
+    )
+    tombstone = {
+        **json.loads(delete.resolved[0].body)["feedback"],
+        "version": 30,
+        "is_deleted": 1,
+        "score_is_bool": 0,
+    }
+    tombstone["created_at"] = "2026-11-07 00:00:00.000005"
+    tombstone["modified_at"] = "2026-11-07 00:00:00.000011"
+    tombstone["run_start_time"] = "2026-11-07 00:00:00.000001"
+    assert compare([first, delete], [tombstone]).coverage["compared-row-delete"] == 1
+
+
+def test_a_store_that_disagrees_with_the_archive_is_a_divergence():
+    first = create_write()
+    stored = {
+        **json.loads(first.resolved[0].body)["feedback"],
+        "version": 10,
+        "is_deleted": 0,
+        "score_is_bool": 0,
+        "score": 0.25,
+        "created_at": "2026-11-07 00:00:00.000005",
+        "modified_at": "2026-11-07 00:00:00.000005",
+        "run_start_time": "2026-11-07 00:00:00.000001",
+    }
+    with pytest.raises(Divergence, match="stored feedback row"):
+        compare([first], [stored])
+
+
+def multipart(*entries):
+    boundary = "b"
+    parts = b"".join(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="feedback.{entry["id"]}"'
+            "\r\nContent-Type: application/json\r\n\r\n"
+        ).encode()
+        + json.dumps(entry).encode()
+        + b"\r\n"
+        for entry in entries
+    )
+    return row(
+        "POST",
+        companions.MULTIPART_PATH,
+        parts + f"--{boundary}--\r\n".encode(),
+        "multipart/form-data; boundary=" + boundary,
+    )
+
+
+def test_batched_entries_are_read_in_wire_order():
+    first, second = {"id": "a", "key": "k"}, {"id": "b", "key": "k"}
+    assert multipart_feedback(multipart(first, second)) == [first, second]
+    assert multipart_feedback(row("POST", "/langsmith/feedback", b"{}")) == []
+
+
+def test_a_refused_entry_keeps_its_position():
+    entries = [{"key": "quality", "score": 2}, {"key": "quality", "score": 1}, {"key": "free"}]
+    assert refused_positions(entries, CONFIGS) == {0}
+
+
+def test_a_stored_entry_after_a_refused_one_keeps_the_version_of_its_position():
+    good = {"id": FEEDBACK, "run_id": RUN, "trace_id": RUN, "key": "quality", "score": 0.5}
+    bad = {**good, "id": str(UUID(int=99)), "score": 2}
+    write = ArchivedWrite(
+        multipart(bad, good),
+        SimpleNamespace(envelope=envelope(40, 5)),
+        [archived("create", 41, 5, score=0.5)],
+    )
+    assert compare([write]).coverage == {"compared-row-create": 1}
+    write.resolved[0].body = archived("create", 40, 5, score=0.5).body
+    with pytest.raises(Divergence, match="archived feedback version"):
+        compare([write])
+
+
+def test_a_write_the_oracle_cannot_fold_is_passed_over():
+    write = create_write()
+    synthetic = ArchivedWrite({**write.row, "synthetic": True}, write.record, [])
+    assert compare([synthetic]).coverage == {}
