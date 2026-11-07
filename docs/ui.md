@@ -122,9 +122,19 @@ control is, so it needs 3:1 against the colours beside it (WCAG 2.1 success crit
 | Paper | 5.29 | 5.57 | 4.93 | 4.80 | 4.54 | 4.91 |
 | Night | 6.52 | 6.12 | 6.82 | 5.69 | 5.20 | 5.37 |
 
-No other token passes in both themes: `line` is 1.04 to 1.33, and `bar` is 2.33 to 2.85
-on paper. The token test pins these ratios, and a scan of the source holds every
-border drawn all round, which only a control has, to `muted`.
+Of the tokens that draw lines, bars and secondary text, only `muted` passes on every
+surface in both themes. Lowest and highest ratio over the six surfaces:
+
+| Border candidate | Paper | Night |
+| --- | --- | --- |
+| `muted` | 4.54 to 5.57 | 5.20 to 6.82 |
+| `bar` | 2.33 to 2.85 | 2.88 to 3.78 |
+| `line` | 1.04 to 1.27 | 1.01 to 1.33 |
+
+`ink` and `accent` also reach 3:1 everywhere, but `ink` is the colour of text and
+`accent` marks a failure and the focus ring, so neither draws a control. The token
+test computes this table and pins it, and a scan of the source holds every border
+drawn all round, which only a control has, to `muted`.
 
 `bar` and `line` stay below 3:1 on paper (`bar` on `bg` is 2.71, `line` on `bg` is
 1.21). Nothing may depend on them alone: every bar has its duration as text beside

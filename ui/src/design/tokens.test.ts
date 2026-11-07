@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import uiDoc from "../../../docs/ui.md?raw";
 import interLicense from "../../node_modules/@fontsource/inter/LICENSE?raw";
 import interPackage from "../../node_modules/@fontsource/inter/package.json";
 import monoLicense from "../../node_modules/@fontsource/jetbrains-mono/LICENSE?raw";
@@ -176,6 +177,43 @@ describe.each(["paper", "night"] as const)("the %s theme", (theme) => {
     for (const surface of SURFACES) {
       expect(contrast(colour(theme, "accent"), colour(theme, surface))).toBeGreaterThanOrEqual(3);
     }
+  });
+});
+
+describe("the control border", () => {
+  /** The tokens that draw lines, bars and secondary text: the candidates for a border. */
+  const CANDIDATES = ["muted", "bar", "line"] as const;
+
+  function range(theme: Theme, token: string): [string, string] {
+    const ratios = SURFACES.map((surface) =>
+      contrast(colour(theme, token), colour(theme, surface)),
+    );
+    return [Math.min(...ratios).toFixed(2), Math.max(...ratios).toFixed(2)];
+  }
+
+  it("is the one candidate at 3:1 on every surface in both themes", () => {
+    const passing = CANDIDATES.filter((token) =>
+      (["paper", "night"] as const).every((theme) => Number(range(theme, token)[0]) >= 3),
+    );
+    expect(passing).toEqual([CONTROL_BORDER]);
+  });
+
+  it("has the candidates' ratios recorded in docs/ui.md section 2.3 as measured", () => {
+    const section = uiDoc.slice(uiDoc.indexOf("### 2.3"), uiDoc.indexOf("### 2.4"));
+    const rows = [
+      ...section.matchAll(/^\| `([a-z]+)` \| ([\d.]+) to ([\d.]+) \| ([\d.]+) to ([\d.]+) \|$/gm),
+    ].map(([, token, paperLow, paperHigh, nightLow, nightHigh]) => ({
+      token,
+      paper: [paperLow, paperHigh],
+      night: [nightLow, nightHigh],
+    }));
+    expect(rows).toEqual(
+      CANDIDATES.map((token) => ({
+        token,
+        paper: range("paper", token),
+        night: range("night", token),
+      })),
+    );
   });
 });
 
