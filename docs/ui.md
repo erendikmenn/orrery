@@ -9,6 +9,7 @@ lands, its commit updates this table and the architecture status table.
 | Part | Status |
 | --- | --- |
 | Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
+| Colour, type and breakpoint tokens with the contrast test ([sections 2.2 to 2.4](#22-colour-tokens)) | Built |
 
 This document is what the UI is built from. It extends
 [architecture section 12](architecture.md#12-ui-architecture), and section 11
@@ -81,8 +82,9 @@ default, and **night**, its dark counterpart.
 | `accent` | "Look here", focus ring | `#BD3B18` | `#F2875F` |
 | `soft` | Behind accent text | `#F8E8E0` | `#3A231A` |
 
-Define these as CSS custom properties, and expose them to Tailwind v4 through
-`@theme`. No other colour may appear in component code.
+These are CSS custom properties in `ui/src/design/tokens.css`, exposed to Tailwind v4
+through `@theme`, which also removes Tailwind's own palette. No other colour may
+appear in component code, and a unit test scans the source for one.
 
 ### 2.3 Contrast
 
@@ -101,7 +103,8 @@ WCAG 2 ratios of these tokens, computed from the values above. Text must reach
 One pair fails: paper `accent` on `sel`, which is the row of a selected failed
 step. **Rule: a selected row whose text is accent uses `soft` instead of `sel`** in
 both themes. That adds no colour and keeps the meaning. A unit test computes the
-ratio of every pair the components use and fails below 4.5.
+ratio of every text and surface pair in both themes, and fails on any pair below 4.5
+other than this one.
 
 `bar` and `line` are below 3:1 on paper (`bar` on `bg` is 2.71, `line` on `bg` is
 1.21). Nothing may depend on them alone: every bar has its duration as text beside

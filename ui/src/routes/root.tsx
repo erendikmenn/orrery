@@ -2,9 +2,9 @@ import { Link, Outlet } from "@tanstack/react-router";
 
 export function RootLayout() {
   return (
-    <div className="flex min-h-screen flex-col bg-white text-slate-900">
-      <header className="border-b border-slate-200 px-6 py-3">
-        <Link to="/" className="font-semibold tracking-tight">
+    <div className="flex min-h-screen flex-col">
+      <header className="border-b border-line px-6 py-3">
+        <Link to="/" className="font-semibold">
           orrery
         </Link>
       </header>
