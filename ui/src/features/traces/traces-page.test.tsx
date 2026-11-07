@@ -724,6 +724,20 @@ describe("empty", () => {
     expect(screen.queryByLabelText("From")).toBeNull();
   });
 
+  it("leaves a Custom that was only being filled in when Show 30 days is pressed", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([])),
+    );
+    const widen = await screen.findByRole("button", { name: "Show 30 days" });
+    fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+
+    fireEvent.click(widen);
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ range: "30d" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Range").value).toBe("30d");
+  });
+
   it("offers no wider range when the range is already 30 days", async () => {
     renderApp(
       `${TRACES}?range=30d`,
@@ -1091,13 +1105,13 @@ describe("while another list loads", () => {
     expect(screen.getByText("Loading ...")).toBeDefined();
   });
 
-  it("shows nothing of the previous workspace in the next one", async () => {
+  it("shows nothing of the previous workspace in the next one, even by the same id", async () => {
     const item = run();
     const { router } = renderApp(
       TRACES,
       routes(
         (request) =>
-          (request.body as RunQuery).project_ids?.includes(PROJECT_ID) ? page([item]) : slowly,
+          request.headers.get("x-workspace-id") === WORKSPACE_ID ? page([item]) : slowly,
         {
           "GET /workspaces": () => ({
             items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
@@ -1107,7 +1121,7 @@ describe("while another list loads", () => {
     );
     await screen.findByRole("link", { name: item.name ?? "" });
 
-    await act(() => router.history.push(`/w/${OTHER_WORKSPACE_ID}/p/${OTHER_PROJECT_ID}/traces`));
+    await act(() => router.history.push(`/w/${OTHER_WORKSPACE_ID}/p/${PROJECT_ID}/traces`));
 
     await waitFor(() => expect(screen.queryByRole("link", { name: item.name ?? "" })).toBeNull());
   });
