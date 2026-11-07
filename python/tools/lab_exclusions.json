@@ -1,0 +1,23 @@
+[
+  {
+    "project": "python/lab/envs/crewai",
+    "excluded": "pdfplumber",
+    "requirers": [
+      {
+        "distribution": "crewai",
+        "version": "1.15.33",
+        "requirement": "pdfplumber~=0.11.4"
+      }
+    ],
+    "removed_modules": ["pdfplumber", "pdfminer", "pypdfium2", "pypdfium2_raw", "PIL"],
+    "scan_distributions": ["crewai", "crewai-core", "crewai-cli"],
+    "import_sites": [
+      {
+        "file": "crewai/knowledge/source/pdf_knowledge_source.py",
+        "function": "PDFKnowledgeSource._import_pdfplumber",
+        "module": "pdfplumber"
+      }
+    ],
+    "verified_on": "2026-11-07"
+  }
+]
