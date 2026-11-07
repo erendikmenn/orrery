@@ -665,6 +665,56 @@ describe("polling", () => {
     expect(await screen.findByRole("cell", { name: "1 min ago" })).toBeDefined();
   });
 
+  it("does not ask for a failed next page again at the next tick", async () => {
+    const items = Array.from({ length: 50 }, () => run());
+    const { api } = renderApp(
+      TRACES,
+      routes(async (request) => {
+        if (!(request.body as RunQuery).cursor) {
+          return page(items, "next");
+        }
+        // A real network takes a moment, which is what lets the table see it loading.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new ApiFailure(500, "internal", "the read failed");
+      }),
+    );
+    await scrollToEnd();
+    await screen.findByText(/may be out of date/);
+
+    await pollTick();
+    await pollTick();
+    await pollTick();
+
+    expect(queries(api).filter((body) => body.cursor === "next")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+  });
+
+  it("offers Refresh while a next page has failed, and a poll cannot end that", async () => {
+    const items = Array.from({ length: 50 }, () => run());
+    const { api } = renderApp(
+      TRACES,
+      routes(async (request) => {
+        if (!(request.body as RunQuery).cursor) {
+          return page(items, "next");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new ApiFailure(503, "unavailable", "no master key");
+      }),
+    );
+    await scrollToEnd();
+    await screen.findByText(/may be out of date/);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    const before = queries(api).length;
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThan(before));
+    expect(lastQuery(api)?.cursor).toBeNull();
+    await waitFor(() => expect(screen.queryByText(/may be out of date/)).toBeNull());
+    await pollTick();
+    expect(queries(api).length).toBeGreaterThan(before + 1);
+  });
+
   it("does not poll a custom range, which cannot gain new runs", async () => {
     const { api } = renderApp(
       `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,

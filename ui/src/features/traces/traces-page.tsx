@@ -323,7 +323,9 @@ export function TracesPage() {
           value={{ range: search.range ?? "24h", from: search.from, to: search.to }}
           onChange={applyRange}
         />
-        {pagesLoaded > 1 ? <Button onClick={refresh}>Refresh</Button> : null}
+        {pagesLoaded > 1 || runs.isFetchNextPageError ? (
+          <Button onClick={refresh}>Refresh</Button>
+        ) : null}
       </div>
       {filtersShown ? (
         <FiltersPanel

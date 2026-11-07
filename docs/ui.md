@@ -588,8 +588,9 @@ selection, or "all matching" through `run_filter` and `max_items`.
 - Error: a refused filter opens the Filters panel with the server's message. It marks
   the panel and not one control, because the API names the field `filter` as a whole.
   429 and 503 per section 4.6.
-  A failed next page leaves the rows and a Try again button, and nothing asks for that
-  page again until it is pressed.
+  A failed next page leaves the rows, a Try again button and Refresh. Nothing asks for
+  that page again until one is pressed, and polling waits for them too, because a poll
+  would hide the failure.
 - Running spans: a `pending` row reads running with latency `-`. Tokens and cost show
   whatever has rolled up so far. Polling refreshes the first page only. Once the user
   loads a second page, polling stops and a Refresh button takes over, so rows do not

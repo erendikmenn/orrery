@@ -28,6 +28,17 @@ export function pollInterval(pagesLoaded: number, search: TracesSearch): number 
   return pagesLoaded === 1 && endsAtNow(search) ? POLL_MS : false;
 }
 
+/**
+ * A poll starts a new fetch, which hides that the next page failed: the table would ask
+ * for it again on every tick. So polling waits for Try again or Refresh.
+ */
+function nextPageFailed(state: {
+  status: string;
+  fetchMeta: { fetchMore?: { direction: string } } | null;
+}): boolean {
+  return state.status === "error" && state.fetchMeta?.fetchMore?.direction === "forward";
+}
+
 export function useRuns(workspaceId: string, projectId: string, search: TracesSearch) {
   const queryClient = useQueryClient();
   const { view, q, sort, dir } = search;
@@ -67,7 +78,10 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
     getNextPageParam: (last): PageParam | undefined =>
       last.next_cursor === null ? undefined : { cursor: last.next_cursor, window: last.window },
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => pollInterval(query.state.data?.pages.length ?? 0, search),
+    refetchInterval: (query) =>
+      nextPageFailed(query.state)
+        ? false
+        : pollInterval(query.state.data?.pages.length ?? 0, search),
   });
 
   const rows = useMemo(
