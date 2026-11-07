@@ -52,7 +52,7 @@ def test_a_worktree_project_owns_only_its_own_port_range() -> None:
     with pytest.raises(ValueError, match="27000"):
         validate({**moved, "ORRERY_E2E_PORT": "23484"})
     with pytest.raises(ValueError, match="27000"):
-        validate({**moved, "ORRERY_SECURITY_ZAP_PORT": "23487"})
+        validate({**moved, "ORRERY_S3_PORT": "23333"})
 
 
 def test_a_project_without_a_lane_is_refused() -> None:

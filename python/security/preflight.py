@@ -38,7 +38,6 @@ def validate(env: Mapping[str, str]) -> None:
         raise ValueError(f"security requires a project with a lane in deploy/ports.toml: {lane}")
     base, last = lanes[lane]["ports"]
     ports = [int(env[name]) for name in PORTS]
-    ports.append(int(env.get("ORRERY_SECURITY_ZAP_PORT", str(base + 487))))
     ports += [int(env[name]) + 10 for name in PORTS[4:]]  # crash-isolated depth fixture
     if len(set(ports)) != len(ports) or not all(base <= port <= last for port in ports):
         raise ValueError(f"all security ports must be distinct and inside {base}..{last}")

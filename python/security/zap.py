@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import html
 import json
-import os
 import re
 import subprocess
 import threading
@@ -147,8 +146,9 @@ def run(stack: Stack) -> None:
             self.end_headers()
             self.wfile.write(response.content)
 
-    port = int(os.getenv("ORRERY_SECURITY_ZAP_PORT", "23487"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), Bridge)
+    # The scanner gets the URL on its command line, so it needs no port known in advance.
+    server = ThreadingHTTPServer(("0.0.0.0", 0), Bridge)
+    port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     output = stack.directory / "zap"

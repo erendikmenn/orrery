@@ -37,9 +37,8 @@ the generic campaign guard's 30000–32767 range for this suite.
 The two regular server processes use 23484/23485 (HTTP) and 23317/23318
 (gRPC) by default. Heavy fixtures reserve offsets +10, +20, +30, +40 and +60 from those ports.
 Fake providers, relays and connection probes bind a free port, so they cannot
-collide with another worktree. Run lanes sequentially. The read-only ZAP bridge
-uses 23487, which `ORRERY_SECURITY_ZAP_PORT` can override within the checked
-range. The server children do
+collide with another worktree. Run lanes sequentially. So does the read-only ZAP
+bridge: the scanner gets the bridge's URL on its command line. The server children do
 not inherit OpenRouter/OpenAI/Anthropic or AWS provider credentials. Generated
 server keys stay in memory/environment; no key file is written.
 
