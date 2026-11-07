@@ -734,9 +734,11 @@ never the wall clock: once it has passed the receive hour their 60 s window ends
 in, it drops those of a refused run, writes those that named a project there,
 joins the rest to a stored run, and writes what is left to `default` as of the
 receive time. A create received after that point comes too late to refuse them:
-this is the only limit on dropping a refused run's updates. A replay that omits
-runs differs from what live wrote, so it goes to fresh tables (the replay rule
-below).
+this is the only limit on dropping a refused run's updates. An update without
+`dotted_order` cannot wait, because only its run's create or a stored row gives
+it an identity: one that replays before its create fails and stays in the archive
+only (a known gap, stated by a test). A replay that omits runs differs from what
+live wrote, so it goes to fresh tables (the replay rule below).
 
 Replay only reads the metadata store: it never creates a project. A
 `session_name` (or OTLP project name) resolves as of the record's

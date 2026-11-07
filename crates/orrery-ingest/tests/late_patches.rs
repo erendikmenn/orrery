@@ -120,8 +120,15 @@ fn on_node(h: &Harness, node: &str) -> Ingest {
     )
 }
 
-/// The archive of `h` replayed into a fresh trace store.
+/// The archive of `h` replayed into a fresh trace store, without a failure.
 async fn replayed(h: &Harness) -> (TestClickHouse, ReplayReport) {
+    let (fresh, report) = replayed_with_failures(h).await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    (fresh, report)
+}
+
+/// The archive of `h` replayed into a fresh trace store.
+async fn replayed_with_failures(h: &Harness) -> (TestClickHouse, ReplayReport) {
     let fresh = TestClickHouse::create().await;
     let replay = Ingest::start(
         IngestStores {
@@ -137,7 +144,6 @@ async fn replayed(h: &Harness) -> (TestClickHouse, ReplayReport) {
         .await
         .unwrap();
     replay.shutdown().await;
-    assert!(report.failed.is_empty(), "{report:?}");
     (fresh, report)
 }
 
@@ -637,5 +643,39 @@ async fn a_deletion_moves_no_patch_of_another_workspace() {
     assert_eq!(stored.summary.project_id, tombstone);
     assert_eq!(stored.summary.status, RunStatus::Pending);
     assert_eq!(h.project("shared").await, None);
+    h.drop().await;
+}
+
+/// A strict expected failure: this test states a known gap and fails when it
+/// is closed, which is the moment to make it assert the run's end instead.
+/// An update without `dotted_order` has no identity of its own, so it cannot
+/// wait for a create that replays after it, and only the archive keeps it.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn known_gap_a_patch_without_dotted_order_replayed_before_its_create_is_lost() {
+    let h = Harness::new().await;
+    let (run, start) = (RunId::new_v7(), now_minus(5));
+    let creating = on_node(&h, "zzz-create");
+    send(&creating, &h, vec![post(run, start, "kept")], vec![]).await;
+    let patching = on_node(&h, "aaa-patch");
+    let path = format!("/langsmith/runs/{run}");
+    let body = json!({"end_time": Timestamp::now().to_rfc3339(), "outputs": {"answer": 42}});
+    patching
+        .update_run(
+            h.info(&path, Some("application/json"), None),
+            run,
+            chunked(&serde_json::to_vec(&body).unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(h.run(run).await.unwrap().summary.status, RunStatus::Success);
+    creating.shutdown().await;
+    patching.shutdown().await;
+
+    let (fresh, report) = replayed_with_failures(&h).await;
+    let stored = fresh.storage.get_run(&h.scope, run, None).await.unwrap();
+    assert_eq!(stored.unwrap().summary.status, RunStatus::Pending);
+    assert_eq!(report.failed.values().sum::<usize>(), 1, "{report:?}");
+    fresh.drop().await;
     h.drop().await;
 }
