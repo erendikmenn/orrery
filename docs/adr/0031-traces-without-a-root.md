@@ -58,7 +58,9 @@ trace, and orrery has no trace entity to hold them.
   time, stats bucket and position in a page. A turn can appear or vanish then,
   if a producer sets the thread id on only one side.
 - A stored trace index is deferred. It needs its own decision if these reads
-  outgrow their budget, and identity conflicts are unsolved for it.
+  outgrow their budget, and identity conflicts are unsolved for it. Without one,
+  a losing identity can hide a rootless trace from a read that looks for
+  rootless traces ([data model 14](../contracts/data-model.md#14-open-items)).
 - `kill-in-model` stores nothing, so no read can show it. Only an orrery
   `SpanProcessor` exporting on span start
   ([architecture 16.1](../architecture.md#161-ai-workers-and-multi-agent-traces))

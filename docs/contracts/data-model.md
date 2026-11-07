@@ -1400,6 +1400,13 @@ reads retain their complete payloads.
   correction is a new rule version, not a schema change.
 - Prices that depend on the prompt size (tiers) and per-request charges
   are not modeled; the base per-token price applies.
+- A read that looks for rootless traces ([5.7](#57-traces-without-a-root): a
+  `root_state` filter without `present`, the rootless counts, threads) skips a
+  trace with a root row in its projects and range. A losing identity
+  ([3.1](#31-run-identity)) with no parent is such a row. That is seen when both
+  identities of the run are in scope. When the selected one is outside it, the
+  trace stays out of those reads, though a read with no `root_state` filter
+  lists it. Telling the two apart takes a read of every trace with a root.
 
 ### Time authority clarification (campaign C1)
 

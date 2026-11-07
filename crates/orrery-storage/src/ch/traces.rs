@@ -44,6 +44,12 @@ const TRACES_PER_QUERY: usize = MAX_TRACE_LOOKUP;
 const FIRST_WINDOW: u64 = 1_024;
 const MAX_WINDOW: u64 = 262_144;
 
+/// `HAVING` of `runs_merged` rows grouped by trace: what a read of rootless
+/// traces keeps. A root row alone rules a trace out, unless a run has two
+/// rows here: a losing identity may hold no parent, and only the trace's
+/// selected runs say whether it has a root.
+const MAY_BE_ROOTLESS: &str = "HAVING max(is_root) = 0 OR count() > uniqExact(run_id)";
+
 /// The position after the last trace of a page.
 #[derive(Serialize, Deserialize)]
 struct Position {
@@ -272,14 +278,14 @@ fn scan(query: &TraceQuery, position: Option<(i64, Uuid)>) -> Result<Scan, Stora
         let start = params.time(Timestamp::from_micros(start));
         conditions.push(format!("start_time {bound} {start}"));
     }
-    // A trace with a root in scope can only read `present` or leave the
+    // A trace with a selected root can only read `present` or leave the
     // list, so a query for rootless traces need not read it. `is_root`
     // takes the merge; the bare scan reads the raw rows of `runs`.
     let rootless_only = !query.wants(RootState::Present);
     let (source, having) = if rootless_only {
         (
             "runs_merged(workspace_id = {ws:UUID}) WHERE ",
-            "HAVING max(is_root) = 0",
+            MAY_BE_ROOTLESS,
         )
     } else {
         ("runs WHERE workspace_id = {ws:UUID} AND ", "")
@@ -370,8 +376,9 @@ impl ClickHouseStorage {
     /// the others are read whole. The caller keeps those whose head is in
     /// scope.
     ///
-    /// A run stored under conflicting identities can hide a trace here:
-    /// the losing identity's `is_root` is still a root row of `runs`.
+    /// A losing identity with no parent still hides its trace when the run's
+    /// selected identity lies outside `projects` and `range`: nothing in
+    /// scope shows the conflict (`docs/contracts/data-model.md` section 14).
     pub(super) async fn rootless_shapes(
         &self,
         scope: &WorkspaceScope,
@@ -385,7 +392,7 @@ impl ClickHouseStorage {
         let candidates = format!(
             "(SELECT trace_id FROM runs_merged(workspace_id = {{ws:UUID}}) \
              WHERE project_id IN {projects} AND start_time >= {from} AND start_time < {to} \
-             GROUP BY trace_id HAVING max(is_root) = 0)"
+             GROUP BY trace_id {MAY_BE_ROOTLESS})"
         );
         self.read_shapes(
             params

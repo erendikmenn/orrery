@@ -22,6 +22,7 @@ use orrery_core::query::{ChangedRunsQuery, RunQuery, SortDirection, TimeRange};
 use orrery_core::rule::scan_filter;
 use orrery_core::run::{EventKind, EventSource, Payload, RunEvent, RunFields, RunStatus, RunType};
 use orrery_core::stats::{StatsInterval, StatsQuery};
+use orrery_core::thread::ThreadQuery;
 use orrery_core::time::Timestamp;
 use orrery_core::trace::{ROOT_WAIT_PERIOD, RootState, TraceQuery, TraceSort, TraceSummary};
 use orrery_core::usage::{TokenUsage, Usd};
@@ -822,6 +823,133 @@ async fn a_run_under_conflicting_identities_counts_once() {
     assert_eq!(items[0].start_time, at(20));
     assert_eq!(items[0].run_count, 1);
     db.drop().await;
+}
+
+/// What the reads that look for rootless traces find in `project()`: traces
+/// under a `root_state` filter, the stats count and the threads.
+async fn rootless_reads(db: &TestDb, scope: WorkspaceScope) -> (usize, u64, usize) {
+    let filtered = TraceQuery {
+        root_state: vec![RootState::Absent, RootState::Awaiting],
+        ..TraceQuery::new(vec![project()], window())
+    };
+    let traces = db
+        .storage
+        .query_traces(&scope, &filtered, at(2_000))
+        .await
+        .unwrap();
+    let stats = StatsQuery {
+        from: window().from,
+        to: window().to,
+        interval: StatsInterval::OneHour,
+        root_only: true,
+    };
+    let counts = db
+        .storage
+        .project_rootless_counts(&scope, project(), &stats)
+        .await
+        .unwrap();
+    let threads = db
+        .storage
+        .query_threads(&scope, project(), &ThreadQuery::new(window()))
+        .await
+        .unwrap();
+    (
+        traces.items.len(),
+        counts.totals.rootless_trace_count,
+        threads.items.len(),
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_losing_identity_without_a_parent_does_not_hide_a_rootless_trace() {
+    // The stray update names no parent, so its row reads as a root, yet the
+    // selected run has a parent: the trace is rootless by data model 5.7.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let (run, missing) = (RunId::new_v7(), RunId::new_v7());
+    let start = event(
+        identity(scope, trace, run, at(20)),
+        EventKind::Start,
+        1,
+        at(20),
+        RunFields {
+            parent_run_id: Some(missing),
+            thread_id: Some("t".into()),
+            ..RunFields::default()
+        },
+    );
+    let stray = event(
+        identity(scope, trace, run, at(10)),
+        EventKind::Update,
+        2,
+        at(21),
+        RunFields {
+            outputs: Some(Payload::inline("1")),
+            ..RunFields::default()
+        },
+    );
+    store(&db, scope, vec![start, stray]).await;
+    let items = summaries(&db, scope).await;
+    assert_eq!(items.len(), 1);
+    assert_ne!(items[0].root_state, RootState::Present);
+    assert_eq!(rootless_reads(&db, scope).await, (1, 1, 1));
+    db.drop().await;
+}
+
+/// A strict expected failure of an open issue: a rootless read cannot see a
+/// conflict whose other side lies outside its scope (data model section 14).
+/// When a change lets it, this test fails: drop `should_panic` then.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+#[should_panic(expected = "hidden by a stray root row")]
+async fn a_losing_identity_hides_a_rootless_trace_when_the_selected_one_is_out_of_scope() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    let (head, run) = (RunId::new_v7(), RunId::new_v7());
+    let selected = in_project(
+        event(
+            identity(scope, trace, run, at(30)),
+            EventKind::Start,
+            1,
+            at(30),
+            RunFields {
+                parent_run_id: Some(head),
+                ..RunFields::default()
+            },
+        ),
+        other_project(),
+    );
+    let stray = event(
+        identity(scope, trace, run, at(40)),
+        EventKind::Update,
+        2,
+        at(41),
+        RunFields {
+            outputs: Some(Payload::inline("1")),
+            ..RunFields::default()
+        },
+    );
+    let top = span(
+        scope,
+        trace,
+        head,
+        Some(RunId::new_v7()),
+        20,
+        RunFields {
+            thread_id: Some("t".into()),
+            ..RunFields::default()
+        },
+    );
+    store(&db, scope, vec![top, selected, stray]).await;
+    let items = summaries(&db, scope).await;
+    let found = rootless_reads(&db, scope).await;
+    db.drop().await;
+    assert_eq!(items.len(), 1);
+    assert_ne!(items[0].root_state, RootState::Present);
+    assert_eq!(found, (1, 1, 1), "hidden by a stray root row");
 }
 
 #[tokio::test]
