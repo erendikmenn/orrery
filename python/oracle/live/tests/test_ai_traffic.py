@@ -256,3 +256,34 @@ def test_one_text_is_found_only_through_the_turkish_fold():
     text = str(values["ai.prompt"]["stringValue"])
     assert "plain" not in text.lower()
     assert search_tokens(text) == {"plain"}
+
+
+def test_no_two_entries_above_send_the_same_attribute():
+    assert ai_traffic.disjoint(["operation", "input", "first-chunk"])
+    assert not ai_traffic.disjoint(["operation", "embeddings-operation"])
+    assert not ai_traffic.disjoint(["input", "empty-input"])
+
+
+@settings(max_examples=200, deadline=None)
+@given(ai_traffic.plans())
+def test_a_drawn_plan_never_sends_an_attribute_twice(plan):
+    keys = [str(object_json(item)["key"]) for item in ai_traffic.attributes(plan, "scope", 7)]
+    assert len(keys) == len(set(keys))
+
+
+def test_the_traffic_reaches_the_edges_the_unit_tests_name():
+    """Rule 3 over rule 6 on a model call, a 1,024-byte thread id, empty `*.value`."""
+    plan = plan_with(
+        "ai.generateText.doGenerate",
+        above=["embeddings-operation", "empty-input", "empty-output"],
+        inputs=[["ai.prompt", "object"]],
+        outputs=[["ai.response.object", "object"]],
+        metadata=[["thread_id", "limit"]],
+    )
+    assert ai_traffic.settled(plan) == {**plan, "models": [], "tokens": None}
+    (op,) = request(plan, protobuf=False).operations()
+    env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=5)
+    row = normalize(op, env, 0).row()
+    assert row["run_type"] == "embedding"
+    assert (row["inputs"], row["outputs"]) == ('{"text":"plain"}', '{"text":"plain"}')
+    assert row["thread_id"] == "limit-scope".ljust(1024, "t")

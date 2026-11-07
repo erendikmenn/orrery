@@ -47,7 +47,7 @@ METADATA_KEYS = (
     "ls_model_name",
     "ls_provider",
 )
-METADATA_FORMS = ("text", "number", "flag", "list", "empty", "long")
+METADATA_FORMS = ("text", "number", "flag", "list", "empty", "long", "limit")
 TOKEN_VALUES: tuple[Json, ...] = (None, 3, 3.0, -1, 2.5)
 # Whole microseconds in binary: the contract gives no rounding below one.
 FIRST_CHUNK_VALUES: tuple[Json, ...] = (None, 0, 3, 12.5, 0.25)
@@ -88,6 +88,11 @@ def _gen_ai_input(text: str) -> list[tuple[str, Json]]:
     ]
 
 
+def _empty(field: str) -> list[tuple[str, Json]]:
+    """Section 4.1: an empty source counts as absent, so the `ai.*` ones still fill it."""
+    return [(field + ".value", ""), (field + ".mime_type", "application/json")]
+
+
 def _gen_ai_output(text: str) -> list[tuple[str, Json]]:
     return [
         ("output.value", wire_json({"above": text}).decode()),
@@ -99,8 +104,12 @@ ABOVE: dict[str, Callable[[str, str], list[tuple[str, Json]]]] = {
     "span-kind": lambda _, __: [("langsmith.span.kind", "retriever")],
     "operation": lambda _, __: [("gen_ai.operation.name", "chat")],
     "other-operation": lambda _, __: [("gen_ai.operation.name", "oracle_other")],
+    # Rule 3 names another type than rule 6 would for every model call.
+    "embeddings-operation": lambda _, __: [("gen_ai.operation.name", "embeddings")],
     "input": lambda text, _: _gen_ai_input(text),
+    "empty-input": lambda _, __: _empty("input"),
     "output": lambda text, _: _gen_ai_output(text),
+    "empty-output": lambda _, __: _empty("output"),
     "request-model": lambda _, __: [("gen_ai.request.model", "oracle-request")],
     "response-model": lambda _, __: [("gen_ai.response.model", "oracle-response")],
     "system": lambda _, __: [("gen_ai.system", "oracle-system")],
@@ -115,7 +124,17 @@ ABOVE: dict[str, Callable[[str, str], list[tuple[str, Json]]]] = {
 
 
 # The entries above that decide a run type before rule 6 does.
-RUN_TYPE_RULES = frozenset({"span-kind", "operation"})
+RUN_TYPE_RULES = frozenset({"span-kind", "operation", "embeddings-operation"})
+
+
+def _keys(name: str) -> set[str]:
+    return {key for key, _ in ABOVE[name]("text", "scope")}
+
+
+def disjoint(names: list[str]) -> bool:
+    """No two entries send the same attribute: OTLP keys are unique within a span."""
+    sent = [key for name in names for key in _keys(name)]
+    return len(sent) == len(set(sent))
 
 
 def _sources(names: tuple[str, ...]) -> st.SearchStrategy[list[list[str]]]:
@@ -162,7 +181,9 @@ def plans() -> st.SearchStrategy[dict[str, Json]]:
                 "models": st.tuples(*(_model(key) for key in MODEL_KEYS)).map(
                     lambda pairs: [pair for pair in pairs if pair is not None]
                 ),
-                "above": st.lists(st.sampled_from(tuple(ABOVE)), unique=True, max_size=3),
+                "above": st.lists(st.sampled_from(tuple(ABOVE)), unique=True, max_size=3).filter(
+                    disjoint
+                ),
                 "tokens": st.sampled_from(TOKEN_VALUES),
                 "first_chunk": st.sampled_from(FIRST_CHUNK_VALUES),
                 "metadata": st.lists(
@@ -247,6 +268,8 @@ def _metadata_value(form: str, scope: str, number: int) -> Json:
         "list": ["a", "b"],
         "empty": "",
         "long": "t" * 1025,
+        # Section 7's longest thread id, unique to the sequence like "text".
+        "limit": ("limit-" + scope).ljust(1024, "t"),
     }
     return values[form]
 
