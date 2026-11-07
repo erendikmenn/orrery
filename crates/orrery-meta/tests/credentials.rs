@@ -450,3 +450,34 @@ async fn decrypt_reads_routing_and_secret_from_one_snapshot() {
         "a call must never combine routing and a secret from different versions"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_credential_is_read_by_id_only_in_its_workspace() {
+    let db = TestDb::new().await;
+    let (scope, other) = (db.scope().await, db.scope().await);
+    let credentials = db.meta.provider_credentials();
+    let keys = wrapper(1, &[]);
+    let stored = credentials
+        .create(&scope, new("openrouter", SECRET), &keys)
+        .await
+        .unwrap();
+    credentials
+        .create(&scope, new("other", "sk-second"), &keys)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        credentials.get(&scope, stored.id).await.unwrap(),
+        Some(stored.clone())
+    );
+    assert_eq!(credentials.get(&other, stored.id).await.unwrap(), None);
+    assert_eq!(
+        credentials
+            .get(&scope, CredentialId::new_v7())
+            .await
+            .unwrap(),
+        None
+    );
+    db.drop().await;
+}
