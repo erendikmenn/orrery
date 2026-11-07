@@ -536,4 +536,154 @@ mod tests {
             Err(BlobError::TooLarge { .. })
         ));
     }
+
+    /// An envelope whose JSON is exactly `size` bytes long.
+    fn envelope_of(workspace: WorkspaceId, size: usize) -> ArchiveEnvelope {
+        let mut envelope = envelope(workspace, ArchiveProtocol::LangsmithRun);
+        envelope.path = String::new();
+        let empty = envelope.to_json().unwrap().len();
+        envelope.path = "p".repeat(size - empty);
+        envelope
+    }
+
+    #[test]
+    fn an_envelope_may_fill_its_limit_exactly() {
+        let workspace = WorkspaceId::new_v7();
+        let largest = envelope_of(workspace, MAX_ENVELOPE_BYTES);
+        let json = largest.to_json().unwrap();
+        assert_eq!(json.len(), 64 * 1024);
+        let segment = encode(&[(json, Bytes::from_static(b"b"))], 3).unwrap();
+        assert_eq!(
+            decode(&segment, workspace).unwrap(),
+            [ArchiveRecord {
+                envelope: largest,
+                body: Bytes::from_static(b"b"),
+            }]
+        );
+        assert!(matches!(
+            envelope_of(workspace, MAX_ENVELOPE_BYTES + 1).to_json(),
+            Err(BlobError::TooLarge { limit }) if limit == 64 * 1024
+        ));
+        // A reader refuses one byte more before reading the envelope.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&(64 * 1024 + 1_u32).to_be_bytes());
+        raw.extend(vec![b' '; 64 * 1024 + 1]);
+        assert!(matches!(
+            decode(&zstd::bulk::compress(&raw, 3).unwrap(), workspace),
+            Err(BlobError::Corrupt("envelope too long"))
+        ));
+    }
+
+    #[test]
+    fn a_record_body_is_at_most_one_gib() {
+        assert_eq!(MAX_RECORD_BODY_BYTES, 1 << 30);
+        let workspace = WorkspaceId::new_v7();
+        let envelope = envelope(workspace, ArchiveProtocol::LangsmithRun)
+            .to_json()
+            .unwrap();
+        let declared = |body_len: u64| {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&u32::try_from(envelope.len()).unwrap().to_be_bytes());
+            raw.extend_from_slice(&envelope);
+            raw.extend_from_slice(&body_len.to_be_bytes());
+            raw.extend_from_slice(b"short");
+            decode(&zstd::bulk::compress(&raw, 3).unwrap(), workspace)
+        };
+        // The largest length is read (and found short), one more is refused.
+        assert!(matches!(
+            declared(1 << 30),
+            Err(BlobError::Corrupt("truncated record"))
+        ));
+        assert!(matches!(
+            declared((1 << 30) + 1),
+            Err(BlobError::Corrupt("record body too long"))
+        ));
+    }
+
+    #[test]
+    fn a_segment_cut_inside_a_length_is_truncated() {
+        let workspace = WorkspaceId::new_v7();
+        let record = (
+            envelope(workspace, ArchiveProtocol::LangsmithRun)
+                .to_json()
+                .unwrap(),
+            Bytes::from_static(b"body"),
+        );
+        let whole =
+            zstd::bulk::decompress(&encode(std::slice::from_ref(&record), 3).unwrap(), 1 << 20)
+                .unwrap();
+        for extra in 1..4 {
+            let mut raw = whole.clone();
+            raw.extend(vec![0_u8; extra]);
+            assert!(
+                matches!(
+                    decode(&zstd::bulk::compress(&raw, 3).unwrap(), workspace),
+                    Err(BlobError::Corrupt("truncated record"))
+                ),
+                "{extra} bytes of a length"
+            );
+        }
+    }
+
+    /// Answers its steps in turn, then the end of the stream.
+    struct Steps(Vec<std::io::Result<Vec<u8>>>);
+
+    impl Read for Steps {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let bytes = self.0.remove(0)?;
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    #[test]
+    fn a_length_read_retries_an_interruption_and_fails_on_other_errors() {
+        let interrupted = || Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        let mut buf = [0_u8; 4];
+        let mut reader = Steps(vec![Ok(vec![1, 2]), interrupted(), Ok(vec![3, 4])]);
+        assert!(matches!(
+            read_exact_or_end(&mut reader, &mut buf),
+            Ok(Read4::Full)
+        ));
+        assert_eq!(buf, [1, 2, 3, 4]);
+        let mut reader = Steps(vec![
+            Err(std::io::Error::other("corrupt")),
+            Ok(vec![1, 2, 3, 4]),
+        ]);
+        assert!(matches!(
+            read_exact_or_end(&mut reader, &mut buf),
+            Err(BlobError::Corrupt("invalid zstd stream"))
+        ));
+        assert!(matches!(
+            read_exact_or_end(&mut Steps(Vec::new()), &mut buf),
+            Ok(Read4::End)
+        ));
+    }
+
+    #[test]
+    fn protocols_name_themselves_as_they_serialize() {
+        for protocol in [
+            ArchiveProtocol::LangsmithMultipart,
+            ArchiveProtocol::LangsmithBatch,
+            ArchiveProtocol::LangsmithRun,
+            ArchiveProtocol::LangsmithPatch,
+            ArchiveProtocol::OtlpHttpProtobuf,
+            ArchiveProtocol::OtlpHttpJson,
+            ArchiveProtocol::OtlpGrpc,
+            ArchiveProtocol::LangsmithFeedback,
+            ArchiveProtocol::LangsmithFeedbackUpdate,
+            ArchiveProtocol::LangsmithFeedbackDelete,
+            ArchiveProtocol::OrreryFeedback,
+            ArchiveProtocol::OrreryDelete,
+        ] {
+            assert_eq!(
+                serde_json::to_value(protocol).unwrap(),
+                protocol.as_str(),
+                "{protocol:?}"
+            );
+        }
+    }
 }
