@@ -1289,7 +1289,7 @@ sites = [
 id = "crates/orrery-storage/src/ch/mod.rs"
 file = "crates/orrery-storage/src/ch/mod.rs"
 criterion_ids = ["QRY-015", "OPS-010"]
-controls = "CH server max_execution_time below an independent client deadline per kind of read: three seconds for reads and pages, 36 seconds for aggregates, the query timeout for ingest identities, plus 20 percent for feedback mutations. Aggregates have a liveness check, which needs 18 seconds of silence (or a longer read deadline); an abandoned heavy read keeps its turn for one second. connect5s, TCP keepalive60s, idle pool2s; query latency metrics."
+controls = "CH server max_execution_time below an independent client deadline per kind of read: three seconds for reads and pages, 36 seconds for aggregates, the query timeout for ingest identities, plus 20 percent for feedback mutations. Aggregates have a liveness check, which needs 27 seconds of silence (or a longer read deadline); an abandoned heavy read keeps its turn for one second. connect5s, TCP keepalive60s, idle pool2s; query latency metrics."
 test_control = "ClickHouseConfig.query_timeout, ReadLimits.deadline and ReadLimits.aggregate_deadline independently control server/client limits; endpoints can stall. Network constants, the liveness period and silence and the cancellation grace are fixed; the liveness tests run them on Tokio's paused clock, the rest on real timers."
 sites = [
   { function = "<module>", line = 74, code = "pub query_timeout: Duration," },
@@ -1301,19 +1301,19 @@ sites = [
   { function = "timed", line = 354, code = "let result = tokio::time::timeout(limit, read)" },
   { function = "<module>", line = 736, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
   { function = "<module>", line = 739, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 745, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(18);" },
-  { function = "watch_liveness", line = 769, code = "tokio::time::sleep(period).await;" },
-  { function = "watch_liveness", line = 772, code = "tokio::time::sleep(retry).await;" },
-  { function = "watch_liveness", line = 775, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
-  { function = "execution_limit", line = 814, code = "config.query_timeout + config.query_timeout / 5" },
-  { function = "server_limit", line = 820, code = "left.saturating_sub(left / 10).min(query_timeout)" },
-  { function = "record", line = 845, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 855, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 862, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 863, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 867, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 878, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 879, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 747, code = "const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);" },
+  { function = "watch_liveness", line = 771, code = "tokio::time::sleep(period).await;" },
+  { function = "watch_liveness", line = 774, code = "tokio::time::sleep(retry).await;" },
+  { function = "watch_liveness", line = 777, code = "if tokio::time::timeout(silence, answered).await.is_err() {" },
+  { function = "execution_limit", line = 816, code = "config.query_timeout + config.query_timeout / 5" },
+  { function = "server_limit", line = 822, code = "left.saturating_sub(left / 10).min(query_timeout)" },
+  { function = "record", line = 847, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 857, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 864, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 865, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 869, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 880, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 881, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]

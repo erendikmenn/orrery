@@ -92,7 +92,7 @@ pub struct ReadLimits {
     /// the range, and they run again unchanged on a retry, so a deadline
     /// they can only exceed would fail them forever on a large project; a
     /// store that says nothing at all still fails them sooner, after a
-    /// liveness check's silence: about 21 s with the default limits.
+    /// liveness check's silence: about 30 s with the default limits.
     pub aggregate_deadline: Duration,
     /// The most memory one query may use (`max_memory_usage`); grouping
     /// spills to disk past half of it (`max_bytes_before_external_group_by`)
@@ -739,17 +739,19 @@ const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
 const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);
 
 /// The shortest silence that counts as a stall. A starved server answers
-/// late but answers: held to 0.04 CPU, ClickHouse took up to 9.3 s over
-/// `SELECT 1` beside aggregates that finished. This is twice that, and
-/// still well short of the 36 s the aggregate would wait anyway.
-const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(18);
+/// late but answers: held to 0.04 CPU beside four aggregates, ClickHouse
+/// took up to 25.5 s over `SELECT 1`, and up to 22.5 s after a 7 s freeze.
+/// This is just past that, not twice it: twice is past the 36 s an aggregate
+/// waits anyway, and the check would catch nothing. A server slower still
+/// can fail an aggregate, but only one that needs the last 6 s of those 36.
+const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(27);
 
 /// The fewest tries that a silence has room for.
 const MIN_LIVENESS_TRIES: u32 = 6;
 
 /// How long the store may say nothing before an aggregate fails. With
 /// the wait for the first check, a stalled store fails an aggregate after
-/// `period` and this: 21 s with the default limits.
+/// `period` and this: 30 s with the default limits.
 fn liveness_silence(period: Duration) -> Duration {
     period.max(MIN_LIVENESS_SILENCE)
 }
@@ -1004,7 +1006,7 @@ mod tests {
     }
 
     /// A store that takes the query and then says nothing ends the
-    /// aggregate in the liveness check's time, long before its deadline.
+    /// aggregate in the liveness check's time, before its deadline.
     /// The clock is paused, so the bound holds on a loaded machine; a
     /// blocking task keeps it still until the read has reached the store.
     #[tokio::test(start_paused = true)]
@@ -1041,7 +1043,7 @@ mod tests {
             matches!(read, Err(StorageError::Unavailable { .. })),
             "{read:?}"
         );
-        // Far from its own 36 s deadline: only the liveness check ends it.
+        // Short of its own 36 s deadline: only the liveness check ends it.
         let stall = MIN_LIVENESS_PERIOD + MIN_LIVENESS_SILENCE;
         assert!(
             (stall..stall + MIN_LIVENESS_PERIOD).contains(&elapsed),
@@ -1197,8 +1199,9 @@ mod tests {
     /// A proxy in front of a stalled store is no sign of the store, even when
     /// its page names a status code.
     #[tokio::test(start_paused = true)]
-    async fn silence_ends_an_aggregate_long_before_its_deadline() {
+    async fn silence_ends_an_aggregate_before_its_deadline() {
         let stall = PERIOD + MIN_LIVENESS_SILENCE;
+        assert!(stall + MIN_LIVENESS_PERIOD < ReadLimits::default().aggregate_deadline);
         let proxy = fake_store::response("502 Bad Gateway", "", b"Status Code: 502");
         for check in [fake_store::Check::Silence, fake_store::Check::Reply(proxy)] {
             let lasted = aggregate_lasts(check).await;
@@ -1244,6 +1247,19 @@ mod tests {
             true
         };
         assert_eq!(stalled_after(answers_late).await, None);
+    }
+
+    /// The slowest answer measured beside four aggregates at 0.04 CPU, which
+    /// finished, and the slowest after a 7 s freeze.
+    #[tokio::test(start_paused = true)]
+    async fn the_slowest_answers_of_a_starved_server_are_not_a_stall() {
+        for slowest in [25_528, 22_487] {
+            let answers_late = || async {
+                tokio::time::sleep(Duration::from_millis(slowest)).await;
+                true
+            };
+            assert_eq!(stalled_after(answers_late).await, None, "{slowest} ms");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1307,7 +1323,7 @@ mod tests {
 
     #[test]
     fn the_silence_outlasts_a_short_read_deadline_and_follows_a_long_one() {
-        assert_eq!(liveness_silence(PERIOD), Duration::from_secs(18));
+        assert_eq!(liveness_silence(PERIOD), Duration::from_secs(27));
         assert_eq!(
             liveness_silence(Duration::from_secs(30)),
             Duration::from_secs(30)
