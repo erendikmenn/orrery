@@ -973,9 +973,10 @@ API):
   reads nothing). With `id` alone (repeated, at most 1,000), each example
   is read at its own dataset's newest version created at or before
   `as_of`, which must then be a time. `splits` (repeated) keeps examples
-  in any of them, `metadata` (a JSON object) those whose metadata holds
-  every key with an equal value; `limit` 1 to 100 (else 422), `offset` at
-  most 1,000,000. Newest first by the example's (`created_at`, `id`);
+  in any of them, `metadata` (a JSON object) those whose metadata as read,
+  `dataset_split` included, holds every key with an equal value (a list
+  matches when it holds the listed items); `limit` 1 to 100 (else 422),
+  `offset` at most 1,000,000. Newest first by the example's (`created_at`, `id`);
   `order` is ignored. `filter` (P2) is **422**. `inline_s3_urls` is
   ignored: attachment URLs are always the absolute signed URLs of 7.3.
 - `select` names the fields returned besides `id`; without it the

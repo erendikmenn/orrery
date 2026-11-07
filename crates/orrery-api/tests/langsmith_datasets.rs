@@ -714,6 +714,20 @@ async fn examples_are_written_by_multipart_and_read_as_of_versions() {
             format!("dataset={dataset}&metadata={}", urlencode(r#"{"k":"new"}"#)),
             1,
         ),
+        (
+            format!(
+                "dataset={dataset}&metadata={}",
+                urlencode(&now_a["metadata"].to_string())
+            ),
+            1,
+        ),
+        (
+            format!(
+                "dataset={dataset}&metadata={}",
+                urlencode(r#"{"dataset_split":["dev","test"]}"#)
+            ),
+            0,
+        ),
         (format!("dataset={dataset}&limit=2&offset=2"), 1),
         (format!("dataset={dataset}&as_of=2000-01-01T00:00:00Z"), 0),
         (format!("id={a}&id={b}&id={unknown}"), 2),
