@@ -22,6 +22,7 @@ from orrery_oracle.model.ids import uuid7
 SESSION = "00000000-0000-4000-8000-000000000001"
 REPRO = Path(__file__).parents[1] / "repros/rules-5-mapping.json"
 TRUNCATED = Path(__file__).parents[1] / "repros/first-chunk-truncated.json"
+EDGES = Path(__file__).parents[1] / "repros/rules-5-edges.json"
 
 
 def request(plan, *, protobuf):
@@ -331,3 +332,17 @@ def test_the_first_chunk_repro_sends_both_units():
         assert ai_traffic.settled(entry) == entry
         sent.update(ai_traffic.coverage(entry))
     assert {"ai-first_chunk", "ai-above-late-first-chunk"} <= sent
+
+
+def test_the_edges_plan_sends_each_edge_and_stays_settled():
+    plan = loads(EDGES.read_text())
+    sent = set()
+    for action_entry in plan:
+        entry = action_entry["ai"]
+        assert ai_traffic.settled(entry) == entry
+        assert ai_traffic.disjoint(entry["above"])
+        sent.update(ai_traffic.coverage(entry))
+    above = {"embeddings-operation", "empty-input", "empty-output"}
+    assert {"ai-above-" + name for name in above} <= sent
+    assert ["thread_id", "limit"] in [pair for a in plan for pair in a["ai"]["metadata"]]
+    assert 6 in [a["ai"]["text"] for a in plan]
