@@ -305,6 +305,14 @@ impl Part<'_> {
 #[cfg(test)]
 mod tests {
     use futures_util::stream;
+    use orrery_blob::keys;
+    use orrery_blob::signed_url::{MAX_TOKEN_LEN, UrlSigner};
+    use orrery_core::ids::{
+        DatasetId, EventId, ExampleId, ProjectId, RunId, TraceId, WorkspaceId, WorkspaceScope,
+    };
+    use orrery_core::run::RunIdentity;
+    use orrery_core::secret::SecretBytes;
+    use orrery_core::time::Timestamp;
 
     use super::*;
 
@@ -315,6 +323,39 @@ mod tests {
             .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
             .collect();
         stream::iter(chunks)
+    }
+
+    #[test]
+    fn the_longest_content_type_stored_fits_a_signed_url() {
+        // At the limit, with every byte at its widest in JSON (six for a
+        // control byte), on the longest key of each kind: a stored attachment
+        // always gets a URL that verifies.
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let identity = RunIdentity {
+            workspace_id: scope.workspace_id(),
+            project_id: ProjectId::new_v7(),
+            trace_id: TraceId::new_v7(),
+            run_id: RunId::new_v7(),
+            start_time: Timestamp::from_micros(1_700_000_000_000_000),
+        };
+        let content_type = "\u{1}".repeat(MAX_CONTENT_TYPE_BYTES);
+        let signer = UrlSigner::new(&SecretBytes::new(vec![1; 32])).unwrap();
+        for key in [
+            keys::attachment_key(&identity, EventId::new_v7(), u32::MAX),
+            keys::example_attachment_key(
+                &scope,
+                DatasetId::new_v7(),
+                ExampleId::new_v7(),
+                uuid::Uuid::from_u128(u128::MAX),
+                u32::MAX,
+            ),
+        ] {
+            let token = signer.sign(&scope, &key, &content_type, i64::MAX);
+            assert!(token.len() <= MAX_TOKEN_LEN, "{}", token.len());
+            let authorized = signer.verify(&token, 0).unwrap();
+            assert_eq!(authorized.key, key);
+            assert_eq!(authorized.content_type, content_type);
+        }
     }
 
     /// Reads every part, returning the names and data sizes.

@@ -10,6 +10,7 @@ use orrery_core::ids::{EventId, ProjectId, RunId, TraceId, WorkspaceId, Workspac
 use orrery_core::run::RunIdentity;
 use orrery_core::secret::SecretBytes;
 use orrery_core::time::Timestamp;
+use orrery_ingest::parts::MAX_CONTENT_TYPE_BYTES;
 
 const NOW: i64 = 1_800_000_000;
 
@@ -44,10 +45,15 @@ fn minted(data: &[u8]) -> Result<()> {
         assert_eq!(signed.key, key);
         assert_eq!(signed.content_type, content_type);
         assert_eq!(signed.expires_at, expires_at);
+        assert_eq!(signer.verify(&token, expires_at).unwrap_err().reason, TokenRejection::Expired);
     } else {
+        // Length comes first: an over-long token is refused before its
+        // expiry is read. Only a content type the product never stores gets
+        // here, so no URL it hands out is refused this way.
+        assert!(content_type.len() > MAX_CONTENT_TYPE_BYTES, "{content_type:?}");
         assert_eq!(signer.verify(&token, NOW).unwrap_err().reason, TokenRejection::Malformed);
+        assert_eq!(signer.verify(&token, expires_at).unwrap_err().reason, TokenRejection::Malformed);
     }
-    assert_eq!(signer.verify(&token, expires_at).unwrap_err().reason, TokenRejection::Expired);
 
     // Another key.
     assert!(self::signer(2).verify(&token, NOW).is_err());
