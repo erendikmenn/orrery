@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn presented_keys_never_print() {
         let key = PresentedKey("orr_secret".to_owned());
-        assert!(!format!("{key:?}").contains("secret"));
+        assert_eq!(format!("{key:?}"), "PresentedKey([redacted])");
         assert_eq!(key.expose(), "orr_secret");
     }
 }
