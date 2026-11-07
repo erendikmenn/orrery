@@ -19,6 +19,7 @@ from .companions import (
     MULTIPART_PATH,
     ArchivedWrite,
     multipart_feedback,
+    multipart_operations,
     record_version,
     refused_positions,
 )
@@ -257,7 +258,7 @@ def feedback_archive(
         entries = multipart_feedback(row)
         c.check(
             "feedback archive sequence count",
-            len(entries) if row["path"] == MULTIPART_PATH else 1,
+            multipart_operations(row) + len(entries) if row["path"] == MULTIPART_PATH else 1,
             record.envelope.seq_count,
             2,
         )

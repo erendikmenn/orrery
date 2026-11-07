@@ -12,6 +12,7 @@ from orrery_oracle_live.domains.companions import (
     ArchivedWrite,
     compare_rows,
     multipart_feedback,
+    multipart_operations,
     refused_positions,
 )
 
@@ -272,16 +273,18 @@ def test_a_store_that_disagrees_with_the_archive_is_a_divergence():
         compare([first], [stored])
 
 
-def multipart(*entries):
+def multipart(*entries, runs=()):
+    """`runs` are (part name, JSON) pairs sent ahead of the `feedback.{id}` parts."""
     boundary = "b"
+    named = [*runs, *(("feedback." + entry["id"], entry) for entry in entries)]
     parts = b"".join(
         (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="feedback.{entry["id"]}"'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
             "\r\nContent-Type: application/json\r\n\r\n"
         ).encode()
-        + json.dumps(entry).encode()
+        + json.dumps(value).encode()
         + b"\r\n"
-        for entry in entries
+        for name, value in named
     )
     return row(
         "POST",
@@ -312,6 +315,33 @@ def test_a_stored_entry_after_a_refused_one_keeps_the_version_of_its_position():
     )
     assert compare([write]).coverage == {"compared-row-create": 1, "compared-store-create": 1}
     write.resolved[0].body = archived("create", 40, 5, score=0.5).body
+    with pytest.raises(Divergence, match="archived feedback version"):
+        compare([write])
+
+
+RUN_PARTS = (
+    ("post." + RUN, {"id": RUN, "trace_id": RUN, "name": "r"}),
+    ("post." + RUN + ".inputs", {"q": 1}),
+    ("patch." + RUN, {"id": RUN, "trace_id": RUN}),
+)
+
+
+def test_run_operations_are_the_main_parts_only():
+    assert multipart_operations(multipart(runs=RUN_PARTS)) == 2
+    assert multipart_operations(multipart({"id": "a", "key": "k"})) == 0
+    assert multipart_operations(row("POST", "/langsmith/feedback", b"{}")) == 0
+
+
+def test_the_versions_of_batched_entries_follow_the_run_operations_of_their_request():
+    good = {"id": FEEDBACK, "run_id": RUN, "trace_id": RUN, "key": "quality", "score": 0.5}
+    bad = {**good, "id": str(UUID(int=99)), "score": 2}
+    write = ArchivedWrite(
+        multipart(bad, good, runs=RUN_PARTS),
+        SimpleNamespace(envelope=envelope(40, 5)),
+        [archived("create", 43, 5, score=0.5)],
+    )
+    assert compare([write]).coverage == {"compared-row-create": 1, "compared-store-create": 1}
+    write.resolved[0].body = archived("create", 41, 5, score=0.5).body
     with pytest.raises(Divergence, match="archived feedback version"):
         compare([write])
 

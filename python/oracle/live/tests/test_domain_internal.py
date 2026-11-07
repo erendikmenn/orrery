@@ -187,3 +187,67 @@ def test_raw_feedback_selection_retains_deletions(tmp_path, monkeypatch):
     finally:
         probes.close()
         context.close()
+
+
+def batched_feedback(context, seq_count):
+    """A multipart request with one run operation ahead of one feedback entry."""
+    boundary = "b"
+    parts = [
+        ("post.r", b'{"id":"r"}'),
+        ("post.r.inputs", b'{"q":1}'),
+        ("feedback.f", b'{"id":"f","key":"k"}'),
+    ]
+    body = (
+        b"".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            + value
+            + b"\r\n"
+            for name, value in parts
+        )
+        + f"--{boundary}--\r\n".encode()
+    )
+    context.log.append(
+        {
+            "method": "POST",
+            "path": "/langsmith/runs/multipart",
+            "content_type": "multipart/form-data; boundary=" + boundary,
+            "workspace": context.workspace,
+            "status": 202,
+            "role": None,
+            "body_base64": base64.b64encode(body).decode(),
+            "acked_us": 2_000,
+        }
+    )
+    envelope = SimpleNamespace(
+        seq_base=7, seq_count=seq_count, workspace_id=context.workspace, received_us=1_000
+    )
+    original = SimpleNamespace(
+        path="/langsmith/runs/multipart",
+        protocol="langsmith-multipart",
+        body=body,
+        envelope=envelope,
+        feedback_materialized=True,
+        rejected_feedback=frozenset(),
+    )
+    companion = SimpleNamespace(
+        path="/internal/feedback-materialization",
+        protocol="orrery-feedback",
+        body=b'{"op":"create","version":8,"feedback":{"id":"f"}}',
+        envelope=envelope,
+        feedback_materialized=False,
+    )
+    return original, companion
+
+
+def test_a_batched_request_counts_its_run_operations_then_its_feedback():
+    context = archive_context()
+    original, companion = batched_feedback(context, seq_count=2)
+    (write,) = feedback_archive(context, probes_with([original, companion]))
+    assert write.resolved == [companion]
+
+
+def test_a_batched_request_whose_block_leaves_out_its_run_operations_is_a_divergence():
+    context = archive_context()
+    original, companion = batched_feedback(context, seq_count=1)
+    with pytest.raises(Divergence, match="sequence count"):
+        feedback_archive(context, probes_with([original, companion]))

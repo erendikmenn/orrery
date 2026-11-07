@@ -41,21 +41,40 @@ def body_of(row: dict[str, Any]) -> bytes:
     return base64.b64decode(row["body_base64"])
 
 
-def multipart_feedback(row: dict[str, Any]) -> list[dict[str, Any]]:
-    """The `feedback.{id}` parts of a multipart request, in wire order."""
+def _part_names(row: dict[str, Any]) -> list[tuple[str, Any]]:
     if row["path"] != MULTIPART_PATH:
         return []
     header = ("Content-Type: " + row["content_type"] + "\r\n\r\n").encode()
     message = BytesParser(policy=policy.default).parsebytes(header + body_of(row))
+    return [
+        (str(part.get_param("name", header="content-disposition")), part)
+        for part in message.iter_parts()
+    ]
+
+
+def multipart_feedback(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """The `feedback.{id}` parts of a multipart request, in wire order."""
     entries: list[dict[str, Any]] = []
-    for part in message.iter_parts():
-        name = str(part.get_param("name", header="content-disposition"))
+    for name, part in _part_names(row):
         if name.startswith("feedback."):
             payload = part.get_payload(decode=True)
             if not isinstance(payload, bytes):
                 raise ValueError("feedback part has no bytes")
             entries.append(json.loads(payload))
     return entries
+
+
+def multipart_operations(row: dict[str, Any]) -> int:
+    """The run operations of a multipart request: its `post.{id}` and `patch.{id}` parts.
+
+    Data-model 8.4: a LangSmith request's seq block counts these first, then its
+    feedback entries, so they come ahead of every entry's version.
+    """
+    return sum(
+        1
+        for name, _ in _part_names(row)
+        if len(pieces := name.split(".")) == 2 and pieces[0] in ("post", "patch")
+    )
 
 
 def refused_positions(entries: list[dict[str, Any]], configs: dict[str, Any]) -> set[int]:
@@ -77,8 +96,9 @@ def apply(
     entries = multipart_feedback(row)
     if entries:
         refused = refused_positions(entries, configs)
+        first = base + multipart_operations(row)
         return [
-            ("create", base + position, _create(model, entry, received))
+            ("create", first + position, _create(model, entry, received))
             for position, entry in enumerate(entries)
             if position not in refused
         ]
