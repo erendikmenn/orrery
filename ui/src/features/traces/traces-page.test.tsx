@@ -4,7 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { ApiFailure, type FakeRequest, type FakeRoutes } from "../../test/fake-api.ts";
-import { PROJECT_ID, WORKSPACE_ID, project, run, workspace } from "../../test/fixtures.ts";
+import {
+  OTHER_PROJECT_ID,
+  OTHER_WORKSPACE_ID,
+  PROJECT_ID,
+  WORKSPACE_ID,
+  project,
+  run,
+  workspace,
+} from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
@@ -548,6 +556,85 @@ describe("loading", () => {
 
     expect(screen.getByRole("link", { name: first.name ?? "" })).toBeDefined();
     act(() => finish(page([])));
+  });
+});
+
+describe("while another list loads", () => {
+  const OTHER_TRACES = `/w/${WORKSPACE_ID}/p/${OTHER_PROJECT_ID}/traces`;
+  const slowly = new Promise<RunPage>(() => {});
+
+  it("does not call a list empty before it has answered", async () => {
+    const { router } = renderApp(
+      `${TRACES}?q=nothing`,
+      routes((request) => ((request.body as RunQuery).search ? page([]) : slowly)),
+    );
+    await screen.findByText("Nothing matches these filters");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(await screen.findByText("Loading ...")).toBeDefined();
+    expect(screen.queryByText("No traces in this range")).toBeNull();
+    expect(screen.queryByText("No traces yet")).toBeNull();
+  });
+
+  it("shows nothing of the previous project on the next one", async () => {
+    const item = run();
+    const { router } = renderApp(
+      TRACES,
+      routes((request) =>
+        (request.body as RunQuery).project_ids?.includes(PROJECT_ID) ? page([item]) : slowly,
+      ),
+    );
+    await screen.findByRole("link", { name: item.name ?? "" });
+
+    await act(() => router.history.push(OTHER_TRACES));
+
+    await waitFor(() => expect(screen.queryByRole("link", { name: item.name ?? "" })).toBeNull());
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("does not show how to send traces to a project that has not answered", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(
+        (request) =>
+          (request.body as RunQuery).project_ids?.includes(PROJECT_ID) ? page([]) : slowly,
+        { "GET /projects/{project_id}": () => project(PROJECT_ID, "empty-one") },
+      ),
+    );
+    await screen.findByText("No traces yet");
+
+    await act(() => router.history.push(OTHER_TRACES));
+
+    await waitFor(() =>
+      expect(queries(api).some((body) => body.project_ids?.includes(OTHER_PROJECT_ID))).toBe(true),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByText("No traces yet")).toBeNull();
+    expect(screen.getByText("Loading ...")).toBeDefined();
+  });
+
+  it("shows nothing of the previous workspace in the next one", async () => {
+    const item = run();
+    const { router } = renderApp(
+      TRACES,
+      routes(
+        (request) =>
+          (request.body as RunQuery).project_ids?.includes(PROJECT_ID) ? page([item]) : slowly,
+        {
+          "GET /workspaces": () => ({
+            items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
+          }),
+        },
+      ),
+    );
+    await screen.findByRole("link", { name: item.name ?? "" });
+
+    await act(() => router.history.push(`/w/${OTHER_WORKSPACE_ID}/p/${OTHER_PROJECT_ID}/traces`));
+
+    await waitFor(() => expect(screen.queryByRole("link", { name: item.name ?? "" })).toBeNull());
   });
 });
 

@@ -475,7 +475,7 @@ is specific to them, and "standard" means this table with no addition.
 | State | Rule |
 | --- | --- |
 | Empty | Say what is missing and the next step. Separate "nothing exists yet" from "nothing matches", which offers Clear filters. |
-| Loading | First load: the orbit motif and "Loading ...". The page frame stays. Refetches keep the previous data on screen, with no flicker. A read still waiting after 5 s adds "Still working". |
+| Loading | First load: the orbit motif and "Loading ...". The page frame stays. Refetches and a changed filter keep the previous data on screen, with no flicker, but another project's or workspace's data never stays, and an empty state waits for the answer. A read still waiting after 5 s adds "Still working". |
 | Error | [Section 4.6](#46-errors-retries-and-polling), in place of the content it concerns. Data already on screen stays, with a line saying it may be stale. |
 | Running spans | [Polling](#46-errors-retries-and-polling). An open run reads running and has no latency. orrery has no zombie detection in v1, so a long silence is shown as a fact ("last event 2 h ago") and never as "dead" or "stuck". |
 | Large data | Virtualize rows at 44 px. Load 50 rows a page, on scroll. Never fetch a whole collection. Show a preview and fetch the full value on demand. |

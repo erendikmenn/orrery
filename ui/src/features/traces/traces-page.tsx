@@ -362,7 +362,7 @@ export function TracesPage() {
             listKey={listKey}
           />
         </ReadAt>
-      ) : runs.isPending ? (
+      ) : runs.isPending || runs.isPlaceholderData ? (
         <StateView kind="loading" />
       ) : runs.isError ? (
         refusal ? null : (

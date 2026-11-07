@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
@@ -77,7 +77,11 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
     initialPageParam: { cursor: null, window: null } as PageParam,
     getNextPageParam: (last): PageParam | undefined =>
       last.next_cursor === null ? undefined : { cursor: last.next_cursor, window: last.window },
-    placeholderData: keepPreviousData,
+    // The rows stay while a filter changes. Another project's rows are not this project's.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[0] === workspaceId && previousQuery.queryKey[2] === projectId
+        ? previous
+        : undefined,
     refetchInterval: (query) =>
       nextPageFailed(query.state)
         ? false
