@@ -81,10 +81,18 @@ def rebuilt(value: dict[str, Any]) -> TraceReport:
 
 
 def rejudge_case(item: dict[str, Any], before: Path) -> list[dict[str, Any]]:
-    """One case and its report. Returns what changed; a case with no change is left alone."""
+    """One case and its report. Returns what changed; a case with no change is left alone.
+
+    It starts from the kept report if there is one, and a case's summary says when it is done,
+    so a pass that was stopped between the two goes on, and a finished case stays as it is.
+    """
     case = item["case"]
+    if item["oracle"].get("rejudged"):
+        return []
     path = Path(case["directory"]) / f"oracle-{case['channel']}.json"
-    value = cast(dict[str, Any], loads(path.read_text(encoding="utf-8")))
+    kept = before / f"{case['label']}.json"
+    source = kept if kept.exists() else path
+    value = cast(dict[str, Any], loads(source.read_text(encoding="utf-8")))
     changes = []
     for index, check in enumerate(value["layers"]):
         fresh = judged_again(check)
@@ -101,7 +109,8 @@ def rejudge_case(item: dict[str, Any], before: Path) -> list[dict[str, Any]]:
     if not changes:
         return []
     before.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, before / f"{case['label']}.json")
+    if not kept.exists():
+        shutil.copy2(path, kept)
     report = rebuilt(value)
     fresh_value = report.to_json()
     path.write_text(dumps(fresh_value) + "\n", encoding="utf-8")
@@ -111,7 +120,7 @@ def rejudge_case(item: dict[str, Any], before: Path) -> list[dict[str, Any]]:
     if "" in gaps:
         gaps[""] -= excused
     outcome = Outcome(fresh_value, gaps, item["oracle"].get("unmodeled_input") or {})
-    item["oracle"] = summary(outcome)
+    item["oracle"] = {**summary(outcome), "rejudged": True}
     for layer, counts in item["oracle"]["layers"].items():
         worst = next((name for name in WORST_FIRST if counts.get(name)), "unchecked")
         item["layers"].setdefault(layer, {})["oracle"] = {"verdict": worst}
@@ -129,25 +138,29 @@ def recount_facts(item: dict[str, Any]) -> None:
 def run(tag: str) -> dict[str, Any]:
     home = COMPARE / tag
     cases = [read_case(path) for path in sorted((home / "cases").glob("*.json"))]
-    changes: list[dict[str, Any]] = []
+    found = home / "rejudge" / "changes.jsonl"
+    found.parent.mkdir(parents=True, exist_ok=True)
     for item in cases:
-        changes += rejudge_case(item, home / "rejudge" / "before")
+        changes = rejudge_case(item, home / "rejudge" / "before")
         recount_facts(item)
+        with found.open("a", encoding="utf-8") as kept:
+            kept.writelines(json.dumps(row) + "\n" for row in changes)
+        if changes:
+            matrix.write_case(home, item)
     matrix.log_check(cases, stack.DIRECTORY / "server.log")
     index = json.loads((home / "index.json").read_text(encoding="utf-8"))
     finished = matrix.moment_of({"timestamp": index["finished"].replace("Z", "+00:00")})
     window = matrix.write_log_window(home, cases, finished)
     for item in cases:
         matrix.write_case(home, item)
+    rows = [json.loads(line) for line in found.read_text(encoding="utf-8").splitlines()]
     result = {
         "tag": tag,
         "at": iso(time.time_ns() // 1000),
         "revision": pipeline.revision(),
-        "checks_changed": len(changes),
-        "cases_changed": len({row["case"] for row in changes}),
-        "changes": changes,
+        "checks_changed": len(rows),
+        "cases_changed": len({row["case"] for row in rows}),
+        "changes": rows,
     }
-    record = home / "rejudge.json"
-    if changes or not record.exists():  # A later pass that found nothing keeps what was found.
-        record.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+    (home / "rejudge.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     return {key: value for key, value in result.items() if key != "changes"} | {"logs": window}

@@ -125,6 +125,18 @@ def test_a_second_pass_changes_nothing(tmp_path: Path) -> None:
     assert rejudge.rejudge_case(item, tmp_path / "before") == []
 
 
+def test_a_pass_stopped_before_its_case_was_saved_goes_on_from_the_kept_report(
+    tmp_path: Path,
+) -> None:
+    stored_report(tmp_path, "spec_gap", "D3/D4 native query all" + BLANK)
+    rejudge.rejudge_case(stored_case(tmp_path), tmp_path / "before")
+    item = stored_case(tmp_path)  # The report is rewritten, and the case on disk is not.
+    changes = rejudge.rejudge_case(item, tmp_path / "before")
+    assert [row["status"] for row in changes] == [["spec_gap", "fail"]]
+    assert item["oracle"]["verdict"] == "fail"
+    assert item["oracle"]["coverage_gaps"] == {"": 0, "model": 2}
+
+
 def test_ground_truth_counts_only_rows_that_could_disagree(tmp_path: Path) -> None:
     rows = [
         {"fact": "root.end_us", "ok": True},
