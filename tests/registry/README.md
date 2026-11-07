@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,444** runner-discovered cases in
-the root test suites: 1,159 Rust, 3,268 pytest (including 2,460 in
+[existing-tests/](existing-tests/) records **4,445** runner-discovered cases in
+the root test suites: 1,159 Rust, 3,269 pytest (including 2,460 in
 `python/security`), 16 Node e2e and one UI test. The body review maps 3,718 tests
-and retains 726 with empty mappings. One connection-limit case is compiled on
+and retains 727 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -199,8 +199,8 @@ The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
 The RL-015 review adds 22 cases; three are strict expected failures (`should_panic`)
 of open items in the data model, and stay unmapped until those are decided.
-DS-12 adds three cases, mapped to DST-014, and turns its strict expected failure
-into a mapped regression.
+DS-12 adds four cases, three mapped to DST-014 and one unmapped oracle model case,
+and turns its strict expected failure into a mapped regression.
 The robustness catalog, archive-audit, baseline-comparison and results-export
 harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.

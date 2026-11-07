@@ -25,6 +25,7 @@ No production source or tests were consulted.
 | IO G4 | RESOLVED — D6 / IO G4, §21 | Portable bottom-8,192 SHA-256 sampling is accepted. Exact predictions above 8,192 remain explicitly unsupported here, as the decision permits until implementation. |
 | IO G5 | RESOLVED — D6 / IO G5, §20 | SHA-256 of ASCII domain plus raw rule/run UUID bytes; first eight digest bytes big-endian, binary64 division by 2^64, strict comparison. |
 | RL-015 | RESOLVED — ADR 0031, §30 | The head, `root_state`, `remote_parent`, trace summaries, rootless turns and rootless counts are modeled. A rule's default stays on root runs. Replay gets fresh receive times, so live checks can assert only `present` and `awaiting`; `absent` rests on the clock tests. |
+| DS-12 | RESOLVED — decision DS-12, §31 | `base` is the default split and an ordinary name: the model accepts it, and duplicates drop before the count of 64. `[]` stays refused here, as `splits()` validates a named list; the LangSmith reset to `base` is left to the Rust and security tests. |
 | IO G7 | RESOLVED — D6 / IO G7, §25 | ASCII letters/digits and all non-ASCII scalars form tokens; ASCII punctuation delimits. Search coverage remains limited to the existing live adapter. |
 
 The other accepted decisions govern HTTP authorization, dependency deletion, job
