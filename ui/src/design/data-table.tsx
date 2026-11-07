@@ -4,7 +4,7 @@
 // oxlint-disable jsx-a11y/prefer-tag-over-role
 import { type RowData, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type CSSProperties, type ReactNode, type Ref, useEffect, useMemo, useRef } from "react";
 
 import { rowSurface } from "./row-surface.ts";
 
@@ -47,6 +47,8 @@ export type DataTableProps<Row> = {
   onLoadMore?: () => void;
   /** When this changes the rows are another list, so scrolling starts from the top. */
   listKey?: string;
+  /** The table itself, which takes focus when the control that held it goes away. */
+  tableRef?: Ref<HTMLDivElement>;
 };
 
 const ARIA_SORT = { asc: "ascending", desc: "descending" } as const;
@@ -107,6 +109,7 @@ export function DataTable<Row extends RowData>({
   loadingMore = false,
   onLoadMore,
   listKey,
+  tableRef,
 }: DataTableProps<Row>) {
   const tableColumns = useMemo(() => {
     const helper = createColumnHelper<typeof features, Row>();
@@ -170,7 +173,9 @@ export function DataTable<Row extends RowData>({
   return (
     <div ref={scrollRef} className="min-h-64 flex-1 overflow-auto px-2 pb-6">
       <div
+        ref={tableRef}
         role="table"
+        tabIndex={-1}
         aria-label={label}
         aria-rowcount={hasMore ? -1 : rows.length + 1}
         style={gridStyle}

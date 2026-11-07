@@ -602,6 +602,117 @@ describe("loading", () => {
   });
 });
 
+describe("the keyboard's place", () => {
+  it("stays on Apply filters, and in the field Enter was pressed in", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    const apply = screen.getByRole("button", { name: "Apply filters" });
+    const tag = screen.getByLabelText<HTMLInputElement>("Tag");
+
+    fireEvent.change(tag, { target: { value: "beta" } });
+    apply.focus();
+    fireEvent.click(apply);
+    await waitFor(() => expect(router.state.location.search).toEqual({ tag: "beta" }));
+    await screen.findByRole("button", { name: "Filters (1)" });
+    expect(document.activeElement).toBe(apply);
+
+    fireEvent.change(tag, { target: { value: "gamma" } });
+    tag.focus();
+    fireEvent.submit(screen.getByRole("form", { name: "Filters" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ tag: "gamma" }));
+    expect(document.activeElement).toBe(tag);
+  });
+
+  it("shows in the open panel what the URL changes to from elsewhere", async () => {
+    const { router } = renderApp(
+      `${TRACES}?tag=beta&status=error`,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (2)" }));
+
+    await act(() => router.history.push(`${TRACES}?tag=gamma&latency_min=2`));
+
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Tag").value).toBe("gamma"));
+    expect(screen.getByLabelText<HTMLSelectElement>("Status").value).toBe("");
+    expect(screen.getByLabelText<HTMLInputElement>("Latency at least (s)").value).toBe("2");
+  });
+
+  it("keeps what was typed in the panel when the search changes", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "not applied yet" } });
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "refund" } });
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ q: "refund" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Tag").value).toBe("not applied yet");
+  });
+
+  it("goes to the Filters button when Clear filters leaves the panel", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (1)" }));
+    const clear = screen.getByRole("button", { name: "Clear filters" });
+    clear.focus();
+
+    fireEvent.click(clear);
+
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Filters" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Filters/ }));
+  });
+
+  it("goes to the Filters button when Clear filters leaves the empty state", async () => {
+    renderApp(
+      `${TRACES}?q=nothing`,
+      routes((request) => ((request.body as RunQuery).search ? page([]) : page([run()]))),
+    );
+    const clear = await screen.findByRole("button", { name: "Clear filters" });
+    clear.focus();
+
+    fireEvent.click(clear);
+
+    await table();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filters" }));
+  });
+
+  it("goes to the Filters button when Show 30 days leaves the empty state", async () => {
+    renderApp(
+      TRACES,
+      routes((request) => {
+        const { from, to } = (request.body as RunQuery).time_range ?? { from: "", to: "" };
+        return Date.parse(to) - Date.parse(from) > 86_400_000 ? page([run()]) : page([]);
+      }),
+    );
+    const widen = await screen.findByRole("button", { name: "Show 30 days" });
+    widen.focus();
+
+    fireEvent.click(widen);
+
+    await table();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filters" }));
+  });
+
+  it("goes to the table when Refresh goes away", async () => {
+    renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    refresh.focus();
+
+    fireEvent.click(refresh);
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull());
+    expect(document.activeElement).toBe(await table());
+  });
+});
+
 describe("coming back to the list", () => {
   beforeEach(() => useTheClock());
   afterEach(() => vi.useRealTimers());

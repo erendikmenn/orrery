@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { Button } from "../../design/button.tsx";
 import { type FilterFields, parseFilterFields } from "./search.ts";
@@ -61,6 +61,20 @@ type FiltersPanelProps = {
  * and metadata keys are free text: the API cannot list them (gap L3 of docs/ui.md).
  */
 export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanelProps) {
+  const form = useRef<HTMLFormElement>(null);
+  const applied = JSON.stringify(fields);
+
+  // The URL can change from elsewhere. The values change in place: remounting the form
+  // would drop the keyboard focus on every Apply.
+  useEffect(() => {
+    const values = JSON.parse(applied) as Record<string, unknown>;
+    for (const control of form.current?.elements ?? []) {
+      if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) {
+        control.value = String(values[control.name] ?? "");
+      }
+    }
+  }, [applied]);
+
   const apply = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     onApply(parseFilterFields(Object.fromEntries(new FormData(event.currentTarget))));
@@ -68,6 +82,7 @@ export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanel
 
   return (
     <form
+      ref={form}
       aria-label="Filters"
       onSubmit={apply}
       className="mx-5 mt-3 flex flex-col gap-3 rounded-md bg-panel p-3"

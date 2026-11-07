@@ -192,6 +192,9 @@ particular.
   offset -2 px, on `:focus-visible`.
 - Rows that open something are real links, so they can open in a new tab and are
   shareable. Toggles use `aria-pressed`.
+- A control that goes away once pressed hands focus to a control that stays, and a
+  form that applies keeps focus where it was. Traces: Clear filters and Show 30 days
+  go to the Filters button, Refresh to the table.
 - The step tree is a `treegrid`: Up and Down move, Left and Right collapse and
   expand, Enter selects. A selected step also updates the URL.
 - Status is always a word, never colour alone.

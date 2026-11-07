@@ -225,6 +225,8 @@ export function TracesPage() {
   const navigate = useNavigate({ from: FROM });
   const [panelOpen, setPanelOpen] = useState(false);
   const [dismissedRefusal, setDismissedRefusal] = useState<string | null>(null);
+  const filtersButton = useRef<HTMLButtonElement>(null);
+  const tableElement = useRef<HTMLDivElement>(null);
   const { runs, rows, readAt, refresh, listKey } = useRuns(workspaceId, projectId, search);
 
   const change = (next: (current: TracesSearch) => TracesSearch) =>
@@ -259,9 +261,21 @@ export function TracesPage() {
       to: value.to,
     }));
 
+  // These controls go away once pressed, and the keyboard's place must not go with them.
   const clearFilters = () => {
     setPanelOpen(false);
     change(withoutFilters);
+    filtersButton.current?.focus();
+  };
+
+  const widenRange = () => {
+    applyRange({ range: "30d" });
+    filtersButton.current?.focus();
+  };
+
+  const refreshList = () => {
+    refresh();
+    tableElement.current?.focus();
   };
 
   const applyFilters = (fields: FilterFields) =>
@@ -318,6 +332,7 @@ export function TracesPage() {
           Every run
         </Button>
         <Button
+          ref={filtersButton}
           aria-expanded={filtersShown}
           onClick={toggleFilters}
           className="aria-expanded:text-ink"
@@ -329,12 +344,11 @@ export function TracesPage() {
           onChange={applyRange}
         />
         {pagesLoaded > 1 || runs.isFetchNextPageError ? (
-          <Button onClick={refresh}>Refresh</Button>
+          <Button onClick={refreshList}>Refresh</Button>
         ) : null}
       </div>
       {filtersShown ? (
         <FiltersPanel
-          key={JSON.stringify(parseFilterFields(search))}
           fields={parseFilterFields(search)}
           refusal={refusal}
           onApply={applyFilters}
@@ -365,6 +379,7 @@ export function TracesPage() {
             loadingMore={runs.isFetchingNextPage}
             onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
             listKey={listKey}
+            tableRef={tableElement}
           />
         </ReadAt>
       ) : runs.isPending || runs.isPlaceholderData ? (
@@ -380,7 +395,7 @@ export function TracesPage() {
           projectId={projectId}
           now={readAt}
           onClear={clearFilters}
-          onWiden={() => applyRange({ range: "30d" })}
+          onWiden={widenRange}
         />
       )}
     </>
