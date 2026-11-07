@@ -30,6 +30,12 @@ def timestamp(seconds: int = 0) -> str:
     return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
 
 
+def json_rows(text: str) -> list[dict[str, Any]]:
+    """The rows of a JSONEachRow answer. Only a newline ends one: an aggregate state is written
+    as raw bytes, and `splitlines` also breaks at the U+0085 they can spell."""
+    return [json.loads(line) for line in text.split("\n") if line]
+
+
 def protected(value: Any) -> Any:
     if isinstance(value, dict):
         return {
@@ -259,7 +265,7 @@ class Stack:
         )
         if response.status_code != 200:
             raise RuntimeError("security ClickHouse observation failed (output withheld)")
-        return [json.loads(line) for line in response.text.splitlines() if line]
+        return json_rows(response.text)
 
     def request(
         self,
