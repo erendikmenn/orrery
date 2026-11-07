@@ -568,3 +568,60 @@ async fn dataset_deletion_and_example_commit_serialize_in_both_orders() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn soft_deleting_an_experiment_clears_its_jobs_association_and_keeps_their_provenance() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    group(db.pool(), &scope).await;
+    let dataset = db
+        .meta
+        .datasets()
+        .create(
+            &scope,
+            NewDataset {
+                name: "associated".into(),
+                ..NewDataset::default()
+            },
+        )
+        .await
+        .unwrap();
+    let experiment = db
+        .meta
+        .projects()
+        .create(
+            &scope,
+            NewProject {
+                experiment: Some(orrery_meta::ExperimentDataset {
+                    dataset_id: dataset.id,
+                    version: None,
+                }),
+                ..NewProject::named("associated")
+            },
+        )
+        .await
+        .unwrap();
+    let job: Uuid = sqlx::query_scalar("INSERT INTO jobs(workspace_id,kind,fairness_key,idempotency_key,experiment_id,status,finished_at) VALUES ($1,'evaluate_run',$2,$3,$4,'succeeded',now()) RETURNING id")
+        .bind(scope.workspace_id().as_uuid()).bind(scope.workspace_id().to_string())
+        .bind(Uuid::now_v7().to_string()).bind(experiment.id.as_uuid())
+        .fetch_one(db.pool()).await.unwrap();
+    assert!(
+        db.meta
+            .projects()
+            .delete(&scope, experiment.id)
+            .await
+            .unwrap()
+    );
+    let kept: (String, Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as("SELECT status,experiment_id,origin_experiment_id FROM jobs WHERE id=$1")
+            .bind(job)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        kept,
+        ("succeeded".into(), None, Some(experiment.id.as_uuid()))
+    );
+    db.drop().await;
+}

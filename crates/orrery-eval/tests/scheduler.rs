@@ -874,6 +874,71 @@ async fn a_backfill_steps_past_an_experiment_deleted_under_it() {
 }
 
 #[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_dataset_rule_outlives_a_deleted_experiment_and_scans_only_the_live_ones() {
+    let f = Fixture::new().await;
+    let dataset = f
+        .meta()
+        .datasets()
+        .create(
+            &f.scope,
+            NewDataset {
+                name: "followed".to_owned(),
+                description: None,
+                data_type: DataType::Kv,
+                inputs_schema: None,
+                outputs_schema: None,
+                transformations: None,
+                metadata: serde_json::Map::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut experiments = Vec::new();
+    for i in 0..2 {
+        let mut project = NewProject::named(format!("followed-{i}"));
+        project.experiment = Some(ExperimentDataset {
+            dataset_id: dataset.id,
+            version: None,
+        });
+        experiments.push(f.meta().projects().create(&f.scope, project).await.unwrap());
+    }
+    let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
+    f.meta()
+        .projects()
+        .delete(&f.scope, experiments[0].id)
+        .await
+        .unwrap();
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap();
+    assert!(stored.unwrap().enabled);
+
+    // A run in flight in the deleted experiment, and one in the live one.
+    let received = Timestamp::now();
+    let (_, gone) = ended(f.scope, experiments[0].id, received);
+    let (kept, live) = ended(f.scope, experiments[1].id, received);
+    f.write(vec![gone, live]).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let report = f.scheduler(quick()).tick().await.unwrap();
+    let stored = f
+        .meta()
+        .evaluator_rules()
+        .get(&f.scope, rule)
+        .await
+        .unwrap();
+    let last_error = stored.unwrap().last_error;
+    let evaluated = f.evaluated(rule).await;
+    f.drop().await;
+    assert_eq!(report.failed, 0);
+    assert_eq!(last_error, None);
+    assert_eq!(evaluated, HashSet::from([kept]));
+}
+
+#[tokio::test]
 #[ignore = "needs containers: just security limits"]
 async fn lim043_backfill_default_and_lowered_page_and_queue_boundaries() {
     for (page, cap) in [(200, 2000), (3, 6)] {

@@ -980,3 +980,41 @@ async fn deleting_a_credential_and_pinning_it_serialize_in_both_orders() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_deleted_evaluator_keeps_judging_a_running_experiment_with_its_pinned_revision() {
+    let (db, queue, runner, scope, config) = setup().await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let pinned = config.evaluators[0].clone();
+    let mut tx = db.meta.pool().begin().await.unwrap();
+    assert!(
+        Evaluators::delete_with(&mut tx, &scope, pinned.evaluator_id)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+
+    let leased = queue.lease(&request()).await.unwrap();
+    let key = &leased[0].job.idempotency_key;
+    let run = orrery_core::runner::target_run_id(key);
+    runner
+        .complete(&fence(&leased[0].job), &json!({"run_id": run}))
+        .await
+        .unwrap();
+    let revisions: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT payload -> 'evaluator' FROM jobs \
+         WHERE origin_experiment_id = $1 AND kind = 'evaluate_run'",
+    )
+    .bind(config.project_id.as_uuid())
+    .fetch_all(db.meta.pool())
+    .await
+    .unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0]["id"], json!(pinned.evaluator_id));
+    assert_eq!(revisions[0]["revision"], json!(pinned.revision));
+    db.drop().await;
+}

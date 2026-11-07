@@ -730,6 +730,44 @@ async fn replay_resolves_a_patch_before_its_post_and_sends_a_true_orphan_to_defa
     f.drop().await;
 }
 
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_outlives_a_run_that_a_replay_omits() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let run = RunId::new_v7();
+    let body = json!({"post": [root_run(run, ago(30), "omitted", "root", "chain")]});
+    f.ingest_batch(&router, &body).await;
+    delete_project(&f, "omitted").await;
+    let feedback = json!({"run_id": run, "key": "after", "score": 1});
+    let written = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/feedback",
+            Some(&f.key),
+            Some(&feedback),
+        ),
+    )
+    .await;
+    assert_eq!(written.status, StatusCode::CREATED, "{}", written.body);
+    let id = written.body["id"].as_str().unwrap().parse().unwrap();
+
+    let (fresh, _) = replay(&f).await;
+    assert!(
+        fresh
+            .storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let kept = fresh.storage.get_feedback(&f.scope, id).await.unwrap();
+    assert_eq!(kept.unwrap().run_id, Some(run));
+    fresh.drop().await;
+    f.drop().await;
+}
+
 async fn run_keys(
     storage: &dyn Storage,
     scope: orrery_core::ids::WorkspaceScope,

@@ -1,5 +1,5 @@
-//! The HTTP outcomes of deleting a dependency (data model 12.1, rows 3, 7, 8,
-//! 10, 13, 14 and 17) over real Postgres/ClickHouse.
+//! The HTTP outcomes of deleting a dependency (data model 12.1, rows 1, 3, 4,
+//! 5, 7, 8, 10, 13, 14, 16 and 17) over real Postgres/ClickHouse.
 #![allow(
     clippy::expect_used,
     clippy::disallowed_methods,
@@ -15,7 +15,8 @@ use axum::{
     http::{Method, StatusCode},
 };
 use orrery_core::ids::{FeedbackId, RuleId, RunId};
-use orrery_core::job::{EvaluatorGrant, JobGrants, JobKind};
+use orrery_core::job::{EvaluatorGrant, JobGrants, JobKind, ProjectGrant, TraceGrant};
+use orrery_ingest::testing::dotted_order;
 use orrery_queue::{JobQueue, NewJob, QueueConfig};
 use serde_json::{Value, json};
 use support::{Fixture, ago, ended, request, root_run, send};
@@ -569,5 +570,434 @@ async fn a_leased_rule_job_files_its_feedback_once_after_its_project_is_deleted(
     )
     .await;
     assert_eq!(feedback_of(&f, &router, &target).await, 2);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_rule_of_a_deleted_target_cannot_be_enabled_until_it_points_at_a_live_one() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let target = run(&f, &router, "retargeted").await;
+    let live = run(&f, &router, "retargeted-live").await;
+    let project = target["project_id"].as_str().unwrap().to_owned();
+    let (evaluator, rule) = project_rule(&f, &router, &project, "retargeted").await;
+    let uri = format!("/api/v1/evaluator-rules/{rule}");
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let body = json!({"name": "retargeted", "evaluator_id": evaluator, "enabled": true,
+        "target_kind": "project", "project_id": project});
+    call(
+        &f,
+        &router,
+        Method::PUT,
+        &uri,
+        Some(&body),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let read = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    assert_eq!(read["enabled"], false);
+
+    let body = json!({"name": "retargeted", "evaluator_id": evaluator, "enabled": true,
+        "target_kind": "project", "project_id": live["project_id"]});
+    let replaced = call(&f, &router, Method::PUT, &uri, Some(&body), StatusCode::OK).await;
+    assert_eq!(replaced["enabled"], true);
+    let range = json!({"start_time": ago(600)});
+    let started = call(
+        &f,
+        &router,
+        Method::POST,
+        &format!("{uri}/backfill"),
+        Some(&range),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(started["backfill"]["status"], "running");
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_dataset_rule_stops_like_a_project_rule_when_its_dataset_is_deleted() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let dataset = dataset(&f, &router, "stopped-dataset").await;
+    let body = json!({"name": "stopped-dataset", "kind": "code", "feedback_keys": ["score"],
+        "config": {"source": "def evaluate(run, example):\n    return {'score': 1}\n"}});
+    let evaluator = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/evaluators",
+        Some(&body),
+        StatusCode::CREATED,
+    )
+    .await;
+    let body = json!({"name": "stopped-dataset", "evaluator_id": evaluator["id"],
+        "target_kind": "dataset", "dataset_id": dataset});
+    let rule = call(
+        &f,
+        &router,
+        Method::POST,
+        "/api/v1/evaluator-rules",
+        Some(&body),
+        StatusCode::CREATED,
+    )
+    .await;
+    let uri = format!("/api/v1/evaluator-rules/{}", rule["id"].as_str().unwrap());
+    let range = json!({"start_time": ago(600)});
+    let backfill = format!("{uri}/backfill");
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &backfill,
+        Some(&range),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/datasets/{dataset}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let read = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    assert_eq!(read["enabled"], false);
+    assert_eq!(read["backfill"]["status"], "done");
+    assert_eq!(read["backfill"]["stop_reason"], "target_deleted");
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &backfill,
+        Some(&range),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    f.drop().await;
+}
+
+/// A batch of `patch`es naming `project`, as `RunTree.patch` sends them.
+fn named_patch(run: &Value, project: &str) -> Value {
+    json!({"patch": [{
+        "id": run["id"], "trace_id": run["trace_id"], "session_name": project,
+        "dotted_order": run["dotted_order"], "outputs": {"late": true},
+        "end_time": orrery_core::time::Timestamp::now(),
+    }]})
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_run_completed_under_a_tombstone_reads_by_id_and_in_no_project() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let id = RunId::new_v7();
+    let name = "tombstoned-reads";
+    let body = json!({"post": [root_run(id, ago(10), name, "open", "chain")]});
+    f.ingest_batch(&router, &body).await;
+    let uri = format!("/api/v1/runs/{id}");
+    let open = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    let project = open["project_id"].as_str().unwrap().to_owned();
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    f.ingest_batch(&router, &named_patch(&open, name)).await;
+    let read = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    assert_eq!(read["project_id"], project.as_str());
+    assert_eq!(read["status"], "success", "{read}");
+    let langsmith = format!("/langsmith/runs/{id}");
+    let read = call(&f, &router, Method::GET, &langsmith, None, StatusCode::OK).await;
+    assert_eq!(read["outputs"]["late"], true, "{read}");
+    let trace = format!("/api/v1/traces/{id}");
+    call(&f, &router, Method::GET, &trace, None, StatusCode::OK).await;
+
+    // No project read reaches it: the project itself is gone, and no name
+    // came back for it.
+    call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let listed = call(
+        &f,
+        &router,
+        Method::GET,
+        "/api/v1/projects?limit=200",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["name"] != name),
+        "{listed}"
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_revoked_worker_token_gets_401_and_its_lease_is_reaped_normally() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let job = NewJob::new(JobKind::new("evaluate_run").unwrap(), "revoked-lease");
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+    let created = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let token = created.token.expose().clone();
+    let lease = json!({"worker_id": "w", "kinds": ["evaluate_run"], "wait_seconds": 0});
+    let leased = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/worker/jobs/lease",
+            Some(&token),
+            Some(&lease),
+        ),
+    )
+    .await;
+    let job_id = leased.body["jobs"][0]["id"].as_str().unwrap().to_owned();
+
+    let revoked =
+        f.pg.meta
+            .worker_tokens()
+            .revoke(created.record.id)
+            .await
+            .unwrap()
+            .unwrap();
+    f.auth.forget_worker_token(&revoked.prefix);
+    let body = json!({"worker_id": "w", "attempt": 1});
+    let uri = format!("/api/v1/worker/jobs/{job_id}/heartbeat");
+    let refused = send(
+        &router,
+        request(Method::POST, &uri, Some(&token), Some(&body)),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
+
+    let id = job_id.parse().unwrap();
+    queue.expire_lease(id).await;
+    assert_eq!(queue.reap().await.unwrap(), 1);
+    let job = queue.get(&f.scope, id).await.unwrap().unwrap();
+    assert_eq!(job.status, orrery_core::job::JobStatus::Queued);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_on_a_run_of_a_deleted_project_follows_the_run_not_the_project() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let target = run(&f, &router, "feedback-after").await;
+    let project = target["project_id"].as_str().unwrap().to_owned();
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let v1 = "/api/v1/feedback";
+    // A tenant caller without the hint, and a LangSmith one with it.
+    let plain = json!({"run_id": target["id"], "key": "human", "score": 1});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        v1,
+        Some(&plain),
+        StatusCode::CREATED,
+    )
+    .await;
+    let hinted = json!({"run_id": target["id"], "key": "sdk", "score": 1,
+                        "session_id": project});
+    let written = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/feedback",
+            Some(&f.key),
+            Some(&hinted),
+        ),
+    )
+    .await;
+    assert!(written.status.is_success(), "{}", written.body);
+    assert_eq!(feedback_of(&f, &router, &target).await, 2);
+    // The orrery API refuses the deleted project as a hint and as a target.
+    let named = json!({"run_id": target["id"], "project_id": project, "key": "n", "score": 1});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        v1,
+        Some(&named),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let project_level = json!({"project_id": project, "key": "p", "score": 1});
+    call(
+        &f,
+        &router,
+        Method::POST,
+        v1,
+        Some(&project_level),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let session_level = json!({"session_id": project, "key": "s", "score": 1});
+    let refused = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/feedback",
+            Some(&f.key),
+            Some(&session_level),
+        ),
+    )
+    .await;
+    assert!(refused.status.is_client_error(), "{}", refused.body);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_job_trace_follows_the_same_rule_after_the_evaluators_project_is_deleted() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    let token = f.pg.meta.worker_tokens().create("fleet").await.unwrap();
+    let token = token.token.expose().clone();
+    let lease = json!({"worker_id": "w", "kinds": ["evaluate_run"], "max_jobs": 2,
+                       "wait_seconds": 0});
+    let (first, second) = (RunId::new_v7(), RunId::new_v7());
+    let mut jobs = Vec::new();
+    for (key, root) in [("first", first), ("second", second)] {
+        let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), key);
+        job.grants = JobGrants {
+            trace: Some(TraceGrant {
+                trace_id: orrery_core::ids::TraceId::from_uuid(root.as_uuid()),
+                project: ProjectGrant::Name("evaluators".to_owned()),
+                reference_example_id: None,
+            }),
+            ..JobGrants::default()
+        };
+        jobs.push(job);
+    }
+    queue.enqueue(&f.scope, &jobs).await.unwrap();
+    let leased = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/worker/jobs/lease",
+            Some(&token),
+            Some(&lease),
+        ),
+    )
+    .await;
+    assert_eq!(leased.status, StatusCode::OK, "{}", leased.body);
+    let key_of = |wanted: &str| {
+        leased.body["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["idempotency_key"] == wanted)
+            .unwrap()["job_key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (first_key, second_key) = (key_of("first"), key_of("second"));
+    let batch = |key: String, body: Value| {
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    "/langsmith/runs/batch",
+                    Some(&key),
+                    Some(&body),
+                ),
+            )
+            .await
+        }
+    };
+    let start = ago(5);
+    let post = |id: RunId| json!({"post": [root_run(id, start, "evaluators", "judge", "chain")]});
+    let written = batch(first_key.clone(), post(first)).await;
+    assert_eq!(written.status, StatusCode::ACCEPTED, "{}", written.body);
+    let projects = f.pg.meta.projects();
+    let evaluators = projects
+        .get_by_name(&f.scope, "evaluators")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(projects.delete(&f.scope, evaluators.id).await.unwrap());
+    f.ingest.forget_project(&f.scope, evaluators.id);
+
+    // Its open run stays where it started, and nothing recreates the name.
+    let patch = json!({"patch": [{
+        "id": first, "trace_id": first, "session_name": "evaluators",
+        "dotted_order": dotted_order(None, start, first), "outputs": {"score": 1},
+        "end_time": orrery_core::time::Timestamp::now(),
+    }]});
+    let written = batch(first_key, patch).await;
+    assert_eq!(written.status, StatusCode::ACCEPTED, "{}", written.body);
+    assert!(
+        projects
+            .get_by_name(&f.scope, "evaluators")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let read = call(
+        &f,
+        &router,
+        Method::GET,
+        &format!("/api/v1/runs/{first}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(read["status"], "success", "{read}");
+    assert_eq!(read["project_id"], json!(evaluators.id));
+
+    // A job's new trace is an ordinary create: it brings the project back.
+    let written = batch(second_key, post(second)).await;
+    assert_eq!(written.status, StatusCode::ACCEPTED, "{}", written.body);
+    let reborn = projects
+        .get_by_name(&f.scope, "evaluators")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(reborn.id, evaluators.id);
     f.drop().await;
 }
