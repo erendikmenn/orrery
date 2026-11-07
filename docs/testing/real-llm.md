@@ -84,7 +84,7 @@ No mock could show that, because the fixtures use round numbers.
 | Class | Finding | Evidence | What to do |
 | --- | --- | --- | --- |
 | Orrery bug, since fixed | RL-001: a number changes value | Both `fix-calc` runs on Haiku failed at archive→events, before `0f73114` | Fixed: orrery keeps the wire spelling |
-| Orrery bug | RL-013: runs that tie sort in the wrong order | 12 real native cases: the same runs in another order, on Luna and Terra | Order by `UUIDToNum(run_id)` |
+| Orrery bug, since fixed | RL-013: runs that tie sort in the wrong order | 12 real native cases: the same runs in another order, on Luna and Terra | Fixed: every read that orders runs compares ids by their bytes |
 | Contract gap | RL-003: a real exporter's model calls are not model runs | `big-output` on Luna: 55,921 tokens on the wire, 0 in model runs | Decide how to classify such spans |
 | Contract gap | RL-010: a real exporter sends who you are | `user.email` read back on 68 of 68 Claude native runs, 0 of 20,945 Codex ones | Decide whether attributes may hold personal data |
 | Contract gap | G2: the same number, spelled differently | `oracle-multipart` sends `1e-06`, orrery stores `1e-6`; the value is equal | Settle lexeme or value for stored payloads |
@@ -303,9 +303,16 @@ G2, the oracle-multipart twin's `1e-06` read back as `1e-6`, no longer appears: 
 stored payload keeps the spelling. The decision it asked for is taken by `0f73114`.
 
 RL-001 is an ordinary regression in `python/reality/tests/test_regressions.py`, passing
-against a stack built from the merge of `5ba61bf`. RL-002 and RL-013 are still strict xfails
-there, confirmed on the stack `field-linux` ran on. `field-linux`, the evaluator path and the
-framework runs found no new product bug, but RL-013 is far wider than it was reported.
+against a stack built from the merge of `5ba61bf`. RL-002 is still a strict xfail there,
+confirmed on the stack `field-linux` ran on, and RL-013 was one on that stack. `field-linux`,
+the evaluator path and the framework runs found no new product bug, but RL-013 is far wider
+than it was reported.
+
+RL-013 is fixed since: data-model 6 now names every read the order decides, and
+`crates/orrery-storage/tests/run_order.rs` holds each of them with runs that tie. Its
+regression and its repro pass against a stack built from that fix. That is proof on crafted
+ids only: the tables in this report are of the campaigns before it, and a live rerun has not
+yet read real traffic through the fix.
 
 ## Field campaign
 
@@ -436,8 +443,8 @@ pass now (G2 above). The 19 real cases `field` never reached have no comparison:
 `parent-child` repeat 2 on every channel, the native channel of `kill-in-model` on Luna and
 Terra, and of repeat 2 of `burst`, `turns-edit` and `two-agents` on them.
 
-So RL-001 is proved fixed on real traffic. RL-002, RL-012, RL-013 and RL-015 did not change,
-though RL-013 reaches 101 cases and not the 5 first reported. The replay found no new product
+So RL-001 is proved fixed on real traffic. RL-002, RL-012, RL-013 and RL-015 did not change
+in this replay, though RL-013 reaches 101 cases and not the 5 first reported. The replay found no new product
 bug. It also could not have found one in how orrery takes
 concurrent sends: a replay sends one at a time, so it keeps a recording's order and not its
 pauses.
@@ -595,8 +602,7 @@ with a reason per field. The oracle was not changed to fit any result.
 - OTLP gRPC and JSON, the batch and single-run LangSmith routes: these SDKs chose
   multipart and protobuf.
 - More than two runs per model and scenario.
-- A fix for RL-013, which belongs to the product workflow, and the rounding rule RL-002
-  asks the contract for.
+- A live rerun through the fix of RL-013, and the rounding rule RL-002 asks the contract for.
 - A replay on a tree newer than `058a887`. It costs no model call, and it needs the parity
   branch merged first.
 

@@ -128,7 +128,6 @@ def test_time_to_first_chunk_keeps_the_stated_microsecond(endpoint: str) -> None
 
 
 @pytest.mark.e2e
-@pytest.mark.xfail(strict=True, reason="RL-013: run ties sort in ClickHouse's UUID order")
 def test_runs_of_one_microsecond_sort_by_their_id(endpoint: str) -> None:
     """data-model 6: order is `(start_time, run_id)`; 5.2 warns of ClickHouse's UUID order."""
     low = "01a1b100-3399-765a-b47c-1eb4a98c0768"

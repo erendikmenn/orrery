@@ -107,11 +107,12 @@ RULES: tuple[Rule, ...] = (
         "RL-013: runs of one microsecond sort by ClickHouse's UUID order",
         "An agent's model call and the tool it asked for arrive on one stream line, so real runs "
         "tie on start_time, and the fixtures never do: the oracle's runs are 1 µs apart. The runs "
-        "query orders ties by run_id in ClickHouse, which compares UUIDs by 64-bit halves, so the "
-        "order is not the ids' order. Data-model 5.2 warns of this for event_id, and the SQL "
-        "there uses UUIDToNum; the runs query does not.",
-        "Order by UUIDToNum(run_id) wherever the contract says (start_time, run_id). The strict "
-        "xfail is in python/reality/tests/test_regressions.py.",
+        "query ordered ties by run_id in ClickHouse, which compares UUIDs by 64-bit halves, so the "
+        "order was not the ids' order. Data-model 5.2 warns of this for event_id, and the SQL "
+        "there uses UUIDToNum; the runs query did not.",
+        "Fixed: every read orders by UUIDToNum(run_id) where the contract says (start_time, "
+        "run_id). The stored reports predate it; the regression is in "
+        "python/reality/tests/test_regressions.py.",
         ("Repro: python/reality/repros/rl-013-uuid-tie-order.py",),
         tie_order_fails,
     ),

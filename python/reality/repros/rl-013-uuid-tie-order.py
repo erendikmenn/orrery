@@ -5,12 +5,11 @@ Standalone, standard library only, against any orrery in local auth mode:
 
     python3 rl-013-uuid-tie-order.py http://127.0.0.1:25484
 
-Exits 1 while the divergence exists. Data-model section 6 orders siblings by
-`(start_time, run_id)`, and section 5 notes that ClickHouse compares UUIDs by 64-bit
-halves, not in byte order, so its SQL has to use `UUIDToNum`. The runs query does not:
-two runs with one start time come back in an order no reader of the ids would predict.
-Real traffic gets such ties: an agent's model call and the tool it asked for arrive on
-one stream line.
+Exits 1 if the divergence is back. Data-model section 6 orders runs by
+`(start_time, run_id)`, ids by their bytes, and ClickHouse compares UUIDs by 64-bit
+halves, so its SQL has to use `UUIDToNum`. The runs query did not: two runs with one
+start time came back in an order no reader of the ids would predict. Real traffic gets
+such ties: an agent's model call and the tool it asked for arrive on one stream line.
 """
 
 import json
