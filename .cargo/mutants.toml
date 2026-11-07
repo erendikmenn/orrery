@@ -1,0 +1,27 @@
+# cargo-mutants settings shared by every group of `just mutants`.
+#
+# cargo-mutants rejects any key it does not know, so the groups and their
+# thresholds live next to this file, in mutant-groups.toml.
+
+test_tool = "nextest"
+
+# A mutant that only trips a denied lint still compiles to a real program.
+# Without this it would count as unviable and drop out of the denominator.
+cap_lints = true
+
+# The box is shared: a slow test under load must not count as a hang.
+minimum_test_timeout = 120.0
+
+# Test support, not product code.
+exclude_globs = [
+  "crates/*/src/testing.rs",
+  "crates/*/src/testing/**",
+  "crates/orrery-ingest/src/otlp/fixtures.rs",
+]
+
+# Accepted survivors: equivalent mutants that no test can kill. Each entry is
+# a regex over the names `cargo mutants --list` prints, directly below a
+# comment starting with `# equivalent:` that says why it is equivalent.
+# `just lint` rejects an entry with no such comment.
+exclude_re = [
+]

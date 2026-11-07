@@ -75,6 +75,10 @@ audit:
 robustness *args:
     scripts/robustness.sh {{ args }}
 
+# Run a mutation group against its threshold (no args: list the groups; `count`: count mutants)
+mutants *args:
+    scripts/mutants.sh {{ args }}
+
 # Run a timed framework lab block with its observers (needs deploy/.env for orrery-w6; args go to the runner)
 lab *args:
     scripts/lab.sh {{ args }}
