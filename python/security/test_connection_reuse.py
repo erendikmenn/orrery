@@ -97,6 +97,8 @@ def test_a_chunked_multipart_body_that_was_read_keeps_the_connection(stack: Stac
 
 
 def test_http2_refuses_a_stream_and_keeps_connection_headers_out(stack: Stack) -> None:
+    # What the client sees, which hyper guards too: it strips such a header from any HTTP/2
+    # answer. That announce_close adds none is an_unread_body_is_announced_on_http_1_only.
     answer = http2(
         auth_port(stack),
         "PATCH",

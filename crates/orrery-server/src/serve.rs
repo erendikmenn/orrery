@@ -231,6 +231,27 @@ mod tests {
         drain: Duration::from_millis(300),
     };
 
+    // Not visible on the wire: hyper strips the header from an HTTP/2 answer,
+    // with a warning each time, so only the layer itself can show this.
+    #[tokio::test]
+    async fn an_unread_body_is_announced_on_http_1_only() {
+        use tower::ServiceExt as _;
+
+        let router = Router::new()
+            .route("/refused", post(|| async { StatusCode::UNAUTHORIZED }))
+            .layer(middleware::from_fn(announce_close));
+        for (version, expected) in [(Version::HTTP_11, Some("close")), (Version::HTTP_2, None)] {
+            let request = axum::http::Request::post("/refused")
+                .version(version)
+                .body(Body::from("late"))
+                .unwrap();
+            let answer = router.clone().oneshot(request).await.unwrap();
+            let connection = answer.headers().get(header::CONNECTION);
+            let connection = connection.map(|value| value.to_str().unwrap());
+            assert_eq!(connection, expected, "{version:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_client_that_never_finishes_its_headers_is_disconnected() {
         let (addr, stop, task) = server(QUICK).await;
