@@ -1,9 +1,9 @@
 """The latest-release canary, without an index or a resolver.
 
 `check_canary_latest.py` runs on a fake index. `scripts/crewai-canary.sh` runs in
-a copy of its files with a fake `uv` first on PATH, so what it asks uv to resolve
-and what it does with each answer are pinned here. A real resolve needs the
-network, so only a run of `just crewai-canary` exercises one.
+a scratch tree on a synthetic project, with a fake `uv` first on PATH, so what it
+asks uv to resolve and what it does with each answer are pinned here. A real
+resolve needs the network, so only a run of `just crewai-canary` exercises one.
 """
 
 from __future__ import annotations
@@ -211,7 +211,7 @@ esac
 
 
 class Canary:
-    """A copy of the canary's files, and what its fake `uv` was asked."""
+    """The canary's script on a synthetic project, and what its fake `uv` was asked."""
 
     def __init__(self, path: Path) -> None:
         self.root = path / "repo"
