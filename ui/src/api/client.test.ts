@@ -65,6 +65,14 @@ describe("the client", () => {
     expect(request?.query.get("limit")).toBe("10");
   });
 
+  it("repeats an array parameter, which is how the server reads it", async () => {
+    const api = useApi({ "GET /jobs": () => ({ items: [], next_cursor: null }) });
+
+    await inWorkspace(WORKSPACE).get("/jobs", { query: { status: ["queued", "failed"] } });
+
+    expect(api.requestsTo("GET /jobs")[0]?.query.getAll("status")).toEqual(["queued", "failed"]);
+  });
+
   it("leaves out query parameters without a value", async () => {
     const api = useApi({ "GET /projects": () => ({ items: [], next_cursor: null }) });
 

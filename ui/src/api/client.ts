@@ -65,8 +65,11 @@ function buildUrl(path: string, options: LooseOptions): string {
   );
   const search = new URLSearchParams();
   for (const [name, value] of Object.entries(options.query ?? {})) {
-    if (value !== undefined && value !== null) {
-      search.set(name, String(value));
+    // The contract's arrays are repeated parameters, its default form style.
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined && item !== null) {
+        search.append(name, String(item));
+      }
     }
   }
   const query = search.toString();
