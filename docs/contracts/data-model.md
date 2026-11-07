@@ -930,8 +930,10 @@ boundary checks are engine conformance, not an independent matching oracle.
     old records requires a fresh target under §8.4.
 - **Cost:** a cost reported by the producer (any of `prompt_cost`,
   `completion_cost`, `total_cost`) is kept in `usage_details` and stored in the
-  Decimal columns as its binary64 value times 10^9, rounded half away from
-  zero, and nothing is computed for that event. A reported cost below 5e-10
+  Decimal columns as the binary64 product of its value and 10^9, rounded half
+  away from zero (`884.1079958715` stores `884.107995872`, though its exact
+  binary value lies just below that half), and nothing is computed for that
+  event. A reported cost below 5e-10
   USD reads 0 there: a known amount, unlike an unknown cost, which stays NULL.
   Otherwise ingest computes the costs of an event
   that itself provides `run_type` `llm` or `embedding`, a `model` and

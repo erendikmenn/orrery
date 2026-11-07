@@ -541,6 +541,18 @@ mod tests {
         assert!(serde_json::from_str::<Usd>("1e300").is_err());
     }
 
+    /// The binary64 product is rounded, not the exact value of the double:
+    /// 884.1079958715 lies just below a half nanodollar, its product on it.
+    #[test]
+    fn a_cost_rounds_its_binary64_product() {
+        assert_eq!(
+            Usd::from_dollars(884.107_995_871_5),
+            Some(Usd::from_nanos(884_107_995_872))
+        );
+        assert_eq!(Usd::from_dollars(4e-10), Some(Usd::ZERO));
+        assert_eq!(Usd::from_dollars(-1e-10), Some(Usd::ZERO));
+    }
+
     #[test]
     fn totals_are_filled_from_parts() {
         let tokens = TokenUsage {
