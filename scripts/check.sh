@@ -27,6 +27,7 @@ install_deps() {
   step "lab: isolated test dependencies"
   uv sync --project python/lab --locked --group test
   uv sync --project python/lab/envs/crewai --locked --group test
+  uv sync --project python/lab/envs/pydantic-ai --locked --group test
   pnpm --dir js/lab install --frozen-lockfile
   step "ui: pnpm install"
   pnpm --dir ui install --frozen-lockfile
@@ -86,7 +87,8 @@ unit_tests() {
   step "python: pytest"
   uv run --directory python --locked pytest
   step "lab: dependency interoperability and JS observer tests"
-  uv run --project python/lab --locked --group test python python/lab/checks/usage.py
+  uv run --project python/lab/envs/pydantic-ai --locked --group test \
+    python python/lab/checks/usage.py
   node --test js/lab/tests/*.test.mjs
   step "oracle live: harness tests (a standalone uv project, outside python's testpaths)"
   uv run --project python/oracle/live --locked pytest python/oracle/live/tests

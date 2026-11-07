@@ -2,9 +2,10 @@
 
 This is a small local-mode B-5 lab, separate from the shipped Python worker.
 Dependencies are exact pins in the `test` group of `pyproject.toml`; CrewAI
-has its own lock in `envs/crewai`, and the JS lab has its own development-only
-manifest and lock. `just check` installs and checks all three dependency graphs. The repository's forbidden-dependency guard
-also scans these manifests and locks. No LiteLLM dependency or extra is used.
+and Pydantic AI have their own locks in `envs/crewai` and `envs/pydantic-ai`,
+and the JS lab has its own development-only manifest and lock. `just check`
+installs and checks all four dependency graphs. The repository's
+forbidden-dependency guard also scans these manifests and locks. No LiteLLM dependency or extra is used.
 
 ## Run
 
@@ -19,6 +20,7 @@ and volumes on exit. On macOS it prevents idle sleep for the script's lifetime.
 ```sh
 uv sync --project python/lab --locked --group test
 uv sync --project python/lab/envs/crewai --locked --group test
+uv sync --project python/lab/envs/pydantic-ai --locked --group test
 pnpm --dir js/lab install --frozen-lockfile
 scripts/lab.sh --duration 1800 --interval 60 --budget 0.10
 ```
@@ -47,6 +49,10 @@ it against the running orrery, with no provider key. Its provider is
 a tool call, a `final_result` the output type refuses, then a valid one, with
 real-shaped usage. This proves the trace path and the validation retry. It says
 nothing about a real provider, so it never counts toward admission.
+
+Pydantic AI 2.66.0 has passed only against this stub. It is not re-admitted
+until one real-model cycle passes: `scripts/lab.sh --apps pydantic-ai --duration 1`
+with a tool-capable provider key. That cycle has not run.
 
 ## Applications and independent checks
 

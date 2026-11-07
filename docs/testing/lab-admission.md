@@ -5,6 +5,10 @@ the lab, and one 30-minute block passed on commit `9c7c10b`. This is the small
 local profile described in [`python/lab/README.md`](../../python/lab/README.md),
 not the X17 gate.
 
+Status (2026-11-07): Pydantic AI moved to 2.66.0 on its own lock. That release
+has run only against a stub provider, so it is not re-admitted yet; the other
+eight families are unchanged.
+
 ## Coverage
 
 | Family | App | Trace path |
@@ -53,9 +57,12 @@ OpenRouter. A block that switched to a fallback provider would report it.
 ## Dependency admission
 
 The shared lab environment and its pins are in
-[`pyproject.toml`](../../python/lab/pyproject.toml). OpenAI Agents 0.24.0 and
-Pydantic AI 2.63.0 need OpenAI SDK 3.x while LlamaIndex's integration needs
-SDK <3, so older Agents and Pydantic AI releases are pinned. The PSF-2.0 and
+[`pyproject.toml`](../../python/lab/pyproject.toml). OpenAI Agents 0.24.0 needs
+OpenAI SDK 3.x while LlamaIndex's integration needs SDK <3, so an older Agents
+release is pinned. Pydantic AI has its own lock in
+[`envs/pydantic-ai`](../../python/lab/envs/pydantic-ai/pyproject.toml) for the
+same conflict. It sits at 2.66.0, reconciled against a stub provider only, and
+is not re-admitted until one real-model cycle passes. The PSF-2.0 and
 CNRI-Python dependencies are admitted for test-only groups by
 [ADR 0020](../adr/0020-test-only-license-and-fixture-exceptions.md).
 
@@ -70,6 +77,9 @@ and finds 143 distributions and no violations.
 records the reason and the guards.
 
 ## The 30-minute block
+
+These figures predate the Pydantic AI move: the `pydantic-ai` row is 2.0.0
+evidence.
 
 ```sh
 scripts/lab.sh --duration 1800 --interval 30 --budget 0.10 --continue-on-error \

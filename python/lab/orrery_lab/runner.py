@@ -28,8 +28,12 @@ from .observers import Drift, resweep, scan_secrets
 from .offline import offline_switches
 
 ROOT = Path(__file__).resolve().parents[3]
-# CrewAI's dependency graph needs its own lock; every other Python app shares one.
-PROJECTS = {"crewai": "python/lab/envs/crewai"}
+# CrewAI's and Pydantic AI's dependency graphs need their own locks; every other
+# Python app shares one.
+PROJECTS = {
+    "crewai": "python/lab/envs/crewai",
+    "pydantic-ai": "python/lab/envs/pydantic-ai",
+}
 
 
 def app_command(app: str) -> list[str]:
