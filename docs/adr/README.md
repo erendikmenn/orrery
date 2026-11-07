@@ -44,6 +44,7 @@ current design as a whole is described in
 
 | [0028](0028-portable-search-tokenization.md) | Portable search tokenization | Accepted |
 | [0029](0029-attachment-url-origin-outside-local-mode.md) | Attachment URL origins outside local mode | Accepted |
+| [0030](0030-late-work-around-deleted-dependencies.md) | Late work around deleted dependencies | Accepted |
 
 ## Writing a new ADR
 

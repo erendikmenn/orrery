@@ -4420,7 +4420,7 @@ components:
         stop_reason:
           type: [string, 'null']
           enum: [dataset_deleted, null]
-          description: Why items never ran. With `dataset_deleted`, each of them counts as a failed target.
+          description: Why it stopped. `dataset_deleted` for every experiment running when its dataset was deleted, however it ended; each item that never ran counts as a failed target.
         planned_runs:
           type: integer
           minimum: 0

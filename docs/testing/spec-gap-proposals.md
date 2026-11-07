@@ -30,7 +30,7 @@ The contracts, ADRs and implementation records supersede that baseline text.
 | --- | --- | --- |
 | 1 | D3 | DONE (`f3da49f`) — local authority and Origin admission |
 | 2 | D5 | DONE (`ea44ab1`) — live runner credential references and scoped reads |
-| 3 | D24 | DONE (`1b2cb50`, `091f099`, `42ff939`, `6f031c8`) — deletion/admission fences, credential-unusable feedback, per-row outcome regressions |
+| 3 | D24 | DONE (`1b2cb50`, `091f099`, `42ff939`, `6f031c8`) — deletion/admission fences, credential-unusable feedback, per-row outcome regressions. Settled again in [ADR 0030](../adr/0030-late-work-around-deleted-dependencies.md): no AC 28.6 row is open, data model 12.1 has 18 rows, and the crash and race matrix runs under `just test-integration` |
 | 4 | D23 | DONE (`d5946e0`) — terminal detail compaction and durable receipts |
 | 5 | D1 / IO G1 / oracle G1 | DONE (`0f73114`) — lossless numeric tokens and versioned replay |
 | 6 | O2 | DONE (`1a29a7d`) — merged replay invariance versus physical counts |

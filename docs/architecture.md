@@ -1016,8 +1016,9 @@ tracking), and no reviewed vendor documents doing it.
 
 Every raw ingested request (LangSmith JSON or multipart body, OTLP protobuf or
 JSON), and every other write that reaches ClickHouse (feedback writes and
-deletes through either API, annotation-queue submissions, run and project
-deletions as tombstones), is archived append-only in the blob store **before**
+deletes through either API, annotation-queue submissions; run and project
+deletions as tombstones are not built yet), is archived append-only in the blob
+store **before**
 it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archive)).
 
 - Segments are written by the group commit:
@@ -1045,7 +1046,7 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   decoding, placement, pricing, offload and writes, with the request id,
   receive time and `seq` block of its envelope, and without archiving it
   again; a create answered 409 when received is dropped again, and
-  updates still waiting for their run's project are resolved at the end.
+  updates waiting for their run's project are resolved by receive time.
   So replay reproduces identical events, feedback rows (stamped with the
   request's receive time and `seq`) and costs (prices as of the receive
   time): rebuilding ClickHouse, backfilling a new schema, or loading a
@@ -1053,10 +1054,11 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   protocols ingested over HTTP, replayed into a fresh database, read back
   equal field for field. Feedback changes of either API replay to the
   same rows; records of protocols not built yet (deletion tombstones)
-  are skipped and counted. Projects are
-  resolved through the metadata store as it is at replay time, so a
-  project renamed or deleted since gets the name's current project (a
-  new one, for a deleted name). Replay runs sequentially (about 70
+  are skipped and counted. Projects are resolved through the metadata store
+  as it is at replay time, read-only: a record naming a project deleted since
+  is refused, with every update of a run whose create was refused, and a
+  name no project held by then drops its operation
+  ([data model 8.4](contracts/data-model.md#84-raw-event-archive)). Replay runs sequentially (about 70
   records a second on the dev archive, each record its own insert);
   parallel replay per workspace is a later optimization.
 - Retried requests are archived again under a new `request_id`; their events
@@ -1419,7 +1421,7 @@ worker/all run compacts passes of at most 500 rows until the backlog is cleared
 or 30 minutes are spent; a backlog that outgrows that extends actual retention
 and shows in `queue_compaction_backlog`.
 
-Dependency deletion follows the sixteen outcomes in
+Dependency deletion follows the eighteen outcomes in
 [data model 12.1](contracts/data-model.md#121-deletion-fences-and-retained-history)
 and [ADR 0022](adr/0022-dependency-deletion-fences.md). Postgres fences new
 admission and makes queued cancellation durable before deletion is acknowledged;

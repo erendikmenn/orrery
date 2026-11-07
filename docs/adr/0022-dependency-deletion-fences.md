@@ -1,6 +1,6 @@
 # 0022. Fence work when its dependencies are deleted
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0030](0030-late-work-around-deleted-dependencies.md)
 - **Date:** 2026-10-29
 
 ## Context

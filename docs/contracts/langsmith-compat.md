@@ -540,6 +540,14 @@ operations without `trace_id`/`dotted_order` (manual `create_run` /
   (always the ingesting one in the `all` role), and in other processes
   when the change's notification arrives (within milliseconds; within
   60 s if it is missed).
+- A `patch` naming a project by name normally trusts the name. The exception
+  is deletion: when a project of that name was deleted after the patch's
+  `start_time`, orrery reads the run's identity (same request, cache, then
+  storage). If it lies in a tombstone of that name, the event keeps that
+  identity and no project is created. Otherwise the name resolves as usual. The
+  check runs only for runs older than a same-named deletion, so ordinary patches
+  add no lookup. Within the 60 s cache window of a missed notification, another
+  process may still split such a run.
 - The deferral queue lives in memory and is bounded (64 MiB of events): an
   update that does not fit is written to `default` at once, with the same
   warning and metric. Shutdown writes the queue (resolved updates to their
@@ -617,7 +625,7 @@ list_projects, delete_project, _get_optional_tenant_id`; JS `createProject`,
 | `GET /sessions?name=&limit=1&include_stats=` | read by name, `has_project` | **200** JSON array (empty array, not 404, when no match: the SDK raises its own not-found). |
 | `GET /sessions?…` | `id` (repeated), `name`, `name_contains`, `reference_dataset`, `reference_free`, `dataset_version`, `metadata` (JSON object string, all keys must match), `include_stats`, `limit` (≤ 100), `offset` (at most 1,000,000, else **422**) | **200** JSON array; offset pagination ends when fewer than `limit` items return (`_get_paginated_list`). `GET /sessions?limit=1` is also how the SDK learns `tenant_id` (`_get_optional_tenant_id`). |
 | `PATCH /sessions/{id}` | `{name, description, extra, end_time}`; every key present, unset ones `null` | **200** `TracerSession`. **Null fields are ignored.** `extra` replaces the stored extra (the SDK merges metadata client side), **except the reserved key `__progress`**, which orrery owns and keeps: `evaluate()`'s final PATCH sends `extra: {"metadata": …}` only (`_ExperimentManager._end` → `update_project(metadata=…)`), which would otherwise erase the progress hints and evaluator keys just when the comparison view needs them. A client value for `__progress` is ignored. |
-| `DELETE /sessions/{id}` | | **204**; the project disappears at once (its name is free again). Its runs are not deleted yet: they stay readable by run and trace id, outside every project query. |
+| `DELETE /sessions/{id}` | | **204**; the project disappears at once (its name is free again). Its runs are not deleted yet: they stay readable by run and trace id, outside every project query, until the trace store erases them or a replay omits them. |
 
 `TracerSession` (`schemas.py › TracerSession`, pydantic): `id`, `name`,
 `description`, `start_time`, `end_time`, `extra`, **`tenant_id` (required; the

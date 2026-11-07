@@ -112,7 +112,9 @@ Every event carries the run identity, and it is **immutable** for a run:
     stored is dropped.
 - If a producer sends conflicting identity for one run id (for example a
   patch naming another project), the events form separate rows. This is a
-  producer error; orrery never merges across identities and logs it. The
+  producer error; orrery never merges across identities and logs it. A
+  patch racing a project deletion is not one: [LC 4.7](langsmith-compat.md#47-project-resolution)
+  keeps it on the run's identity. The
   same happens when a deferred update without project is written to
   `default` while its create went to its project. Reads by run id (run
   detail, LangSmith `GET /runs/{id}`, a `POST /runs/query` by `id` without
@@ -644,7 +646,8 @@ archived body; run payload blobs and the archive are never swept.
 Every accepted ingest request, and **every other write that reaches
 ClickHouse** (feedback created, updated or deleted through either API,
 annotation-queue submissions, feedback written by evaluator jobs, run and
-project deletions), is archived **before** it is acknowledged
+project deletions (not built yet: `orrery-delete` records are skipped)), is
+archived **before** it is acknowledged
 ([ADR 0006](../adr/0006-payload-offload-and-raw-event-archive.md)), so that
 replay can rebuild ClickHouse completely: human labels survive, and deleted
 feedback, runs and projects stay deleted. A segment holds the records of
@@ -717,12 +720,18 @@ took it, and the SDK takes the 409 as success. Replay therefore drops a
 second create of a run, as ingest does (batches archive their duplicate
 creates as well).
 
-**Deletes on replay.** Replay reads the tombstones of a workspace first
-(they are few) and skips every record they cover that was received before
-the tombstone: the events of a deleted project or runs, whatever segment
-holds them (segments are per workspace and hour, so they mix projects and
-cannot be dropped whole). Feedback deletes replay as writes of the
-tombstone row (`is_deleted = 1`) with their recorded version.
+**Deletes on replay.** Project tombstones live in the metadata store, which
+replay requires. Replay refuses a record naming a deleted project, whether the
+deletion came before or after its `received_at`, and drops every update of a run
+whose create it refused. The record's segment does not matter (segments are per
+workspace and hour, so they mix projects and cannot be dropped whole). Feedback
+deletes replay as writes of the tombstone row (`is_deleted = 1`) with their
+recorded version. A replay resolves updates waiting for their run by receive
+time, never the wall clock: once it has passed the receive hour their 60 s
+window ends in, it drops those of a refused run, joins the rest to a stored run,
+and writes what is left to `default` as of the receive time. A replay that omits
+runs differs from what live wrote, so it goes to fresh tables (the replay rule
+below).
 
 Replay only reads the metadata store: it never creates a project. A
 `session_name` (or OTLP project name) resolves as of the record's
@@ -1213,9 +1222,9 @@ queue).
 | `projects` | Tracing projects and experiments, keyed by `(id, workspace_id)`; name unique per workspace among live projects (the 409); `extra` (LangSmith session extra); `reference_dataset_id`/`reference_dataset_version`; `heartbeat_ttl_seconds` reserved. Renaming or deleting a project notifies `orrery_cache` with `project:<workspace id>:<project id>` (migration 0013; tested), so every process forgets its cached lookups. |
 | `datasets`, `dataset_versions`, `dataset_version_tags`, `examples`, `example_revisions`, `dataset_splits` | [section 11](#11-datasets-examples-and-experiments). Example `inputs` / `outputs` are canonical JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, because `jsonb` rejects `\u0000` (tested). Offloaded example payloads: JSON column NULL, `*_ref` pointer. In the `jsonb` columns (example `metadata`, project `extra`, dataset `metadata`) and in dataset and project descriptions, NUL characters are replaced by U+FFFD at write (query values holding NUL are read with U+FFFD as well; names, tags and model patterns refuse it). `datasets.example_count` and `dataset_splits` (examples per split, no row for an empty split) count the latest version and are kept by every example write (tested against a recount); each revision carries its example's `created_at` (`example_created_at`, filled by a trigger when a writer leaves it out), the order of example lists, which are read in index order (migration 0009). |
 | `feedback_configs` | Per workspace and key: continuous, categorical or freeform. |
-| `evaluators`, `evaluator_revisions` | `llm_judge` (prompt messages, output schema, model; requires a credential while live) or `code` (source, limits, declared keys); the definition is JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, so a judge's output properties keep their order (migration 0014). Each create and replace writes the next immutable revision; a delete is soft (the name is free, the credential released, the rules deleted, their queued jobs cancelled), and revisions stay readable for the jobs that name them (tested). |
-| `evaluator_rules` | `project` (online: filter AST, sampling rate), `dataset` (every experiment of a dataset), `experiment` (one experiment, from its first run); a grace period; the fresh (`watermark`, `watermark_start_time`, `watermark_run_id`) and settle cursors, moved only from the position a page was read from (tested); a backfill's range, status, position (project and runs-query cursor) and counts; the scheduler's last tick and error and the runs and jobs of its scans (migration 0014). |
-| `experiment_runners` | orrery's runner ([ADR 0017](../adr/0017-orrery-s-experiment-runner.md)), one row per experiment it started, keyed like its project: the pinned dataset version and splits, the target (JSON text, as its jobs carry it), the pinned evaluator revisions, repetitions, the concurrency window, the planned runs, the cursor through the items (an example's place in the dataset's order and the repetition), whether every item was enqueued, the state (`running`, `finished` or `cancelled`, `finished_at` set exactly when not running) and the time of the last retry request (migration 0016; tested). `jobs_experiment_progress_idx` supports counting an experiment's own jobs (its targets and its evaluators', not its rules') by kind and status. Migration 0017 records that ownership as `jobs.runner_owned`, so deleting a rule and clearing its job's `rule_id` cannot transfer that job into runner progress or cancellation. |
+| `evaluators`, `evaluator_revisions` | `llm_judge` (prompt messages, output schema, model; requires a credential while live) or `code` (source, limits, declared keys); the definition is JSON text (`CHECK (… IS JSON OBJECT)`), not `jsonb`, so a judge's output properties keep their order (migration 0014). Each create and replace writes the next immutable revision; a delete is soft (the name is free, the credential released unless a running experiment pinned it, the rules deleted, their queued jobs cancelled), and revisions stay readable for the jobs that name them (tested). A revision keeps its credential without a foreign key, so history never blocks deleting the credential; `experiment_runner_credentials` (migration 0027) is what a running experiment retains. |
+| `evaluator_rules` | `project` (online: filter AST, sampling rate), `dataset` (every experiment of a dataset), `experiment` (one experiment, from its first run); a grace period; the fresh (`watermark`, `watermark_start_time`, `watermark_run_id`) and settle cursors, moved only from the position a page was read from (tested); a backfill's range, status, position (project and runs-query cursor), counts and stop reason (migration 0025); the scheduler's last tick and error and the runs and jobs of its scans (migration 0014). |
+| `experiment_runners` | orrery's runner ([ADR 0017](../adr/0017-orrery-s-experiment-runner.md)), one row per experiment it started, keyed like its project: the pinned dataset version and splits, the target (JSON text, as its jobs carry it), the pinned evaluator revisions, repetitions, the concurrency window, the planned runs, the cursor through the items (an example's place in the dataset's order and the repetition), whether every item was enqueued, the state (`running`, `finished` or `cancelled`, `finished_at` set exactly when not running), the time of the last retry request (migration 0016; tested) and why it stopped (`stop_reason`, stamped by the dataset fence; migration 0026). `jobs_experiment_progress_idx` supports counting an experiment's own jobs (its targets and its evaluators', not its rules') by kind and status. Migration 0017 records that ownership as `jobs.runner_owned`, so deleting a rule and clearing its job's `rule_id` cannot transfer that job into runner progress or cancellation. |
 | `annotation_queues`, `annotation_queue_rubric_items`, `annotation_queue_items` | Queues, ordered rubric bound to workspace feedback configs, items targeting a run (`run_id`, `trace_id`, `run_start_time`) or a thread (`project_id`, `thread_id`); status `pending`/`completed`/`skipped`. Migration 0018 adds queue `reservation_seconds` (default 900, 1–86400) and item `reserved_by`/`reserved_until`; only pending items may hold reservations. Queue-row locks serialize reservation renewal, membership changes and reviews across API processes (tested). |
 | `model_prices` | Per model pattern and optional provider, in USD per million tokens, with optional per-token-type breakdowns (`input_price_details`, `output_price_details`: JSON objects of non-negative numbers); `source` `api` (workspace rows, at most 500 per workspace: 409 beyond; creates of a workspace are serialized by an advisory lock), `seed` or `openrouter` (global rows only); added, never changed, so costs are reproducible as of a receive time; workspace rows override global ones ([section 9](#9-tokens-and-cost)). |
 | `jobs`, `job_groups`, `rate_limit_buckets` | The queue: kind, payload, grants (what the job key allows), workspace, priority, fairness key, rate-limit (provider) keys, estimated units, attempts, `run_after`, `locked_by`/`locked_until`, the current lease's job key hash (`lease_key_sha256`, set exactly while leased) and unused reservation (`lease_reserved`), the usage of its LLM calls, its rule and experiment (cleared, not cascaded, when they are deleted; a deleted rule's queued jobs are cancelled first), when it was first leased (`first_leased_at`, kept across attempts; migration 0015), unique `(workspace_id, idempotency_key)`; leases with `FOR UPDATE SKIP LOCKED` (tested). A trigger notifies `orrery_jobs` with the kind when a job becomes eligible now. Buckets count `requests` or `tokens` (migration 0010). |
@@ -1232,22 +1241,24 @@ defines the transaction boundary; no atomic Postgres/ClickHouse commit is assume
 
 | F-DEL | Required outcome |
 | --- | --- |
-| 1 Project → online rule | Deleting a project disables its rules and fences new jobs before acknowledging deletion; queued jobs are cancelled. |
-| 2 Project → AQ item | Items targeting the deleted project are unavailable, `next` skips them, and submission returns 404. |
+| 1 Project → online rule | Deleting a project disables its rules, ends their running backfills (`status: done`, `stop_reason: target_deleted`) and fences new jobs before acknowledging deletion; queued jobs are cancelled. A leased rule job may finish (row 10). `done` with a `stop_reason` means the range was not fully scanned. A rule whose target is deleted cannot be enabled or backfilled (404); pointing it at a live target may, and a new backfill clears the reason. |
+| 2 Project → AQ item | Items targeting the deleted project are unavailable: lists, `item_counts` and the SDK queue size omit them, `next` skips them, and submission returns 404. |
 | 3 Project → experiment | Deleting an experiment project cancels its runner and queued work; SDK writes naming that ID fail under normal ingest rules; comparison returns 404, never 5xx. |
-| 4 Project → deferred ingest | Deferred operations retain the LC §4.7 resolution deadline and name/default fallback, never resurrect the deleted ID; explicit deleted IDs follow the documented rejection policy. |
-| 5 Dataset → rule | Deleting a dataset disables its rules and fences further jobs against its examples. |
-| 6 Dataset → runner | Pending targets terminate with `dataset_deleted`: queued jobs fail, and items the concurrency window held back count as failed targets with `progress.stop_reason: dataset_deleted` once the runner stops. Leased targets may finish only from already materialized input, and missing input is a non-retryable terminal error. |
+| 4 Project → deferred ingest | Deferred operations retain the LC §4.7 resolution deadline and name/default fallback and never resurrect the deleted ID. A LangSmith `patch` of a run started before its project was deleted completes that run under the tombstoned ID, whether it names no project or the deleted project's name, even if that name now resolves to a live project; it creates no project and splits no row (LC §4.7). A patch naming the deleted ID is refused by the LC §4.7 rejection policy, and the run stays open under the tombstone. These runs appear in no project query or statistic and stay readable by run and trace id until the trace store erases them or a replay omits them. A `post` naming the name is an ordinary create. OTLP has no update operation: each span resolves its own project with no identity lookup, so a span of a known run can form a separate row (section 3.1). Replay drops every update of a run whose create it refused, whatever project the update names, and such an update never reaches `default`. |
+| 5 Dataset → rule | Deleting a dataset disables its rules, ends their running backfills as in row 1 and fences further jobs against its examples. |
+| 6 Dataset → runner | Pending targets terminate with `dataset_deleted`: queued jobs fail, and items the concurrency window held back count as failed targets once the runner stops. `progress.stop_reason` is `dataset_deleted` for every experiment that was running when its dataset was deleted, however it ended. Leased targets may finish only from already materialized input, and missing input is a non-retryable terminal error. A leased target that completes after deletion keeps its run but gets no evaluator jobs. Evaluator jobs already queued are not cancelled: their example read returns 404 and the run receives error feedback. Retrying an experiment whose dataset is deleted returns 409. |
 | 7 Dataset → AQ default | Queue metadata remains readable; a submit requesting the deleted default dataset returns 404 before feedback or item-state writes. |
 | 8 Dataset → from-runs write | Dataset deletion and example commit serialize: deletion first gives 404 with no example; commit first may succeed and is then hidden by deletion. |
-| 9 Evaluator → rule | Deleting an evaluator removes its rules and cancels queued jobs; leased jobs retain their pinned revision. |
-| 10 Evaluator → leased job | A leased job may read its pinned revision and produce its deterministic feedback once while its grant and target remain valid. |
-| 11 Credential → configuration | A credential referenced by a live evaluator or runner configuration cannot be deleted (409). |
+| 9 Evaluator → rule | Deleting an evaluator removes its rules and cancels those rules' queued jobs; leased jobs retain their pinned revision. A running experiment pinned the revision and keeps evaluating with it until it ends. |
+| 10 Evaluator → leased job | A leased job may read its pinned revision and produce its deterministic feedback once while its grant and target remain valid. A target stays valid while its run is readable by id; a project tombstone alone does not invalidate it, and the job's feedback is accepted with the tombstoned project hint dropped (row 17). Project deletion revokes runner-owned leases (row 3). |
+| 11 Credential → configuration | A credential referenced by a live evaluator, or by a running experiment's target or pinned evaluator revisions, cannot be deleted (409; `details.experiment_ids` names up to ten running blockers). Finishing or cancelling the experiment releases it. Changing the secret and shredding workspace keys stay allowed; later use then follows row 12. |
 | 12 Credential → old job | After live references are released, deletion is allowed; a later proxy call returns 422 and the worker records non-retryable credential-unusable feedback. |
 | 13 Feedback config → feedback | Without a config, new feedback is untyped; deletion never retroactively invalidates feedback, but an active rubric reference blocks config deletion with 409. |
 | 14 AQ → reservation/items | Deleting a queue removes its items/reservations and makes later submissions 404; previously submitted feedback remains. |
 | 15 Rule/experiment → job | Deletion clears job `rule_id`/`experiment_id` associations without deleting job history, including soft deletion; keep immutable provenance separately. |
 | 16 Worker token → lease | Revocation rejects subsequent worker requests (401); abandoned leases expire and are reaped normally. |
+| 17 Project → run feedback | Feedback targeting a run of a deleted project is accepted while the run is readable by id; it appears in no project read and survives a replay that omits the run. Project-level feedback on a deleted project is refused. The orrery API refuses a tenant caller naming a deleted project (404); LangSmith and leased job keys drop that hint on run feedback. |
+| 18 Experiment → dataset rule | Deleting one experiment of a live dataset leaves the dataset's rules enabled. Their scans and backfills skip it and no job is enqueued for it. |
 
 A database deadlock or serialization conflict is retryable service unavailability
 (503), with no partially committed metadata operation. Clients retry the same
