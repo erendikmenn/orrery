@@ -24,7 +24,8 @@ harness = { ports = [29000, 29999], owner = "harness binaries' own defaults" }
 orrery-campaign = { ports = [30000, 32767], owner = "chaos and other campaign stacks, chosen at run time" }
 
 # Ports fixed in code, so a process can reach them without being told. Each sits
-# in a lane above. Everything else a test starts takes a free port of its lane.
+# in a lane above. What else a test starts binds port 0, takes a free port of its
+# lane, or sits at a fixed offset from its stack's ports: see port-lanes.md.
 [fixed]
 lab-provider-gateway = 24600
 faultproxy-listen = 29001

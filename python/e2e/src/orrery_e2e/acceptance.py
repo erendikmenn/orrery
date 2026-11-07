@@ -39,7 +39,8 @@ def free_ports(count: int = 2) -> list[int]:
 
     Not port 0: the kernel would answer from its ephemeral range, where any client's
     source port can take the port before the child binds it. A lane is the 1000 ports
-    around the stack's endpoint, its lower half is the stack's own (deploy/ports.toml).
+    around the stack's endpoint (deploy/ports.toml). The stack's own ports are mostly in
+    its lower half, and the bind passes over one that is not.
     """
     endpoint = urlsplit(os.environ.get("ORRERY_E2E_ENDPOINT", "http://127.0.0.1:18484"))
     assert endpoint.port is not None

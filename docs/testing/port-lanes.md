@@ -20,7 +20,9 @@ Docker publish both set it and still fail, with os error 98.
 Ports below the range are never given to a source port. The only sockets left on one
 are those of the server that owned it, which do carry `SO_REUSEADDR`, so a rerun's
 bind passes them. A probe in front of that server must bind the same way: see
-`refuse_occupied` in [preflight.py](../../python/security/preflight.py).
+`refuse_occupied` in [preflight.py](../../python/security/preflight.py) and in the live
+oracle's [stack.py](../../python/oracle/live/src/orrery_oracle_live/stack.py), and
+`bind_as_a_server` in [campaign_guard.py](../../scripts/lib/campaign_guard.py).
 
 Evidence is in [the measurement below](#what-held-the-old-ports).
 
@@ -33,16 +35,27 @@ is why they only began to fail once work moved to Linux.
 
 ## Taking a free port
 
-A test's own processes take free ports, with no number in the source:
+Acceptance tests and the security tools take a free port for what they start:
 
-- A listener the test holds itself binds port 0 and reads the address back.
+- A listener the test holds itself binds port 0 and reads the address back, as the
+  fake providers and the ZAP bridge do. That port comes from the ephemeral range, not
+  from the lane, which is harmless because the listener already holds it.
 - A child process cannot be handed a held socket, so it needs a number first.
   `free_ports` in [acceptance.py](../../python/e2e/src/orrery_e2e/acceptance.py) picks
   from the upper half of the stack's lane. Port 0 would answer from the ephemeral
   range, where a source port can take the number before the child binds it.
 
-A lane's lower half holds the stack's own ports. The security fixtures add their
-offsets to those ports and so reach into the upper half, which is safe because
+Not everything does. Some processes start on a fixed offset from the stack's own ports,
+which keeps them in the lane with no number in the source: the security fixtures and
+topologies (`port_offset` in [stack.py](../../python/security/stack.py), up to +470), the
+depth probe (+10), and `forward_port` in
+[test_sdk_wire.py](../../python/e2e/tests/test_sdk_wire.py) (+7).
+
+The stack's own ports sit at fixed offsets too, most of them in the lower half of the
+lane. ClickHouse's native port is at +900 in every lane and the live oracle's Postgres
+at +532, so both are in the half `free_ports` draws from. That works because the stack
+is up first and `free_ports` binds a port before it answers, so it passes over any port
+in use. The security offsets reach into the upper half as well, which is safe because
 security and e2e share no lane at the same time.
 
 ## Moving an existing worktree
