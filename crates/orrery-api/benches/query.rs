@@ -436,6 +436,12 @@ fn main() {
             now.saturating_add_micros(-7 * DAY_MICROS).to_rfc3339(),
             now.saturating_add_micros(1).to_rfc3339(),
         );
+        // A run that is stored in every shape: a rootless trace has no run
+        // under the trace's own id.
+        let tree_uri = format!("{base}/api/v1/traces/{trace}");
+        let (_, tree) = call(&client, Method::GET, &tree_uri, &key, None).await;
+        let tree: Value = serde_json::from_slice(&tree).unwrap();
+        let run = tree["head_run_id"].as_str().unwrap().to_owned();
         let traces_uri = format!("{base}/api/v1/traces/query");
         let traces = json!({"project_ids": [project], "time_range": day, "limit": 50});
         let (_, first) = call(&client, Method::POST, &traces_uri, &key, Some(&traces)).await;
@@ -523,11 +529,11 @@ fn main() {
             ),
             Probe::get(
                 "Run detail with the trace id",
-                format!("{base}/api/v1/runs/{trace}?trace_id={trace}"),
+                format!("{base}/api/v1/runs/{run}?trace_id={trace}"),
             ),
             Probe::get(
                 "Run detail without the trace id",
-                format!("{base}/api/v1/runs/{trace}"),
+                format!("{base}/api/v1/runs/{run}"),
             ),
             Probe::get("Project stats: 7 days in 1 h buckets", stats_uri),
             Probe::post(
@@ -565,7 +571,7 @@ fn main() {
             ),
             Probe::get(
                 "Feedback of a run",
-                format!("{base}/api/v1/feedback?run_id={trace}"),
+                format!("{base}/api/v1/feedback?run_id={run}"),
             ),
             Probe::get(
                 "Feedback of the project, newest 50",
@@ -582,7 +588,7 @@ fn main() {
             ),
             Probe::get(
                 "LangSmith read_run",
-                format!("{base}/langsmith/runs/{trace}"),
+                format!("{base}/langsmith/runs/{run}"),
             ),
         ];
         println!("## Query API over HTTP ({iterations} iterations each, after one warm-up)\n");
