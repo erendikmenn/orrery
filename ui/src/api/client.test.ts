@@ -356,3 +356,32 @@ describe("the query client", () => {
     expect(workspaceKey(WORKSPACE, "projects", 1)).toEqual([WORKSPACE, "projects", 1]);
   });
 });
+
+describe("a browser that blocks storage", () => {
+  const blockStorage = () =>
+    vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearApiKey();
+  });
+
+  it("keeps the key for as long as the page lasts", () => {
+    blockStorage();
+
+    storeApiKey("orr_key");
+
+    expect(storedApiKey()).toBe("orr_key");
+  });
+
+  it("forgets it on sign-out as well", () => {
+    blockStorage();
+    storeApiKey("orr_key");
+
+    clearApiKey();
+
+    expect(storedApiKey()).toBeNull();
+  });
+});

@@ -451,6 +451,34 @@ describe("signing in", () => {
     expect(storedApiKey()).toBe("orr_good");
   });
 
+  it("trims a pasted key, in the check and in what it stores", async () => {
+    const { router } = renderApp(TRACES, routes(refuseKeyless));
+    const sent = vi.spyOn(globalThis, "fetch");
+
+    fireEvent.change(await screen.findByLabelText("API key"), {
+      target: { value: "  orr_good\n" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(pathOf(router)).toBe(TRACES));
+    expect(storedApiKey()).toBe("orr_good");
+    const keys = sent.mock.calls.map(
+      ([, init]) => ((init?.headers ?? {}) as Record<string, string>)["x-api-key"],
+    );
+    expect(keys.filter((key) => key !== undefined).at(0)).toBe("orr_good");
+  });
+
+  it("forgets what the previous session read", async () => {
+    const { queryClient, router } = renderApp(TRACES, routes(refuseKeyless));
+    fireEvent.change(await screen.findByLabelText("API key"), { target: { value: "orr_good" } });
+    queryClient.setQueryData(["read-with-the-previous-key"], "secret");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(pathOf(router)).toBe(TRACES));
+    expect(queryClient.getQueryData(["read-with-the-previous-key"])).toBeUndefined();
+  });
+
   it("says when a key is refused and stores nothing", async () => {
     renderApp(TRACES, routes(refuseKeyless));
 
