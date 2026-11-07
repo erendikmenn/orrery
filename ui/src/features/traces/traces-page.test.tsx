@@ -521,9 +521,26 @@ describe("empty", () => {
 
     expect(await screen.findByText("No traces yet")).toBeDefined();
     const steps = (await screen.findByText(/LANGSMITH_ENDPOINT/)).textContent;
+    expect(steps).toContain("LANGSMITH_TRACING=true");
     expect(steps).toContain(`LANGSMITH_ENDPOINT=${window.location.origin}/langsmith`);
     expect(steps).toContain("LANGSMITH_PROJECT=support-agent");
     expect(steps).toContain(`OTEL_EXPORTER_OTLP_ENDPOINT=${window.location.origin}`);
+    expect(steps).toContain("OTEL_EXPORTER_OTLP_HEADERS=Langsmith-Project=support-agent");
+    expect(screen.getByText(/LANGSMITH_API_KEY/).textContent).toContain("x-api-key");
+  });
+
+  it("encodes the project in the OTLP header, whose values are percent-encoded", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => project(PROJECT_ID, "support agent, eu"),
+      }),
+    );
+
+    const steps = (await screen.findByText(/LANGSMITH_ENDPOINT/)).textContent;
+
+    expect(steps).toContain("LANGSMITH_PROJECT=support agent, eu");
+    expect(steps).toContain("Langsmith-Project=support%20agent%2C%20eu");
   });
 
   it("wraps the steps at phone width, so no address runs off the screen", async () => {

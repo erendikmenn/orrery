@@ -590,8 +590,10 @@ selection, or "all matching" through `run_filter` and `max_items`.
 
 - Empty, three kinds:
   - The project has never had a run (`last_run_start_time` is null): show how to send
-    traces, with `LANGSMITH_ENDPOINT=<origin>/langsmith`,
-    `OTEL_EXPORTER_OTLP_ENDPOINT=<origin>` and the project name.
+    traces: `LANGSMITH_TRACING=true`, `LANGSMITH_ENDPOINT=<origin>/langsmith` and
+    `LANGSMITH_PROJECT=<name>`, or `OTEL_EXPORTER_OTLP_ENDPOINT=<origin>` and
+    `OTEL_EXPORTER_OTLP_HEADERS=Langsmith-Project=<name>`, without which OTLP spans go
+    to `default`. Outside local mode a key is needed as well.
   - The project has runs, but none in this range: name the latest run's time and
     offer a wider range.
   - A filter or search matched nothing: offer Clear filters.

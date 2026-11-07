@@ -152,8 +152,18 @@ function SendTraces({ projectName }: { projectName: string }) {
     <>
       <p>Point an SDK at this server, and traces appear here.</p>
       <pre className="mt-2 rounded-md bg-panel p-3 font-mono text-label leading-[1.55] wrap-anywhere whitespace-pre-wrap text-ink">
-        {`LANGSMITH_ENDPOINT=${origin}/langsmith\nLANGSMITH_PROJECT=${projectName}\n\nOTEL_EXPORTER_OTLP_ENDPOINT=${origin}`}
+        {[
+          "LANGSMITH_TRACING=true",
+          `LANGSMITH_ENDPOINT=${origin}/langsmith`,
+          `LANGSMITH_PROJECT=${projectName}`,
+          "",
+          `OTEL_EXPORTER_OTLP_ENDPOINT=${origin}`,
+          `OTEL_EXPORTER_OTLP_HEADERS=Langsmith-Project=${encodeURIComponent(projectName)}`,
+        ].join("\n")}
       </pre>
+      <p className="mt-2">
+        Outside local mode, also set LANGSMITH_API_KEY, or add x-api-key to the OTLP headers.
+      </p>
     </>
   );
 }
