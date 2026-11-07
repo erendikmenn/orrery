@@ -1,4 +1,4 @@
-import { onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -372,6 +372,21 @@ describe("search and filters", () => {
     expect(screen.getByRole("button", { name: "Filters (2)" })).toBeDefined();
   });
 
+  it("keeps the search and Errors only when the panel applies", async () => {
+    const { router } = renderApp(
+      `${TRACES}?q=refund&errors=true`,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "beta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ q: "refund", errors: true, tag: "beta" }),
+    );
+  });
+
   it("lets a feedback score be negative, and nothing else", async () => {
     renderApp(
       TRACES,
@@ -524,6 +539,25 @@ describe("the view, sort and range", () => {
     );
   });
 
+  it("returns to descending on a third click", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const latency = () => screen.getByRole("button", { name: /Latency/ });
+
+    fireEvent.click(latency());
+    await waitFor(() => expect(router.state.location.search).toEqual({ sort: "latency_ms" }));
+    fireEvent.click(latency());
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ sort: "latency_ms", dir: "asc" }),
+    );
+    fireEvent.click(latency());
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ sort: "latency_ms" }));
+  });
+
   it("changes the range", async () => {
     const { api, router } = renderApp(
       TRACES,
@@ -573,6 +607,19 @@ describe("the view, sort and range", () => {
         to: new Date("2026-11-02T10:00").toISOString(),
       }),
     );
+  });
+
+  it("shows a custom range in the browser's own time zone", async () => {
+    vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-180);
+    renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T10:00:00.000Z&to=2026-11-02T10:00:00.000Z`,
+      routes(() => page([run()])),
+    );
+
+    const from = await screen.findByLabelText<HTMLInputElement>("From");
+
+    expect(from.value).toBe("2026-11-01T13:00");
+    expect(screen.getByLabelText<HTMLInputElement>("To").value).toBe("2026-11-02T13:00");
   });
 
   it("refuses a custom range that ends before it starts", async () => {
@@ -675,6 +722,16 @@ describe("empty", () => {
     await waitFor(() => expect(router.state.location.search).toEqual({ range: "30d" }));
     expect(screen.getByLabelText<HTMLSelectElement>("Range").value).toBe("30d");
     expect(screen.queryByLabelText("From")).toBeNull();
+  });
+
+  it("offers no wider range when the range is already 30 days", async () => {
+    renderApp(
+      `${TRACES}?range=30d`,
+      routes(() => page([])),
+    );
+
+    expect(await screen.findByText("No traces in this range")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Show 30 days" })).toBeNull();
   });
 
   it("offers Clear filters when a filter matched nothing", async () => {
@@ -884,6 +941,43 @@ describe("coming back to the list", () => {
       onlineManager.setOnline(true);
       await vi.advanceTimersByTimeAsync(50);
     });
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("does not read a page again within 5 seconds", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    await act(() => router.history.push(`/w/${WORKSPACE_ID}/settings/general`));
+    await screen.findByRole("heading", { name: "Settings" });
+    await act(() => router.history.back());
+    await screen.findByRole("heading", { name: "Traces" });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("does not read again when the window gets the focus back", async () => {
+    // A custom range does not poll, so the data has gone out of date by then.
+    const { api } = renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(paged(1)),
+    );
+    await table();
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = queries(api).length;
+
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    focusManager.setFocused(undefined);
 
     expect(queries(api)).toHaveLength(before);
   });
@@ -1273,6 +1367,7 @@ describe("large data", () => {
 
     await waitFor(() => expect(screen.getByText(/loaded/).textContent).toBe("51 loaded"));
     expect(nextPages()).toHaveLength(2);
+    expect(queries(api).filter((body) => body.cursor === null)).toHaveLength(1);
   });
 
   it("renders only the rows in view", async () => {
