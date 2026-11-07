@@ -386,6 +386,9 @@ lowercased with other characters than `[a-z0-9-]` replaced, else
 The HTTP server closes a connection whose client does not send a
 request's headers within 10 s (a half-sent request would otherwise hold
 it for ever) and serves at most 16,384 connections at once.
+An answer given before a request's body was read to its end, as a refusal on
+the headers is, says `Connection: close`: the connection cannot take another
+request until that body is gone, so a client is told, not left to find out.
 
 On SIGTERM or Ctrl-C a supervised local worker is stopped first, within
 a third of `ORRERY_SHUTDOWN_TIMEOUT_MS`, while the servers still serve

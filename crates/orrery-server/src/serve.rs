@@ -15,12 +15,28 @@
 //!   dropped (their clients retry), so a slow or stuck client cannot keep
 //!   the process from flushing its buffers and exiting within the
 //!   orchestrator's grace period.
+//! - An answer given before the request's body was read to its end says
+//!   `Connection: close`. orrery refuses a request on its headers alone, and
+//!   most HTTP clients send the body in a later write; hyper cannot take
+//!   another request until that body is gone, drops it only if it has
+//!   arrived, and closes otherwise, after an answer that promised nothing
+//!   of the kind. A pooled client would lose its next request to that.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{HeaderValue, Version, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use bytes::Bytes;
+use hyper::body::{Body as HttpBody, Frame, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
@@ -49,6 +65,60 @@ impl Default for ServeLimits {
     }
 }
 
+/// A request body that records when it has been read to its end.
+struct WatchedBody {
+    inner: Body,
+    ended: Arc<AtomicBool>,
+}
+
+impl HttpBody for WatchedBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let frame = ready!(Pin::new(&mut self.inner).poll_frame(cx));
+        if frame.is_none() || self.inner.is_end_stream() {
+            self.ended.store(true, Ordering::Relaxed);
+        }
+        Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// Answers `Connection: close` when the handler did not read the request's
+/// body to its end. HTTP/2 needs nothing: it resets the stream, not the
+/// connection, and has no such header.
+async fn announce_close(request: Request, next: Next) -> Response {
+    if request.version() > Version::HTTP_11 || request.body().is_end_stream() {
+        return next.run(request).await;
+    }
+    let ended = Arc::new(AtomicBool::new(false));
+    let watched = Arc::clone(&ended);
+    let request = request.map(|inner| {
+        Body::new(WatchedBody {
+            inner,
+            ended: watched,
+        })
+    });
+    let mut response = next.run(request).await;
+    if !ended.load(Ordering::Relaxed) {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
 /// Serves `router` on `listener` until `shutdown` resolves, then lets the
 /// requests in flight finish for at most `limits.drain`.
 pub async fn serve<F>(
@@ -60,6 +130,7 @@ pub async fn serve<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let router = router.layer(middleware::from_fn(announce_close));
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -119,7 +190,8 @@ where
 mod tests {
     use std::time::Instant;
 
-    use axum::routing::get;
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
@@ -135,7 +207,12 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let router = Router::new()
             .route("/ok", get(|| async { "ok" }))
-            .route("/stuck", get(std::future::pending::<&'static str>));
+            .route("/stuck", get(std::future::pending::<&'static str>))
+            .route("/refused", post(|| async { StatusCode::UNAUTHORIZED }))
+            .route(
+                "/read",
+                post(|body: Bytes| async move { body.len().to_string() }),
+            );
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(serve(
             listener,
@@ -177,6 +254,103 @@ mod tests {
         let mut answer = String::new();
         socket.read_to_string(&mut answer).await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        let _ = stop.send(());
+        task.await.unwrap().unwrap();
+    }
+
+    /// Reads one answer of at most a few bytes of body: its head, in lower case.
+    async fn answer(socket: &mut tokio::net::TcpStream) -> String {
+        let mut buffer = vec![0; 4096];
+        let read = socket.read(&mut buffer);
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let length = read.expect("an answer").unwrap();
+        String::from_utf8_lossy(&buffer[..length]).to_lowercase()
+    }
+
+    async fn assert_closed(socket: &mut tokio::net::TcpStream) {
+        let mut rest = Vec::new();
+        let read = socket.read_to_end(&mut rest);
+        tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("the connection closes")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_answer_before_a_late_body_announces_the_close() {
+        let (addr, stop, task) = server(QUICK).await;
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(b"POST /refused HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n")
+            .await
+            .unwrap();
+        let head = answer(&mut socket).await;
+        assert!(head.starts_with("http/1.1 401"), "{head}");
+        assert!(head.contains("connection: close"), "{head}");
+        // The body comes after the answer, in a write of its own.
+        let _ = socket.write_all(b"late").await;
+        assert_closed(&mut socket).await;
+        let _ = stop.send(());
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_route_that_does_not_exist_announces_the_close_too() {
+        let (addr, stop, task) = server(QUICK).await;
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(b"POST /nowhere HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n")
+            .await
+            .unwrap();
+        let head = answer(&mut socket).await;
+        assert!(head.starts_with("http/1.1 404"), "{head}");
+        assert!(head.contains("connection: close"), "{head}");
+        let _ = stop.send(());
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_body_that_was_read_keeps_the_connection_open() {
+        let (addr, stop, task) = server(QUICK).await;
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        for request in [
+            &b"POST /read HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n"[..],
+            b"POST /read HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            socket.write_all(request).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let body: &[u8] = if request.ends_with(b"chunked\r\n\r\n") {
+                b"4\r\nlate\r\n0\r\n\r\n"
+            } else {
+                b"late"
+            };
+            socket.write_all(body).await.unwrap();
+            let head = answer(&mut socket).await;
+            assert!(head.starts_with("http/1.1 200"), "{head}");
+            assert!(!head.contains("connection: close"), "{head}");
+        }
+        socket
+            .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(answer(&mut socket).await.starts_with("http/1.1 200"));
+        let _ = stop.send(());
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_body_keeps_the_connection_open() {
+        let (addr, stop, task) = server(QUICK).await;
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        for _ in 0..2 {
+            socket
+                .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")
+                .await
+                .unwrap();
+            let head = answer(&mut socket).await;
+            assert!(head.starts_with("http/1.1 200"), "{head}");
+            assert!(!head.contains("connection: close"), "{head}");
+        }
         let _ = stop.send(());
         task.await.unwrap().unwrap();
     }
