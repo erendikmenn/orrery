@@ -437,6 +437,21 @@ mod tests {
         );
     }
 
+    /// The index holds text: one number in three spellings is three values.
+    #[test]
+    fn metadata_index_keeps_the_spelling_of_a_number() {
+        let metadata = crate::json::parse(r#"{"a":1e-6,"b":1e-06,"c":0.000001}"#).unwrap();
+        let index = metadata_index(metadata.as_object().unwrap());
+        assert_eq!(
+            index.into_iter().collect::<Vec<_>>(),
+            [
+                ("a".to_owned(), "1e-6".to_owned()),
+                ("b".to_owned(), "1e-06".to_owned()),
+                ("c".to_owned(), "0.000001".to_owned()),
+            ]
+        );
+    }
+
     #[test]
     fn metadata_index_flattens_top_level_keys() {
         let long = "é".repeat(600);
