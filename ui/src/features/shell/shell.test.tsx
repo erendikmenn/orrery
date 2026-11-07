@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey, storeApiKey, storedApiKey } from "../../api/auth.ts";
@@ -382,17 +382,60 @@ describe("pages that have no content to show", () => {
     expect(await screen.findByText("This screen is not built yet")).toBeDefined();
   });
 
-  it("has a not-found page", async () => {
+  it("has a not-found page, with its landmark, heading and title", async () => {
     renderApp("/no/such/page", routes());
 
     expect(await screen.findByText("There is nothing at this address")).toBeDefined();
+    expect(within(screen.getByRole("main")).getByRole("heading", { level: 1 }).textContent).toBe(
+      "Not found",
+    );
+    expect(document.title).toBe("Not found - orrery");
   });
 
-  it("keeps the frame around an unknown page of a workspace", async () => {
+  it("keeps the frame around an unknown page of a workspace, with one main", async () => {
     renderApp(`/w/${WORKSPACE_ID}/no-such-page`, routes());
 
     expect(await screen.findByText("There is nothing at this address")).toBeDefined();
     expect(screen.getByRole("navigation", { name: "Main" })).toBeDefined();
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Not found");
+  });
+
+  it("names the not-found page again after going back to it", async () => {
+    const { router } = renderApp("/no/such/page", routes());
+    await screen.findByText("There is nothing at this address");
+
+    fireEvent.click(screen.getByRole("link", { name: "Go to your workspace" }));
+    await screen.findByRole("heading", { name: "Traces" });
+    expect(document.title).toBe("Traces - orrery");
+
+    await act(() => router.history.back());
+
+    await screen.findByText("There is nothing at this address");
+    await waitFor(() => expect(document.title).toBe("Not found - orrery"));
+  });
+
+  it("gives sign-in a landmark and a title of its own", async () => {
+    document.title = "Traces - orrery";
+    renderApp("/sign-in", {
+      "GET /workspaces": () => new ApiFailure(401, "unauthorized", "a key is needed"),
+    });
+
+    await screen.findByLabelText("API key");
+
+    expect(document.title).toBe("Sign in - orrery");
+    expect(screen.getByRole("main")).toBeDefined();
+  });
+
+  it("gives the frames with nothing to show a heading", async () => {
+    renderApp("/", routes({ "GET /projects": () => ({ items: [], next_cursor: null }) }));
+    await screen.findByText("This workspace has no project");
+    expect(within(screen.getByRole("main")).getByRole("heading", { level: 1 })).toBeDefined();
+    cleanup();
+
+    renderApp("/", { "GET /workspaces": () => ({ items: [] }) });
+    await screen.findByText("There is no workspace yet");
+    expect(within(screen.getByRole("main")).getByRole("heading", { level: 1 })).toBeDefined();
   });
 
   it("says when the workspace of the URL is not one of the caller's", async () => {
@@ -410,6 +453,8 @@ describe("pages that have no content to show", () => {
     });
 
     expect(await screen.findByText("Something went wrong in this page")).toBeDefined();
+    expect(within(screen.getByRole("main")).getByRole("heading", { level: 1 })).toBeDefined();
+    expect(document.title).toBe("Error - orrery");
   });
 });
 

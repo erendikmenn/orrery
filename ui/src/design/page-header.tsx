@@ -8,10 +8,14 @@ type PageHeaderProps = {
   children?: ReactNode;
 };
 
-export function PageHeader({ title, attention, children }: PageHeaderProps) {
+export function useDocumentTitle(title: string): void {
   useEffect(() => {
     document.title = `${title} - orrery`;
   }, [title]);
+}
+
+export function PageHeader({ title, attention, children }: PageHeaderProps) {
+  useDocumentTitle(title);
   return (
     <header className="flex flex-wrap items-center gap-2.5 border-b border-line px-5 py-3">
       <h1 className="min-h-11 content-center text-title font-semibold">{title}</h1>

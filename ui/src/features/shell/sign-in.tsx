@@ -6,6 +6,7 @@ import { storeApiKey } from "../../api/auth.ts";
 import { unscoped } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
 import { Logo } from "../../design/logo.tsx";
+import { useDocumentTitle } from "../../design/page-header.tsx";
 import { StateView } from "../../design/state-view.tsx";
 import { resetSession, useWorkspaces, workspacesQuery } from "./session.ts";
 
@@ -26,6 +27,7 @@ export function SignInPage() {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
   const target = safeRedirect(redirect);
+  useDocumentTitle("Sign in");
 
   // In local mode no key is needed, so there is nothing to do here.
   useEffect(() => {
@@ -57,7 +59,7 @@ export function SignInPage() {
     !(workspaces.error instanceof ApiError && workspaces.error.status === 401);
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-4 p-5">
+    <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-4 p-5">
       <Logo />
       <h1 className="text-title font-semibold">Sign in</h1>
       {unreachable ? (
@@ -94,6 +96,6 @@ export function SignInPage() {
           Sign in
         </button>
       </form>
-    </div>
+    </main>
   );
 }

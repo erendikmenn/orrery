@@ -5,6 +5,7 @@ import { STANDALONE_LINK } from "../../design/button.tsx";
 import { Logo } from "../../design/logo.tsx";
 import { PageHeader } from "../../design/page-header.tsx";
 import { StateView } from "../../design/state-view.tsx";
+import { InFrame } from "./in-frame.ts";
 import { lastWorkspace, rememberProject, rememberWorkspace } from "./last-used.ts";
 import { type Project, type Workspace, useCurrentProject, useWorkspaces } from "./session.ts";
 import { Switcher } from "./switcher.tsx";
@@ -136,7 +137,7 @@ function Frame({ sidebar, children }: { sidebar?: ReactNode; children: ReactNode
     <div className="flex h-dvh flex-col overflow-hidden wide:flex-row">
       {sidebar}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto wide:flex-[999_1_560px]">
-        {children}
+        <InFrame value>{children}</InFrame>
       </main>
     </div>
   );
@@ -200,11 +201,14 @@ export function WorkspaceIndex() {
   }
   if (project.data === null) {
     return (
-      <StateView kind="empty" title="This workspace has no project">
-        <Link to="/w/$workspaceId/projects" params={{ workspaceId }} className={STANDALONE_LINK}>
-          See its projects
-        </Link>
-      </StateView>
+      <>
+        <PageHeader title="No project" />
+        <StateView kind="empty" title="This workspace has no project">
+          <Link to="/w/$workspaceId/projects" params={{ workspaceId }} className={STANDALONE_LINK}>
+            See its projects
+          </Link>
+        </StateView>
+      </>
     );
   }
   return (
@@ -249,6 +253,7 @@ export function HomePage() {
   if (!workspace) {
     return (
       <Frame>
+        <PageHeader title="No workspace" />
         <StateView kind="empty" title="There is no workspace yet">
           Create one with orrery admin create-workspace.
         </StateView>
