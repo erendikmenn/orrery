@@ -10,9 +10,11 @@
 //! segment), so a create is stored before the updates that follow it.
 //!
 //! A workspace's replay remembers the runs whose create it refused and drops
-//! their updates, whatever project those name ([`ReplayState`]). Its deferred
-//! updates stay out of the live queue, which expires by the wall clock: they
-//! are released by receive time.
+//! their updates, whatever project those name ([`ReplayState`]). An update of
+//! a run it does not know yet waits, named or not: records of one hour are
+//! ordered by node, so the run's create can still come and refuse it. These
+//! deferred updates stay out of the live queue, which expires by the wall
+//! clock: they are released by receive time.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};

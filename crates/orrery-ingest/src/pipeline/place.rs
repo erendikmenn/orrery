@@ -103,6 +103,12 @@ fn draft_start(draft: &Draft) -> Option<Timestamp> {
     }
 }
 
+/// Whether `candidate` needs its run's identity even with a project: a replay
+/// holds an update of a run it does not know yet.
+fn replayed_patch(request: &InFlight, candidate: &Candidate) -> bool {
+    request.replay && candidate.head.kind == OpKind::Patch
+}
+
 /// What a request knows about the runs it places.
 struct Known<'a> {
     /// The projects the request's creates name, by run.
@@ -296,12 +302,13 @@ impl Inner {
             .filter_map(|(candidate, project)| {
                 let run_id = candidate.head.id;
                 let known = cached.contains_key(&run_id) || created_ids.contains(&run_id);
+                let needs_run = project.is_none() || replayed_patch(request, candidate);
                 match &candidate.draft {
                     Draft::UnderParent { parent, .. } => {
                         (!created_ids.contains(parent)).then_some(*parent)
                     }
                     Draft::Stored { .. } => (!known).then_some(run_id),
-                    Draft::Placed(_) => (project.is_none() && !known).then_some(run_id),
+                    Draft::Placed(_) => (needs_run && !known).then_some(run_id),
                 }
             })
             .collect();
@@ -461,6 +468,19 @@ impl Known<'_> {
         refused
     }
 
+    /// Whether a replay holds `candidate`: an update of a run it knows
+    /// nothing of. Records of a receive hour replay in node order, so the
+    /// run's create may still come, and only the create says whether the run
+    /// is refused. Without it an update naming a live project would be
+    /// written there before its create is refused.
+    fn held_for_its_create(&self, candidate: &Candidate, cached: Option<CachedIdentity>) -> bool {
+        let run_id = candidate.head.id;
+        replayed_patch(self.request, candidate)
+            && cached.is_none()
+            && !self.stored.contains_key(&run_id)
+            && !self.placed_creates.contains_key(&run_id)
+    }
+
     /// Remembers a create a replay refused for its project, for its run's
     /// updates.
     fn remember_refused(&self, candidate: &Candidate, reason: RejectReason) {
@@ -572,17 +592,19 @@ impl Known<'_> {
             OpKind::Patch if candidate.fields.end_time.is_some() => EventKind::End,
             OpKind::Patch => EventKind::Update,
         };
-        Ok(self.event(candidate, kind, placement, project))
+        let held = self.held_for_its_create(&candidate, cached);
+        Ok(self.event(candidate, kind, placement, project, held))
     }
 
     /// The event of a placed candidate, or its deferred event when its
-    /// project is still unknown.
+    /// project is still unknown or a replay holds it (`held`).
     fn event(
         &self,
         candidate: Candidate,
         kind: EventKind,
         placement: Placement,
         project: Option<ProjectId>,
+        held: bool,
     ) -> Placed {
         let request = self.request;
         let mut fields = candidate.fields;
@@ -623,7 +645,7 @@ impl Known<'_> {
                 received_at: request.received_at,
             })
             .collect();
-        if project.is_some() {
+        if project.is_some() && !held {
             Placed::Event(event, attachments)
         } else {
             Placed::Deferred(DeferredEvent {

@@ -726,10 +726,15 @@ deletion came before or after its `received_at`, and drops every update of a run
 whose create it refused. The record's segment does not matter (segments are per
 workspace and hour, so they mix projects and cannot be dropped whole). Feedback
 deletes replay as writes of the tombstone row (`is_deleted = 1`) with their
-recorded version. A replay resolves updates waiting for their run by receive
-time, never the wall clock: once it has passed the receive hour their 60 s
-window ends in, it drops those of a refused run, joins the rest to a stored run,
-and writes what is left to `default` as of the receive time. A replay that omits
+recorded version. Records of one receive hour replay node by node, so an update
+can come before its run's create, and with a random node id one restart is
+enough. An update of a run the replay does not know yet therefore waits, even
+when it names a project. A replay resolves waiting updates by receive time,
+never the wall clock: once it has passed the receive hour their 60 s window ends
+in, it drops those of a refused run, writes those that named a project there,
+joins the rest to a stored run, and writes what is left to `default` as of the
+receive time. A create received after that point comes too late to refuse them:
+this is the only limit on dropping a refused run's updates. A replay that omits
 runs differs from what live wrote, so it goes to fresh tables (the replay rule
 below).
 
@@ -1244,7 +1249,7 @@ defines the transaction boundary; no atomic Postgres/ClickHouse commit is assume
 | 1 Project → online rule | Deleting a project disables its rules, ends their running backfills (`status: done`, `stop_reason: target_deleted`) and fences new jobs before acknowledging deletion; queued jobs are cancelled. A leased rule job may finish (row 10). `done` with a `stop_reason` means the range was not fully scanned. A rule whose target is deleted cannot be enabled or backfilled (404); pointing it at a live target may, and a new backfill clears the reason. |
 | 2 Project → AQ item | Items targeting the deleted project are unavailable: lists, `item_counts` and the SDK queue size omit them, `next` skips them, and submission returns 404. |
 | 3 Project → experiment | Deleting an experiment project cancels its runner and queued work; SDK writes naming that ID fail under normal ingest rules; comparison returns 404, never 5xx. |
-| 4 Project → deferred ingest | Deferred operations retain the LC §4.7 resolution deadline and name/default fallback and never resurrect the deleted ID. A LangSmith `patch` of a run started before its project was deleted completes that run under the tombstoned ID, whether it names no project or the deleted project's name, even if that name now resolves to a live project; it creates no project and splits no row (LC §4.7). A patch naming the deleted ID is refused by the LC §4.7 rejection policy, and the run stays open under the tombstone. These runs appear in no project query or statistic and stay readable by run and trace id until the trace store erases them or a replay omits them. A `post` naming the name is an ordinary create. OTLP has no update operation: each span resolves its own project with no identity lookup, so a span of a known run can form a separate row (section 3.1). Replay drops every update of a run whose create it refused, whatever project the update names, and such an update never reaches `default`. |
+| 4 Project → deferred ingest | Deferred operations retain the LC §4.7 resolution deadline and name/default fallback and never resurrect the deleted ID. A LangSmith `patch` of a run started before its project was deleted completes that run under the tombstoned ID, whether it names no project or the deleted project's name, even if that name now resolves to a live project; it creates no project and splits no row (LC §4.7). A patch naming the deleted ID is refused by the LC §4.7 rejection policy, and the run stays open under the tombstone. These runs appear in no project query or statistic and stay readable by run and trace id until the trace store erases them or a replay omits them. A `post` naming the name is an ordinary create. OTLP has no update operation: each span resolves its own project with no identity lookup, so a span of a known run can form a separate row (section 3.1). Replay drops every update of a run whose create it refused, whatever project the update names and in whatever order the nodes' records replay, up to the limit in section 8.4, and such an update never reaches `default`. |
 | 5 Dataset → rule | Deleting a dataset disables its rules, ends their running backfills as in row 1 and fences further jobs against its examples. |
 | 6 Dataset → runner | Pending targets terminate with `dataset_deleted`: queued jobs fail, and items the concurrency window held back count as failed targets once the runner stops. `progress.stop_reason` is `dataset_deleted` for every experiment that was running when its dataset was deleted, however it ended. Leased targets may finish only from already materialized input, and missing input is a non-retryable terminal error. A leased target that completes after deletion keeps its run but gets no evaluator jobs. Evaluator jobs already queued are not cancelled: their example read returns 404 and the run receives error feedback. Retrying an experiment whose dataset is deleted returns 409. |
 | 7 Dataset → AQ default | Queue metadata remains readable; a submit requesting the deleted default dataset returns 404 before feedback or item-state writes. |

@@ -19,6 +19,7 @@ use orrery_storage::{StoredIdentity, WriteBatch};
 
 use super::Inner;
 use super::commit::cache_entry;
+use super::place::unknown_project;
 use super::replay::ReplayState;
 use crate::deferred::{DEFER_WINDOW, DeferredEvent};
 
@@ -134,9 +135,9 @@ impl Inner {
 
     /// Resolves a replay's deferred updates that are due, in the order
     /// data model 3.1 gives: an update of a run whose create the replay
-    /// refused is dropped, one whose run is stored joins it, and the rest
-    /// go to the `default` project as of their receive time. Returns the
-    /// updates that could not be written.
+    /// refused is dropped, one that named its project goes there, one whose
+    /// run is stored joins it, and the rest go to the `default` project as
+    /// of their receive time. Returns the updates that could not be written.
     pub(super) async fn release_replayed(
         &self,
         events: Vec<DeferredEvent>,
@@ -160,7 +161,9 @@ impl Inner {
             let mut resolved = Vec::with_capacity(events.len());
             for mut deferred in events {
                 let identity = deferred.event.identity;
-                let project = match self.project_of(workspace, &identity, &stored) {
+                let named = Some(identity.project_id).filter(|id| *id != unknown_project());
+                let project = match named.or_else(|| self.project_of(workspace, &identity, &stored))
+                {
                     Some(project) => Some(project),
                     None => self.replayed_default(&scope, &deferred).await,
                 };

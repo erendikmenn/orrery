@@ -53,8 +53,11 @@ them, so a Postgres restore older than a deletion brings the project back. A
 rename in flight splits a run the same way and is not covered here. A replay keeps
 its refused runs in memory, about 50 bytes a run, and its deferred updates until
 the archive passes the hour their window ends in. Records of one receive hour are
-ordered by node, so an update can replay before its create across nodes: a
-project-less one waits and is resolved, a named one is refused by its name.
+ordered by node, so an update can replay before its create across nodes, and with
+a random node id one restart is enough. An update of a run the replay does not
+know yet therefore waits, named or not, and the create decides at its release: a
+refused run loses it, and otherwise a named one goes to the project it named. Only
+a create received after the hour the update's window ends in comes too late.
 
 The crash and race matrix runs under `just test-integration`
 (`crates/orrery-meta/tests/deletion_fences.rs`,

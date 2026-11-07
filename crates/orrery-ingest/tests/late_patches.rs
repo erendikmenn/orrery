@@ -15,14 +15,17 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use orrery_blob::{ArchiveConfig, ArchiveWriter};
 use orrery_core::ids::{ProjectId, RunId};
 use orrery_core::query::{RunQuery, TimeRange};
 use orrery_core::run::RunStatus;
 use orrery_core::time::Timestamp;
 use orrery_ingest::testing::dotted_order;
-use orrery_ingest::{Ingest, IngestConfig, IngestError, IngestStores};
+use orrery_ingest::{Ingest, IngestConfig, IngestError, IngestStores, ReplayReport};
 use orrery_storage::Storage as _;
+use orrery_storage::testing::TestClickHouse;
 use serde_json::{Value, json};
 
 use crate::common::{Harness, chunked};
@@ -70,13 +73,7 @@ async fn delete(h: &Harness, name: &str) -> ProjectId {
 
 /// The runs a project query shows in `project`.
 async fn listed(h: &Harness, project: ProjectId) -> Vec<RunId> {
-    let range = TimeRange {
-        from: now_minus(3_600),
-        to: Timestamp::now().saturating_add_micros(60_000_000),
-    };
-    let query = RunQuery::new(vec![project], range);
-    let page = h.ch.storage.query_runs(&h.scope, &query).await.unwrap();
-    page.items.iter().map(|run| run.id).collect()
+    listed_in(&h.ch, h, project).await
 }
 
 /// A second process over the same stores: it knows no run's identity, so its
@@ -91,6 +88,60 @@ fn other_process(h: &Harness) -> Ingest {
         },
         IngestConfig::default(),
     )
+}
+
+/// A process archiving as node `node`: within a receive hour, replay reads
+/// the nodes in name order, whatever the receive times were.
+fn on_node(h: &Harness, node: &str) -> Ingest {
+    let archive = ArchiveWriter::start(
+        h.blob.clone(),
+        ArchiveConfig {
+            node: node.to_owned(),
+            flush_interval: Duration::from_millis(20),
+            ..ArchiveConfig::default()
+        },
+    );
+    Ingest::start(
+        IngestStores {
+            storage: Arc::new(h.ch.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: Arc::new(archive),
+        },
+        IngestConfig::default(),
+    )
+}
+
+/// The archive of `h` replayed into a fresh trace store.
+async fn replayed(h: &Harness) -> (TestClickHouse, ReplayReport) {
+    let fresh = TestClickHouse::create().await;
+    let replay = Ingest::start(
+        IngestStores {
+            storage: Arc::new(fresh.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: Arc::clone(&h.archive),
+        },
+        IngestConfig::default(),
+    );
+    let report = replay
+        .replay_workspace(h.scope.workspace_id())
+        .await
+        .unwrap();
+    replay.shutdown().await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    (fresh, report)
+}
+
+/// The runs `store` lists in `project`.
+async fn listed_in(store: &TestClickHouse, h: &Harness, project: ProjectId) -> Vec<RunId> {
+    let range = TimeRange {
+        from: now_minus(3_600),
+        to: Timestamp::now().saturating_add_micros(60_000_000),
+    };
+    let query = RunQuery::new(vec![project], range);
+    let page = store.storage.query_runs(&h.scope, &query).await.unwrap();
+    page.items.iter().map(|run| run.id).collect()
 }
 
 #[tokio::test]
@@ -324,5 +375,90 @@ async fn a_notified_process_sees_a_name_it_knew_without_a_project_lose_another()
     let stored = h.run(second).await.unwrap();
     assert_eq!(stored.summary.project_id, tombstone);
     assert_eq!(stored.summary.status, RunStatus::Success);
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_named_patch_replayed_before_its_refused_create_never_reaches_the_live_project() {
+    let h = Harness::new().await;
+    let (run, start) = (RunId::new_v7(), now_minus(5));
+    let creating = on_node(&h, "zzz-create");
+    send(&creating, &h, vec![post(run, start, "reborn")], vec![]).await;
+    let tombstone = h.project("reborn").await.unwrap();
+    assert!(
+        h.pg.meta
+            .projects()
+            .delete(&h.scope, tombstone)
+            .await
+            .unwrap()
+    );
+    creating.forget_project(&h.scope, tombstone);
+
+    // The name lives again, and the old run's patch comes through a process
+    // whose segments replay first.
+    let patching = on_node(&h, "aaa-patch");
+    let (new, new_start) = (RunId::new_v7(), Timestamp::now());
+    send(&patching, &h, vec![post(new, new_start, "reborn")], vec![]).await;
+    let reborn = h.project("reborn").await.unwrap();
+    send(&patching, &h, vec![], vec![patch(run, start, "reborn")]).await;
+    assert_eq!(h.run(run).await.unwrap().summary.project_id, tombstone);
+    creating.shutdown().await;
+    patching.shutdown().await;
+
+    let (fresh, report) = replayed(&h).await;
+    let stored = fresh.storage.get_run(&h.scope, run, None).await.unwrap();
+    assert_eq!(stored, None, "{report:?}");
+    assert_eq!(listed_in(&fresh, &h, reborn).await, [new]);
+    assert_eq!(report.skipped.get("project deleted since"), Some(&1));
+    fresh.drop().await;
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_named_patch_replayed_before_a_live_create_lands_where_it_landed() {
+    let h = Harness::new().await;
+    let (run, start) = (RunId::new_v7(), now_minus(5));
+    let (other, other_start) = (RunId::new_v7(), now_minus(4));
+    let creating = on_node(&h, "zzz-create");
+    let (here, there) = ("here", "there");
+    send(
+        &creating,
+        &h,
+        vec![post(run, start, here), post(other, other_start, here)],
+        vec![],
+    )
+    .await;
+    let patching = on_node(&h, "aaa-patch");
+    send(
+        &patching,
+        &h,
+        vec![],
+        vec![patch(run, start, here), patch(other, other_start, there)],
+    )
+    .await;
+    creating.shutdown().await;
+    patching.shutdown().await;
+
+    let (fresh, report) = replayed(&h).await;
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let (here, there) = (
+        h.project(here).await.unwrap(),
+        h.project(there).await.unwrap(),
+    );
+    let stored = fresh.storage.get_run(&h.scope, run, None).await.unwrap();
+    assert_eq!(stored, h.run(run).await);
+    assert_eq!(stored.unwrap().summary.status, RunStatus::Success);
+    // The producer's error is kept: the fragment in the project it named.
+    for project in [here, there] {
+        let mut replayed = listed_in(&fresh, &h, project).await;
+        let mut original = listed(&h, project).await;
+        replayed.sort_unstable();
+        original.sort_unstable();
+        assert_eq!(replayed, original);
+    }
+    assert_eq!(listed(&h, there).await, [other]);
+    fresh.drop().await;
     h.drop().await;
 }
