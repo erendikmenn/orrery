@@ -42,7 +42,7 @@ and `existing_coverage.priorities`.
 | Measure | Result |
 | --- | --- |
 | Named scenarios | 180: 168 exercised, 11 partly, 1 not exercised |
-| P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
+| P0 criteria with an assertion | 411 of 414: 348 both polarities, 46 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
 ```sh
@@ -140,7 +140,7 @@ skipped/xfail results and `establishes` rows never satisfy acceptance coverage.
 No existing tests are tagged or edited. The separate existing-test inventory
 below measures reviewed assertion presence. JUnit/result adapters remain a
 later step. Without explicit passing campaign results, the stricter acceptance
-gate still lacks evidence for all 408 P0 and 289 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
+gate still lacks evidence for all 414 P0 and 291 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
 or an invented percentage; imported prose cannot establish executed pairs.
 The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
@@ -184,8 +184,8 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,412** runner-discovered cases in
-the root test suites: 1,135 Rust, 3,260 pytest (including 2,453 in
+[existing-tests/](existing-tests/) records **4,419** runner-discovered cases in
+the root test suites: 1,135 Rust, 3,267 pytest (including 2,460 in
 `python/security`), 16 Node e2e and one UI test. The body review maps 3,588 tests
 and retains 754 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -211,6 +211,11 @@ stay unmapped.
 The review of D24 adds 14 cases, with the same clause link for those
 [f-del.toml](families/f-del.toml) names; the one known gap it states stays
 unmapped.
+RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
+`python/security`, and eight criteria with their rows, BHV-1353 to
+1360, plus BHV-1361, a negative row under EVL-016; THR-001 and BHV-1041 now name
+rootless turns. Cases of real stores and the SDK map to those criteria; its unit,
+oracle model and cursor cases stay unmapped.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original
@@ -242,8 +247,8 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 408 | 388 | 356 | 49 | 17 | 339 | 3 |
-| P1 | 289 | 181 | 99 | 104 | 22 | 77 | 86 |
+| P0 | 414 | 394 | 365 | 46 | 17 | 348 | 3 |
+| P1 | 291 | 184 | 102 | 104 | 22 | 80 | 85 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the
