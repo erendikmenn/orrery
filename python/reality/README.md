@@ -19,13 +19,16 @@ just reality evaluate                       # the evaluator path through the cha
 just reality frameworks                     # the lab's apps through the chat bridge
 just reality compare --tag final            # mock twins and real runs, layer by layer
 ORRERY_REALITY_RELEASE=1 just reality campaign --tag field   # every scenario on every model
-orrery-reality campaign-reverify --from field --tag field-linux  # its bytes on today's product
+orrery-reality campaign-reverify --from field --tag field-linux  # its bytes on this tree's product
+orrery-reality campaign-rejudge --tag field-linux   # stored verdicts and logs again, no stack
 just reality corpus prove --tag final       # resend real bytes into an empty stack, no model call
 just reality corpus build --tag final       # scrub a few runs into committed fixtures
 just reality corpus verify                  # replay the fixtures and compare what reads back
 just reality corpus refresh                 # read the fixtures back again, after a right change
 uv run --directory python --locked orrery-reality report --tag final
 uv run --directory python --locked orrery-reality budget
+uv run --directory python --locked orrery-reality budget-open --haiku-used N --credit-baseline B
+uv run --directory python --locked orrery-reality leak-scan   # real run ids in committed files
 ```
 
 `scripts/reality.sh` builds the server, starts compose project `orrery-w8` on ports
@@ -35,17 +38,41 @@ module enforces the project name and port range itself. Needs Docker, and on PAT
 `claude` CLI signed in to a subscription and the `codex` CLI signed in to a ChatGPT plan.
 Each run's record, and `capture.json` in a campaign, names the version it used.
 
+The range lies inside Linux's ephemeral ports (32768-60999), so a client's source port can
+take one of them. `recorder.py` then binds the next port and `stack.wait_free` waits up to
+90 s, which `corpus prove` needed once. That the wait also covers a Docker publish was not
+tested, and the base branch moved its own campaign ports below 32768 for this reason.
+This workflow's range is given to it, so it stays until whoever owns the range moves it.
+
 ## Guards
 
 Enforced in code before every call, with an append-only ledger in
-`target/real-llm/budget.jsonl`. A reservation is never refunded, and a stop row is
-permanent until a human decides otherwise. When a guard stops a run, what exists
-is kept.
+`target/real-llm/budget.jsonl`. A reservation is never refunded, and a stop row stays
+for as long as the ledger does, until a human decides otherwise. When a guard stops a
+run, what exists is kept.
+
+The ledger belongs to one checkout and `cargo clean` removes it, so a missing or empty
+ledger refuses every run. The count and the stops must not start again from nothing: copy
+`budget.jsonl` to the checkout that runs next, or say what the lost one held with
+`budget-open --haiku-used N --credit-baseline B`, which takes both and never opens a
+ledger twice. Before a campaign runs from another checkout, carry the ledger over.
 
 | Model | Path | Limit | Stop |
 | --- | --- | --- | --- |
-| `claude-haiku-5-5` | `claude` CLI, subscription | 300 runs for the workflow | any rate-limit or usage-limit message |
-| `gpt-6-luna`, `gpt-6.1-terra` | `codex` CLI on PATH, ChatGPT plan | none | `credits.balance` below its first reading: paid credits are being spent |
+| `claude-haiku-5-5` | `claude` CLI, subscription | 300 CLI processes for the workflow | any rate-limit or usage-limit message, plain text included, or paid overage |
+| `gpt-6-luna`, `gpt-6.1-terra` | `codex` CLI on PATH, ChatGPT sign-in | none | `credits.balance` below the highest reading so far: paid credits are being spent |
+
+The Haiku cap counts processes, so a three-turn Claude session is one run. Codex reserves
+each turn, because each is a process. The campaign's run tables count turns on both.
+
+Every Codex run answers for the credit stop with the reading of its own rollout, and the
+ledger names the rollout each reading came from. A run that ends with no reading or half
+of one stops Codex for good, unless it reached no model or was killed. Before a run, the
+newest reading must parse, and a first reading must show a balance: no baseline means no
+run. A rollout with nothing in it yet is passed over there, because a parallel run that
+is starting looks the same, and it answers for itself when it finishes. Credits only move
+on ChatGPT sign-in, so a run is refused unless `~/.codex/auth.json` says `chatgpt` and
+holds no API key. Only those two fields are read.
 
 `used_percent` is written to the ledger for information only. Any other model is
 refused. Do not substitute `gpt-5.6-terra`; if `gpt-6.1-terra` stops working, stop
@@ -62,7 +89,11 @@ wrong id. OpenRouter and API-key paths are not used here.
 Orrery's LLM proxy speaks only OpenAI-compatible HTTP and the CLIs speak none.
 `bridge.py` is a test-only `POST /v1/chat/completions` on `127.0.0.1:49600` that
 answers each request with one guarded CLI run: the same drivers, guards and ledger
-as any other run, in a fresh sandbox with no tools. Only this stack's server gets
+as any other run, in a fresh sandbox. Claude gets no tools there. Codex has no such switch,
+only its read-only sandbox, so a bridged Codex run can run shell commands and read the
+disk, sibling sandboxes included. It did so in `smoke3`, and in none of `field-linux`'s 330
+judge calls. `bridge.jsonl` lists the tools of each call and any that named a path outside
+its box. Only this stack's server gets
 `ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1`, and the stored credential is a dummy key. No
 new provider or API-key path exists.
 
@@ -110,13 +141,18 @@ side it is on, and `snapshot.py` reads the project through every public read. On
 traffic is measured, a code evaluator reaches every case by backfill, because an
 evaluator's own trace would count in the next case's metrics. That gives L11 and L12.
 `orrery replay` then rebuilds all workspaces into a second database, read back through
-a second server, for L14, and L15 reads the server log during each case's traffic.
+a second server, for L14. L15 reads the server log during each case's sends, and a window
+with no line in it reads `unchecked`: the server logs nothing per request at INFO. So the
+log of the whole campaign, jobs and reads included, is checked once, in `logs.json`.
 
 `difference.py` lists every leaf where a twin and its real runs disagree, and
 `findings.py` gives each row one class: orrery bug, oracle or contract gap, mock
 unrealistic, or expected model variance. A row no rule explains stays unclassified and
-`orrery-reality report` exits 1. The report is `target/real-llm/report.html`, with its
-numbers in `report.json`.
+`orrery-reality report` exits 1. The report is `target/real-llm/reports/<tag>.html`, with
+its numbers in `<tag>.json`. A rule speaks for a failed check only by what the check said,
+so a real failure, a replay that differs or a warning in a log that no rule names stays
+unclassified: the broad rules of the harmless classes pass such a row by. When a rule of
+ours proves wrong, `campaign-rejudge` judges the stored reports again, at no cost.
 
 ## Campaign
 
@@ -236,14 +272,17 @@ wires alone. Fixture runs keep their recorded times, so a stack replaying them s
 
 ## Sandbox
 
-Each run gets a fresh `target/real-llm/sandbox/run-*` that is its own git root.
-Claude gets an explicit tool list and allow rules scoped to `./**`, never a
-permission bypass, and a real run confirmed that a write to `../` is refused.
+Each run gets a fresh `target/real-llm/sandbox/run-*` that is its own git root. That is
+where it starts and writes, not a wall around what it reads. Claude gets an explicit tool
+list and allow rules scoped to `./**`, never a permission bypass, and a real run confirmed
+that a write to `../` is refused, but the 10 scenarios with a `Bash(...)` rule such as
+`Bash(python3 *)` or `Bash(cat *)` can read any path the user can. Codex's `read-only` mode
+reads the whole disk.
 `CLAUDE_CODE_DISABLE_CLAUDE_MDS` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` are required:
 without them CLAUDE.md discovery walks up into this repository, and a real run read
 `AGENTS.md` from there, because those files skip the read permission check. Codex
-uses `--sandbox workspace-write` or `read-only`. Ground truth lists any tool call
-that named the repository outside the sandbox.
+uses `--sandbox workspace-write` or `read-only`. Ground truth lists any tool call that
+named a path outside the sandbox, absolute, `~` or `../`, whatever became of it.
 
 On Linux Codex's sandbox is bubblewrap, which must configure a network namespace. Where
 `kernel.apparmor_restrict_unprivileged_userns` is 1, as on Ubuntu by default, that fails
@@ -251,9 +290,11 @@ with `bwrap: loopback: Failed RTM_NEWADDR`. The run then exits 0, every shell ca
 write fails, and the model reports it in a sentence, so the driver asks first: `codex
 sandbox` runs a command with no model, and a scenario with steps is refused before
 anything is reserved. A scenario without steps needs no tools, so judges and bridged
-calls still run. No setting here works around it: Codex's legacy Landlock mode refuses
-to run, and turning network access on would hand an agent the network. The host has to
-allow it, which is a decision for whoever owns the machine.
+calls still run.
+
+The owner approved the fix on 2026-11-07: `scripts/setup-codex-sandbox.sh` installs
+bubblewrap and Ubuntu's stock `bwrap-userns-restrict` AppArmor profile and leaves the
+sysctl alone. Both sit on the root disk, so run it again after an instance is replaced.
 
 ## Channels
 
