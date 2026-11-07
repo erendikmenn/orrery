@@ -1,7 +1,9 @@
 """The exclusion gate, on synthetic dist-info.
 
-The real row of `lab_exclusions.json` needs the CrewAI environment, so only the
-gate's repository mode reads it against one; here only its shape is read.
+The real row of `lab_exclusions.json` needs the CrewAI environment, so only
+`just lint` runs it against one, and here only its shape is read. The command
+line runs here on a synthetic table: `main` with a fake environment, and
+`run_inspect` with a fake `uv` first on PATH.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +37,15 @@ ROW = gate.Row(
     scan_distributions=("frame", "frame-core"),
     import_sites=(gate.Site("frame/pdf.py", "Source.load", "gone"),),
 )
+RAW_ROW = {
+    "project": "envs/app",
+    "excluded": "gone",
+    "requirers": [{"distribution": "frame", "version": "1.0", "requirement": "gone~=1.0"}],
+    "removed_modules": ["gone", "gone_native", "PIL"],
+    "scan_distributions": ["frame", "frame-core"],
+    "import_sites": [{"file": "frame/pdf.py", "function": "Source.load", "module": "gone"}],
+    "verified_on": "2026-11-07",
+}
 REVIEWED_SITE = """\
 class Source:
     def load(self):
@@ -365,3 +377,114 @@ def test_the_environment_result_reports_each_problem(
     assert gate.check_environment("envs/app", [ROW, second], site, False) == 1
     out = capsys.readouterr().out
     assert "envs/app: 2 distributions, 2 exclusion violations" in out
+
+
+@pytest.fixture
+def table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the gate at a table of its own, holding only `RAW_ROW`."""
+    path = tmp_path / "table.json"
+    path.write_text(json.dumps([RAW_ROW]))
+    monkeypatch.setattr(gate, "TABLE", path)
+    return path
+
+
+def test_the_raw_row_is_the_row_the_inspection_tests_use(table: Path) -> None:
+    assert gate.load_rows(table) == [ROW]
+
+
+@pytest.mark.usefixtures("table")
+def test_the_command_line_rejects_a_changed_requirer_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site = environment(tmp_path / "site", version="1.1")
+    monkeypatch.setattr(gate, "installed", lambda: site)
+    assert gate.main(["gate", "--inspect", "envs/app"]) == 1
+    assert "frame 1.1 declares 'gone~=1.0', which no review covers" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("table")
+def test_only_the_flag_lets_the_command_line_ignore_a_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = environment(tmp_path / "site", version="1.1")
+    monkeypatch.setattr(gate, "installed", lambda: site)
+    assert gate.main(["gate", "--inspect", "envs/app", "--allow-version-drift"]) == 0
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["--allow-version-drift"],
+        ["repository", "--allow-version-drift"],
+        ["repository", "--inspect", "envs/app"],
+    ],
+)
+def test_a_mode_must_be_named_and_only_inspect_takes_the_flag(
+    arguments: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        gate.main(["gate", *arguments])
+    assert exit_info.value.code == 2
+    assert "give a repository root, or --inspect with a project" in capsys.readouterr().err
+
+
+def fake_uv(path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> Path:
+    """Put a `uv` first on PATH; it records its arguments, one a line, and exits."""
+    record = path / "uv-arguments"
+    tool = path / "bin/uv"
+    tool.parent.mkdir()
+    tool.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}'\nexit {status}\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
+    return record
+
+
+@pytest.mark.usefixtures("table")
+def test_the_repository_runs_the_inspection_locked_and_without_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path.resolve() / "repo", {"envs/app": '"gone"'})
+    record = fake_uv(tmp_path, monkeypatch, 0)
+    assert gate.main(["gate", str(repo)]) == 0
+    assert record.read_text().splitlines() == [
+        "run",
+        "--project",
+        str(repo / "envs/app"),
+        "--group",
+        "test",
+        "--locked",
+        "python",
+        str(TOOLS / "check_lab_exclusions.py"),
+        "--inspect",
+        "envs/app",
+    ]
+
+
+@pytest.mark.usefixtures("table")
+def test_a_failed_inspection_fails_the_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path / "repo", {"envs/app": '"gone"'})
+    fake_uv(tmp_path, monkeypatch, 1)
+    assert gate.main(["gate", str(repo)]) == 1
+
+
+def test_a_table_the_gate_cannot_read_exits_2(
+    table: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    table.write_text("{}")
+    assert gate.main(["gate", str(tmp_path)]) == 2
+    assert capsys.readouterr().err.startswith("error: the exclusion table must be")
+
+
+def test_the_file_exits_with_what_main_returns() -> None:
+    result = subprocess.run(
+        [sys.executable, str(TOOLS / "check_lab_exclusions.py"), "--inspect", "no/such/project"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stderr == "error: no reviewed row names no/such/project\n"
