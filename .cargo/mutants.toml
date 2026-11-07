@@ -36,4 +36,6 @@ exclude_re = [
   'crates/orrery-core/src/trace\.rs:397:57: replace && with \|\| in flatten',
   # equivalent: without full_paths nothing is inserted into paths, so the lookup in this arm is always None and yields own, the same value as the arm the guard skips to.
   'crates/orrery-core/src/trace\.rs:447:21: replace match guard full_paths with true in flatten',
+  # equivalent: the comparison only picks the bound for a sum that does not fit an i64, and zero always fits, so nanos is never 0 where the answer is used and < and <= pick the same bound.
+  'crates/orrery-storage/src/ch/rollup\.rs:189:61: replace < with <= in usd',
 ]
