@@ -80,7 +80,7 @@ fn selected_runs(traces: &str) -> String {
 /// The shape of every trace `traces` names, one [`ShapeRow`] each. A run's
 /// parent is stored when a selected run of the trace has its id. Sibling
 /// order is `(start_time, run_id)`; `UUIDToNum` sorts like the text form.
-fn shapes_sql(traces: &str, having: &str) -> String {
+pub(super) fn shapes_sql(traces: &str, having: &str) -> String {
     let selected = selected_runs(traces);
     format!(
         "WITH sel AS ({selected}) \
@@ -180,7 +180,7 @@ impl ShapeRow {
 
 impl Shape {
     /// The order of heads in a list.
-    fn key(&self) -> (i64, Uuid) {
+    pub(super) fn key(&self) -> (i64, Uuid) {
         (self.head.start_time.as_micros(), self.head.run_id.as_uuid())
     }
 
@@ -388,12 +388,23 @@ impl ClickHouseStorage {
              WHERE project_id IN {projects} AND start_time >= {from} AND start_time < {to} \
              GROUP BY trace_id HAVING max(is_root) = 0)"
         );
-        let rows = params
-            .apply(
-                self.client
-                    .query_raw(&shapes_sql(&candidates, "HAVING root_count = 0")),
-            )
-            .param("ws", scope.workspace_id().as_uuid().to_string())
+        self.read_shapes(
+            params
+                .apply(
+                    self.client
+                        .query_raw(&shapes_sql(&candidates, "HAVING root_count = 0")),
+                )
+                .param("ws", scope.workspace_id().as_uuid().to_string()),
+        )
+        .await
+    }
+
+    /// The shapes a [`shapes_sql`] query returns.
+    pub(super) async fn read_shapes(
+        &self,
+        query: clickhouse::query::Query,
+    ) -> Result<Vec<Shape>, StorageError> {
+        let rows = query
             .fetch_all::<ShapeRow>()
             .await
             .map_err(|e| classify(&e))?;
@@ -451,7 +462,7 @@ impl ClickHouseStorage {
     }
 
     /// The list columns of `heads`, keyed by identity.
-    async fn head_summaries(
+    pub(super) async fn head_summaries(
         &self,
         scope: &WorkspaceScope,
         heads: &[HeadRun],

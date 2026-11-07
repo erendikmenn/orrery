@@ -1,8 +1,9 @@
 //! Threads (`docs/contracts/data-model.md` section 7).
 //!
-//! A thread is the set of root runs of one project that share a
-//! `thread_id`. The id is derived per event from well-known metadata keys
-//! and OpenTelemetry attributes; it is a string (numbers in decimal).
+//! A thread is the set of turns of one project that share a `thread_id`.
+//! A turn is a root run, or the head of a rootless trace. The id is derived
+//! per event from well-known metadata keys and OpenTelemetry attributes;
+//! it is a string (numbers in decimal).
 //!
 //! The metadata key `session_id` is unrelated to the LangSmith operation
 //! field `session_id`, which names the project.
@@ -18,6 +19,7 @@ use crate::page::{Page, default_page_size, validate_cursor, validate_limit};
 use crate::query::TimeRange;
 use crate::run::RunSummary;
 use crate::time::Timestamp;
+use crate::trace::TraceSummary;
 use crate::usage::Usd;
 
 /// The longest thread id kept; longer values are not thread ids.
@@ -65,7 +67,7 @@ pub fn thread_id_from_otel<'a>(attribute: impl Fn(&str) -> Option<&'a Value>) ->
 }
 
 /// A threads query (`POST /api/v1/projects/{project_id}/threads/query`):
-/// threads with a turn (root run) that started in the time range.
+/// threads with a turn that started in the time range.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThreadQuery {
     /// The range of turn start times.
@@ -138,23 +140,29 @@ pub struct ThreadSummary {
     pub thread_id: String,
     /// The project.
     pub project_id: ProjectId,
-    /// Number of turns (root runs).
+    /// Number of turns, rootless turns included.
     pub turn_count: u64,
-    /// Turns with status `error`.
+    /// Turns that are the heads of rootless traces.
+    #[serde(default)]
+    pub rootless_turn_count: u64,
+    /// Root turns with status `error`.
     pub error_count: u64,
+    /// Rootless turns whose trace holds an error run.
+    #[serde(default)]
+    pub rootless_error_turn_count: u64,
     /// Start time of the first turn.
     pub first_start_time: Timestamp,
     /// Start time of the latest turn.
     pub last_start_time: Timestamp,
-    /// Latest end time of a turn.
+    /// Latest end time of a root turn.
     pub last_end_time: Option<Timestamp>,
     /// Tokens of the model runs in the thread's traces.
     pub total_tokens: Option<u64>,
     /// Cost of the model runs in the thread's traces.
     pub total_cost: Option<Usd>,
-    /// Inputs preview of the first turn.
+    /// Inputs preview of the first root turn.
     pub first_inputs_preview: Option<String>,
-    /// Outputs preview of the latest turn.
+    /// Outputs preview of the latest root turn.
     pub last_outputs_preview: Option<String>,
     /// Feedback on the thread and on its turns, per key.
     #[serde(default)]
@@ -169,8 +177,12 @@ pub type ThreadPage = Page<ThreadSummary>;
 pub struct ThreadDetail {
     /// The summary over every turn.
     pub thread: ThreadSummary,
-    /// Root runs of the thread in start order.
+    /// The turns of the page in start order; a rootless turn is its head
+    /// run, with `is_root` false.
     pub turns: Vec<RunSummary>,
+    /// The trace of each rootless turn of the page.
+    #[serde(default)]
+    pub rootless_traces: Vec<TraceSummary>,
     /// The cursor of the next page of turns.
     pub next_cursor: Option<String>,
 }

@@ -470,9 +470,12 @@ impl Storage for ClickHouseStorage {
         project_id: ProjectId,
         thread_id: &str,
         query: &ThreadTurnsQuery,
+        now: Timestamp,
     ) -> Result<Option<ThreadDetail>, StorageError> {
         self.heavy("get_thread", HeavyRead::Page, |store| async move {
-            store.read_thread(scope, project_id, thread_id, query).await
+            store
+                .read_thread(scope, project_id, thread_id, query, now)
+                .await
         })
         .await
     }

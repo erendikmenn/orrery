@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse as _, Response};
 use orrery_core::thread::{MAX_THREAD_ID_LEN, ThreadQuery, ThreadTurnsQuery};
+use orrery_core::time::Timestamp;
 
 use crate::auth::Tenant;
 use crate::error::ApiError;
@@ -44,7 +45,13 @@ pub async fn get(
     }
     let thread = state
         .storage()
-        .get_thread(tenant.scope(), project.id, &thread_id, &query)
+        .get_thread(
+            tenant.scope(),
+            project.id,
+            &thread_id,
+            &query,
+            Timestamp::now(),
+        )
         .await?
         .ok_or_else(|| ApiError::not_found("thread"))?;
     Ok(Json(thread).into_response())

@@ -3641,6 +3641,79 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         end_time:
           $ref: '#/components/schemas/NullableTimestamp'
+    RootState:
+      type: string
+      enum: [present, awaiting, absent]
+      description: |
+        Whether a trace's root was delivered: `present` when it has a root;
+        else `awaiting` while its latest received event is less than 1 hour
+        old; else `absent`. Server receive time decides, a later event
+        returns `absent` to `awaiting`, and a root makes it `present`.
+        `absent` says only that no root has arrived: not that an agent
+        stopped or failed, and no run's `status` changes with it.
+    TraceSummary:
+      type: object
+      description: |
+        The per-trace facts of a trace, under its head's project and
+        `start_time`. The head is the trace's first root in sibling order;
+        without a root, its first run whose parent is not stored; without
+        one either (a cycle), its first run. A head locates and names a
+        trace. Unless it is a root, it is not the trace's input, output or
+        outcome: `status`, `end_time`, `latency_ms`, `inputs_preview` and
+        `outputs_preview` are null for a rootless trace, which means unknown.
+      required: [trace_id, project_id, head_run_id, name, run_type, start_time, root_state, remote_parent, thread_id, status, end_time, latency_ms, inputs_preview, outputs_preview, run_count, error_run_count, first_token_time, last_received_at, total_tokens, total_cost, feedback_stats]
+      properties:
+        trace_id:
+          $ref: '#/components/schemas/Uuid'
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        head_run_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: [string, 'null']
+        run_type:
+          type: [string, 'null']
+        start_time:
+          $ref: '#/components/schemas/Timestamp'
+        root_state:
+          $ref: '#/components/schemas/RootState'
+        remote_parent:
+          type: boolean
+          description: True when the trace has no root and every run whose parent is not stored carries OTLP `flags` with both 0x100 and 0x200. False does not prove a parent is local, since a producer may omit the flags.
+        thread_id:
+          type: [string, 'null']
+          description: The head's with a root; else that of the trace's first run, in sibling order, that has one.
+        status:
+          oneOf:
+            - $ref: '#/components/schemas/RunStatus'
+            - type: 'null'
+        end_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        latency_ms:
+          type: [number, 'null']
+        inputs_preview:
+          type: [string, 'null']
+        outputs_preview:
+          type: [string, 'null']
+        run_count:
+          type: integer
+          description: Selected runs of the trace, in every project and at every start time.
+        error_run_count:
+          type: integer
+          description: Those with status `error`.
+        first_token_time:
+          $ref: '#/components/schemas/NullableTimestamp'
+        last_received_at:
+          $ref: '#/components/schemas/Timestamp'
+        total_tokens:
+          type: [integer, 'null']
+          description: Over the trace's llm and embedding runs, as a root's rollup has them.
+        total_cost:
+          type: [number, 'null']
+        feedback_stats:
+          description: Feedback on the head run, per key.
+          allOf:
+            - $ref: '#/components/schemas/FeedbackStats'
 
     ThreadQuery:
       type: object
@@ -3650,7 +3723,7 @@ components:
           $ref: '#/components/schemas/TimeRange'
         search:
           type: [string, 'null']
-          description: Full-text search over the turns' inputs and outputs.
+          description: Full-text search over the turns' inputs, outputs and errors; a rootless turn answers by its head run's own text.
         cursor:
           type: [string, 'null']
         limit:
@@ -3660,7 +3733,7 @@ components:
           default: 50
     ThreadSummary:
       type: object
-      required: [thread_id, project_id, turn_count, first_start_time, last_start_time]
+      required: [thread_id, project_id, turn_count, rootless_turn_count, error_count, rootless_error_turn_count, first_start_time, last_start_time]
       properties:
         thread_id:
           type: string
@@ -3668,8 +3741,16 @@ components:
           $ref: '#/components/schemas/Uuid'
         turn_count:
           type: integer
+          description: Root turns and rootless turns.
+        rootless_turn_count:
+          type: integer
+          description: Turns that are the heads of rootless traces.
         error_count:
           type: integer
+          description: Root turns with status `error`.
+        rootless_error_turn_count:
+          type: integer
+          description: Rootless turns whose trace holds an error run.
         first_start_time:
           $ref: '#/components/schemas/Timestamp'
         last_start_time:
@@ -3679,14 +3760,15 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         total_tokens:
           type: [integer, 'null']
+          description: Model runs of the turns' traces; a rootless turn adds its whole trace's totals.
         total_cost:
           type: [number, 'null']
         first_inputs_preview:
           type: [string, 'null']
-          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
+          description: The first root turn's. First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         last_outputs_preview:
           type: [string, 'null']
-          description: First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
+          description: The latest root turn's. First 2,048 Unicode scalar values of JSON text, not UTF-16 units or grapheme clusters.
         feedback_stats:
           description: Feedback on the thread and on its turns, per key.
           allOf:
@@ -3703,15 +3785,20 @@ components:
           $ref: '#/components/schemas/NextCursor'
     ThreadDetail:
       type: object
-      required: [thread, turns, next_cursor]
+      required: [thread, turns, rootless_traces, next_cursor]
       properties:
         thread:
           $ref: '#/components/schemas/ThreadSummary'
         turns:
           type: array
-          description: Root runs of the thread in start order.
+          description: The page's turns in start order. A rootless turn is its head run, with `is_root` false.
           items:
             $ref: '#/components/schemas/RunSummary'
+        rootless_traces:
+          type: array
+          description: The trace of each rootless turn on the page.
+          items:
+            $ref: '#/components/schemas/TraceSummary'
         next_cursor:
           $ref: '#/components/schemas/NextCursor'
 

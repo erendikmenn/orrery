@@ -262,11 +262,12 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &ChangedRunsQuery,
     ) -> Result<Vec<RunSummary>, StorageError>;
 
-    /// A page of a project's threads (root runs grouped by `thread_id`)
-    /// with a turn that started in the query's range, most recently active
-    /// first: turn and error counts, first and last activity, the first
-    /// input and last output previews, tokens and cost of the model runs in
-    /// the turns' traces, and feedback on the thread and its turns.
+    /// A page of a project's threads (turns grouped by `thread_id`: root
+    /// runs and the heads of rootless traces) with a turn that started in
+    /// the query's range, most recently active first: turn and error
+    /// counts, first and last activity, the first input and last output
+    /// previews of its root turns, tokens and cost of the model runs in the
+    /// turns' traces, and feedback on the thread and its turns.
     async fn query_threads(
         &self,
         scope: &WorkspaceScope,
@@ -274,14 +275,16 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         query: &ThreadQuery,
     ) -> Result<ThreadPage, StorageError>;
 
-    /// One thread over all its turns, with a page of turns in start order,
-    /// or `None` when the project has no turn with that thread id.
+    /// One thread over all its turns, with a page of turns in start order
+    /// and the traces of the page's rootless turns, or `None` when the
+    /// project has no turn with that thread id. `now` decides `root_state`.
     async fn get_thread(
         &self,
         scope: &WorkspaceScope,
         project_id: ProjectId,
         thread_id: &str,
         query: &ThreadTurnsQuery,
+        now: Timestamp,
     ) -> Result<Option<ThreadDetail>, StorageError>;
 
     /// Statistics of a project over a range of start time: totals and one

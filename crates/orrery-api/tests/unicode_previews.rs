@@ -40,6 +40,7 @@ async fn unicode_previews_agree_in_rust_clickhouse_and_http() {
                     stored.summary.project_id,
                     &id.to_string(),
                     &orrery_core::thread::ThreadTurnsQuery::default(),
+                    orrery_core::time::Timestamp::now(),
                 )
                 .await
                 .unwrap()
