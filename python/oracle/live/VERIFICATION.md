@@ -168,10 +168,17 @@ On `campaign/decisions` at 54a291c, a clean tree, with the binary built there. T
 dataset machine now sends `["base"]` and `["train", "base"]`, which shifts its random
 stream, so its pinned seeds were run again.
 
-| Machine | Seed | Requested | Passed | Requests | Checks | Writes naming `base` |
+| Machine | Seed | Requested | Passed | Requests | Checks | Accepted writes naming `base` |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
-| dataset | 20261029 | 500 × 12 | 500 | 98,616 | 315,228 | 466 of 1,177 |
-| dataset | 11 | 12 × 8 | 12 | 1,290 | 3,926 | not counted |
+| dataset | 20261029 | 500 × 12 | 500 | 98,616 | 315,228 | 1,388 of 3,431 |
+| dataset | 11 | 12 × 8 | 12 | 1,290 | 3,926 | 21 of 56 |
+
+The run does not count the last column. A script outside the repository replayed
+each seed's plans through `DatasetMachine.step` with no server and counted every
+create and update that carried splits, attachment writes included. Its coverage
+counters equal each run's `summary.json`, so it took the run's branches. The
+duplicates refused with 409 also named splits and are not in the column: 290 of
+742 named `base` at seed 20261029, and 6 of 16 at seed 11.
 
 The lockstep `run` was not repeated: its generator has no datasets, so seed 20261029
 of the record above still stands. The audit of this machine, which checks the
