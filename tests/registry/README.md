@@ -196,7 +196,7 @@ obsolete OpenRouter-only key-presence case. Pricing clause links removed from
 the migrated wrapped-call test are still exercised elsewhere.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
-The fixes of what the fuzz targets found add fourteen unmapped Rust cases. The
+The fixes of what the fuzz targets found add fifteen unmapped Rust cases. The
 targets themselves live in `fuzz/`, outside this inventory.
 Existing assertion bodies in changed files were compared with the original
 revision and remain unchanged.

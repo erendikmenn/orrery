@@ -536,4 +536,17 @@ mod tests {
             Err(BlobError::TooLarge { .. })
         ));
     }
+
+    /// What the `archive_segment` fuzz target found: JSON writes a control
+    /// byte as six, so text far under the limit can still be refused.
+    #[test]
+    fn an_envelope_is_measured_as_written() {
+        let mut envelope = envelope(WorkspaceId::new_v7(), ArchiveProtocol::LangsmithRun);
+        envelope.path = "\u{1}".repeat(MAX_ENVELOPE_BYTES / 6 + 1);
+        assert!(envelope.path.len() < MAX_ENVELOPE_BYTES / 5);
+        assert!(matches!(
+            envelope.to_json(),
+            Err(BlobError::TooLarge { .. })
+        ));
+    }
 }

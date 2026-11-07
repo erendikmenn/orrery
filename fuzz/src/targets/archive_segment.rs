@@ -5,6 +5,7 @@ use std::io::Write as _;
 
 use arbitrary::{Result, Unstructured};
 use bytes::Bytes;
+use orrery_blob::archive::MAX_ENVELOPE_BYTES;
 use orrery_blob::fuzzing::{decode_segment, encode_segment};
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord, BlobError};
 use orrery_core::ids::{RequestId, WorkspaceId};
@@ -61,6 +62,23 @@ fn checked(outcome: std::result::Result<Vec<ArchiveRecord>, BlobError>) -> Optio
     }
 }
 
+/// An envelope is refused only for its limit, and only with text that can
+/// reach it: JSON writes a byte of text as at most six (`\u0001`), and the
+/// rest of an envelope, at most 4,096 positions included, is under 2 KiB.
+fn assert_refused_for_its_size(envelope: &ArchiveEnvelope, err: &BlobError) {
+    assert!(
+        matches!(err, BlobError::TooLarge { limit } if *limit == MAX_ENVELOPE_BYTES as u64),
+        "{err:?}"
+    );
+    let text = envelope.path.len()
+        + [&envelope.content_type, &envelope.content_encoding, &envelope.project_hint]
+            .into_iter()
+            .flatten()
+            .map(String::len)
+            .sum::<usize>();
+    assert!(6 * text + 2_048 > MAX_ENVELOPE_BYTES, "{text} bytes of text refused");
+}
+
 fn identity(data: &[u8]) -> Result<()> {
     let mut u = Unstructured::new(data);
     let count = u.int_in_range(0..=4_u8)?;
@@ -70,10 +88,17 @@ fn identity(data: &[u8]) -> Result<()> {
         let body: &[u8] = u.arbitrary()?;
         records.push(ArchiveRecord { envelope, body: Bytes::copy_from_slice(body) });
     }
-    let wire: Vec<(Vec<u8>, Bytes)> = records
-        .iter()
-        .map(|record| (record.envelope.to_json().unwrap(), record.body.clone()))
-        .collect();
+    let mut wire: Vec<(Vec<u8>, Bytes)> = Vec::new();
+    for record in &records {
+        match record.envelope.to_json() {
+            Ok(json) => wire.push((json, record.body.clone())),
+            // Refused at write, as a request's 413: no segment holds it.
+            Err(err) => {
+                assert_refused_for_its_size(&record.envelope, &err);
+                return Ok(());
+            }
+        }
+    }
     let mut compressed = encode_segment(&wire, 1).unwrap();
     let decoded = decode_segment(&compressed, workspace()).expect("a segment decodes");
     assert_eq!(decoded, records);
