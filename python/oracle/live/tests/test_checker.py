@@ -82,7 +82,16 @@ def test_the_reviewed_mapping_version_passes_l2_and_reaches_the_model(tmp_path):
         ('{"text":"PLAIN_tail"}', True),
         ('{"text":"plainly"}', False),
         ('{"text":"éplain"}', False),
+        # Section 4.3 folds U+0130 to I and U+0131 to i before lowering.
+        ('{"text":"PLA\u0130N"}', True),
+        ('{"text":"pla\u0131n"}', True),
+        ('{"text":"PLA\u0130N_tail pla\u0131n"}', True),
     ],
 )
 def test_the_search_expectation_splits_tokens_as_section_4_3_does(payload, found):
     assert ("plain" in checker_module.search_tokens(payload)) is found
+
+
+def test_the_search_fold_lowers_like_lower_utf8_after_the_turkish_replacements():
+    # ClickHouse 26.8 lowerUTF8 gives "οδος σας" here, final sigma included.
+    assert checker_module.search_fold("ΟΔΟΣ ΣΑΣ \u0130\u0131") == "οδος σας ii"

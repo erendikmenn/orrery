@@ -8,6 +8,7 @@ from uuid import UUID
 import pytest
 from hypothesis import given, settings
 from orrery_oracle_live import ai_traffic
+from orrery_oracle_live.checker import search_tokens
 from orrery_oracle_live.drivers import Operation, object_json, otlp
 from orrery_oracle_live.machine import TracingMachine
 from orrery_oracle_live.normalize import normalize
@@ -244,3 +245,14 @@ def test_the_rules_5_plan_sends_every_source_and_stays_settled():
 def test_an_array_of_json_text_is_sent_as_the_sdk_sends_ai_values():
     items = ai_traffic.FORMS["array"]("quoted")
     assert any(item.startswith('"') for item in items)
+
+
+def test_one_text_is_found_only_through_the_turkish_fold():
+    plan = {**ai_traffic.EMPTY_PLAN, "inputs": [["ai.prompt", "bare"]], "text": 6}
+    values = {
+        str(object_json(item)["key"]): item["value"]
+        for item in ai_traffic.attributes(plan, "scope", 7)
+    }
+    text = str(values["ai.prompt"]["stringValue"])
+    assert "plain" not in text.lower()
+    assert search_tokens(text) == {"plain"}

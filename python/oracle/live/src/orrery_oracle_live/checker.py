@@ -40,9 +40,17 @@ def project(observed: dict[str, Json], expected: dict[str, Json]) -> dict[str, J
     return {key: observed.get(key) for key in expected}
 
 
+def search_fold(text: str) -> str:
+    """Data-model 4.3: lowerUTF8 after replacing U+0130 with I and U+0131 with i.
+
+    ClickHouse's lowerUTF8 lowers a final sigma to ς, as `str.lower` does.
+    """
+    return text.replace("\u0130", "I").replace("\u0131", "i").lower()
+
+
 def search_tokens(text: str) -> set[str]:
     """Data-model 4.3: ASCII letters and digits and every non-ASCII scalar form tokens."""
-    return set(re.findall(r"[0-9a-z\u0080-\U0010ffff]+", text.lower()))
+    return set(re.findall(r"[0-9a-z\u0080-\U0010ffff]+", search_fold(text)))
 
 
 def signature(check: LayerCheck) -> str:

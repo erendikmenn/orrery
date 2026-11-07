@@ -173,7 +173,7 @@ def plans() -> st.SearchStrategy[dict[str, Json]]:
                     max_size=3,
                 ),
                 "unnamed": st.booleans(),
-                "text": st.integers(0, 5),
+                "text": st.integers(0, 6),
             }
         ).map(settled),
     )
@@ -261,6 +261,8 @@ def attributes(plan: Json, scope: str, number: int) -> list[Json]:
         "lone\ud800tail",
         "a" * 65536,
         "éé" * 17500,
+        # A search for "plain" finds both under section 4.3's fold.
+        "PLA\u0130N pla\u0131n",
     )[int(str(entry["text"]))]
     pairs: list[tuple[str, Json]] = []
     if entry["operation"] is not None:
