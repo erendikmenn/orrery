@@ -1304,6 +1304,20 @@ describe("polling", () => {
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
   });
 
+  it("ages a row by when it was read, not by the next render", async () => {
+    const item = run({ start_time: new Date(Date.now() - 30_000).toISOString() });
+    renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(() => page([item])),
+    );
+    await screen.findByRole("cell", { name: "just now" });
+
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+
+    expect(screen.getByRole("cell", { name: "just now" })).toBeDefined();
+  });
+
   it("does not poll a custom range, which cannot gain new runs", async () => {
     const { api } = renderApp(
       `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,

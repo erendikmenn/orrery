@@ -321,6 +321,9 @@ describe("loading more", () => {
 
     expect(onLoadMore).not.toHaveBeenCalled();
 
+    scrollTo(44 * 100);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
     scrollTo(44 * 980);
     expect(onLoadMore).toHaveBeenCalled();
   });
