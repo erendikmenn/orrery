@@ -17,7 +17,7 @@ from orrery_oracle.model.canonical import Json
 from orrery_oracle.report.render_html import render as render_html
 from orrery_oracle.report.trace_report import TraceReport, compare
 
-from ..stack import ROOT, STATE
+from ..stack import ENDPOINT, PROJECT, ROOT, STATE
 from .annotation import AnnotationQueueMachine
 from .common import Context, Divergence
 from .datasets import DatasetMachine
@@ -121,7 +121,7 @@ def minimize(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("machine", choices=list(MACHINES))
-    parser.add_argument("--endpoint", default="http://127.0.0.1:43484")
+    parser.add_argument("--endpoint", default=ENDPOINT)
     parser.add_argument("--seed", type=int, default=2026102900)
     parser.add_argument("--sequences", type=int, default=100)
     parser.add_argument("--steps", type=int, default=12)
@@ -245,7 +245,7 @@ def main() -> None:
                     "clean_tree_at_start": True,
                     "binary_sha256": binary_hash,
                     "workers": args.workers,
-                    "stack": "orrery-w3",
+                    "stack": PROJECT,
                 },
                 "seed": args.seed,
                 "steps": args.steps,

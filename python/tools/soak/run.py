@@ -20,7 +20,17 @@ from typing import Any
 
 from .audit import archives, audit_single
 from .catalog import CATALOG, Fault, read_scenario
-from .common import PORT_NAMES, ROLES, ROOT, Stack, now_us, request, write_json
+from .common import (
+    PORT_NAMES,
+    ROLES,
+    ROOT,
+    Stack,
+    StepError,
+    failure_record,
+    now_us,
+    request,
+    write_json,
+)
 from .conservation import check_runs, ledger_summary
 from .probes import canaries, diagnostic_markers, info_probe, sampler
 
@@ -127,7 +137,30 @@ def wait_ready(ports: dict[str, int], timeout: float) -> float:
         except Exception:
             pass
         time.sleep(0.25)
-    raise RuntimeError("readiness deadline exceeded")
+    raise StepError("wait-ready", None, f"readiness deadline of {timeout:g} s exceeded")
+
+
+def wait_ports_released(stack: Stack, timeout: float = 30) -> None:
+    """OrbStack can release published ports after containers disappear."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            stack.command(["python3", "scripts/lib/campaign_guard.py", "--released"])
+            return
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
+def record_cleanup_failure(manifest: dict[str, Any], error: BaseException) -> None:
+    """A verdict the run reached survives, but cannot stand beside a dirty teardown."""
+    manifest["cleanup"] = "failed"
+    manifest["cleanup_error"] = failure_record("cleanup", error)
+    if "error" not in manifest:
+        manifest["error"] = manifest["cleanup_error"]
+        manifest["result_before_cleanup"] = manifest["result"]
+    manifest["result"] = "infrastructure_error"
 
 
 def source_fingerprint(stack: Stack) -> str:
@@ -249,7 +282,7 @@ def experiment(args: argparse.Namespace) -> int:
             stack.env["ORRERY_TEST_IMAGE"] = "orrery-campaign-backend:82c9724"
         progress("start-stores")
         owns_project = True
-        stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3", timeout=180)
+        stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3")
         stack.call("up", "-d", "clickhouse-proxy", "postgres-proxy", "s3-proxy")
         for service in ("clickhouse-proxy", "postgres-proxy", "s3-proxy"):
             for attempt in range(30):
@@ -261,7 +294,7 @@ def experiment(args: argparse.Namespace) -> int:
                         raise
                     time.sleep(0.2)
         progress("migrate-and-bootstrap")
-        stack.call("run", "--rm", "--no-deps", "api", "migrate", timeout=180)
+        stack.call("run", "--rm", "--no-deps", "api", "migrate")
         organization = json.loads(
             stack.call(
                 "run", "--rm", "--no-deps", "api", "admin", "create-organization", "--name", run_id
@@ -367,7 +400,7 @@ def experiment(args: argparse.Namespace) -> int:
         while args.do_fault and time.monotonic() - started < args.fault_after:
             time.sleep(0.1)
         if (args.do_fault and load.poll() is not None) or probe_failed.is_set():
-            raise RuntimeError("load or sampler ended before the fault")
+            raise StepError("load", load.poll(), "load or sampler ended before the fault")
         fault_start = 0
         fault_end = 0
         if args.do_fault:
@@ -386,7 +419,7 @@ def experiment(args: argparse.Namespace) -> int:
                 if fault:
                     fault.tick(time.monotonic() - fault_clock)
                 if probe_failed.wait(min(0.25, args.fault_seconds)):
-                    raise RuntimeError("sampler failed during fault")
+                    raise StepError("sampler", None, "sampler failed during fault")
             if fault:
                 fault.restore()
             else:
@@ -398,17 +431,17 @@ def experiment(args: argparse.Namespace) -> int:
         manifest["timings"]["readiness_recovery_seconds"] = wait_ready(ports, args.recovery_timeout)
         while load.poll() is None or time.monotonic() - started < args.duration:
             if probe_failed.is_set() or time.monotonic() - started > args.duration + 90:
-                raise RuntimeError("load deadline, probe lifecycle or disk floor failed")
+                raise StepError("load", None, "load deadline, probe or disk floor failed")
             time.sleep(0.2)
         load_stdout, _ = load.communicate()
         if load.returncode:
-            raise RuntimeError("load generator failed")
+            raise StepError("load", load.returncode, "load generator failed")
         manifest["load_summary"] = json.loads(load_stdout)
         stopped.set()
         for thread in threads:
             thread.join(50)
         if any(thread.is_alive() for thread in threads) or probe_failed.is_set():
-            raise RuntimeError("probe lifecycle or disk floor failed")
+            raise StepError("sampler", None, "probe lifecycle or disk floor failed")
         progress("conservation")
         summary = ledger_summary(
             output / "ledger.jsonl",
@@ -423,7 +456,7 @@ def experiment(args: argparse.Namespace) -> int:
             summary["acknowledged_runs"], ports["ORRERY_HTTP_PORT"], args.recovery_timeout
         )
         if summary["requests"] != math.ceil(args.rate * args.duration):
-            raise RuntimeError("ledger count differs from scheduled load")
+            raise StepError("conservation", None, "ledger count differs from scheduled load")
         canary_rows = [
             json.loads(line) for line in (output / "canaries.jsonl").read_text().splitlines()
         ]
@@ -473,7 +506,7 @@ def experiment(args: argparse.Namespace) -> int:
             for name in (*ROLES, "clickhouse", "postgres", "blobs")
         }
         if not all(manifest["telemetry_summary"].values()):
-            raise RuntimeError("a required telemetry source never succeeded")
+            raise StepError("sampler", None, "a required telemetry source never succeeded")
         recovered_canaries = [
             row for row in canary_rows if row["at_us"] >= fault_end and row.get("readback_ok")
         ]
@@ -545,7 +578,7 @@ def experiment(args: argparse.Namespace) -> int:
         manifest["result"] = "finding" if manifest["findings"] else "passed"
     except (Exception, KeyboardInterrupt) as error:
         manifest["result"] = "infrastructure_error"
-        manifest["error"] = {"phase": phase, "category": type(error).__name__}
+        manifest["error"] = failure_record(phase, error)
     finally:
         for sig in previous:
             signal.signal(sig, signal.SIG_IGN)
@@ -582,23 +615,14 @@ def experiment(args: argparse.Namespace) -> int:
                 manifest["diagnostic_markers_unavailable"] = True
         if owns_project:
             try:
-                stack.call("down", "--volumes", "--remove-orphans", timeout=120)
+                stack.call("down", "--volumes", "--remove-orphans")
                 stack.assert_empty()
-                # OrbStack can release published ports after containers disappear.
-                deadline = time.monotonic() + 30
-                while True:
-                    try:
-                        stack.command(["bash", "scripts/lib/campaign-guard.sh"])
-                        break
-                    except RuntimeError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.5)
+                wait_ports_released(stack)
                 manifest["cleanup"] = "complete"
-            except Exception:
-                manifest["cleanup"] = "failed"
-                manifest["result"] = "infrastructure_error"
+            except Exception as error:
+                record_cleanup_failure(manifest, error)
         os.environ.pop("ORRERY_API_KEY", None)
+        manifest["slow_steps"] = stack.slow_steps
         manifest["finished_at_us"] = now_us()
         write_json(output / "manifest.json", manifest)
         for sig, handler in previous.items():

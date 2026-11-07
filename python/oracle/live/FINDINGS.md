@@ -83,6 +83,29 @@ Classification: **spec gap**. The default explicit policy is `earliest_child`;
 Minimal distinguishing repro: [missing-parent-time.json](repros/missing-parent-time.json),
 **two requests**, with `--missing-parent-time current_child`.
 
+### G4 — The arithmetic of R7 quantiles is not stated
+
+**Contract:** [data-model 13](../../../docs/contracts/data-model.md#13-portable-quantile-sampling-v1)
+gives `value[i] + (h−i)*(value[i+1]−value[i])` with `h=(n−1)p` and no number domain.
+The model reads it exactly, in decimals. ClickHouse computes it in Float64, where
+0.99 has no exact form: latencies 100, 100, 100 and 600,100 ms give an exact p99 of
+582100, and the product answers 582099.9999999999, in project totals and bucket
+totals alike. Both follow the formula; a storage engine behind the trait could give
+either. Classification: **spec gap**, not a product bug. Nothing is relaxed here:
+whether the two must agree bit for bit, or to a tolerance, is for the contract.
+
+Minimal repro: [quantile-rounding.json](repros/quantile-rounding.json), **four
+requests**. Regression: `test_a_stats_quantile_is_the_exact_r7_value` in
+`python/security/test_dataset_scenarios.py`, a strict xfail until this is decided.
+
+## Status at mapping rules 4 and 5
+
+P1 and P2 no longer reproduce: on 2026-11-07, at LangSmith rules 4 and OTLP rules 5,
+[otlp-empty-maps.json](repros/otlp-empty-maps.json),
+[single-duplicate-counter.json](repros/single-duplicate-counter.json) and the six
+other plans in `repros/` replayed with no divergence under the default policies.
+[VERIFICATION.md](VERIFICATION.md) has the run.
+
 ## Corrected oracle/adapter mistakes during bring-up
 
 These are model bugs, not product findings. Their corrections were committed
@@ -100,7 +123,7 @@ misrepresented as product defects.
 
 ## Reproduce independently
 
-From the oracle worktree, with its 3xxxx ports free:
+From a worktree with its lane's ports free (`ORACLE_LANE`, [README](README.md)):
 
 ```sh
 cargo build -p orrery-server

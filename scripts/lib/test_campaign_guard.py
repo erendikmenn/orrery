@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 import campaign_guard as guard
 
+RANGE_FILE = Path("/proc/sys/net/ipv4/ip_local_port_range")
+
 
 class CampaignGuardTests(unittest.TestCase):
     def test_project_isolation(self) -> None:
@@ -52,7 +54,21 @@ class CampaignGuardTests(unittest.TestCase):
         ports = guard.allocate_ports({})
         self.assertEqual(len(ports), len(guard.PORT_VARIABLES))
         self.assertEqual(len(ports), len(set(ports)))
-        self.assertTrue(all(30000 <= port <= 39999 for port in ports))
+        self.assertTrue(all(30000 <= port <= 32767 for port in ports))
+
+    def test_campaign_ports_stay_out_of_the_linux_ephemeral_range(self) -> None:
+        # A host process can bind an ephemeral port while a run has it unpublished.
+        self.assertLess(guard.CAMPAIGN_PORTS[1], 32768)
+        for _ in range(50):
+            self.assertLess(max(guard.allocate_ports({})), 32768)
+        with self.assertRaises(guard.GuardError):
+            guard.allocate_ports({"ORRERY_HTTP_PORT": "32768"})
+        with self.assertRaises(guard.GuardError):
+            guard.allocate_ports({"ORRERY_CAMPAIGN_REQUIRED_PORTS": "39999"})
+
+    @unittest.skipUnless(RANGE_FILE.exists(), "needs the Linux ephemeral port setting")
+    def test_campaign_ports_stay_out_of_this_hosts_ephemeral_range(self) -> None:
+        self.assertLess(guard.CAMPAIGN_PORTS[1], int(RANGE_FILE.read_text().split()[0]))
 
     def test_busy_port_is_rejected(self) -> None:
         selected = guard.allocate_ports({})[0]
@@ -64,8 +80,52 @@ class CampaignGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(guard.GuardError, "unavailable"):
                 guard.allocate_ports({"ORRERY_CAMPAIGN_REQUIRED_PORTS": str(selected)})
 
+    def stack_ports(self) -> dict[str, str]:
+        ports = guard.allocate_ports({})
+        return dict(zip(guard.PORT_VARIABLES, map(str, ports), strict=True))
+
+    def test_released_accepts_time_wait_of_accepted_connections(self) -> None:
+        env = self.stack_ports()
+        port = int(env["ORRERY_HTTP_PORT"])
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", port))
+            listener.listen()
+            client = socket.create_connection(("127.0.0.1", port))
+            accepted, _ = listener.accept()
+            accepted.close()  # The closing side keeps the TIME-WAIT socket, on `port`.
+            self.assertEqual(client.recv(1), b"")
+            client.close()
+        with self.assertRaisesRegex(guard.GuardError, "unavailable"):
+            guard.allocate_ports(env)
+        guard.check_released(env)
+
+    def test_released_refuses_a_live_listener(self) -> None:
+        env = self.stack_ports()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", int(env["ORRERY_S3_PORT"])))
+            listener.listen()
+            with self.assertRaisesRegex(guard.GuardError, "ORRERY_S3_PORT is unavailable"):
+                guard.check_released(env)
+
+    def test_released_needs_every_port_in_range(self) -> None:
+        env = self.stack_ports()
+        with self.assertRaises(guard.GuardError):
+            guard.check_released({**env, "ORRERY_S3_PORT": ""})
+        with self.assertRaises(guard.GuardError):
+            guard.check_released({**env, "ORRERY_S3_PORT": "39999"})
+
+    def test_a_low_disk_does_not_fail_a_released_check(self) -> None:
+        env = {"COMPOSE_PROJECT_NAME": "orrery-campaign-test-1", **self.stack_ports()}
+        with (
+            patch.dict(os.environ, env),
+            patch("campaign_guard.shutil.disk_usage", return_value=SimpleNamespace(free=0)),
+        ):
+            self.assertEqual(guard.main(["--released"]), 0)
+            self.assertEqual(guard.main([]), 1)
+
     def test_invalid_and_duplicate_ports_are_rejected(self) -> None:
-        for value in ("18123", "0", "40000", "-1", "30e3", "bad", "\uff13\uff10\uff10\uff10\uff10"):
+        for value in ("18123", "0", "32768", "40000", "-1", "30e3", "bad", "\uff13\uff10\uff10\uff10\uff10"):
             with self.subTest(value=value), self.assertRaises(guard.GuardError):
                 guard.allocate_ports({"ORRERY_HTTP_PORT": value})
         selected = str(guard.allocate_ports({})[0])

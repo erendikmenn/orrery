@@ -26,6 +26,7 @@ def stack(request: pytest.FixtureRequest) -> Iterator[Stack]:
     try:
         service.start()
         yield service
+        assert service.merge_key_conflicts() == [], "MRG-019: one merge key, two contents"
     finally:
         service.close()
 

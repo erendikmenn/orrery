@@ -1,11 +1,14 @@
 """Real operations are narrowed to the oracle's subset, and every removal is counted."""
 
+import base64
+import json
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 import pytest
 from orrery_oracle_live.drivers import Operation
-from orrery_oracle_live.normalize import normalize
 
 from orrery_oracle.model.events import Envelope
 from orrery_oracle.model.ids import uuid7
@@ -70,24 +73,103 @@ def test_a_project_outside_the_span_is_declared_as_resolved_by_the_bridge() -> N
     assert "project named outside the span, resolved by the bridge" in removed
 
 
-@pytest.mark.parametrize(
-    ("protocol", "rules"), [("langsmith-multipart", 4), ("otlp-http-protobuf", 5)]
+def delivered(protocol: str, rules: int, row: dict[str, Any]) -> predict.RealChecker:
+    """One recorded send, read back from an archive at this mapping-rules version."""
+    stored = envelope(rules)
+    instance = checker({})
+    instance.unmodeled = predict.Counter()
+    instance.predictions = []
+    instance.touched = set()
+    instance.first_us = instance.last_us = None
+    instance.probes = SimpleNamespace(  # type: ignore[assignment]
+        archive=lambda *_: SimpleNamespace(
+            envelope=replace(stored, seq_count=1),
+            protocol=protocol,
+            path=row["path"],
+            content_encoding=None,
+        ),
+        clickhouse=lambda *_, **__: [],
+    )
+    narrow = predict.narrow_span if protocol.startswith("otlp") else predict.narrow_langsmith
+    sent = {**row, "protocol": protocol, "method": "POST", "status": 202, "headers": {}}
+    instance.deliver(
+        {**sent, "sent_at_us": 1_000_000, "acked_at_us": 1_000_001},
+        str(stored.workspace_id),
+        "00000000-0000-4000-8000-000000000002",
+        narrow,
+    )
+    return instance
+
+
+def recorded(path: str, body: dict[str, Any]) -> dict[str, Any]:
+    return {"path": path, "body_b64": base64.b64encode(json.dumps(body).encode()).decode()}
+
+
+RUN = recorded(
+    "/runs",
+    {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "trace_id": "00000000-0000-4000-8000-000000000003",
+        "dotted_order": "19700101T000001000000Z00000000-0000-4000-8000-000000000003",
+        "name": "run",
+        "run_type": "chain",
+        "start_time": "1970-01-01T00:00:01Z",
+    },
 )
-def test_a_reviewed_rules_version_reaches_the_oracle_as_the_one_it_models(
-    protocol: str, rules: int
-) -> None:
-    assert predict.as_modeled(envelope(rules), protocol).mapping_rules == 1
+SPAN = recorded(
+    "/v1/traces",
+    {
+        "resourceSpans": [
+            {
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": "0" * 31 + "1",
+                                "spanId": "0" * 15 + "1",
+                                "name": "span",
+                                "startTimeUnixNano": "1000000000",
+                                "endTimeUnixNano": "2000000000",
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+)
 
 
 @pytest.mark.parametrize(
-    ("protocol", "rules"), [("langsmith-multipart", 5), ("otlp-http-json", 6), ("otlp-grpc", 4)]
+    ("protocol", "rules", "row"),
+    [("langsmith-run", 4, RUN), ("otlp-http-json", 5, SPAN)],
+    ids=("langsmith", "otlp"),
+)
+def test_a_reviewed_rules_version_reaches_the_oracle_as_it_was_archived(
+    protocol: str, rules: int, row: dict[str, Any]
+) -> None:
+    instance = delivered(protocol, rules, row)
+    assert len(instance.predictions) == 1
+    archive = next(check for check in instance.checks if check.layer == 2)
+    assert archive.status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("protocol", "rules", "row"),
+    [
+        ("langsmith-run", 1, RUN),
+        ("langsmith-run", 5, RUN),
+        ("otlp-http-json", 1, SPAN),
+        ("otlp-http-json", 4, SPAN),
+        ("otlp-http-json", 6, SPAN),
+    ],
+    ids=("langsmith-1", "langsmith-5", "otlp-1", "otlp-4", "otlp-6"),
 )
 def test_a_rules_version_nobody_read_is_still_refused_by_the_oracle(
-    protocol: str, rules: int
+    protocol: str, rules: int, row: dict[str, Any]
 ) -> None:
-    operation = Operation("post", {"id": "x"})
     with pytest.raises(ValueError, match="unsupported mapping rules"):
-        normalize(operation, predict.as_modeled(envelope(rules), protocol), 0)
+        delivered(protocol, rules, row)
 
 
 def test_field_of_ignores_row_positions() -> None:

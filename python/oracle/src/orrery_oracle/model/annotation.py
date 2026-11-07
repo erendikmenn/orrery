@@ -1,4 +1,8 @@
-"""Reservation and review state based on ADR 0018 and the annotation contract."""
+"""Reservation and review state based on ADR 0018 and the annotation contract.
+
+Each item accepts one submission: a completed or skipped one answers 409 (OpenAPI
+submitAnnotationQueueItem), whatever the repeat says.
+"""
 
 from dataclasses import dataclass, field
 
@@ -30,7 +34,7 @@ class AnnotationModel:
     def submit(self, item: str, reviewer: str, status: str, now: float) -> int:
         """Spec: langsmith-compat.md#10-annotation-queues-p1"""
         owner, until = self.reservations.get(item, ("", 0))
-        if owner != reviewer and until > now:
+        if self.states.get(item, "pending") != "pending" or (owner != reviewer and until > now):
             return 409
         self.states[item] = status
         self.reservations.pop(item, None)

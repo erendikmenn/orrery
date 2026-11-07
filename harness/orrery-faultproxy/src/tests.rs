@@ -68,6 +68,54 @@ async fn roundtrip(client: &mut TcpStream, payload: &[u8]) {
     assert_eq!(response, payload);
 }
 
+/// Answers each eight-byte request in two writes, like a peer that sends headers and
+/// body separately.
+async fn two_write_server(listener: TcpListener) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    socket.set_nodelay(true).unwrap();
+    let mut request = [0; 8];
+    while socket.read_exact(&mut request).await.is_ok() {
+        socket.write_all(b"head").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        socket.write_all(b"body").await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn small_writes_do_not_wait_for_a_delayed_ack() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let server = tokio::spawn(two_write_server(upstream));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_fault, faults) = watch::channel(Fault::default());
+    let (_shutdown, stopped) = watch::channel(false);
+    let proxy = tokio::spawn(serve(listener, upstream_address, faults, stopped, 16));
+    let mut client = TcpStream::connect(address).await.unwrap();
+    client.set_nodelay(true).unwrap();
+    let mut rounds = Vec::new();
+    for _ in 0..41 {
+        let started = Instant::now();
+        client.write_all(b"head").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        client.write_all(b"body").await.unwrap();
+        let mut reply = [0; 8];
+        timeout(Duration::from_secs(3), client.read_exact(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&reply, b"headbody");
+        rounds.push(started.elapsed());
+    }
+    proxy.abort();
+    server.abort();
+    rounds.sort();
+    // Nagle's algorithm holds the second write about 40 ms for the peer's delayed ACK,
+    // in each direction. The median keeps a busy host's scheduling out of the bound.
+    let median = rounds[rounds.len() / 2];
+    assert!(median < Duration::from_millis(20), "median {median:?}");
+}
+
 #[test]
 fn config_rejects_invalid_and_unknown_fields() {
     assert!(

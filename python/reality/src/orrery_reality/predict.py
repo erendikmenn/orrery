@@ -12,7 +12,7 @@ import base64
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +21,11 @@ from orrery_oracle_live.aggregates import stats, subset, threads
 from orrery_oracle_live.checker import Checker
 from orrery_oracle_live.drivers import Driver, Operation, object_json
 from orrery_oracle_live.metrics import counts
-from orrery_oracle_live.normalize import SCALARS, iso, normalize
+from orrery_oracle_live.normalize import SCALARS, iso, normalize, reviewed_rules
 from orrery_oracle_live.probes import Probes
 
 from orrery_oracle.ledger import attempts, decode
 from orrery_oracle.model.canonical import Json, dumps, loads
-from orrery_oracle.model.events import Envelope
 from orrery_oracle.model.merge import MergedRun, merge_all
 from orrery_oracle.model.offload import PAYLOAD_FIELDS
 from orrery_oracle.report.render_html import render
@@ -37,12 +36,6 @@ from .orrery_api import patient_client
 from .recorder import operations_of
 from .stack import BLOBS, CLICKHOUSE_PORT, ENDPOINT, PROBE_USER
 
-# The oracle models mapping rules 1 and refuses any other, so that nobody uses it on a
-# version nobody read. These are the versions read so far, per protocol family: 2 keeps
-# number tokens, which the oracle always predicted (G1), and 3 (counts spelled as decimals),
-# 4 (feedback companions) and 5 (OTLP `ai.*`) touch nothing this traffic sends. A new
-# version stops here until it has been read too.
-REVIEWED_RULES = {"langsmith": 4, "otlp": 5}
 RUN_PROTOCOLS = (
     "langsmith-multipart",
     "langsmith-batch",
@@ -215,17 +208,6 @@ def judged(
     return result, set()
 
 
-def reviewed_rules(protocol: str) -> int:
-    return REVIEWED_RULES["otlp" if protocol.startswith("otlp") else "langsmith"]
-
-
-def as_modeled(envelope: Envelope, protocol: str) -> Envelope:
-    """What the oracle can read; any other version goes to it unchanged, and it refuses."""
-    if envelope.mapping_rules == reviewed_rules(protocol):
-        return replace(envelope, mapping_rules=1)
-    return envelope
-
-
 class RealChecker(Checker):
     def __init__(
         self,
@@ -287,7 +269,7 @@ class RealChecker(Checker):
         for index, op in enumerate(ops):
             narrowed, removed = narrow(op, project_id)
             self.unmodeled.update(removed)
-            prediction = normalize(narrowed, as_modeled(envelope, protocol), index)
+            prediction = normalize(narrowed, envelope, index)
             self.predictions.append(prediction)
             identity = prediction.event.identity
             self.touched.add((workspace, str(identity.trace_id)))

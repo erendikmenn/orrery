@@ -14,6 +14,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 MIN_FREE_BYTES = 80 * 1024**3
+# Stops below the ephemeral range Linux assigns by default (32768..60999). A port in
+# that range can be taken by any outbound connection while a run has it unpublished,
+# and the TIME-WAIT socket that connection leaves blocks a Docker publish for 60 s.
+CAMPAIGN_PORTS = (30000, 32767)
+ASSIGNED_PORTS = (45000, 45999)
 PORT_VARIABLES = (
     "ORRERY_HTTP_PORT",
     "ORRERY_GRPC_PORT",
@@ -41,7 +46,7 @@ def check_disk(path: Path) -> None:
 
 
 def parse_port(value: str, name: str, *, assigned: bool = False) -> int:
-    lower, upper = (45000, 45999) if assigned else (30000, 39999)
+    lower, upper = ASSIGNED_PORTS if assigned else CAMPAIGN_PORTS
     if (
         len(value) != 5
         or not value.isascii()
@@ -90,8 +95,8 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
         raise GuardError("required campaign ports must be distinct")
     selected: list[int] = []
     with contextlib.ExitStack() as stack:
-        bounds = (45000, 46000) if assigned else (30000, 40000)
-        candidates = [port for port in range(*bounds) if port not in reserved]
+        lower, upper = ASSIGNED_PORTS if assigned else CAMPAIGN_PORTS
+        candidates = [port for port in range(lower, upper + 1) if port not in reserved]
         random.SystemRandom().shuffle(candidates)
         for name in PORT_VARIABLES:
             requested = explicit.get(name)
@@ -114,7 +119,7 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
                 selected.append(port)
                 break
             else:
-                raise GuardError("no free campaign TCP ports in 30000..39999")
+                raise GuardError(f"no free campaign TCP ports in {lower}..{upper}")
         for port in extra_ports:
             if port in selected:
                 raise GuardError("required campaign ports must be distinct")
@@ -128,9 +133,31 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
     return selected[: len(PORT_VARIABLES)]
 
 
-def main() -> int:
+def check_released(env: Mapping[str, str]) -> None:
+    """Refuse a port that a process still holds after a stack's teardown.
+
+    SO_REUSEADDR binds the way a Docker publish does. A listener still refuses it,
+    while the TIME-WAIT sockets of connections the stack accepted do not, though they
+    fail the plain bind of a preflight for 60 s. Free disk says nothing about a
+    teardown, so the next preflight is what checks it.
+    """
+    assigned = env.get("COMPOSE_PROJECT_NAME") == "orrery-w5"
+    for name in PORT_VARIABLES:
+        port = parse_port(env.get(name, ""), name, assigned=assigned)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("0.0.0.0", port))
+            except OSError:
+                raise GuardError(f"{name} is unavailable") from None
+
+
+def main(arguments: list[str]) -> int:
     try:
         check_project(os.environ.get("COMPOSE_PROJECT_NAME", ""))
+        if arguments == ["--released"]:
+            check_released(os.environ)
+            return 0
         check_disk(Path(os.environ.get("ORRERY_CAMPAIGN_DISK_PATH", ".")))
         print(" ".join(map(str, allocate_ports(os.environ))))
     except (GuardError, OSError):
@@ -145,4 +172,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

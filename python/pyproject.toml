@@ -36,6 +36,8 @@ files = ["worker/src", "e2e/src", "tools", "oracle/src", "reality/src", "securit
 
 [dependency-groups]
 dev = [
+    # Raw HTTP/2 requests of the ingest grammar tests (python/security/wire.py).
+    "h2>=4.3.0",
     "mypy>=2.4.0",
     # Validates api/openapi.yaml (tools/lint_openapi.py, run by `just lint`).
     "openapi-spec-validator>=0.9.0",

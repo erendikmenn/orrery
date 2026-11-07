@@ -3,7 +3,8 @@
 Run from the repository root. `scripts/robustness.sh` reads `deploy/.env`
 and refuses occupied ports, a shared project, or less than 80 GiB free space.
 The assigned worktree uses `COMPOSE_PROJECT_NAME=orrery-w5` and host ports
-45000–45999. Default campaign projects retain their separate 30000–39999 range.
+45000–45999. Default campaign projects use the separate range 30000–32767, which stays below
+the Linux ephemeral ports.
 The runner owns only resources with its exact project label. Every run creates
 fresh databases, builds the current test images, and destroys its volumes.
 No product runtime code or provider calls are involved. This overlay has one
@@ -30,6 +31,9 @@ C-CH-01 now stops ClickHouse for the catalog's 60 seconds. The earlier runner's
 TCP proxy's latency applies to each forwarded chunk, not to each HTTP request.
 C-S3-02 therefore records a transport-latency variant. No HTTP-aware S3 proxy,
 provider stub, failpoint or test clock is claimed here.
+The proxy sets `TCP_NODELAY` on both sockets, so it adds no delay of its own to
+small writes; store round trip times from before that change include about 83 ms
+of Nagle and delayed-ACK stalls, and are not comparable with later runs.
 
 The catalog's 30-second recovery bound comes from C-CH-01/02. RB leaves many
 other deadlines blank: those entries explicitly use a **provisional harness
@@ -44,6 +48,20 @@ revision, dirty paths, source digest, images, ports, seed, schedule, statuses,
 recovery timings, audit violations and cleanup. The ledger and sampled metrics
 are retained beside it. A finding exits 1; missing implementations exit 2.
 Infrastructure errors never count as scenario passes.
+
+An infrastructure error's `error` field names the phase, the failed `step`, its
+`exit_code` (null for a timeout) and a `reason`. Subprocess output is never kept:
+the step is built from fixed words and the reason is a fixed marker or exit code.
+A cleanup failure is recorded as `cleanup_error`; after an otherwise finished run
+it is also the `error`, and `result_before_cleanup` keeps the verdict it replaced.
+
+Container steps have a 600 second bound because they wait for a sync of the whole
+Docker filesystem. Behind 6 GiB of unsynced writes a no-op `docker run --rm` took
+62.6 s on the campaign host, against 0.26 s on a quiet disk, so a linker or image
+export elsewhere on the host can hold any `stop`, `run`, `up` or `down` for minutes.
+A step of 20 s or more is listed by name and duration in `slow_steps`. Such a run
+may have a stretched fault schedule: read `fault_duration_seconds` beside it, and
+prefer a host with no bulk writers on the Docker disk.
 
 Every acknowledged single-create operation is checked, without sampling:
 

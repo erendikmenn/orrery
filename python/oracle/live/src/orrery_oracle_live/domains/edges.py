@@ -17,7 +17,7 @@ from orrery_oracle.model.events import timestamp_us
 from orrery_oracle.report.render_html import render
 from orrery_oracle.report.trace_report import TraceReport, compare
 
-from ..stack import STATE
+from ..stack import ENDPOINT, STATE
 from . import worker
 from .annotation import AnnotationQueueMachine
 from .audit import provenance
@@ -384,7 +384,7 @@ def main() -> None:
     for name in [args.case] if args.case else list(CASES):
         directory = args.output / name
         directory.mkdir(parents=True, exist_ok=True)
-        c = Context("http://127.0.0.1:43484", args.seed)
+        c = Context(ENDPOINT, args.seed)
         failure = None
         try:
             CASES[name](c)

@@ -25,7 +25,7 @@ from .normalize import iso
 from .policy import DEFAULT_POLICY, Policy
 from .probes import Probes
 from .provenance import capture
-from .stack import STATE
+from .stack import BASE, ENDPOINT, STATE
 
 TRANSPORTS = ("single", "batch", "multipart", "gzip", "zstd", "otlp-json", "otlp-protobuf")
 
@@ -42,7 +42,7 @@ class Campaign:
         strict: bool = False,
         campaign_seed: int = 20261029,
         policy: Policy = DEFAULT_POLICY,
-        endpoint: str = "http://127.0.0.1:43484",
+        endpoint: str = ENDPOINT,
     ) -> None:
         if directory.exists() and any(directory.iterdir()):
             raise FileExistsError("campaign output is not empty; choose a fresh --output directory")
@@ -53,9 +53,9 @@ class Campaign:
         if (
             parsed.scheme != "http"
             or parsed.hostname != "127.0.0.1"
-            or not 30000 <= (parsed.port or 0) < 40000
+            or not BASE <= (parsed.port or 0) < BASE + 1000
         ):
-            raise ValueError("live campaign endpoint must be loopback HTTP on a 3xxxx port")
+            raise ValueError("live campaign endpoint must be loopback HTTP in this lane")
         self.endpoint = endpoint
         provenance = capture()
         self.revision = str(provenance["revision"])

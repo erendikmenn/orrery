@@ -13,7 +13,17 @@ from pathlib import Path
 from typing import Any
 
 from .audit import archives, audit_single, s3_get
-from .common import ROLES, ROOT, Stack, acknowledged, request, write_json
+from .common import (
+    ROLES,
+    ROOT,
+    Stack,
+    StepError,
+    acknowledged,
+    failure_reason,
+    request,
+    step_name,
+    write_json,
+)
 
 
 def snapshot(port: int, runs: list[str]) -> dict[str, Any]:
@@ -22,7 +32,7 @@ def snapshot(port: int, runs: list[str]) -> dict[str, Any]:
             port, f"/api/v1/runs/{run}?trace_id={run}", authenticated=True, timeout=10
         )
         if status != 200:
-            raise ValueError("snapshot read failed")
+            raise StepError("snapshot", None, f"run read answered {status}")
         return run, json.loads(body)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -50,24 +60,29 @@ def ch(stack: Stack, sql: str) -> str:
         "orrery-dev",
         "--query",
         sql,
-        timeout=180,
+        step="clickhouse " + sql.split()[0].lower(),
     )
 
 
 def binary_command(stack: Stack, args: list[str], path: Path, *, restore: bool = False) -> None:
+    name = step_name(args)
     with path.open("rb" if restore else "wb") as handle:
-        result = subprocess.run(
-            args,
-            env=stack.env,
-            cwd=ROOT,
-            stdin=handle if restore else subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL if restore else handle,
-            stderr=subprocess.PIPE,
-            check=False,
-            timeout=180,
-        )
+        try:
+            result = subprocess.run(
+                args,
+                env=stack.env,
+                cwd=ROOT,
+                stdin=handle if restore else subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL if restore else handle,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired:
+            raise StepError(name, None, "timed out after 180 s") from None
     if result.returncode:
-        raise RuntimeError("database backup/restore failed; output suppressed")
+        reason = failure_reason(result.returncode, result.stderr.decode(errors="replace"))
+        raise StepError(name, result.returncode, reason)
 
 
 def metadata_digest(stack: Stack) -> dict[str, Any]:
@@ -140,7 +155,7 @@ def backup_restore(stack: Stack, ports: dict[str, int], output: Path) -> dict[st
     stack.call("down", "--volumes", "--remove-orphans")
     stack.assert_empty()
     started = time.monotonic()
-    stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3", timeout=180)
+    stack.call("up", "-d", "--wait", "clickhouse", "postgres", "s3")
     timing = {"fresh_stores_seconds": time.monotonic() - started}
     start = time.monotonic()
     for key in objects:
@@ -207,7 +222,7 @@ def run_drill(
     if before is None:
         before = snapshot(ports["ORRERY_HTTP_PORT"], runs)
     if set(before) != set(runs):
-        raise ValueError("baseline snapshot does not cover all acknowledged runs")
+        raise StepError("snapshot", None, "baseline misses acknowledged runs")
     write_json(output / "snapshot-before.json", before)
     result: dict[str, Any] = {
         "scenario": name,
@@ -266,9 +281,7 @@ def run_drill(
         ch(stack, f"DROP DATABASE {stack.env['ORRERY_TEST_DATABASE']}")
         stack.call("run", "--rm", "--no-deps", "api", "migrate")
         started = time.monotonic()
-        result["replay"] = json.loads(
-            stack.call("run", "--rm", "--no-deps", "api", "replay", timeout=300)
-        )
+        result["replay"] = json.loads(stack.call("run", "--rm", "--no-deps", "api", "replay"))
         result["replay_seconds"] = time.monotonic() - started
         stack.call("up", "-d", *ROLES)
     elif name == "U-06":
@@ -302,8 +315,8 @@ def run_drill(
                 )
             )
             if migration.returncode and not refused:
-                raise RuntimeError(
-                    "old migration failed for an unclassified reason; output suppressed"
+                raise StepError(
+                    "old-image migrate", migration.returncode, "unclassified migration failure"
                 )
             result["old_migration_refused"] = refused
             result["migration_exit_code"] = migration.returncode

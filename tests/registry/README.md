@@ -33,6 +33,30 @@ Generation is deterministic: no timestamps, absolute source paths, network,
 containers or running orrery are needed. The importer reads exactly the five
 named catalog files; it never reads secrets, gitignored logs or other reports.
 
+## Coverage summary
+
+`just registry` prints these counts and writes them to
+`target/registry/summary.md`; `matrix.json` holds them under `named_scenarios`
+and `existing_coverage.priorities`.
+
+| Measure | Result |
+| --- | --- |
+| Named scenarios | 180: 168 exercised, 11 partly, 1 not exercised |
+| P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
+| P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
+
+```sh
+just registry
+grep -A2 '^## Named scenarios' -- target/registry/summary.md
+grep '^| P0 ' target/registry/summary.md
+```
+
+These count assertion presence and a reviewed reading, not passing runs. Of the
+168 exercised scenarios, 139 rest on a static reading of test bodies, which is
+an upper figure, and the rest name their tests in
+[scenarios.jsonl](scenarios.jsonl). A scenario marked partly says in `missing`
+what it lacks.
+
 ## Import inventory
 
 The initial import contains 1,526 source records:
@@ -149,9 +173,11 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **1,763** runner-discovered cases in
-the root test suites: 1,014 Rust, 734 pytest (including 183 e2e), 14 Node e2e and
-one UI test. The body review maps 1,143 tests and retains 620 with empty mappings.
+[existing-tests/](existing-tests/) records **5,128** runner-discovered cases in
+the root test suites: 1,034 Rust, 4,079 pytest (including 2,453 in
+`python/security` and 837 in `python/reality`), 14 Node e2e and one UI test. The
+body review maps 3,588 tests and retains 1,540 with empty mappings. One connection-limit case is compiled on
+Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
 always reports the current inventory.
@@ -161,7 +187,7 @@ fixes of the campaign review add 30 unmapped regressions.
 The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
 The robustness catalog, archive-audit, baseline-comparison and results-export
-harness adds 24 unmapped unit cases; these make no product acceptance coverage
+harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.
 The lab adds twenty usage/cap/gateway cases, twelve reconciliation/egress cases,
 twelve token-audit/configuration cases, nineteen block-observer cases and six
@@ -171,8 +197,17 @@ the migrated wrapped-call test are still exercised elsewhere.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original
-revision and remain unchanged. The independent Python security inventory
-is outside this registry’s existing package-discovery filter.
+revision and remain unchanged.
+The `python/security` suite is registered per parameter case: its test
+functions were read, their polarity follows each case's branch, and links stay
+clause-level. Most of those cases skip outside `just security`, so a record
+proves presence only. The record does not seal what lies outside the test file:
+case lists derive from `api/openapi.yaml`, `docs/contracts/langsmith-compat.md`
+and `security/judge_injection/`, and assertions also live in `stack.py`,
+`contracts.py` and `conftest.py`. A contract edit therefore changes case IDs
+without changing a digest. `report` cannot see that; only `verify-discovery`
+below does, and it is not part of `just check` or CI. That gap is accepted for
+now: rerun discovery after a contract edit.
 The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
 and two existing annotation tests gain mappings for their new assertions.
 Four new tests remain unmapped: credential snapshot consistency, zero core-dump
@@ -183,8 +218,8 @@ and mapping status. The independent Rust harness is checked separately by
 `just check` and is outside this root-workspace inventory. Nested package tests,
 including `oracle/tests/unit` and `reality/tests`, are included; the separately
 locked oracle live runner has its own test suite outside this inventory. The
-real-traffic package's cases are recorded with empty mappings and are not part
-of the counts above. Each link has its
+real-traffic package's cases are recorded with empty mappings, and the counts
+above include them. Each link has its
 actual layer, polarity, source anchor and an explicit inferred-confidence
 note. Shared SDK assertion helpers were read; parameterized template cases
 retain their individual successful/error branches. Source-file hashes and a
@@ -192,8 +227,8 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 408 | 363 | 324 | 51 | 12 | 312 | 33 |
-| P1 | 289 | 164 | 85 | 101 | 22 | 63 | 103 |
+| P0 | 408 | 388 | 356 | 49 | 17 | 339 | 3 |
+| P1 | 289 | 181 | 99 | 104 | 22 | 77 | 86 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the

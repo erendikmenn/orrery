@@ -1,9 +1,9 @@
 {
-  "reviewed_revision": "a39be05106e954c68a34e24e307017e9ac062895",
+  "reviewed_revision": "369b83f725bca9dd38a11196246238ff27214a8e",
   "runners": {
     "cargo": {
       "command": "cargo test --workspace --locked -- --list",
-      "count": 1014
+      "count": 1034
     },
     "node": {
       "command": "node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --test --test-name-pattern='^$' --test-reporter=tap js/e2e/tests/*.test.mjs",
@@ -11,7 +11,7 @@
     },
     "pytest": {
       "command": "uv run --directory python --locked pytest --collect-only -q -o addopts='--import-mode=importlib --strict-markers'",
-      "count": 1572
+      "count": 4079
     },
     "vitest": {
       "command": "pnpm --dir ui exec vitest list --json",

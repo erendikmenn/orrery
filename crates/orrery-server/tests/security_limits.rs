@@ -12,7 +12,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 async fn connection_boundary(capacity: usize) {
-    let listener = TcpListener::bind("127.0.0.1:44496").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(serve::serve(
         listener,
@@ -28,7 +29,7 @@ async fn connection_boundary(capacity: usize) {
     ));
     let mut sockets = Vec::new();
     for _ in 0..capacity {
-        let mut stream = TcpStream::connect("127.0.0.1:44496").await.unwrap();
+        let mut stream = TcpStream::connect(address).await.unwrap();
         stream
             .write_all(b"GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
@@ -41,7 +42,7 @@ async fn connection_boundary(capacity: usize) {
         assert!(buf[..n].starts_with(b"HTTP/1.1 200"));
         sockets.push(stream);
     }
-    let mut extra = TcpStream::connect("127.0.0.1:44496").await.unwrap();
+    let mut extra = TcpStream::connect(address).await.unwrap();
     extra
         .write_all(b"GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .await
@@ -74,7 +75,7 @@ async fn lim046_lowered_connection_boundary() {
 
 #[tokio::test]
 #[cfg(target_os = "linux")] // macOS has only 16,384 ephemeral ports shared with other clients.
-#[ignore = "needs ulimit -n 40000 and isolated port: just security limits"]
+#[ignore = "needs ulimit -n 40000: just security limits"]
 async fn lim046_default_16384_and_16385_connections() {
     connection_boundary(16384).await;
 }
@@ -82,7 +83,8 @@ async fn lim046_default_16384_and_16385_connections() {
 #[tokio::test]
 #[ignore = "ten-second wall clock: just security limits"]
 async fn lim046_default_header_deadline() {
-    let listener = TcpListener::bind("127.0.0.1:44497").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(serve::serve(
         listener,
@@ -92,7 +94,7 @@ async fn lim046_default_header_deadline() {
         },
         serve::ServeLimits::default(),
     ));
-    let mut socket = TcpStream::connect("127.0.0.1:44497").await.unwrap();
+    let mut socket = TcpStream::connect(address).await.unwrap();
     socket.write_all(b"GET / HTTP/1.1\r\nHost: ").await.unwrap();
     let start = Instant::now();
     let mut buf = Vec::new();

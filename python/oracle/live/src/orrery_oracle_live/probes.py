@@ -18,6 +18,7 @@ from orrery_oracle.model.canonical import Json, canonical_bytes, loads
 from orrery_oracle.model.offload import parse_pointer, verify_payload
 
 from .drivers import object_json
+from .stack import CLICKHOUSE_PORT, POSTGRES_PORT
 
 SQL = Path(__file__).with_name("sql")
 PIN = Path(__file__).with_name("schema.json")
@@ -31,7 +32,7 @@ class Probes:
     def __init__(self, blobs: Path) -> None:
         self.blobs = blobs.resolve()
         self.ch = httpx.Client(
-            base_url="http://127.0.0.1:43123",
+            base_url=f"http://127.0.0.1:{CLICKHOUSE_PORT}",
             trust_env=False,
             auth=("oracle_probe", ""),
             timeout=30,
@@ -54,12 +55,13 @@ class Probes:
             content=query + " FORMAT JSONEachRow",
         )
         response.raise_for_status()
-        return [object_json(loads(line)) for line in response.text.splitlines() if line]
+        # Only a newline ends a row: `splitlines` also breaks at U+0085, left unescaped here.
+        return [object_json(loads(line)) for line in response.text.split("\n") if line]
 
     async def _postgres(self, name: str, workspace: UUID | None) -> list[dict[str, Json]]:
         conn = await asyncpg.connect(
             host="127.0.0.1",
-            port=43532,
+            port=POSTGRES_PORT,
             user="oracle_probe",
             password="oracle-probe-local",
             database="orrery",

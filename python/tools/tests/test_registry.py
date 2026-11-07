@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib
 import json
 import sys
@@ -428,3 +429,182 @@ def test_import_cli_writes_directory_and_preserves_owned_row_guard(
     storage.write_registry(directory, data)
     assert cli.main(args) == 1
     assert storage.read_registry(directory) == data
+
+
+def test_security_files_are_inside_the_file_inventory_and_the_discovery_filter(
+    tmp_path: Path,
+) -> None:
+    existing = importlib.import_module("tools.registry.existing")
+    discovery = importlib.import_module("tools.registry.discovery")
+    security = tmp_path / "python/security"
+    security.mkdir(parents=True)
+    (security / "test_cases.py").write_text("def test_case():\n    pass\n")
+    (security / "test_nothing.py").write_text("VALUE = 1\n")
+    (security / "helpers.py").write_text("def test_like_helper():\n    pass\n")
+    assert existing.test_source_files(tmp_path) == {"python/security/test_cases.py"}
+
+    name = "security/test_cases.py::test_case"
+    snapshots = {runner: tmp_path / runner for runner in ("cargo", "pytest", "node", "vitest")}
+    snapshots["cargo"].write_text("")
+    snapshots["node"].write_text("")
+    snapshots["vitest"].write_text("[]")
+    snapshots["pytest"].write_text(f"{name}\n")
+    record = {"runner": "pytest", "id": f"pytest:{name}", "name": name}
+    assert discovery.verify_discovery([record], snapshots, tmp_path)["pytest"] == 1
+    with pytest.raises(ValueError, match="pytest discovery differs"):
+        discovery.verify_discovery([], snapshots, tmp_path)
+
+
+def test_a_test_compiled_for_one_os_is_expected_on_that_os_only(tmp_path: Path) -> None:
+    discovery = importlib.import_module("tools.registry.discovery")
+    name = "only_here"
+    snapshots = {runner: tmp_path / runner for runner in ("cargo", "pytest", "node", "vitest")}
+    for runner in ("pytest", "node"):
+        snapshots[runner].write_text("")
+    snapshots["vitest"].write_text("[]")
+    listed = f"     Running tests/limits.rs (target/debug/deps/limits-0)\n{name}: test\n"
+    record = {
+        "runner": "cargo",
+        "id": f"rust:orrery-server:limits::{name}",
+        "name": name,
+        "target_os": "linux",
+    }
+    unit = "     Running unittests src/lib.rs (target/debug/deps/orrery_server-0)\n"
+    snapshots["cargo"].write_text(unit + listed)
+    assert discovery.verify_discovery([record], snapshots, tmp_path, "linux")["cargo"] == 1
+    with pytest.raises(ValueError, match=f"unreviewed=.*{name}"):
+        discovery.verify_discovery([record], snapshots, tmp_path, "macos")
+    snapshots["cargo"].write_text(unit)
+    assert discovery.verify_discovery([record], snapshots, tmp_path, "macos")["cargo"] == 0
+    with pytest.raises(ValueError, match=f"missing=.*{name}"):
+        discovery.verify_discovery([record], snapshots, tmp_path, "linux")
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        ('#[tokio::test]\n#[cfg(target_os = "linux")] // why\n#[ignore = "x"]\n', "linux"),
+        ('#[cfg(target_os = "macos")]\n#[test]\n', "macos"),
+        ("#[tokio::test]\n", None),
+        ('#[cfg(target_os = "linux")]\nfn other() {}\n\n#[test]\n', None),
+        ("#[cfg(unix)]\n#[test]\n", None),
+    ],
+    ids=["after-test", "before-test", "no-cfg", "another-function", "family"],
+)
+def test_the_platform_of_a_rust_test_is_read_from_its_own_attributes(
+    attributes: str, expected: str | None
+) -> None:
+    existing = importlib.import_module("tools.registry.existing")
+    lines = f"{attributes}async fn case() {{}}\n".splitlines()
+    assert existing.rust_target_os(lines, "case") == expected
+
+
+def test_the_registry_refuses_a_platform_the_source_does_not_state(tmp_path: Path) -> None:
+    existing = importlib.import_module("tools.registry.existing")
+    source = tmp_path / "crates/orrery-x/tests/limits.rs"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        '#[test]\n#[cfg(target_os = "linux")]\nfn case() {}\n#[test]\nfn other() {}\n'
+    )
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    def row(function: str, line: int, **extra: str) -> dict[str, Any]:
+        return {
+            "assertion_lines": [],
+            "assertions": [],
+            "end_line": line,
+            "file": "crates/orrery-x/tests/limits.rs",
+            "function": function,
+            "helpers": [],
+            "id": f"rust:orrery-x:limits::{function}",
+            "layer": "U",
+            "line": line,
+            "name": function,
+            "review": "read",
+            "runner": "cargo",
+            "source_sha256": digest,
+            **extra,
+        }
+
+    directory = tmp_path / "existing"
+    directory.mkdir()
+
+    def read(*rows: dict[str, Any]) -> list[dict[str, Any]]:
+        info = {"command": "list", "count": 0}
+        runners = {runner: dict(info) for runner in ("pytest", "node", "vitest")}
+        runners["cargo"] = {"command": "list", "count": len(rows)}
+        meta = {
+            "reviewed_revision": "0" * 40,
+            "runners": runners,
+            "schema_version": 1,
+            "status": "discovered-not-executed",
+        }
+        (directory / "meta.json").write_text(json.dumps(meta))
+        storage.write_records(directory / "cargo.jsonl", list(rows))
+        for runner in ("pytest", "node", "vitest"):
+            storage.write_records(directory / f"{runner}.jsonl", [])
+        records: list[dict[str, Any]] = existing.read_existing(directory, set(), tmp_path)
+        return records
+
+    assert len(read(row("case", 3, target_os="linux"), row("other", 5))) == 2
+    with pytest.raises(ValueError, match="target_os differs"):
+        read(row("case", 3), row("other", 5))
+    with pytest.raises(ValueError, match="target_os differs"):
+        read(row("case", 3, target_os="macos"), row("other", 5))
+    with pytest.raises(ValueError, match="target_os differs"):
+        read(row("case", 3, target_os="linux"), row("other", 5, target_os="linux"))
+
+
+def scenario_row(*ids: str) -> dict[str, Any]:
+    return {"sources": [{"id": f"IO:{identifier}"} for identifier in ids]}
+
+
+def scenario_record(identifier: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "id": identifier,
+        "verdict": "exercised",
+        "basis": "reading",
+        "tests": [],
+        "missing": "",
+        **fields,
+    }
+
+
+def test_named_scenarios_need_one_valid_record_each_and_chains_do_not_count(tmp_path: Path) -> None:
+    scenarios = importlib.import_module("tools.registry.scenarios")
+    path = tmp_path / "scenarios.jsonl"
+    rows = [scenario_row("LS-01", "RP-08", "CH-1")]
+    partly = scenario_record("RP-08", verdict="partly", basis="test", tests=["t"], missing="m")
+    storage.write_records(path, [scenario_record("LS-01"), partly])
+    read = scenarios.read_scenarios(path, rows, {"t"})
+    assert scenarios.summary(read) == {
+        "total": 2,
+        "exercised": 1,
+        "partly": 1,
+        "not_exercised": 0,
+        "named_by_tests": 1,
+    }
+    assert (
+        "2 named scenarios: 1 exercised, 1 partly" in scenarios.markdown(scenarios.summary(read))[2]
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        (scenario_record("LS-01", verdict="done"), "invalid scenario verdict"),
+        (scenario_record("LS-01", tests=["absent"]), "unknown tests"),
+        (scenario_record("LS-01", basis="test"), "names its test"),
+        (scenario_record("LS-01", missing="m"), "only an incomplete scenario"),
+        (scenario_record("LS-01", verdict="partly"), "only an incomplete scenario"),
+        (scenario_record("LS-02"), "named scenarios differ"),
+    ],
+)
+def test_named_scenario_records_are_refused_when_they_claim_too_much(
+    tmp_path: Path, record: dict[str, Any], message: str
+) -> None:
+    scenarios = importlib.import_module("tools.registry.scenarios")
+    path = tmp_path / "scenarios.jsonl"
+    storage.write_records(path, [record])
+    with pytest.raises(ValueError, match=message):
+        scenarios.read_scenarios(path, [scenario_row("LS-01")], {"t"})

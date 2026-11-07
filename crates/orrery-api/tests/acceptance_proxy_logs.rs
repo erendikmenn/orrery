@@ -44,16 +44,24 @@ async fn acceptance_proxy_logs_counts_without_prompt_completion_or_keys() {
             )
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:42108")
-        .await
-        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         axum::serve(listener, provider).await.unwrap();
     });
-    let credential = send(&app, request(Method::POST, "/api/v1/provider-credentials", Some(&f.key), Some(&json!({
-        "name":"log-control", "base_url":"http://127.0.0.1:42108", "default_model":"test-model",
-        "api_key":"fake-private-provider-canary"
-    })))).await;
+    let credential = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/v1/provider-credentials",
+            Some(&f.key),
+            Some(&json!({
+                "name":"log-control", "base_url":base_url, "default_model":"test-model",
+                "api_key":"fake-private-provider-canary"
+            })),
+        ),
+    )
+    .await;
     assert_eq!(credential.status, StatusCode::CREATED);
     let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
     let mut job = NewJob::new(JobKind::new("credential_check").unwrap(), "log-control");

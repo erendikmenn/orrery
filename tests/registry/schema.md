@@ -92,6 +92,17 @@ only one group and must exist in the import. The normalized group tuple is
 links apply to the combined behavior. No fuzzy string matching silently merges
 cases.
 
+## Named scenarios
+
+`scenarios.jsonl` has one record per IO named scenario (the four `CH-*` chains
+do not count), sorted by `id`. `verdict` is `exercised`, `partly` or
+`not_exercised`. `basis` is `reading` when the verdict comes from reading test
+bodies and `test` when `tests` names the inventory ids that exercise it, which
+a `test` basis must do. `missing` says what an incomplete scenario lacks and is
+empty for an exercised one. `report` fails on a scenario without a record, an
+unknown id or an uninventoried test, and adds a count to the matrix and the
+summary. A verdict is a reviewed reading, never an execution result.
+
 ## Result evidence
 
 `--evidence` accepts a JSON array, one record per test/layer/polarity/row:
@@ -187,6 +198,12 @@ A record has these required fields:
 | `review` | Body-review note; an empty assertion list explicitly explains that no criterion assertion was established |
 | `assertions` | Zero or more `{criterion_id, polarity, scope, confidence, note}` links |
 
+A Rust test whose own attributes compile it for one OS only also has
+`target_os`, with the value of that `cfg`. The two must agree, in both
+directions. `verify-discovery` expects such a record only in lists from that
+OS (`--target-os`, default this machine), and treats it as unreviewed anywhere
+else; `report` counts it on every OS, so the matrix does not depend on the host.
+
 Each assertion has a known criterion, `positive` or `negative` polarity,
 `scope: "clause"`, `confidence: "inferred"` and a nonempty confidence note.
 Positive means an exercised valid/normal behavior; negative means an exercised
@@ -208,8 +225,8 @@ clean-room oracle evidence.
 source paths, SHA-256, function/range anchors, helper references, layers and
 links. Unknown criteria, missing notes, duplicate links or stale sources fail
 before output is written. It also compares the definition-file set with the
-current first-party Rust test attributes, Python `*/tests/test_*.py`, Node
-`js/e2e/tests/*.test.mjs`, and UI `*.test`/`*.spec` TypeScript files. This
+current first-party Rust test attributes, Python `*/tests/test_*.py` and
+`security/test_*.py`, Node `js/e2e/tests/*.test.mjs`, and UI `*.test`/`*.spec` TypeScript files. This
 conservative check detects added/removed files under those conventions; it is
 not a replacement for runner collection. New test frameworks or generated
 tests require extending discovery and reviewing the resulting inventory.

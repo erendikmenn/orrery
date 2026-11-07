@@ -28,9 +28,8 @@ async fn acceptance_readiness_deadline_bounds_an_accepted_blackholed_connection(
 
     // This transport accepts TCP and holds connections open without a response.
     // Real Postgres and blob storage remain available; this is no database mock.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:42092")
-        .await
-        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
     let accepted = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&accepted);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -48,7 +47,7 @@ async fn acceptance_readiness_deadline_bounds_an_accepted_blackholed_connection(
         }
     });
     let stalled = ClickHouseStorage::new(ClickHouseConfig {
-        url: "http://127.0.0.1:42092".to_owned(),
+        url,
         query_timeout: Duration::from_secs(30),
         ..ClickHouseConfig::local()
     })

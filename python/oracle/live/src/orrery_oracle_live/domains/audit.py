@@ -13,7 +13,7 @@ from orrery_oracle.report.render_html import render
 from orrery_oracle.report.trace_report import TraceReport, compare
 
 from ..probes import Probes
-from ..stack import ROOT, STATE, environment
+from ..stack import ENDPOINT, PROJECT, ROOT, STATE, environment
 from .common import Context, Divergence
 from .internal import feedback_archive, feedback_rows, metadata, metric_delta, metrics
 from .runner import MACHINES
@@ -31,7 +31,7 @@ def provenance() -> dict[str, Any]:
         ).stdout.strip(),
         "clean_tree": True,
         "binary_sha256": hashlib.sha256((ROOT / "target/debug/orrery").read_bytes()).hexdigest(),
-        "stack": "orrery-w3",
+        "stack": PROJECT,
     }
 
 
@@ -75,7 +75,7 @@ def replay_sample(c: Context, probes: Probes, directory: Path) -> None:
 def sample(name: str, seed: int, output: Path, origin: dict[str, Any]) -> dict[str, Any]:
     directory = output / f"{name}-{seed}"
     directory.mkdir(parents=True, exist_ok=True)
-    c = Context("http://127.0.0.1:43484", seed)
+    c = Context(ENDPOINT, seed)
     machine = MACHINES[name](c)
     probes = Probes(STATE / "blobs")
     failure = None

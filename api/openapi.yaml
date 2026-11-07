@@ -3157,7 +3157,9 @@ components:
         have their field's type (numbers for latency, tokens and costs,
         RFC 3339 strings for times, UUIDs for ids, status names, booleans
         for `is_root`); ordering operators apply to strings, times and
-        numbers only. Comparisons are two-valued: a comparison with a field
+        numbers only. A value of any other type, a list or an object
+        included, is answered 400 with a message that names the field.
+        Comparisons are two-valued: a comparison with a field
         that has no value is false, except `neq`, which is true, so
         `not(eq(f, v))` equals `neq(f, v)`; `eq`/`neq` with `null` test
         whether the field is set.
