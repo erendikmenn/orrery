@@ -497,3 +497,90 @@ async fn a_patch_without_project_replayed_before_its_refused_create_never_reache
     fresh.drop().await;
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_patch_with_another_start_is_not_the_run_in_the_tombstone() {
+    let h = Harness::new().await;
+    let (run, start) = (RunId::new_v7(), now_minus(5));
+    send(&h.ingest, &h, vec![post(run, start, "twin")], vec![]).await;
+    let tombstone = delete(&h, "twin").await;
+
+    // The same run id with another identity is a producer error: the gate
+    // keeps only the run that lies in the tombstone, so the name resolves as
+    // usual and the event forms a separate row there.
+    send(
+        &h.ingest,
+        &h,
+        vec![],
+        vec![patch(run, now_minus(6), "twin")],
+    )
+    .await;
+    let live = h.project("twin").await.expect("the name resolves as usual");
+    assert_ne!(live, tombstone);
+    assert_eq!(listed(&h, live).await, [run]);
+    assert_eq!(listed(&h, tombstone).await, [run]);
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_tombstone_of_another_name_keeps_no_patch() {
+    let h = Harness::new().await;
+    let (run, start) = (RunId::new_v7(), now_minus(5));
+    send(&h.ingest, &h, vec![post(run, start, "first")], vec![]).await;
+    let tombstone = delete(&h, "first").await;
+    let (other, other_start) = (RunId::new_v7(), Timestamp::now());
+    send(
+        &h.ingest,
+        &h,
+        vec![post(other, other_start, "second")],
+        vec![],
+    )
+    .await;
+    let second = delete(&h, "second").await;
+
+    // "second" lost a project after the run started, so the gate reads the
+    // run: it lies in a tombstone, but not in one of that name.
+    send(&h.ingest, &h, vec![], vec![patch(run, start, "second")]).await;
+    let live = h.project("second").await.expect("the name resolves");
+    assert_ne!(live, second);
+    assert_eq!(listed(&h, live).await, [run]);
+    assert_eq!(listed(&h, tombstone).await, [run]);
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_deletion_forgets_that_its_project_was_no_tombstone() {
+    let h = Harness::new().await;
+    let (first, first_start) = (RunId::new_v7(), now_minus(5));
+    send(
+        &h.ingest,
+        &h,
+        vec![post(first, first_start, "flip")],
+        vec![],
+    )
+    .await;
+    delete(&h, "flip").await;
+
+    // A run started before that deletion, created in the name's next project:
+    // the gate reads it, and caches that this project is no tombstone.
+    let (run, start) = (RunId::new_v7(), now_minus(30));
+    send(&h.ingest, &h, vec![post(run, start, "flip")], vec![]).await;
+    let second = h.project("flip").await.unwrap();
+    let mut progress = patch(run, start, "flip");
+    progress.as_object_mut().unwrap().remove("end_time");
+    send(&h.ingest, &h, vec![], vec![progress]).await;
+    assert_eq!(h.run(run).await.unwrap().summary.project_id, second);
+
+    // It becomes one, and the cached answer must not split the run.
+    let deleted = delete(&h, "flip").await;
+    assert_eq!(deleted, second);
+    send(&h.ingest, &h, vec![], vec![patch(run, start, "flip")]).await;
+    assert_eq!(h.project("flip").await, None, "a project was created");
+    let stored = h.run(run).await.unwrap();
+    assert_eq!(stored.summary.project_id, second);
+    assert_eq!(stored.summary.status, RunStatus::Success);
+    h.drop().await;
+}

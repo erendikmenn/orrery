@@ -184,8 +184,8 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,359** runner-discovered cases in
-the root test suites: 1,091 Rust, 3,251 pytest (including 2,453 in
+[existing-tests/](existing-tests/) records **4,362** runner-discovered cases in
+the root test suites: 1,094 Rust, 3,251 pytest (including 2,453 in
 `python/security`), 16 Node e2e and one UI test. The body review maps 3,588 tests
 and retains 713 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -208,7 +208,7 @@ the migrated wrapped-call test are still exercised elsewhere.
 D24 (ADR 0030) adds 68 cases. The 52 that [f-del.toml](families/f-del.toml) names
 have a clause link to FAM-006; its unit, oracle model and registry tool cases
 stay unmapped.
-The review of D24 adds 3 cases, with the same clause link for those
+The review of D24 adds 6 cases, with the same clause link for those
 [f-del.toml](families/f-del.toml) names.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
