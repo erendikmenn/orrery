@@ -279,7 +279,7 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
         "SC": 342,
         "SEC": 78,
         "RB": 169,
-        "RL": 1,
+        "RL": 2,
     }
     assert sum(s["id"].startswith("RB:C-") for s in sources) == 63
     assert sum(s["id"].startswith("SC:CX-") for s in sources) == 7
@@ -291,10 +291,10 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
     report = json.loads((tmp_path / "matrix.json").read_text())
     assert report["counts"] == {
         "criteria": 732,
-        "source_rows": 1527,
-        "registry_rows": 1483,
+        "source_rows": 1528,
+        "registry_rows": 1484,
         "distinct_behaviours": 1319,
-        "conformance": 110,
+        "conformance": 111,
         "volume": 40,
         "excluded": 14,
         "establishes": 23,
