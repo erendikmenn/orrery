@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::rows::FeedbackRow;
-use super::sql::{Params, SearchScope, Value, operator};
+use super::sql::{Params, SearchScope, Value, operator, text_lists};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
 use crate::storage::{FeedbackWrite, RunLocation, Storage as _, StoredIdentity, WriteBatch};
@@ -752,27 +752,31 @@ impl ClickHouseStorage {
         project_id: ProjectId,
         threads: &[String],
     ) -> Result<Vec<FeedbackGroup>, StorageError> {
-        if threads.is_empty() {
-            return Ok(Vec::new());
+        let sql = stats_sql(
+            "stats_group",
+            &format!(
+                "SELECT assumeNotNull(thread_id) AS stats_group, key, value, score, is_error, \
+                   comment \
+                 FROM {TABLE} FINAL \
+                 WHERE workspace_id = {{ws:UUID}} AND project_id = {{project:UUID}} \
+                   AND run_start_time = {NO_TIME} AND target = 'thread' \
+                   AND thread_id IN {{threads:Array(String)}}"
+            ),
+        );
+        let mut groups = Vec::new();
+        for list in text_lists(threads) {
+            let rows = self
+                .client
+                .query_raw(&sql)
+                .param("ws", scope.workspace_id().as_uuid().to_string())
+                .param("project", project_id.to_string())
+                .param("threads", list)
+                .fetch_all::<FeedbackGroup>()
+                .await
+                .map_err(|e| classify(&e))?;
+            groups.extend(rows);
         }
-        self.client
-            .query_raw(&stats_sql(
-                "stats_group",
-                &format!(
-                    "SELECT assumeNotNull(thread_id) AS stats_group, key, value, score, is_error, \
-                       comment \
-                     FROM {TABLE} FINAL \
-                     WHERE workspace_id = {{ws:UUID}} AND project_id = {{project:UUID}} \
-                       AND run_start_time = {NO_TIME} AND target = 'thread' \
-                       AND thread_id IN {{threads:Array(String)}}"
-                ),
-            ))
-            .param("ws", scope.workspace_id().as_uuid().to_string())
-            .param("project", project_id.to_string())
-            .param("threads", threads)
-            .fetch_all::<FeedbackGroup>()
-            .await
-            .map_err(|e| classify(&e))
+        Ok(groups)
     }
 
     /// Feedback statistics of a project: over the feedback on its runs

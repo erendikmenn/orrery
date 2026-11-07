@@ -1077,3 +1077,172 @@ async fn turns_that_start_together_page_in_byte_order() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_list_of_threads_outgrows_one_query_parameter() {
+    // Over 128 KiB of thread names: such a list follows the range.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let missing = RunId::new_v7();
+    let mut events = Vec::new();
+    for i in 0..4_000 {
+        let thread = Uuid::now_v7().to_string();
+        events.push(span(
+            scope,
+            TraceId::from_uuid(Uuid::now_v7()),
+            RunId::new_v7(),
+            Some(missing),
+            10 + i % 100,
+            Some(&thread),
+            RunFields {
+                inputs: Some(Payload::inline("\"needle\"")),
+                ..RunFields::default()
+            },
+        ));
+    }
+    events.extend(turn(scope, Some("rooted"), 500, "needle", false, 1).1);
+    store(&db, scope, events).await;
+    let page = db
+        .storage
+        .query_threads(&scope, project(), &wide())
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 50);
+    assert_eq!(page.items[0].thread_id, "rooted");
+    assert!(page.next_cursor.is_some());
+    let search = ThreadQuery {
+        search: Some("needle".into()),
+        ..wide()
+    };
+    let found = db
+        .storage
+        .query_threads(&scope, project(), &search)
+        .await
+        .unwrap();
+    assert_eq!(found.items.len(), 50);
+    assert_eq!(found.items[0].thread_id, "rooted");
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn thread_ids_at_their_limit_list_past_one_query_parameter() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let missing = RunId::new_v7();
+    let long = |i: i64, fill: &str| format!("{i:04}{}", fill.repeat(1_020));
+    let mut events = Vec::new();
+    // Rootless threads, read by name, whose quotes double in a parameter,
+    // and root threads, whose feedback is read by name.
+    for i in 0..200 {
+        events.push(span(
+            scope,
+            TraceId::from_uuid(Uuid::now_v7()),
+            RunId::new_v7(),
+            Some(missing),
+            10 + i,
+            Some(&long(i, "'")),
+            RunFields::default(),
+        ));
+        events.extend(turn(scope, Some(&long(i, "r")), 300 + i, "q", false, 1).1);
+    }
+    store(&db, scope, events).await;
+    let oldest_root = long(0, "r");
+    let mut on_thread = NewFeedback::new(FeedbackId::new_v7(), "helpful");
+    on_thread.project_id = Some(project());
+    on_thread.thread_id = Some(oldest_root.clone());
+    on_thread.score = Some(Score::Number(1.0));
+    db.storage
+        .create_feedback(&scope, vec![on_thread])
+        .await
+        .unwrap();
+    let query = ThreadQuery {
+        limit: 200,
+        ..wide()
+    };
+    let page = db
+        .storage
+        .query_threads(&scope, project(), &query)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 200);
+    let oldest = &page.items[199];
+    assert_eq!(oldest.thread_id, oldest_root);
+    assert_eq!(oldest.feedback_stats["helpful"].n, 1);
+    let next = ThreadQuery {
+        cursor: page.next_cursor,
+        ..query
+    };
+    let page = db
+        .storage
+        .query_threads(&scope, project(), &next)
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 200);
+    assert_eq!(page.items[0].thread_id, long(199, "'"));
+    assert_eq!(page.next_cursor, None);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn one_thread_outgrows_one_query_parameter_of_turns() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let missing = RunId::new_v7();
+    let mut events = Vec::new();
+    let mut last = None;
+    for i in 0..4_000 {
+        let run = RunId::new_v7();
+        events.push(span(
+            scope,
+            TraceId::from_uuid(Uuid::now_v7()),
+            run,
+            Some(missing),
+            10 + i % 100,
+            Some("heads"),
+            llm(1),
+        ));
+        last = Some(run);
+        events.extend(turn(scope, Some("roots"), 10 + i % 100, "q", false, 1).1);
+    }
+    store(&db, scope, events).await;
+    // Feedback on a turn past the first list of ids.
+    let mut on_turn = NewFeedback::new(FeedbackId::new_v7(), "helpful");
+    on_turn.run_id = last;
+    on_turn.score = Some(Score::Bool(true));
+    db.storage
+        .create_feedback(&scope, vec![on_turn])
+        .await
+        .unwrap();
+    for thread in ["heads", "roots"] {
+        let detail = db
+            .storage
+            .get_thread(
+                &scope,
+                project(),
+                thread,
+                &ThreadTurnsQuery::default(),
+                at(2_000),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.thread.turn_count, 4_000, "{thread}");
+        assert_eq!(detail.thread.total_tokens, Some(4_000), "{thread}");
+        assert_eq!(
+            detail.thread.feedback_stats.contains_key("helpful"),
+            thread == "heads",
+            "{thread}"
+        );
+    }
+    let page = db
+        .storage
+        .query_threads(&scope, project(), &wide())
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.items.iter().all(|t| t.turn_count == 4_000));
+    db.drop().await;
+}

@@ -36,8 +36,7 @@ use crate::storage::{MAX_TRACE_LOOKUP, RunLocation};
 
 const CURSOR_KIND: &str = "traces1";
 
-/// How many traces one whole-trace read names (parameters travel in the
-/// request URL).
+/// How many traces one whole-trace read names.
 const TRACES_PER_QUERY: usize = MAX_TRACE_LOOKUP;
 
 /// How many candidates the first scan lists; each further scan lists four

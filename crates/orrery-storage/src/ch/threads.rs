@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
-use super::sql::{Params, SearchScope, Value, search_runs, token_sum};
+use super::sql::{Params, SearchScope, UUIDS_PER_LIST, Value, search_runs, text_lists, token_sum};
 use super::traces::{Shape, shapes_sql};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
@@ -74,10 +74,6 @@ struct Turn {
     /// The head of a rootless trace, not a root run.
     rootless: bool,
 }
-
-/// How many ids one follow-up query sends as a parameter (parameters
-/// travel in the request URL).
-const IDS_PER_QUERY: usize = 5_000;
 
 /// The previews of a first or last turn.
 #[derive(Debug, clickhouse::Row, Deserialize)]
@@ -315,7 +311,7 @@ impl ClickHouseStorage {
         shapes: &[Shape],
     ) -> Result<HashSet<Uuid>, StorageError> {
         let mut matched = HashSet::new();
-        for chunk in shapes.chunks(IDS_PER_QUERY) {
+        for chunk in shapes.chunks(UUIDS_PER_LIST) {
             let runs: Vec<String> = chunk.iter().map(|s| s.head.run_id.to_string()).collect();
             let mut params = Params::default();
             let projects = params.projects(&[project_id]);
@@ -417,7 +413,7 @@ impl ClickHouseStorage {
             }
         }
         let mut root_rows: HashMap<String, ThreadRow> = HashMap::new();
-        for chunk in names.chunks(IDS_PER_QUERY) {
+        for chunk in text_lists(&names) {
             let mut params = named_params.clone();
             let list = params.bind("Array(String)", Value::TextList(chunk.to_vec()));
             let sql = format!(
@@ -582,7 +578,7 @@ impl ClickHouseStorage {
         // their turn, so after the earliest turn).
         let root_turns: Vec<&Turn> = turns.iter().filter(|t| !t.rootless).collect();
         let mut usage: HashMap<Uuid, TraceUsageRow> = HashMap::new();
-        for chunk in root_turns.chunks(IDS_PER_QUERY) {
+        for chunk in root_turns.chunks(UUIDS_PER_LIST) {
             let traces: Vec<String> = chunk.iter().map(|t| t.trace_id.to_string()).collect();
             let mut params = Params::default();
             let project = params.bind("UUID", Value::Text(project_id.to_string()));
@@ -611,7 +607,7 @@ impl ClickHouseStorage {
             .filter(|t| t.rootless)
             .map(|t| t.trace_id.to_string())
             .collect();
-        for chunk in rootless.chunks(IDS_PER_QUERY) {
+        for chunk in rootless.chunks(UUIDS_PER_LIST) {
             totals.extend(self.trace_totals(scope, chunk).await?);
         }
 
@@ -621,7 +617,7 @@ impl ClickHouseStorage {
             .collect();
         let names: Vec<String> = threads.iter().map(|t| t.thread_id.clone()).collect();
         let mut stats: HashMap<String, StatsAccumulator> = HashMap::new();
-        for chunk in turns.chunks(IDS_PER_QUERY) {
+        for chunk in turns.chunks(UUIDS_PER_LIST) {
             let runs: Vec<RunLocation> = chunk
                 .iter()
                 .map(|t| RunLocation {
