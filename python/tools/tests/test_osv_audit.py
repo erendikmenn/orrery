@@ -77,6 +77,37 @@ def fixture_report() -> dict[str, Any]:
     }
 
 
+def clean_tool_result(command: list[str]) -> subprocess.CompletedProcess[str]:
+    """What pnpm or cargo-deny prints for an audit with nothing to report."""
+    if command[0] == "pnpm":
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            json.dumps(
+                {
+                    "metadata": {
+                        "vulnerabilities": dict.fromkeys(
+                            ("info", "low", "moderate", "high", "critical"), 0
+                        )
+                    },
+                    "advisories": {},
+                }
+            ),
+            "",
+        )
+    return subprocess.CompletedProcess(
+        command,
+        0,
+        "",
+        json.dumps(
+            {
+                "type": "summary",
+                "fields": {name: {"errors": 0, "warnings": 0} for name in ("advisories", "bans")},
+            }
+        ),
+    )
+
+
 @pytest.mark.parametrize("code", [1, 127, 128])
 def test_osv_failure_cannot_be_reported_clean(code: int) -> None:
     with pytest.raises(ValueError, match=r"failed|status"):
@@ -179,35 +210,7 @@ def test_audit_really_executes_osv_and_blocks_planted_vulnerability(
                 timeout=60,
                 check=False,
             )
-        if command[0] == "pnpm":
-            return subprocess.CompletedProcess(
-                command,
-                0,
-                json.dumps(
-                    {
-                        "metadata": {
-                            "vulnerabilities": dict.fromkeys(
-                                ("info", "low", "moderate", "high", "critical"), 0
-                            )
-                        },
-                        "advisories": {},
-                    }
-                ),
-                "",
-            )
-        return subprocess.CompletedProcess(
-            command,
-            0,
-            "",
-            json.dumps(
-                {
-                    "type": "summary",
-                    "fields": {
-                        name: {"errors": 0, "warnings": 0} for name in ("advisories", "bans")
-                    },
-                }
-            ),
-        )
+        return clean_tool_result(command)
 
     monkeypatch.setattr(audit, "execute", execute)
     assert audit.main() == 1
@@ -230,6 +233,60 @@ def tracked() -> list[str]:
     return subprocess.run(
         ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.splitlines()
+
+
+@pytest.fixture
+def stubbed_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Run `audit.main` with no scanner behind it; returns the commands it executed."""
+    commands: list[list[str]] = []
+
+    def execute(command: list[str]) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return clean_tool_result(command)
+
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+    monkeypatch.setattr(audit, "REPORTS", tmp_path / "reports")
+    monkeypatch.setattr(audit, "tool", Path)
+    monkeypatch.setattr(audit, "osv_scan", lambda: {"status": "passed"})
+    monkeypatch.setattr(audit, "execute", execute)
+    return commands
+
+
+def test_pnpm_audits_every_tracked_pnpm_project(
+    tmp_path: Path, stubbed_tools: list[list[str]]
+) -> None:
+    assert audit.main() == 0
+    audited = {
+        Path(command[2]).relative_to(tmp_path).as_posix()
+        for command in stubbed_tools
+        if command[0] == "pnpm"
+    }
+    assert audited == {
+        str(PurePosixPath(path).parent)
+        for path in tracked()
+        if PurePosixPath(path).name == "pnpm-lock.yaml"
+    }
+
+
+def test_an_interrupted_audit_leaves_no_earlier_report(
+    stubbed_tools: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert audit.main() == 0
+    assert {path.name for path in audit.REPORTS.iterdir()} == {
+        "rust.json",
+        "rust-harness.json",
+        "ui.json",
+        "js-e2e.json",
+        "js-lab.json",
+        "osv.json",
+    }
+
+    def interrupted(_command: list[str]) -> subprocess.CompletedProcess[str]:
+        raise OSError
+
+    monkeypatch.setattr(audit, "execute", interrupted)
+    assert audit.main() == 1
+    assert list(audit.REPORTS.iterdir()) == []
 
 
 def record(
