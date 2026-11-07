@@ -190,6 +190,27 @@ describe("loading more", () => {
     const onLoadMore = vi.fn<() => void>();
     renderTable(items(20), { hasMore: true, onLoadMore });
 
+    scrollTo(44 * 5);
+
+    expect(onLoadMore).toHaveBeenCalled();
+  });
+
+  it("waits for the reader in a tall window, where the end is near without any scrolling", () => {
+    const onLoadMore = vi.fn<() => void>();
+    removeSize();
+    removeSize = giveElementsASize(1000, 1400);
+    renderTable(items(50), { hasMore: true, onLoadMore });
+
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    scrollTo(44);
+    expect(onLoadMore).toHaveBeenCalled();
+  });
+
+  it("asks at once when the rows do not fill the view, because nothing can scroll", () => {
+    const onLoadMore = vi.fn<() => void>();
+    renderTable(items(9), { hasMore: true, onLoadMore });
+
     expect(onLoadMore).toHaveBeenCalled();
   });
 

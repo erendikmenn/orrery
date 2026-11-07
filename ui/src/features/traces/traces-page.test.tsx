@@ -822,6 +822,19 @@ describe("polling", () => {
     expect(queries(api).length).toBeGreaterThan(before + 1);
   });
 
+  it("goes on in a tall window until the reader scrolls", async () => {
+    removeSize();
+    removeSize = giveElementsASize(1000, 1600);
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    await table();
+
+    await pollTick();
+    await pollTick();
+
+    expect(queries(api).map((body) => body.cursor)).toEqual([null, null, null]);
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+  });
+
   it("does not poll a custom range, which cannot gain new runs", async () => {
     const { api } = renderApp(
       `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,

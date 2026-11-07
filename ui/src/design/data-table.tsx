@@ -141,15 +141,22 @@ export function DataTable<Row extends RowData>({
   const visible = virtualizer.getVirtualItems();
   const lastVisible = visible.at(-1)?.index ?? -1;
 
+  // In a tall window the end is near before anyone scrolls, and a page nobody asked for
+  // would end the polling of the first one. It waits, unless scrolling cannot happen.
+  const scrolled = (virtualizer.scrollOffset ?? 0) > 0;
+  const fitsInView =
+    ROW_HEIGHT + virtualizer.getTotalSize() <= (virtualizer.scrollRect?.height ?? 0);
+  const readerAtEnd = lastVisible >= rows.length - LOAD_AHEAD && (scrolled || fitsInView);
+
   const shownList = useRef(listKey);
 
   useEffect(() => {
     // The positions of another list say nothing about this one, so it waits for the scroll.
     const sameList = shownList.current === listKey;
-    if (sameList && hasMore && !loadingMore && lastVisible >= rows.length - LOAD_AHEAD) {
+    if (sameList && hasMore && !loadingMore && readerAtEnd) {
       onLoadMore?.();
     }
-  }, [hasMore, loadingMore, lastVisible, rows.length, onLoadMore, listKey]);
+  }, [hasMore, loadingMore, readerAtEnd, onLoadMore, listKey]);
 
   useEffect(() => {
     if (shownList.current !== listKey) {

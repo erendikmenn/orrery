@@ -595,6 +595,9 @@ selection, or "all matching" through `run_filter` and `max_items`.
   whatever has rolled up so far. Polling refreshes the first page only. Once the user
   loads a second page, polling stops and a Refresh button takes over, so rows do not
   move under them. Refresh returns to the top with one fresh page, and polling resumes.
+  A next page loads when the user has scrolled near the end, however tall the window.
+  Only a first page too short to fill the view loads the next one by itself, because
+  nothing could scroll to it.
 - Large data: virtualized rows. Previews are not columns: they are up to 2,048
   characters each. After the merge, a trace can change position, project and start
   time when its root arrives, so a refreshed page is deduplicated by `trace_id`.
