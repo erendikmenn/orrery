@@ -90,6 +90,16 @@ async fn decode_both(raw: Bytes, encoding: ContentEncoding) -> Result<Bytes, Ing
     decoded
 }
 
+/// What a round trip of `original` owes: the same bytes, or past the limit,
+/// the refusal. AFL++ writes inputs of up to 1 MiB, over `MAX_DECODED`.
+fn round_tripped(decoded: Result<Bytes, IngestError>, original: &[u8]) {
+    if original.len() > MAX_DECODED {
+        assert!(matches!(decoded, Err(IngestError::DecodedTooLarge { .. })));
+    } else {
+        assert_eq!(decoded.unwrap().as_ref(), original);
+    }
+}
+
 fn gzip(data: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(data).unwrap();
@@ -111,7 +121,7 @@ async fn check(data: &[u8]) {
         // Raw bodies.
         0 => {
             let decoded = decode_both(Bytes::copy_from_slice(rest), ContentEncoding::Identity).await;
-            assert_eq!(decoded.unwrap().as_ref(), rest);
+            round_tripped(decoded, rest);
         }
         1 => {
             let _ = decode_both(Bytes::copy_from_slice(rest), ContentEncoding::Gzip).await;
@@ -126,13 +136,11 @@ async fn check(data: &[u8]) {
         // Round trips.
         3 => {
             let body = Bytes::from(gzip(rest));
-            let decoded = decode_both(body, ContentEncoding::Gzip).await.unwrap();
-            assert_eq!(decoded.as_ref(), rest);
+            round_tripped(decode_both(body, ContentEncoding::Gzip).await, rest);
         }
         4 => {
             let body = Bytes::from(orrery_ingest::testing::zstd(rest));
-            let decoded = decode_both(body, ContentEncoding::Zstd).await.unwrap();
-            assert_eq!(decoded.as_ref(), rest);
+            round_tripped(decode_both(body, ContentEncoding::Zstd).await, rest);
         }
         // A frame that declares a window past the limit is refused,
         // whatever it holds.
@@ -185,4 +193,20 @@ async fn check(data: &[u8]) {
 
 pub fn run(data: &[u8]) {
     crate::block_on(check(data));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_DECODED, run};
+
+    /// A body one byte past the limit is the product's refusal, in each
+    /// round trip mode, not a crash of the target.
+    #[test]
+    fn round_trips_past_the_limit_are_refused() {
+        for mode in [0, 3, 4] {
+            let mut input = vec![b'x'; MAX_DECODED + 2];
+            input[0] = mode;
+            run(&input);
+        }
+    }
 }
