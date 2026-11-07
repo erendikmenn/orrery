@@ -6,7 +6,8 @@ from typing import Any
 from uuid import UUID
 
 from orrery_oracle.model.ids import feedback_id
-from orrery_oracle.model.rules import RuleRun, expected_jobs
+from orrery_oracle.model.queue import JobModel
+from orrery_oracle.model.rules import RuleRun, RuleTargetModel, expected_jobs
 
 from . import worker
 from .common import Context
@@ -170,9 +171,44 @@ class RuleMachine:
         c.hit("sampling-" + str(self.rate))
         c.hit("backfill-idempotency")
 
+    def check_target_deletion(self) -> None:
+        """A running backfill and the queued jobs end with the project; leased jobs stay."""
+        c = self.c
+        model = RuleTargetModel()
+        uri = "/api/v1/evaluator-rules/" + self.rule
+        since = {"start_time": "2026-01-01T00:00:00Z", "end_time": datetime.now(UTC).isoformat()}
+        c.request("POST", uri + "/backfill", since, status=model.start_backfill())
+        rows = c.request("GET", f"/api/v1/jobs?rule_id={self.rule}&limit=100")["items"]
+        jobs = {row["id"]: JobModel(status=row["status"]) for row in rows}
+        c.request("DELETE", "/api/v1/projects/" + c.project, status=204)
+        model.delete_target()
+        for job in jobs.values():
+            job.fence("project_deleted")
+        rule = c.request("GET", uri)
+        c.check(
+            "deleted target stops the rule",
+            {"enabled": model.enabled, "status": model.backfill, "reason": model.stop_reason},
+            {
+                "enabled": rule["enabled"],
+                "status": rule["backfill"]["status"],
+                "reason": rule["backfill"]["stop_reason"],
+            },
+            11,
+        )
+        c.request("POST", uri + "/backfill", since, status=model.start_backfill())
+        after = c.request("GET", f"/api/v1/jobs?rule_id={self.rule}&limit=100")["items"]
+        c.check(
+            "deleted target ends queued jobs",
+            {identity: job.status for identity, job in jobs.items()},
+            {row["id"]: row["status"] for row in after if row["id"] in jobs},
+            11,
+        )
+        c.hit("target-deleted-backfill")
+
     def cleanup(self) -> None:
         if self.rule:
             with worker.synchronized():
+                self.check_target_deletion()
                 rows = self.c.request("GET", f"/api/v1/jobs?rule_id={self.rule}&limit=100")["items"]
                 self.c.request("DELETE", "/api/v1/evaluator-rules/" + self.rule, status=204)
                 for row in rows:

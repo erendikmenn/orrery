@@ -44,3 +44,50 @@ def expected_jobs(
         and (explicit_filter or run.root)
         and sampled(rule, run.identity, rate)
     }
+
+
+@dataclass
+class RuleTargetModel:
+    """A rule around its target's deletion; races are linearized to one order.
+
+    Spec: data-model.md#121-deletion-fences-and-retained-history
+    """
+
+    enabled: bool = True
+    target_live: bool = True
+    backfill: str | None = None
+    stop_reason: str | None = None
+
+    def start_backfill(self) -> int:
+        """Spec: data-model.md#121-deletion-fences-and-retained-history"""
+        if not self.target_live:
+            return 404
+        self.backfill = "running"
+        self.stop_reason = None
+        return 202
+
+    def finish_backfill(self) -> None:
+        """Spec: data-model.md#121-deletion-fences-and-retained-history"""
+        self.backfill = "done"
+
+    def delete_target(self) -> None:
+        """Spec: data-model.md#121-deletion-fences-and-retained-history"""
+        self.target_live = False
+        self.enabled = False
+        if self.backfill == "running":
+            self.backfill = "done"
+            self.stop_reason = "target_deleted"
+
+    def enable(self) -> int:
+        """Spec: data-model.md#121-deletion-fences-and-retained-history"""
+        if not self.target_live:
+            return 404
+        self.enabled = True
+        return 200
+
+    def retarget(self) -> None:
+        """A live target admits the rule again; the old reason stays until a backfill.
+
+        Spec: data-model.md#121-deletion-fences-and-retained-history
+        """
+        self.target_live = True

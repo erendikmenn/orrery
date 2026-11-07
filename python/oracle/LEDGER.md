@@ -35,3 +35,15 @@ and the previous sequence end for the same node. The frame reader defaults to a
 256 MiB decoded segment/body resource limit, configurable by its caller; this is
 an oracle resource bound, not a server acceptance assertion. It requires exactly
 one checksummed zstd frame and checks workspace/receive-hour consistency.
+
+## Deletion transitions
+
+`model/rules.py`, `model/queue.py` and `model/annotation.py` predict what a
+dependency's deletion does ([data model 12.1](../../docs/contracts/data-model.md#121-deletion-fences-and-retained-history)):
+a running backfill ends `done` with `target_deleted`, queued work ends and can
+no longer be retried while a leased job may finish, and a deleted project's
+items leave counts, `next` and submission. The rule and annotation live domains
+drive these transitions at the end of a sequence, on the sequence's own project.
+The models are sequential: an unobserved race is linearized to one order, so
+they say nothing about which order a real race took. Both orders are covered by
+the integration tests, not here.

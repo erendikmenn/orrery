@@ -11,6 +11,20 @@ class JobModel:
     attempts: int = 0
     max_attempts: int = 3
     worker: str | None = None
+    # Why a dependency's deletion ended or will end this job.
+    dependency: str | None = None
+
+    def fence(self, reason: str, *, target: bool = False) -> None:
+        """A dependency's deletion: queued work ends, a leased job may finish.
+
+        A runner's target fails, as its experiment counts it; other work is
+        cancelled. Either way the job can no longer be retried.
+
+        Spec: data-model.md#121-deletion-fences-and-retained-history
+        """
+        self.dependency = reason
+        if self.status == "queued":
+            self.status = "failed" if target else "cancelled"
 
     def lease(self, worker: str) -> None:
         """Spec: data-model.md#12-postgres-schema"""
@@ -28,7 +42,7 @@ class JobModel:
         Spec: data-model.md#12-postgres-schema
         """
         if action == "retry":
-            if self.status not in ("failed", "cancelled"):
+            if self.status not in ("failed", "cancelled") or self.dependency:
                 return 409
             self.max_attempts = self.attempts + 3
             self.status = "queued"
@@ -42,9 +56,8 @@ class JobModel:
             if action == "complete":
                 self.status = "succeeded"
             elif action in ("fail", "expire"):
-                self.status = (
-                    "queued" if retryable and self.attempts < self.max_attempts else "failed"
-                )
+                again = retryable and self.attempts < self.max_attempts and not self.dependency
+                self.status = "queued" if again else "failed"
             elif action != "heartbeat":
                 raise ValueError("unknown transition")
         if self.status != "leased":
