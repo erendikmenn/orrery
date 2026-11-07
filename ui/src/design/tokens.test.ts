@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import interLicense from "../../node_modules/@fontsource/inter/LICENSE?raw";
+import interPackage from "../../node_modules/@fontsource/inter/package.json";
+import monoLicense from "../../node_modules/@fontsource/jetbrains-mono/LICENSE?raw";
+import monoPackage from "../../node_modules/@fontsource/jetbrains-mono/package.json";
+import interOfl from "../../public/fonts/OFL-Inter.txt?raw";
+import monoOfl from "../../public/fonts/OFL-JetBrains-Mono.txt?raw";
+import notice from "../../public/fonts/NOTICE.txt?raw";
 import indexCss from "../index.css?raw";
+import fontsCss from "./fonts.css?raw";
 import tokensCss from "./tokens.css?raw";
 
 const COLOUR_TOKENS = [
@@ -172,10 +180,64 @@ describe.each(["paper", "night"] as const)("the %s theme", (theme) => {
 });
 
 describe("the fonts", () => {
-  it("are system stacks in two variables, with no web font", () => {
-    expect(tokensCss).toContain("--font-sans: ui-sans-serif, system-ui, sans-serif;");
-    expect(tokensCss).toContain("--font-mono: ui-monospace, monospace;");
-    expect(tokensCss).not.toMatch(/@font-face|url\(|fonts\.googleapis/);
+  it("are Inter and JetBrains Mono in two variables, with the system stacks behind", () => {
+    expect(tokensCss).toContain('--font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;');
+    expect(tokensCss).toContain('--font-mono: "JetBrains Mono", ui-monospace, monospace;');
+    expect(tokensCss).not.toMatch(/@font-face|url\(/);
+    expect(indexCss).toContain('@import "./design/fonts.css";');
+  });
+
+  it("come from the packages, in the weights the design uses and nothing else", () => {
+    const faces = [...fontsCss.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((match) => {
+      const body = match[1] ?? "";
+      return {
+        family: /font-family: "([^"]+)"/.exec(body)?.[1],
+        weight: /font-weight: (\d+)/.exec(body)?.[1],
+        style: /font-style: (\w+)/.exec(body)?.[1],
+        src: [...body.matchAll(/url\("([^"]+)"\)/g)].map((url) => url[1]),
+      };
+    });
+    const sources = faces.flatMap((face) => face.src);
+    expect(sources.length).toBe(faces.length);
+    // A package path only: never another origin, a data: URL or a local() font.
+    for (const source of sources) {
+      expect(source).toMatch(/^@fontsource\/(?:inter|jetbrains-mono)\/files\/[a-z0-9-]+\.woff2$/);
+    }
+    expect(fontsCss).not.toMatch(/https?:|data:|local\(/);
+    expect(new Set(faces.map((face) => face.style))).toEqual(new Set(["normal"]));
+    const weights = (family: string) => [
+      ...new Set(faces.filter((face) => face.family === family).map((face) => face.weight)),
+    ];
+    expect(weights("Inter")).toEqual(["400", "500", "600"]);
+    expect(weights("JetBrains Mono")).toEqual(["400"]);
+    expect(faces).toHaveLength(8);
+  });
+
+  it("ship with their licence unchanged and a NOTICE that names the bundled versions", () => {
+    const packages = [
+      {
+        file: "OFL-Inter.txt",
+        ...interPackage,
+        shipped: interOfl,
+        license: interLicense,
+      },
+      {
+        file: "OFL-JetBrains-Mono.txt",
+        ...monoPackage,
+        shipped: monoOfl,
+        license: monoLicense,
+      },
+    ];
+    for (const { file, name, version, shipped, license } of packages) {
+      expect(shipped).toBe(license);
+      expect(shipped).toContain("SIL OPEN FONT LICENSE Version 1.1");
+      expect(notice).toContain(`Package: ${name} ${version} `);
+      expect(notice).toContain(`in ${file}`);
+    }
+  });
+
+  it("draw data with no ligatures", () => {
+    expect(indexCss).toMatch(/\.font-mono \{\s*font-variant-ligatures: none;\s*\}/);
   });
 });
 

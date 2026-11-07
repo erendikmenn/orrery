@@ -135,12 +135,27 @@ it, `line` only separates, and every input has a label.
 Two CSS variables hold the stacks, so a later font change is one line each:
 
 ```css
---font-sans: ui-sans-serif, system-ui, sans-serif;
---font-mono: ui-monospace, monospace;
+--font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+--font-mono: "JetBrains Mono", ui-monospace, monospace;
 ```
 
-No web font is loaded, from any origin. orrery is self-hosted and private, and the
-candidate fonts' licence (OFL) is not on the [allowlist](adr/0009-dependency-license-policy-and-private-first-repo.md).
+Inter and JetBrains Mono are self-hosted under the SIL Open Font License, the one
+licence exception the UI has
+([ADR 0032](adr/0032-inter-and-jetbrains-mono-under-the-ofl.md)).
+`ui/src/design/fonts.css` declares them from the packages' own WOFF2 files, which the
+build puts under `/assets` with hashed names. Only the weights the design uses are
+bundled: Inter 400, 500 and 600, and JetBrains Mono 400, each in the Latin and Latin
+Extended subsets, so eight files of 7 to 37 KB. A browser fetches a subset only when the
+page has a character in its range. Nothing comes from another origin, and the content
+security policy of [section 5](#5-serving-the-assets) is unchanged. The system stack
+stands in until a font has loaded (`font-display: swap`) and for a character neither
+subset has. Mono text has no ligatures, so `!=` or `->` in a payload reads as sent.
+
+The OFL text of each font, unchanged from its package, and a NOTICE ship in
+`ui/public/fonts` and are served at `/fonts/OFL-Inter.txt`,
+`/fonts/OFL-JetBrains-Mono.txt` and `/fonts/NOTICE.txt`. The token test holds the
+licence files equal to the packages' and the NOTICE to the installed versions, so an
+upgrade that changes either fails until they are updated.
 
 | Role | Size / weight |
 | --- | --- |
@@ -495,7 +510,8 @@ font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none';
 form-action 'none'; frame-ancestors 'none'
 ```
 
-No script, style, image or font comes from another origin. The bars' positions must
+No script, style, image or font comes from another origin. The build inlines no asset
+as a `data:` URL (`assetsInlineLimit: 0`), since the policy would refuse it. The bars' positions must
 be set through React's `style` prop, which uses the CSS object model and is allowed,
 and never through an inline `style` attribute in served HTML.
 

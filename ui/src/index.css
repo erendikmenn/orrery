@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./design/fonts.css";
 @import "./design/tokens.css";
 
 @layer base {
@@ -23,6 +24,11 @@
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+
+  /* Data reads as it was sent: no ligature turns != or -> into one glyph. */
+  .font-mono {
+    font-variant-ligatures: none;
   }
 
   ::placeholder {

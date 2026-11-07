@@ -1692,7 +1692,9 @@ screens, states, and where it differs from this section (its section 11).
   TanStack Table and Virtual, Tailwind CSS v4; API types generated from the
   OpenAPI document. No Next.js and no Node server: the built assets are served
   by the Rust binary (embedded in release builds) at `/`, with an SPA fallback
-  for client routes ([docs/ui.md](ui.md) section 5).
+  for client routes ([docs/ui.md](ui.md) section 5). The fonts, Inter and
+  JetBrains Mono, are self-hosted among those assets
+  ([ADR 0032](adr/0032-inter-and-jetbrains-mono-under-the-ofl.md)).
 - **Development:** the Vite dev server (`just ui-dev`) proxies `/api` and
   `/langsmith` to `orrery --role all` on `127.0.0.1:8484` (`just run`). It forwards
   its own pages' Origin as orrery's, so local admission passes without

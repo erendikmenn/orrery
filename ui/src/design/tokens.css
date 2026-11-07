@@ -53,9 +53,13 @@
   --color-accent: var(--accent);
   --color-soft: var(--soft);
 
-  /* One line each to change the fonts of the whole app. */
-  --font-sans: ui-sans-serif, system-ui, sans-serif;
-  --font-mono: ui-monospace, monospace;
+  /*
+   * One line each to change the fonts of the whole app. The first is self-hosted
+   * (fonts.css, ADR 0032); the system stack stands in until it loads, or for a
+   * character it lacks.
+   */
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
   --text-*: initial;
   --text-body: 13px;

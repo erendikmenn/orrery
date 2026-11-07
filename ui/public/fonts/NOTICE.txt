@@ -1,0 +1,20 @@
+Fonts in the orrery UI
+
+The UI ships two fonts as WOFF2 files, served from the same origin as the UI. Both are
+licensed under the SIL Open Font License, Version 1.1. The full licence text, with each
+font's copyright line, is in the file named beside each font below. The font files are
+those of the npm packages named here, unmodified, in the weights and subsets listed.
+
+Inter
+  Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  Package: @fontsource/inter 5.3.0 (https://fontsource.org/fonts/inter)
+  Licence: SIL Open Font License, Version 1.1, in OFL-Inter.txt
+  Bundled: weights 400, 500 and 600, normal style, Latin and Latin Extended subsets
+
+JetBrains Mono
+  Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+  Package: @fontsource/jetbrains-mono 5.3.0 (https://fontsource.org/fonts/jetbrains-mono)
+  Licence: SIL Open Font License, Version 1.1, in OFL-JetBrains-Mono.txt
+  Bundled: weight 400, normal style, Latin and Latin Extended subsets
+
+The fonts are not sold by themselves. orrery's own licence does not apply to them.
