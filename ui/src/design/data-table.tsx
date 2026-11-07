@@ -160,7 +160,6 @@ export function DataTable<Row extends RowData>({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
-    getItemKey: (index) => rows[index]?.id ?? index,
     overscan: OVERSCAN,
   });
   const visible = virtualizer.getVirtualItems();
