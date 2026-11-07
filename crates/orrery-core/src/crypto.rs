@@ -413,4 +413,22 @@ mod tests {
             "DataKey([redacted])"
         );
     }
+
+    #[test]
+    fn sealed_values_print_only_the_ciphertext_length() {
+        let sealed = seal(&[3; KEY_LEN], b"secret", b"aad").unwrap();
+        assert_eq!(
+            format!("{sealed:?}"),
+            format!("Sealed {{ ciphertext_len: {}, .. }}", 6 + TAG_LEN)
+        );
+    }
+
+    #[test]
+    fn master_keys_print_only_their_id() {
+        let key = MasterKey::new(&[7; KEY_LEN]).unwrap();
+        assert_eq!(
+            format!("{key:?}"),
+            format!("MasterKey {{ id: {:?}, .. }}", key.id())
+        );
+    }
 }
