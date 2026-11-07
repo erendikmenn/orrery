@@ -55,6 +55,10 @@ merge-gate *args:
 e2e *args:
     scripts/e2e.sh {{ args }}
 
+# Drive the UI in headless Chromium against the release binary on its own stack (args go to node --test)
+ui-e2e *args:
+    scripts/ui-e2e.sh {{ args }}
+
 # Build the orrery binary and the UI bundle
 build:
     scripts/check.sh build

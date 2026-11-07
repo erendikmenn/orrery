@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Runs the UI in a real browser against a real orrery: `just ui-e2e`.
+#
+# Starts its own compose project (ORRERY_UI_E2E_PROJECT, default orrery-uiw, on
+# ports of its own), builds the UI and the release binary, which embeds it, and
+# starts two processes on the same stores: one in local mode and one with API keys
+# (--auth api-key), as scripts/e2e.sh does. The tests send runs through the LangSmith
+# SDK and drive headless Chromium: js/e2e/tests/ui_browser.test.mjs. Everything it
+# started, the containers and their volumes included, is gone when it exits.
+#
+# Needs Chromium. ORRERY_UI_E2E_CHROMIUM names the executable; without it, the headless
+# shell of the pinned playwright-core is downloaded once into target/ui-browser/browsers.
+# Shared libraries the machine lacks can be unpacked under target/ui-browser/libs (as
+# `apt-get download` and `dpkg -x` give them without root); they are put on
+# LD_LIBRARY_PATH. No model is called and no key of a provider is read.
+#
+# Extra arguments go to `node --test`. Screenshots land in ORRERY_UI_E2E_SHOTS (default
+# target/ui-e2e/shots), the logs in target/ui-e2e.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+export COMPOSE_PROJECT_NAME="${ORRERY_UI_E2E_PROJECT:-orrery-uiw}"
+base="${ORRERY_UI_E2E_BASE_PORT:-23000}"
+export ORRERY_CLICKHOUSE_HTTP_PORT="$((base + 123))"
+export ORRERY_CLICKHOUSE_NATIVE_PORT="$((base + 900))"
+export ORRERY_POSTGRES_PORT="$((base + 432))"
+export ORRERY_S3_PORT="$((base + 333))"
+port="$((base + 484))"
+auth_port="$((base + 485))"
+grpc_port="$((base + 317))"
+auth_grpc_port="$((base + 318))"
+
+work="${PWD}/target/ui-e2e"
+compose=(docker compose -p "${COMPOSE_PROJECT_NAME}" -f deploy/docker-compose.yml)
+
+export ORRERY_CLICKHOUSE_URL="http://127.0.0.1:${ORRERY_CLICKHOUSE_HTTP_PORT}"
+export ORRERY_CLICKHOUSE_USER=orrery ORRERY_CLICKHOUSE_PASSWORD=orrery-dev
+export ORRERY_DATABASE_URL="postgres://orrery:orrery-dev@127.0.0.1:${ORRERY_POSTGRES_PORT}/orrery"
+export ORRERY_BLOB_URL="file://${work}/blobs"
+
+local_pid=""
+auth_pid=""
+stop() {
+  for pid in "${local_pid}" "${auth_pid}"; do
+    if [[ -n "${pid}" ]]; then
+      kill "${pid}" 2>/dev/null || true
+      wait "${pid}" 2>/dev/null || true
+    fi
+  done
+  "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+}
+trap stop EXIT
+
+rm -rf "${work}"
+mkdir -p "${work}"
+
+pnpm --dir ui install --frozen-lockfile --silent
+pnpm --dir ui build
+test -f ui/dist/index.html
+cargo build --release --locked -p orrery-server
+pnpm --dir js/e2e install --frozen-lockfile --silent
+
+if [[ -z "${ORRERY_UI_E2E_CHROMIUM:-}" ]]; then
+  export PLAYWRIGHT_BROWSERS_PATH="${PWD}/target/ui-browser/browsers"
+  pnpm --dir js/e2e exec playwright-core install chromium-headless-shell
+fi
+for libs in target/ui-browser/libs/usr/lib/*-linux-gnu; do
+  if [[ -d "${libs}" ]]; then
+    export LD_LIBRARY_PATH="${PWD}/${libs}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+  fi
+done
+
+"${compose[@]}" up -d --wait
+
+orrery="${PWD}/target/release/orrery"
+"${orrery}" --role all --listen "127.0.0.1:${port}" \
+  --otlp-grpc-listen "127.0.0.1:${grpc_port}" >"${work}/orrery.log" 2>&1 &
+local_pid=$!
+
+wait_healthy() {
+  local url="$1" pid="$2" log="$3"
+  for _ in $(seq 1 300); do
+    if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
+      return 0
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  echo "orrery did not become healthy at ${url}; log follows:" >&2
+  cat "${log}" >&2
+  exit 1
+}
+wait_healthy "http://127.0.0.1:${port}" "${local_pid}" "${work}/orrery.log"
+
+json_field() {
+  python3 -c "import json, sys; print(json.load(sys.stdin)['$1'])"
+}
+workspace_id="$("${orrery}" admin create-workspace --name "ui-e2e-second" \
+  2>>"${work}/orrery-auth.log" | json_field id)"
+api_key="$("${orrery}" admin create-api-key --workspace "${workspace_id}" \
+  --name ui-e2e 2>>"${work}/orrery-auth.log" | json_field key)"
+"${orrery}" --role all --auth api-key --migrate false \
+  --listen "127.0.0.1:${auth_port}" \
+  --otlp-grpc-listen "127.0.0.1:${auth_grpc_port}" >>"${work}/orrery-auth.log" 2>&1 &
+auth_pid=$!
+wait_healthy "http://127.0.0.1:${auth_port}" "${auth_pid}" "${work}/orrery-auth.log"
+
+export ORRERY_UI_E2E_ENDPOINT="http://127.0.0.1:${port}"
+export ORRERY_UI_E2E_AUTH_ENDPOINT="http://127.0.0.1:${auth_port}"
+export ORRERY_UI_E2E_API_KEY="${api_key}"
+export ORRERY_UI_E2E_SHOTS="${ORRERY_UI_E2E_SHOTS:-${work}/shots}"
+
+cd js/e2e
+node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --import ./tests/clean-env.mjs \
+  --test --test-concurrency=1 "$@" tests/ui_browser.test.mjs
