@@ -3,6 +3,7 @@
 import json
 import os
 from collections.abc import Iterator
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -235,3 +236,81 @@ def test_a_stored_snapshot_narrows_to_what_a_sample_read() -> None:
     full = {"runs": {"a": 1, "b": 2}, "stats": 3, "old": 4}
     sampled = {"runs": {"b": 2}, "stats": 3}
     assert snapshot.narrowed(full, sampled) == sampled
+
+
+def proved_campaign(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Two cases of a comparison, whose stack calls only say that they happened."""
+    monkeypatch.setattr(corpus, "PROOFS", tmp_path)
+    monkeypatch.setattr(corpus, "real_labels", lambda _: ["a", "b"])
+    monkeypatch.setattr(corpus, "_case", lambda *_: {"case": {"directory": "run"}})
+    sent: list[str] = []
+
+    def resend(_: Any, __: str, label: str, ___: str) -> dict[str, Any]:
+        sent.append(label)
+        return {"label": label}
+
+    monkeypatch.setattr(corpus, "resend", resend)
+    return sent
+
+
+class Api:
+    def workspace(self, _: str) -> str:
+        return "workspace"
+
+
+class Pool:
+    """The executor without processes: the row is computed where it is submitted."""
+
+    def __init__(self, **_: Any) -> None:
+        pass
+
+    def __enter__(self) -> "Pool":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        pass
+
+    def submit(self, call: Any, *args: Any) -> Any:
+        done: Future[Any] = Future()
+        done.set_result(call(*args))
+        return done
+
+
+def test_a_proof_keeps_each_row_and_a_rerun_resends_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = proved_campaign(tmp_path, monkeypatch)
+    monkeypatch.setattr(corpus, "ProcessPoolExecutor", Pool)
+    row = {"label": "a", "same_bytes": True, "same_reads": True, "same_verdicts": True}
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t/proven.jsonl").write_text(json.dumps(row) + "\n")
+    monkeypatch.setattr(corpus, "proven", lambda *_: {**row, "label": "b"})
+    result = corpus.prove(Api(), "t", "head")  # type: ignore[arg-type]
+    assert sent == ["b"]
+    assert result["cases"] == result["same_reads"] == 2
+
+
+def test_a_case_that_cannot_be_read_is_written_down_and_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = proved_campaign(tmp_path, monkeypatch)
+    monkeypatch.setattr(corpus, "ProcessPoolExecutor", Pool)
+
+    def refused(*_: Any) -> dict[str, Any]:
+        raise ValueError("no such read")
+
+    monkeypatch.setattr(corpus, "proven", refused)
+    result = corpus.prove(Api(), "t", "head")  # type: ignore[arg-type]
+    assert result["not_read"] == ["a", "b"]
+    monkeypatch.setattr(
+        corpus,
+        "proven",
+        lambda _, __, row, ___: {
+            **row,
+            "same_bytes": True,
+            "same_reads": True,
+            "same_verdicts": None,
+        },
+    )
+    assert corpus.prove(Api(), "t", "head")["not_read"] == []  # type: ignore[arg-type]
+    assert sent == ["a", "b", "a", "b"]

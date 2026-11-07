@@ -19,7 +19,7 @@ import re
 import shutil
 import time
 from collections.abc import Iterable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from multiprocessing import get_context
 from pathlib import Path
@@ -291,30 +291,61 @@ def _plain(state: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in state.items() if key not in ("listed", "details_read")}
 
 
+def safe_proven(
+    tag: str, revision: str, sent: dict[str, Any], detail_limit: int | None = None
+) -> dict[str, Any]:
+    """A case that cannot be read is a row saying so: the others go on, and a rerun retries it."""
+    try:
+        return proven(tag, revision, sent, detail_limit)
+    except Exception as error:
+        return {"label": sent["label"], "error": f"{type(error).__name__}: {error}"}
+
+
 def prove(
     api: Orrery, tag: str, revision: str, parallel: int = 6, detail_limit: int | None = None
 ) -> dict[str, Any]:
-    """Every real case of a comparison, resent into this stack, against what it produced."""
+    """Every real case of a comparison, resent into this stack, against what it produced.
+
+    A case is whole on its own, so `proven.jsonl` keeps each row as it ends, and a rerun
+    resends only the rest, into whatever stack it finds.
+    """
     directory = PROOFS / tag
     directory.mkdir(parents=True, exist_ok=True)
+    kept = directory / "proven.jsonl"
+    rows: list[dict[str, Any]] = []
+    if kept.exists():
+        rows = [json.loads(line) for line in kept.read_text(encoding="utf-8").splitlines()]
+        rows = [row for row in rows if "error" not in row]
+    done = {row["label"] for row in rows}
     workspaces: dict[str, str] = {}
     with ProcessPoolExecutor(max_workers=parallel, mp_context=get_context("spawn")) as pool:
         futures = []
         for label in real_labels(tag):
+            if label in done:
+                continue
             run = _case(tag, label)["case"]["directory"]
             if run not in workspaces:
                 workspaces[run] = api.workspace("replay")
             sent = resend(api, tag, label, workspaces[run])
-            futures.append(pool.submit(proven, tag, revision, sent, detail_limit))
-        rows = [future.result() for future in futures]
+            futures.append(pool.submit(safe_proven, tag, revision, sent, detail_limit))
+        for future in as_completed(futures):
+            row = future.result()
+            with kept.open("a", encoding="utf-8") as log:
+                log.write(json.dumps(row) + "\n")
+            rows.append(row)
+    rows.sort(key=lambda row: str(row["label"]))
+    failed = [row for row in rows if "error" in row]
+    whole = [row for row in rows if "error" not in row]
     result = {
         "tag": tag,
         "revision": revision,
+        "detail_limit": detail_limit,
         "cases": len(rows),
-        "same_bytes": sum(row["same_bytes"] for row in rows),
-        "same_reads": sum(row["same_reads"] for row in rows),
-        "same_verdicts": sum(row["same_verdicts"] is True for row in rows),
-        "verdicts_not_compared": sum(row["same_verdicts"] is None for row in rows),
+        "not_read": [row["label"] for row in failed],
+        "same_bytes": sum(row["same_bytes"] for row in whole),
+        "same_reads": sum(row["same_reads"] for row in whole),
+        "same_verdicts": sum(row["same_verdicts"] is True for row in whole),
+        "verdicts_not_compared": sum(row["same_verdicts"] is None for row in whole),
         "rows": rows,
     }
     (directory / "proof.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")

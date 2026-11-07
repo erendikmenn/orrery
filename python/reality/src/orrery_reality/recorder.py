@@ -6,6 +6,7 @@ multipart framing included, is forwarded unchanged and kept as L0 evidence.
 """
 
 import base64
+import errno
 import gzip
 import hashlib
 import json
@@ -49,6 +50,7 @@ HOP_BY_HOP = {
     "upgrade",
 }
 CREDENTIALS = {"authorization", "cookie", "x-api-key"}
+BIND_TRIES = 8
 
 
 def free_port() -> int:
@@ -253,16 +255,28 @@ class _Server(ThreadingHTTPServer):
         self.client = client
 
 
+def bound(port: int | None, ledger: Ledger, client: httpx.Client) -> _Server:
+    """A server on this port, or on a free one: a client's source port can take it first."""
+    for _ in range(BIND_TRIES):
+        chosen = free_port() if port is None else port
+        check_port(chosen)
+        try:
+            return _Server(chosen, ledger, client)
+        except OSError as error:
+            if port is not None or error.errno != errno.EADDRINUSE:
+                raise
+    raise RuntimeError(f"no free port after {BIND_TRIES} tries")
+
+
 @contextmanager
 def recording(
     upstream: str, ledger_path: Path, scenario: str, workspace: str, port: int | None = None
 ) -> Iterator[tuple[str, Ledger]]:
     """Serve on a loopback port for the lifetime of one channel of one run."""
-    port = free_port() if port is None else port
-    check_port(port)
     ledger = Ledger(ledger_path, scenario, workspace)
     with httpx.Client(base_url=upstream, trust_env=False, timeout=60) as client:
-        server = _Server(port, ledger, client)
+        server = bound(port, ledger, client)
+        port = server.server_port
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

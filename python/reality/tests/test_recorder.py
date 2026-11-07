@@ -1,6 +1,7 @@
 """The exact bytes on the socket reach both orrery and the ledger, unchanged."""
 
 import base64
+import errno
 import gzip
 import hashlib
 import json
@@ -15,6 +16,7 @@ import pytest
 import zstandard
 
 from orrery_oracle.ledger import attempts, decode
+from orrery_reality import recorder
 from orrery_reality.recorder import Ledger, operations_of, protocol_of, recording
 
 
@@ -166,3 +168,36 @@ def test_gzip_is_removed_before_decoding() -> None:
         "POST", "/langsmith/runs/batch", "langsmith-batch", body, {"content-encoding": "gzip"}
     )
     assert operations[0].kind == "post"
+
+
+def test_a_port_taken_between_the_probe_and_the_bind_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    free = iter((49990, 49991))
+    monkeypatch.setattr(recorder, "free_port", lambda: next(free))
+    real_server = recorder._Server
+    tried: list[int] = []
+
+    def server(port: int, ledger: Any, client: Any) -> Any:
+        tried.append(port)
+        if len(tried) == 1:
+            raise OSError(errno.EADDRINUSE, "taken")
+        return real_server(0, ledger, client)
+
+    monkeypatch.setattr(recorder, "_Server", server)
+    ledger = Ledger(tmp_path / "l.jsonl", "s", "w")
+    with httpx.Client() as client:
+        recorder.bound(None, ledger, client).server_close()
+    assert tried == [49990, 49991]
+
+
+def test_a_port_that_was_asked_for_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def server(*_: Any) -> Any:
+        raise OSError(errno.EADDRINUSE, "taken")
+
+    monkeypatch.setattr(recorder, "_Server", server)
+    ledger = Ledger(tmp_path / "l.jsonl", "s", "w")
+    with httpx.Client() as client, pytest.raises(OSError, match="taken"):
+        recorder.bound(49990, ledger, client)
