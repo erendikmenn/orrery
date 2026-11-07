@@ -206,8 +206,8 @@ case lists derive from `api/openapi.yaml`, `docs/contracts/langsmith-compat.md`
 and `security/judge_injection/`, and assertions also live in `stack.py`,
 `contracts.py` and `conftest.py`. A contract edit therefore changes case IDs
 without changing a digest. `report` cannot see that; only `verify-discovery`
-below does, and it is not part of `just check` or CI. That gap is accepted for
-now: rerun discovery after a contract edit.
+below does. `scripts/merge-gate.sh` runs it on every merge result; it is not part
+of `just check` or CI, so between merges rerun discovery after a contract edit.
 The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
 and two existing annotation tests gain mappings for their new assertions.
 Four new tests remain unmapped: credential snapshot consistency, zero core-dump
