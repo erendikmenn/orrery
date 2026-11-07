@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import random
 import re
@@ -82,8 +83,35 @@ def check_urls(env: Mapping[str, str], ports: list[int]) -> None:
             raise GuardError(f"{name} must use 127.0.0.1 and its selected campaign port")
 
 
+def bind_as_a_server(port: int) -> socket.socket:
+    """Bind `port` the way orrery and a Docker publish do; raise OSError for a listener.
+
+    SO_REUSEADDR passes the TIME-WAIT sockets of connections a finished server accepted,
+    which fail a plain bind for 60 s and block neither of those binds. A number that is
+    fixed before the run starts has to pass this, not the plain bind.
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Wildcard detects listeners on any IPv4 interface, not only loopback.
+        probe.bind(("0.0.0.0", port))
+        # BSD stacks let that bind sit beside a 127.0.0.1 listener, so ask for the listener too.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+            client.settimeout(1)
+            if client.connect_ex(("127.0.0.1", port)) == 0:
+                raise OSError(errno.EADDRINUSE, "port has a listener")
+    except OSError:
+        probe.close()
+        raise
+    return probe
+
+
 def allocate_ports(env: Mapping[str, str]) -> list[int]:
-    """Hold all probes until every port is checked; allocation is still advisory."""
+    """Hold all probes until every port is checked; allocation is still advisory.
+
+    A port the guard picks itself keeps the plain bind: it can take another number, and
+    that bind excludes a second guard's pick. A required port has only its one number.
+    """
     assigned = env.get("COMPOSE_PROJECT_NAME") == "orrery-w5"
     explicit = {
         name: parse_port(env[name], name, assigned=assigned)
@@ -109,16 +137,18 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
                     if requested:
                         raise GuardError("required campaign ports must be distinct")
                     continue
-                probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 try:
-                    # Wildcard detects listeners on any IPv4 interface, not only loopback.
-                    probe.bind(("0.0.0.0", port))
+                    if requested:
+                        stack.enter_context(bind_as_a_server(port))
+                    else:
+                        probe = stack.enter_context(
+                            socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                        )
+                        probe.bind(("0.0.0.0", port))
                 except OSError:
-                    probe.close()
                     if requested:
                         raise GuardError(f"{name} is unavailable") from None
                     continue
-                stack.enter_context(probe)
                 selected.append(port)
                 break
             else:
@@ -126,9 +156,8 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
         for port in extra_ports:
             if port in selected:
                 raise GuardError("required campaign ports must be distinct")
-            probe = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
             try:
-                probe.bind(("0.0.0.0", port))
+                stack.enter_context(bind_as_a_server(port))
             except OSError:
                 raise GuardError("an additional required campaign port is unavailable") from None
             selected.append(port)
@@ -139,20 +168,15 @@ def allocate_ports(env: Mapping[str, str]) -> list[int]:
 def check_released(env: Mapping[str, str]) -> None:
     """Refuse a port that a process still holds after a stack's teardown.
 
-    SO_REUSEADDR binds the way a Docker publish does. A listener still refuses it,
-    while the TIME-WAIT sockets of connections the stack accepted do not, though they
-    fail the plain bind of a preflight for 60 s. Free disk says nothing about a
-    teardown, so the next preflight is what checks it.
+    Free disk says nothing about a teardown, so the next preflight is what checks it.
     """
     assigned = env.get("COMPOSE_PROJECT_NAME") == "orrery-w5"
     for name in PORT_VARIABLES:
         port = parse_port(env.get(name, ""), name, assigned=assigned)
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                probe.bind(("0.0.0.0", port))
-            except OSError:
-                raise GuardError(f"{name} is unavailable") from None
+        try:
+            bind_as_a_server(port).close()
+        except OSError:
+            raise GuardError(f"{name} is unavailable") from None
 
 
 def main(arguments: list[str]) -> int:

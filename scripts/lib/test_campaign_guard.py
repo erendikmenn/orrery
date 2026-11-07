@@ -83,14 +83,19 @@ class CampaignGuardTests(unittest.TestCase):
                 guard.allocate_ports({"ORRERY_HTTP_PORT": str(selected)})
             with self.assertRaisesRegex(guard.GuardError, "unavailable"):
                 guard.allocate_ports({"ORRERY_CAMPAIGN_REQUIRED_PORTS": str(selected)})
+        with socket.socket() as wildcard:
+            wildcard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            wildcard.bind(("0.0.0.0", selected))
+            wildcard.listen()
+            with self.assertRaisesRegex(guard.GuardError, "unavailable"):
+                guard.allocate_ports({"ORRERY_HTTP_PORT": str(selected)})
 
     def stack_ports(self) -> dict[str, str]:
         ports = guard.allocate_ports({})
         return dict(zip(guard.PORT_VARIABLES, map(str, ports), strict=True))
 
-    def test_released_accepts_time_wait_of_accepted_connections(self) -> None:
-        env = self.stack_ports()
-        port = int(env["ORRERY_HTTP_PORT"])
+    def leave_time_wait(self, port: int) -> None:
+        """A finished server's trace on `port`; the plain bind must fail on it."""
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))
@@ -100,9 +105,35 @@ class CampaignGuardTests(unittest.TestCase):
             accepted.close()  # The closing side keeps the TIME-WAIT socket, on `port`.
             self.assertEqual(client.recv(1), b"")
             client.close()
-        with self.assertRaisesRegex(guard.GuardError, "unavailable"):
-            guard.allocate_ports(env)
+        with socket.socket() as plain, self.assertRaisesRegex(OSError, "in use"):
+            plain.bind(("0.0.0.0", port))
+
+    def test_released_accepts_time_wait_of_accepted_connections(self) -> None:
+        env = self.stack_ports()
+        self.leave_time_wait(int(env["ORRERY_HTTP_PORT"]))
         guard.check_released(env)
+
+    def test_a_rerun_passes_over_the_time_wait_on_its_required_ports(self) -> None:
+        env = self.stack_ports()
+        self.leave_time_wait(int(env["ORRERY_HTTP_PORT"]))
+        self.assertEqual(
+            guard.allocate_ports(env), [int(env[name]) for name in guard.PORT_VARIABLES]
+        )
+        extra = guard.allocate_ports({})[0]
+        self.leave_time_wait(extra)
+        guard.allocate_ports({"ORRERY_CAMPAIGN_REQUIRED_PORTS": str(extra)})
+
+    def test_a_listener_is_refused_where_the_bind_alone_would_pass_it(self) -> None:
+        # A BSD stack lets the wildcard bind sit beside a 127.0.0.1 listener; Linux cannot.
+        env = self.stack_ports()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", int(env["ORRERY_S3_PORT"])))
+            listener.listen()
+            with patch("socket.socket.bind"):
+                with self.assertRaisesRegex(guard.GuardError, "ORRERY_S3_PORT is unavailable"):
+                    guard.allocate_ports(env)
+                with self.assertRaisesRegex(guard.GuardError, "ORRERY_S3_PORT is unavailable"):
+                    guard.check_released(env)
 
     def test_released_refuses_a_live_listener(self) -> None:
         env = self.stack_ports()
