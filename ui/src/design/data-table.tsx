@@ -1,0 +1,213 @@
+// Divs with table roles, not <table>: rows sit at absolute positions, and in Chromium
+// <tr> elements laid out that way cost 52 ms of style work per frame of fast scrolling,
+// against 4 ms for these. docs/ui.md section 2.5.
+// oxlint-disable jsx-a11y/prefer-tag-over-role
+import { type RowData, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef } from "react";
+
+import { rowSurface } from "./row-surface.ts";
+
+const ROW_HEIGHT = 44;
+const OVERSCAN = 10;
+/** How many rows before the end the next page is asked for. */
+const LOAD_AHEAD = 15;
+
+const features = tableFeatures({});
+
+export type DataColumn<Row> = {
+  id: string;
+  header: string;
+  /** Numbers are right aligned, as the column head above them. */
+  align?: "right";
+  /** Present on a column the server can sort by. */
+  sortField?: string;
+  cell: (row: Row) => ReactNode;
+};
+
+export type TableSort = { field: string; direction: "asc" | "desc" };
+
+export type DataTableProps<Row> = {
+  /** The accessible name of the table. */
+  label: string;
+  columns: DataColumn<Row>[];
+  data: Row[];
+  getRowId: (row: Row) => string;
+  /** The value of grid-template-columns. */
+  template: string;
+  /** Below this width the table scrolls inside its wrapper, never the page. */
+  minWidth: number;
+  sort?: TableSort;
+  onSort?: (field: string) => void;
+  selectedRowId?: string;
+  /** Whether a row's own text is in accent. */
+  rowHasAttention?: (row: Row) => boolean;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
+};
+
+const ARIA_SORT = { asc: "ascending", desc: "descending" } as const;
+
+function HeaderCell<Row>({
+  column,
+  sort,
+  onSort,
+}: {
+  column: DataColumn<Row>;
+  sort: TableSort | undefined;
+  onSort: ((field: string) => void) | undefined;
+}) {
+  const { sortField, header, align } = column;
+  const sorted = sortField !== undefined && sort?.field === sortField;
+  const alignment = align === "right" ? "text-right" : "text-left";
+  return (
+    <div
+      role="columnheader"
+      aria-sort={sorted && sort ? ARIA_SORT[sort.direction] : undefined}
+      className={alignment}
+    >
+      {sortField !== undefined && onSort ? (
+        <button
+          type="button"
+          onClick={() => onSort(sortField)}
+          className={`min-h-11 w-full rounded-md hover:text-ink ${alignment} ${sorted ? "font-medium text-ink" : ""}`}
+        >
+          {header}
+          {sorted ? (
+            <span aria-hidden="true">{sort?.direction === "asc" ? " up" : " down"}</span>
+          ) : null}
+        </button>
+      ) : (
+        <span className="flex min-h-11 items-center">{header}</span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A table on TanStack Table and Virtual: only the rows in view exist, at a fixed height,
+ * so the cost of scrolling does not depend on how many rows are loaded. A cell that opens
+ * something holds a real link: see ROW_LINK.
+ */
+export function DataTable<Row extends RowData>({
+  label,
+  columns,
+  data,
+  getRowId,
+  template,
+  minWidth,
+  sort,
+  onSort,
+  selectedRowId,
+  rowHasAttention,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
+}: DataTableProps<Row>) {
+  const tableColumns = useMemo(() => {
+    const helper = createColumnHelper<typeof features, Row>();
+    return helper.columns(
+      columns.map((column) =>
+        helper.display({
+          id: column.id,
+          header: column.header,
+          cell: ({ row }) => column.cell(row.original),
+        }),
+      ),
+    );
+  }, [columns]);
+
+  const table = useTable({
+    features,
+    columns: tableColumns,
+    data,
+    getRowId: (row) => getRowId(row),
+  });
+  const rows = table.getRowModel().rows;
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line react/incompatible-library -- no React Compiler in this build
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    getItemKey: (index) => rows[index]?.id ?? index,
+    overscan: OVERSCAN,
+  });
+  const visible = virtualizer.getVirtualItems();
+  const lastVisible = visible.at(-1)?.index ?? -1;
+
+  useEffect(() => {
+    if (hasMore && !loadingMore && lastVisible >= rows.length - LOAD_AHEAD) {
+      onLoadMore?.();
+    }
+  }, [hasMore, loadingMore, lastVisible, rows.length, onLoadMore]);
+
+  const gridStyle = { "--table-grid": template, minWidth } as CSSProperties;
+
+  return (
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-2 pb-6">
+      <div
+        role="table"
+        aria-label={label}
+        aria-rowcount={hasMore ? -1 : rows.length + 1}
+        style={gridStyle}
+      >
+        <div role="rowgroup" className="sticky top-0 z-10 bg-bg text-label text-muted">
+          <div
+            role="row"
+            aria-rowindex={1}
+            className="grid items-center gap-3 px-3 [grid-template-columns:var(--table-grid)]"
+          >
+            {columns.map((column) => (
+              <HeaderCell key={column.id} column={column} sort={sort} onSort={onSort} />
+            ))}
+          </div>
+        </div>
+        <div role="rowgroup" className="relative" style={{ height: virtualizer.getTotalSize() }}>
+          {visible.map((item) => {
+            const row = rows[item.index];
+            if (!row) {
+              return null;
+            }
+            const surface = rowSurface({
+              selected: row.id === selectedRowId,
+              attention: rowHasAttention?.(row.original),
+            });
+            return (
+              <div
+                key={row.id}
+                role="row"
+                aria-rowindex={item.index + 2}
+                aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
+                style={{ transform: `translateY(${item.start}px)` }}
+                className={`absolute top-0 left-0 grid h-11 w-full items-center gap-3 rounded-md px-3 [grid-template-columns:var(--table-grid)] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-accent ${surface}`}
+              >
+                {row.getAllCells().map((cell, index) => (
+                  <div
+                    key={cell.id}
+                    role="cell"
+                    className={`min-w-0 truncate ${columns[index]?.align === "right" ? "text-right" : ""}`}
+                  >
+                    <table.FlexRender cell={cell} />
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {hasMore ? (
+        <p className="px-3 py-2 text-muted">{loadingMore ? "Loading more ..." : "More below"}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A link that opens a row: real, so it can open in a new tab, and stretched over the
+ * whole row, whose focus ring stands for it.
+ */
+export const ROW_LINK =
+  "font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none";
