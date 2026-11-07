@@ -68,6 +68,8 @@ lint() {
   uv run --directory python --locked python -m tools.registry report
   step "deps: license policy (ADR 0009, ADR 0011, ADR 0020)"
   uv run --directory python --locked python tools/check_licenses.py ..
+  step "deps: reviewed lab exclusions (ADR 0020)"
+  uv run --directory python --locked python tools/check_lab_exclusions.py ..
   step "deps: RustSec/bans and OSV lockfile gates; pnpm advisory reports"
   uv run --directory python --locked python tools/audit_dependencies.py
 }
