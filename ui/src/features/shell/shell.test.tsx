@@ -446,7 +446,7 @@ describe("signing in", () => {
     fireEvent.change(await screen.findByLabelText("API key"), { target: { value: "orr_bad" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(await screen.findByText("That key was refused.")).toBeDefined();
+    expect((await screen.findByRole("alert")).textContent).toBe("That key was refused.");
     expect(storedApiKey()).toBeNull();
   });
 

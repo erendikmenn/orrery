@@ -243,6 +243,23 @@ describe("the count", () => {
     expect(screen.getByText(/loaded/).textContent).toBe("2 loaded");
   });
 
+  it("tells a screen reader how many rows a search found, from a region already there", async () => {
+    renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).search ? page([]) : page([run()]))),
+    );
+    await table();
+    const region = screen.getByText(/loaded/);
+    expect(region.tagName).toBe("OUTPUT");
+    expect(region.textContent).toBe("1 loaded");
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "nothing" } });
+
+    await screen.findByText("Nothing matches these filters");
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe("0 loaded");
+  });
+
   it("says when there is more", async () => {
     const hold = new Promise<never>(() => {});
     renderApp(
@@ -521,8 +538,14 @@ describe("the view, sort and range", () => {
     fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-01T10:00" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
 
-    expect(await screen.findByText("From must be before To.")).toBeDefined();
+    const refusal = await screen.findByRole("alert");
+    expect(refusal.textContent).toBe("From must be before To.");
     expect(queries(api)).toHaveLength(before);
+    for (const label of ["From", "To"]) {
+      const input = screen.getByLabelText(label);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(input.getAttribute("aria-describedby")).toBe(refusal.id);
+    }
   });
 });
 
@@ -621,7 +644,7 @@ describe("loading", () => {
     );
 
     await screen.findByRole("navigation", { name: "Main" });
-    expect(await screen.findByRole("status")).toBeDefined();
+    expect(await screen.findByText("Loading ...")).toBeDefined();
 
     finish(page([run()]));
     expect(await table()).toBeDefined();

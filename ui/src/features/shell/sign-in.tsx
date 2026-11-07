@@ -82,7 +82,7 @@ export function SignInPage() {
           />
         </label>
         {refused ? (
-          <p id="sign-in-error" className="font-medium text-accent">
+          <p id="sign-in-error" role="alert" className="font-medium text-accent">
             That key was refused.
           </p>
         ) : null}

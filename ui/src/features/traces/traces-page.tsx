@@ -317,12 +317,15 @@ export function TracesPage() {
         <SearchBox value={search.q} onSearch={onSearch} />
       </PageHeader>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 text-muted">
-        {runs.isSuccess || hasRows ? (
-          <span>
-            <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
-            {runs.hasNextPage ? ", more to load" : ""}
-          </span>
-        ) : null}
+        {/* Always there: a live region only speaks when text changes inside it. */}
+        <output>
+          {runs.isSuccess || hasRows ? (
+            <>
+              <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
+              {runs.hasNextPage ? ", more to load" : ""}
+            </>
+          ) : null}
+        </output>
         <Button
           aria-pressed={search.errors === true}
           onClick={() =>

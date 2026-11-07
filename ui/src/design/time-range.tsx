@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 
 import { Button } from "./button.tsx";
 
@@ -51,6 +51,10 @@ function CustomRange({
   onChange: (value: TimeRangeValue) => void;
 }) {
   const [refused, setRefused] = useState(false);
+  const refusalId = useId();
+  const invalid = refused
+    ? ({ "aria-invalid": true, "aria-describedby": refusalId } as const)
+    : undefined;
 
   const apply = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -74,6 +78,7 @@ function CustomRange({
           required
           defaultValue={toLocalInput(value.from)}
           className={FIELD}
+          {...invalid}
         />
       </label>
       <label className="flex flex-col gap-1 text-label text-muted">
@@ -84,12 +89,17 @@ function CustomRange({
           required
           defaultValue={toLocalInput(value.to)}
           className={FIELD}
+          {...invalid}
         />
       </label>
       <Button strong type="submit">
         Apply range
       </Button>
-      {refused ? <p className="font-medium text-accent">From must be before To.</p> : null}
+      {refused ? (
+        <p id={refusalId} role="alert" className="font-medium text-accent">
+          From must be before To.
+        </p>
+      ) : null}
     </form>
   );
 }
