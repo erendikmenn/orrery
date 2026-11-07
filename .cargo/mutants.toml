@@ -42,4 +42,6 @@ exclude_re = [
   'crates/orrery-core/src/trace\.rs:447:21: replace match guard full_paths with true in flatten',
   # equivalent: the comparison only picks the bound for a sum that does not fit an i64, and zero always fits, so nanos is never 0 where the answer is used and < and <= pick the same bound.
   'crates/orrery-storage/src/ch/rollup\.rs:189:61: replace < with <= in usd',
+  # equivalent: the body is Poll::Ready(Ok(())), and Poll::from is std's From<T> for Poll<T>, which is defined as Poll::Ready(t), so the mutant builds the very same value.
+  'crates/orrery-llm/src/connector\.rs:143:9: replace <impl tower_service::Service<Uri> for SafeConnector>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)',
 ]
