@@ -191,7 +191,9 @@ particular.
 - Everything is keyboard reachable, with a visible focus ring: 2 px solid `accent`,
   offset -2 px, on `:focus-visible`.
 - Rows that open something are real links, so they can open in a new tab and are
-  shareable. Toggles use `aria-pressed`.
+  shareable. The other values of a row sit above its link, so a tooltip shows and text
+  can be selected, and a click on one still opens the row unless it ended a selection.
+  Toggles use `aria-pressed`.
 - What changes without focus moving reaches a screen reader: errors use `role=alert`,
   and a list's count sits in a live region that is always on the page.
 - A pressed toggle shows it with a fill and an underline, never colour alone. Errors

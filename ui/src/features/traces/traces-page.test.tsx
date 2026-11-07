@@ -179,6 +179,22 @@ describe("a row", () => {
     expect(link.getAttribute("href")).toBe(`/w/${WORKSPACE_ID}/traces/${item.trace_id}`);
   });
 
+  it("opens from a click on its time, which is not the link", async () => {
+    const item = run();
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+    const time = (await table()).querySelector("time") as HTMLElement;
+
+    expect(time.getAttribute("title")).toBe(item.start_time);
+    fireEvent.click(time);
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/traces/${item.trace_id}`),
+    );
+  });
+
   it("reads unnamed when the name has not arrived", async () => {
     renderApp(
       TRACES,

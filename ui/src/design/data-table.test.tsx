@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { giveElementsASize } from "../test/layout.ts";
-import { DataTable, type DataColumn } from "./data-table.tsx";
+import { DataTable, type DataColumn, ROW_LINK } from "./data-table.tsx";
 import { rowSurface } from "./row-surface.ts";
 
 type Item = { id: string; name: string; tokens: number };
@@ -141,6 +141,75 @@ describe("in a short window", () => {
 
     expect(scroller.className).toContain("min-h-64");
     expect(scroller.className).not.toContain("min-h-0");
+  });
+});
+
+describe("a row that opens something", () => {
+  const onOpen = vi.fn<(event: MouseEvent) => void>();
+  const LINKED: DataColumn<Item>[] = [
+    {
+      id: "name",
+      header: "Name",
+      opensRow: true,
+      cell: (item) => (
+        <a
+          href="#open"
+          className={ROW_LINK}
+          onClick={(event) => {
+            event.preventDefault();
+            onOpen(event.nativeEvent);
+          }}
+        >
+          {item.name}
+        </a>
+      ),
+    },
+    { id: "tokens", header: "Tokens", cell: (item) => <time title="exact">{item.tokens}</time> },
+  ];
+
+  beforeEach(() => onOpen.mockClear());
+  afterEach(() => vi.restoreAllMocks());
+
+  it("lifts other values above the stretched link, for their tooltip and selection", () => {
+    renderTable(items(1), { columns: LINKED });
+
+    expect(screen.getByTitle("exact").parentElement?.className).toContain("z-1");
+    const link = screen.getByRole("link", { name: "Item 0" });
+    expect(link.parentElement?.className).not.toContain("relative");
+  });
+
+  it("still opens from a click on a value, with its modifier keys", () => {
+    renderTable(items(1), { columns: LINKED });
+
+    fireEvent.click(screen.getByTitle("exact"), { ctrlKey: true });
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen.mock.calls[0]?.[0].ctrlKey).toBe(true);
+  });
+
+  it("opens once from a click on the link", () => {
+    renderTable(items(1), { columns: LINKED });
+
+    fireEvent.click(screen.getByRole("link", { name: "Item 0" }));
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not open when the click ends a text selection", () => {
+    vi.spyOn(window, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
+    renderTable(items(1), { columns: LINKED });
+
+    fireEvent.click(screen.getByTitle("exact"));
+
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("does nothing in a row without a link", () => {
+    renderTable(items(1));
+
+    fireEvent.click(screen.getByRole("cell", { name: "Item 0" }));
+
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });
 

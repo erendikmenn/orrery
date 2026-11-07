@@ -4,7 +4,15 @@
 // oxlint-disable jsx-a11y/prefer-tag-over-role
 import { type RowData, createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, type ReactNode, type Ref, useEffect, useMemo, useRef } from "react";
+import {
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { rowSurface } from "./row-surface.ts";
 
@@ -22,6 +30,8 @@ export type DataColumn<Row> = {
   align?: "right";
   /** Present on a column the server can sort by. */
   sortField?: string;
+  /** This column holds the row's ROW_LINK. */
+  opensRow?: true;
   cell: (row: Row) => ReactNode;
 };
 
@@ -87,6 +97,18 @@ function HeaderCell<Row>({
       )}
     </div>
   );
+}
+
+/**
+ * Values sit above the stretched link, so a tooltip shows and text can be selected. A
+ * click on one still opens the row, unless it ended a selection. A keyboard has the link.
+ */
+function openRowFromValue(event: MouseEvent<HTMLDivElement>): void {
+  const link = event.currentTarget.querySelector("a");
+  const onLink = event.target instanceof Element && event.target.closest("a") !== null;
+  if (link && !onLink && window.getSelection()?.isCollapsed !== false) {
+    link.dispatchEvent(new window.MouseEvent("click", event.nativeEvent));
+  }
 }
 
 /**
@@ -202,9 +224,11 @@ export function DataTable<Row extends RowData>({
               attention: rowHasAttention?.(row.original),
             });
             return (
+              // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- the row's link is what a keyboard uses
               <div
                 key={row.id}
                 role="row"
+                onClick={openRowFromValue}
                 aria-rowindex={item.index + 2}
                 aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
                 style={{ transform: `translateY(${item.start}px)` }}
@@ -216,7 +240,13 @@ export function DataTable<Row extends RowData>({
                     role="cell"
                     className={`min-w-0 truncate ${columns[index]?.align === "right" ? "text-right" : ""}`}
                   >
-                    <table.FlexRender cell={cell} />
+                    {columns[index]?.opensRow ? (
+                      <table.FlexRender cell={cell} />
+                    ) : (
+                      <span className="relative z-1">
+                        <table.FlexRender cell={cell} />
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>
@@ -233,7 +263,7 @@ export function DataTable<Row extends RowData>({
 
 /**
  * A link that opens a row: real, so it can open in a new tab, and stretched over the
- * whole row, whose focus ring stands for it.
+ * whole row, whose focus ring stands for it. Its column sets `opensRow`.
  */
 export const ROW_LINK =
   "font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none";

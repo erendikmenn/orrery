@@ -62,6 +62,7 @@ function columnsFor(workspaceId: string, runsView: boolean): DataColumn<TraceRow
       id: "name",
       header: runsView ? "Run" : "Trace",
       sortField: "name",
+      opensRow: true,
       cell: (row) => (
         <Link
           to="/w/$workspaceId/traces/$traceId"
