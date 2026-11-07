@@ -944,3 +944,136 @@ async fn a_rootless_turn_belongs_to_its_heads_project_and_answers_a_search_by_it
     );
     db.drop().await;
 }
+
+/// Every turn of `thread` in `project()`, walked `limit` at a time.
+async fn walk_turns(db: &TestDb, scope: WorkspaceScope, thread: &str, limit: u32) -> Vec<RunId> {
+    let mut seen = Vec::new();
+    let mut query = ThreadTurnsQuery {
+        limit,
+        ..ThreadTurnsQuery::default()
+    };
+    loop {
+        let detail = db
+            .storage
+            .get_thread(&scope, project(), thread, &query, at(100))
+            .await
+            .unwrap()
+            .unwrap();
+        seen.extend(detail.turns.iter().map(|t| t.id));
+        match detail.next_cursor {
+            Some(cursor) => query.cursor = Some(cursor),
+            None => return seen,
+        }
+    }
+}
+
+fn run_id(text: &str) -> RunId {
+    RunId::from_uuid(text.parse().unwrap())
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn turns_that_start_together_page_in_byte_order() {
+    // ClickHouse's `UUID` comparison reads the low half first, so each pair
+    // below sorts one way as bytes and the other way there.
+    let db = TestDb::new().await;
+    let scope = scope();
+    let first = run_id("00000000-0000-7000-8000-000000000009");
+    let second = run_id("00000001-0000-7000-8000-000000000001");
+    let third = run_id("00000002-0000-7000-8000-000000000000");
+    let root = |run: RunId, start: i64, thread: &str, fields: RunFields| {
+        span(
+            scope,
+            TraceId::from_uuid(Uuid::now_v7()),
+            run,
+            None,
+            start,
+            Some(thread),
+            fields,
+        )
+    };
+    let head = |run: RunId, start: i64, thread: &str| {
+        span(
+            scope,
+            TraceId::from_uuid(Uuid::now_v7()),
+            run,
+            Some(RunId::new_v7()),
+            start,
+            Some(thread),
+            RunFields::default(),
+        )
+    };
+    let said = |text: &str| RunFields {
+        inputs: Some(Payload::inline(format!("\"in {text}\""))),
+        outputs: Some(Payload::inline(format!("\"out {text}\""))),
+        ..RunFields::default()
+    };
+    store(
+        &db,
+        scope,
+        vec![
+            root(first, 10, "roots", said("first")),
+            root(second, 10, "roots", said("second")),
+            root(third, 10, "roots", said("third")),
+            // Each kind of turn on either side of the other.
+            root(
+                run_id("00000000-0000-7000-8000-00000000000a"),
+                20,
+                "root first",
+                said("r"),
+            ),
+            head(
+                run_id("00000001-0000-7000-8000-000000000002"),
+                20,
+                "root first",
+            ),
+            head(
+                run_id("00000000-0000-7000-8000-00000000000b"),
+                30,
+                "head first",
+            ),
+            root(
+                run_id("00000001-0000-7000-8000-000000000003"),
+                30,
+                "head first",
+                said("r"),
+            ),
+        ],
+    )
+    .await;
+    for limit in [1, 2, 3] {
+        assert_eq!(
+            walk_turns(&db, scope, "roots", limit).await,
+            [first, second, third],
+            "limit {limit}"
+        );
+    }
+    for thread in ["root first", "head first"] {
+        let mut whole = walk_turns(&db, scope, thread, 50).await;
+        assert_eq!(walk_turns(&db, scope, thread, 1).await, whole);
+        whole.sort_unstable();
+        assert_eq!(walk_turns(&db, scope, thread, 1).await, whole);
+    }
+    // A thread's first and last turn follow the same order.
+    let detail = db
+        .storage
+        .get_thread(
+            &scope,
+            project(),
+            "roots",
+            &ThreadTurnsQuery::default(),
+            at(100),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        detail.thread.first_inputs_preview.as_deref(),
+        Some("\"in first\"")
+    );
+    assert_eq!(
+        detail.thread.last_outputs_preview.as_deref(),
+        Some("\"out third\"")
+    );
+    db.drop().await;
+}

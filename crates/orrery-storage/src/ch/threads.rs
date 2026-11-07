@@ -28,7 +28,9 @@ use crate::storage::RunLocation;
 const THREADS_CURSOR: &str = "threads1";
 const TURNS_CURSOR: &str = "turns1";
 
-/// The aggregate of a thread's turns.
+/// The aggregate of a thread's turns. Turns sort by start time, then run id
+/// in byte order, which is `UUIDToNum`: ClickHouse's own `UUID` comparison
+/// does not follow it, and turns of both kinds merge in Rust.
 /// The thread id is selected as `thread`: a `thread_id` alias would
 /// replace the column in the `WHERE` clause too (ClickHouse resolves
 /// aliases there), turning `isNotNull(thread_id)` into a tautology.
@@ -39,8 +41,8 @@ const THREAD_AGGREGATES: &str = "assumeNotNull(thread_id) AS thread, \
     count() AS turn_count, countIf(status = 'error') AS error_count, \
     min(start_time) AS first_start_time, max(start_time) AS last_start_time, \
     max(end_time) AS last_end_time, \
-    argMin(run_id, (start_time, run_id)) AS first_run, \
-    argMax(run_id, (start_time, run_id)) AS last_run, \
+    argMin(run_id, (start_time, UUIDToNum(run_id))) AS first_run, \
+    argMax(run_id, (start_time, UUIDToNum(run_id))) AS last_run, \
     groupArray(toString(run_id)) AS turn_runs, groupArray(toString(trace_id)) AS turn_traces, \
     groupArray(toUnixTimestamp64Micro(start_time)) AS turn_starts";
 
@@ -695,12 +697,14 @@ impl ClickHouseStorage {
         if let Some(position) = &position {
             let start = params.time(Timestamp::from_micros(position.start_time));
             let run = params.bind("UUID", Value::Text(position.run_id.to_string()));
-            conditions.push(format!("(start_time, run_id) > ({start}, {run})"));
+            conditions.push(format!(
+                "(start_time, UUIDToNum(run_id)) > ({start}, UUIDToNum({run}))"
+            ));
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit) + 1));
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE {} ORDER BY start_time ASC, run_id ASC LIMIT {limit}",
+             WHERE {} ORDER BY start_time ASC, UUIDToNum(run_id) ASC LIMIT {limit}",
             conditions.join(" AND ")
         );
         let rows = params
