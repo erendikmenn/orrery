@@ -35,6 +35,32 @@ const lastQuery = (api: ReturnType<typeof renderApp>["api"]) => queries(api).at(
 
 const table = () => screen.findByRole("table", { name: "Traces" });
 
+/** Serves `pages` pages of 50 runs, by cursor. */
+const paged = (pages: number): NonNullable<FakeRoutes["POST /runs/query"]> => {
+  const items = Array.from({ length: pages }, () => Array.from({ length: 50 }, () => run()));
+  return (request) => {
+    const at = Number((request.body as RunQuery).cursor ?? 0);
+    return page(items[at] ?? [], at + 1 < pages ? String(at + 1) : null);
+  };
+};
+
+const scrollToEnd = async () => {
+  const scroller = (await table()).parentElement as HTMLElement;
+  act(() => {
+    scroller.scrollTop = 44 * 45;
+    fireEvent.scroll(scroller);
+  });
+};
+
+/** Fake time that still creeps forward, so `findBy` and `waitFor` keep working. */
+const useTheClock = () =>
+  vi.useFakeTimers({
+    shouldAdvanceTime: true,
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
+
+const pollTick = () => act(() => vi.advanceTimersByTimeAsync(5000));
+
 let removeSize = () => {};
 
 beforeEach(() => {
@@ -587,24 +613,63 @@ describe("errors", () => {
   });
 });
 
+describe("polling", () => {
+  beforeEach(() => useTheClock());
+  afterEach(() => vi.useRealTimers());
+
+  it("shows a new run at the next tick", async () => {
+    const first = run();
+    const second = run();
+    let items = [first];
+    renderApp(
+      TRACES,
+      routes(() => page(items)),
+    );
+    await table();
+    expect(screen.queryByRole("link", { name: second.name ?? "" })).toBeNull();
+
+    items = [second, first];
+    await pollTick();
+
+    expect(await screen.findByRole("link", { name: second.name ?? "" })).toBeDefined();
+  });
+
+  it("does not poll a custom range, which cannot gain new runs", async () => {
+    const { api } = renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    await pollTick();
+    await pollTick();
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("stops once a second page is in, and Refresh starts it again", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    const loaded = queries(api).length;
+
+    await pollTick();
+    await pollTick();
+    expect(queries(api)).toHaveLength(loaded);
+
+    fireEvent.click(refresh);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull());
+    const refreshed = queries(api).length;
+
+    await pollTick();
+
+    expect(queries(api).length).toBeGreaterThan(refreshed);
+    expect(lastQuery(api)?.cursor).toBeNull();
+  });
+});
+
 describe("large data", () => {
-  /** Serves `pages` pages of 50 runs, by cursor. */
-  const paged = (pages: number): NonNullable<FakeRoutes["POST /runs/query"]> => {
-    const items = Array.from({ length: pages }, () => Array.from({ length: 50 }, () => run()));
-    return (request) => {
-      const at = Number((request.body as RunQuery).cursor ?? 0);
-      return page(items[at] ?? [], at + 1 < pages ? String(at + 1) : null);
-    };
-  };
-
-  const scrollToEnd = async () => {
-    const scroller = (await table()).parentElement as HTMLElement;
-    act(() => {
-      scroller.scrollTop = 44 * 45;
-      fireEvent.scroll(scroller);
-    });
-  };
-
   it("keeps one page in the query window, and loads more on scroll", async () => {
     const { api } = renderApp(TRACES, routes(paged(3)));
 
