@@ -1328,6 +1328,85 @@ async fn the_upgrade_ends_running_backfills_of_targets_already_deleted() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn the_upgrade_stamps_experiments_running_when_their_dataset_was_deleted() {
+    let db = TestDb::migrated_to(25).await;
+    let workspace = db.workspace().await;
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO datasets (workspace_id, name) VALUES ($1, 'd') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dataset_versions (dataset_id, workspace_id, version) VALUES ($1, $2, 1) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(dataset)
+    .bind(workspace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut runners = Vec::new();
+    for name in ["ended-before", "ended-after", "still-running"] {
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects (workspace_id, name, kind, reference_dataset_id) \
+             VALUES ($1, $2, 'experiment', $3) RETURNING id",
+        )
+        .bind(workspace)
+        .bind(name)
+        .bind(dataset)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO experiment_runners (project_id, workspace_id, dataset_id, \
+                 dataset_version, target, repetitions, max_concurrency, planned_runs) \
+             VALUES ($1, $2, $3, 1, '{}', 1, 1, 1)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(dataset)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        runners.push(project);
+    }
+    let end = "UPDATE experiment_runners SET state = 'finished', finished_at = clock_timestamp() \
+               WHERE project_id = $1";
+    sqlx::query(end)
+        .bind(runners[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE datasets SET deleted_at = clock_timestamp() WHERE id = $1")
+        .bind(dataset)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(end)
+        .bind(runners[1])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    MIGRATOR.run(&db.pool).await.unwrap();
+    let mut reasons = Vec::new();
+    for project in &runners {
+        let reason: Option<String> =
+            sqlx::query_scalar("SELECT stop_reason FROM experiment_runners WHERE project_id = $1")
+                .bind(project)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        reasons.push(reason);
+    }
+    let deleted = Some("dataset_deleted".to_owned());
+    assert_eq!(reasons, vec![None, deleted.clone(), deleted]);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn connect_and_migrate_are_idempotent() {
     let name = format!("orrery_it_{}", Uuid::new_v4().simple());
     let admin = PgPool::connect_with(admin_options()).await.unwrap();

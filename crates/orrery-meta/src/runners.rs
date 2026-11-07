@@ -86,6 +86,10 @@ pub struct Runner {
     /// Items that never got a target job because its dataset was deleted:
     /// each counts as a target failed with `dataset_deleted`.
     pub abandoned_targets: u64,
+    /// Why it stopped: `dataset_deleted` for an experiment that was running
+    /// when its dataset was deleted, however it ended (the deletion's
+    /// fence stamps it).
+    pub stop_reason: Option<String>,
 }
 
 impl Runner {
@@ -113,7 +117,7 @@ macro_rules! runner_columns {
         "project_id, workspace_id, dataset_id, dataset_version, splits, target, evaluators, \
          repetitions, max_concurrency, planned_runs, state, cursor_created_at, cursor_example_id, \
          cursor_repetition, exhausted, retry_requested_at, created_at, finished_at, \
-         abandoned_targets"
+         abandoned_targets, stop_reason"
     };
 }
 
@@ -138,6 +142,7 @@ struct RunnerRow {
     created_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
     abandoned_targets: i64,
+    stop_reason: Option<String>,
 }
 
 impl TryFrom<RunnerRow> for Runner {
@@ -180,6 +185,7 @@ impl TryFrom<RunnerRow> for Runner {
             created_at: timestamp(row.created_at),
             finished_at: optional_timestamp(row.finished_at),
             abandoned_targets: u64::try_from(row.abandoned_targets).unwrap_or(0),
+            stop_reason: row.stop_reason,
         })
     }
 }

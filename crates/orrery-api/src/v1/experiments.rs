@@ -203,7 +203,7 @@ fn progress_json(runner: &Runner, mut counts: ExperimentJobs) -> Value {
     counts.targets.add(JobStatus::Failed, abandoned);
     json!({
         "state": runner.state,
-        "stop_reason": (abandoned > 0).then_some("dataset_deleted"),
+        "stop_reason": runner.stop_reason,
         "planned_runs": runner.planned_runs,
         "pending_runs": pending,
         "targets": counts.targets,

@@ -535,6 +535,94 @@ async fn a_deleted_dataset_terminates_targets_that_never_got_a_job() {
     assert_eq!(stored.state, RunnerState::Finished);
     // One of the six ran; the others are accounted for, not silently gone.
     assert_eq!(stored.abandoned_targets, 5);
+    assert_eq!(stored.stop_reason.as_deref(), Some("dataset_deleted"));
+    // The leased target kept its run, and got no evaluator jobs.
+    assert_eq!(evaluations(&db, config.project_id).await, 0);
+    db.drop().await;
+}
+
+/// Evaluator jobs of experiment `project`, whatever their status.
+async fn evaluations(db: &TestDatabase, project: ProjectId) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE origin_experiment_id = $1 AND kind = 'evaluate_run'",
+    )
+    .bind(project.as_uuid())
+    .fetch_one(db.meta.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_stop_reason_survives_every_ending_of_a_running_experiment() {
+    // Every item queued: no item is abandoned, the tick finishes it.
+    let (db, _, runner, scope, mut config) = setup().await;
+    config.max_concurrency = 6;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    db.meta
+        .datasets()
+        .delete(&scope, config.dataset_id)
+        .await
+        .unwrap();
+    runner.tick().await.unwrap();
+    let stored = db
+        .meta
+        .experiment_runners()
+        .get(&scope, config.project_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, RunnerState::Finished);
+    assert_eq!(stored.abandoned_targets, 0);
+    assert_eq!(stored.stop_reason.as_deref(), Some("dataset_deleted"));
+    db.drop().await;
+
+    // Cancelled before the next tick: nothing reached the refill.
+    let (db, _, runner, scope, config) = setup().await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    db.meta
+        .datasets()
+        .delete(&scope, config.dataset_id)
+        .await
+        .unwrap();
+    runner.cancel(&scope, config.project_id).await.unwrap();
+    let stored = db
+        .meta
+        .experiment_runners()
+        .get(&scope, config.project_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, RunnerState::Cancelled);
+    assert_eq!(stored.stop_reason.as_deref(), Some("dataset_deleted"));
+    db.drop().await;
+
+    // Ended before the deletion: that deletion did not stop it.
+    let (db, _, runner, scope, config) = setup().await;
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    runner.cancel(&scope, config.project_id).await.unwrap();
+    db.meta
+        .datasets()
+        .delete(&scope, config.dataset_id)
+        .await
+        .unwrap();
+    let stored = db
+        .meta
+        .experiment_runners()
+        .get(&scope, config.project_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.stop_reason, None);
     db.drop().await;
 }
 
