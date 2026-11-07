@@ -43,6 +43,11 @@ def stats(
         for run in counted
         if run.derived["latency_ms"] is not None
     ]
+    first_token = [
+        Decimal(int(str(run.values["first_token_time"])) - run.identity.start_us) / 1000
+        for run in counted
+        if run.values.get("first_token_time") is not None
+    ]
     aggregate = totals(runs)
     for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
         aggregate[field] = aggregate[field] or 0
@@ -52,7 +57,7 @@ def stats(
         "error_rate": errors / len(counted) if counted else empty_error_rate,
         "latency_p50_ms": quantile(latency, Decimal("0.5")),
         "latency_p99_ms": quantile(latency, Decimal("0.99")),
-        "first_token_p50_ms": None,
+        "first_token_p50_ms": quantile(first_token, Decimal("0.5")),
         **aggregate,
     }
 
