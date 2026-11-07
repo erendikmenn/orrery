@@ -242,7 +242,7 @@ One Rust binary, `orrery`, runs every server role. The role is chosen with
 | `all` | Every role below in one process | One machine (local mode) |
 | `api` | orrery REST API (`/api/v1`), LangSmith-compatible management and read endpoints (sessions, feedback, datasets, examples, annotation queues and feedback configs; [LangSmith compatibility](contracts/langsmith-compat.md)), the worker API for Python workers, UI assets (planned) | UI and SDK read traffic |
 | `ingest` | The LangSmith-compatible `/langsmith/runs` group (create, patch, batch, multipart, plus the few run reads under that prefix), OTLP/HTTP and OTLP/gRPC | Ingest volume |
-| `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), plus experiment orchestration every 2 s. The `all` role runs these loops too (later: retention and zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
+| `worker` | Background loops: the rule scheduler (one process at a time leads, ticking every 2 s; [section 5.4](#54-online-evaluator-job)), the lease reaper (every 5 s), the queue depth gauges (every 15 s) and the orphaned-blob sweep (hourly; [data model 8.3](contracts/data-model.md#83-blob-key-layout)), plus experiment orchestration every 2 s and the hourly job compactor (one process at a time; [section 9](#9-job-queue-rate-limiting-and-fairness)). The `all` role runs these loops too (later: zombie detection). It serves only `/healthz`, `/readyz` and `/metrics` | Number of rules and jobs |
 
 Every role runs on a Tokio runtime with 8 MiB thread stacks: JSON decoding and
 encoding recurse once per level, and the accepted depth of 1,000 must fit in
@@ -1423,10 +1423,16 @@ experiment dependencies are never compacted. See
 [ADR 0023](adr/0023-terminal-job-retention.md) for cutoff, pin and rollout rules.
 `ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
 `ORRERY_JOB_COMPACTION_ENABLED` defaults to false during the rolling upgrade;
-enable it only after all enqueueing processes understand receipts. Each hourly
-worker/all run compacts passes of at most 500 rows until the backlog is cleared
-or 30 minutes are spent; a backlog that outgrows that extends actual retention
-and shows in `queue_compaction_backlog`.
+enable it only after all enqueueing processes understand receipts. One process
+at a time runs compaction: each hourly worker/all run takes a Postgres advisory
+lock, and a process that does not get it skips the run. A run compacts passes
+of at most 500 rows until a pass finds fewer, compacts none, or 30 minutes are
+spent; a backlog that outgrows that extends actual retention and shows in
+`queue_compaction_backlog`. Every run logs its outcome, cutoff, rows compacted,
+duration and remaining backlog, and counts in `queue_compaction_runs_total`; a
+held run (compaction disabled) still samples the backlog, so a hold or a failure
+never reads as an empty queue (section 15). Startup logs the retention period
+and whether compaction is enabled.
 
 Dependency deletion follows the eighteen outcomes in
 [data model 12.1](contracts/data-model.md#121-deletion-fences-and-retained-history)
@@ -1846,8 +1852,15 @@ plus blob lifecycle rules).
     `queue_jobs{kind, status}` (queued and leased jobs, sampled every
     15 s by the `worker` and `all` roles; no series in the others); `kind` is a kind
     this version knows, else `other`; `queue_compaction_backlog` (terminal jobs
-    past the retention horizon left after the last compactor run, counted up
-    to one million);
+    past the retention horizon left after this process's last compactor run,
+    failed and held runs included, counted up to one million; 0 in a process
+    that does not run it, so take the maximum across processes),
+    `queue_jobs_compacted_total`, `queue_compaction_runs_total{outcome}`
+    (`ok`: nothing eligible left before the run's cutoff; `partial`: the
+    budget ran out or the rows left were locked; `error`; `held`: compaction
+    disabled) and `queue_compaction_last_success_timestamp_seconds` (Unix
+    time of this process's last `ok` run; its age, with `error` runs, carries
+    the alert when Postgres is down);
   - outbound LLM calls: `llm_calls_total{caller, outcome}` (`caller`
     `proxy` or `credential_test`; `outcome` `ok`,
     `provider_rate_limited`, `provider_error`, `provider_rejected`,

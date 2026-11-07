@@ -2,7 +2,8 @@
 //!
 //! Organizations, workspaces, projects, API keys, feedback configs,
 //! datasets and their versioned examples, evaluators and their revisions,
-//! evaluator rules (and the scheduler's leadership lock), the experiments
+//! evaluator rules (and the leadership locks of the rule scheduler and the job
+//! compactor), the experiments
 //! of orrery's runner, annotation queues and provider credentials, stored in Postgres with versioned
 //! migrations. The job queue's tables live in the
 //! same migration sequence (`orrery-queue` owns the queue logic, not its
@@ -84,7 +85,7 @@ pub use feedback_configs::{
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
 };
 pub use feedback_locks::lock_feedback_with;
-pub use leader::{LeaderLock, RULE_SCHEDULER_LOCK};
+pub use leader::{JOB_COMPACTOR_LOCK, LeaderLock, RULE_SCHEDULER_LOCK};
 pub use model_prices::{
     MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,
 };

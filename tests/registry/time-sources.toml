@@ -897,8 +897,8 @@ criterion_ids = ["CFG-009"]
 controls = "Postgres pool acquisition deadline."
 test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer."
 sites = [
-  { function = "<module>", line = 137, code = "pub acquire_timeout: Duration," },
-  { function = "connect", line = 149, code = ".acquire_timeout(config.acquire_timeout)" },
+  { function = "<module>", line = 138, code = "pub acquire_timeout: Duration," },
+  { function = "connect", line = 150, code = ".acquire_timeout(config.acquire_timeout)" },
 ]
 
 [[source]]
@@ -1038,7 +1038,7 @@ criterion_ids = ["QUE-018"]
 controls = "Five-second fallback poll interval for long-poll leasing."
 test_control = "QueueConfig.poll_interval constructor input; no database-clock injection."
 sites = [
-  { function = "default", line = 87, code = "poll_interval: Duration::from_secs(5)," },
+  { function = "default", line = 88, code = "poll_interval: Duration::from_secs(5)," },
 ]
 
 [[source]]
@@ -1116,17 +1116,19 @@ sites = [
 id = "crates/orrery-server/src/background.rs"
 file = "crates/orrery-server/src/background.rs"
 criterion_ids = ["QUE-013", "QUE-022", "OFF-012"]
-controls = "Reaper5s, queue-depth15s, orphan sweep hourly with24h grace; subtract grace from wall time and run periodic loops."
-test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Internal LoopConfig exposes intervals/grace; sweep accepts explicit cutoff. Tests call sweep directly or shorten ticks; no public clock override."
+controls = "Reaper5s, queue-depth15s, orphan sweep hourly with24h grace, job compactor hourly with a 30 min run budget; subtract grace from wall time and run periodic loops."
+test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Internal LoopConfig exposes intervals/grace, the compaction interval and retention; sweep accepts explicit cutoff. Tests call sweep and compact directly or shorten ticks; no public clock override."
 sites = [
-  { function = "default", line = 67, code = "reap_interval: Duration::from_secs(5)," },
-  { function = "default", line = 68, code = "depth_interval: Duration::from_secs(15)," },
-  { function = "default", line = 69, code = "sweep_interval: Duration::from_secs(3_600)," },
-  { function = "default", line = 70, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
-  { function = "start", line = 123, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
-  { function = "every", line = 192, code = "let mut timer = tokio::time::interval(interval);" },
-  { function = "every", line = 196, code = "_ = stop.wait_for(|stop| *stop) => false," },
-  { function = "every", line = 203, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "<module>", line = 48, code = "const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);" },
+  { function = "default", line = 74, code = "reap_interval: Duration::from_secs(5)," },
+  { function = "default", line = 75, code = "depth_interval: Duration::from_secs(15)," },
+  { function = "default", line = 76, code = "sweep_interval: Duration::from_secs(3_600)," },
+  { function = "default", line = 77, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
+  { function = "default", line = 79, code = "compaction_interval: Duration::from_secs(3_600)," },
+  { function = "start", line = 147, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
+  { function = "every", line = 201, code = "let mut timer = tokio::time::interval(interval);" },
+  { function = "every", line = 205, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "every", line = 212, code = "_ = stop.wait_for(|stop| *stop) => false," },
 ]
 
 [[source]]
@@ -1457,10 +1459,12 @@ sites = [
 id = "crates/orrery-queue/src/retention.rs"
 file = "crates/orrery-queue/src/retention.rs"
 criterion_ids = ["QUE-026"]
-controls = "Database time determines the retention cutoff; eligibility is strict finished_at < cutoff."
-test_control = "compact_before accepts an explicit cutoff without replacing lease time; tests exercise minus/equal/plus one microsecond."
+controls = "Database time determines the retention cutoff; eligibility is strict finished_at < cutoff. A run's budget is std monotonic time; the last-success gauge is process wall time."
+test_control = "compact_before accepts an explicit cutoff without replacing lease time; tests exercise minus/equal/plus one microsecond. compact_backlog takes retention and budget (a zero budget makes one pass)."
 sites = [
   { function = "<module>", line = 22, code = "\"j.status IN ('succeeded', 'failed', 'cancelled') AND j.finished_at < $1 \\" },
-  { function = "retention_cutoff", line = 42, code = "sqlx::query_scalar(\"SELECT clock_timestamp() - make_interval(secs => $1)\")" },
-  { function = "compact_one", line = 142, code = "\"SELECT id FROM jobs WHERE id = $1 AND finished_at < $2 \\" },
+  { function = "record", line = 121, code = ".set(Timestamp::now().as_micros().div_euclid(1_000_000));" },
+  { function = "retention_cutoff", line = 130, code = "sqlx::query_scalar(\"SELECT clock_timestamp() - make_interval(secs => $1)\")" },
+  { function = "compact_backlog", line = 156, code = "|| started.elapsed() >= budget" },
+  { function = "compact_one", line = 278, code = "\"SELECT id FROM jobs WHERE id = $1 AND finished_at < $2 \\" },
 ]

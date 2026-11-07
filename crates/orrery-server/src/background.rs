@@ -14,6 +14,11 @@
 //!   older than the grace period that neither the trace store nor the
 //!   metadata store points to: what crashed writes left
 //!   (`orrery_blob::orphans`). A lookup that fails deletes nothing.
+//! - **The job compactor** removes terminal job detail past the retention
+//!   period, keeping receipts (ADR 0023), hourly and in one process at a
+//!   time: each run takes the compactor lock, and a process that does not
+//!   get it skips the run. Every run is logged and counted by outcome;
+//!   a held run (compaction disabled) still samples the backlog.
 //!
 //! Each loop runs on its own interval until [`Loops::stop`]; an error is
 //! logged and the loop carries on at its next tick. Several processes may
@@ -32,8 +37,8 @@ use orrery_blob::orphans::{self, OrphanKind};
 use orrery_core::ids::{ExampleId, RunId, WorkspaceId, WorkspaceScope};
 use orrery_core::metrics::{KindLabels, metrics};
 use orrery_core::time::Timestamp;
-use orrery_meta::MetaStore;
-use orrery_queue::JobQueue;
+use orrery_meta::{JOB_COMPACTOR_LOCK, LeaderLock, MetaStore};
+use orrery_queue::{CompactionOutcome, CompactionReport, JobQueue};
 use orrery_storage::Storage;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -54,6 +59,8 @@ pub(crate) struct LoopConfig {
     /// How old an unreferenced blob must be before the sweep deletes it:
     /// far longer than any write takes.
     pub orphan_grace: Duration,
+    /// Between job compactor runs.
+    pub compaction_interval: Duration,
     /// Terminal detail retention and the rolling-upgrade activation gate.
     pub job_retention: Duration,
     pub job_compaction_enabled: bool,
@@ -69,6 +76,7 @@ impl Default for LoopConfig {
             sweep_interval: Duration::from_secs(3_600),
             orphan_grace: Duration::from_secs(24 * 3_600),
             scheduler: orrery_eval::SchedulerConfig::default(),
+            compaction_interval: Duration::from_secs(3_600),
             job_retention: Duration::from_secs(30 * 86400),
             job_compaction_enabled: false,
         }
@@ -95,6 +103,11 @@ pub(crate) struct Loops {
 impl Loops {
     /// Starts the loops over `queue` and `stores`.
     pub(crate) fn start(queue: &JobQueue, stores: Stores, config: LoopConfig) -> Self {
+        tracing::info!(
+            retention_days = config.job_retention.as_secs_f64() / 86_400.0,
+            compaction_enabled = config.job_compaction_enabled,
+            "terminal job detail retention"
+        );
         let (stop, stopped) = watch::channel(false);
         let scheduler = orrery_eval::Scheduler::new(
             stores.meta.clone(),
@@ -114,6 +127,17 @@ impl Loops {
                 }
             })
         };
+        let compactor = {
+            let queue = queue.clone();
+            let meta = stores.meta.clone();
+            every(config.compaction_interval, stopped.clone(), move || {
+                let queue = queue.clone();
+                let meta = meta.clone();
+                async move {
+                    compact(&queue, &meta, &config).await;
+                }
+            })
+        };
         let sweeper = {
             let grace = config.orphan_grace;
             every(config.sweep_interval, stopped.clone(), move || {
@@ -129,21 +153,6 @@ impl Loops {
             every(config.reap_interval, stopped.clone(), move || {
                 let queue = queue.clone();
                 async move { reap(&queue).await }
-            })
-        };
-        let compactor = {
-            let queue = queue.clone();
-            every(Duration::from_secs(3600), stopped.clone(), move || {
-                let queue = queue.clone();
-                async move {
-                    if config.job_compaction_enabled
-                        && let Err(error) = queue
-                            .compact_backlog(config.job_retention, COMPACTION_BUDGET)
-                            .await
-                    {
-                        tracing::warn!(error = %error, "compacting terminal job detail failed");
-                    }
-                }
             })
         };
         let depth = {
@@ -207,6 +216,70 @@ where
             return;
         }
     }
+}
+
+/// One compactor run, when this process takes the compactor lock: compacts
+/// (or, held, samples the backlog), logs and records the run. `None` when
+/// another process holds the lock; this process then reports no backlog,
+/// so the maximum across processes is the runner's.
+pub(crate) async fn compact(
+    queue: &JobQueue,
+    meta: &MetaStore,
+    config: &LoopConfig,
+) -> Option<CompactionReport> {
+    let report = match LeaderLock::try_acquire(meta.pool(), JOB_COMPACTOR_LOCK).await {
+        Ok(Some(lock)) => {
+            let report = if config.job_compaction_enabled {
+                queue
+                    .compact_backlog(config.job_retention, COMPACTION_BUDGET)
+                    .await
+            } else {
+                queue.hold_compaction(config.job_retention).await
+            };
+            lock.release().await;
+            report
+        }
+        Ok(None) => {
+            metrics().queue_compaction_backlog.set(0);
+            return None;
+        }
+        Err(error) => {
+            let report = CompactionReport::failed(error.into());
+            report.record();
+            report
+        }
+    };
+    let cutoff = report.cutoff.map(|cutoff| cutoff.to_string());
+    let duration_ms = u64::try_from(report.duration.as_millis()).unwrap_or(u64::MAX);
+    if let Some(error) = &report.error {
+        tracing::warn!(
+            outcome = report.outcome.as_str(),
+            cutoff,
+            compacted = report.compacted,
+            duration_ms,
+            backlog = report.backlog,
+            error = %error,
+            "job compactor run failed"
+        );
+    } else if report.outcome == CompactionOutcome::Held {
+        tracing::info!(
+            outcome = report.outcome.as_str(),
+            cutoff,
+            duration_ms,
+            backlog = report.backlog,
+            "job compactor run held"
+        );
+    } else {
+        tracing::info!(
+            outcome = report.outcome.as_str(),
+            cutoff,
+            compacted = report.compacted,
+            duration_ms,
+            backlog = report.backlog,
+            "job compactor run"
+        );
+    }
+    Some(report)
 }
 
 /// One reaper run: passes while a pass fills its batch.
@@ -435,6 +508,89 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn one_process_runs_each_compaction_and_reports_it() {
+        let db = TestDatabase::create().await;
+        let ch = TestClickHouse::create().await;
+        let queue = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+        let tenant = db.meta.ensure_local_tenant().await.unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let scope = tenant.workspace.scope();
+        let kind = JobKind::new(JobKind::CREDENTIAL_CHECK).unwrap();
+        let finished = |key: &'static str| {
+            let queue = queue.clone();
+            let kind = kind.clone();
+            async move {
+                let id = queue
+                    .enqueue(&scope, &[NewJob::new(kind, key)])
+                    .await
+                    .unwrap()
+                    .first()
+                    .unwrap()
+                    .id;
+                queue.cancel(&scope, id).await.unwrap();
+                id
+            }
+        };
+        let first = finished("compact-first").await;
+        let config = LoopConfig {
+            compaction_interval: Duration::from_millis(100),
+            job_retention: Duration::ZERO,
+            job_compaction_enabled: true,
+            ..LoopConfig::default()
+        };
+
+        // Held: nothing is compacted, and the backlog is still reported.
+        let held = LoopConfig {
+            job_compaction_enabled: false,
+            ..config
+        };
+        let report = compact(&queue, &db.meta, &held).await.unwrap();
+        assert_eq!(
+            (report.outcome, report.compacted, report.backlog),
+            (CompactionOutcome::Held, 0, Some(1))
+        );
+        assert!(queue.get(&scope, first).await.unwrap().is_some());
+
+        // While another process holds the compactor lock, this one does
+        // not run.
+        let other = LeaderLock::try_acquire(db.meta.pool(), JOB_COMPACTOR_LOCK)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(compact(&queue, &db.meta, &config).await.is_none());
+        assert!(queue.get(&scope, first).await.unwrap().is_some());
+        other.release().await;
+
+        // The loops' first tick compacts at once, a later tick what
+        // finished since, and the stop stays prompt.
+        let loops = Loops::start(&queue, stores(&ch, &db), config);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while queue.get(&scope, first).await.unwrap().is_some() {
+            assert!(Instant::now() < deadline, "the first tick did not compact");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let second = finished("compact-second").await;
+        while queue.get(&scope, second).await.unwrap().is_some() {
+            assert!(Instant::now() < deadline, "a later tick did not compact");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let started = Instant::now();
+        loops.stop().await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let again = queue
+            .enqueue(&scope, &[NewJob::new(kind.clone(), "compact-first")])
+            .await
+            .unwrap();
+        assert_eq!(
+            again.first().map(|job| (job.id, job.created)),
+            Some((first, false))
+        );
+        ch.drop().await;
+        db.drop().await;
+    }
+
     async fn upload(writer: orrery_blob::AttachmentWriter) -> orrery_core::run::Attachment {
         let mut writer = writer;
         writer.write(Bytes::from_static(b"hi")).await.unwrap();
@@ -567,6 +723,7 @@ mod security_limits {
         assert_eq!(config.depth_interval, Duration::from_secs(15));
         assert_eq!(config.sweep_interval, Duration::from_secs(3600));
         assert_eq!(config.orphan_grace, Duration::from_secs(86400));
+        assert_eq!(config.compaction_interval, Duration::from_secs(3600));
         for interval in [
             config.reap_interval,
             config.depth_interval,

@@ -5,7 +5,7 @@ use orrery_core::ids::WorkspaceScope;
 use orrery_core::job::JobKind;
 use orrery_core::time::Timestamp;
 use orrery_meta::testing::TestDatabase;
-use orrery_queue::{JobQueue, NewJob, QueueConfig, QueueError};
+use orrery_queue::{CompactionOutcome, JobQueue, NewJob, QueueConfig, QueueError};
 
 async fn workspace(db: &TestDatabase, name: &str) -> WorkspaceScope {
     let org = db.meta.organizations().create(name).await.unwrap();
@@ -108,32 +108,22 @@ async fn a_compactor_run_drains_a_backlog_past_one_batch() {
         .unwrap();
     let hour = std::time::Duration::from_secs(3_600);
 
-    // A spent budget still makes one pass, and reports what it left.
-    assert_eq!(
-        q.compact_backlog(hour, std::time::Duration::ZERO)
-            .await
-            .unwrap(),
-        500
-    );
-    assert_eq!(
-        orrery_core::metrics::metrics()
-            .queue_compaction_backlog
-            .get(),
-        701
-    );
+    // A held run compacts nothing and still reports the backlog.
+    let held = q.hold_compaction(hour).await;
+    assert_eq!(held.outcome, CompactionOutcome::Held);
+    assert_eq!((held.compacted, held.backlog), (0, Some(1_201)));
 
-    assert_eq!(
-        q.compact_backlog(hour, std::time::Duration::from_secs(60))
-            .await
-            .unwrap(),
-        701
-    );
-    assert_eq!(
-        orrery_core::metrics::metrics()
-            .queue_compaction_backlog
-            .get(),
-        0
-    );
+    // A spent budget still makes one pass, and reports what it left.
+    let partial = q.compact_backlog(hour, std::time::Duration::ZERO).await;
+    assert_eq!(partial.outcome, CompactionOutcome::Partial);
+    assert_eq!((partial.compacted, partial.backlog), (500, Some(701)));
+
+    let ok = q
+        .compact_backlog(hour, std::time::Duration::from_secs(60))
+        .await;
+    assert_eq!(ok.outcome, CompactionOutcome::Ok);
+    assert_eq!((ok.compacted, ok.backlog), (701, Some(0)));
+    assert!(ok.cutoff.is_some() && ok.error.is_none());
 
     // Jobs inside the horizon stay.
     let recent = q.enqueue(&scope, &[job("recent")]).await.unwrap();
@@ -141,11 +131,12 @@ async fn a_compactor_run_drains_a_backlog_past_one_batch() {
         .execute(db.meta.pool())
         .await
         .unwrap();
+    let ok = q
+        .compact_backlog(hour, std::time::Duration::from_secs(60))
+        .await;
     assert_eq!(
-        q.compact_backlog(hour, std::time::Duration::from_secs(60))
-            .await
-            .unwrap(),
-        0
+        (ok.outcome, ok.compacted, ok.backlog),
+        (CompactionOutcome::Ok, 0, Some(0))
     );
     assert!(q.get(&scope, recent[0].id).await.unwrap().is_some());
     db.drop().await;
@@ -209,8 +200,13 @@ async fn a_locked_row_does_not_end_a_compactor_run() {
     let hour = std::time::Duration::from_secs(3_600);
     let budget = std::time::Duration::from_secs(60);
 
-    // The first pass compacts 499 of a full batch and the run goes on.
-    assert_eq!(q.compact_backlog(hour, budget).await.unwrap(), 599);
+    // The first pass compacts 499 of a full batch and the run goes on; the
+    // held row is what it leaves.
+    let run = q.compact_backlog(hour, budget).await;
+    assert_eq!(
+        (run.outcome, run.compacted, run.backlog),
+        (CompactionOutcome::Partial, 599, Some(1))
+    );
     let left: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM jobs")
         .fetch_all(db.meta.pool())
         .await
@@ -218,7 +214,11 @@ async fn a_locked_row_does_not_end_a_compactor_run() {
     assert_eq!(left, vec![held]);
 
     holder.rollback().await.unwrap();
-    assert_eq!(q.compact_backlog(hour, budget).await.unwrap(), 1);
+    let run = q.compact_backlog(hour, budget).await;
+    assert_eq!(
+        (run.outcome, run.compacted, run.backlog),
+        (CompactionOutcome::Ok, 1, Some(0))
+    );
     db.drop().await;
 }
 
@@ -283,5 +283,17 @@ async fn compaction_repairs_a_missing_or_misattributed_receipt() {
         Err(QueueError::Store(_))
     ));
     assert!(q.get(&scope, jobs[2].id).await.unwrap().is_some());
+    // A run that fails reports it, with the backlog it left.
+    let run = q
+        .compact_backlog(
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+    assert_eq!(
+        (run.outcome, run.compacted, run.backlog),
+        (CompactionOutcome::Error, 0, Some(1))
+    );
+    assert!(matches!(run.error, Some(QueueError::Store(_))));
     db.drop().await;
 }

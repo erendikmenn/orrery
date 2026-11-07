@@ -2,7 +2,7 @@
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use orrery_core::metrics::metrics;
+use orrery_core::metrics::{OutcomeLabels, metrics};
 use orrery_core::time::Timestamp;
 use uuid::Uuid;
 
@@ -35,6 +35,94 @@ struct Pass {
     compacted: u64,
 }
 
+/// How a compactor run ended (`queue_compaction_runs_total{outcome}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactionOutcome {
+    /// No eligible job before the run's cutoff is left.
+    Ok,
+    /// The run ended with eligible jobs left: its budget was spent, or
+    /// the rows left were locked.
+    Partial,
+    /// A statement failed; what committed before it stays compacted.
+    Error,
+    /// Compaction is held by the operator; nothing was compacted.
+    Held,
+}
+
+impl CompactionOutcome {
+    /// The metric label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Partial => "partial",
+            Self::Error => "error",
+            Self::Held => "held",
+        }
+    }
+}
+
+/// What one compactor run did.
+#[derive(Debug)]
+pub struct CompactionReport {
+    /// How it ended.
+    pub outcome: CompactionOutcome,
+    /// Its cutoff by the database's clock; `None` when that read failed.
+    pub cutoff: Option<Timestamp>,
+    /// Jobs it compacted.
+    pub compacted: u64,
+    /// Eligible jobs left before its cutoff, counted up to one million;
+    /// `None` when they could not be counted.
+    pub backlog: Option<u64>,
+    /// How long it took.
+    pub duration: Duration,
+    /// Why it failed, for an `error` run (a held run may carry the
+    /// failure of its backlog sample).
+    pub error: Option<QueueError>,
+}
+
+impl CompactionReport {
+    fn new(outcome: CompactionOutcome) -> Self {
+        Self {
+            outcome,
+            cutoff: None,
+            compacted: 0,
+            backlog: None,
+            duration: Duration::ZERO,
+            error: None,
+        }
+    }
+
+    /// A run that could not start (its leadership lock could not be
+    /// taken because Postgres failed). Callers record it.
+    #[must_use]
+    pub fn failed(error: QueueError) -> Self {
+        let mut report = Self::new(CompactionOutcome::Error);
+        report.error = Some(error);
+        report
+    }
+
+    /// Records the run: its outcome, the jobs compacted, the backlog
+    /// when it was sampled, and the time of an `ok` run.
+    pub fn record(&self) {
+        let m = metrics();
+        m.queue_compaction_runs
+            .get_or_create(&OutcomeLabels {
+                outcome: self.outcome.as_str(),
+            })
+            .inc();
+        m.queue_jobs_compacted.inc_by(self.compacted);
+        if let Some(backlog) = self.backlog {
+            m.queue_compaction_backlog
+                .set(i64::try_from(backlog).unwrap_or(i64::MAX));
+        }
+        if self.outcome == CompactionOutcome::Ok {
+            m.queue_compaction_last_success
+                .set(Timestamp::now().as_micros().div_euclid(1_000_000));
+        }
+    }
+}
+
 impl JobQueue {
     /// The moment `retention` ago, by the database's clock.
     async fn retention_cutoff(&self, retention: Duration) -> Result<Timestamp, QueueError> {
@@ -46,31 +134,80 @@ impl JobQueue {
         Ok(Timestamp::from_micros(before.timestamp_micros()))
     }
 
-    /// Compacts batches until the backlog past `retention` is cleared or
-    /// `budget` is spent, and records what remains
-    /// (`queue_compaction_backlog`). One cutoff holds for the whole run, so
-    /// jobs finishing meanwhile cannot keep it going. A pass goes on after
-    /// a full batch even when some rows were locked, and stops when it
-    /// found fewer candidates than a batch or compacted none of them.
-    /// Returns the jobs compacted.
-    pub async fn compact_backlog(
-        &self,
-        retention: Duration,
-        budget: Duration,
-    ) -> Result<u64, QueueError> {
-        let before = self.retention_cutoff(retention).await?;
+    /// One compactor run: compacts batches until the backlog past
+    /// `retention` is cleared or `budget` is spent, then samples what
+    /// remains. One cutoff holds for the whole run, so jobs finishing
+    /// meanwhile cannot keep it going. A pass goes on after a full batch
+    /// even when some rows were locked, and stops when it found fewer
+    /// candidates than a batch or compacted none of them. The backlog is
+    /// sampled after a failed run too. Records the run in the metrics
+    /// ([`CompactionReport::record`]).
+    pub async fn compact_backlog(&self, retention: Duration, budget: Duration) -> CompactionReport {
         let started = Instant::now();
-        let mut total = 0_u64;
-        loop {
-            let pass = self.compact_pass(before, COMPACTION_BATCH).await?;
-            total = total.saturating_add(pass.compacted);
-            if pass.seen < u64::from(COMPACTION_BATCH)
-                || pass.compacted == 0
-                || started.elapsed() >= budget
-            {
-                break;
+        let mut report = CompactionReport::new(CompactionOutcome::Ok);
+        let run = async {
+            let before = self.retention_cutoff(retention).await?;
+            report.cutoff = Some(before);
+            loop {
+                let pass = self.compact_pass(before, COMPACTION_BATCH).await?;
+                report.compacted = report.compacted.saturating_add(pass.compacted);
+                if pass.seen < u64::from(COMPACTION_BATCH)
+                    || pass.compacted == 0
+                    || started.elapsed() >= budget
+                {
+                    return Ok::<_, QueueError>(before);
+                }
             }
         }
+        .await;
+        let before = match run {
+            Ok(before) => Some(before),
+            Err(error) => {
+                report.outcome = CompactionOutcome::Error;
+                report.error = Some(error);
+                report.cutoff
+            }
+        };
+        if let Some(before) = before {
+            match self.sample_backlog(before).await {
+                Ok(backlog) => report.backlog = Some(backlog),
+                Err(error) => {
+                    report.outcome = CompactionOutcome::Error;
+                    report.error.get_or_insert(error);
+                }
+            }
+        }
+        if report.outcome == CompactionOutcome::Ok && report.backlog != Some(0) {
+            report.outcome = CompactionOutcome::Partial;
+        }
+        report.duration = started.elapsed();
+        report.record();
+        report
+    }
+
+    /// A run the operator holds (`ORRERY_JOB_COMPACTION_ENABLED=false`):
+    /// compacts nothing, but samples the backlog past `retention`, so a
+    /// hold cannot read as a healthy, empty queue. Records the run.
+    pub async fn hold_compaction(&self, retention: Duration) -> CompactionReport {
+        let started = Instant::now();
+        let mut report = CompactionReport::new(CompactionOutcome::Held);
+        let sampled = async {
+            let before = self.retention_cutoff(retention).await?;
+            report.cutoff = Some(before);
+            self.sample_backlog(before).await
+        }
+        .await;
+        match sampled {
+            Ok(backlog) => report.backlog = Some(backlog),
+            Err(error) => report.error = Some(error),
+        }
+        report.duration = started.elapsed();
+        report.record();
+        report
+    }
+
+    /// The eligible jobs before `before`, counted up to one million.
+    async fn sample_backlog(&self, before: Timestamp) -> Result<u64, QueueError> {
         let backlog: i64 = sqlx::query_scalar(concat!(
             "SELECT count(*) FROM (SELECT 1 FROM jobs j WHERE ",
             eligible!(),
@@ -80,8 +217,7 @@ impl JobQueue {
         .bind(MAX_COUNTED_BACKLOG)
         .fetch_one(self.pool())
         .await?;
-        metrics().queue_compaction_backlog.set(backlog);
-        Ok(total)
+        Ok(u64::try_from(backlog).unwrap_or(0))
     }
 
     /// Compacts terminal detail strictly before `before`, at most `limit`

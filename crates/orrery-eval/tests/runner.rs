@@ -692,13 +692,10 @@ async fn retention_protects_running_dependencies_and_preserves_finished_progress
     assert_eq!(queue.compact_before(before, 500).await.unwrap(), 0);
     // The backlog gauge shares the pin: a running experiment's failure is
     // no backlog, since no pass would take it.
-    assert_eq!(
-        queue
-            .compact_backlog(Duration::ZERO, Duration::from_secs(60))
-            .await
-            .unwrap(),
-        0
-    );
+    let run = queue
+        .compact_backlog(Duration::ZERO, Duration::from_secs(60))
+        .await;
+    assert_eq!((run.compacted, run.backlog), (0, Some(0)));
     assert_eq!(
         orrery_core::metrics::metrics()
             .queue_compaction_backlog
