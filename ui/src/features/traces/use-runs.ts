@@ -15,7 +15,8 @@ import { uniqueRows } from "./trace-row.ts";
 
 type RunPage = components["schemas"]["RunPage"];
 type PageParam = { cursor: string | null; window: TimeWindow | null };
-type WindowedPage = RunPage & { window: TimeWindow };
+/** `readAt` travels with the rows, so rows kept on screen keep the time they were read. */
+type WindowedPage = RunPage & { window: TimeWindow; readAt: number };
 
 const PAGE_SIZE = 50;
 const POLL_MS = 5000;
@@ -72,7 +73,7 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
         },
         signal,
       });
-      return { ...page, window };
+      return { ...page, window, readAt: Date.now() };
     },
     initialPageParam: { cursor: null, window: null } as PageParam,
     getNextPageParam: (last): PageParam | undefined =>
@@ -104,8 +105,10 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
     void runs.refetch();
   }, [queryClient, queryKey, runs]);
 
+  const readAt = runs.data?.pages.at(-1)?.readAt ?? 0;
+
   /** Names the list on screen: a new query or a refresh is another list. */
   const listKey = `${JSON.stringify(queryKey)}:${refreshes}`;
 
-  return { runs, rows, refresh, listKey };
+  return { runs, rows, readAt, refresh, listKey };
 }

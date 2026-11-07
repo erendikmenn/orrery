@@ -563,6 +563,26 @@ describe("while another list loads", () => {
   const OTHER_TRACES = `/w/${WORKSPACE_ID}/p/${OTHER_PROJECT_ID}/traces`;
   const slowly = new Promise<RunPage>(() => {});
 
+  it("keeps the age of each row, and does not say just now", async () => {
+    const item = run({ start_time: new Date(Date.now() - 2 * 3_600_000).toISOString() });
+    renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).filter ? slowly : page([item]))),
+    );
+    await screen.findByRole("cell", { name: "2 h ago" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Errors only" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Errors only" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.getByRole("cell", { name: "2 h ago" })).toBeDefined();
+    expect(screen.queryByRole("cell", { name: "just now" })).toBeNull();
+  });
+
   it("does not call a list empty before it has answered", async () => {
     const { router } = renderApp(
       `${TRACES}?q=nothing`,

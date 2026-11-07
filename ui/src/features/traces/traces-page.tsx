@@ -224,7 +224,7 @@ export function TracesPage() {
   const search = useSearch({ from: FROM });
   const navigate = useNavigate({ from: FROM });
   const [panelOpen, setPanelOpen] = useState(false);
-  const { runs, rows, refresh, listKey } = useRuns(workspaceId, projectId, search);
+  const { runs, rows, readAt, refresh, listKey } = useRuns(workspaceId, projectId, search);
 
   const change = (next: (current: TracesSearch) => TracesSearch) =>
     void navigate({ search: next, replace: true });
@@ -235,7 +235,6 @@ export function TracesPage() {
   );
 
   const runsView = search.view === "runs";
-  const now = runs.dataUpdatedAt;
   const columns = useMemo(() => columnsFor(workspaceId, runsView), [workspaceId, runsView]);
 
   const field = (search.sort ?? "start_time") as string;
@@ -345,7 +344,7 @@ export function TracesPage() {
         </div>
       ) : null}
       {hasRows ? (
-        <ReadAt value={now}>
+        <ReadAt value={readAt}>
           <DataTable
             label={runsView ? "Runs" : "Traces"}
             columns={columns}
@@ -373,7 +372,7 @@ export function TracesPage() {
           search={search}
           workspaceId={workspaceId}
           projectId={projectId}
-          now={now}
+          now={readAt}
           onClear={clearFilters}
           onWiden={() => applyRange({ range: "30d" })}
         />
