@@ -988,49 +988,6 @@ mod tests {
         assert!(classify(&clickhouse::error::Error::TimedOut).is_retryable());
     }
 
-    #[tokio::test]
-    async fn reads_from_an_unanswering_server_fail_in_time() {
-        // A server that accepts connections and never answers.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let held = tokio::spawn(async move {
-            let mut sockets = Vec::new();
-            while let Ok((socket, _)) = listener.accept().await {
-                sockets.push(socket);
-            }
-        });
-        let mut config = ClickHouseConfig::local();
-        config.url = format!("http://{addr}");
-        // Keep the server execution limit at 30 s: only the independent
-        // client read deadline can bound an unanswering peer in this test.
-        config.reads.deadline = Duration::from_millis(100);
-        let storage = ClickHouseStorage::new(config).unwrap();
-        #[allow(clippy::disallowed_methods)]
-        let scope = WorkspaceScope::new(orrery_core::ids::WorkspaceId::new_v7());
-        let started = std::time::Instant::now();
-        let read = tokio::time::timeout(
-            Duration::from_secs(1),
-            storage.get_run(&scope, RunId::new_v7(), None),
-        )
-        .await
-        .unwrap();
-        assert!(
-            matches!(read, Err(StorageError::Unavailable { .. })),
-            "{read:?}"
-        );
-        assert!(matches!(
-            storage.ping().await,
-            Err(StorageError::Unavailable { .. })
-        ));
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
-        storage.shutdown().await;
-        held.abort();
-    }
-
     /// A store that takes the query and then says nothing ends the
     /// aggregate in the liveness check's time, long before its deadline.
     /// The clock is paused, so the bound holds on a loaded machine; a
@@ -1088,6 +1045,43 @@ mod tests {
         let mut storage = ClickHouseStorage::new(config).unwrap();
         storage.client = fake_store::client(check);
         storage
+    }
+
+    /// The clock is paused, so the bound holds on a loaded machine.
+    #[tokio::test(start_paused = true)]
+    async fn reads_from_an_unanswering_server_fail_in_time() {
+        // Keep the server execution limit at 30 s: only the independent
+        // client read deadline can bound an unanswering peer in this test.
+        let storage = on_fake_store(
+            fake_store::Check::Silence,
+            ReadLimits {
+                deadline: Duration::from_millis(100),
+                ..ReadLimits::default()
+            },
+        );
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(orrery_core::ids::WorkspaceId::new_v7());
+        let started = tokio::time::Instant::now();
+        let read = tokio::time::timeout(
+            Duration::from_secs(1),
+            storage.get_run(&scope, RunId::new_v7(), None),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(read, Err(StorageError::Unavailable { .. })),
+            "{read:?}"
+        );
+        assert!(matches!(
+            storage.ping().await,
+            Err(StorageError::Unavailable { .. })
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        storage.shutdown().await;
     }
 
     /// How long an aggregate that the store never finishes lasts, with the
