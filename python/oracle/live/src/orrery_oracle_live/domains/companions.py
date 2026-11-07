@@ -144,20 +144,31 @@ def compare_rows(
     filing: dict[str, Any],
     configs: dict[str, Any] | None = None,
 ) -> None:
-    """Every row a write resolved, against the model and then against the store."""
+    """Every row a write resolved, against the model and then against the store.
+
+    `feedback_v2` keeps only the newest version of an id once it merges, so an older
+    row may be gone. The newest must not be: each id's newest stored row has to be at
+    the version of its last write, and no stored row may be at a version no write had.
+    """
     model = FeedbackModel()
     stored = {
         (str(row["id"]), int(str(row["version"]))): row
         for row in probes.clickhouse("domain_feedback", workspace=c.workspace)
     }
+    written: dict[str, int] = {}
+    versions: set[tuple[str, int]] = set()
+    passed_over: set[str] = set()
     for write in writes:
         if write.row.get("synthetic"):
+            passed_over.add(str(json.loads(body_of(write.row)).get("id")))
             continue
         resolved = {
             (json.loads(record.body)["feedback"]["id"]): json.loads(record.body)
             for record in write.resolved
         }
         for operation, version, identity in apply(model, write, configs or {}):
+            written[identity] = max(version, written.get(identity, version))
+            versions.add((identity, version))
             body = resolved.get(identity, {"feedback": {}})
             expected = expected_row(model, identity, write.record.envelope.received_us, filing)
             if (
@@ -186,3 +197,18 @@ def compare_rows(
                 )
                 c.hit("compared-store-" + operation)
             c.hit("compared-row-" + operation)
+    held = [pair for pair in stored if pair[0] not in passed_over]
+    newest: dict[str, int] = {}
+    for identity, version in held:
+        newest[identity] = max(version, newest.get(identity, version))
+    c.check("newest stored feedback version is the last write's", written, newest, 3)
+    c.check(
+        "stored feedback rows at a version no write had",
+        [],
+        sorted(
+            f"{identity}@{version}"
+            for identity, version in held
+            if (identity, version) not in versions
+        ),
+        3,
+    )

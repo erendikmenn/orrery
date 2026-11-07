@@ -57,7 +57,7 @@ Read is not compared: the table says what the model does with each version.
 | --- | --- | --- |
 | 2 | Payload number tokens are preserved (ADR 0024) | Payloads are compared semantically under G2, and offloaded bytes exactly, so it predicts this unchanged |
 | 3 | Counts are finite mathematical integers: `3`, `3.0`, `3e0` (section 9) | `token_count` already reads these, and drops the rest |
-| 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The lockstep sends no feedback. The feedback audit predicts every record's operation, version and row from the requests it sent, then holds the stored row of that version to the same prediction |
+| 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The lockstep sends no feedback. The feedback audit predicts every record's operation, version and row from the requests it sent, then holds each stored row to the prediction of its version. Each id's newest stored row must be at its last write's version, and no stored row at a version no write had |
 | 5 | OTLP `ai.*` attributes are read, ranked last (section 4.1) | [span_mapping.py](src/orrery_oracle_live/span_mapping.py) models them from sections 4.1, 4.2, 7 and 9, and the lockstep's `deliver_ai` rule sends them through both OTLP encodings |
 
 `span_mapping` declares the OTLP attributes it reads. It refuses any other name a rule

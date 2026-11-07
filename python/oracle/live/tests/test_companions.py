@@ -72,10 +72,43 @@ def create_write(**overrides):
     )
 
 
-def compare(writes, stored=()):
+def clickhouse_time(text):
+    return text.replace("T", " ").removesuffix("Z").split("+")[0]
+
+
+def stored_row_of(record):
+    """The `feedback_v2` row a companion describes, as the SQL probe returns it."""
+    body = json.loads(record.body)
+    row = dict(body["feedback"])
+    for field in ("value", "correction"):
+        if row[field] is not None:
+            row[field] = json.dumps(row[field])
+    for field in ("created_at", "modified_at", "run_start_time"):
+        row[field] = clickhouse_time(row[field])
+    return {
+        **row,
+        "version": body["version"],
+        "is_deleted": int(body["op"] == "delete"),
+        "score_is_bool": int(isinstance(row["score"], bool)),
+    }
+
+
+def merged_store(writes):
+    """A merged store: the newest row of each id the companions describe."""
+    newest = {}
+    for write in writes:
+        for record in write.resolved:
+            row = stored_row_of(record)
+            if row["id"] not in newest or row["version"] > newest[row["id"]]["version"]:
+                newest[row["id"]] = row
+    return list(newest.values())
+
+
+def compare(writes, stored=None):
     context = Context("http://oracle.invalid", 1)
     context.workspace = str(UUID(int=1))
-    probes = SimpleNamespace(clickhouse=lambda *args, **kwargs: list(stored))
+    rows = merged_store(writes) if stored is None else stored
+    probes = SimpleNamespace(clickhouse=lambda *args, **kwargs: list(rows))
     try:
         compare_rows(context, probes, writes, FILING, CONFIGS)
     finally:
@@ -84,7 +117,56 @@ def compare(writes, stored=()):
 
 
 def test_a_companion_holding_what_was_sent_passes():
-    assert compare([create_write()]).coverage == {"compared-row-create": 1}
+    assert compare([create_write()]).coverage == {
+        "compared-row-create": 1,
+        "compared-store-create": 1,
+    }
+
+
+def test_a_store_whose_older_versions_merged_away_passes():
+    first = create_write()
+    patch = row("PATCH", "/langsmith/feedback/" + FEEDBACK, b'{"comment":"later"}')
+    update = ArchivedWrite(
+        patch,
+        SimpleNamespace(envelope=envelope(20, 9)),
+        [archived("update", 20, 9, created=5, score=0.5, comment="later")],
+    )
+    coverage = compare([first, update]).coverage
+    assert (coverage["compared-row-create"], coverage["compared-store-update"]) == (1, 1)
+    assert "compared-store-create" not in coverage
+
+
+def test_a_store_without_the_newest_version_is_a_divergence():
+    first = create_write()
+    patch = row("PATCH", "/langsmith/feedback/" + FEEDBACK, b'{"comment":"later"}')
+    update = ArchivedWrite(
+        patch,
+        SimpleNamespace(envelope=envelope(20, 9)),
+        [archived("update", 20, 9, created=5, score=0.5, comment="later")],
+    )
+    with pytest.raises(Divergence, match="newest stored feedback version"):
+        compare([first, update], merged_store([first]))
+
+
+def test_a_store_with_its_newest_row_at_another_version_is_a_divergence():
+    first = create_write()
+    (stored,) = merged_store([first])
+    with pytest.raises(Divergence, match="newest stored feedback version"):
+        compare([first], [{**stored, "version": 11, "score": 0.25, "comment": "garbage"}])
+
+
+def test_a_store_with_a_row_at_a_version_no_write_had_is_a_divergence():
+    first = create_write()
+    (stored,) = merged_store([first])
+    with pytest.raises(Divergence, match="a version no write had"):
+        compare([first], [stored, {**stored, "version": 9}])
+
+
+def test_a_stored_id_no_write_made_is_a_divergence():
+    first = create_write()
+    (stored,) = merged_store([first])
+    with pytest.raises(Divergence, match="newest stored feedback version"):
+        compare([first], [stored, {**stored, "id": str(UUID(int=55))}])
 
 
 @pytest.mark.parametrize(
@@ -228,7 +310,7 @@ def test_a_stored_entry_after_a_refused_one_keeps_the_version_of_its_position():
         SimpleNamespace(envelope=envelope(40, 5)),
         [archived("create", 41, 5, score=0.5)],
     )
-    assert compare([write]).coverage == {"compared-row-create": 1}
+    assert compare([write]).coverage == {"compared-row-create": 1, "compared-store-create": 1}
     write.resolved[0].body = archived("create", 40, 5, score=0.5).body
     with pytest.raises(Divergence, match="archived feedback version"):
         compare([write])
@@ -237,4 +319,4 @@ def test_a_stored_entry_after_a_refused_one_keeps_the_version_of_its_position():
 def test_a_write_the_oracle_cannot_fold_is_passed_over():
     write = create_write()
     synthetic = ArchivedWrite({**write.row, "synthetic": True}, write.record, [])
-    assert compare([synthetic]).coverage == {}
+    assert compare([synthetic], merged_store([write])).coverage == {}
