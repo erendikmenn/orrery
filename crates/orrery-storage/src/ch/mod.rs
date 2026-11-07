@@ -89,8 +89,8 @@ pub struct ReadLimits {
     /// totals, experiment aggregates, rule scans). Their cost grows with
     /// the range, and they run again unchanged on a retry, so a deadline
     /// they can only exceed would fail them forever on a large project; a
-    /// store that stops answering still fails them after about
-    /// [`ReadLimits::deadline`] twice.
+    /// store that says nothing at all still fails them sooner, after a
+    /// liveness check's silence: about 21 s with the default limits.
     pub aggregate_deadline: Duration,
     /// The most memory one query may use (`max_memory_usage`); grouping
     /// spills to disk past half of it (`max_bytes_before_external_group_by`)
@@ -289,14 +289,28 @@ impl ClickHouseStorage {
         if class == HeavyRead::Page {
             return std::future::pending().await;
         }
-        let period = self.config.reads.deadline.max(MIN_LIVENESS_PERIOD);
-        loop {
-            tokio::time::sleep(period).await;
-            let ping = self.client.query("SELECT 1").fetch_one::<u8>();
-            if !matches!(tokio::time::timeout(period, ping).await, Ok(Ok(_))) {
-                return;
-            }
-        }
+        let period = self.liveness_period();
+        watch_liveness(period, liveness_silence(period), || async {
+            is_answer(&self.liveness_check().await)
+        })
+        .await;
+    }
+
+    /// How long an aggregate waits between liveness checks.
+    fn liveness_period(&self) -> Duration {
+        self.config.reads.deadline.max(MIN_LIVENESS_PERIOD)
+    }
+
+    /// One liveness check of an aggregate. The server limit is its own,
+    /// not the read deadline's: a check the server stops says nothing
+    /// about the store, and a 1 ms limit stops every `SELECT 1`.
+    #[doc(hidden)]
+    pub async fn liveness_check(&self) -> Result<u8, clickhouse::error::Error> {
+        self.limited(liveness_silence(self.liveness_period()))
+            .client
+            .query("SELECT 1")
+            .fetch_one::<u8>()
+            .await
     }
 
     /// Runs a read within both the explicit client deadline and the
@@ -725,8 +739,54 @@ impl Storage for ClickHouseStorage {
 /// notices a closed connection at its next progress report.
 const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
 
-/// The shortest time between, and for, the liveness checks of an aggregate.
+/// The shortest time between the liveness checks of an aggregate.
 const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);
+
+/// The shortest silence that counts as a stall. A starved server answers
+/// late but answers: held to 0.04 CPU, ClickHouse took up to 9.3 s over
+/// `SELECT 1` beside aggregates that finished. This is twice that, and
+/// still well short of the 36 s the aggregate would wait anyway.
+const MIN_LIVENESS_SILENCE: Duration = Duration::from_secs(18);
+
+/// How long the store may say nothing before an aggregate fails. With
+/// the wait for the first check, a stalled store fails an aggregate after
+/// `period` and this: 21 s with the default limits.
+fn liveness_silence(period: Duration) -> Duration {
+    period.max(MIN_LIVENESS_SILENCE)
+}
+
+/// Ends once `ask` has gone `silence` without an answer, asking every
+/// `period`. An answer within `silence` starts over however slow it was; a
+/// failed try is repeated, as a connection can break under a healthy store.
+async fn watch_liveness<F, Fut>(period: Duration, silence: Duration, ask: F)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    loop {
+        tokio::time::sleep(period).await;
+        let answered = async {
+            while !ask().await {
+                tokio::time::sleep(period).await;
+            }
+        };
+        if tokio::time::timeout(silence, answered).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Whether a liveness check heard from ClickHouse: a result, or a refusal
+/// of its own (overload is not silence). A broken connection, or a body
+/// that is no ClickHouse error, as from a proxy, says nothing of the store.
+fn is_answer(check: &Result<u8, clickhouse::error::Error>) -> bool {
+    use clickhouse::error::Error;
+    match check {
+        Ok(_) => true,
+        Err(Error::BadResponse(message)) => exception_code(message).0.is_some(),
+        Err(_) => false,
+    }
+}
 
 /// The deadline of a heavy read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -899,6 +959,7 @@ fn exception_code(message: &str) -> (Option<u32>, Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt as _;
 
     #[test]
     fn exception_codes_are_extracted_without_the_message() {
@@ -968,16 +1029,25 @@ mod tests {
         held.abort();
     }
 
-    #[tokio::test]
+    /// A store that takes the query and then says nothing ends the
+    /// aggregate in the liveness check's time, long before its deadline.
+    /// The clock is paused, so the bound holds on a loaded machine; a
+    /// blocking task keeps it still until the read has reached the store.
+    #[tokio::test(start_paused = true)]
     async fn aggregates_fail_soon_after_a_store_stops_answering() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (reached, heard) = std::sync::mpsc::channel();
         let held = tokio::spawn(async move {
             let mut sockets = Vec::new();
-            while let Ok((socket, _)) = listener.accept().await {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read_u8().await;
+                let _ = reached.send(());
                 sockets.push(socket);
             }
         });
+        let clock_held =
+            tokio::task::spawn_blocking(move || heard.recv_timeout(Duration::from_secs(60)));
         let mut config = ClickHouseConfig::local();
         config.url = format!("http://{addr}");
         config.reads.deadline = Duration::from_millis(100);
@@ -988,19 +1058,110 @@ mod tests {
             from: Timestamp::from_micros(0),
             to: Timestamp::from_micros(1_000_000),
         };
-        // Far from its own 36 s deadline: only the liveness check ends it.
-        let read = tokio::time::timeout(
-            Duration::from_secs(3),
-            storage.project_totals(&scope, ProjectId::new_v7(), &range, true),
-        )
-        .await
-        .unwrap();
+        let started = tokio::time::Instant::now();
+        let read = storage
+            .project_totals(&scope, ProjectId::new_v7(), &range, true)
+            .await;
+        let elapsed = started.elapsed();
         assert!(
             matches!(read, Err(StorageError::Unavailable { .. })),
             "{read:?}"
         );
+        // Far from its own 36 s deadline: only the liveness check ends it.
+        let stall = MIN_LIVENESS_PERIOD + MIN_LIVENESS_SILENCE;
+        assert!(
+            (stall..stall + MIN_LIVENESS_PERIOD).contains(&elapsed),
+            "{elapsed:?}"
+        );
+        clock_held.await.unwrap().unwrap();
         storage.shutdown().await;
         held.abort();
+    }
+
+    const PERIOD: Duration = Duration::from_secs(3);
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    /// When `ask` ended the watch, or `None` if it never did within the hour.
+    async fn stalled_after<F, Fut>(ask: F) -> Option<Duration>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let started = tokio::time::Instant::now();
+        let silence = liveness_silence(PERIOD);
+        tokio::time::timeout(HOUR, watch_liveness(PERIOD, silence, ask))
+            .await
+            .ok()
+            .map(|()| started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_answer_is_not_a_stall() {
+        // Later than the period and the read deadline, but an answer.
+        let slowest = MIN_LIVENESS_SILENCE.saturating_sub(Duration::from_secs(1));
+        let answers_late = || async {
+            tokio::time::sleep(slowest).await;
+            true
+        };
+        assert_eq!(stalled_after(answers_late).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_is_a_stall_after_the_period_and_the_silence() {
+        let never = || std::future::pending();
+        assert_eq!(
+            stalled_after(never).await,
+            Some(PERIOD + MIN_LIVENESS_SILENCE)
+        );
+        // The same answer, one second too late, is silence.
+        let too_late = || async {
+            tokio::time::sleep(MIN_LIVENESS_SILENCE + Duration::from_secs(1)).await;
+            true
+        };
+        assert_eq!(
+            stalled_after(too_late).await,
+            Some(PERIOD + MIN_LIVENESS_SILENCE)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tries_that_fail_are_tried_again_until_the_silence_ends() {
+        let tries = std::cell::Cell::new(0);
+        let breaks_twice = || async {
+            tries.set(tries.get() + 1);
+            tries.get() % 3 == 0
+        };
+        assert_eq!(stalled_after(breaks_twice).await, None);
+        let always_breaks = || async { false };
+        assert_eq!(
+            stalled_after(always_breaks).await,
+            Some(PERIOD + MIN_LIVENESS_SILENCE)
+        );
+    }
+
+    #[test]
+    fn the_silence_outlasts_a_short_read_deadline_and_follows_a_long_one() {
+        assert_eq!(liveness_silence(PERIOD), Duration::from_secs(18));
+        assert_eq!(
+            liveness_silence(Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn only_clickhouse_itself_counts_as_an_answer() {
+        use clickhouse::error::Error;
+        let refused = "Code: 202. DB::Exception: Too many simultaneous queries. \
+                       (TOO_MANY_SIMULTANEOUS_QUERIES) (version 26.8.2.1 (official build))";
+        assert!(is_answer(&Ok(1)));
+        assert!(is_answer(&Err(Error::BadResponse(refused.to_owned()))));
+        assert!(!is_answer(&Err(Error::BadResponse(
+            "<html>502 Bad Gateway</html>".to_owned()
+        ))));
+        assert!(!is_answer(&Err(Error::TimedOut)));
+        assert!(!is_answer(&Err(Error::Network(
+            std::io::Error::other("connection reset").into()
+        ))));
     }
 
     #[test]

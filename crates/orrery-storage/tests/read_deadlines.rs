@@ -117,6 +117,21 @@ async fn only_user_reads_of_runs_and_pages_have_the_short_deadline() {
     db.drop().await;
 }
 
+/// The check that keeps an aggregate alive runs under a limit of its own:
+/// ClickHouse refuses `SELECT 1` under the 1 ms a read deadline this short
+/// turns into, so an aggregate slower than the first check would fail.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_liveness_check_is_not_held_to_a_short_read_deadline() {
+    let db = TestDb::new().await;
+    let mut config = common::config(&db.name);
+    config.reads.deadline = Duration::from_micros(1);
+    let store = ClickHouseStorage::new(config).unwrap();
+    assert_eq!(store.liveness_check().await.unwrap(), 1);
+    store.shutdown().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
 async fn expired_reads_leave_no_more_queries_in_clickhouse_than_turns() {

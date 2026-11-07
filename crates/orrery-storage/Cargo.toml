@@ -31,7 +31,7 @@ testing = []
 # The benchmark shares its workload with other crates' benchmarks
 # (`testing::workload`).
 orrery-storage = { path = ".", features = ["testing"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 
 [[bench]]
 name = "storage"
