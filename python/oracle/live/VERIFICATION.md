@@ -161,3 +161,24 @@ uv run --project python/oracle/live python -m orrery_oracle_live.domains.runner 
 uv run --project python/oracle/live python -m orrery_oracle_live.domains.audit --machine feedback --seed 11 --samples 3
 uv run --project python/oracle/live orrery-oracle-live down
 ```
+
+# Live verification record — 2026-11-07, decision DS-12
+
+On `campaign/decisions` at 54a291c, a clean tree, with the binary built there. The
+dataset machine now sends `["base"]` and `["train", "base"]`, which shifts its random
+stream, so its pinned seeds were run again.
+
+| Machine | Seed | Requested | Passed | Requests | Checks | Writes naming `base` |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| dataset | 20261029 | 500 × 12 | 500 | 98,616 | 315,228 | 466 of 1,177 |
+| dataset | 11 | 12 × 8 | 12 | 1,290 | 3,926 | not counted |
+
+The lockstep `run` was not repeated: its generator has no datasets, so seed 20261029
+of the record above still stands. The audit of this machine, which checks the
+archive, SQL rows, metrics and replay, did not run. `validate_schema` stopped it
+because `schema.json` pins 24 Postgres migrations and the branch has 28. DS-12 adds
+none, so the pin was already behind, and capturing it is a separate review.
+
+This branch predates `deploy/ports.toml`, so lane 7 in `stack.py` is 47000, inside
+Linux's ephemeral range. A launcher outside the repository set `BASE` to 27000 for
+these runs and changed nothing else: the project was `orrery-w7`.
