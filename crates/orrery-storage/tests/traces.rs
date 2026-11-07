@@ -889,6 +889,13 @@ async fn a_trace_past_the_cap_keeps_its_state_from_its_newest_run() {
     let far = at(5_000).saturating_add(ROOT_WAIT_PERIOD);
     let facts = db.storage.trace_facts(&scope, &[trace], far).await.unwrap();
     assert_eq!(facts[&trace].root_state, RootState::Absent);
+    let too_many = vec![trace; orrery_storage::MAX_TRACE_LOOKUP + 1];
+    assert!(
+        db.storage
+            .trace_facts(&scope, &too_many, far)
+            .await
+            .is_err()
+    );
     db.drop().await;
 }
 

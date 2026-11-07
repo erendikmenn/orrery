@@ -19,7 +19,9 @@ use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
 use orrery_core::query::{RunQuery, TimeRange};
 use orrery_core::run::{EventKind, RunFields, RunType};
 use orrery_core::stats::{StatsInterval, StatsQuery};
+use orrery_core::trace::TraceQuery;
 use orrery_storage::{ClickHouseStorage, Storage, StorageError, WriteBatch};
+use uuid::Uuid;
 
 const RUNS: i64 = 60_000;
 
@@ -91,6 +93,11 @@ async fn only_user_reads_of_runs_and_pages_have_the_short_deadline() {
         .await
         .unwrap();
     assert_eq!(totals.run_count, u64::try_from(RUNS).unwrap());
+    let rootless = store
+        .project_rootless_counts(&scope, project(), &stats_query())
+        .await
+        .unwrap();
+    assert_eq!(rootless.totals.rootless_trace_count, 0);
     assert_eq!(
         store.ingest_identities(&scope, &[run]).await.unwrap().len(),
         1
@@ -112,6 +119,15 @@ async fn only_user_reads_of_runs_and_pages_have_the_short_deadline() {
         &store
             .query_runs(&scope, &RunQuery::new(vec![project()], range))
             .await
+    ));
+    assert!(unavailable(
+        &store
+            .query_traces(&scope, &TraceQuery::new(vec![project()], range), at(0))
+            .await
+    ));
+    let trace = TraceId::from_uuid(Uuid::now_v7());
+    assert!(unavailable(
+        &store.trace_facts(&scope, &[trace], at(0)).await
     ));
     store.shutdown().await;
     db.drop().await;

@@ -508,6 +508,9 @@ impl ClickHouseStorage {
         shapes: Vec<Shape>,
         now: Timestamp,
     ) -> Result<Vec<TraceSummary>, StorageError> {
+        if shapes.is_empty() {
+            return Ok(Vec::new());
+        }
         let traces: Vec<String> = shapes.iter().map(|s| s.trace_id.to_string()).collect();
         let rootless: Vec<String> = shapes
             .iter()
@@ -668,6 +671,14 @@ impl ClickHouseStorage {
         traces: &[TraceId],
         now: Timestamp,
     ) -> Result<HashMap<TraceId, TraceFacts>, StorageError> {
+        if traces.len() > MAX_TRACE_LOOKUP {
+            return Err(StorageError::Invalid(
+                orrery_core::error::ValidationError::new(
+                    "trace_ids",
+                    format!("at most {MAX_TRACE_LOOKUP} traces per lookup"),
+                ),
+            ));
+        }
         let ids: Vec<String> = traces.iter().map(ToString::to_string).collect();
         let shapes = self.trace_shapes(scope, &ids).await?;
         let rootless: Vec<String> = shapes
