@@ -19,6 +19,7 @@ just reality evaluate                       # the evaluator path through the cha
 just reality frameworks                     # the lab's apps through the chat bridge
 just reality compare --tag final            # mock twins and real runs, layer by layer
 ORRERY_REALITY_RELEASE=1 just reality campaign --tag field   # every scenario on every model
+orrery-reality campaign-reverify --from field --tag field-linux  # its bytes on today's product
 just reality corpus prove --tag final       # resend real bytes into an empty stack, no model call
 just reality corpus build --tag final       # scrub a few runs into committed fixtures
 just reality corpus verify                  # replay the fixtures and compare what reads back
@@ -147,8 +148,9 @@ needs all of it in the stack: a code evaluator on every case, a judge on every f
 root of the LangSmith channel, `orrery replay` and the log check. `campaign-summary`
 writes `compare/<tag>/summary.json`, and `campaign-improve` sends the improved twins
 through the same layers on an empty stack, as cases of that campaign. They use the
-traffic of `orrery_e2e.realistic`, a stand-in with the figures of a recorded run; the
-frozen twins stay, as the record of what the old fixtures assumed.
+traffic of `orrery_e2e.realistic`, a stand-in with the figures of a recorded run, in two
+shapes: Claude's, which states one session cost, and Codex's, which states none, so orrery
+prices it. The frozen twins stay, as the record of what the old fixtures assumed.
 
 A campaign needs the stack that received its traffic, so evidence that moved to another
 machine, or that predates a product fix, cannot be verified where it lies.
