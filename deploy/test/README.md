@@ -41,7 +41,10 @@ by default): any outbound connection on the host can take an ephemeral port whil
 a run has it unpublished, and the TIME-WAIT socket it leaves blocks a Docker
 publish for about 60 seconds. Each is bound on all IPv4 interfaces during preflight.
 Additional required TCP ports can be supplied as a comma/space separated list
-in `ORRERY_CAMPAIGN_REQUIRED_PORTS`. Duplicate and occupied ports fail. Bind
+in `ORRERY_CAMPAIGN_REQUIRED_PORTS`. Duplicate and occupied ports fail. A port set
+explicitly or required this way binds as a Docker publish does, so a rerun passes the
+TIME-WAIT sockets a finished stack's server left; a port the guard picks keeps a plain
+bind, since it can take another number. Bind
 checks are advisory: another process can acquire a port after preflight, so a
 runner must still treat compose bind failures as failures and retry preflight
 with a fresh environment. They are not persistent port reservations.
