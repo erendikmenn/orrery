@@ -882,6 +882,17 @@ fn base_client(config: &ClickHouseConfig) -> Client {
         )
 }
 
+/// The ClickHouse exceptions worth a retry, overload and timeouts on the
+/// server, by code and name.
+const RETRYABLE_EXCEPTIONS: [(u32, &str); 6] = [
+    (159, "TIMEOUT_EXCEEDED"),
+    (202, "TOO_MANY_SIMULTANEOUS_QUERIES"),
+    (209, "SOCKET_TIMEOUT"),
+    (210, "NETWORK_ERROR"),
+    (241, "MEMORY_LIMIT_EXCEEDED"),
+    (252, "TOO_MANY_PARTS"),
+];
+
 /// Turns a ClickHouse client error into a [`StorageError`] whose message
 /// carries no query text or stored values.
 pub(crate) fn classify(err: &clickhouse::error::Error) -> StorageError {
@@ -898,23 +909,17 @@ pub(crate) fn classify(err: &clickhouse::error::Error) -> StorageError {
         },
         Error::BadResponse(message) => {
             let (code, name) = exception_code(message);
+            let retryable = RETRYABLE_EXCEPTIONS
+                .iter()
+                .find(|known| code == Some(known.0) || name == Some(known.1));
+            // The client keeps only the code when it cannot read the body.
+            let name = name.or(retryable.map(|known| known.1));
             let summary = match (code, name) {
                 (Some(code), Some(name)) => format!("ClickHouse error {code} ({name})"),
                 (Some(code), None) => format!("ClickHouse error {code}"),
                 _ => "ClickHouse rejected the request".to_owned(),
             };
-            // Overload and timeouts on the server are worth a retry.
-            if matches!(
-                name,
-                Some(
-                    "TIMEOUT_EXCEEDED"
-                        | "TOO_MANY_SIMULTANEOUS_QUERIES"
-                        | "MEMORY_LIMIT_EXCEEDED"
-                        | "TOO_MANY_PARTS"
-                        | "SOCKET_TIMEOUT"
-                        | "NETWORK_ERROR"
-                )
-            ) {
+            if retryable.is_some() {
                 StorageError::Unavailable {
                     summary,
                     diagnostic,
@@ -1082,6 +1087,42 @@ mod tests {
             started.elapsed()
         );
         storage.shutdown().await;
+    }
+
+    /// A body the client cannot read leaves it only ClickHouse's exception
+    /// header: an expired read is then a bare `Code: 159`, and must still be
+    /// a 503, not a 500.
+    #[tokio::test(start_paused = true)]
+    async fn a_bare_exception_code_is_classified_like_its_exception() {
+        let storage = on_fake_store(
+            fake_store::Check::Reply(fake_store::response(
+                "408 Request Time-out",
+                "X-ClickHouse-Exception-Code: 159\r\n",
+                b"\xff",
+            )),
+            ReadLimits::default(),
+        );
+        let read = storage.ping().await;
+        let Err(err @ StorageError::Unavailable { .. }) = read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(
+            err.to_string(),
+            "storage unavailable: ClickHouse error 159 (TIMEOUT_EXCEEDED)"
+        );
+        storage.shutdown().await;
+
+        let bare = |code: u32| {
+            classify(&clickhouse::error::Error::BadResponse(format!(
+                "Code: {code}"
+            )))
+        };
+        for (code, name) in RETRYABLE_EXCEPTIONS {
+            let err = bare(code);
+            assert!(err.is_retryable(), "{err:?}");
+            assert!(err.to_string().contains(name), "{err:?}");
+        }
+        assert!(matches!(bare(62), StorageError::Backend { .. }));
     }
 
     /// How long an aggregate that the store never finishes lasts, with the
