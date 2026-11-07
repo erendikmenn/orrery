@@ -423,4 +423,22 @@ mod tests {
             let _ = DottedOrder::parse(&text);
         }
     }
+
+    #[test]
+    fn a_segment_names_its_run_only_by_the_hyphenated_uuid() {
+        // The UUID parser alone accepts these spellings, and a segment's
+        // length is what rules them out (langsmith-compat.md section 4.3).
+        for uuid in [
+            "01a17e769c64738e9cc4e33934b7a2de",
+            "{01a17e76-9c64-738e-9cc4-e33934b7a2de}",
+            "urn:uuid:01a17e76-9c64-738e-9cc4-e33934b7a2de",
+        ] {
+            assert!(Uuid::try_parse(uuid).is_ok(), "{uuid}");
+            assert_eq!(
+                DottedOrder::parse(&format!("20261027T174424932410Z{uuid}")),
+                Err(DottedOrderError::InvalidSegment { index: 0 }),
+                "{uuid}"
+            );
+        }
+    }
 }
