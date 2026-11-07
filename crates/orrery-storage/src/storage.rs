@@ -21,10 +21,10 @@ use orrery_core::page::Page;
 use orrery_core::query::{ChangedRunsQuery, RunPage, RunQuery, TimeRange};
 use orrery_core::run::{RunAttachment, RunDetail, RunEvent, RunIdentity, RunSummary};
 use orrery_core::seq::SeqClock;
-use orrery_core::stats::{ProjectStats, StatsBucket, StatsQuery};
+use orrery_core::stats::{ProjectStats, RootlessCounts, StatsBucket, StatsQuery};
 use orrery_core::thread::{ThreadDetail, ThreadPage, ThreadQuery, ThreadTurnsQuery};
 use orrery_core::time::Timestamp;
-use orrery_core::trace::TraceTree;
+use orrery_core::trace::{TraceFacts, TracePage, TraceQuery, TraceTree};
 
 use crate::error::StorageError;
 
@@ -334,6 +334,36 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         scope: &WorkspaceScope,
         trace_ids: &[TraceId],
     ) -> Result<Vec<TraceTree>, StorageError>;
+
+    /// A page of traces (data model 5.7): one summary per trace whose head
+    /// lies in the query's projects and range, in the order of its head.
+    /// `now` decides `root_state`. A root's arrival can change a trace's
+    /// head, and so its project, start time and position in a list.
+    async fn query_traces(
+        &self,
+        scope: &WorkspaceScope,
+        query: &TraceQuery,
+        now: Timestamp,
+    ) -> Result<TracePage, StorageError>;
+
+    /// The facts of `trace_ids` (at most [`MAX_TRACE_LOOKUP`]) over every
+    /// run of each, whatever a tree's cap holds. Traces without a stored
+    /// run are absent.
+    async fn trace_facts(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        now: Timestamp,
+    ) -> Result<HashMap<TraceId, TraceFacts>, StorageError>;
+
+    /// The rootless traces of a project by their heads' start time, per
+    /// bucket and over the range, with those holding an error run.
+    async fn project_rootless_counts(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: ProjectId,
+        query: &StatsQuery,
+    ) -> Result<RootlessCounts, StorageError>;
 
     /// The stored identities of `run_ids` (at most 10,000), with their
     /// merged `dotted_order`; runs not stored are absent. Used to complete

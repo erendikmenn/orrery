@@ -5,6 +5,7 @@
 //! to root runs (traces); token and cost totals always count model runs
 //! only ([`crate::usage::counts_toward_totals`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -167,6 +168,24 @@ impl StatsQuery {
         let width = self.interval.micros();
         (0..self.bucket_count().max(0)).map(move |i| Timestamp::from_micros(first + i * width))
     }
+}
+
+/// The rootless traces of a bucket or range (data model 5.7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootlessCount {
+    /// Rootless traces, by their head.
+    pub rootless_trace_count: u64,
+    /// Those holding an error run.
+    pub rootless_error_trace_count: u64,
+}
+
+/// The rootless traces of a project over a range.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RootlessCounts {
+    /// Over the whole range.
+    pub totals: RootlessCount,
+    /// Per bucket start; buckets without one are absent.
+    pub buckets: BTreeMap<Timestamp, RootlessCount>,
 }
 
 /// The statistics of one bucket (or of the whole range).

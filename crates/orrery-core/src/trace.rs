@@ -718,7 +718,7 @@ pub struct TraceSummary {
     pub error_run_count: u64,
     /// The earliest first token of any run of the trace.
     pub first_token_time: Option<Timestamp>,
-    /// The latest receive time of any event of the trace.
+    /// The latest receive time of any selected run of the trace.
     pub last_received_at: Timestamp,
     /// Tokens of the trace's model runs, as a root's rollup has them.
     pub total_tokens: Option<u64>,
@@ -731,6 +731,29 @@ pub struct TraceSummary {
 
 /// A page of traces.
 pub type TracePage = Page<TraceSummary>;
+
+/// The facts of a trace over every run, whatever a tree's cap holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraceFacts {
+    /// The run that locates and names the trace.
+    pub head: HeadRun,
+    /// Whether the root was delivered.
+    pub root_state: RootState,
+    /// Every run whose parent is not stored says its parent is remote.
+    pub remote_parent: bool,
+    /// Selected runs of the trace.
+    pub run_count: u64,
+    /// Selected runs of the trace with status `error`.
+    pub error_run_count: u64,
+    /// The earliest first token of any run of the trace.
+    pub first_token_time: Option<Timestamp>,
+    /// The latest receive time of any selected run of the trace.
+    pub last_received_at: Timestamp,
+    /// Tokens of the trace's model runs, as a root's rollup has them.
+    pub total_tokens: Option<u64>,
+    /// Cost of the trace's model runs, as a root's rollup has it.
+    pub total_cost: Option<Usd>,
+}
 
 #[cfg(test)]
 mod tests {
