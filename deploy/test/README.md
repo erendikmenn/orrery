@@ -34,13 +34,21 @@ filesystem); there is no bypass or lower threshold. It needs Bash and Python
 3.11 or later, using only the standard library. Execute the script directly
 for validation alone; source it and call `campaign_guard` to retain exports.
 
-Ports below are chosen dynamically from 30000..39999 when absent, or validated
-when explicitly set. Each is bound on all IPv4 interfaces during preflight.
+Ports below are chosen dynamically from 30000..32767 when absent, or validated
+when explicitly set. The range ends below the Linux ephemeral ports (32768..60999
+by default): any outbound connection on the host can take an ephemeral port while
+a run has it unpublished, and the TIME-WAIT socket it leaves blocks a Docker
+publish for about 60 seconds. Each is bound on all IPv4 interfaces during preflight.
 Additional required TCP ports can be supplied as a comma/space separated list
 in `ORRERY_CAMPAIGN_REQUIRED_PORTS`. Duplicate and occupied ports fail. Bind
 checks are advisory: another process can acquire a port after preflight, so a
 runner must still treat compose bind failures as failures and retry preflight
 with a fresh environment. They are not persistent port reservations.
+
+After a teardown a runner confirms the ports with `campaign_guard.py --released`.
+It reuses the exports and binds with `SO_REUSEADDR`, as a Docker publish does: a
+process still listening fails the check, while the TIME-WAIT sockets of connections
+the stack accepted do not. It does not check free disk; the next preflight does.
 
 | Export | Host endpoint derived when absent |
 | --- | --- |

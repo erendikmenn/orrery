@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -12,7 +13,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from soak import conservation, probes
-from soak.common import Stack
+from soak.catalog import Fault
+from soak.common import (
+    SLOW_STEP_SECONDS,
+    Stack,
+    StepError,
+    failure_reason,
+    failure_record,
+    step_name,
+)
+from soak.run import record_cleanup_failure, wait_ports_released
 
 
 def record(status: int | None, retry: int | None = None) -> dict[str, Any]:
@@ -153,6 +163,101 @@ def test_subprocess_failure_never_reflects_output(monkeypatch: pytest.MonkeyPatc
     assert "synthetic-private-output" not in str(caught.value)
 
 
+def test_failed_step_records_name_exit_code_and_marker_without_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    private = "SYNTHETIC_PRIVATE_OUTPUT"
+
+    def failed(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        output = f"Error: cannot replay workspace {private}: {private}"
+        return subprocess.CompletedProcess([], 3, private, output)
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    with pytest.raises(StepError) as caught:
+        stack.call("run", "--rm", "--no-deps", "api", "replay", "--token", private)
+    assert failure_record("upgrade-restore", caught.value) == {
+        "phase": "upgrade-restore",
+        "category": "StepError",
+        "step": "docker compose run api replay",
+        "exit_code": 3,
+        "reason": "cannot replay workspace",
+    }
+    assert private not in str(caught.value)
+
+
+def test_timed_out_step_keeps_its_name_and_no_captured_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    private = "SYNTHETIC_PRIVATE_OUTPUT"
+
+    def expired(*args: Any, **kwargs: Any) -> None:
+        raise subprocess.TimeoutExpired(["docker", private], 5, output=private)
+
+    monkeypatch.setattr(subprocess, "run", expired)
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    with pytest.raises(StepError) as caught:
+        stack.call("stop", "ingest", private, timeout=5, step="stop roles")
+    record = failure_record("upgrade-restore", caught.value)
+    assert (record["step"], record["exit_code"]) == ("stop roles", None)
+    assert record["reason"] == "timed out after 5 s"
+    assert private not in json.dumps(record) + str(caught.value)
+
+
+def test_step_names_keep_only_fixed_words() -> None:
+    args = ["docker", "exec", "abc123", "psql", "--password", "s3cret", "SELECT 1", "down"]
+    assert step_name(args) == "docker exec psql down"
+    assert step_name(["/private/path", "s3cret"]) == "unnamed step"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "reason"),
+    [
+        (-9, "killed by signal 9"),
+        (137, "exit status suggests signal 9"),
+        (1, "no known failure marker in the suppressed output"),
+    ],
+)
+def test_unknown_output_is_never_a_reason(exit_code: int, reason: str) -> None:
+    assert failure_reason(exit_code, "SYNTHETIC_PRIVATE_OUTPUT") == reason
+
+
+def test_host_port_conflicts_have_their_own_reasons() -> None:
+    publish = "failed to bind host port 127.0.0.1:36878/tcp: address already in use"
+    assert failure_reason(1, publish) == "address already in use"
+    guard = "campaign guard: ORRERY_HTTP_PORT is unavailable"
+    assert failure_reason(1, guard) == "ORRERY_HTTP_PORT is unavailable"
+
+
+def test_unexpected_error_text_stays_out_of_the_manifest() -> None:
+    record = failure_record("build", ValueError("SYNTHETIC_PRIVATE_OUTPUT"))
+    assert record == {"phase": "build", "category": "ValueError"}
+
+
+def test_cleanup_failure_after_a_verdict_is_a_recorded_error() -> None:
+    manifest: dict[str, Any] = {"result": "passed", "cleanup": "not-started"}
+    record_cleanup_failure(manifest, StepError("docker compose down", 1, "has active endpoints"))
+    assert manifest["result"] == "infrastructure_error"
+    assert manifest["result_before_cleanup"] == "passed"
+    assert manifest["cleanup"] == "failed"
+    assert manifest["error"] == manifest["cleanup_error"]
+    assert manifest["error"]["phase"] == "cleanup"
+    assert manifest["error"]["step"] == "docker compose down"
+
+
+def test_cleanup_failure_never_replaces_the_primary_error() -> None:
+    primary = failure_record("upgrade-restore", StepError("clickhouse drop", 1, "Timeout exceeded"))
+    manifest: dict[str, Any] = {"result": "infrastructure_error", "error": primary}
+    record_cleanup_failure(manifest, StepError("docker compose down", None, "timed out after 2 s"))
+    assert manifest["error"] == primary
+    assert "result_before_cleanup" not in manifest
+    assert manifest["cleanup_error"]["reason"] == "timed out after 2 s"
+
+
 def test_canary_read_timeout_does_not_reclassify_successful_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -173,6 +278,83 @@ def test_cleanup_requires_no_project_resources(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(stack, "command", lambda _args: "remaining-id")
     with pytest.raises(RuntimeError, match="still owns"):
         stack.assert_empty()
+
+
+def test_cleanup_waits_for_ports_with_the_release_check_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    calls: list[list[str]] = []
+
+    def command(args: list[str]) -> str:
+        calls.append(args)
+        if len(calls) == 1:
+            raise StepError(step_name(args), 1, "ORRERY_HTTP_PORT is unavailable")
+        return ""
+
+    monkeypatch.setattr(stack, "command", command)
+    monkeypatch.setattr("soak.run.time.sleep", lambda _seconds: None)
+    wait_ports_released(stack)
+    assert len(calls) == 2
+    assert step_name(calls[0]) == "python3 scripts/lib/campaign_guard.py"
+    assert calls[0][-1] == "--released"
+
+
+def test_cleanup_reports_a_port_that_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+
+    def command(args: list[str]) -> str:
+        raise StepError(step_name(args), 1, "ORRERY_S3_PORT is unavailable")
+
+    monkeypatch.setattr(stack, "command", command)
+    with pytest.raises(StepError, match="ORRERY_S3_PORT is unavailable"):
+        wait_ports_released(stack, timeout=0)
+
+
+def test_container_steps_outlast_a_sync_of_the_docker_disk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timeouts: list[float] = []
+
+    def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        timeouts.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(args, 0, "abc123\n", "")
+
+    monkeypatch.setattr("soak.common.subprocess.run", run)
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    stack.call("down", "--volumes")
+    stack.call("run", "--rm", "--no-deps", "api", "migrate")
+    Fault(stack, {"action": "stop", "service": "s3"}).apply()
+    Fault(stack, {"action": "shutdown_store_outage", "service": "s3"}).apply()
+    # 10 GiB of dirty pages take over 100 s to reach the disk, and a step can sync twice.
+    assert min(timeouts) >= 300
+
+
+def test_a_slow_step_is_recorded_by_name_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter((100.0, 100.0 + SLOW_STEP_SECONDS, 200.0, 201.0))
+    monkeypatch.setattr("soak.common.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr(
+        "soak.common.subprocess.run",
+        lambda args, **_kwargs: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    stack.call("up", "-d", "SYNTHETIC_PRIVATE_VALUE")
+    stack.call("down")
+    assert stack.slow_steps == [{"step": "docker compose up", "seconds": SLOW_STEP_SECONDS}]
+
+
+def test_a_step_that_times_out_is_also_a_slow_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter((100.0, 100.0 + SLOW_STEP_SECONDS))
+    monkeypatch.setattr("soak.common.time.monotonic", lambda: next(clock))
+
+    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(args, SLOW_STEP_SECONDS)
+
+    monkeypatch.setattr("soak.common.subprocess.run", run)
+    stack = Stack({"COMPOSE_PROJECT_NAME": "orrery-campaign-test-123"})
+    with pytest.raises(StepError):
+        stack.call("down")
+    assert stack.slow_steps == [{"step": "docker compose down", "seconds": SLOW_STEP_SECONDS}]
 
 
 def test_diagnostic_evidence_never_contains_arbitrary_log_values() -> None:

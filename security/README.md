@@ -31,7 +31,7 @@ with isolated ports. It rejects shared/default ports and non-loopback store
 URLs before touching Docker. It removes that isolated project's old volumes
 before starting, and removes its volumes on exit. It never uses the default
 Compose project. This is the implementer's allocated port range, overriding
-the generic campaign guard's 30000–39999 range for this suite.
+the generic campaign guard's 30000–32767 range for this suite.
 
 The two regular server processes use 44484/44485 (HTTP) and 44317/44318
 (gRPC) by default. Heavy fixtures reserve offsets +10, +20, +30, +40 and +60 from those ports.

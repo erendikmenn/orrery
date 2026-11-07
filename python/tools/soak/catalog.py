@@ -61,9 +61,7 @@ class Fault:
             self.stack.command(
                 ["docker", "stop", "--time", "1", self.stack.container("clickhouse")]
             )
-            self.stack.command(
-                ["docker", "stop", "--time", "25", self.stack.container(service)], timeout=40
-            )
+            self.stack.command(["docker", "stop", "--time", "25", self.stack.container(service)])
         elif action == "proxy":
             self.stack.fault(
                 service + "-proxy",
@@ -78,7 +76,7 @@ class Fault:
                 "terminate": ["stop", "--time", "25"],
                 "cpu": ["update", "--cpus", "0.5"],
             }[action]
-            self.stack.command(["docker", *command, identity], timeout=40)
+            self.stack.command(["docker", *command, identity])
 
     def tick(self, elapsed: float) -> None:
         if (
