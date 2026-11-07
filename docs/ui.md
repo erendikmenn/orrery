@@ -10,7 +10,7 @@ screen is still to come exists, and says so.
 | Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
 | Colour, type and breakpoint tokens with the contrast test ([sections 2.2 to 2.4](#22-colour-tokens)) | Built |
 | Theme rule, the script that applies it before first paint, and the Settings control ([section 2.8](#28-theme-selection)) | Built |
-| Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built; polling and the JSON tokenizer of section 4.7 are not |
+| Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built, with polling; the JSON tokenizer of section 4.7 is not |
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
@@ -332,8 +332,9 @@ With `ORRERY_AUTH=api-key` there is no login or session endpoint
 4. The key is kept in `sessionStorage`, so it survives a reload and dies with the
    tab. It never goes to `localStorage`, a URL, a query key, a log or an error
    report.
-5. Sign out, or a 401 later on, clears it and returns to sign-in with the path
-   remembered.
+5. A 401 later on clears it and returns to sign-in with the path remembered. Sign out
+   clears it and returns to sign-in without one, because the next key may belong to
+   another workspace.
 
 Job keys and worker tokens are not for the UI. Because a key held by the page is
 readable by any script on the origin, the content security policy
