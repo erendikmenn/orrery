@@ -29,6 +29,20 @@ MANIFESTS = {"pyproject.toml", "package.json", "Cargo.toml"}
 LAB_LOCK = "python/lab/envs/crewai/uv.lock"
 # The committed table, kept before the fixture below empties it for each test.
 ACCEPTED = audit.OSV_ACCEPTED_TEST_ONLY
+# ADR 0030 rests on all of these. None is in the lock, so the gate passes the same
+# with any of them gone: only this list sees the protection shrink.
+CHROMADB_REQUIRED_ABSENT = frozenset(
+    {
+        "fastapi",
+        "sentence-transformers",
+        "transformers",
+        "torch",
+        "fastembed",
+        "instructorembedding",
+        "text2vec",
+        "open-clip-torch",
+    }
+)
 TODAY = date(2026, 11, 7)
 CVES = ("CVE-2026-0001", "CVE-2026-0002")
 ENTRY = audit.AcceptedTestOnly(
@@ -539,6 +553,19 @@ def test_an_accepted_entry_is_reviewed_within_three_months() -> None:
         assert timedelta(0) < entry.review_by - entry.reviewed <= timedelta(days=92)
         assert entry.requires_absent
         assert all(cve.startswith("CVE-") for cve in entry.cves)
+
+
+def test_the_committed_table_keeps_every_required_absent_package() -> None:
+    assert {entry.package: entry.requires_absent for entry in ACCEPTED} == {
+        "chromadb": CHROMADB_REQUIRED_ABSENT
+    }
+
+
+def test_the_supply_chain_doc_lists_the_required_absent_packages() -> None:
+    document = " ".join((ROOT / "docs/supply-chain.md").read_text().split())
+    listed = re.search(r"Required absent: ([^.]+)\.", document)
+    assert listed
+    assert set(re.findall(r"`([^`]+)`", listed[1])) == CHROMADB_REQUIRED_ABSENT
 
 
 def test_real_scanner_output_is_accepted_by_alias_and_reports_its_severity(
