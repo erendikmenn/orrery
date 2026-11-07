@@ -34,6 +34,8 @@ def probe_status(layer: str, item: dict[str, Any]) -> str:
     if layer == "L14":
         return "pass" if layers["L14"]["replay"]["same_reads"] else "fail"
     logs = layers["L15"]["logs"]
+    if item.get("log_window_lines") == 0:
+        return "unchecked"  # Nothing was written in the window, so nothing could fail.
     clean = not (logs["warnings_and_errors"] or logs["payload_text_in_logs"])
     return "pass" if clean else "fail"
 
@@ -159,6 +161,10 @@ def usage(tag: str, budget: Budget, jobs: set[str]) -> dict[str, Any]:
     }
 
 
+def read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
 def summarize(tag: str, budget: Budget | None = None) -> dict[str, Any]:
     home = COMPARE / tag
     guard = budget or Budget()
@@ -182,6 +188,7 @@ def summarize(tag: str, budget: Budget | None = None) -> dict[str, Any]:
         "cases": Counter(item["case"]["kind"] for item in cases),
         "runs": run_table(states),
         "layers": layer_table(cases),
+        "logs": read_json(home / "logs.json"),
         "ground_truth": truth_table(cases),
         "judges": judge_table(home),
         "usage": usage(tag, guard, {directory.name for directory in directories}),

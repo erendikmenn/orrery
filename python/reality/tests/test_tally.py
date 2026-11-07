@@ -41,6 +41,16 @@ def test_probed_layers_come_from_the_campaigns_own_checks() -> None:
     assert table["L15"]["langsmith"] == {"pass": 1}
 
 
+def test_a_log_window_with_no_line_in_it_checked_nothing() -> None:
+    item = case()
+    item["log_window_lines"] = 0
+    assert tally.probe_status("L15", item) == "unchecked"
+    item["log_window_lines"] = 3
+    assert tally.probe_status("L15", item) == "pass"
+    item["layers"]["L15"]["logs"]["warnings_and_errors"] = 1
+    assert tally.probe_status("L15", item) == "fail"
+
+
 def test_a_probe_that_never_ran_says_so() -> None:
     item = case()
     del item["layers"]["L14"]

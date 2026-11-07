@@ -72,6 +72,7 @@ def test_log_check_counts_only_the_lines_of_a_case(tmp_path: Path) -> None:
     )
     item: dict[str, Any] = {"case": {"ledger": str(ledger)}, "layers": {}}
     matrix.log_check([item], log)
+    assert item["log_window_lines"] == 1
     assert item["layers"]["L15"]["logs"] == {
         "warnings_and_errors": 1,
         "drops_logged": 1,
@@ -95,3 +96,46 @@ def test_a_rule_made_before_a_restart_is_not_made_again(
     rules = matrix.probe_rules(None, cases, kept)  # type: ignore[arg-type]
     assert rules == {"a": "rule-a", "b": "rule-b"}
     assert made == ["a", "b"]
+
+
+def stamp(moment: datetime) -> str:
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+def log_line(moment: datetime, level: str, message: str) -> str:
+    fields = {"message": message}
+    return json.dumps({"timestamp": stamp(moment), "level": level, "fields": fields})
+
+
+def test_a_campaign_is_checked_over_its_whole_log_and_not_only_its_sends(tmp_path: Path) -> None:
+    start = datetime(2026, 11, 7, 1, tzinfo=UTC)
+    during = datetime(2026, 11, 7, 2, tzinfo=UTC)
+    later = datetime(2026, 11, 7, 4, tzinfo=UTC)
+    log = tmp_path / "server.log"
+    log.write_text(
+        "\n".join(
+            [
+                log_line(start.replace(hour=0), "WARN", "before the campaign"),
+                log_line(during, "WARN", "the trace store is unavailable"),
+                "a worker line about calc.py",
+                "ERROR in a worker",
+                log_line(during, "INFO", "fine"),
+                log_line(later, "ERROR", "after the campaign"),
+                "a worker line after it",
+            ]
+        )
+        + "\n"
+    )
+    window = matrix.log_window(
+        (log,),
+        matrix.moment_of({"timestamp": stamp(start)}),
+        matrix.moment_of({"timestamp": stamp(later.replace(hour=3))}),
+    )
+    assert window["lines"] == 2
+    assert window["plain_lines"] == 2
+    assert window["by_message"] == {
+        "WARN: the trace store is unavailable": 1,
+        "plain: ERROR": 1,
+    }
+    assert window["warnings_and_errors"] == 2
+    assert window["payload_text_in_logs"] == {"calc.py": 1}

@@ -89,6 +89,7 @@ def improved_campaign(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[s
     monkeypatch.setattr(campaign.matrix, "settle", lambda *_: calls.append("settle"))
     monkeypatch.setattr(campaign.matrix, "replay_check", lambda *_: calls.append("replay"))
     monkeypatch.setattr(campaign.matrix, "log_check", lambda *_: calls.append("logs"))
+    monkeypatch.setattr(campaign.matrix, "write_log_window", lambda *_: {})
     return calls
 
 
@@ -139,6 +140,7 @@ def finished_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str
     monkeypatch.setattr(campaign.matrix, "settle", lambda *_: calls.append("settle"))
     monkeypatch.setattr(campaign.matrix, "replay_check", lambda *_: calls.append("replay"))
     monkeypatch.setattr(campaign.matrix, "log_check", lambda *_: calls.append("logs"))
+    monkeypatch.setattr(campaign.matrix, "write_log_window", lambda *_: {})
     monkeypatch.setattr(campaign, "judge_stage", lambda *_: calls.append("judges"))
     return calls
 

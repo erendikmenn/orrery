@@ -662,6 +662,7 @@ def finish(
         _save(home, cases)
     done["replayed"] = iso(time.time_ns() // 1000)
     matrix.log_check(cases, stack.DIRECTORY / "server.log")
+    matrix.write_log_window(home, cases, time.time_ns() // 1000)
     _save(home, cases)
     capture_index = json.loads((home / "capture-index.json").read_text(encoding="utf-8"))
     index = {

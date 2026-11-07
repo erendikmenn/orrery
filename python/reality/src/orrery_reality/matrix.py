@@ -44,6 +44,9 @@ LOG_MARKERS = (
     "frobnicate",
     "lighthouse",
 )
+SERVER_LOGS = ("server.log", "replay-server.log")
+# What a worker's plain lines would show if something went wrong there.
+PLAIN_ALARM = re.compile(r"\b(WARN(ING)?|ERROR|CRITICAL|Traceback)\b")
 EVALUATOR_SOURCE = (
     "def evaluate(run, example):\n"
     "    outputs = run.get('outputs')\n"
@@ -341,14 +344,17 @@ def log_lines(path: Path) -> list[dict[str, Any]]:
     return lines
 
 
+def moment_of(line: dict[str, Any]) -> int:
+    return int(datetime.fromisoformat(line["timestamp"]).timestamp() * 1_000_000)
+
+
 def log_check(cases: list[dict[str, Any]], log: Path) -> None:
-    """L15: what the server wrote during a case's traffic, and whether any payload leaked."""
-    lines = log_lines(log)
-    stamped = [
-        (int(datetime.fromisoformat(line["timestamp"]).timestamp() * 1_000_000), line)
-        for line in lines
-        if "timestamp" in line
-    ]
+    """L15 of each case: what the server wrote during its sends.
+
+    A window with no line in it checked nothing, and `log_window_lines` says so. The server
+    logs nothing per request at INFO, so `log_window` is what covers the campaign.
+    """
+    stamped = [(moment_of(line), line) for line in log_lines(log) if "timestamp" in line]
     for item in cases:
         rows = profile.sends(Path(item["case"]["ledger"]))
         start = min(int(sent.row["sent_at_us"]) for sent in rows)
@@ -356,6 +362,7 @@ def log_check(cases: list[dict[str, Any]], log: Path) -> None:
         inside = [line for moment, line in stamped if start <= moment <= end]
         levels = Counter(str(line.get("level")) for line in inside)
         text = "\n".join(json.dumps(line) for line in inside)
+        item["log_window_lines"] = len(inside)
         item["layers"]["L15"] = {
             "logs": {
                 "warnings_and_errors": levels["WARN"] + levels["ERROR"],
@@ -363,6 +370,61 @@ def log_check(cases: list[dict[str, Any]], log: Path) -> None:
                 "payload_text_in_logs": sum(marker in text for marker in LOG_MARKERS),
             }
         }
+
+
+def log_window(logs: tuple[Path, ...], start_us: int, end_us: int) -> dict[str, Any]:
+    """Everything the servers wrote from a campaign's first send to its end, jobs and reads too.
+
+    The worker's own lines are plain text with no time, so they belong to the line before.
+    """
+    structured = plain = 0
+    messages: Counter[str] = Counter()
+    markers: Counter[str] = Counter()
+    for path in logs:
+        moment = 0
+        for text in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line: dict[str, Any] | None = None
+            if text.startswith("{"):
+                try:
+                    line = json.loads(text)
+                except ValueError:
+                    line = None
+            if line is not None and "timestamp" in line:
+                moment = moment_of(line)
+            if not start_us <= moment <= end_us:
+                continue
+            if line is None:
+                plain += 1
+                if PLAIN_ALARM.search(text):
+                    messages["plain: " + PLAIN_ALARM.search(text).group(0)] += 1  # type: ignore[union-attr]
+            else:
+                structured += 1
+                if line.get("level") in ("WARN", "ERROR"):
+                    message = str((line.get("fields") or {}).get("message"))
+                    messages[f"{line['level']}: {message}"] += 1
+            markers.update(marker for marker in LOG_MARKERS if marker in text)
+    return {
+        "from": iso(start_us),
+        "to": iso(end_us),
+        "lines": structured,
+        "plain_lines": plain,
+        "warnings_and_errors": sum(messages.values()),
+        "by_message": dict(sorted(messages.items())),
+        "payload_text_in_logs": dict(sorted(markers.items())),
+    }
+
+
+def write_log_window(home: Path, cases: list[dict[str, Any]], end_us: int) -> dict[str, Any]:
+    """`logs.json`: the log of a whole campaign, from its first send to `end_us`."""
+    first = min(
+        int(sent.row["sent_at_us"])
+        for item in cases
+        for sent in profile.sends(Path(item["case"]["ledger"]))
+    )
+    named = (stack.DIRECTORY / name for name in SERVER_LOGS)
+    window = log_window(tuple(path for path in named if path.exists()), first, end_us)
+    (home / "logs.json").write_text(json.dumps(window, indent=1) + "\n", encoding="utf-8")
+    return window
 
 
 def write_case(directory: Path, item: dict[str, Any]) -> None:
