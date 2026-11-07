@@ -140,7 +140,7 @@ Twenty-seven fixtures from twelve real runs are committed in
 | `killed-terra` | `langsmith`, `otel` | The same on Codex |
 | `session-haiku` | `langsmith`, `otel` | Several turns: one trace each, one thread |
 | `subagent-haiku` | `langsmith`, `otel`, `native` | A sub-agent nested under the tool that started it |
-| `family-haiku` | `langsmith`, `otel`, `native` | A real second process joining the parent's trace, and RL-012 |
+| `family-haiku` | `langsmith`, `otel`, `native` | A real second process joining the parent's trace, and RL-012's `{}` patch |
 | `hostile-luna` | `langsmith`, `otel` | Prompt injection and markup inside a file, as data |
 | `bytes-haiku` | `langsmith`, `otel` | NUL and invalid UTF-8 in a tool's output |
 | `turkish-terra` | `langsmith`, `otel` | Turkish text end to end |
@@ -291,7 +291,7 @@ they say nothing about first-token latency.
 | RL-009 | Observation | The same prompt with the same answer reported 18,206 and then 18,204 prompt tokens, so a digest alone cannot tie a stored call to its CLI run. The check prefers exact tokens and lets each record back one call. | `evaluation/try2/checks.json` | offline test |
 | RL-010 | Contract gap, needs a decision | Claude's native export puts `user.email`, `user.id`, `user.account_id`, `user.account_uuid` and `organization.id` on every span. Orrery keeps span attributes as they arrive, so `GET /api/v1/runs/{id}` returns them. No contract text covers personal data in attributes. | `compare/final/states/*--claude-haiku-5-5--*--native.json` | any Claude `native` channel |
 | RL-011 | Observation | The LangSmith SDK enables compression in a background thread once `/info` has answered. An operation queued earlier goes out as plain multipart with create and update merged, a later one as zstd with both separate. Our adapters send a finished run in one burst, so the real channel is nearly always plain. | `pilot-final-fix-calc-claude-haiku-5-5/ledger-langsmith.jsonl`, `compare/final/twins/*--e2e-langsmith/` | `just reality compare` |
-| RL-012 | Contract gap, needs a decision | A `RunTree` with no metadata of its own posts `extra.metadata.revision_id` and `extra.runtime`, then patches with `extra: {}`. Orrery replaces `extra` as a whole, as data-model 5.3 says, and keeps the metadata map in step, so the revision is gone from the merged run. The oracle sets the map only when a patch names `extra.metadata`, so the two disagree, and the contract's reason, that SDKs send full values on every patch, is not true of the real SDK. | `compare/field-linux/cases/parent-child--claude-haiku-5-5--1--langsmith.json`: `L5 V1 runs_merged: /metadata/revision_id`. Unchanged by the fixes: all 6 `parent-child` cases on the LangSmith channel, the only oracle failures at L3, L5 and L6 in `field-linux` | `parent-child` on the LangSmith channel |
+| RL-012 | Contract gap, fixed by `635e3d0` and `0806651`, proved on real traffic | A `RunTree` with no metadata of its own posts `extra.metadata.revision_id` and `extra.runtime`, then patches with `extra: {}`. Orrery replaced `extra` as a whole, as data-model 5.3 said, and kept the metadata map in step, so the revision was gone from the merged run. The oracle set the map only when a patch named `extra.metadata`, so the two disagreed, and the contract's reason, that SDKs send full values on every patch, is not true of the real SDK. Decided: on a LangSmith patch an empty `extra` provides nothing (mapping rules 5, langsmith-compat 4.2), and every provided `extra` sets the map, which the oracle now reads too. | Before: `compare/field-linux/cases/parent-child--claude-haiku-5-5--1--langsmith.json`: `L5 V1 runs_merged: /metadata/revision_id`, on all 6 `parent-child` cases on the LangSmith channel, the only oracle failures at L3, L5 and L6 in `field-linux`. After: `compare/rl012-*` and `runs/compare-rl012-*`, [below](#rl-012-on-real-traffic) | `campaign-reverify --from field-linux --tag <new> --scenarios parent-child`; `python/e2e/tests/test_acceptance_sdk_empty_extra.py` |
 | RL-013 | Product bug | Runs that tie on `start_time` sort in ClickHouse's UUID order, which compares 64-bit halves, not in the ids' order. An agent's model call and the tool it asked for arrive on one stream line, so real runs tie, and fixtures never do. Data-model 6 says `(start_time, run_id)`, and 5.2 warns of this for `event_id`. It reaches a third party's own export too: on Codex's native channel, spans of one microsecond tie. | `compare/field-linux/rejudge.json`: 101 real cases, 5 `subagent` on LangSmith and 96 native on Luna and Terra, in 148 native checks (`D3/D4 native query all` on 96 cases, `roots` on 52). In each the same runs came back in another order, and all 527 misplaced positions tie on `start_time`. A rule of ours filed the 96 as a gap until `campaign-rejudge` | `python3 python/reality/repros/rl-013-uuid-tie-order.py <endpoint>` |
 | RL-015 | Contract gap, needs a decision | An OTel SDK exports a span when it ends, so a killed agent's root never leaves the process, while its finished children did. By data-model 8 a run is a root when it has no parent id, so these runs are nobody's root: the root-only runs table lists none of them, no thread has them and no rule reaches them, although they are stored and a query for all runs finds them. | `compare/field-linux/cases/kill-in-tool--claude-haiku-5-5--1--otel.json`: `L9.search.roots` is 0. Unchanged in `field-linux` | `kill-in-tool` and `term-in-tool` on the OTel and native channels |
 | RL-016 | Oracle coverage gap | The oracle's `stored` compares JSON semantically, so it respells an `error` it reads back when the text happens to be JSON, and leaves its prediction, a plain string, as it is. A failed Codex `file_change` is such a text, so L7 failed on a run orrery had right: orrery keeps the bytes, before and after the fix pass. `predict.py` reports it as a gap only when the two are the same JSON, and the oracle is unchanged. | `runs/pilot-linux1-fix-calc-gpt-6.1-terra/oracle-langsmith.json`: `L7 V1/D2 detail: /error` | `test_an_error_that_is_json_text_keeps_its_bytes` |
@@ -313,6 +313,33 @@ RL-013 is fixed since: data-model 6 now names every read the order decides, and
 regression and its repro pass against a stack built from that fix. That is proof on crafted
 ids only: the tables in this report are of the campaigns before it, and a live rerun has not
 yet read real traffic through the fix.
+
+### RL-012 on real traffic
+
+RL-012 is fixed since: on a LangSmith patch, mapping rules 5 read `extra: {}` as not provided
+([langsmith-compat 4.2](../contracts/langsmith-compat.md#42-the-run-operation-wire-fields)),
+and the oracle reads the same rules. `campaign-reverify --scenarios parent-child` resent the
+`parent-child` jobs of the five campaigns whose ledgers hold such a patch into stacks built
+from `707a2c1`, at no model cost. Every send equalled its source ledger but for the workspace
+header (`wire_changes` is empty in each `capture-index.json`).
+
+| Campaign | Jobs | LangSmith channel before | After |
+| --- | ---: | --- | --- |
+| `field-linux` | 6 | 6 fail L3, L5 and L6 | none fails |
+| `field` | 6 | 3 fail L3, L5 and L6; the 3 second repeats were never verified | none fails |
+| `rv-dev` | 6 | 6 fail L3, L5 and L6 | none fails |
+| `smoke3` | 2 | 2 fail L3, L5, L6 and L9 | none fails |
+| `smoke4` | 3 | 3 fail L3, L5 and L6 | none fails |
+
+Each failure named `/metadata_set` at L3 and `/metadata/revision_id` at L5 and L6. Now no
+layer of any of the 23 jobs fails, on any channel: at L3, L5 and L6 the LangSmith reports pass
+or name only the oracle's declared gaps, `first_token_time` and the prices. L9 also went from
+fail or gap to pass on 9 reports, 7 of them native; the tree holds RL-013's fix too, and
+RL-012 does not reach L9. No other layer changed. Sources: `compare/rl012-<campaign>/` and
+`runs/compare-rl012-<campaign>-parent-child-*/oracle-*.json`. The committed `family-haiku`
+fixture reads back the fixed root. The stored reports predate the fix, and `findings.py` no
+longer files these failures as RL-012, so a rejudge of a stored campaign lists them as
+unexplained.
 
 ## Field campaign
 

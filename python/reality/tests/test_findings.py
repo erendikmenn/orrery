@@ -159,15 +159,15 @@ def test_a_varying_failure_is_not_variance() -> None:
     assert difference.classify([item], findings.RULES)[1] == [item]
 
 
-def test_a_family_that_fails_the_oracle_is_the_patch_gap_not_the_number_bug() -> None:
-    said = ("L5 V1 runs_merged: /metadata/revision_id",)
+@pytest.mark.parametrize("layer", ["L3", "L5", "L6", "L7"])
+def test_a_family_whose_metadata_fails_the_oracle_is_a_new_finding(layer: str) -> None:
+    """RL-012 is fixed: a parent-child root that loses its metadata again is unexplained."""
+    said = (f"{layer} V1 runs_merged: /metadata/revision_id",)
     item = replace(
-        row("L5.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail"]}, "", said),
+        row(f"{layer}.oracle.verdict", "e2e-langsmith", "pass", {"m": ["fail"]}, "", said),
         scenario="parent-child",
     )
-    klass, title = classify(item)
-    assert klass == CONTRACT_GAP
-    assert title.startswith("RL-012")
+    assert difference.classify([item], findings.RULES)[1] == [item]
 
 
 @pytest.mark.parametrize(

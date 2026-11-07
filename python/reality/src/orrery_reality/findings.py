@@ -96,10 +96,6 @@ def in_categories(*names: str) -> Callable[[Row], bool]:
     return check
 
 
-def family_fails(row: Row) -> bool:
-    return real_fails(row) and row.scenario == "parent-child" and says(row, r"/metadata")
-
-
 RULES: tuple[Rule, ...] = (
     Rule(
         r"L9\.oracle\.verdict",
@@ -115,21 +111,6 @@ RULES: tuple[Rule, ...] = (
         "python/reality/tests/test_regressions.py.",
         ("Repro: python/reality/repros/rl-013-uuid-tie-order.py",),
         tie_order_fails,
-    ),
-    Rule(
-        r"L(3|5|6|7)\.oracle\.verdict",
-        CONTRACT_GAP,
-        "RL-012: a real SDK's patch can wipe the metadata its post sent",
-        "A RunTree with no metadata of its own posts extra.metadata.revision_id and extra.runtime, "
-        "then patches with extra: {}. Orrery replaces extra as a whole, as data-model 5.3 says, "
-        "and keeps the metadata map in step with it, so the revision is gone from the merged run. "
-        "The oracle sets the map only when the patch names extra.metadata, so the two disagree. "
-        "The contract's reason, that SDKs send full values on every patch, is not true of the real "
-        "SDK.",
-        "Decide whether an extra without metadata leaves the map alone, then fix whichever of "
-        "product and oracle turns out wrong.",
-        ("langsmith 0.14.13 run_trees.py: post adds runtime and revision to a copy of extra",),
-        family_fails,
     ),
     Rule(
         r"L9\.search\.roots|L8\.shape\.(roots|traces_with_root)|L11\.jobs\.(created|roots)",
