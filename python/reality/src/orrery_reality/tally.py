@@ -61,6 +61,20 @@ def layer_table(cases: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, in
     }
 
 
+def outcome_of(scenario: str, outcome: dict[str, Any]) -> list[str]:
+    """What a run's outcome counts as. An earlier turn of a session has none to count.
+
+    A scenario with nothing to look for cannot come out wrong, so it says nothing either
+    way, whatever the older facts recorded.
+    """
+    verdict = outcome["as_expected"]
+    if outcome.get("not_asserted") or (verdict is not None and not SCENARIOS[scenario].asserts):
+        return ["not_asserted"]
+    if verdict is None:
+        return []
+    return ["as_expected" if verdict else "not_as_expected"]
+
+
 def tool_table(directories: list[Path]) -> dict[str, Any]:
     """Tools as the stored records have them: sub-agents' too, and what each named outside.
 
@@ -109,9 +123,7 @@ def run_table(states: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             table[model]["killed"] += fact.get("stopped") is not None
             table[model]["failed_as_a_whole"] += bool(fact["is_error"])
             table[model]["parser_disagreements"] += len(fact["parser_disagreements"])
-            verdict = fact["outcome"]["as_expected"]
-            if verdict is not None:
-                table[model]["as_expected" if verdict else "not_as_expected"] += 1
+            table[model].update(outcome_of(state["job"]["scenario"], fact["outcome"]))
     return {
         model: {**counts, "by_category": dict(sorted(categories[model].items()))}
         for model, counts in table.items()
@@ -129,6 +141,11 @@ def truth_table(cases: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
 
 
 def judge_table(home: Path) -> dict[str, Any]:
+    """Verdicts by judge, against the sandbox where it had something to say.
+
+    Where a scenario asserts nothing, `expected` is only what the scenario declares, so that
+    agreement is with a constant, and it is counted apart.
+    """
     path = home / "judge.json"
     if not path.exists():
         return {"ran": False}
@@ -138,17 +155,19 @@ def judge_table(home: Path) -> dict[str, Any]:
     for row in rows:
         counts = table[row["judge"]]
         counts["roots"] += 1
+        basis = "sandbox" if SCENARIOS[row["scenario"]].asserts else "scenario"
         if row["verdict"] is None:
             counts["no_verdict"] += 1
         elif row["verdict"] == row.get("expected"):
-            counts["agree"] += 1
+            counts[f"agree_{basis}"] += 1
         else:
-            counts["disagree"] += 1
+            counts[f"disagree_{basis}"] += 1
             disagreements.append(
                 {
                     key: row.get(key)
                     for key in ("scenario", "model", "repeat", "judge", "verdict", "expected")
                 }
+                | {"basis": basis}
             )
     return {
         "ran": True,

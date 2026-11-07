@@ -52,6 +52,11 @@ class Scenario:
     steps: tuple[Step, ...] = ()  # What a mock twin assumes the work is.
     mock_plan: str = "two-calls"  # The oracle generator's plan for this work.
 
+    @property
+    def asserts(self) -> bool:
+        """Whether the answer and the sandbox can show this work went wrong at all."""
+        return bool(self.answer_has or self.answer_lacks or self.file_has or self.file_lacks)
+
 
 FIX_CALC = Scenario(
     "fix-calc",

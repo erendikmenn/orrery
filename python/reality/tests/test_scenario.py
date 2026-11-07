@@ -68,3 +68,14 @@ def test_outcome_reads_the_answer_and_the_sandbox(tmp_path) -> None:  # type: ig
     missed = truth.outcome(scenario, run_with("Istanbul"), box)
     assert not missed["as_expected"]
     assert len(missed["misses"]) == 4
+
+
+def test_a_scenario_with_nothing_to_look_for_asserts_nothing(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    run = run_with("anything at all")
+    assert SCENARIOS["burst"].asserts is False
+    assert truth.outcome(SCENARIOS["burst"], run, tmp_path) == {
+        "as_expected": None,
+        "misses": [],
+        "not_asserted": True,
+    }
+    assert SCENARIOS["fix-calc"].asserts is True

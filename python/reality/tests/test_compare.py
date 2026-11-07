@@ -185,3 +185,11 @@ def test_no_cli_cost_means_no_cost_claim() -> None:
 )
 def test_otlp_payload_expectation_follows_the_contract(text: str, expected: Any) -> None:
     assert compare.otlp_payload(text, "output") == expected
+
+
+def test_a_row_that_cannot_disagree_is_no_fact() -> None:
+    rows = [
+        compare.Row("root.end_us", 1, 1, True),
+        compare.Row("trace.total_cost" + compare.NOT_A_FACT, None, "0.1", True),
+    ]
+    assert compare.facts_in(compare.rows_json(rows)) == 1

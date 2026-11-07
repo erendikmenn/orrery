@@ -345,7 +345,7 @@ def verify(tag: str, directory_text: str) -> list[str]:
             )
             collected = matrix.collect(api, case, summary(outcome_))
             rows_json = channel_facts.get(channel, [])
-            collected["ground_truth_facts"] = len(rows_json)
+            collected["ground_truth_facts"] = compare.facts_in(rows_json)
             collected["ground_truth_mismatches"] = [row for row in rows_json if not row["ok"]]
             collected["ground_truth"] = facts[0]
             collected["ground_truths"] = facts

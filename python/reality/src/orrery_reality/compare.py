@@ -20,6 +20,10 @@ from .truth import sha256
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
+# Kept for the reader, with nothing to hold it against: it cannot fail, so it counts as no fact.
+NOT_A_FACT = " (no CLI value)"
+
+
 @dataclass(frozen=True)
 class Row:
     fact: str
@@ -170,7 +174,7 @@ def compare(
         expected = Decimal(truth["cost_usd"]).quantize(Decimal("1e-9"), ROUND_HALF_UP)
         check("trace.total_cost", expected, _cost(tree.get("total_cost")))
     else:
-        rows.append(Row("trace.total_cost (no CLI value)", None, tree.get("total_cost"), True))
+        rows.append(Row("trace.total_cost" + NOT_A_FACT, None, tree.get("total_cost"), True))
 
     cache_read = cache_creation = reasoning = 0
     for call in run.model_calls:
@@ -218,6 +222,11 @@ def compare(
     )
     check("langsmith.name", root.get("name"), compat.get("name"))
     return rows
+
+
+def facts_in(rows: list[dict[str, Any]]) -> int:
+    """How many rows could have disagreed."""
+    return sum(not str(row["fact"]).endswith(NOT_A_FACT) for row in rows)
 
 
 def rows_json(rows: list[Row]) -> list[dict[str, Any]]:

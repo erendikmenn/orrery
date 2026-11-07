@@ -287,4 +287,6 @@ def outcome(scenario: Scenario, run: RunRecord, box: Path) -> dict[str, Any]:
         path = box / name
         if path.is_file() and word in path.read_text(encoding="utf-8", errors="replace"):
             misses.append(f"{name} has {word!r}")
+    if not scenario.asserts:
+        return {"as_expected": None, "misses": [], "not_asserted": True}
     return {"as_expected": not misses, "misses": misses}

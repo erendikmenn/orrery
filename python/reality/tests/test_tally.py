@@ -53,6 +53,44 @@ def test_a_log_window_with_no_line_in_it_checked_nothing() -> None:
     assert tally.probe_status("L15", item) == "fail"
 
 
+@pytest.mark.parametrize(
+    ("scenario", "outcome", "counted"),
+    [
+        ("fix-calc", {"as_expected": True, "misses": []}, ["as_expected"]),
+        ("fix-calc", {"as_expected": False, "misses": ["x"]}, ["not_as_expected"]),
+        ("fix-calc", {"as_expected": None, "misses": []}, []),
+        ("burst", {"as_expected": True, "misses": []}, ["not_asserted"]),
+        ("burst", {"as_expected": None, "misses": [], "not_asserted": True}, ["not_asserted"]),
+        ("burst", {"as_expected": None, "misses": []}, []),
+    ],
+)
+def test_a_scenario_that_asserts_nothing_counts_as_neither(
+    scenario: str, outcome: dict[str, Any], counted: list[str]
+) -> None:
+    assert tally.outcome_of(scenario, outcome) == counted
+
+
+def test_a_judge_is_held_to_the_sandbox_only_where_it_said_something(tmp_path: Path) -> None:
+    rows = [
+        {"judge": "j", "scenario": "fix-calc", "verdict": True, "expected": True},
+        {"judge": "j", "scenario": "fix-calc", "verdict": False, "expected": True},
+        {"judge": "j", "scenario": "burst", "verdict": True, "expected": True},
+        {"judge": "j", "scenario": "burst", "verdict": False, "expected": True},
+        {"judge": "j", "scenario": "burst", "verdict": None, "expected": True},
+    ]
+    (tmp_path / "judge.json").write_text(json.dumps(rows))
+    table = tally.judge_table(tmp_path)
+    assert table["by_judge"]["j"] == {
+        "roots": 5,
+        "agree_sandbox": 1,
+        "disagree_sandbox": 1,
+        "agree_scenario": 1,
+        "disagree_scenario": 1,
+        "no_verdict": 1,
+    }
+    assert [row["basis"] for row in table["disagreements"]] == ["sandbox", "scenario"]
+
+
 def test_tools_are_counted_with_sub_agents_and_rechecked_against_their_box(tmp_path: Path) -> None:
     box = "/w/target/real-llm/sandbox/run-a"
     run = claude.parse(finished("claude-haiku-stream.jsonl"), "prompt", "v")
