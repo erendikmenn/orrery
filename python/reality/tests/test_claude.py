@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 
 from orrery_reality import claude
-from orrery_reality.budget import HAIKU, Budget, BudgetStop
-from orrery_reality.fixtures import SAMPLES, finished
+from orrery_reality.budget import HAIKU, BudgetStop
+from orrery_reality.fixtures import SAMPLES, finished, opened_budget
 from orrery_reality.scenario import BIG_OUTPUT, FIX_CALC, Scenario
 from orrery_reality.transcript import NativeOtlp, RunRejected, events_of
 from orrery_reality.truth import claude_totals
@@ -173,7 +173,7 @@ def test_unknown_events_are_listed_not_dropped() -> None:
 def test_a_refused_budget_starts_no_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    budget = Budget(tmp_path)
+    budget = opened_budget(tmp_path, tmp_path)
     budget.stop("claude", "limit")
     monkeypatch.setattr(claude, "version", lambda: "1")
 
@@ -188,7 +188,7 @@ def test_a_refused_budget_starts_no_process(
 def test_a_limit_message_during_a_run_stops_claude_permanently(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    budget = Budget(tmp_path)
+    budget = opened_budget(tmp_path, tmp_path)
     run = finished(SAMPLE)
     text = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}})
     limited = type(run)(

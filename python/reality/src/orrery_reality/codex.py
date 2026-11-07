@@ -524,6 +524,7 @@ def session(
         suffix = f".{turn}" if turn else ""
         reservation: Reservation = guard.reserve(model, run_id + suffix)
         status = "error"
+        excused = False
         try:
             finished = run_streaming(
                 arguments(model, scenario, box, native, schema_path, thread),
@@ -536,9 +537,11 @@ def session(
             )
             (directory / f"stderr{suffix}.txt").write_text(finished.stderr, encoding="utf-8")
             status = "timeout" if finished.timed_out else f"rc={finished.returncode}"
+            excused = finished.timed_out or finished.killed is not None
             lines = tuple(line.text for line in finished.lines)
             thread = thread_of(events_of(lines))
             rollout = read_rollout(thread, sessions, finished.killed is not None)
+            excused = excused or not rollout.responses
             check_session(rollout, model, finished.killed is not None)
             record = parse(
                 finished, rollout, prompt, cli_version, model, responses, sessions=sessions
@@ -548,5 +551,5 @@ def session(
             # A resumed session's turn.completed counts the whole session so far.
             earlier = truth.codex_usage(lines)
         finally:
-            guard.finish(reservation, status)
+            guard.finish(reservation, status, thread, excused)
     return runs

@@ -52,6 +52,9 @@ def main() -> int:
     sub.add_parser("up", help="start the orrery-w8 stack")
     sub.add_parser("down", help="stop the orrery-w8 stack and delete its volumes")
     sub.add_parser("budget", help="print the ledger summary")
+    opening = sub.add_parser("budget-open", help="start a ledger that is gone, on your word")
+    opening.add_argument("--haiku-used", type=int, required=True, help="what the lost one spent")
+    opening.add_argument("--credit-baseline", required=True, help="its first credits.balance")
     run = sub.add_parser("run", help="one real run through every channel")
     run.add_argument("--model", required=True, choices=sorted(PROVIDERS))
     run.add_argument("--scenario", default="fix-calc", choices=sorted(SCENARIOS))
@@ -128,6 +131,10 @@ def main() -> int:
         _print(tally.summarize(args.tag, budget))
         return 0
     if args.command == "budget":
+        _print(budget.summary())
+        return 0
+    if args.command == "budget-open":
+        budget.open_ledger(args.haiku_used, args.credit_baseline)
         _print(budget.summary())
         return 0
     if args.command == "frameworks":

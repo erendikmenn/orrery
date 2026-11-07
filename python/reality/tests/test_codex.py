@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 
 from orrery_reality import codex
-from orrery_reality.budget import LUNA, TERRA, Budget, BudgetStop
-from orrery_reality.fixtures import SAMPLES, finished
+from orrery_reality.budget import LUNA, TERRA, BudgetStop
+from orrery_reality.fixtures import SAMPLES, finished, opened_budget
 from orrery_reality.process import Line
 from orrery_reality.scenario import FIX_CALC, Scenario
 from orrery_reality.transcript import NativeOtlp, RunRejected
@@ -158,7 +158,7 @@ def test_tool_failure_comes_from_the_exit_code() -> None:
 def test_a_refused_budget_starts_no_process(
     tmp_path: Path, sessions: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    budget = Budget(tmp_path, sessions)
+    budget = opened_budget(tmp_path, sessions)
     budget.stop("codex", "credits")
     monkeypatch.setattr(codex, "version", lambda: "1")
     monkeypatch.setattr(codex, "sandbox_refusal", lambda _: None)
@@ -195,19 +195,19 @@ def test_a_sandbox_that_cannot_start_says_why(
 def test_work_that_needs_tools_is_refused_before_anything_is_counted(
     tmp_path: Path, sessions: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    budget = Budget(tmp_path, sessions)
+    budget = opened_budget(tmp_path, sessions)
     monkeypatch.setattr(codex, "version", lambda: "1")
     monkeypatch.setattr(codex, "sandbox_refusal", lambda _: "no namespace")
     with pytest.raises(RunRejected, match="no namespace"):
         codex.execute(LUNA, FIX_CALC, "r", budget=budget, state=tmp_path, sessions=sessions)
-    assert budget.rows() == []
+    assert budget.used(LUNA) == 0
     assert not (tmp_path / "runs/r").exists()
 
 
 def test_a_judges_answer_needs_no_sandbox(
     tmp_path: Path, sessions: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    budget = Budget(tmp_path, sessions)
+    budget = opened_budget(tmp_path, sessions)
     budget.stop("codex", "credits")
     monkeypatch.setattr(codex, "version", lambda: "1")
 
