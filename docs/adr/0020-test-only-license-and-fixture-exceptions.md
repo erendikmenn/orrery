@@ -166,3 +166,11 @@ on an old CrewAI, printed as the latest. Two changes close that:
 
 The environment's own pins do not change, and the canary still never blocks a
 push.
+
+## Amendment: retiring the last exclusion (2026-11-07)
+
+"Remove the row and the exclusion together" holds for the last row too. An empty
+`python/tools/lab_exclusions.json` is a valid table, and it excuses nothing: an
+exclusion in any `uv.lock` still fails the gate for want of a row. With no
+`exclude-dependencies` left in the CrewAI environment, the canary skips the gate,
+which has no row to inspect, and still runs the smoke.

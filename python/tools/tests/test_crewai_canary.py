@@ -12,7 +12,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -173,6 +172,32 @@ def test_the_command_line_needs_a_package() -> None:
     assert latest.main(["latest", "uv.lock"]) == 2
 
 
+PROJECT_FILE = """\
+[project]
+name = "orrery-lab-crewai"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false
+exclude-dependencies = ["gone"]
+
+[dependency-groups]
+test = [
+  "crewai==1.0.0",
+  "openinference-instrumentation-crewai==2.0.0",
+  "langsmith==3.0.0",
+  "opentelemetry-sdk==4.0.0",
+]
+"""
+PROJECT_LOCK = """\
+version = 1
+
+[[package]]
+name = "crewai"
+version = "1.0.0"
+"""
 FAKE_UV = """\
 #!/bin/sh
 printf '%s\\n' "$*" >> "$CANARY_LOG"
@@ -201,8 +226,9 @@ class Canary:
         (self.root / "scripts").mkdir(parents=True)
         self.project.mkdir(parents=True)
         shutil.copy(SCRIPT, self.root / "scripts")
-        for name in ("pyproject.toml", "uv.lock"):
-            shutil.copy(ROOT / PROJECT / name, self.project)
+        self.pyproject = self.project / "pyproject.toml"
+        self.pyproject.write_text(PROJECT_FILE)
+        (self.project / "uv.lock").write_text(PROJECT_LOCK)
 
     def run(self, fail: str = "nothing-fails") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -232,12 +258,23 @@ def test_the_canary_resolves_with_no_pin_left(canary: Canary) -> None:
     result = canary.run()
     assert result.returncode == 0, result.stderr
     seen = tomllib.loads(canary.seen.read_text())
-    pinned = tomllib.loads((canary.project / "pyproject.toml").read_text())
-    names = [line.split("==")[0] for line in pinned["dependency-groups"]["test"]]
-    assert seen["dependency-groups"]["test"] == names
-    assert {"crewai", "langsmith", "opentelemetry-sdk"} <= set(names)
-    assert seen["project"]["requires-python"] == pinned["project"]["requires-python"]
-    assert seen["tool"] == pinned["tool"]
+    assert seen["dependency-groups"]["test"] == [
+        "crewai",
+        "openinference-instrumentation-crewai",
+        "langsmith",
+        "opentelemetry-sdk",
+    ]
+    assert seen["project"]["requires-python"] == ">=3.12,<3.13"
+    assert seen["tool"]["uv"]["exclude-dependencies"] == ["gone"]
+
+
+def test_the_canary_can_lift_the_committed_project(canary: Canary) -> None:
+    shutil.copy(ROOT / PROJECT / "pyproject.toml", canary.pyproject)
+    result = canary.run()
+    assert result.returncode == 0, result.stderr
+    pins = tomllib.loads(canary.seen.read_text())["dependency-groups"]["test"]
+    assert "crewai" in pins
+    assert not [pin for pin in pins if "==" in pin]
 
 
 def test_the_canary_compares_the_scratch_lock_before_it_trusts_the_run(canary: Canary) -> None:
@@ -265,14 +302,11 @@ def test_a_failed_check_fails_the_canary(canary: Canary, step: str) -> None:
 
 
 def test_the_canary_does_not_call_what_it_resolved_latest(canary: Canary) -> None:
-    pinned = latest.locked_versions((canary.project / "uv.lock").read_text(), "crewai")
-    version = pinned.pop()
-    assert f"crewai: pinned {version}, resolved {version}\n" in canary.run().stdout
+    assert "crewai: pinned 1.0.0, resolved 1.0.0\n" in canary.run().stdout
 
 
 def test_a_pin_the_sed_cannot_lift_stops_the_canary(canary: Canary) -> None:
-    project = canary.project / "pyproject.toml"
-    project.write_text(project.read_text().replace('"langsmith==', '"langsmith[x]=='))
+    canary.pyproject.write_text(PROJECT_FILE.replace('"langsmith==', '"langsmith[x]=='))
     result = canary.run()
     assert result.returncode == 1
     assert "the pins to lift" in result.stderr
@@ -280,8 +314,14 @@ def test_a_pin_the_sed_cannot_lift_stops_the_canary(canary: Canary) -> None:
 
 
 def test_a_project_without_the_crewai_pin_stops_the_canary(canary: Canary) -> None:
-    project = canary.project / "pyproject.toml"
-    project.write_text(re.sub(r'"crewai==[^"]+",\n', "", project.read_text()))
+    canary.pyproject.write_text(PROJECT_FILE.replace('  "crewai==1.0.0",\n', ""))
     result = canary.run()
     assert result.returncode == 1
     assert "the pins to lift" in result.stderr
+
+
+def test_with_the_last_exclusion_retired_the_canary_runs_only_the_rest(canary: Canary) -> None:
+    canary.pyproject.write_text(PROJECT_FILE.replace('exclude-dependencies = ["gone"]\n', ""))
+    result = canary.run(fail="check_lab_exclusions.py")
+    assert result.returncode == 0, result.stderr
+    assert "python/lab/checks/crewai_env.py" in canary.calls()[-1]

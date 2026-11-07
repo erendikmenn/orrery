@@ -132,8 +132,8 @@ def parse_row(raw: Any) -> Row:
 
 def load_rows(path: Path) -> list[Row]:
     data = json.loads(path.read_text())
-    if not isinstance(data, list) or not data:
-        raise ValueError("the exclusion table must be a non-empty list")
+    if not isinstance(data, list):
+        raise ValueError("the exclusion table must be a list")
     rows = [parse_row(item) for item in data]
     if len({(row.project, row.excluded) for row in rows}) != len(rows):
         raise ValueError("the exclusion table repeats a project and name")

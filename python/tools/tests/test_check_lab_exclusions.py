@@ -318,14 +318,9 @@ def test_a_row_with_no_exclusion_fails_and_inspects_nothing(
     )
 
 
-def committed_table() -> list[dict[str, Any]]:
-    table: list[dict[str, Any]] = json.loads((TOOLS / "lab_exclusions.json").read_text())
-    return table
-
-
-def test_the_committed_table_has_a_valid_shape() -> None:
+def test_the_committed_table_matches_the_committed_locks() -> None:
     rows = gate.load_rows(TOOLS / "lab_exclusions.json")
-    assert [row.excluded for row in rows] == ["pdfplumber"]
+    assert gate.table_problems(rows, gate.lock_excludes(TOOLS.parents[1])) == []
 
 
 @pytest.mark.parametrize(
@@ -340,26 +335,22 @@ def test_the_committed_table_has_a_valid_shape() -> None:
     ],
 )
 def test_a_malformed_row_is_refused(tmp_path: Path, field: str, value: Any, message: str) -> None:
-    table = committed_table()
-    table[0][field] = value
     path = tmp_path / "table.json"
-    path.write_text(json.dumps(table))
+    path.write_text(json.dumps([{**RAW_ROW, field: value}]))
     with pytest.raises(ValueError, match=message):
         gate.load_rows(path)
 
 
 def test_an_unknown_field_is_refused(tmp_path: Path) -> None:
-    table = committed_table()
-    table[0]["waived"] = True
     path = tmp_path / "table.json"
-    path.write_text(json.dumps(table))
+    path.write_text(json.dumps([{**RAW_ROW, "waived": True}]))
     with pytest.raises(ValueError, match="exactly the fields"):
         gate.load_rows(path)
 
 
 def test_a_repeated_row_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "table.json"
-    path.write_text(json.dumps(committed_table() * 2))
+    path.write_text(json.dumps([RAW_ROW, RAW_ROW]))
     with pytest.raises(ValueError, match="repeats"):
         gate.load_rows(path)
 
@@ -476,6 +467,32 @@ def test_a_table_the_gate_cannot_read_exits_2(
     table.write_text("{}")
     assert gate.main(["gate", str(tmp_path)]) == 2
     assert capsys.readouterr().err.startswith("error: the exclusion table must be")
+
+
+def test_a_table_left_empty_by_the_last_retired_row_passes(
+    table: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    table.write_text("[]")
+    repo = repository(tmp_path / "repo", {"envs/app": ""})
+    assert gate.main(["gate", str(repo)]) == 0
+    assert "0 excluded, 0 reviewed, failed=False" in capsys.readouterr().out
+
+
+def test_an_empty_table_excuses_no_exclusion(
+    table: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    table.write_text("[]")
+    repo = repository(tmp_path / "repo", {"envs/app": '"gone"'})
+    assert gate.main(["gate", str(repo)]) == 1
+    assert "envs/app/uv.lock excludes gone with no reviewed row" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("document", ["{}", "null", '"rows"', "0"])
+def test_a_table_that_is_not_a_list_is_refused(tmp_path: Path, document: str) -> None:
+    path = tmp_path / "table.json"
+    path.write_text(document)
+    with pytest.raises(ValueError, match="must be a list"):
+        gate.load_rows(path)
 
 
 def test_the_file_exits_with_what_main_returns() -> None:

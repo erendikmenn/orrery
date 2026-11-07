@@ -49,5 +49,8 @@ run() {
 }
 run python/tools/check_canary_latest.py "${work}/uv.lock" \
   crewai openinference-instrumentation-crewai
-run python/tools/check_lab_exclusions.py --inspect "${project}" --allow-version-drift
+# With the last exclusion retired there is no row to inspect (ADR 0020).
+if grep -q '^exclude-dependencies' "${project}/pyproject.toml"; then
+  run python/tools/check_lab_exclusions.py --inspect "${project}" --allow-version-drift
+fi
 run python/lab/checks/crewai_env.py
