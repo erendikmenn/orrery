@@ -197,6 +197,8 @@ case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
 The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
+The RL-015 review adds 22 cases; three are strict expected failures (`should_panic`)
+of open items in the data model, and stay unmapped until those are decided.
 The robustness catalog, archive-audit, baseline-comparison and results-export
 harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.
