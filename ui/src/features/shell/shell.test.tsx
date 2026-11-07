@@ -203,6 +203,80 @@ describe("the frame", () => {
   });
 });
 
+describe("moving between pages", () => {
+  const h1 = (name: string) => screen.findByRole("heading", { level: 1, name });
+
+  it("takes the focus to the heading of the new page", async () => {
+    renderApp(TRACES, routes());
+
+    fireEvent.click(await screen.findByRole("link", { name: "Review queues" }));
+
+    await waitFor(async () => expect(document.activeElement).toBe(await h1("Review queues")));
+  });
+
+  it("does the same on the way back", async () => {
+    const { router } = renderApp(TRACES, routes());
+    fireEvent.click(await screen.findByRole("link", { name: "Stats" }));
+    await h1("Stats");
+
+    await act(() => router.history.back());
+
+    await waitFor(async () => expect(document.activeElement).toBe(await h1("Traces")));
+  });
+
+  it("lands on the page a redirect ends at, after a pick in the switcher", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes({
+        "GET /workspaces": () => ({
+          items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
+        }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("link", { name: "Settings" }));
+    await h1("Settings");
+
+    await act(() => router.navigate({ to: "/" }));
+
+    await waitFor(async () => expect(document.activeElement).toBe(await h1("Traces")));
+  });
+
+  it("leaves the focus alone when only the search changes", async () => {
+    renderApp(TRACES, routes());
+    const toggle = await screen.findByRole("button", { name: "Errors only" });
+    toggle.focus();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("does not take the focus on load, however many redirects it takes", async () => {
+    renderApp("/", routes());
+
+    await h1("Traces");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("lands on the page after signing in", async () => {
+    renderApp(TRACES, {
+      ...routes(),
+      "GET /workspaces": (request) =>
+        request.headers.get("x-api-key") === "orr_good"
+          ? { items: [workspace()] }
+          : new ApiFailure(401, "unauthorized", "a key is needed"),
+    });
+
+    fireEvent.change(await screen.findByLabelText("API key"), { target: { value: "orr_good" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(async () => expect(document.activeElement).toBe(await h1("Traces")));
+  });
+});
+
 describe("switching", () => {
   const openSwitcher = async () =>
     fireEvent.click(await screen.findByRole("button", { name: /^Switch workspace or project/ }));

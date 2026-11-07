@@ -136,7 +136,10 @@ function Frame({ sidebar, children }: { sidebar?: ReactNode; children: ReactNode
   return (
     <div className="flex h-dvh flex-col overflow-hidden wide:flex-row">
       {sidebar}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto wide:flex-[999_1_560px]">
+      <main
+        tabIndex={-1}
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto wide:flex-[999_1_560px]"
+      >
         <InFrame value>{children}</InFrame>
       </main>
     </div>

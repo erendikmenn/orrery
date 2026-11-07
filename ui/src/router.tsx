@@ -11,6 +11,7 @@ import {
 
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
+import { useRouteFocus } from "./features/shell/route-focus.ts";
 import {
   HomePage,
   ProjectLayout,
@@ -21,7 +22,12 @@ import { SignInPage } from "./features/shell/sign-in.tsx";
 import { parseTracesSearch } from "./features/traces/search.ts";
 import { TracesPage } from "./features/traces/traces-page.tsx";
 
-const rootRoute = createRootRoute({ component: Outlet });
+function Root() {
+  useRouteFocus();
+  return <Outlet />;
+}
+
+const rootRoute = createRootRoute({ component: Root });
 
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage });
 
