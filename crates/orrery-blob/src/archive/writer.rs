@@ -880,6 +880,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_batch_beyond_a_groups_bytes_is_written_in_parts_that_fit() {
+        let store = BlobStore::in_memory();
+        let workspace = WorkspaceId::new_v7();
+        let batch = records(workspace, 10, b"x");
+        let measure = ArchiveWriter::start(BlobStore::in_memory(), config("n"));
+        let each = measure.prepare(&batch[0]).unwrap().bytes;
+        measure.shutdown().await;
+        // A part of exactly the limit fills its group, which then takes no more.
+        let writer = ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                max_group_bytes: 3 * each,
+                ..config("n")
+            },
+        );
+        writer.append_all_urgent(batch).await.unwrap();
+        assert_eq!(segment_sizes(&store, workspace).await, [1, 3, 3, 3]);
+        writer.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn batches_beyond_the_buffer_pass_through_it_without_a_deadlock() {
         let store = BlobStore::in_memory();
         let writer = Arc::new(ArchiveWriter::start(
