@@ -1,12 +1,16 @@
 //! QUE-023: seeded operation sequences against an independent state model.
 //! Real Postgres is the system under test; no production transition helper
 //! computes expected states. Time control moves only this test's job rows.
+//! Compaction (QUE-026, ADR 0033) is one of the operations: a compacted job
+//! refuses every transition, keeps its identity, and its sequence goes on
+//! with a fresh key.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::too_many_lines)]
 
 use std::time::Duration;
 
-use orrery_core::ids::CredentialId;
+use orrery_core::ids::{CredentialId, JobId};
 use orrery_core::job::{JobKey, JobKind, RateLimit};
+use orrery_core::time::Timestamp;
 use orrery_meta::testing::TestDatabase;
 use orrery_queue::{
     Failure, Fence, Holder, JobQueue, LeaseRequest, NewJob, QueueConfig, QueueError,
@@ -51,18 +55,25 @@ async fn acceptance_queue_sequences_preserve_state_keys_and_reservations() {
     #[allow(clippy::disallowed_methods)]
     let scope = tenant.workspace.scope();
     let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
-    let mut operations_seen = [0; 8];
+    let mut operations_seen = [0; 9];
+    let mut compactions = 0;
+    // Every terminal job of the database is this test's current one.
+    let horizon = Timestamp::parse("2100-01-01T00:00:00Z").unwrap();
     for seed in 1..=12 {
         let mut random = seed;
         let kind = JobKind::new(&format!("model_{seed}")).unwrap();
-        let mut new = NewJob::new(kind.clone(), format!("sequence-{seed}"));
-        new.max_attempts = 2;
-        new.estimated_units = 1;
-        new.rate_limits = vec![RateLimit::requests(CredentialId::new_v7(), 1_000_000)];
-        let id = q.enqueue(&scope, &[new]).await.unwrap()[0].id;
+        let job = |generation: u32| {
+            let mut new = NewJob::new(kind.clone(), format!("sequence-{seed}-{generation}"));
+            new.max_attempts = 2;
+            new.estimated_units = 1;
+            new.rate_limits = vec![RateLimit::requests(CredentialId::new_v7(), 1_000_000)];
+            new
+        };
+        let mut generation = 0;
+        let mut id = q.enqueue(&scope, &[job(generation)]).await.unwrap()[0].id;
         let request = LeaseRequest {
             holder: Holder::new("model-token", "worker").unwrap(),
-            kinds: vec![kind],
+            kinds: vec![kind.clone()],
             max_jobs: 1,
             lease_for: Duration::from_secs(600),
             wait: Duration::ZERO,
@@ -72,7 +83,7 @@ async fn acceptance_queue_sequences_preserve_state_keys_and_reservations() {
         let mut max_attempts = 2;
         let mut keys: Vec<JobKey> = Vec::new();
         for step in 0..96 {
-            let operation = usize::try_from(next(&mut random) % 8).unwrap();
+            let operation = usize::try_from(next(&mut random) % 9).unwrap();
             operations_seen[operation] += 1;
             let before = q.get(&scope, id).await.unwrap().unwrap();
             let fence = Fence {
@@ -166,6 +177,25 @@ async fn acceptance_queue_sequences_preserve_state_keys_and_reservations() {
                         refused = true;
                     }
                 }
+                8 => {
+                    let compacted = q.compact_before(horizon, 500).await.unwrap();
+                    if matches!(state, State::Failed | State::Cancelled) {
+                        assert_eq!(compacted, 1, "seed={seed} step={step}");
+                        assert_compacted(&q, &scope, &request, &fence, &keys, id, &job(generation))
+                            .await;
+                        compactions += 1;
+                        // The sequence goes on with a fresh key.
+                        generation += 1;
+                        id = q.enqueue(&scope, &[job(generation)]).await.unwrap()[0].id;
+                        state = State::Queued;
+                        attempts = 0;
+                        max_attempts = 2;
+                        keys.clear();
+                    } else {
+                        assert_eq!(compacted, 0, "seed={seed} step={step}");
+                        refused = true;
+                    }
+                }
                 _ => {
                     let wrong = Fence {
                         holder: Holder::new("model-token", "another-worker").unwrap(),
@@ -250,7 +280,50 @@ async fn acceptance_queue_sequences_preserve_state_keys_and_reservations() {
             Err(QueueError::Conflict(_))
         ));
         assert_eq!(q.get(&scope, id).await.unwrap().unwrap(), completed);
+        // A succeeded job is compacted like the others.
+        assert_eq!(q.compact_before(horizon, 500).await.unwrap(), 1);
+        assert_compacted(&q, &scope, &request, &fence, &keys, id, &job(generation)).await;
     }
     assert!(operations_seen.iter().all(|count| *count > 100));
+    assert!(compactions > 0);
     db.drop().await;
+}
+
+/// A compacted job: its detail is gone (404), retry is 409, cancel and a
+/// heartbeat find no job, its keys are dead, nothing leases, and
+/// enqueueing its key again returns its id without creating a job.
+async fn assert_compacted(
+    q: &JobQueue,
+    scope: &orrery_core::ids::WorkspaceScope,
+    request: &LeaseRequest,
+    fence: &Fence,
+    keys: &[JobKey],
+    id: JobId,
+    new: &NewJob,
+) {
+    assert!(q.get(scope, id).await.unwrap().is_none());
+    assert!(matches!(
+        q.retry(scope, id).await,
+        Err(QueueError::Conflict(_))
+    ));
+    assert!(matches!(
+        q.cancel(scope, id).await,
+        Err(QueueError::NotFound)
+    ));
+    assert!(matches!(
+        q.heartbeat(fence, Duration::from_secs(600)).await,
+        Err(QueueError::NotFound)
+    ));
+    for key in keys {
+        assert!(
+            q.job_access(key, Some("model-token"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(q.lease(request).await.unwrap().is_empty());
+    let again = q.enqueue(scope, std::slice::from_ref(new)).await.unwrap();
+    assert_eq!((again[0].id, again[0].created), (id, false));
+    assert!(q.get(scope, id).await.unwrap().is_none());
 }

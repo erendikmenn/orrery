@@ -224,8 +224,9 @@ D23 (ADR 0033) adds five compactor cases mapped to QUE-026: a locked row that
 no longer ends a run, a receipt repaired from its job row, the worker loop's one
 compactor at a time with its run report, an experiment's failures kept a full
 retention period after it ends, and a rule's counts, usage and backfill after
-compaction. It extends one runner case and adds one
-unmapped plan case: the stats reads scan the covering receipt indexes alone.
+compaction. It extends one runner case, adds a compact operation to the seeded
+queue model (QUE-023, now also linked to QUE-026), and adds one unmapped plan
+case: the stats reads scan the covering receipt indexes alone.
 RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
 `python/security`, and eight criteria with their rows, BHV-1353 to
 1360, plus BHV-1361, a negative row under EVL-016; THR-001 and BHV-1041 now name

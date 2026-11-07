@@ -105,6 +105,9 @@ wrong-worker completion. Every step reads the stored row, lease hash presence,
 reservation, holder and expiry, and checks every previously issued job key.
 Refused operations preserve the entire row. Final success cannot be overwritten,
 retried or cancelled. Every operation is exercised more than 100 times.
+Decision D23 later added compaction as a ninth operation (QUE-026): a
+compacted job refuses every transition and keeps its identity, and its sequence
+goes on with a fresh key; each sequence's final success is compacted too.
 
 The seed and step identify a reproducible failure. No new dependency was added;
 this is seeded integration coverage, not a claim of a shrinking property-test
