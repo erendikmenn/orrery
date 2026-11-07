@@ -422,7 +422,8 @@ matters because `scripts/check.sh` runs `cargo build` before the UI build, so a 
 checkout has no `ui/dist` at compile time. A build script rebuilds a release binary
 when `ui/dist` changes, and warns when it is absent. It warns rather than fails,
 because the test images (`deploy/test/orrery.Dockerfile`) and `scripts/security.sh`
-build a release binary with no Node and need no UI.
+build a release binary with no Node and need no UI. `just release` is the build that
+ships: it builds the UI first and stops if `ui/dist/index.html` is absent.
 
 **Roles.** `all` and `api` serve the assets. `ingest` and `worker` keep today's 404.
 A split deployment needs no change, since its load balancer sends everything except

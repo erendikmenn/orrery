@@ -59,6 +59,13 @@ e2e *args:
 build:
     scripts/check.sh build
 
+# Build the release binary with the UI embedded; stops if the UI did not build
+release:
+    pnpm --dir ui install --frozen-lockfile
+    pnpm --dir ui build
+    test -f ui/dist/index.html
+    cargo build --release --locked -p orrery-server
+
 # Run everything CI runs without containers (same as scripts/check.sh)
 check:
     scripts/check.sh
