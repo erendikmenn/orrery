@@ -1,0 +1,786 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "telemetry.sdk.language",
+      "value": {
+       "stringValue": "python"
+      }
+     },
+     {
+      "key": "telemetry.sdk.name",
+      "value": {
+       "stringValue": "opentelemetry"
+      }
+     },
+     {
+      "key": "telemetry.sdk.version",
+      "value": {
+       "stringValue": "1.45.1"
+      }
+     },
+     {
+      "key": "service.instance.id",
+      "value": {
+       "stringValue": "c70fb87d-3288-4ca9-af90-6840fa6b60a2"
+      }
+     },
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "orrery-lab"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "pydantic-ai",
+      "version": "2.0.0"
+     },
+     "spans": [
+      {
+       "traceId": "79dac01d591b723ab977a8d81692a38f",
+       "spanId": "c2f993d44eb22c52",
+       "parentSpanId": "707bfedcc24817fe",
+       "name": "chat gpt-4o-mini",
+       "kind": 3,
+       "startTimeUnixNano": "1794073187114088453",
+       "endTimeUnixNano": "1794073187484237666",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.system",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": "26600"
+         }
+        },
+        {
+         "key": "model_request_parameters",
+         "value": {
+          "stringValue": "{\"function_tools\":[{\"name\":\"lookup_order\",\"parameters_json_schema\":{\"additionalProperties\":false,\"properties\":{\"order_id\":{\"type\":\"integer\"}},\"required\":[\"order_id\"],\"type\":\"object\"},\"description\":\"Look up order status for the requested order.\",\"outer_typed_dict_key\":null,\"strict\":true,\"sequential\":false,\"kind\":\"function\",\"metadata\":null,\"timeout\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"capability_id\":null}],\"native_tools\":[],\"output_mode\":\"tool\",\"output_object\":null,\"output_tools\":[{\"name\":\"final_result\",\"parameters_json_schema\":{\"properties\":{\"status\":{\"type\":\"string\"}},\"required\":[\"status\"],\"type\":\"object\",\"additionalProperties\":false},\"description\":\"The final response which ends this conversation\",\"outer_typed_dict_key\":null,\"strict\":true,\"sequential\":false,\"kind\":\"output\",\"metadata\":null,\"timeout\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"capability_id\":null}],\"prompted_output_template\":null,\"allow_text_output\":false,\"allow_image_output\":false,\"instruction_parts\":null,\"thinking\":null}"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.call.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e707315bb6e"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e6fe9afd024"
+         }
+        },
+        {
+         "key": "gen_ai.tool.definitions",
+         "value": {
+          "stringValue": "[{\"type\":\"function\",\"name\":\"lookup_order\",\"description\":\"Look up order status for the requested order.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"order_id\":{\"type\":\"integer\"}},\"required\":[\"order_id\"],\"type\":\"object\"}},{\"type\":\"function\",\"name\":\"final_result\",\"description\":\"The final response which ends this conversation\",\"parameters\":{\"properties\":{\"status\":{\"type\":\"string\"}},\"required\":[\"status\"],\"type\":\"object\",\"additionalProperties\":false}}]"
+         }
+        },
+        {
+         "key": "gen_ai.request.max_tokens",
+         "value": {
+          "intValue": "128"
+         }
+        },
+        {
+         "key": "gen_ai.input.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Use lookup_order for order 42, then copy its exact status label.\"}]}]"
+         }
+        },
+        {
+         "key": "gen_ai.output.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_0\", \"name\": \"lookup_order\", \"arguments\": \"{\\\"order_id\\\": 42}\"}], \"finish_reason\": \"tool_call\"}]"
+         }
+        },
+        {
+         "key": "logfire.json_schema",
+         "value": {
+          "stringValue": "{\"type\": \"object\", \"properties\": {\"gen_ai.input.messages\": {\"type\": \"array\"}, \"gen_ai.output.messages\": {\"type\": \"array\"}, \"model_request_parameters\": {\"type\": \"object\"}}}"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "84"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "15"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "16"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.audio_tokens",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.reasoning_tokens",
+         "value": {
+          "intValue": "4"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.cache_read_tokens",
+         "value": {
+          "intValue": "16"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.input_audio_tokens",
+         "value": {
+          "intValue": "2"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.output_audio_tokens",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "operation.cost",
+         "value": {
+          "doubleValue": 2.04e-05
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "chatcmpl-stub-0"
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reasons",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "stringValue": "tool_call"
+            }
+           ]
+          }
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      },
+      {
+       "traceId": "79dac01d591b723ab977a8d81692a38f",
+       "spanId": "05623a08a383e30e",
+       "parentSpanId": "707bfedcc24817fe",
+       "name": "execute_tool lookup_order",
+       "kind": 1,
+       "startTimeUnixNano": "1794073187488246227",
+       "endTimeUnixNano": "1794073187488869753",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "execute_tool"
+         }
+        },
+        {
+         "key": "gen_ai.tool.name",
+         "value": {
+          "stringValue": "lookup_order"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.id",
+         "value": {
+          "stringValue": "call_0"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.arguments",
+         "value": {
+          "stringValue": "{\"order_id\": 42}"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.call.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e707315bb6e"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e6fe9afd024"
+         }
+        },
+        {
+         "key": "logfire.msg",
+         "value": {
+          "stringValue": "running tool: lookup_order"
+         }
+        },
+        {
+         "key": "logfire.json_schema",
+         "value": {
+          "stringValue": "{\"type\":\"object\",\"properties\":{\"gen_ai.tool.call.arguments\":{\"type\":\"object\"},\"gen_ai.tool.call.result\":{\"type\":\"object\"},\"gen_ai.tool.name\":{},\"gen_ai.tool.call.id\":{}}}"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.result",
+         "value": {
+          "stringValue": "Order 42 is shipped. Its total is 7 dollars."
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      },
+      {
+       "traceId": "79dac01d591b723ab977a8d81692a38f",
+       "spanId": "5592103d3cd1a307",
+       "parentSpanId": "707bfedcc24817fe",
+       "name": "chat gpt-4o-mini",
+       "kind": 3,
+       "startTimeUnixNano": "1794073187492822701",
+       "endTimeUnixNano": "1794073187498588582",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.system",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": "26600"
+         }
+        },
+        {
+         "key": "model_request_parameters",
+         "value": {
+          "stringValue": "{\"function_tools\":[{\"name\":\"lookup_order\",\"parameters_json_schema\":{\"additionalProperties\":false,\"properties\":{\"order_id\":{\"type\":\"integer\"}},\"required\":[\"order_id\"],\"type\":\"object\"},\"description\":\"Look up order status for the requested order.\",\"outer_typed_dict_key\":null,\"strict\":true,\"sequential\":false,\"kind\":\"function\",\"metadata\":null,\"timeout\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"capability_id\":null}],\"native_tools\":[],\"output_mode\":\"tool\",\"output_object\":null,\"output_tools\":[{\"name\":\"final_result\",\"parameters_json_schema\":{\"properties\":{\"status\":{\"type\":\"string\"}},\"required\":[\"status\"],\"type\":\"object\",\"additionalProperties\":false},\"description\":\"The final response which ends this conversation\",\"outer_typed_dict_key\":null,\"strict\":true,\"sequential\":false,\"kind\":\"output\",\"metadata\":null,\"timeout\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"capability_id\":null}],\"prompted_output_template\":null,\"allow_text_output\":false,\"allow_image_output\":false,\"instruction_parts\":null,\"thinking\":null}"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.call.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e707315bb6e"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e6fe9afd024"
+         }
+        },
+        {
+         "key": "gen_ai.tool.definitions",
+         "value": {
+          "stringValue": "[{\"type\":\"function\",\"name\":\"lookup_order\",\"description\":\"Look up order status for the requested order.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"order_id\":{\"type\":\"integer\"}},\"required\":[\"order_id\"],\"type\":\"object\"}},{\"type\":\"function\",\"name\":\"final_result\",\"description\":\"The final response which ends this conversation\",\"parameters\":{\"properties\":{\"status\":{\"type\":\"string\"}},\"required\":[\"status\"],\"type\":\"object\",\"additionalProperties\":false}}]"
+         }
+        },
+        {
+         "key": "gen_ai.request.max_tokens",
+         "value": {
+          "intValue": "128"
+         }
+        },
+        {
+         "key": "gen_ai.input.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Use lookup_order for order 42, then copy its exact status label.\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_0\", \"name\": \"lookup_order\", \"arguments\": \"{\\\"order_id\\\": 42}\"}], \"finish_reason\": \"tool_call\"}, {\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_0\", \"name\": \"lookup_order\", \"result\": \"Order 42 is shipped. Its total is 7 dollars.\"}]}]"
+         }
+        },
+        {
+         "key": "gen_ai.output.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_1\", \"name\": \"final_result\", \"arguments\": \"{\\\"status\\\": 42}\"}], \"finish_reason\": \"tool_call\"}]"
+         }
+        },
+        {
+         "key": "logfire.json_schema",
+         "value": {
+          "stringValue": "{\"type\": \"object\", \"properties\": {\"gen_ai.input.messages\": {\"type\": \"array\"}, \"gen_ai.output.messages\": {\"type\": \"array\"}, \"model_request_parameters\": {\"type\": \"object\"}}}"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "124"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "16"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "32"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.audio_tokens",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.reasoning_tokens",
+         "value": {
+          "intValue": "5"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.cache_read_tokens",
+         "value": {
+          "intValue": "32"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.input_audio_tokens",
+         "value": {
+          "intValue": "2"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.output_audio_tokens",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "operation.cost",
+         "value": {
+          "doubleValue": 2.58e-05
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "chatcmpl-stub-1"
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reasons",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "stringValue": "tool_call"
+            }
+           ]
+          }
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      },
+      {
+       "traceId": "79dac01d591b723ab977a8d81692a38f",
+       "spanId": "a04f2e17ab556cf3",
+       "parentSpanId": "707bfedcc24817fe",
+       "name": "chat gpt-4o-mini",
+       "kind": 3,
+       "startTimeUnixNano": "1794073187503000266",
+       "endTimeUnixNano": "1794073187509455399",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.system",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": "26600"
+         }
+        },
+        {
+         "key": "model_request_parameters",
+         "value": {
+          "stringValue": "{\"function_tools\":[{\"name\":\"lookup_order\",\"parameters_json_schema\":{\"additionalProperties\":false,\"properties\":{\"order_id\":{\"type\":\"integer\"}},\"required\":[\"order_id\"],\"type\":\"object\"},\"description\":\"Look up order status for the requested order.\",\"outer_typed_dict_key\":null,\"strict\":true,\"sequential\":false,\"kind\":\"function\",\"metadata\":null,\"timeout\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"capability_id\":null}],\"native_tools\":[],\"output_mode\":\"tool\",\"output_object\":null,\"output_tools\":[{\"name\":\"final_result\",\"parameters_json_schema\":{\"properties\":{\"status\":{\"type\":\"string\"}},\"required\":[\"status\"],\"type\":\"object\",\"additionalProperties\":false},\"description\":\"The final response which ends this conversation\",\"outer_typed_dict_key\":null,\"strict\":true,\"sequential\":false,\"kind\":\"output\",\"metadata\":null,\"timeout\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"capability_id\":null}],\"prompted_output_template\":null,\"allow_text_output\":false,\"allow_image_output\":false,\"instruction_parts\":null,\"thinking\":null}"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.call.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e707315bb6e"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e6fe9afd024"
+         }
+        },
+        {
+         "key": "gen_ai.tool.definitions",
+         "value": {
+          "stringValue": "[{\"type\":\"function\",\"name\":\"lookup_order\",\"description\":\"Look up order status for the requested order.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"order_id\":{\"type\":\"integer\"}},\"required\":[\"order_id\"],\"type\":\"object\"}},{\"type\":\"function\",\"name\":\"final_result\",\"description\":\"The final response which ends this conversation\",\"parameters\":{\"properties\":{\"status\":{\"type\":\"string\"}},\"required\":[\"status\"],\"type\":\"object\",\"additionalProperties\":false}}]"
+         }
+        },
+        {
+         "key": "gen_ai.request.max_tokens",
+         "value": {
+          "intValue": "128"
+         }
+        },
+        {
+         "key": "gen_ai.input.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Use lookup_order for order 42, then copy its exact status label.\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_0\", \"name\": \"lookup_order\", \"arguments\": \"{\\\"order_id\\\": 42}\"}], \"finish_reason\": \"tool_call\"}, {\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_0\", \"name\": \"lookup_order\", \"result\": \"Order 42 is shipped. Its total is 7 dollars.\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_1\", \"name\": \"final_result\", \"arguments\": \"{\\\"status\\\": 42}\"}], \"finish_reason\": \"tool_call\"}, {\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_1\", \"name\": \"final_result\", \"result\": \"1 validation error:\\n```json\\n[\\n  {\\n    \\\"type\\\": \\\"string_type\\\",\\n    \\\"loc\\\": [\\n      \\\"status\\\"\\n    ],\\n    \\\"msg\\\": \\\"Input should be a valid string\\\",\\n    \\\"input\\\": 42\\n  }\\n]\\n```\\n\\nFix the errors and try again.\"}]}]"
+         }
+        },
+        {
+         "key": "gen_ai.output.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_2\", \"name\": \"final_result\", \"arguments\": \"{\\\"status\\\": \\\"shipped\\\"}\"}], \"finish_reason\": \"tool_call\"}]"
+         }
+        },
+        {
+         "key": "logfire.json_schema",
+         "value": {
+          "stringValue": "{\"type\": \"object\", \"properties\": {\"gen_ai.input.messages\": {\"type\": \"array\"}, \"gen_ai.output.messages\": {\"type\": \"array\"}, \"model_request_parameters\": {\"type\": \"object\"}}}"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "164"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "17"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "48"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.audio_tokens",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.reasoning_tokens",
+         "value": {
+          "intValue": "6"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.cache_read_tokens",
+         "value": {
+          "intValue": "48"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.input_audio_tokens",
+         "value": {
+          "intValue": "2"
+         }
+        },
+        {
+         "key": "gen_ai.usage.details.output_audio_tokens",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "operation.cost",
+         "value": {
+          "doubleValue": 3.12e-05
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "chatcmpl-stub-2"
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reasons",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "stringValue": "tool_call"
+            }
+           ]
+          }
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      },
+      {
+       "traceId": "79dac01d591b723ab977a8d81692a38f",
+       "spanId": "707bfedcc24817fe",
+       "name": "invoke_agent agent",
+       "kind": 1,
+       "startTimeUnixNano": "1794073187111870590",
+       "endTimeUnixNano": "1794073187512746380",
+       "attributes": [
+        {
+         "key": "model_name",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "agent_name",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "gen_ai.agent.call.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e707315bb6e"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "01a1b718-531d-76ec-a85a-2e6fe9afd024"
+         }
+        },
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "invoke_agent"
+         }
+        },
+        {
+         "key": "logfire.msg",
+         "value": {
+          "stringValue": "agent run"
+         }
+        },
+        {
+         "key": "final_result",
+         "value": {
+          "stringValue": "{\"status\":\"shipped\"}"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.input_tokens",
+         "value": {
+          "intValue": "372"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.output_tokens",
+         "value": {
+          "intValue": "48"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "96"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.details.audio_tokens",
+         "value": {
+          "intValue": "3"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.details.reasoning_tokens",
+         "value": {
+          "intValue": "15"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.details.cache_read_tokens",
+         "value": {
+          "intValue": "96"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.details.input_audio_tokens",
+         "value": {
+          "intValue": "6"
+         }
+        },
+        {
+         "key": "gen_ai.aggregated_usage.details.output_audio_tokens",
+         "value": {
+          "intValue": "3"
+         }
+        },
+        {
+         "key": "pydantic_ai.all_messages",
+         "value": {
+          "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Use lookup_order for order 42, then copy its exact status label.\"}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"call_0\",\"name\":\"lookup_order\",\"arguments\":\"{\\\"order_id\\\": 42}\"}],\"finish_reason\":\"tool_call\"},{\"role\":\"user\",\"parts\":[{\"type\":\"tool_call_response\",\"id\":\"call_0\",\"name\":\"lookup_order\",\"result\":\"Order 42 is shipped. Its total is 7 dollars.\"}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"final_result\",\"arguments\":\"{\\\"status\\\": 42}\"}],\"finish_reason\":\"tool_call\"},{\"role\":\"user\",\"parts\":[{\"type\":\"tool_call_response\",\"id\":\"call_1\",\"name\":\"final_result\",\"result\":\"1 validation error:\\n```json\\n[\\n  {\\n    \\\"type\\\": \\\"string_type\\\",\\n    \\\"loc\\\": [\\n      \\\"status\\\"\\n    ],\\n    \\\"msg\\\": \\\"Input should be a valid string\\\",\\n    \\\"input\\\": 42\\n  }\\n]\\n```\\n\\nFix the errors and try again.\"}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"call_2\",\"name\":\"final_result\",\"arguments\":\"{\\\"status\\\": \\\"shipped\\\"}\"}],\"finish_reason\":\"tool_call\"},{\"role\":\"user\",\"parts\":[{\"type\":\"tool_call_response\",\"id\":\"call_2\",\"name\":\"final_result\",\"result\":\"Final result processed.\"}]}]"
+         }
+        },
+        {
+         "key": "logfire.json_schema",
+         "value": {
+          "stringValue": "{\"type\":\"object\",\"properties\":{\"pydantic_ai.all_messages\":{\"type\":\"array\"},\"final_result\":{\"type\":\"object\"}}}"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

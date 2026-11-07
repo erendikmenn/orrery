@@ -495,3 +495,75 @@ fn records_of_earlier_rules_replay_without_the_ai_sdk_mapping() {
     assert_eq!(call.fields.model.as_deref(), Some("stub-model-2026"));
     assert_eq!(run_type(named(&spans, "ai.toolCall")), "chain");
 }
+
+/// An older producer keeps its coverage after the lab moved past this release.
+#[test]
+fn pydantic_ai_2_0_0_native_telemetry() {
+    let spans = spans("pydantic-ai-2.0.0");
+    assert_eq!(spans.len(), 5);
+    let agent = named(&spans, "invoke_agent agent");
+    let tool = named(&spans, "execute_tool lookup_order");
+    let chats: Vec<&NormalizedSpan> = spans
+        .iter()
+        .filter(|span| span.fields.name.as_deref() == Some("chat gpt-4o-mini"))
+        .collect();
+    assert_eq!(chats.len(), 3);
+
+    assert_eq!(agent.fields.parent_run_id, None);
+    assert_eq!(run_type(agent), "chain");
+    assert_eq!(agent.fields.metadata.as_ref().unwrap()["ls_agent"], "true");
+    // The aggregate on the root is not a usage of its own: nothing counts twice.
+    assert_eq!(agent.fields.tokens.prompt_tokens, None);
+    assert_eq!(agent.fields.tokens.completion_tokens, None);
+    assert_child(tool, agent);
+    assert_eq!(run_type(tool), "tool");
+    for chat in &chats {
+        assert_child(chat, agent);
+        assert_eq!(run_type(chat), "llm");
+        assert_eq!(chat.fields.model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(chat.fields.provider.as_deref(), Some("openai"));
+        assert_eq!(chat.fields.thread_id, agent.fields.thread_id);
+    }
+
+    assert_eq!(
+        chats
+            .iter()
+            .map(|chat| (
+                chat.fields.tokens.prompt_tokens,
+                chat.fields.tokens.completion_tokens,
+                usage(chat)["input_token_details"]["cache_read"].clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (Some(84), Some(15), json!(16)),
+            (Some(124), Some(16), json!(32)),
+            (Some(164), Some(17), json!(48)),
+        ]
+    );
+
+    // The first output is a tool call, and the refused one is answered in the
+    // last request: a validation retry stays readable in the stored messages.
+    let first = payload(chats[0].fields.outputs.as_ref());
+    assert_eq!(first["messages"][0]["role"], "assistant");
+    assert_eq!(first["messages"][0]["parts"][0]["type"], "tool_call");
+    assert_eq!(first["messages"][0]["parts"][0]["name"], "lookup_order");
+    let inputs = payload(chats[2].fields.inputs.as_ref());
+    let refusal = &inputs["messages"][4]["parts"][0];
+    assert_eq!(refusal["type"], "tool_call_response");
+    assert_eq!(refusal["name"], "final_result");
+    assert!(
+        refusal["result"]
+            .as_str()
+            .unwrap()
+            .ends_with("Fix the errors and try again."),
+    );
+    let last = payload(chats[2].fields.outputs.as_ref());
+    assert_eq!(
+        last["messages"][0]["parts"][0]["arguments"],
+        r#"{"status": "shipped"}"#
+    );
+    let raw = attributes(chats[2]);
+    assert_eq!(raw["scope"]["name"], "pydantic-ai");
+    assert_eq!(raw["scope"]["version"], "2.0.0");
+    assert_eq!(raw["span"]["gen_ai.usage.details.reasoning_tokens"], 6);
+}
