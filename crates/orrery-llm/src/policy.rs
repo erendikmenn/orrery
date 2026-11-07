@@ -381,4 +381,34 @@ mod tests {
             Some(EgressError::PlainHttp)
         );
     }
+
+    #[test]
+    fn a_base_url_may_fill_its_length_limit_exactly() {
+        let policy = EgressPolicy::default();
+        let of_length = |len: usize| {
+            let start = "https://example.com/";
+            format!("{start}{}", "a".repeat(len - start.len()))
+        };
+        let longest = of_length(2_048);
+        assert_eq!(policy.check_base_url(&longest).unwrap().as_str(), longest);
+        assert_eq!(
+            policy.check_base_url(&of_length(2_049)).err(),
+            Some(EgressError::TooLong)
+        );
+    }
+
+    #[test]
+    fn a_user_or_a_password_alone_is_refused() {
+        let policy = EgressPolicy::default();
+        for text in [
+            "https://user@openrouter.ai/v1",
+            "https://:pw@openrouter.ai/v1",
+        ] {
+            assert_eq!(
+                policy.check_base_url(text).err(),
+                Some(EgressError::ExtraParts),
+                "{text}"
+            );
+        }
+    }
 }
