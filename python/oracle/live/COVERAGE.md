@@ -53,4 +53,7 @@ sampling above 8,192 runs are implemented yet. Logs and full metric-family/label
 conformance (M1-M3) remain separate work; C5 counters are checked here. V2 formal
 permutation pairs and exact equal-seq event-ID ties require the injector/twin lane.
 The generator does not cover invalid-operation partial-success or request size
-limits. Those exclusions are not reported as passing checks.
+limits. Job compaction (D23) has no live probe: it runs hourly with at least a
+day's retention and no API triggers it; the queue model's `compacted` state is
+held by the oracle's unit tests (GAPS.md). Those exclusions are not reported as
+passing checks.
