@@ -7,6 +7,8 @@
 
 mod cursor;
 mod experiments;
+#[cfg(test)]
+mod fake_store;
 mod feedback;
 mod quantiles;
 mod query;
@@ -1076,6 +1078,77 @@ mod tests {
         clock_held.await.unwrap().unwrap();
         storage.shutdown().await;
         held.abort();
+    }
+
+    /// A handle whose reads go to the in-memory store, with the deadlines of
+    /// `reads`.
+    fn on_fake_store(check: fake_store::Check, reads: ReadLimits) -> ClickHouseStorage {
+        let mut config = ClickHouseConfig::local();
+        config.reads = reads;
+        let mut storage = ClickHouseStorage::new(config).unwrap();
+        storage.client = fake_store::client(check);
+        storage
+    }
+
+    /// How long an aggregate that the store never finishes lasts, with the
+    /// default limits, when the store treats liveness checks as `check`.
+    async fn aggregate_lasts(check: fake_store::Check) -> Duration {
+        let storage = on_fake_store(check, ReadLimits::default());
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(orrery_core::ids::WorkspaceId::new_v7());
+        let range = TimeRange {
+            from: Timestamp::from_micros(0),
+            to: Timestamp::from_micros(1_000_000),
+        };
+        let started = tokio::time::Instant::now();
+        let read = storage
+            .project_totals(&scope, ProjectId::new_v7(), &range, true)
+            .await;
+        let lasted = started.elapsed();
+        assert!(
+            matches!(read, Err(StorageError::Unavailable { .. })),
+            "{read:?}"
+        );
+        storage.shutdown().await;
+        lasted
+    }
+
+    /// The row header of `SELECT 1` and its row.
+    const ROW: &[u8] = b"\x01\x011\x05UInt8\x01";
+    const REFUSAL: &[u8] = b"Code: 202. DB::Exception: Too many simultaneous queries. \
+                             (TOO_MANY_SIMULTANEOUS_QUERIES) (version 26.8.2.1 (official build))";
+
+    /// Everything ClickHouse says to a check keeps the aggregate going, whatever
+    /// it is: only the read's own deadline ends it. The clock is paused, and the
+    /// store is in memory, so each answer lands before the clock moves on.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_or_a_refusal_lets_an_aggregate_reach_its_deadline() {
+        let deadline = ReadLimits::default().aggregate_deadline;
+        let after_a_stall = PERIOD + MIN_LIVENESS_SILENCE + PERIOD;
+        let says = [
+            ("a result", fake_store::response("200 OK", "", ROW)),
+            (
+                "a refusal",
+                fake_store::response("500 Internal Server Error", "", REFUSAL),
+            ),
+        ];
+        for (what, reply) in says {
+            let lasted = aggregate_lasts(fake_store::Check::Reply(reply)).await;
+            assert!(
+                (after_a_stall..=deadline).contains(&lasted),
+                "{what}: {lasted:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_ends_an_aggregate_long_before_its_deadline() {
+        let stall = PERIOD + MIN_LIVENESS_SILENCE;
+        let lasted = aggregate_lasts(fake_store::Check::Silence).await;
+        assert!(
+            (stall..stall + MIN_LIVENESS_PERIOD).contains(&lasted),
+            "{lasted:?}"
+        );
     }
 
     const PERIOD: Duration = Duration::from_secs(3);
