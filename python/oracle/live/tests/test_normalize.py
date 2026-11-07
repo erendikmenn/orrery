@@ -1,9 +1,11 @@
 """Normalization cases computed from data-model 4.1 and 5, not product observations."""
 
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
 from orrery_oracle_live.drivers import Operation
+from orrery_oracle_live.machine import reported_cost
 from orrery_oracle_live.normalize import normalize, reviewed_rules, stored
 
 from orrery_oracle.model.events import Envelope
@@ -72,3 +74,33 @@ def test_rules_five_inputs_are_refused_not_ignored():
     fields = {"attributes": [{"key": "ai.model.id", "value": {"stringValue": "m"}}]}
     with pytest.raises(ValueError, match="rules v5 read ai"):
         normalize(Operation("span", fields), env, 0)
+
+
+def test_a_reported_otlp_cost_keeps_its_number_and_doubles_compare_by_value():
+    rid = UUID("00000000-0000-4000-8000-000000000001")
+    env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=6)
+    fields = {
+        "traceId": "0" * 31 + "1",
+        "spanId": "0" * 15 + "1",
+        "name": "s",
+        "startTimeUnixNano": "1000000000000",
+        "attributes": [
+            {"key": "langsmith.trace.session_id", "value": {"stringValue": str(rid)}},
+            {"key": "x", "value": {"doubleValue": 1e-06}},
+            *reported_cost(8),
+        ],
+    }
+    row = normalize(Operation("span", fields), env, 0).row()
+    assert row["total_cost"] == Decimal("0.0239934")
+    assert reported_cost(7) == []
+    product = {
+        "source": "otlp",
+        "usage_details": '{"total_cost":0.023993399999999998}',
+        "attributes": '{"kind":"unspecified","span":{"langsmith.trace.session_id":"'
+        + str(rid)
+        + '","llm.cost.total":0.023993399999999998,"x":1e-6}}',
+    }
+    for key in ("usage_details", "attributes"):
+        assert stored(row)[key] == stored(product)[key]
+    # A LangSmith payload keeps its token: there the spelling is compared.
+    assert stored({"usage_details": '{"c":1e-6}'}) != stored({"usage_details": '{"c":0.000001}'})

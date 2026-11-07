@@ -1,8 +1,12 @@
 """Usage extraction precedes pricing and merge; it never borrows from another event."""
 
-from decimal import Decimal
+import math
+from decimal import ROUND_HALF_UP, Decimal
 
 from .canonical import Json, loads
+
+# A cost's typed column holds nanodollars below this many dollars.
+_COST_LIMIT = 9_223_372_036
 
 
 def token_count(value: Json, *, integral_floats: bool = True) -> int | None:
@@ -23,10 +27,21 @@ def _object(value: Json) -> dict[str, Json]:
 
 
 def _cost(value: Json) -> Decimal | None:
+    """The typed cost: the binary64 product of the value and 10^9, rounded half
+    away from zero, in dollars. A value that does not fit or rounds below zero
+    is refused.
+
+    Spec: data-model.md#9-tokens-and-cost
+    """
     if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
         return None
-    number = Decimal(str(value))
-    return number if number.is_finite() else None
+    number = float(value)
+    if not math.isfinite(number) or abs(number) >= _COST_LIMIT:
+        return None
+    nanos = Decimal(number * 1e9).to_integral_value(rounding=ROUND_HALF_UP)
+    if nanos < 0:
+        return None
+    return abs(nanos).scaleb(-9)
 
 
 def langsmith_usage(outputs: Json, extra: Json, *, integral_floats: bool = True) -> dict[str, Json]:
@@ -187,8 +202,9 @@ def otel_usage(attributes: dict[str, Json]) -> dict[str, Json]:
         for raw in (attributes.get(attribute), cost_fallback.get(source)):
             cost = _cost(raw)
             if cost is not None:
+                # From OTLP mapping 6 the detail is the source number.
                 result[target] = cost
-                detail[source + "_cost"] = cost
+                detail[source + "_cost"] = raw
                 break
     if detail:
         result["usage_details"] = detail

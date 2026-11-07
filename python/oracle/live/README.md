@@ -54,11 +54,11 @@ Read is not compared: the table says what the model does with each version.
 
 | Version | What it changed (data-model) | Model |
 | --- | --- | --- |
-| 2 | Payload number tokens are preserved (ADR 0024) | Payloads are compared semantically under G2, and offloaded bytes exactly, so it predicts this unchanged |
+| 2 | Payload number tokens are preserved (ADR 0024) | Payloads are compared as canonical JSON with exact tokens (LG2 in FINDINGS.md), and offloaded bytes exactly, so it predicts this unchanged |
 | 3 | Counts are finite mathematical integers: `3`, `3.0`, `3e0` (section 9) | `token_count` already reads these, and drops the rest |
 | 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The lockstep sends no feedback; the feedback audit requires the marker and one early companion, and reaches a companion's content only through the replay it compares |
 | 5 | OTLP `ai.*` attributes are read, ranked last (section 4.1) | Not modelled: `normalize` refuses such a span, and the traffic sends none |
-| 6 | A reported OTLP cost keeps its source number in `usage_details` (section 9) | `model.usage` always kept the source number in `detail`, so it predicts this unchanged |
+| 6 | A reported OTLP cost keeps its source number in `usage_details` (section 9) | `model.usage` keeps the source number in `detail` and rounds only the typed cost; the usage variant of an OTLP span reports `llm.cost.total` = `0.023993399999999998`, and OTLP numbers compare by binary64 value |
 
 Verification for this nested workspace (in addition to the root `just check`):
 

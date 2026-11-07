@@ -43,7 +43,12 @@ Classification: **product observability bug** against C5; no data-loss claim.
 
 ## Contract gaps exposed by live comparisons
 
-### G1 — An open OTLP span sets `has_start`
+These are named LG1 to LG4 so they do not collide with the gaps of
+[GAPS.md](../GAPS.md). They were G1 to G4 until 2026-11-07, and
+[VERIFICATION.md](VERIFICATION.md) and the recorded `repros/*.json` keep those
+names.
+
+### LG1 — An open OTLP span sets `has_start`
 
 **Contract:** [data-model 5.1, 5.5](../../../docs/contracts/data-model.md#55-derived-fields);
 existing oracle gap **G2** in [GAPS.md](../GAPS.md).
@@ -58,19 +63,22 @@ Minimal repro: [otlp-has-start.json](repros/otlp-has-start.json), **one request*
 `--has-start all_starts` selects the alternative explicitly. The unrelated P1
 attribute-container discrepancy is still reported under either policy.
 
-### G2 — Canonical numeric spelling in complete previews
+### LG2 — Numeric spelling in complete previews (resolved)
 
-**Contract:** [data-model 4.1, 5.6](../../../docs/contracts/data-model.md#41-fields);
-existing oracle gap G1. The product spells a small producer cost `1e-6` in a
-preview where the model serializer spells `0.000001`. Both are compact valid
-JSON and numerically identical. Classification: **spec gap**, not a product bug.
-Complete JSON previews now use the same semantic comparison as inline payloads;
-truncated previews and offload bytes remain exact.
+**Contract:** [data-model 4.1, 5.6](../../../docs/contracts/data-model.md#41-fields),
+[ADR 0024](../../../docs/adr/0024-lossless-json-number-tokens.md) and
+[ADR 0032](../../../docs/adr/0032-number-fidelity-by-store.md). Resolved: no gap
+remains. The product spelled a small producer cost `1e-6` in a preview where the
+model serializer spelled `0.000001`. Since payloads keep their tokens (G1 in
+[GAPS.md](../GAPS.md)), the model decodes the wire with its lexemes and a complete
+preview compares as canonical JSON with exact tokens; truncated previews and
+offload bytes compare as bytes. Only an OTLP double, which has no lexeme, compares
+by binary64 value. Not re-run live since this change.
 
-Minimal repro: [numeric-preview.json](repros/numeric-preview.json), **one request**.
-Regression: `tests/test_normalize.py::test_complete_json_preview_uses_existing_g1_semantic_policy`.
+Historical repro: [numeric-preview.json](repros/numeric-preview.json), **one request**.
+Regression: `tests/test_normalize.py::test_complete_json_preview_preserves_accepted_d1_number_spelling`.
 
-### G3 — Missing OTLP parent's synthetic start time
+### LG3 — Missing OTLP parent's synthetic start time
 
 **Contract:** [data-model 5.5, 6](../../../docs/contracts/data-model.md#6-dotted_order).
 Placeholders are required, but their synthetic timestamp is not specified for
@@ -83,7 +91,7 @@ Classification: **spec gap**. The default explicit policy is `earliest_child`;
 Minimal distinguishing repro: [missing-parent-time.json](repros/missing-parent-time.json),
 **two requests**, with `--missing-parent-time current_child`.
 
-### G4 — The arithmetic of R7 quantiles is not stated
+### LG4 — The arithmetic of R7 quantiles is not stated
 
 **Contract:** [data-model 13](../../../docs/contracts/data-model.md#13-portable-quantile-sampling-v1)
 gives `value[i] + (h−i)*(value[i+1]−value[i])` with `h=(n−1)p` and no number domain.

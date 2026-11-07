@@ -4,9 +4,11 @@ Unknown wire fields are rejected instead of silently claiming model coverage.
 Server-assigned fields come only from a validated archive envelope.
 """
 
+import math
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -200,6 +202,8 @@ def normalize(
                 attributes[str(entry["key"])] = attr_value["stringValue"]
             elif "intValue" in attr_value:
                 attributes[str(entry["key"])] = int(str(attr_value["intValue"]))
+            elif "doubleValue" in attr_value:
+                attributes[str(entry["key"])] = double(attr_value["doubleValue"])
             else:
                 raise ValueError("outside declared OTLP attribute subset")
         trace, run, parent = otel_ids(
@@ -275,6 +279,27 @@ def normalize(
     return Prediction(make_event(identity, envelope, index, kind, source, values), payloads)
 
 
+def double(value: Json) -> Json:
+    """An OTLP double as the attributes column holds it (data-model 4.1)."""
+    number = float(str(value))
+    if math.isnan(number):
+        return "NaN"
+    if math.isinf(number):
+        return "Infinity" if number > 0 else "-Infinity"
+    return number
+
+
+def by_value(value: Json) -> Json:
+    """Non-integer numbers as binary64 values: an OTLP double has no lexeme."""
+    if isinstance(value, dict):
+        return {key: by_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [by_value(item) for item in value]
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
 def stored(row: dict[str, Json]) -> dict[str, Json]:
     """Physical timestamp/JSON representation only; no production normalization logic."""
     result = dict(row)
@@ -282,7 +307,10 @@ def stored(row: dict[str, Json]) -> dict[str, Json]:
         value = result.get(key)
         if isinstance(value, str):
             result[key] = timestamp_us(value.replace(" ", "T") + ("Z" if "T" not in value else ""))
-    # Canonical ordering/numeric spelling are an explicit G1 gap; compare JSON semantically.
+    # Key order and whitespace are physical, number tokens are kept (G1): compare
+    # canonical JSON. An OTLP row's numbers compare by binary64 value, since a
+    # double has no lexeme and the model spells it as Python does (ADR 0032).
+    otlp = row.get("source") == "otlp" or row.get("attributes") not in (None, "")
     for key in (
         *JSON_FIELDS,
         *PAYLOAD_FIELDS,
@@ -293,7 +321,10 @@ def stored(row: dict[str, Json]) -> dict[str, Json]:
         value = result.get(key)
         if isinstance(value, str) and result.get(key + "_ref") is None:
             with suppress(ValueError):  # error may be raw under the explicit policy.
-                result[key] = dumps(loads(value))
+                decoded = loads(value)
+                if otlp and key in JSON_FIELDS:
+                    decoded = by_value(decoded)
+                result[key] = dumps(decoded)
     for key in ("has_start", "is_root"):
         if key in result:
             result[key] = bool(result[key])
