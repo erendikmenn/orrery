@@ -2,6 +2,8 @@
 {"decision":"spec-gap-proposals DS-12","expected":"`base` is the default split and an ordinary name; 'none is base' means naming none gives base.","id":"AC:DST-014"}
 {"decision":"campaign D24 / ADR 0030","expected":"A judge lets go of its credential unless a running experiment pinned it; that experiment keeps evaluating with the pinned revision until it ends.","id":"AC:EVL-006"}
 {"decision":"campaign D24 / ADR 0030","expected":"The family is the eighteen rows of data model 12.1, listed with their tests in tests/registry/families/f-del.toml; no row of AC 28.6 stays open.","id":"AC:FAM-006"}
+{"decision":"campaign G2 / ADR 0032","expected":"DM§4.1 states the key order: canonical payload JSON sorts object keys in Unicode scalar order, so reads return inputs, outputs and extra with sorted keys by contract, not as a characterization.","id":"AC:MRG-039"}
+{"decision":"campaign G2 / ADR 0032","expected":"From OTLP mapping 6 a reported cost keeps its source number in usage_details; the typed cost columns hold the binary64 product with 10^9 rounded half away from zero; a refused cost stays in attributes only.","id":"AC:OTLP-037"}
 {"decision":"spec-gap-proposals DS-12","expected":"65 splits and 101 attachments are refused; a split named `base` is accepted as the default split.","id":"IO:DS-12"}
 {"decision":"campaign-plan A.2 / D17","expected":"Restore automatically reapplies crypto-shredding from archived tombstones. A manual runbook step does not satisfy this case.","id":"RB:B-08"}
 {"decision":"campaign-plan A.2 / D17","expected":"Probe restore against the automatic archived-tombstone shredding requirement; restoring a DEK must not resurrect shredded secrets.","id":"RB:H-10"}

@@ -140,7 +140,7 @@ skipped/xfail results and `establishes` rows never satisfy acceptance coverage.
 No existing tests are tagged or edited. The separate existing-test inventory
 below measures reviewed assertion presence. JUnit/result adapters remain a
 later step. Without explicit passing campaign results, the stricter acceptance
-gate still lacks evidence for all 414 P0 and 291 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
+gate still lacks evidence for all 414 P0 and 294 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
 or an invented percentage; imported prose cannot establish executed pairs.
 The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
@@ -186,8 +186,8 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 [existing-tests/](existing-tests/) records **4,467** runner-discovered cases in
 the root test suites: 1,177 Rust, 3,272 pytest (including 2,461 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,720 tests
-and retains 747 with empty mappings. One connection-limit case is compiled on
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,731 tests
+and retains 736 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -201,6 +201,11 @@ The RL-015 review adds 22 cases; three are strict expected failures (`should_pan
 of open items in the data model, and stay unmapped until those are decided.
 DS-12 adds five cases, four mapped to DST-014 and one unmapped oracle model case,
 and turns its strict expected failure into a mapped regression.
+G2 (ADR 0032) adds 21 cases and three criteria with their rows, MRG-044 to 046
+as BHV-1362 to 1364; OTLP-037 names the source cost, and amendments correct
+BHV-0534 (data model 4.1 states the key order) and BHV-1120. Cases of the
+three stores and the OTLP cost map to those criteria, and the JS case to
+MRG-039; its registry, gate, wiring, pin and oracle model cases stay unmapped.
 The robustness catalog, archive-audit, baseline-comparison and results-export
 harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.
@@ -252,7 +257,7 @@ runner identity audit make later changes require review.
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | P0 | 414 | 394 | 365 | 46 | 17 | 348 | 3 |
-| P1 | 291 | 184 | 102 | 104 | 22 | 80 | 85 |
+| P1 | 294 | 187 | 104 | 105 | 22 | 82 | 85 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the
