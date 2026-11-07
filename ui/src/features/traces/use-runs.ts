@@ -1,0 +1,93 @@
+import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+
+import { inWorkspace } from "../../api/client.ts";
+import { workspaceKey } from "../../api/query-client.ts";
+import type { components } from "../../api/schema.gen.ts";
+import {
+  type TimeWindow,
+  type TracesSearch,
+  buildFilter,
+  endsAtNow,
+  timeWindow,
+} from "./search.ts";
+import { uniqueRows } from "./trace-row.ts";
+
+type RunPage = components["schemas"]["RunPage"];
+type PageParam = { cursor: string | null; window: TimeWindow | null };
+type WindowedPage = RunPage & { window: TimeWindow };
+
+const PAGE_SIZE = 50;
+const POLL_MS = 5000;
+
+/**
+ * Traces poll while only the first page is loaded and the range ends at now. Once a
+ * second page is in, rows must not move under the reader: docs/ui.md section 7.3.
+ */
+export function pollInterval(pagesLoaded: number, search: TracesSearch): number | false {
+  return pagesLoaded === 1 && endsAtNow(search) ? POLL_MS : false;
+}
+
+export function useRuns(workspaceId: string, projectId: string, search: TracesSearch) {
+  const queryClient = useQueryClient();
+  const { view, q, sort, dir } = search;
+  const filter = useMemo(() => buildFilter(search), [search]);
+  const queryKey = workspaceKey(workspaceId, "runs", projectId, {
+    view,
+    q,
+    sort,
+    dir,
+    filter,
+    range: search.range,
+    from: search.from,
+    to: search.to,
+  });
+
+  const runs = useInfiniteQuery({
+    queryKey,
+    queryFn: async ({ pageParam, signal }): Promise<WindowedPage> => {
+      const window = pageParam.window ?? timeWindow(search, Date.now());
+      const page = await inWorkspace(workspaceId).post("/runs/query", {
+        body: {
+          project_ids: [projectId],
+          time_range: window,
+          filter,
+          search: q ?? null,
+          root_only: view !== "runs",
+          sort: { field: sort ?? "start_time", direction: dir ?? "desc" },
+          include_feedback_stats: false,
+          cursor: pageParam.cursor,
+          limit: PAGE_SIZE,
+        },
+        signal,
+      });
+      return { ...page, window };
+    },
+    initialPageParam: { cursor: null, window: null } as PageParam,
+    getNextPageParam: (last): PageParam | undefined =>
+      last.next_cursor === null ? undefined : { cursor: last.next_cursor, window: last.window },
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) => pollInterval(query.state.data?.pages.length ?? 0, search),
+  });
+
+  const rows = useMemo(
+    () => uniqueRows(runs.data?.pages.flatMap((page) => page.items) ?? []),
+    [runs.data],
+  );
+
+  const [refreshes, setRefreshes] = useState(0);
+
+  /** Back to a fresh first page, which also starts polling again. */
+  const refresh = useCallback(() => {
+    setRefreshes((count) => count + 1);
+    queryClient.setQueryData<typeof runs.data>(queryKey, (data) =>
+      data ? { pages: data.pages.slice(0, 1), pageParams: [{ cursor: null, window: null }] } : data,
+    );
+    void runs.refetch();
+  }, [queryClient, queryKey, runs]);
+
+  /** Names the list on screen: a new query or a refresh is another list. */
+  const listKey = `${JSON.stringify(queryKey)}:${refreshes}`;
+
+  return { runs, rows, refresh, listKey };
+}

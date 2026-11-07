@@ -1,0 +1,132 @@
+import { type FormEvent, useState } from "react";
+
+import { Button } from "./button.tsx";
+
+export type RangePreset = "1h" | "24h" | "7d" | "30d";
+export type RangeChoice = RangePreset | "custom";
+
+export type TimeRangeValue = { range: RangeChoice; from?: string; to?: string };
+
+export const DEFAULT_RANGE: RangePreset = "24h";
+
+export const RANGE_MS: Record<RangePreset, number> = {
+  "1h": 3_600_000,
+  "24h": 86_400_000,
+  "7d": 604_800_000,
+  "30d": 2_592_000_000,
+};
+
+const LABELS: Record<RangeChoice, string> = {
+  "1h": "1 h",
+  "24h": "24 h",
+  "7d": "7 d",
+  "30d": "30 d",
+  custom: "Custom",
+};
+
+const CHOICES = Object.keys(LABELS) as RangeChoice[];
+
+export const isRangeChoice = (value: unknown): value is RangeChoice =>
+  CHOICES.some((choice) => choice === value);
+
+/** What a datetime-local input shows for a timestamp, in the browser's time zone. */
+function toLocalInput(timestamp: string | undefined): string {
+  if (timestamp === undefined) {
+    return "";
+  }
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+const FIELD = "h-11 rounded-md border border-line bg-panel px-2 text-body text-ink";
+
+function CustomRange({
+  value,
+  onChange,
+}: {
+  value: TimeRangeValue;
+  onChange: (value: TimeRangeValue) => void;
+}) {
+  const [refused, setRefused] = useState(false);
+
+  const apply = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const from = new Date(String(form.get("from")));
+    const to = new Date(String(form.get("to")));
+    const valid = from.getTime() < to.getTime();
+    setRefused(!valid);
+    if (valid) {
+      onChange({ range: "custom", from: from.toISOString(), to: to.toISOString() });
+    }
+  };
+
+  return (
+    <form onSubmit={apply} className="flex flex-wrap items-end gap-2">
+      <label className="flex flex-col gap-1 text-label text-muted">
+        From
+        <input
+          type="datetime-local"
+          name="from"
+          required
+          defaultValue={toLocalInput(value.from)}
+          className={FIELD}
+        />
+      </label>
+      <label className="flex flex-col gap-1 text-label text-muted">
+        To
+        <input
+          type="datetime-local"
+          name="to"
+          required
+          defaultValue={toLocalInput(value.to)}
+          className={FIELD}
+        />
+      </label>
+      <Button strong type="submit">
+        Apply range
+      </Button>
+      {refused ? <p className="font-medium text-accent">From must be before To.</p> : null}
+    </form>
+  );
+}
+
+/** The range control every time-bound read shares. docs/ui.md section 4.5. */
+export function TimeRange({
+  value,
+  onChange,
+}: {
+  value: TimeRangeValue;
+  onChange: (value: TimeRangeValue) => void;
+}) {
+  const [custom, setCustom] = useState(value.range === "custom");
+
+  return (
+    <>
+      <label className="flex items-center gap-2 text-muted">
+        Range
+        <select
+          value={custom ? "custom" : value.range}
+          onChange={(event) => {
+            const range = event.target.value as RangeChoice;
+            setCustom(range === "custom");
+            if (range !== "custom") {
+              onChange({ range });
+            }
+          }}
+          className={FIELD}
+        >
+          {CHOICES.map((choice) => (
+            <option key={choice} value={choice}>
+              {LABELS[choice]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {custom ? <CustomRange value={value} onChange={onChange} /> : null}
+    </>
+  );
+}

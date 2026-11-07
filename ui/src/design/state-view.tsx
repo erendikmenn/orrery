@@ -35,7 +35,7 @@ function Failure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
       ) : null}
       {canRetry && onRetry ? (
         <div>
-          <Button onClick={onRetry} className="-ml-2.5 text-ink">
+          <Button strong onClick={onRetry} className="-ml-2.5">
             Try again
           </Button>
         </div>

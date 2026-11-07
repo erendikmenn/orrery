@@ -18,6 +18,8 @@ import {
   WorkspaceShell,
 } from "./features/shell/shell.tsx";
 import { SignInPage } from "./features/shell/sign-in.tsx";
+import { parseTracesSearch } from "./features/traces/search.ts";
+import { TracesPage } from "./features/traces/traces-page.tsx";
 
 const rootRoute = createRootRoute({ component: Outlet });
 
@@ -62,6 +64,21 @@ function notBuilt<Parent extends AnyRoute, const Path extends string>(
   });
 }
 
+const tracesRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "traces",
+  validateSearch: parseTracesSearch,
+  component: TracesPage,
+});
+
+const traceRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "traces/$traceId",
+  validateSearch: (search: Record<string, unknown>): { step?: string } =>
+    typeof search.step === "string" ? { step: search.step } : {},
+  component: () => <NotBuiltPage title="Trace" />,
+});
+
 const settingsIndexRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "settings",
@@ -84,13 +101,13 @@ const routeTree = rootRoute.addChildren([
     workspaceIndexRoute,
     notBuilt(workspaceRoute, "projects", "Projects"),
     projectRoute.addChildren([
-      notBuilt(projectRoute, "traces", "Traces"),
+      tracesRoute,
       notBuilt(projectRoute, "threads", "Threads"),
       notBuilt(projectRoute, "threads/$threadId", "Thread"),
       notBuilt(projectRoute, "stats", "Stats"),
       notBuilt(projectRoute, "feedback", "Feedback"),
     ]),
-    notBuilt(workspaceRoute, "traces/$traceId", "Trace"),
+    traceRoute,
     notBuilt(workspaceRoute, "datasets", "Datasets"),
     notBuilt(workspaceRoute, "datasets/$datasetId", "Dataset"),
     notBuilt(workspaceRoute, "datasets/$datasetId/examples/$exampleId", "Example"),

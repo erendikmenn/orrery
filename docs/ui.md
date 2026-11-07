@@ -15,6 +15,7 @@ lands, its commit updates this table and the architecture status table.
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
+| Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
 
 This document is what the UI is built from. It extends
 [architecture section 12](architecture.md#12-ui-architecture), and section 11
@@ -266,11 +267,12 @@ file is committed. `pnpm --dir ui api:types` regenerates it, and `just lint` run
 
 ```
 ui/src/
-  api/         schema.gen.ts, client, errors, auth, JSON tokenizer
-  design/      tokens.css, primitives (Table, StateView, Field, TimeRange)
-  routes/      route tree and typed search params
-  features/    one folder per screen in section 7
-  workers/     trace tree and payload workers
+  api/         schema.gen.ts, client, errors, auth; the JSON tokenizer to come
+  design/      tokens.css, primitives (DataTable, StateView, TimeRange)
+  features/    one folder per screen in section 7, with its typed search params
+  router.tsx   the route tree
+  test/        the typed fake fetch, fixtures, rendering the whole app
+  workers/     trace tree and payload workers, to come
 ```
 
 Filters, time range and selection live in typed URL search params, so every view
@@ -552,11 +554,12 @@ errors only, filters, sort and `view=traces|runs`.
 - `createExamplesFromRuns` with `listDatasets`, and `addAnnotationQueueItems` with
   `listAnnotationQueues`, for the bulk actions.
 
-The header row has a search box bound to `search`. Under it, the loaded count and an
-Errors only toggle (accent while pressed). Columns: Trace, Status, Started, Latency,
-Tokens, Cost. A null `name` reads "unnamed" in `muted`. The count says "50 loaded"
-and "more" while `next_cursor` is set, and never claims a total
-([L2](#92-limits-inside-served-screens)).
+The header row has a search box bound to `search`. Under it, the loaded count, an
+Errors only toggle (accent while pressed), an Every run toggle for the runs view, the
+Filters button and the range. Columns: Trace, Status, Started, Latency, Tokens, Cost,
+all but Status sorted by the server. A null `name` reads "unnamed" in `muted`. The
+count says "50 loaded", adds ", more to load" while `next_cursor` is set, and never
+claims a total ([L2](#92-limits-inside-served-screens)).
 
 A Filters panel builds a `RunFilter`: run type, status, latency, tokens, cost, tags,
 metadata key and value, feedback key and score. Tag and metadata fields are free text
@@ -578,11 +581,13 @@ selection, or "all matching" through `run_filter` and `max_items`.
     offer a wider range.
   - A filter or search matched nothing: offer Clear filters.
 - Loading: standard.
-- Error: a 400 naming a filter field marks that control. 429 and 503 per section 4.6.
+- Error: a refused filter opens the Filters panel with the server's message. It marks
+  the panel and not one control, because the API names the field `filter` as a whole.
+  429 and 503 per section 4.6.
 - Running spans: a `pending` row reads running with latency `-`. Tokens and cost show
   whatever has rolled up so far. Polling refreshes the first page only. Once the user
   loads a second page, polling stops and a Refresh button takes over, so rows do not
-  move under them.
+  move under them. Refresh returns to the top with one fresh page, and polling resumes.
 - Large data: virtualized rows. Previews are not columns: they are up to 2,048
   characters each. After the merge, a trace can change position, project and start
   time when its root arrives, so a refreshed page is deduplicated by `trace_id`.

@@ -36,3 +36,30 @@ export function project(
     ...fields,
   };
 }
+
+let nextRun = 0;
+
+/** A finished root run. */
+export function run(
+  fields: Partial<components["schemas"]["RunSummary"]> = {},
+): components["schemas"]["RunSummary"] {
+  nextRun += 1;
+  const id = `00000000-0000-4000-8000-${String(nextRun).padStart(12, "0")}`;
+  return {
+    id,
+    trace_id: id,
+    project_id: PROJECT_ID,
+    is_root: true,
+    name: `answer_ticket #${nextRun}`,
+    status: "success",
+    start_time: "2026-11-07T11:58:00.000000Z",
+    end_time: "2026-11-07T11:58:03.100000Z",
+    latency_ms: 3100,
+    total_tokens: 2874,
+    total_cost: 0.0018,
+    tags: [],
+    metadata: {},
+    event_count: 2,
+    ...fields,
+  };
+}

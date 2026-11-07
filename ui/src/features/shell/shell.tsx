@@ -1,6 +1,7 @@
 import { Link, Navigate, Outlet, useParams } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 
+import { STANDALONE_LINK } from "../../design/button.tsx";
 import { Logo } from "../../design/logo.tsx";
 import { PageHeader } from "../../design/page-header.tsx";
 import { StateView } from "../../design/state-view.tsx";
@@ -172,7 +173,7 @@ export function WorkspaceShell() {
       <Frame>
         <PageHeader title="Not found" />
         <StateView kind="empty" title="There is no such workspace here">
-          <Link to="/" className="text-ink underline">
+          <Link to="/" className={STANDALONE_LINK}>
             Go to your workspace
           </Link>
         </StateView>
@@ -200,7 +201,7 @@ export function WorkspaceIndex() {
   if (project.data === null) {
     return (
       <StateView kind="empty" title="This workspace has no project">
-        <Link to="/w/$workspaceId/projects" params={{ workspaceId }} className="text-ink underline">
+        <Link to="/w/$workspaceId/projects" params={{ workspaceId }} className={STANDALONE_LINK}>
           See its projects
         </Link>
       </StateView>

@@ -133,6 +133,33 @@ describe("DataTable", () => {
   });
 });
 
+describe("another list", () => {
+  it("starts from the top, and a new page of the same list does not", () => {
+    const table = (data: Item[], listKey: string) => (
+      <div>
+        <DataTable
+          label="Items"
+          columns={COLUMNS}
+          data={data}
+          getRowId={(item) => item.id}
+          template="1fr"
+          minWidth={320}
+          listKey={listKey}
+        />
+      </div>
+    );
+    const { rerender } = render(table(items(1000), "one"));
+    scrollTo(44 * 500);
+    const scroller = screen.getByRole("table").parentElement as HTMLElement;
+
+    rerender(table(items(1050), "one"));
+    expect(scroller.scrollTop).toBe(44 * 500);
+
+    rerender(table(items(1050), "two"));
+    expect(scroller.scrollTop).toBe(0);
+  });
+});
+
 describe("sorting", () => {
   it("asks for a sort by a column's field", () => {
     const onSort = vi.fn<(field: string) => void>();
@@ -148,7 +175,7 @@ describe("sorting", () => {
 
     const head = screen.getByRole("columnheader", { name: /Name/ });
     expect(head.getAttribute("aria-sort")).toBe("ascending");
-    expect(head.textContent).toBe("Name up");
+    expect(head.textContent).toBe("Name ↑");
   });
 
   it("offers no control on a column the server cannot sort", () => {

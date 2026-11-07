@@ -45,6 +45,8 @@ export type DataTableProps<Row> = {
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  /** When this changes the rows are another list, so scrolling starts from the top. */
+  listKey?: string;
 };
 
 const ARIA_SORT = { asc: "ascending", desc: "descending" } as const;
@@ -71,11 +73,11 @@ function HeaderCell<Row>({
         <button
           type="button"
           onClick={() => onSort(sortField)}
-          className={`min-h-11 w-full rounded-md hover:text-ink ${alignment} ${sorted ? "font-medium text-ink" : ""}`}
+          className={`min-h-11 w-full rounded-md hover:text-ink ${alignment} ${sorted ? "text-ink" : ""}`}
         >
           {header}
           {sorted ? (
-            <span aria-hidden="true">{sort?.direction === "asc" ? " up" : " down"}</span>
+            <span aria-hidden="true">{sort?.direction === "asc" ? " ↑" : " ↓"}</span>
           ) : null}
         </button>
       ) : (
@@ -104,6 +106,7 @@ export function DataTable<Row extends RowData>({
   hasMore = false,
   loadingMore = false,
   onLoadMore,
+  listKey,
 }: DataTableProps<Row>) {
   const tableColumns = useMemo(() => {
     const helper = createColumnHelper<typeof features, Row>();
@@ -138,11 +141,22 @@ export function DataTable<Row extends RowData>({
   const visible = virtualizer.getVirtualItems();
   const lastVisible = visible.at(-1)?.index ?? -1;
 
+  const shownList = useRef(listKey);
+
   useEffect(() => {
-    if (hasMore && !loadingMore && lastVisible >= rows.length - LOAD_AHEAD) {
+    // The positions of another list say nothing about this one, so it waits for the scroll.
+    const sameList = shownList.current === listKey;
+    if (sameList && hasMore && !loadingMore && lastVisible >= rows.length - LOAD_AHEAD) {
       onLoadMore?.();
     }
-  }, [hasMore, loadingMore, lastVisible, rows.length, onLoadMore]);
+  }, [hasMore, loadingMore, lastVisible, rows.length, onLoadMore, listKey]);
+
+  useEffect(() => {
+    if (shownList.current !== listKey) {
+      shownList.current = listKey;
+      virtualizer.scrollToOffset(0);
+    }
+  }, [listKey, virtualizer]);
 
   const gridStyle = { "--table-grid": template, minWidth } as CSSProperties;
 

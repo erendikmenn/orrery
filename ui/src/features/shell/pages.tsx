@@ -1,5 +1,6 @@
 import { type ErrorComponentProps, Link } from "@tanstack/react-router";
 
+import { STANDALONE_LINK } from "../../design/button.tsx";
 import { Logo } from "../../design/logo.tsx";
 import { PageHeader } from "../../design/page-header.tsx";
 import { StateView } from "../../design/state-view.tsx";
@@ -21,7 +22,7 @@ export function NotFoundPage() {
     <div className="flex flex-col gap-1 p-5">
       <Logo />
       <StateView kind="empty" title="There is nothing at this address">
-        <Link to="/" className="text-ink underline">
+        <Link to="/" className={STANDALONE_LINK}>
           Go to your workspace
         </Link>
       </StateView>

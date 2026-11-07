@@ -1,0 +1,635 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { ApiFailure, type FakeRequest, type FakeRoutes } from "../../test/fake-api.ts";
+import { PROJECT_ID, WORKSPACE_ID, project, run, workspace } from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+type RunQuery = components["schemas"]["RunQuery"];
+type RunPage = components["schemas"]["RunPage"];
+
+const TRACES = `/w/${WORKSPACE_ID}/p/${PROJECT_ID}/traces`;
+
+const page = (items: RunPage["items"], next_cursor: string | null = null): RunPage => ({
+  items,
+  next_cursor,
+});
+
+const routes = (query: NonNullable<FakeRoutes["POST /runs/query"]>, extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /projects": () => ({ items: [project()], next_cursor: null }),
+    "GET /projects/{project_id}": () =>
+      project(PROJECT_ID, "default", { last_run_start_time: "2026-11-07T11:58:00.000000Z" }),
+    "POST /runs/query": query,
+    ...extra,
+  }) satisfies FakeRoutes;
+
+const queries = (api: ReturnType<typeof renderApp>["api"]) =>
+  api.requestsTo("POST /runs/query").map((request) => request.body as RunQuery);
+
+const lastQuery = (api: ReturnType<typeof renderApp>["api"]) => queries(api).at(-1);
+
+const table = () => screen.findByRole("table", { name: "Traces" });
+
+let removeSize = () => {};
+
+beforeEach(() => {
+  clearApiKey();
+  window.localStorage.clear();
+  removeSize = giveElementsASize(1000, 440);
+});
+
+afterEach(() => {
+  removeSize();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("the query", () => {
+  it("reads root runs of the project in the last 24 hours, newest first", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    await table();
+
+    const body = lastQuery(api);
+    expect(body?.project_ids).toEqual([PROJECT_ID]);
+    expect(body?.root_only).toBe(true);
+    expect(body?.sort).toEqual({ field: "start_time", direction: "desc" });
+    expect(body?.filter).toBeNull();
+    expect(body?.search).toBeNull();
+    expect(body?.limit).toBe(50);
+    expect(body?.include_feedback_stats).toBe(false);
+    const { from, to } = body?.time_range ?? { from: "", to: "" };
+    expect(Date.parse(to) - Date.parse(from)).toBe(86_400_000);
+  });
+
+  it("sends the workspace", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    await table();
+
+    expect(api.requestsTo("POST /runs/query")[0]?.headers.get("x-workspace-id")).toBe(WORKSPACE_ID);
+  });
+
+  it("takes everything from a shared link", async () => {
+    const { api } = renderApp(
+      `${TRACES}?q=refund&errors=true&range=7d&sort=latency_ms&dir=asc&tag=beta`,
+      routes(() => page([run()])),
+    );
+
+    await table();
+
+    const body = lastQuery(api);
+    expect(body?.search).toBe("refund");
+    expect(body?.sort).toEqual({ field: "latency_ms", direction: "asc" });
+    expect(body?.filter).toEqual({
+      op: "and",
+      filters: [
+        { op: "eq", field: "status", value: "error" },
+        { op: "has_tag", tag: "beta" },
+      ],
+    });
+    const { from, to } = body?.time_range ?? { from: "", to: "" };
+    expect(Date.parse(to) - Date.parse(from)).toBe(604_800_000);
+  });
+});
+
+describe("a row", () => {
+  it("shows the values of the design", async () => {
+    renderApp(
+      TRACES,
+      routes(() =>
+        page([
+          run({
+            name: "answer_ticket #48213",
+            status: "error",
+            latency_ms: 8420,
+            total_tokens: 3118,
+            total_cost: 0.0021,
+          }),
+        ]),
+      ),
+    );
+
+    const row = within(await table())
+      .getAllByRole("row")
+      .at(1) as HTMLElement;
+    const cells = within(row)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent);
+    expect(cells[0]).toBe("answer_ticket #48213");
+    expect(cells[1]).toBe("error");
+    expect(cells.slice(3)).toEqual(["8.42 s", "3,118", "$0.0021"]);
+  });
+
+  it("is a real link to its trace", async () => {
+    const item = run();
+    renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+
+    const link = await screen.findByRole("link", { name: item.name ?? "" });
+
+    expect(link.getAttribute("href")).toBe(`/w/${WORKSPACE_ID}/traces/${item.trace_id}`);
+  });
+
+  it("reads unnamed when the name has not arrived", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run({ name: null })])),
+    );
+
+    expect(await screen.findByRole("link", { name: "unnamed" })).toBeDefined();
+  });
+
+  it("shows an open run as running, with no latency, and unknown values as missing", async () => {
+    renderApp(
+      TRACES,
+      routes(() =>
+        page([
+          run({
+            status: "pending",
+            end_time: null,
+            latency_ms: null,
+            total_tokens: null,
+            total_cost: null,
+          }),
+        ]),
+      ),
+    );
+
+    const row = within(await table())
+      .getAllByRole("row")
+      .at(1) as HTMLElement;
+    const cells = within(row)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent);
+    expect(cells[1]).toBe("running");
+    expect(cells.slice(3)).toEqual(["-", "-", "-"]);
+  });
+
+  it("appears once when pages overlap", async () => {
+    const item = run();
+    const { api } = renderApp(
+      TRACES,
+      routes((request) => {
+        const body = request.body as RunQuery;
+        return body.cursor ? page([item]) : page([item], "next");
+      }),
+    );
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThanOrEqual(2));
+    await screen.findByText("1", { selector: "span" });
+
+    expect(screen.getAllByRole("link", { name: item.name ?? "" })).toHaveLength(1);
+  });
+});
+
+describe("the count", () => {
+  it("says how many rows are loaded, and never claims a total", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run(), run()])),
+    );
+
+    await table();
+
+    expect(screen.getByText(/loaded/).textContent).toBe("2 loaded");
+  });
+
+  it("says when there is more", async () => {
+    const hold = new Promise<never>(() => {});
+    renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).cursor ? hold : page([run()], "next"))),
+    );
+
+    await table();
+
+    expect(screen.getByText(/loaded/).textContent).toBe("1 loaded, more to load");
+  });
+});
+
+describe("search and filters", () => {
+  it("searches after typing stops, and keeps it in the URL", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Search traces" }), {
+      target: { value: "refund" },
+    });
+
+    await waitFor(() => expect(lastQuery(api)?.search).toBe("refund"));
+    expect(router.state.location.search).toEqual({ q: "refund" });
+  });
+
+  it("shows the search of a shared link in the box", async () => {
+    renderApp(
+      `${TRACES}?q=refund`,
+      routes(() => page([run()])),
+    );
+
+    const box = await screen.findByRole<HTMLInputElement>("searchbox");
+
+    expect(box.value).toBe("refund");
+  });
+
+  it("toggles Errors only, in accent while pressed", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    const toggle = await screen.findByRole("button", { name: "Errors only" });
+
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(lastQuery(api)?.filter).toEqual({ op: "eq", field: "status", value: "error" }),
+    );
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.className).toContain("aria-pressed:text-accent");
+  });
+
+  it("applies the Filters panel in one go, and keeps it in the URL", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Run type"), { target: { value: "llm" } });
+    fireEvent.change(screen.getByLabelText("Latency at least (s)"), { target: { value: "2" } });
+    const before = queries(api).length;
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThan(before));
+    expect(lastQuery(api)?.filter).toEqual({
+      op: "and",
+      filters: [
+        { op: "eq", field: "run_type", value: "llm" },
+        { op: "gte", field: "latency_ms", value: 2000 },
+      ],
+    });
+    expect(router.state.location.search).toEqual({ run_type: "llm", latency_min: 2 });
+    expect(screen.getByRole("button", { name: "Filters (2)" })).toBeDefined();
+  });
+
+  it("removes a filter whose field was emptied", async () => {
+    const { api } = renderApp(
+      `${TRACES}?tag=beta`,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (1)" }));
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() => expect(lastQuery(api)?.filter).toBeNull());
+  });
+
+  it("marks the panel when the server refuses a filter", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "the filter has too many levels", {
+            details: { field: "filter" },
+          }),
+      ),
+    );
+
+    const panel = await screen.findByRole("form", { name: "Filters" });
+
+    expect((await within(panel).findByRole("alert")).textContent).toBe(
+      "the filter has too many levels",
+    );
+  });
+});
+
+describe("the view, sort and range", () => {
+  it("reads every run in the runs view, and links to the step", async () => {
+    const item = run({ is_root: false, trace_id: "00000000-0000-4000-8000-00000000abcd" });
+    const { api } = renderApp(
+      `${TRACES}?view=runs`,
+      routes(() => page([item])),
+    );
+
+    const link = await screen.findByRole("link", { name: item.name ?? "" });
+
+    expect(lastQuery(api)?.root_only).toBe(false);
+    expect(link.getAttribute("href")).toBe(
+      `/w/${WORKSPACE_ID}/traces/${item.trace_id}?step=${item.id}`,
+    );
+    expect(screen.getByRole("heading", { name: "Runs" })).toBeDefined();
+  });
+
+  it("changes to the runs view and back", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Every run" }));
+
+    await waitFor(() => expect(lastQuery(api)?.root_only).toBe(false));
+  });
+
+  it("sorts on the server, in both directions, from the first page", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).cursor ? page([]) : page([run()], "next"))),
+    );
+    await table();
+
+    fireEvent.click(screen.getByRole("button", { name: "Latency" }));
+    await waitFor(() =>
+      expect(queries(api).some((body) => body.sort?.field === "latency_ms")).toBe(true),
+    );
+    const sorted = queries(api).find((body) => body.sort?.field === "latency_ms");
+    expect(sorted?.sort?.direction).toBe("desc");
+    expect(sorted?.cursor).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Latency/ }));
+    await waitFor(() =>
+      expect(queries(api).some((body) => body.sort?.direction === "asc")).toBe(true),
+    );
+  });
+
+  it("changes the range", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "1h" } });
+
+    await waitFor(() => {
+      const { from, to } = lastQuery(api)?.time_range ?? { from: "", to: "" };
+      expect(Date.parse(to) - Date.parse(from)).toBe(3_600_000);
+    });
+    expect(router.state.location.search).toEqual({ range: "1h" });
+  });
+
+  it("asks for a custom range and sends it as given", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01T10:00" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-02T10:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
+
+    await waitFor(() =>
+      expect(lastQuery(api)?.time_range).toEqual({
+        from: new Date("2026-11-01T10:00").toISOString(),
+        to: new Date("2026-11-02T10:00").toISOString(),
+      }),
+    );
+  });
+
+  it("refuses a custom range that ends before it starts", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-02T10:00" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-01T10:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
+
+    expect(await screen.findByText("From must be before To.")).toBeDefined();
+    expect(queries(api)).toHaveLength(before);
+  });
+});
+
+describe("empty", () => {
+  it("shows how to send traces to a project that has never had a run", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => project(PROJECT_ID, "support-agent"),
+      }),
+    );
+
+    expect(await screen.findByText("No traces yet")).toBeDefined();
+    const steps = (await screen.findByText(/LANGSMITH_ENDPOINT/)).textContent;
+    expect(steps).toContain(`LANGSMITH_ENDPOINT=${window.location.origin}/langsmith`);
+    expect(steps).toContain("LANGSMITH_PROJECT=support-agent");
+    expect(steps).toContain(`OTEL_EXPORTER_OTLP_ENDPOINT=${window.location.origin}`);
+  });
+
+  it("names the latest run and offers a wider range when this one is empty", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([])),
+    );
+
+    expect(await screen.findByText("No traces in this range")).toBeDefined();
+    expect(screen.getByText(/The latest run started/).querySelector("time")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 30 days" }));
+
+    await waitFor(() => {
+      const { from, to } = lastQuery(api)?.time_range ?? { from: "", to: "" };
+      expect(Date.parse(to) - Date.parse(from)).toBe(2_592_000_000);
+    });
+  });
+
+  it("offers Clear filters when a filter matched nothing", async () => {
+    const { api, router } = renderApp(
+      `${TRACES}?q=nothing&errors=true`,
+      routes(() => page([])),
+    );
+
+    expect(await screen.findByText("Nothing matches these filters")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    await waitFor(() => expect(lastQuery(api)?.search).toBeNull());
+    expect(lastQuery(api)?.filter).toBeNull();
+    expect(router.state.location.search).toEqual({});
+    expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+  });
+});
+
+describe("loading", () => {
+  it("shows the loading state in the frame until the first page arrives", async () => {
+    let finish: (value: RunPage) => void = () => {};
+    renderApp(
+      TRACES,
+      routes(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    );
+
+    await screen.findByRole("navigation", { name: "Main" });
+    expect(await screen.findByRole("status")).toBeDefined();
+
+    finish(page([run()]));
+    expect(await table()).toBeDefined();
+  });
+
+  it("keeps the rows on screen while a new query runs", async () => {
+    const first = run();
+    let finish: (value: RunPage) => void = () => {};
+    renderApp(
+      TRACES,
+      routes((request: FakeRequest) =>
+        (request.body as RunQuery).filter
+          ? new Promise((resolve) => {
+              finish = resolve;
+            })
+          : page([first]),
+      ),
+    );
+    await table();
+
+    fireEvent.click(screen.getByRole("button", { name: "Errors only" }));
+    await waitFor(() => expect(finish).not.toBe(undefined));
+
+    expect(screen.getByRole("link", { name: first.name ?? "" })).toBeDefined();
+    act(() => finish(page([])));
+  });
+});
+
+describe("errors", () => {
+  it("shows the error with its request id, and retries", async () => {
+    let failing = true;
+    renderApp(
+      TRACES,
+      routes(() => (failing ? new ApiFailure(500, "internal", "the read failed") : page([run()]))),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("the read failed");
+    expect(alert.textContent).toContain("req-test");
+
+    failing = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+
+    expect(await table()).toBeDefined();
+  });
+
+  it("waits out a 503 with Retry-After on its own", async () => {
+    let calls = 0;
+    const { api } = renderApp(
+      TRACES,
+      routes(() => {
+        calls += 1;
+        return calls === 1
+          ? new ApiFailure(503, "unavailable", "busy", { headers: { "retry-after": "0" } })
+          : page([run()]);
+      }),
+    );
+
+    expect(await table()).toBeDefined();
+    expect(queries(api)).toHaveLength(2);
+  });
+
+  it("says an operator is needed for a 503 without Retry-After, and does not retry", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => new ApiFailure(503, "unavailable", "no master key")),
+    );
+
+    expect(await screen.findByText("An operator is needed")).toBeDefined();
+    expect(queries(api)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("keeps the rows when a refresh fails, and says they may be stale", async () => {
+    const first = run();
+    let failing = false;
+    const { queryClient } = renderApp(
+      TRACES,
+      routes(() => (failing ? new ApiFailure(500, "internal", "the read failed") : page([first]))),
+    );
+    await table();
+
+    failing = true;
+    await act(() => queryClient.refetchQueries({ queryKey: [WORKSPACE_ID, "runs"] }));
+
+    expect(await screen.findByText(/may be out of date/)).toBeDefined();
+    expect(screen.getByRole("link", { name: first.name ?? "" })).toBeDefined();
+  });
+});
+
+describe("large data", () => {
+  /** Serves `pages` pages of 50 runs, by cursor. */
+  const paged = (pages: number): NonNullable<FakeRoutes["POST /runs/query"]> => {
+    const items = Array.from({ length: pages }, () => Array.from({ length: 50 }, () => run()));
+    return (request) => {
+      const at = Number((request.body as RunQuery).cursor ?? 0);
+      return page(items[at] ?? [], at + 1 < pages ? String(at + 1) : null);
+    };
+  };
+
+  const scrollToEnd = async () => {
+    const scroller = (await table()).parentElement as HTMLElement;
+    act(() => {
+      scroller.scrollTop = 44 * 45;
+      fireEvent.scroll(scroller);
+    });
+  };
+
+  it("keeps one page in the query window, and loads more on scroll", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+
+    await table();
+    const first = queries(api)[0];
+    await scrollToEnd();
+    await waitFor(() => expect(queries(api).length).toBeGreaterThanOrEqual(2));
+
+    const second = queries(api)[1];
+    expect(second?.cursor).toBe("1");
+    expect(second?.time_range).toEqual(first?.time_range);
+  });
+
+  it("renders only the rows in view", async () => {
+    renderApp(TRACES, routes(paged(1)));
+
+    await table();
+
+    // Header row plus the ten that fit in 440 px, plus overscan.
+    expect(screen.getAllByRole("row").length).toBeLessThan(30);
+    expect(screen.getByText(/loaded/).textContent).toBe("50 loaded");
+  });
+
+  it("offers Refresh once a second page is in, back to a fresh first page", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    await table();
+    await scrollToEnd();
+
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    const before = queries(api).length;
+    fireEvent.click(refresh);
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThan(before));
+    expect(queries(api)[before]?.cursor).toBeNull();
+    await waitFor(() => expect(screen.getByText(/loaded/).textContent).toContain("50 loaded"));
+    expect(((await table()).parentElement as HTMLElement).scrollTop).toBe(0);
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+  });
+});
