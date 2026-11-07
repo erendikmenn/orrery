@@ -1685,13 +1685,19 @@ not served).
 
 ## 12. UI architecture
 
+[docs/ui.md](ui.md) is the UI's plan and the record of what is built: its design rules,
+screens, states, and where it differs from this section (its section 11).
+
 - **Stack:** React 19 + TypeScript + Vite SPA, TanStack Router and Query,
   TanStack Table and Virtual, Tailwind CSS v4; API types generated from the
   OpenAPI document. No Next.js and no Node server: the built assets are served
   by the Rust binary (embedded in release builds) at `/`, with an SPA fallback
   for client routes ([docs/ui.md](ui.md) section 5).
-- **Development:** the Vite dev server proxies `/api` and `/langsmith` to
-  `orrery --role all` on `127.0.0.1:8484`.
+- **Development:** the Vite dev server (`just ui-dev`) proxies `/api` and
+  `/langsmith` to `orrery --role all` on `127.0.0.1:8484` (`just run`). It forwards
+  its own pages' Origin as orrery's, so local admission passes without
+  `ORRERY_HTTP_ALLOWED_ORIGINS`, and passes any other Origin unchanged
+  (`ui/src/dev-proxy.ts`, [docs/ui.md](ui.md) section 5).
 - **Routes:** workspace-scoped pages for projects, runs table, trace view,
   threads, stats, datasets, experiments and comparison, annotation queue
   review, and settings (API keys, provider credentials, evaluators, rules).

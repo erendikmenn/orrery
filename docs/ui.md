@@ -483,8 +483,12 @@ be set through React's `style` prop, which uses the CSS object model and is allo
 and never through an inline `style` attribute in served HTML.
 
 **Development.** `just ui-dev` runs Vite, with a proxy of `/api` and `/langsmith` to
-`127.0.0.1:8484` and `changeOrigin` for the Host check. The browser's Origin still
-reaches orrery, so writes need `ORRERY_HTTP_ALLOWED_ORIGINS=http://localhost:5173`.
+`127.0.0.1:8484` (`ui/src/dev-proxy.ts`), where `just run` serves orrery. `changeOrigin`
+sets the Host orrery admits. The browser sends an Origin with every `POST`, reads such
+as the Traces query included, and orrery refuses the dev server's origin. So the proxy
+forwards the Origin of the dev server's own pages, on a loopback host, as orrery's own,
+and passes any other Origin unchanged: a page of another site that posts to the dev
+server is refused as before. No `ORRERY_HTTP_ALLOWED_ORIGINS` is needed.
 
 **Tests.** `crates/orrery-api/tests/ui_assets.rs` drives the real router, with stores
 that never connect, so it needs no container. It shows that `/` and a deep link return
