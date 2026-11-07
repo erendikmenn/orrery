@@ -1,6 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -33,7 +41,22 @@ const SEARCH_DELAY_MS = 300;
 
 const FROM = "/w/$workspaceId/p/$projectId/traces";
 
-function columnsFor(workspaceId: string, runsView: boolean, now: number): DataColumn<TraceRow>[] {
+/**
+ * When the rows were read. It reaches the cells around the table and not through the
+ * columns: a new column is a new component type, so every poll would remount the row
+ * links and drop the keyboard focus.
+ */
+const ReadAt = createContext(0);
+
+function Started({ value }: { value: string }) {
+  return (
+    <span className="text-muted">
+      <TimeAgo value={value} now={useContext(ReadAt)} />
+    </span>
+  );
+}
+
+function columnsFor(workspaceId: string, runsView: boolean): DataColumn<TraceRow>[] {
   return [
     {
       id: "name",
@@ -55,11 +78,7 @@ function columnsFor(workspaceId: string, runsView: boolean, now: number): DataCo
       id: "started",
       header: "Started",
       sortField: "start_time",
-      cell: (row) => (
-        <span className="text-muted">
-          <TimeAgo value={row.startedAt} now={now} />
-        </span>
-      ),
+      cell: (row) => <Started value={row.startedAt} />,
     },
     {
       id: "latency",
@@ -217,10 +236,7 @@ export function TracesPage() {
 
   const runsView = search.view === "runs";
   const now = runs.dataUpdatedAt;
-  const columns = useMemo(
-    () => columnsFor(workspaceId, runsView, now),
-    [workspaceId, runsView, now],
-  );
+  const columns = useMemo(() => columnsFor(workspaceId, runsView), [workspaceId, runsView]);
 
   const field = (search.sort ?? "start_time") as string;
   const sort = { field, direction: search.dir ?? ("desc" as const) };
@@ -327,21 +343,23 @@ export function TracesPage() {
         </div>
       ) : null}
       {hasRows ? (
-        <DataTable
-          label={runsView ? "Runs" : "Traces"}
-          columns={columns}
-          data={rows}
-          getRowId={getRowId}
-          template={GRID}
-          minWidth={MIN_WIDTH}
-          sort={sort}
-          onSort={onSort}
-          rowHasAttention={rowHasAttention}
-          hasMore={runs.hasNextPage}
-          loadingMore={runs.isFetchingNextPage}
-          onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
-          listKey={listKey}
-        />
+        <ReadAt value={now}>
+          <DataTable
+            label={runsView ? "Runs" : "Traces"}
+            columns={columns}
+            data={rows}
+            getRowId={getRowId}
+            template={GRID}
+            minWidth={MIN_WIDTH}
+            sort={sort}
+            onSort={onSort}
+            rowHasAttention={rowHasAttention}
+            hasMore={runs.hasNextPage}
+            loadingMore={runs.isFetchingNextPage}
+            onLoadMore={runs.isFetchNextPageError ? undefined : runs.fetchNextPage}
+            listKey={listKey}
+          />
+        </ReadAt>
       ) : runs.isPending ? (
         <StateView kind="loading" />
       ) : runs.isError ? (

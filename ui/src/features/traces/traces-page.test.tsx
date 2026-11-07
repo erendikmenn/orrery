@@ -634,6 +634,37 @@ describe("polling", () => {
     expect(await screen.findByRole("link", { name: second.name ?? "" })).toBeDefined();
   });
 
+  it("keeps the focus on a row link", async () => {
+    const item = run();
+    renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+    const link = await screen.findByRole("link", { name: item.name ?? "" });
+    link.focus();
+
+    await pollTick();
+    await pollTick();
+
+    expect(link.isConnected).toBe(true);
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("ages the Started column at each tick", async () => {
+    const item = run({ start_time: new Date(Date.now() - 50_000).toISOString() });
+    renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+    expect((await screen.findByRole("cell", { name: "just now" })).textContent).toBe("just now");
+
+    await pollTick();
+    await pollTick();
+    await pollTick();
+
+    expect(await screen.findByRole("cell", { name: "1 min ago" })).toBeDefined();
+  });
+
   it("does not poll a custom range, which cannot gain new runs", async () => {
     const { api } = renderApp(
       `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
