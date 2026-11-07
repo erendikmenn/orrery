@@ -1,4 +1,4 @@
-import { Link, Navigate, Outlet, useParams } from "@tanstack/react-router";
+import { Link, Navigate, Outlet, useMatchRoute, useParams } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { STANDALONE_LINK } from "../../design/button.tsx";
@@ -23,6 +23,9 @@ function ProjectNav({
   project: Project | null | undefined;
   onPicked: () => void;
 }) {
+  const matchRoute = useMatchRoute();
+  // A trace's route has no project in it, so its link cannot match by itself.
+  const onTrace = matchRoute({ to: "/w/$workspaceId/traces/$traceId" }) !== false;
   if (!project) {
     return null;
   }
@@ -34,6 +37,8 @@ function ProjectNav({
         params={params}
         className={NAV_ITEM}
         onClick={onPicked}
+        data-status={onTrace ? "active" : undefined}
+        aria-current={onTrace ? "true" : undefined}
       >
         Traces
       </Link>

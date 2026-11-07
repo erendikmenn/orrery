@@ -147,6 +147,17 @@ describe("the sidebar", () => {
     );
   });
 
+  it("keeps Traces marked while a trace is open, as the design does", async () => {
+    renderApp(`/w/${WORKSPACE_ID}/traces/00000000-0000-4000-8000-00000000abcd`, routes());
+
+    const traces = await screen.findByRole("link", { name: "Traces" });
+
+    expect(traces.getAttribute("aria-current")).toBe("true");
+    expect(traces.getAttribute("data-status")).toBe("active");
+    const threads = screen.getByRole("link", { name: "Threads" });
+    expect(threads.getAttribute("aria-current")).toBeNull();
+  });
+
   it("shows the logo with the workspace and project names", async () => {
     renderApp(TRACES, routes());
 
