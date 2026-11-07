@@ -462,3 +462,38 @@ async fn a_named_patch_replayed_before_a_live_create_lands_where_it_landed() {
     fresh.drop().await;
     h.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_patch_without_project_replayed_before_its_refused_create_never_reaches_default() {
+    let h = Harness::new().await;
+    let (run, start) = (RunId::new_v7(), now_minus(5));
+    let creating = on_node(&h, "zzz-create");
+    send(&creating, &h, vec![post(run, start, "gone")], vec![]).await;
+    let tombstone = h.project("gone").await.unwrap();
+    assert!(
+        h.pg.meta
+            .projects()
+            .delete(&h.scope, tombstone)
+            .await
+            .unwrap()
+    );
+    creating.forget_project(&h.scope, tombstone);
+
+    let patching = on_node(&h, "aaa-patch");
+    let mut unnamed = patch(run, start, "gone");
+    unnamed.as_object_mut().unwrap().remove("session_name");
+    send(&patching, &h, vec![], vec![unnamed]).await;
+    let default = h.project("default").await.unwrap();
+    assert_eq!(h.run(run).await.unwrap().summary.project_id, tombstone);
+    creating.shutdown().await;
+    patching.shutdown().await;
+
+    let (fresh, report) = replayed(&h).await;
+    let stored = fresh.storage.get_run(&h.scope, run, None).await.unwrap();
+    assert_eq!(stored, None, "{report:?}");
+    assert_eq!(listed_in(&fresh, &h, default).await, []);
+    assert_eq!(report.skipped.get("project deleted since"), Some(&1));
+    fresh.drop().await;
+    h.drop().await;
+}

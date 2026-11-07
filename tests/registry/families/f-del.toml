@@ -59,6 +59,7 @@ tests = [
   "rust:orrery-ingest:late_patches::a_notified_process_sees_a_name_it_knew_without_a_project_lose_another",
   "rust:orrery-ingest:late_patches::a_named_patch_replayed_before_its_refused_create_never_reaches_the_live_project",
   "rust:orrery-ingest:late_patches::a_named_patch_replayed_before_a_live_create_lands_where_it_landed",
+  "rust:orrery-ingest:late_patches::a_patch_without_project_replayed_before_its_refused_create_never_reaches_default",
   "rust:orrery-api:deletion_outcomes::a_run_completed_under_a_tombstone_reads_by_id_and_in_no_project",
   "rust:orrery-api:deletion_outcomes::a_job_trace_follows_the_same_rule_after_the_evaluators_project_is_deleted",
   "rust:orrery-api:replay::replay_drops_every_update_of_a_run_whose_create_it_refused",
