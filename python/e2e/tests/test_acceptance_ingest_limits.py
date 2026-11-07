@@ -21,13 +21,21 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceResponse,
 )
 
+from orrery_e2e.acceptance import free_ports
+
 pytestmark = pytest.mark.e2e
 LIMIT = 1024 * 1024
 
 
 @pytest.fixture
-def limited_server(orrery_endpoint: str) -> Iterator[str]:
+def limited_ports() -> list[int]:
+    return free_ports()
+
+
+@pytest.fixture
+def limited_server(orrery_endpoint: str, limited_ports: list[int]) -> Iterator[str]:
     root = Path(__file__).resolve().parents[3]
+    port, grpc_port = limited_ports
     assert httpx.get(f"{orrery_endpoint}/healthz", timeout=5).text == "ok"
     process = subprocess.Popen(
         [
@@ -37,9 +45,9 @@ def limited_server(orrery_endpoint: str) -> Iterator[str]:
             "--migrate",
             "false",
             "--listen",
-            "127.0.0.1:42086",
+            f"127.0.0.1:{port}",
             "--otlp-grpc-listen",
-            "127.0.0.1:42087",
+            f"127.0.0.1:{grpc_port}",
             "--ingest-max-body-bytes",
             str(LIMIT),
             "--ingest-max-decoded-bytes",
@@ -56,14 +64,14 @@ def limited_server(orrery_endpoint: str) -> Iterator[str]:
         for _ in range(100):
             assert process.poll() is None, "limited server failed to start"
             try:
-                if httpx.get("http://127.0.0.1:42086/healthz", timeout=1).text == "ok":
+                if httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1).text == "ok":
                     break
             except httpx.TransportError:
                 pass
             time.sleep(0.1)
         else:
             pytest.fail("limited server startup deadline exceeded")
-        yield "http://127.0.0.1:42086"
+        yield f"http://127.0.0.1:{port}"
     finally:
         process.terminate()
         try:
@@ -228,9 +236,11 @@ def varint(value: int) -> bytes:
     return bytes(encoded)
 
 
-def test_acceptance_grpc_frame_raw_byte_boundary(limited_server: str) -> None:
+def test_acceptance_grpc_frame_raw_byte_boundary(
+    limited_server: str, limited_ports: list[int]
+) -> None:
     with (
-        grpc.insecure_channel("127.0.0.1:42087") as channel,
+        grpc.insecure_channel(f"127.0.0.1:{limited_ports[1]}") as channel,
         httpx.Client(base_url=limited_server, timeout=30) as http,
     ):
         export = channel.unary_unary(

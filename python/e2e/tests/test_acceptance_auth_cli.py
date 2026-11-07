@@ -17,6 +17,7 @@ import pytest
 from langsmith import Client
 
 from orrery_e2e import langsmith as ls
+from orrery_e2e.acceptance import free_ports
 from orrery_e2e.secrets import SecretText
 
 pytestmark = pytest.mark.e2e
@@ -59,6 +60,7 @@ def test_acceptance_cli_credentials_boot_a_remote_auth_deployment(orrery_endpoin
     """TEN-020: CLI-only workspace/key, nonlocal listener and actual SDK ingest/read."""
     assert httpx.get(f"{orrery_endpoint}/healthz").text == "ok"
     workspace = admin("create-workspace", "--name", ls.unique_project("acceptance-cli"))
+    port, grpc_port = free_ports()
     process = subprocess.Popen(
         [
             str(BINARY),
@@ -69,9 +71,9 @@ def test_acceptance_cli_credentials_boot_a_remote_auth_deployment(orrery_endpoin
             "--migrate",
             "false",
             "--listen",
-            "0.0.0.0:42082",
+            f"0.0.0.0:{port}",
             "--otlp-grpc-listen",
-            "127.0.0.1:42083",
+            f"127.0.0.1:{grpc_port}",
         ],
         env={**os.environ, "ORRERY_URL_SIGNING_KEY": os.environ["ORRERY_E2E_URL_SIGNING_KEY"]},
         cwd=ROOT,
@@ -79,7 +81,7 @@ def test_acceptance_cli_credentials_boot_a_remote_auth_deployment(orrery_endpoin
         stderr=subprocess.DEVNULL,
     )
     try:
-        with httpx.Client(base_url="http://127.0.0.1:42082", timeout=2) as http:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=2) as http:
             for _ in range(100):
                 assert process.poll() is None, "API-key deployment exited during startup"
                 try:

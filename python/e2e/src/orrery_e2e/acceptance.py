@@ -5,14 +5,17 @@ from __future__ import annotations
 import io
 import json
 import os
+import random
+import socket
 import struct
 import subprocess
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import zstandard
@@ -31,11 +34,36 @@ def clickhouse_auth() -> tuple[str, str]:
     )
 
 
+def free_ports(count: int = 2) -> list[int]:
+    """Free ports for a process a test starts, from the upper half of this stack's lane.
+
+    Not port 0: the kernel would answer from its ephemeral range, where any client's
+    source port can take the port before the child binds it. A lane is the 1000 ports
+    around the stack's endpoint, its lower half is the stack's own (deploy/ports.toml).
+    """
+    endpoint = urlsplit(os.environ.get("ORRERY_E2E_ENDPOINT", "http://127.0.0.1:18484"))
+    assert endpoint.port is not None
+    first = endpoint.port // 1000 * 1000 + 500
+    ports: list[int] = []
+    with ExitStack() as held:
+        for port in random.sample(range(first, first + 500), 500):
+            probe = held.enter_context(socket.socket())
+            try:
+                probe.bind(("0.0.0.0", port))
+            except OSError:
+                continue
+            ports.append(port)
+            if len(ports) == count:
+                return ports
+    raise AssertionError(f"no {count} free ports in {first}..{first + 499}")
+
+
 @dataclass(frozen=True)
 class Server:
     endpoint: str
     blobs: Path
     log: Path
+    grpc_endpoint: str = ""  # A server this module started; only the archive reader otherwise.
 
     def archive(self) -> list[tuple[dict[str, Any], bytes]]:
         records = []
@@ -59,7 +87,6 @@ class Server:
 def server(
     directory: Path,
     *,
-    port: int = 42104,
     log_format: str = "json",
     blob_root: Path | None = None,
     extra_args: tuple[str, ...] = (),
@@ -69,6 +96,7 @@ def server(
     blobs = blob_root if blob_root is not None else directory / "blobs"
     blobs.mkdir(exist_ok=True)
     log = directory / "server.log"
+    port, grpc_port = free_ports()
     endpoint = f"http://127.0.0.1:{port}"
     with log.open("wb") as output:
         process = subprocess.Popen(
@@ -81,7 +109,7 @@ def server(
                 "--listen",
                 f"127.0.0.1:{port}",
                 "--otlp-grpc-listen",
-                f"127.0.0.1:{port + 1}",
+                f"127.0.0.1:{grpc_port}",
                 "--worker-command",
                 "",
                 "--blob-url",
@@ -107,7 +135,7 @@ def server(
                     time.sleep(0.1)
                 else:
                     raise AssertionError("private acceptance server startup deadline")
-            yield Server(endpoint, blobs, log)
+            yield Server(endpoint, blobs, log, f"http://127.0.0.1:{grpc_port}")
         finally:
             process.terminate()
             try:

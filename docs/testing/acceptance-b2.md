@@ -203,7 +203,7 @@ Four cases launch separate `all`, `api`, `ingest` and `worker` binaries, verify
 body for unsupported run-read roles, then terminate and reap each process.
 The API role receives the existing e2e URL-signing key from the environment,
 as required by its startup contract. No secret is copied to a file or emitted.
-Dedicated child listeners use ports 42080/42081.
+Dedicated child listeners take free ports of the stack's lane.
 
 ```sh
 scripts/e2e.sh e2e/tests/test_acceptance_roles.py

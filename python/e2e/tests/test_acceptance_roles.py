@@ -12,6 +12,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from orrery_e2e.acceptance import free_ports
+
 pytestmark = pytest.mark.e2e
 
 
@@ -23,6 +25,7 @@ def test_acceptance_info_is_served_by_every_role(orrery_endpoint: str, role: str
     # listener proves that the selected role, not the fixture's all process,
     # serves the request. Ports stay in this worktree's assigned range.
     assert httpx.get(f"{orrery_endpoint}/healthz", timeout=5).text == "ok"
+    port, grpc_port = free_ports()
     process = subprocess.Popen(
         [
             str(root / "target/debug/orrery"),
@@ -31,9 +34,9 @@ def test_acceptance_info_is_served_by_every_role(orrery_endpoint: str, role: str
             "--migrate",
             "false",
             "--listen",
-            "127.0.0.1:42080",
+            f"127.0.0.1:{port}",
             "--otlp-grpc-listen",
-            "127.0.0.1:42081",
+            f"127.0.0.1:{grpc_port}",
         ],
         env={**os.environ, "ORRERY_URL_SIGNING_KEY": os.environ["ORRERY_E2E_URL_SIGNING_KEY"]},
         cwd=root,
@@ -41,7 +44,7 @@ def test_acceptance_info_is_served_by_every_role(orrery_endpoint: str, role: str
         stderr=subprocess.DEVNULL,
     )
     try:
-        with httpx.Client(base_url="http://127.0.0.1:42080", timeout=1) as http:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=1) as http:
             for _ in range(100):
                 assert process.poll() is None, f"{role} exited before opening its listener"
                 try:
