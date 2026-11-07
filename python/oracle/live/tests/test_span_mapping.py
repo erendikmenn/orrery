@@ -32,6 +32,9 @@ def test_earlier_run_type_rules_win_and_other_operations_fall_through():
     assert mapping.run_type({**call, "gen_ai.operation.name": "chat"}) == "llm"
     assert mapping.run_type({**call, "gen_ai.operation.name": "other"}) == "embedding"
     assert mapping.run_type({}) == "chain"
+    model_call = {"ai.operationId": "ai.generateText.doGenerate"}
+    assert mapping.run_type({**model_call, "gen_ai.operation.name": "embeddings"}) == "embedding"
+    assert mapping.run_type({**model_call, "gen_ai.operation.name": "execute_tool"}) == "tool"
 
 
 def test_invoke_agent_is_refused_because_its_agent_marker_is_not_modelled():
@@ -63,6 +66,9 @@ def test_metadata_takes_the_sdk_keys_and_adds_the_model_unless_sent():
         "ls_model_name": "m",
         "ls_provider": "p",
     }
+    # A provider alone adds nothing: section 4.1 adds it with the model.
+    assert mapping.metadata({"gen_ai.system": "s"}) == {}
+    assert mapping.metadata({**call, "ai.model.id": "", "ai.model.provider": "p"}) == {}
     sent = {**call, "ai.telemetry.metadata.ls_model_name": "sent"}
     assert mapping.metadata(sent) == {"ls_model_name": "sent"}
     assert mapping.model(sent) == "m"
@@ -79,6 +85,9 @@ def test_metadata_takes_the_sdk_keys_and_adds_the_model_unless_sent():
         ({"ai.telemetry.metadata.thread_id": ["a"]}, None),
         ({"ai.telemetry.metadata.thread_id": ""}, None),
         ({"ai.telemetry.metadata.thread_id": "t" * 1025}, None),
+        ({"ai.telemetry.metadata.thread_id": "t" * 1024}, "t" * 1024),
+        ({"ai.telemetry.metadata.thread_id": "é" * 512}, "é" * 512),
+        ({"ai.telemetry.metadata.thread_id": "é" * 512 + "t"}, None),
         ({"ai.telemetry.metadata.thread_id": "", "ai.telemetry.metadata.session_id": "s"}, "s"),
     ],
 )

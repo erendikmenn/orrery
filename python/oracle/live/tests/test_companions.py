@@ -485,3 +485,23 @@ def test_a_write_the_oracle_cannot_fold_is_passed_over():
     write = create_write()
     synthetic = ArchivedWrite({**write.row, "synthetic": True}, write.record, [])
     assert compare([synthetic], merged_store([write])).coverage == {}
+
+
+@pytest.mark.parametrize(
+    ("field", "garbage"),
+    [
+        ("correction", json.dumps("other")),
+        ("value", json.dumps({"a": 2})),
+        ("comment", "other"),
+        ("trace_id", str(UUID(int=77))),
+        ("run_start_time", "2026-11-07 00:00:00.000002"),
+        ("modified_at", "2026-11-07 00:00:00.000006"),
+        ("is_deleted", 1),
+    ],
+)
+def test_a_stored_row_that_differs_in_any_compared_column_is_a_divergence(field, garbage):
+    write = create_write({"correction": {"fixed": 1}}, correction={"fixed": 1})
+    (stored,) = merged_store([write])
+    assert compare([write], [stored]).coverage["compared-store-create"] == 1
+    with pytest.raises(Divergence, match="stored feedback row"):
+        compare([write], [{**stored, field: garbage}])

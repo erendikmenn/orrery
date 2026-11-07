@@ -155,3 +155,14 @@ def test_an_array_attribute_is_kept_in_the_raw_attributes_with_its_long_strings_
     assert row["inputs"] == '{"input":["' + long + '"]}'
     assert '"truncated":{"span":["ai.values"]}' in str(row["attributes"])
     assert long not in str(row["attributes"])
+
+
+@pytest.mark.parametrize("field", ["input", "output"])
+def test_an_empty_value_attribute_counts_as_absent(field):
+    source = "ai.prompt" if field == "input" else "ai.response.object"
+    row = predict(
+        text(field + ".value", ""),
+        text(field + ".mime_type", "application/json"),
+        text(source, '{"from":"ai"}'),
+    )
+    assert row[field + "s"] == '{"from":"ai"}'
