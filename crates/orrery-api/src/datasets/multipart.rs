@@ -22,6 +22,7 @@ use axum::http::{HeaderMap, header};
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt as _};
 use http_body_util::BodyExt as _;
+use orrery_blob::BlobStore;
 use orrery_core::dataset::{
     MAX_ATTACHMENTS_PER_EXAMPLE, MAX_ATTACHMENTS_PER_WRITE, check_attachment_name, parse_time,
 };
@@ -38,7 +39,6 @@ use serde_json::{Map, Value};
 
 use crate::datasets::Failure;
 use crate::datasets::write::{Draft, DraftCreate, DraftUpdate, Upload, split_names};
-use crate::state::AppState;
 
 /// The most bytes a compressed body may have as sent.
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -189,7 +189,7 @@ async fn read_json(
 
 /// Streams an attachment part to the blob store.
 async fn store_attachment(
-    state: &AppState,
+    blob: &BlobStore,
     upload: &mut Upload,
     field: &mut Part<'_>,
     (dataset_id, example_id): (DatasetId, ExampleId),
@@ -204,7 +204,7 @@ async fn store_attachment(
         )
     })?;
     let part = upload.next_part();
-    let mut writer = state.blob().example_attachment_writer(
+    let mut writer = blob.example_attachment_writer(
         upload.scope(),
         dataset_id,
         example_id,
@@ -235,14 +235,14 @@ async fn store_attachment(
 /// Reads the body of a multipart example write (see the module
 /// documentation) into drafts, in the order of their main parts.
 pub async fn read(
-    state: &AppState,
+    blob: &BlobStore,
     upload: &mut Upload,
     (dataset_id, kind): (DatasetId, Kind),
     headers: &HeaderMap,
     body: Body,
     reservation: &mut Reservation,
 ) -> Result<Vec<Draft>, Failure> {
-    let read = read_parts(state, upload, dataset_id, kind, headers, body, reservation);
+    let read = read_parts(blob, upload, dataset_id, kind, headers, body, reservation);
     // The time covers the attachments' blob writes too, so the body may
     // have arrived in full.
     let parts = tokio::time::timeout(READ_TIMEOUT, read)
@@ -312,7 +312,7 @@ impl Examples {
     /// Reads a part other than a main part, after its main part.
     async fn other_part(
         &mut self,
-        (state, upload, dataset_id): (&AppState, &mut Upload, DatasetId),
+        (blob, upload, dataset_id): (&BlobStore, &mut Upload, DatasetId),
         part: PartName<'_>,
         field: &mut Part<'_>,
         reservation: &mut Reservation,
@@ -373,7 +373,7 @@ impl Examples {
                 }
                 self.attachments += 1;
                 let stored =
-                    store_attachment(state, upload, field, (dataset_id, id), attachment).await?;
+                    store_attachment(blob, upload, field, (dataset_id, id), attachment).await?;
                 parts.attachments.insert(attachment.to_owned(), stored);
             }
         }
@@ -382,7 +382,7 @@ impl Examples {
 }
 
 async fn read_parts(
-    state: &AppState,
+    blob: &BlobStore,
     upload: &mut Upload,
     dataset_id: DatasetId,
     kind: Kind,
@@ -425,7 +425,7 @@ async fn read_parts(
             part => {
                 examples
                     .other_part(
-                        (state, &mut *upload, dataset_id),
+                        (blob, &mut *upload, dataset_id),
                         part,
                         &mut field,
                         reservation,
