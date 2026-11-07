@@ -1,12 +1,14 @@
 """A case counts once per layer, with the worst thing that happened to it there."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from orrery_reality import tally
+from orrery_reality import claude, tally, transcript
+from orrery_reality.fixtures import finished
 
 
 def case(channel: str = "langsmith") -> dict[str, Any]:
@@ -49,6 +51,22 @@ def test_a_log_window_with_no_line_in_it_checked_nothing() -> None:
     assert tally.probe_status("L15", item) == "pass"
     item["layers"]["L15"]["logs"]["warnings_and_errors"] = 1
     assert tally.probe_status("L15", item) == "fail"
+
+
+def test_tools_are_counted_with_sub_agents_and_rechecked_against_their_box(tmp_path: Path) -> None:
+    box = "/w/target/real-llm/sandbox/run-a"
+    run = claude.parse(finished("claude-haiku-stream.jsonl"), "prompt", "v")
+    tools = (
+        replace(run.tool_calls[0], arguments={"file_path": box + "/calc.py"}),
+        replace(run.tool_calls[1], arguments={"command": "tail -n 5 /elsewhere/overflow.txt"}),
+    )
+    directory = tmp_path / "compare-t-s-m-1"
+    directory.mkdir()
+    value = transcript.to_json(replace(run, tool_calls=tools))
+    (directory / "record.json").write_text(json.dumps(value))
+    table = tally.tool_table([directory])
+    assert table["with_sub_agents"] == {run.model: 2}
+    assert [row["tool"] for row in table["outside_sandbox"]] == [tools[1].name]
 
 
 def test_a_probe_that_never_ran_says_so() -> None:

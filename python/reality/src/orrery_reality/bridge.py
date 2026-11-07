@@ -3,7 +3,10 @@
 Orrery's LLM proxy speaks only OpenAI-compatible HTTP and the subscription CLIs
 speak none, so this test-only server stands between them. Every request is one
 guarded CLI run: the same drivers, budget ledger and model checks as any other
-run, in a fresh sandbox with no tools.
+run, in a fresh sandbox. Claude gets no tools there. Codex has no such switch, only
+its read-only sandbox, so a judge can still run a shell command and read the disk,
+sibling sandboxes included. The ledger names each tool used and each call that
+named a path outside the box, so such an answer can be told from a plain one.
 
 It claims nothing the CLI did not do:
 
@@ -277,6 +280,7 @@ class Bridge(ThreadingHTTPServer):
                 {
                     "cli_version": record.cli_version,
                     "tool_calls": [tool.name for tool in record.tool_calls],
+                    "outside_sandbox": truth.outside_sandbox(record, completed.sandbox),
                 }
             )
             if record.error is not None:

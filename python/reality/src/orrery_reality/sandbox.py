@@ -1,4 +1,10 @@
-"""Throwaway synthetic projects. An agent never sees anything but one of these."""
+"""Throwaway synthetic projects: the directory an agent starts in.
+
+This is where a run starts and writes, not a wall around what it can read. Codex's
+read-only sandbox lets a command read the whole disk, sibling sandboxes included, and
+Claude's `Bash(python3 *)` and `Bash(cat *)` reach any path the user can. So
+`truth.outside_sandbox` lists every call that named a path outside this directory.
+"""
 
 import hashlib
 import subprocess

@@ -6,17 +6,24 @@ parse the adapters use, so a parser bug shows up as a disagreement.
 
 import hashlib
 import json
+import re
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from . import sandbox
-from .budget import ROOT
 from .scenario import Scenario
 from .transcript import RunRecord, events_of
 
 TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "collab_tool_call")
+# The arguments that say where a tool goes. What it writes into a file is data, not a place.
+PLACE_ARGUMENTS = ("command", "file_path", "path", "pattern", "input", "changes", "notebook_path")
+PATH = re.compile(r"""(?<![\w.$/:@*-])(?:~|\$HOME|\.\.|/)(?:/?[^\s'"`;|&<>()\\,]*)""")
+# A shell's own plumbing, which reads nothing of anybody's: `/bin/zsh -lc`, `2>/dev/null`.
+PLUMBING = re.compile(r"^(/bin/|/usr/bin/|/usr/local/bin/|/opt/homebrew/bin/|/dev/(null|std))")
+BOX = re.compile(r"""[^\s'"`;|&<>()\\,]*/target/real-llm/sandbox/run-[^/\s'"`;|&<>()\\,]+""")
 
 
 def sha256(text: str) -> str:
@@ -138,15 +145,40 @@ def codex_totals(
     )
 
 
+def named_paths(arguments: dict[str, Any]) -> list[str]:
+    """Every path a tool call's arguments name, as it was written."""
+    found: list[str] = []
+    for key in PLACE_ARGUMENTS:
+        if key in arguments:
+            value = arguments[key]
+            found += PATH.findall(value if isinstance(value, str) else json.dumps(value))
+    return found
+
+
+def paths_outside(arguments: dict[str, Any], box: str) -> list[str]:
+    """What a tool call named outside its sandbox. Naming is enough: it may have been refused."""
+    inside = (box, box + "/")
+    return [
+        path
+        for path in named_paths(arguments)
+        if not (path == inside[0] or path.startswith(inside[1]) or PLUMBING.match(path))
+    ]
+
+
 def outside_sandbox(run: RunRecord, box: Path) -> list[str]:
-    """Tool calls that named this repository outside the sandbox, whatever became of them."""
-    root, inside = str(ROOT), str(box)
-    named = []
-    for tool in run.tool_calls:
-        text = json.dumps(tool.arguments, ensure_ascii=False).replace(inside, "")
-        if root in text:
-            named.append(tool.call_id)
-    return named
+    """Tool calls that named a path outside the sandbox, whatever became of them."""
+    return [tool.call_id for tool in run.tool_calls if paths_outside(tool.arguments, str(box))]
+
+
+def box_of(run: RunRecord) -> str:
+    """A stored run's sandbox: the one its tools name most. A run that names none has no path."""
+    named = Counter(
+        match
+        for tool in run.tool_calls
+        for path in named_paths(tool.arguments)
+        for match in BOX.findall(path)
+    )
+    return named.most_common(1)[0][0] if named else "\0"
 
 
 def parsed_totals(run: RunRecord) -> CliTotals:

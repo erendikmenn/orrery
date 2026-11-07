@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -313,6 +314,23 @@ def test_models_lists_exactly_the_permitted_ones(server: bridge.Bridge) -> None:
         "gpt-6-luna",
         "gpt-6.1-terra",
     }
+
+
+def test_a_judge_that_reached_outside_its_box_is_on_the_ledger(
+    server: bridge.Bridge, cli: Cli
+) -> None:
+    done = claude.parse(finished("claude-haiku-stream.jsonl"), "p", "v")
+    tool = replace(done.tool_calls[0], arguments={"command": "rg --files /elsewhere"})
+    cli.edit = {"tool_calls": (tool,)}
+    answer = httpx.post(
+        server.url + "/chat/completions",
+        json={"model": HAIKU, "messages": [USER]},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert answer.status_code == 200
+    row = server.rows()[-1]
+    assert row["tool_calls"] == [tool.name]
+    assert row["outside_sandbox"] == [tool.call_id]
 
 
 def test_the_server_listens_on_loopback_only(server: bridge.Bridge) -> None:

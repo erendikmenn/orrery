@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from . import transcript, truth
 from .budget import STATE, Budget
 from .matrix import COMPARE
 from .profile import WORST_FIRST
@@ -60,6 +61,33 @@ def layer_table(cases: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, in
     }
 
 
+def tool_table(directories: list[Path]) -> dict[str, Any]:
+    """Tools as the stored records have them: sub-agents' too, and what each named outside.
+
+    The check runs on the records, so an older run answers to today's check.
+    """
+    tools: Counter[str] = Counter()
+    outside = []
+    for directory in directories:
+        for path in sorted(directory.glob("record*.json")):
+            run = transcript.from_json(json.loads(path.read_text(encoding="utf-8")))
+            tools[run.model] += len(run.tool_calls)
+            box = truth.box_of(run)
+            for tool in run.tool_calls:
+                named = truth.paths_outside(tool.arguments, box)
+                if named:
+                    outside.append(
+                        {
+                            "run": directory.name,
+                            "model": run.model,
+                            "tool": tool.name,
+                            "paths": len(named),
+                            "failed": tool.is_error,
+                        }
+                    )
+    return {"with_sub_agents": dict(tools), "outside_sandbox": outside}
+
+
 def run_table(states: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     table: dict[str, Counter[str]] = defaultdict(Counter)
     categories: dict[str, Counter[str]] = defaultdict(Counter)
@@ -80,7 +108,6 @@ def run_table(states: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             table[model]["output_tokens"] += fact["tokens"]["output_tokens"]
             table[model]["killed"] += fact.get("stopped") is not None
             table[model]["failed_as_a_whole"] += bool(fact["is_error"])
-            table[model]["outside_sandbox"] += len(fact["tool_calls_outside_sandbox"])
             table[model]["parser_disagreements"] += len(fact["parser_disagreements"])
             verdict = fact["outcome"]["as_expected"]
             if verdict is not None:
@@ -187,6 +214,7 @@ def summarize(tag: str, budget: Budget | None = None) -> dict[str, Any]:
         "scenarios": len({state["job"]["scenario"] for state in states}),
         "cases": Counter(item["case"]["kind"] for item in cases),
         "runs": run_table(states),
+        "tools": tool_table(directories),
         "layers": layer_table(cases),
         "logs": read_json(home / "logs.json"),
         "ground_truth": truth_table(cases),
