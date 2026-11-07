@@ -690,3 +690,25 @@ def test_the_committed_f_del_family_covers_every_row_of_the_contract() -> None:
         REPO / "docs/contracts/data-model.md", "### 12.1 Deletion fences and retained history"
     )
     assert sorted(table) == list(range(1, 19))
+
+
+def test_readme_states_the_counts_of_the_rows() -> None:
+    """Prose counts sit outside the checked meta counts, so they are read here."""
+    rows = [
+        json.loads(line)
+        for runner in ("cargo", "pytest", "node", "vitest")
+        for line in (REPO / f"tests/registry/existing-tests/{runner}.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    runners = Counter(row["runner"] for row in rows)
+    empty = sum(not row["assertions"] for row in rows)
+    text = " ".join((REPO / "tests/registry/README.md").read_text().split())
+    for stated in (
+        f"records **{len(rows):,}** runner-discovered cases",
+        f"{runners['cargo']:,} Rust, {runners['pytest']:,} pytest",
+        f"{runners['node']} Node e2e and one UI test",
+        f"maps {len(rows) - empty:,} tests and retains {empty:,} with empty mappings",
+    ):
+        assert stated in text
+    assert runners["vitest"] == 1
