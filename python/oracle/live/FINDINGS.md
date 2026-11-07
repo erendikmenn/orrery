@@ -3,7 +3,9 @@
 These classifications come from wire bytes, independently decoded archives,
 read-only SQL and the written contracts. No product source or production test
 was opened, and no product code was changed. Lower-layer discrepancies are
-retained even when public reads happen to agree.
+retained even when public reads happen to agree. P3 and G5 came later: the model of
+mapping rules 5 was written from the contract first, and the product source was opened
+afterwards, to place mutants and to describe these two.
 
 ## Product divergences
 
@@ -40,6 +42,23 @@ creates do increment the duplicate series in these runs.
 Minimal repro: [single-duplicate-counter.json](repros/single-duplicate-counter.json),
 **two requests**. Removing either request removes the counter discrepancy.
 Classification: **product observability bug** against C5; no data-loss claim.
+
+### P3 — `ai.usage.tokens` outranks two sources the contract puts before it
+
+Data-model 9 lists the input count's sources as `gen_ai.usage.input_tokens`,
+`gen_ai.usage.prompt_tokens`, `llm.token_count.prompt`, then `ai.usage.tokens` on an
+embedding, and 4.1 says the `ai.*` attributes rank last. On an `ai.embed.doEmbed` span
+with `ai.usage.tokens: 3` and `gen_ai.usage.prompt_tokens: 12`, the model predicts 12 and
+the product stores 3; with `llm.token_count.prompt: 14`, the model predicts 14 and the
+product stores 3. `prompt_tokens` and `usage_details` differ in every layer that reads
+them, project and bucket totals included.
+
+```sh
+uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/ai-usage-tokens-rank.json --strict
+```
+
+Open. Fixing it changes what a span maps to, so it needs the rules version the
+coordinator is settling.
 
 ## Contract gaps exposed by live comparisons
 
@@ -97,6 +116,27 @@ whether the two must agree bit for bit, or to a tolerance, is for the contract.
 Minimal repro: [quantile-rounding.json](repros/quantile-rounding.json), **four
 requests**. Regression: `test_a_stats_quantile_is_the_exact_r7_value` in
 `python/security/test_dataset_scenarios.py`, a strict xfail until this is decided.
+
+### G5 — Which spans count as model calls of rule 6
+
+Data-model 4.1 reads `ai.response.model`, `ai.model.id` and `ai.model.provider` "on the
+model calls of 4.2 rule 6", and 9 reads `ai.usage.tokens` "on an embedding of" that rule.
+Rule 6 names four model calls, and lists embeddings and `ai.toolCall` beside them. The
+product reads the three names on any span with an `ai.operationId` and a type other than
+`chain`, so three cases come apart from the text:
+
+- `ai.embed.doEmbed` and `ai.embedMany.doEmbed`: the text does not read their model, the
+  product does. Section 9 prices an embedding that provides a model, so the product's
+  reading may be the intended one, and the SDK does send `ai.model.id` there.
+- `ai.toolCall` with `ai.model.*`: the same disagreement. The SDK does not send this.
+- A span typed before rule 6 gets there, for example `ai.generateText` with
+  `langsmith.span.kind: retriever`: the text does not say whether an operation still
+  counts once an earlier rule decided the type.
+
+A first 25-sequence run showed these as `/model` and `/provider` differences across the
+layers. The traffic now leaves them out, so a regression of a settled reading has a
+signature of its own; [ai_traffic.py](src/orrery_oracle_live/ai_traffic.py) `settled`
+is the exclusion, and strict xfails in `tests/test_ai_traffic.py` turn red when it goes.
 
 ## Status at mapping rules 4 and 5
 

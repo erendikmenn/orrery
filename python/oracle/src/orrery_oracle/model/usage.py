@@ -82,8 +82,11 @@ def _json_object(value: Json) -> dict[str, Json]:
     return _object(value)
 
 
-def otel_usage(attributes: dict[str, Json]) -> dict[str, Json]:
+def otel_usage(attributes: dict[str, Json], *, embedding: bool = False) -> dict[str, Json]:
     """Normalize the token/cost attribute families named in data-model 9.
+
+    `embedding` says the span is an embedding of data-model 4.2 rule 6, the one place
+    an `ai.usage.*` attribute counts: its `ai.usage.tokens` is the last input source.
 
     Spec: data-model.md#9-tokens-and-cost
     """
@@ -93,7 +96,12 @@ def otel_usage(attributes: dict[str, Json]) -> dict[str, Json]:
     for target, names, fallback_names, detail_name in (
         (
             "prompt_tokens",
-            ("gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", "llm.token_count.prompt"),
+            (
+                "gen_ai.usage.input_tokens",
+                "gen_ai.usage.prompt_tokens",
+                "llm.token_count.prompt",
+                *(("ai.usage.tokens",) if embedding else ()),
+            ),
             ("input", "prompt_tokens"),
             "input_tokens",
         ),

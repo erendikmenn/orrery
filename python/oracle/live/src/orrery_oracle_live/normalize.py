@@ -29,6 +29,7 @@ from orrery_oracle.model.offload import (
 )
 from orrery_oracle.model.usage import langsmith_usage, otel_usage
 
+from . import span_mapping
 from .drivers import Operation, object_json
 
 # The mapping rules this model was read against, per protocol family. Any other version
@@ -80,6 +81,19 @@ def iso(microseconds: int) -> str:
         .isoformat(timespec="microseconds")
         .replace("+00:00", "Z")
     )
+
+
+def raw_value(value: Json) -> Json:
+    """Section 4.1: every string longer than 8 KiB is cut, in an array too."""
+    if isinstance(value, list):
+        return [raw_value(item) for item in value]
+    return utf8_preview(value.encode(), 8192) if isinstance(value, str) else value
+
+
+def strings(value: Json) -> list[str]:
+    if isinstance(value, list):
+        return [text for item in value for text in strings(item)]
+    return [value] if isinstance(value, str) else []
 
 
 def timestamp(value: Json) -> int:
@@ -193,15 +207,8 @@ def normalize(
             raise ValueError("attributes must be an array")
         for item in attrs:
             entry = object_json(item)
-            if str(entry["key"]).startswith("ai."):
-                raise ValueError("outside declared OTLP attribute subset: rules v5 read ai.*")
-            attr_value = object_json(entry["value"])
-            if "stringValue" in attr_value:
-                attributes[str(entry["key"])] = attr_value["stringValue"]
-            elif "intValue" in attr_value:
-                attributes[str(entry["key"])] = int(str(attr_value["intValue"]))
-            else:
-                raise ValueError("outside declared OTLP attribute subset")
+            attributes[str(entry["key"])] = span_mapping.value_of(entry["value"])
+        span_mapping.declare(attributes)
         trace, run, parent = otel_ids(
             bytes.fromhex(str(fields["traceId"])),
             bytes.fromhex(str(fields["spanId"])),
@@ -214,44 +221,55 @@ def normalize(
             run,
             int(str(fields["startTimeUnixNano"])) // 1000,
         )
+        assembled = span_mapping.metadata(attributes)
         values.update(
             {
                 "name": fields.get("name", ""),
-                "run_type": attributes.get("langsmith.span.kind", "chain"),
+                "run_type": span_mapping.run_type(attributes),
                 "parent_run_id": str(parent) if parent else None,
-                "metadata": {},
-                "extra": {"metadata": {}},
+                "metadata": metadata_index(assembled),
+                "extra": {"metadata": assembled},
             }
         )
+        for field, value in (
+            ("model", span_mapping.model(attributes)),
+            ("provider", span_mapping.provider(attributes)),
+            ("first_token_time", span_mapping.first_token_time(attributes, identity.start_us)),
+            ("thread_id", span_mapping.thread_id(attributes, assembled)),
+        ):
+            if value is not None:
+                values[field] = value
         if int(str(fields.get("endTimeUnixNano", "0"))):
             values["end_time"] = int(str(fields["endTimeUnixNano"])) // 1000
-        for field, attr in (("inputs", "input"), ("outputs", "output")):
+        for field, attr, fallback in (
+            ("inputs", "input", span_mapping.inputs),
+            ("outputs", "output", span_mapping.outputs),
+        ):
             value = attributes.get(attr + ".value")
-            if isinstance(value, str):
+            if isinstance(value, str) and value:
                 decoded = (
                     loads(value)
                     if attributes.get(attr + ".mime_type") == "application/json"
                     else value
                 )
                 values[field] = decoded if isinstance(decoded, dict) else {attr: decoded}
-        raw_attrs: dict[str, Json] = {
-            key: utf8_preview(value.encode(), 8192) if isinstance(value, str) else value
-            for key, value in attributes.items()
-        }
+            else:
+                last = fallback(attributes)
+                if last is not None:
+                    values[field] = last
+        raw_attrs: dict[str, Json] = {key: raw_value(value) for key, value in attributes.items()}
         raw: dict[str, Json] = {"kind": "unspecified"}
         if raw_attrs:
             raw["span"] = raw_attrs
         truncated: list[Json] = [
             key
             for key, value in attributes.items()
-            if isinstance(value, str) and len(value.encode()) > 8192
+            if any(len(text.encode()) > 8192 for text in strings(value))
         ]
         if truncated:
             raw["truncated"] = {"span": sorted(truncated, key=str)}
         values["attributes"] = raw
-        if isinstance(attributes.get("session.id"), str):
-            values["thread_id"] = attributes["session.id"]
-        values.update(otel_usage(attributes))
+        values.update(otel_usage(attributes, embedding=span_mapping.is_embedding(attributes)))
     kind = event_kind(source, create=op.kind == "post", has_end=values.get("end_time") is not None)
     # Construct identity/event id before deriving the offload key.
     preliminary = make_event(identity, envelope, index, kind, source, values)
