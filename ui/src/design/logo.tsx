@@ -23,7 +23,7 @@ export function Logo() {
   return (
     <span className="flex items-center gap-2">
       <OrbitMark />
-      <span className="text-panel font-semibold tracking-[-0.01em]">orrery</span>
+      <span className="text-heading font-semibold tracking-[-0.01em]">orrery</span>
     </span>
   );
 }

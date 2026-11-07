@@ -150,7 +150,7 @@ the SDKs reach it, end-to-end tests.
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check`, `evaluate_run` and `run_experiment_target` | Built |
 | The worker's `evaluate_run` (an LLM judge through the proxy, code in a sandboxed subprocess, the evaluator run tree in `evaluators`, deterministic feedback, error feedback) | Built |
 | The worker's `run_experiment_target` (chat templates through the proxy, pinned examples, target trace and reference example) | Built |
-| UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
+| UI and serving its assets from the binary | In progress ([docs/ui.md](ui.md) says what is built; nothing is served at `/` yet) |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
 
 ## 3. System overview

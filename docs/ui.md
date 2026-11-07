@@ -10,9 +10,10 @@ lands, its commit updates this table and the architecture status table.
 | --- | --- |
 | Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
 | Colour, type and breakpoint tokens with the contrast test ([sections 2.2 to 2.4](#22-colour-tokens)) | Built |
-| Theme rule and the script that applies it before first paint ([section 2.8](#28-theme-selection)) | Built; the Settings page that shows the control is not |
-| Typed API client, key storage, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built; the sign-in screen, polling and the JSON tokenizer of section 4.7 are not |
+| Theme rule, the script that applies it before first paint, and the Settings control ([section 2.8](#28-theme-selection)) | Built |
+| Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built; polling and the JSON tokenizer of section 4.7 are not |
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
+| Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 
 This document is what the UI is built from. It extends
 [architecture section 12](architecture.md#12-ui-architecture), and section 11
@@ -129,7 +130,7 @@ candidate fonts' licence (OFL) is not on the [allowlist](adr/0009-dependency-lic
 | --- | --- |
 | Body | 13 px, 400, line height 1.45 |
 | Page title | 14 px, 600 |
-| Panel title, wordmark | 15 px, 600 (wordmark tracking -0.01em) |
+| Panel title, wordmark | 15 px, 600 (wordmark tracking -0.01em); the token is `--text-heading`, since a size named `panel` would also set the colour |
 | Labels, column heads, panel section heads | 12 px, `muted` (section heads 500) |
 | Mono data | 12 px; payload blocks at line height 1.55 |
 | Waterfall axis | 11 px mono |
@@ -442,9 +443,8 @@ be set through React's `style` prop, which uses the CSS object model and is allo
 and never through an inline `style` attribute in served HTML.
 
 **Development.** `just ui-dev` runs Vite, with a proxy of `/api` and `/langsmith` to
-`127.0.0.1:8484` and `changeOrigin` for the Host check. `ui/vite.config.ts` does not
-have that proxy yet. The browser's Origin still reaches orrery, so writes need
-`ORRERY_HTTP_ALLOWED_ORIGINS=http://localhost:5173`.
+`127.0.0.1:8484` and `changeOrigin` for the Host check. The browser's Origin still
+reaches orrery, so writes need `ORRERY_HTTP_ALLOWED_ORIGINS=http://localhost:5173`.
 
 **Tests.** Integration tests must show that `/` and a deep link return `index.html`
 on `all` and `api`, that an unknown `/api/v1` path keeps its `Error` body, that
@@ -1139,9 +1139,6 @@ only in passing, when it rejects Solid and Svelte.
 **Things section 12 leaves open** that this plan settles: the phone layout, the
 polling intervals, the 2,000-run threshold for the tree's Web Worker, and how a key is
 held in the browser until its open question is answered.
-
-**Not yet true of section 12:** it says the dev server proxies `/api` and `/langsmith`,
-but `ui/vite.config.ts` has no proxy yet ([section 5](#5-serving-the-assets)).
 
 ## 12. Definition of done
 

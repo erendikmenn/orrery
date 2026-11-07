@@ -180,4 +180,18 @@ describe("component code", () => {
       .map(([path]) => path);
     expect(offenders).toEqual([]);
   });
+
+  // A surface token as a text colour would escape the contrast test above. It can
+  // also happen by accident: a size token named like a colour token sets both.
+  it("colours text only with ink, muted and accent", () => {
+    const surfaceAsText = /\b(?:text|placeholder)-(?:bg|panel|side|line|hover|sel|bar|soft)\b/;
+    const offenders = checked.filter(([, source]) => surfaceAsText.test(source)).map(([p]) => p);
+    expect(offenders).toEqual([]);
+  });
+
+  it("names no type size after a colour", () => {
+    const sizes = [...tokensCss.matchAll(/--text-([a-z]+):/g)].map((match) => match[1]);
+    expect(sizes.length).toBeGreaterThan(0);
+    expect(sizes.filter((size) => COLOUR_TOKENS.some((token) => token === size))).toEqual([]);
+  });
 });
