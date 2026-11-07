@@ -67,7 +67,8 @@ CAUSES: tuple[Cause, ...] = (
     ),
     Cause(
         r"^read /runs/<id>/(native|langsmith)/(.*/)?(total_cost|usage_details/.*|outputs_preview"
-        r"|dispatch_to_result_ready_ms)$|^leaf L(3|5|6|7)\.oracle\.verdict",
+        r"|dispatch_to_result_ready_ms)$|^leaf L(3|5|6|7)\.oracle\.verdict"
+        r"|^leaf L5\.sizes\.longest_preview",
         PRODUCT,
         "RL-001: the number the source lost digits of. `numbers` holds each new value to the "
         "bytes, and a preview shows the same number.",
@@ -76,14 +77,16 @@ CAUSES: tuple[Cause, ...] = (
     Cause(
         r"^read /stats/(totals|buckets/N)/latency_p(50|99)_ms$",
         PRODUCT,
-        "d46c7e9 moved project quantiles to portable bounded samples, so the last digit of a "
-        "percentile can differ on the same runs.",
+        "d46c7e9 replaced quantileDeterministic with quantilesExactInclusive over a portable "
+        "sample, so the last digit of a percentile can differ on the same runs. Two replays of "
+        "the same bytes give the same digits, so this is the product and not the replay.",
         ("real",),
     ),
     Cause(
         r"^leaf L10\.oracle\.verdict",
         PRODUCT,
-        "A percentile's last digit moved, and the oracle lists those fields as gaps.",
+        "A percentile's last digit moved, and the oracle lists those fields as gaps. The "
+        "snapshot reads all runs and the oracle root runs too, so a read need not have moved.",
         ("real",),
     ),
     Cause(
