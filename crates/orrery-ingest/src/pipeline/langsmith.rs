@@ -143,6 +143,7 @@ impl Inner {
         let counts = PartLimits {
             max_operations,
             max_parts: max_operations.saturating_mul(PARTS_PER_OPERATION),
+            max_decoded: limits.max_decoded_bytes,
         };
         let parts = read_multipart(
             stream,

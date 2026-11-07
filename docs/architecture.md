@@ -498,7 +498,9 @@ sequenceDiagram
   hold at most `ORRERY_INGEST_MAX_OPERATIONS` operations (and a multipart
   request 8 parts per operation of that limit; 413 beyond), and it
   reserves 3 KiB per operation and 128 to 256 bytes per value on top of
-  its bytes before decoding (413 when that exceeds the whole budget).
+  its bytes before decoding, and five to eight copies of its text as lenient
+  decoding reads it, capped at twice the decoded limit (413 when that exceeds
+  the whole budget).
   Dropped operations are counted, never kept one by one.
 - **Updates without project** (Python's `update_run(..., trace_id=...,
   dotted_order=...)`) take their run's project from the same request's

@@ -622,8 +622,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place_spans", line = 418, code = ".saturating_sub(self.config.max_start_age);" },
-  { function = "place_spans", line = 421, code = ".saturating_add(self.config.max_start_ahead);" },
+  { function = "place_spans", line = 402, code = ".saturating_sub(self.config.max_start_age);" },
+  { function = "place_spans", line = 405, code = ".saturating_add(self.config.max_start_ahead);" },
 ]
 
 [[source]]

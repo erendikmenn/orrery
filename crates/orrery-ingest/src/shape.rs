@@ -42,6 +42,22 @@ pub const OTLP_JSON_VALUE_BYTES: usize = 256;
 /// struct, and the entry it becomes in the normalized attributes).
 pub const OTLP_MESSAGE_BYTES: usize = 256;
 
+/// Copies of its text that decoding a LangSmith JSON body takes at once: the
+/// decoded text, then the JSON tree's strings and the canonical text of the
+/// payloads, two copies each, because a buffer that grows doubles. Measured
+/// with a counting allocator, on a text just past a power of two.
+pub const LANGSMITH_JSON_TEXT_COPIES: usize = 5;
+
+/// Copies of its text that decoding an OTLP/JSON body takes at once: the
+/// decoded text, its JSON tree, the messages made from it and the normalized
+/// events (measured like [`LANGSMITH_JSON_TEXT_COPIES`]).
+pub const OTLP_JSON_TEXT_COPIES: usize = 8;
+
+/// Copies of its text that decoding a protobuf OTLP body takes at once: the
+/// messages slice the text, but the normalized events hold payloads and raw
+/// attributes (measured like [`LANGSMITH_JSON_TEXT_COPIES`]).
+pub const PROTOBUF_TEXT_COPIES: usize = 8;
+
 /// What a body decodes into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
@@ -59,6 +75,34 @@ impl Shape {
             .saturating_mul(OPERATION_BYTES)
             .saturating_add(self.values.saturating_mul(value_bytes))
     }
+}
+
+/// The length of `bytes` as text ([`crate::json::repair`],
+/// [`crate::otlp::proto::text`]), counted without building it: every invalid
+/// UTF-8 sequence becomes a three-byte U+FFFD, so a body of invalid bytes is
+/// three times its size before anything else is built.
+pub fn repaired_bytes(bytes: &[u8]) -> usize {
+    bytes
+        .utf8_chunks()
+        .map(|chunk| {
+            let replacement = if chunk.invalid().is_empty() { 0 } else { 3 };
+            chunk.valid().len().saturating_add(replacement)
+        })
+        .fold(0, usize::saturating_add)
+}
+
+/// Bytes a decoded body of `text` bytes takes while it is decoded and
+/// normalized, on top of the raw body, when that takes `copies` of its text.
+/// Capped at twice the decoded limit, which the memory budget always holds
+/// on top of the largest body (configuration invariant), so a request within
+/// the limits is never refused for its estimate; at least the two copies
+/// already reserved while decoding.
+pub const fn decoding_bytes(text: usize, copies: usize, max_decoded: usize) -> usize {
+    let estimate = text.saturating_mul(copies);
+    let cap = max_decoded.saturating_mul(2);
+    let capped = if estimate < cap { estimate } else { cap };
+    let floor = text.saturating_mul(2);
+    if capped > floor { capped } else { floor }
 }
 
 /// An upper bound on the number of JSON values in `text`: every value but
@@ -292,6 +336,33 @@ impl<'de> Visitor<'de> for ObjectLevel<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repaired_bytes_counts_the_text_lenient_json_reads() {
+        for bytes in [
+            &b""[..],
+            b"plain",
+            "é€😀".as_bytes(),
+            b"\xff",
+            b"\xff\xff\xff",
+            b"a\xf0\x9f\x98b",
+            b"\xe2\x82",
+        ] {
+            let text = String::from_utf8_lossy(bytes);
+            assert_eq!(repaired_bytes(bytes), text.len(), "{bytes:?}");
+        }
+        assert_eq!(repaired_bytes(&[0xff; 1_000]), 3_000);
+    }
+
+    #[test]
+    fn decoding_bytes_are_capped_at_twice_the_limit_and_floored_at_two_copies() {
+        assert_eq!(decoding_bytes(10, 5, 1_000), 50);
+        assert_eq!(decoding_bytes(1_000, 5, 1_000), 2_000);
+        // A text past the decoded limit (repaired text can be) keeps its
+        // two copies.
+        assert_eq!(decoding_bytes(3_000, 5, 1_000), 6_000);
+        assert_eq!(decoding_bytes(usize::MAX, 5, 1_000), usize::MAX);
+    }
 
     #[test]
     fn json_values_bound_what_parses() {

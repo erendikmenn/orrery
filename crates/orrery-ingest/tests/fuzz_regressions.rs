@@ -2,13 +2,15 @@
 //! `tests/fuzz_regressions/<target>/` replays here, with the oracle that
 //! failed.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::path::PathBuf;
 
 use bytes::Bytes;
+use orrery_ingest::json;
 use orrery_ingest::otlp::proto::ExportTraceServiceRequest;
 use orrery_ingest::otlp::shape::proto_shape;
+use orrery_ingest::shape::{LANGSMITH_JSON_TEXT_COPIES, decoding_bytes, repaired_bytes};
 use prost::Message as _;
 
 /// The inputs of `target`.
@@ -38,5 +40,26 @@ fn otlp_proto_spans_never_exceed_the_prescan() {
             .sum();
         assert!(spans > 0);
         assert!(spans <= proto_shape(&input).operations);
+    }
+}
+
+/// A batch whose invalid UTF-8 made its text a copy of its own: the
+/// reservation counted the bytes as sent, not the text decoding works on.
+#[test]
+fn prescan_bounds_reservations_cover_the_repaired_text() {
+    for input in inputs("prescan_bounds") {
+        // The target's first byte selects the batch path.
+        let body = &input[1..];
+        let text = json::repair(body);
+        assert!(repaired_bytes(body) >= text.len());
+        assert_ne!(text.as_bytes(), body, "this input needs a repair");
+        let reserved = decoding_bytes(
+            repaired_bytes(body),
+            LANGSMITH_JSON_TEXT_COPIES,
+            256 * 1024 * 1024,
+        );
+        // The decoded text, then the tree and the payloads, each of which
+        // a growing buffer can hold twice over.
+        assert!(reserved >= body.len() + 4 * text.len());
     }
 }
