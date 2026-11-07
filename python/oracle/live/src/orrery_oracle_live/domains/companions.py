@@ -160,8 +160,13 @@ def compare_rows(
         for operation, version, identity in apply(model, write, configs or {}):
             body = resolved.get(identity, {"feedback": {}})
             expected = expected_row(model, identity, write.record.envelope.received_us, filing)
-            if write.row.get("path", "").startswith("/langsmith") and operation == "update":
-                # G6 in FINDINGS.md: a companion of a PATCH says `create`.
+            if (
+                write.row.get("path", "").startswith("/langsmith")
+                and operation == "update"
+                and body.get("op") == "create"
+            ):
+                # G6 in FINDINGS.md: a companion of a PATCH says `create`. Only that value
+                # is known; any other is checked like every operation.
                 c.known_check("G6", "companion of an update", operation, body.get("op"), 2)
             else:
                 c.check("archived feedback operation", operation, body.get("op"), 2)

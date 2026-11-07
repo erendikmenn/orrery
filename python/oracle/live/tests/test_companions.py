@@ -134,6 +134,27 @@ def test_an_update_keeps_filing_and_first_write_time_and_changes_only_the_patch(
     assert compare([first, update]).coverage["compared-row-update"] == 1
 
 
+def langsmith_patch(op):
+    patch = row("PATCH", "/langsmith/feedback/" + FEEDBACK, b'{"comment":"later"}')
+    return ArchivedWrite(
+        patch,
+        SimpleNamespace(envelope=envelope(20, 9)),
+        [archived(op, 20, 9, created=5, score=0.5, comment="later")],
+    )
+
+
+def test_a_langsmith_patch_companion_that_says_create_is_the_known_g6():
+    context = compare([create_write(), langsmith_patch("create")])
+    assert context.known == {"G6"}
+    assert context.coverage["compared-row-update"] == 1
+
+
+@pytest.mark.parametrize("op", ["delete", None, "garbage"])
+def test_a_langsmith_patch_companion_with_another_operation_is_a_divergence(op):
+    with pytest.raises(Divergence, match="archived feedback operation"):
+        compare([create_write(), langsmith_patch(op)])
+
+
 def test_a_delete_is_a_tombstone_of_the_last_content():
     first = create_write()
     delete = ArchivedWrite(

@@ -144,8 +144,9 @@ Data-model 8.4 gives an `orrery-feedback` record's `op` as the normalized write'
 `create`, `update` or `delete`. The companion of a LangSmith `PATCH` says `create`; its row
 is the update's, and native updates say `update`. Replay treats both as a row to write, so
 no stored value differs. The contract does not say a companion keeps the original's
-operation, so the audit records this as `known_findings: ["G6"]` and goes on to compare
-the row.
+operation, so the audit records a companion of a `PATCH` that says `create` as
+`known_findings: ["G6"]` and goes on to compare the row. Any other operation there,
+`delete` included, is a divergence.
 
 ## Status at mapping rules 4 and 5
 
