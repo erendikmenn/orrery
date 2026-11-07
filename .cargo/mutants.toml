@@ -12,6 +12,10 @@ cap_lints = true
 # The box is shared: a slow test under load must not count as a hang.
 minimum_test_timeout = 120.0
 
+# Virtual environments and node_modules are 1.3 GiB per copy, each job has a
+# copy, and no Rust test reads them.
+gitignore = true
+
 # Test support, not product code.
 exclude_globs = [
   "crates/*/src/testing.rs",
