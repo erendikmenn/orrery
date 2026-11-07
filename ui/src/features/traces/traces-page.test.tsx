@@ -906,6 +906,24 @@ describe("while another list loads", () => {
   const OTHER_TRACES = `/w/${WORKSPACE_ID}/p/${OTHER_PROJECT_ID}/traces`;
   const slowly = new Promise<RunPage>(() => {});
 
+  it("abandons the read of a list nobody is waiting for", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).search ? slowly : page([run()]))),
+    );
+    await table();
+    const sent = vi.spyOn(globalThis, "fetch");
+    const box = screen.getByRole("searchbox");
+
+    fireEvent.change(box, { target: { value: "first" } });
+    await waitFor(() => expect(lastQuery(api)?.search).toBe("first"));
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() => expect(lastQuery(api)?.search).toBe("second"));
+
+    const read = sent.mock.calls.find(([, init]) => String(init?.body).includes('"first"'));
+    expect(read?.[1]?.signal?.aborted).toBe(true);
+  });
+
   it("keeps the age of each row, and does not say just now", async () => {
     const item = run({ start_time: new Date(Date.now() - 2 * 3_600_000).toISOString() });
     renderApp(

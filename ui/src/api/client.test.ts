@@ -65,6 +65,17 @@ describe("the client", () => {
     expect(request?.query.get("limit")).toBe("10");
   });
 
+  it("hands the abort signal to fetch", async () => {
+    const api = useApi({ "GET /projects": () => ({ items: [], next_cursor: null }) });
+    const sent = vi.fn<typeof fetch>(api.fetch);
+    vi.stubGlobal("fetch", sent);
+    const { signal } = new AbortController();
+
+    await inWorkspace(WORKSPACE).get("/projects", { signal });
+
+    expect(sent.mock.calls[0]?.[1]?.signal).toBe(signal);
+  });
+
   it("repeats an array parameter, which is how the server reads it", async () => {
     const api = useApi({ "GET /jobs": () => ({ items: [], next_cursor: null }) });
 
