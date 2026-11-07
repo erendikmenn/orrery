@@ -102,6 +102,14 @@ fuzz() {
   report "${target}" "${log}"
 }
 
+stop_stack() {
+  if [ -n "${orrery_pid}" ]; then
+    kill "${orrery_pid}" 2>/dev/null || true
+    wait "${orrery_pid}" 2>/dev/null || true
+  fi
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f deploy/docker-compose.yml down -v >/dev/null 2>&1 || true
+}
+
 # F-24 is not an AFL++ target: Schemathesis explores /api/v1 from
 # api/openapi.yaml over HTTP, against a real orrery on an isolated stack, with
 # its stateful links on. It stops the stack it started, by name.
@@ -110,19 +118,14 @@ fuzz_openapi() {
   # shellcheck disable=SC1091
   . scripts/lib/campaign-guard.sh
   ORRERY_CAMPAIGN_SUITE=fuzz campaign_guard
-  local project="${COMPOSE_PROJECT_NAME}" out="${out_root}/api_v1_openapi" log orrery_pid=""
+  local out="${out_root}/api_v1_openapi" log
   log="${log_root}/api_v1_openapi-$(date -u +%Y%m%dT%H%M%SZ).log"
   mkdir -p "${out}" "${log_root}"
-  stop_stack() {
-    if [ -n "${orrery_pid}" ]; then
-      kill "${orrery_pid}" 2>/dev/null || true
-      wait "${orrery_pid}" 2>/dev/null || true
-    fi
-    docker compose -p "${project}" -f deploy/docker-compose.yml down -v >/dev/null 2>&1 || true
-  }
+  # Globals: the trap runs after this function has returned.
+  orrery_pid=""
   trap stop_stack EXIT
   cargo build --locked -p orrery-server
-  docker compose -p "${project}" -f deploy/docker-compose.yml up -d --wait
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f deploy/docker-compose.yml up -d --wait
   ORRERY_MASTER_KEY="$(head -c 32 /dev/urandom | base64)" \
     ORRERY_BLOB_URL="file://${out}/blobs" \
     ./target/debug/orrery --role all --listen "${ORRERY_LISTEN}" \
@@ -142,7 +145,8 @@ fuzz_openapi() {
   nice -n 10 uv run --project fuzz/openapi --group test --locked schemathesis run api/openapi.yaml \
     --url "${ORRERY_ENDPOINT}/api/v1" --checks not_a_server_error,response_schema_conformance \
     --phases examples,coverage,fuzzing,stateful --max-time "${seconds}" --workers 2 \
-    --continue-on-failure --no-color --generation-database none --report junit --report-junit-path "${out}/junit.xml" \
+    --continue-on-failure --no-color --generation-database none \
+    --generation-with-security-parameters false --report junit --report-junit-path "${out}/junit.xml" \
     >"${log}" 2>&1 || status=$?
   tail -n 30 "${log}"
   if [ "${status}" != 0 ]; then
