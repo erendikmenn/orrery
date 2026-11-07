@@ -75,7 +75,7 @@ class AnnotationQueueMachine:
         else:
             item = self.items[action["slot"] % len(self.items)]
             owner, until = model.reservations.get(item, ("", 0))
-            conflict = owner != reviewer and until > now
+            conflict = model.states[item] != "pending" or (owner != reviewer and until > now)
             invalid = mode in ("missing", "invalid")
             status = "skipped" if mode == "skip" else "completed"
             scores = (
