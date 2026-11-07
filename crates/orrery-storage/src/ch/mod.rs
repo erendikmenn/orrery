@@ -785,9 +785,19 @@ fn is_answer(check: &Result<u8, clickhouse::error::Error>) -> bool {
     use clickhouse::error::Error;
     match check {
         Ok(_) => true,
-        Err(Error::BadResponse(message)) => exception_code(message).0.is_some(),
+        Err(Error::BadResponse(message)) => is_clickhouse_error(message),
         Err(_) => false,
     }
+}
+
+/// Whether a bad response came from ClickHouse: its exception's text, which
+/// may follow a row header, or the bare `Code: N` the client makes of
+/// ClickHouse's exception header when it cannot read the body.
+fn is_clickhouse_error(message: &str) -> bool {
+    let bare_code = message
+        .strip_prefix("Code: ")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    bare_code || (exception_code(message).0.is_some() && message.contains("DB::"))
 }
 
 /// The deadline of a heavy read.
@@ -1166,6 +1176,14 @@ mod tests {
                 "a refusal",
                 fake_store::response("500 Internal Server Error", "", REFUSAL),
             ),
+            (
+                "a refusal of an unreadable body",
+                fake_store::response(
+                    "408 Request Time-out",
+                    "X-ClickHouse-Exception-Code: 159\r\n",
+                    b"\xff",
+                ),
+            ),
         ];
         for (what, reply) in says {
             let lasted = aggregate_lasts(fake_store::Check::Reply(reply)).await;
@@ -1176,14 +1194,19 @@ mod tests {
         }
     }
 
+    /// A proxy in front of a stalled store is no sign of the store, even when
+    /// its page names a status code.
     #[tokio::test(start_paused = true)]
     async fn silence_ends_an_aggregate_long_before_its_deadline() {
         let stall = PERIOD + MIN_LIVENESS_SILENCE;
-        let lasted = aggregate_lasts(fake_store::Check::Silence).await;
-        assert!(
-            (stall..stall + MIN_LIVENESS_PERIOD).contains(&lasted),
-            "{lasted:?}"
-        );
+        let proxy = fake_store::response("502 Bad Gateway", "", b"Status Code: 502");
+        for check in [fake_store::Check::Silence, fake_store::Check::Reply(proxy)] {
+            let lasted = aggregate_lasts(check).await;
+            assert!(
+                (stall..stall + MIN_LIVENESS_PERIOD).contains(&lasted),
+                "{lasted:?}"
+            );
+        }
     }
 
     const PERIOD: Duration = Duration::from_secs(3);
@@ -1261,11 +1284,28 @@ mod tests {
         use clickhouse::error::Error;
         let refused = "Code: 202. DB::Exception: Too many simultaneous queries. \
                        (TOO_MANY_SIMULTANEOUS_QUERIES) (version 26.8.2.1 (official build))";
+        // As they arrive: after the row header of a result begun, and with
+        // the body lost.
+        let after_a_row_header = "\u{1}\u{1}1\u{5}UInt8\u{1}Code: 159. DB::Exception: Timeout \
+                                  exceeded: elapsed 1.023 ms, maximum: 1.000 ms. \
+                                  (TIMEOUT_EXCEEDED) (version 26.8.36.3 (official build))";
         assert!(is_answer(&Ok(1)));
-        assert!(is_answer(&Err(Error::BadResponse(refused.to_owned()))));
-        assert!(!is_answer(&Err(Error::BadResponse(
-            "<html>502 Bad Gateway</html>".to_owned()
-        ))));
+        for message in [refused, after_a_row_header, "Code: 159"] {
+            assert!(is_answer(&Err(Error::BadResponse(message.to_owned()))));
+        }
+        for message in [
+            "<html>502 Bad Gateway</html>",
+            "<html><body>Status Code: 502</body></html>",
+            "upstream error. Error Code: 503",
+            "HTTP Error Code: 504 Gateway Timeout",
+            "502 Bad Gateway",
+            "Code: ",
+        ] {
+            assert!(
+                !is_answer(&Err(Error::BadResponse(message.to_owned()))),
+                "{message}"
+            );
+        }
         assert!(!is_answer(&Err(Error::TimedOut)));
         assert!(!is_answer(&Err(Error::Network(
             std::io::Error::other("connection reset").into()
