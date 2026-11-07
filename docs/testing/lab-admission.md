@@ -61,11 +61,13 @@ CNRI-Python dependencies are admitted for test-only groups by
 
 CrewAI has its own lock in
 [`envs/crewai`](../../python/lab/envs/crewai/pyproject.toml), since its graph
-downgrades pydantic and mcp. It excludes `pdfplumber`, which keeps pypdfium2 and
-its unapproved bundled notices out. Nothing in CrewAI imports it at load time;
-only its PDF knowledge source does, and the lab does not use that. No license
-exception was added: the checker inspects the environment that results and
-finds 143 distributions and no violations. ADR 0020 records this.
+downgrades pydantic and mcp. It excludes `pdfplumber`, which keeps pypdfium2, an
+unused native PDF engine, out of the lock. Nothing in CrewAI imports it at load
+time; only its PDF knowledge source does, and the lab does not use that. No
+license exception was added: the checker inspects the environment that results
+and finds 143 distributions and no violations.
+[ADR 0020](../adr/0020-test-only-license-and-fixture-exceptions.md#amendment-guarding-the-crewai-exclusion-2026-11-07)
+records the reason and the guards.
 
 ## The 30-minute block
 

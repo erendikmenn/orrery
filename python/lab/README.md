@@ -139,9 +139,10 @@ conservative unsettled reservations.
 
 CrewAI 1.15.33 runs on its native OpenAI route, so no LiteLLM is present. Its
 environment leaves out `pdfplumber`, which only its unused PDF knowledge source
-imports; that keeps pypdfium2 and its unapproved bundled notices out of the
-lock (ADR 0020). CrewAI's own telemetry, tracing and version check are off, and
-the egress guard would fail the app if any of them connected.
+imports; that keeps pypdfium2, an unused native PDF engine, out of the lock
+([ADR 0020](../../docs/adr/0020-test-only-license-and-fixture-exceptions.md#amendment-guarding-the-crewai-exclusion-2026-11-07)
+records the reason and the guards). CrewAI's own telemetry, tracing and version
+check are off, and the egress guard would fail the app if any of them connected.
 
 This small profile covers the requested framework families. It does not claim
 the entire scenario catalog's X17 gate: split roles, multiple tenants, all 17
