@@ -11,6 +11,7 @@ lands, its commit updates this table and the architecture status table.
 | Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
 | Colour, type and breakpoint tokens with the contrast test ([sections 2.2 to 2.4](#22-colour-tokens)) | Built |
 | Theme rule and the script that applies it before first paint ([section 2.8](#28-theme-selection)) | Built; the Settings page that shows the control is not |
+| Typed API client, key storage, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built; the sign-in screen, polling and the JSON tokenizer of section 4.7 are not |
 
 This document is what the UI is built from. It extends
 [architecture section 12](architecture.md#12-ui-architecture), and section 11
