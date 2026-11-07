@@ -856,10 +856,13 @@ async fn a_backfill_steps_past_an_experiment_deleted_under_it() {
     let last_error = stored.last_error.clone();
     let enabled = stored.enabled;
     let status = backfill.status;
+    let stop_reason = backfill.stop_reason.clone();
     let evaluated = f.evaluated(rule).await;
     let jobs = f.jobs(rule).await;
     f.drop().await;
     assert_eq!(status, BackfillStatus::Done);
+    // Only the deletion of the rule's own target stops a backfill short.
+    assert_eq!(stop_reason, None);
     assert_eq!(last_error, None);
     assert!(enabled, "a rule of a live dataset stays enabled");
     // Everything of the live experiments, and of the deleted one only what

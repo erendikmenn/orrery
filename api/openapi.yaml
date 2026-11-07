@@ -1770,7 +1770,9 @@ paths:
         filter and sampling, while the rule has fewer than 2,000 queued
         backfill jobs, and resumes where it stopped after a restart. A run
         the rule evaluated already is not evaluated again. The range may
-        span at most 400 days and may not end in the future.
+        span at most 400 days and may not end in the future. A rule whose
+        target is deleted is 404; deleting the target of a running backfill
+        ends it `done` with `stop_reason: target_deleted`.
       requestBody:
         required: true
         content:
@@ -4953,6 +4955,10 @@ components:
           $ref: '#/components/schemas/Timestamp'
         finished_at:
           $ref: '#/components/schemas/NullableTimestamp'
+        stop_reason:
+          type: [string, 'null']
+          enum: [target_deleted, null]
+          description: Why the backfill stopped short of its range. `done` with a reason means the range was not fully scanned.
     EvaluatorRule:
       allOf:
         - $ref: '#/components/schemas/EvaluatorRuleWrite'

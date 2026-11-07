@@ -1266,6 +1266,68 @@ async fn provider_credentials_store_only_ciphertext() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn the_upgrade_ends_running_backfills_of_targets_already_deleted() {
+    let db = TestDb::migrated_to(24).await;
+    let workspace = db.workspace().await;
+    let evaluator: Uuid = sqlx::query_scalar(
+        "INSERT INTO evaluators (workspace_id, name, kind, config, feedback_keys) \
+         VALUES ($1, 'e', 'code', '{}', '{score}') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let mut rules = Vec::new();
+    let mut targets = Vec::new();
+    for name in ["of-gone", "of-live"] {
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects (workspace_id, name) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(workspace)
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO evaluator_rules (workspace_id, evaluator_id, name, target_kind,                  project_id, watermark, settle_watermark, backfill_from, backfill_to,                  backfill_status, backfill_started_at)              VALUES ($1, $2, $3, 'project', $4, now(), now(),                  now() - interval '1 hour', now(), 'running', now()) RETURNING id",
+        )
+        .bind(workspace)
+        .bind(evaluator)
+        .bind(name)
+        .bind(project)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        rules.push(rule);
+        targets.push(project);
+    }
+    // The fence of that version disables the rule and leaves its backfill.
+    sqlx::query("UPDATE projects SET deleted_at = now() WHERE id = $1")
+        .bind(targets[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    MIGRATOR.run(&db.pool).await.unwrap();
+    let states: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT backfill_status, backfill_stop_reason FROM evaluator_rules \
+         WHERE id = ANY($1) ORDER BY name",
+    )
+    .bind(&rules)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        states,
+        vec![
+            ("done".to_owned(), Some("target_deleted".to_owned())),
+            ("running".to_owned(), None),
+        ]
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn connect_and_migrate_are_idempotent() {
     let name = format!("orrery_it_{}", Uuid::new_v4().simple());
     let admin = PgPool::connect_with(admin_options()).await.unwrap();

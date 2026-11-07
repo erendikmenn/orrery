@@ -3,10 +3,12 @@
 mod common;
 
 use common::TestDb;
-use orrery_core::ids::{DatasetId, ExampleId, ProjectId, WorkspaceScope};
+use orrery_core::ids::{DatasetId, ExampleId, ProjectId, RuleId, WorkspaceScope};
+use orrery_core::time::Timestamp;
 use orrery_meta::{
     DatasetWrite, EvaluatorWrite, ExampleChange, ExampleValue, Examples, MetaError, NewDataset,
-    NewExample, NewProject, WriteError, WriteRejection,
+    NewExample, NewProject, RULE_DATASET_CONSTRAINT, RULE_PROJECT_CONSTRAINT, WriteError,
+    WriteRejection,
 };
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -176,6 +178,191 @@ async fn dataset_deletion_disables_rules_cancels_pending_work_and_fences_new_wor
         enqueue(&mut db.pool().acquire().await.unwrap(), scope, rule_id)
             .await
             .is_err()
+    );
+    db.drop().await;
+}
+
+/// The backfill columns of `rule`: status, finished, stop reason.
+async fn backfill_of(pool: &PgPool, rule: Uuid) -> (String, bool, Option<String>) {
+    sqlx::query_as(
+        "SELECT backfill_status, backfill_finished_at IS NOT NULL, backfill_stop_reason \
+         FROM evaluator_rules WHERE id=$1",
+    )
+    .bind(rule)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// What starting a backfill writes, for a transaction of the test's own.
+const START_BACKFILL: &str = "UPDATE evaluator_rules SET backfill_from=now()-interval '1 hour', \
+    backfill_to=now(), backfill_status='running', backfill_started_at=now(), \
+    backfill_finished_at=NULL WHERE id=$1";
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn deleting_a_target_ends_its_running_backfills_with_a_reason() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let rules = db.meta.evaluator_rules();
+    let (from, to) = (Timestamp::from_micros(1), Timestamp::from_micros(2));
+    let project = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("backfilled"))
+        .await
+        .unwrap();
+    let dataset = db
+        .meta
+        .datasets()
+        .create(
+            &scope,
+            NewDataset {
+                name: "backfilled".into(),
+                ..NewDataset::default()
+            },
+        )
+        .await
+        .unwrap();
+    let of_project = rule(&db, &scope, Some(project.id), None).await;
+    let of_dataset = rule(&db, &scope, None, Some(dataset.id)).await;
+    for id in [of_project, of_dataset] {
+        let id = RuleId::from_uuid(id);
+        rules.start_backfill(&scope, id, from, to).await.unwrap();
+    }
+    assert!(db.meta.projects().delete(&scope, project.id).await.unwrap());
+    assert!(db.meta.datasets().delete(&scope, dataset.id).await.unwrap());
+    let ended = ("done".to_owned(), true, Some("target_deleted".to_owned()));
+    assert_eq!(backfill_of(db.pool(), of_project).await, ended);
+    assert_eq!(backfill_of(db.pool(), of_dataset).await, ended);
+    // A deleted target takes no new backfill, and keeps the reason.
+    let refused = rules
+        .start_backfill(&scope, RuleId::from_uuid(of_project), from, to)
+        .await
+        .unwrap_err();
+    assert!(refused.violates(RULE_PROJECT_CONSTRAINT), "{refused}");
+    let refused = rules
+        .start_backfill(&scope, RuleId::from_uuid(of_dataset), from, to)
+        .await
+        .unwrap_err();
+    assert!(refused.violates(RULE_DATASET_CONSTRAINT), "{refused}");
+    assert_eq!(backfill_of(db.pool(), of_project).await, ended);
+
+    // Pointed at a live target it may run again, and that clears the reason.
+    let live = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("backfilled-again"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE evaluator_rules SET project_id=$2 WHERE id=$1")
+        .bind(of_project)
+        .bind(live.id.as_uuid())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    rules
+        .start_backfill(&scope, RuleId::from_uuid(of_project), from, to)
+        .await
+        .unwrap();
+    assert_eq!(
+        backfill_of(db.pool(), of_project).await,
+        ("running".to_owned(), false, None)
+    );
+
+    // A backfill that had finished its range keeps its plain ending.
+    let finished = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("backfilled-whole"))
+        .await
+        .unwrap();
+    let whole = rule(&db, &scope, Some(finished.id), None).await;
+    rules
+        .start_backfill(&scope, RuleId::from_uuid(whole), from, to)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE evaluator_rules SET backfill_status='done', backfill_finished_at=now() WHERE id=$1",
+    )
+    .bind(whole)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    assert!(
+        db.meta
+            .projects()
+            .delete(&scope, finished.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        backfill_of(db.pool(), whole).await,
+        ("done".to_owned(), true, None)
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn project_deletion_and_backfill_start_serialize_in_both_orders() {
+    let db = TestDb::new().await;
+    let scope = db.scope().await;
+    let first = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("delete-first"))
+        .await
+        .unwrap();
+    let rule_id = rule(&db, &scope, Some(first.id), None).await;
+    let mut deleting = db.pool().begin().await.unwrap();
+    sqlx::query("UPDATE projects SET deleted_at=clock_timestamp() WHERE id=$1")
+        .bind(first.id.as_uuid())
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let pool = db.pool().clone();
+    let mut start = tokio::spawn(async move {
+        sqlx::query(START_BACKFILL)
+            .bind(rule_id)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut start)
+            .await
+            .is_err()
+    );
+    deleting.commit().await.unwrap();
+    let refused = MetaError::from(start.await.unwrap().unwrap_err());
+    assert!(refused.violates(RULE_PROJECT_CONSTRAINT), "{refused}");
+
+    let second = db
+        .meta
+        .projects()
+        .create(&scope, NewProject::named("start-first"))
+        .await
+        .unwrap();
+    let rule_id = rule(&db, &scope, Some(second.id), None).await;
+    let mut starting = db.pool().begin().await.unwrap();
+    sqlx::query(START_BACKFILL)
+        .bind(rule_id)
+        .execute(&mut *starting)
+        .await
+        .unwrap();
+    let meta = db.meta.clone();
+    let mut deletion = tokio::spawn(async move { meta.projects().delete(&scope, second.id).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut deletion)
+            .await
+            .is_err()
+    );
+    starting.commit().await.unwrap();
+    assert!(deletion.await.unwrap().unwrap());
+    assert_eq!(
+        backfill_of(db.pool(), rule_id).await,
+        ("done".to_owned(), true, Some("target_deleted".to_owned()))
     );
     db.drop().await;
 }

@@ -51,6 +51,7 @@ fn backfill_json(backfill: &Backfill) -> Value {
         "jobs_enqueued": backfill.jobs_enqueued,
         "started_at": backfill.started_at,
         "finished_at": backfill.finished_at,
+        "stop_reason": backfill.stop_reason,
     })
 }
 
@@ -342,7 +343,8 @@ pub async fn backfill(
         .meta()
         .evaluator_rules()
         .start_backfill(tenant.scope(), id, body.start_time, end)
-        .await?
+        .await
+        .map_err(stored)?
         .ok_or_else(|| ApiError::not_found("rule"))?;
     tracing::info!(rule = %rule.id, "evaluator rule backfill started");
     Ok((StatusCode::ACCEPTED, Json(rule_json(&rule))).into_response())

@@ -246,15 +246,15 @@ criterion_ids = ["EVL-015", "EVL-023", "EVL-025"]
 controls = "Validate grace, bound backfill to 400 days with a 60-second future tolerance, default end=now and report watermark lag."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Caller sets backfill bounds/grace and can seed watermarks. Current 60-second future tolerance is recorded as implementation behavior, not a spec amendment."
 sites = [
-  { function = "rule_json", line = 69, code = "\"grace_seconds\": rule.grace_seconds," },
-  { function = "<module>", line = 106, code = "grace_seconds: u32," },
-  { function = "into_write", line = 126, code = "if self.grace_seconds > MAX_GRACE_SECONDS {" },
-  { function = "into_write", line = 127, code = "return Err(invalid(\"grace_seconds\", \"must be 0 to 3600\"));" },
-  { function = "into_write", line = 178, code = "grace_seconds: self.grace_seconds," },
-  { function = "backfill", line = 330, code = "let now = Timestamp::now();" },
-  { function = "backfill", line = 332, code = "if end > now {" },
-  { function = "backfill", line = 338, code = "if end.micros_since(body.start_time) > MAX_BACKFILL_DAYS * 86_400_000_000 {" },
-  { function = "stats", line = 363, code = "let lag_ms = Timestamp::now().micros_since(rule.fresh.received_at).max(0) / 1_000;" },
+  { function = "rule_json", line = 70, code = "\"grace_seconds\": rule.grace_seconds," },
+  { function = "<module>", line = 107, code = "grace_seconds: u32," },
+  { function = "into_write", line = 127, code = "if self.grace_seconds > MAX_GRACE_SECONDS {" },
+  { function = "into_write", line = 128, code = "return Err(invalid(\"grace_seconds\", \"must be 0 to 3600\"));" },
+  { function = "into_write", line = 179, code = "grace_seconds: self.grace_seconds," },
+  { function = "backfill", line = 331, code = "let now = Timestamp::now();" },
+  { function = "backfill", line = 333, code = "if end > now {" },
+  { function = "backfill", line = 339, code = "if end.micros_since(body.start_time) > MAX_BACKFILL_DAYS * 86_400_000_000 {" },
+  { function = "stats", line = 365, code = "let lag_ms = Timestamp::now().micros_since(rule.fresh.received_at).max(0) / 1_000;" },
 ]
 
 [[source]]
@@ -937,19 +937,19 @@ controls = "Initial/reset watermarks, backfill started/finished and last schedul
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
   { function = "<module>", line = 52, code = "pub grace_seconds: u32," },
-  { function = "<module>", line = 117, code = "pub grace_seconds: u32," },
-  { function = "<module>", line = 191, code = "grace_seconds: i32," },
-  { function = "<module>", line = 219, code = "filter, sampling_rate, grace_seconds, watermark, watermark_start_time, \\" },
-  { function = "try_from", line = 296, code = "grace_seconds: u32::try_from(row.grace_seconds).unwrap_or(0)," },
-  { function = "grace", line = 327, code = "i32::try_from(write.grace_seconds).unwrap_or(i32::MAX)" },
-  { function = "create", line = 377, code = "project_id, dataset_id, filter, sampling_rate, grace_seconds, watermark, \\" },
-  { function = "create", line = 381, code = "ELSE now() END AS at) s \\" },
-  { function = "replace", line = 477, code = "sampling_rate = $10, grace_seconds = $11, updated_at = now(), \\" },
-  { function = "replace", line = 492, code = "THEN 'epoch'::timestamptz ELSE now() END AS at \\" },
-  { function = "start_backfill", line = 558, code = "backfill_started_at = now(), backfill_finished_at = NULL \\" },
-  { function = "advance_backfill_with", line = 653, code = "backfill_finished_at = CASE WHEN $7 THEN now() ELSE NULL END, \\" },
-  { function = "record_tick", line = 679, code = "\"UPDATE evaluator_rules SET last_tick_at = now(), \\" },
-  { function = "record_tick", line = 681, code = "last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at ELSE now() END \\" },
+  { function = "<module>", line = 120, code = "pub grace_seconds: u32," },
+  { function = "<module>", line = 194, code = "grace_seconds: i32," },
+  { function = "<module>", line = 223, code = "filter, sampling_rate, grace_seconds, watermark, watermark_start_time, \\" },
+  { function = "try_from", line = 301, code = "grace_seconds: u32::try_from(row.grace_seconds).unwrap_or(0)," },
+  { function = "grace", line = 332, code = "i32::try_from(write.grace_seconds).unwrap_or(i32::MAX)" },
+  { function = "create", line = 382, code = "project_id, dataset_id, filter, sampling_rate, grace_seconds, watermark, \\" },
+  { function = "create", line = 386, code = "ELSE now() END AS at) s \\" },
+  { function = "replace", line = 482, code = "sampling_rate = $10, grace_seconds = $11, updated_at = now(), \\" },
+  { function = "replace", line = 497, code = "THEN 'epoch'::timestamptz ELSE now() END AS at \\" },
+  { function = "start_backfill", line = 566, code = "backfill_started_at = now(), backfill_finished_at = NULL \\" },
+  { function = "advance_backfill_with", line = 661, code = "backfill_finished_at = CASE WHEN $7 THEN now() ELSE NULL END, \\" },
+  { function = "record_tick", line = 687, code = "\"UPDATE evaluator_rules SET last_tick_at = now(), \\" },
+  { function = "record_tick", line = 689, code = "last_error_at = CASE WHEN $2::text IS NULL THEN last_error_at ELSE now() END \\" },
 ]
 
 [[source]]

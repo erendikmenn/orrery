@@ -424,6 +424,54 @@ async fn project_rule(f: &Fixture, router: &Router, project: &str, name: &str) -
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_rule_of_a_deleted_target_reports_its_stopped_backfill_and_refuses_another() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let target = run(&f, &router, "stopped-backfill").await;
+    let project = target["project_id"].as_str().unwrap().to_owned();
+    let (_, rule) = project_rule(&f, &router, &project, "stopped-backfill").await;
+    let uri = format!("/api/v1/evaluator-rules/{rule}");
+    let backfill = format!("{uri}/backfill");
+    let range = json!({"start_time": ago(600)});
+    let started = call(
+        &f,
+        &router,
+        Method::POST,
+        &backfill,
+        Some(&range),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(started["backfill"]["status"], "running");
+    assert_eq!(started["backfill"]["stop_reason"], Value::Null);
+    call(
+        &f,
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let read = call(&f, &router, Method::GET, &uri, None, StatusCode::OK).await;
+    assert_eq!(read["enabled"], false);
+    assert_eq!(read["backfill"]["status"], "done");
+    assert_eq!(read["backfill"]["stop_reason"], "target_deleted");
+    assert!(read["backfill"]["finished_at"].is_string());
+    call(
+        &f,
+        &router,
+        Method::POST,
+        &backfill,
+        Some(&range),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_leased_rule_job_files_its_feedback_once_after_its_project_is_deleted() {
     let f = Fixture::new().await;
     let router = f.router();
