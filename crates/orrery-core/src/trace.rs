@@ -784,4 +784,27 @@ mod tests {
             assert_eq!(run.total_cost, Usd::from_dollars(0.5));
         }
     }
+
+    #[test]
+    fn a_missing_parent_takes_its_earliest_child_and_smallest_project() {
+        let project = |n| ProjectId::from_uuid(Uuid::from_u128(n));
+        let mut late = row(5, Some(7), 50);
+        late.project_id = project(100);
+        let mut tied_high = row(6, Some(7), 20);
+        tied_high.project_id = project(300);
+        let mut tied_low = row(8, Some(7), 20);
+        tied_low.project_id = project(200);
+        let expected = tied_low.start_time;
+        // Rows reach the placeholder in hash order, which differs per build.
+        for _ in 0..64 {
+            let rows = vec![late.clone(), tied_high.clone(), tied_low.clone()];
+            let tree = build_trace_tree(trace(), rows, 3);
+            assert_eq!(
+                ids(&tree),
+                [(7, 0, true), (6, 1, false), (8, 1, false), (5, 1, false)]
+            );
+            assert_eq!(tree.runs[0].start_time, expected);
+            assert_eq!(tree.runs[0].project_id, project(200));
+        }
+    }
 }
