@@ -180,7 +180,8 @@ Code, comments, commit messages and repository docs are written in English.
   **real** ClickHouse and Postgres containers (`deploy/docker-compose.yml`),
   never mocks of those databases.
 - **Python:** pytest.
-- **UI:** vitest (Playwright later).
+- **UI:** vitest; `just ui-e2e` drives the built UI in headless Chromium
+  (playwright-core) against a real orrery.
 - **End-to-end:** drive real SDKs against a running orrery. Real LLM calls
   must use the shared Python/JS test provider chain: OpenAI (`OPENAI_API_KEY`,
   `https://api.openai.com/v1`, `gpt-4o-mini`), Anthropic (`ANTHROPIC_API_KEY`,
