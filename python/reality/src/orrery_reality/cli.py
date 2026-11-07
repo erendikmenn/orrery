@@ -18,6 +18,7 @@ from . import (
     stack,
     tally,
     transcript,
+    versus,
 )
 from . import report as comparison_report
 from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
@@ -79,6 +80,9 @@ def main() -> int:
     again.add_argument("--from", dest="source", required=True, help="the campaign to resend")
     again.add_argument("--tag", required=True, help="what the new evidence is filed under")
     again.add_argument("--scenarios", help="only these, for a trial under a tag of its own")
+    against = sub.add_parser("campaign-versus", help="a campaign against its replay, no stack")
+    against.add_argument("--from", dest="source", required=True)
+    against.add_argument("--tag", required=True)
     closing = sub.add_parser("campaign-finish", help="jobs, judges, replay and logs of a campaign")
     closing.add_argument("--tag", default="campaign")
     closing.add_argument(
@@ -114,6 +118,11 @@ def main() -> int:
         written = comparison_report.generate(args.tag)
         _print({key: written[key] for key in ("tag", "rows", "by_class", "unclassified")})
         return 1 if written["unclassified"] else 0
+    if args.command == "campaign-versus":
+        result = versus.compare(args.source, args.tag)
+        path = versus.write(result)
+        _print({"written": str(path), **result["totals"]})
+        return 1 if versus.UNEXPLAINED in result["totals"]["by_cause"] else 0
     budget = Budget()
     if args.command == "campaign-summary":
         _print(tally.summarize(args.tag, budget))

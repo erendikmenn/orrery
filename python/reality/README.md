@@ -176,6 +176,13 @@ removes its stack on exit. Stop it with `orrery-reality down`. Run all of it wit
 `ORRERY_REALITY_RELEASE=1`. A rerun skips what is done, and redoes a job whose workspace
 this stack does not have; `campaign-finish` goes on from its last stage the same way.
 
+`campaign-versus --from field --tag field-linux` then sets the two side by side, job by
+job and layer by layer, into `compare/<tag>/versus-<source>.json`. The real cases hold the
+same bytes, so each difference gets a cause from `versus.CAUSES`: a product fix, the
+replay itself, a field the product added, or something the source never measured. A
+difference no cause explains fails the command. A number that moved is held to the bytes:
+`numbers` counts how many of the new and of the old values the wire states.
+
 A judge is orrery's own `llm_judge` through the chat bridge, on a backfilled rule. Nobody
 judges its own work: Luna judges Haiku, Terra judges Luna, and Haiku judges Terra's first
 repeat while its run cap allows, then Luna. Its verdict is compared with what the sandbox

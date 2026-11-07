@@ -185,3 +185,34 @@ def test_the_page_follows_one_input_and_fails_on_an_unclassified_row(
     assert summary["rows"] > 0
     assert summary["unclassified"] == []
     assert sum(summary["by_class"].values()) == summary["rows"]
+
+
+def test_a_replay_says_first_that_no_model_ran() -> None:
+    index = {
+        "replay_of": "field",
+        "source_revisions": ["40a6dd0"],
+        "revision": "abc1234",
+        "judges": {"a": "b"},
+    }
+    note = report.replay_note(index)
+    assert "byte replay, not new model runs" in note
+    assert "still pending" in note
+    assert "40a6dd0" in note
+    assert "abc1234" in note
+    assert "b judged a" in note
+
+
+def test_a_campaign_that_ran_on_models_has_no_such_note() -> None:
+    assert report.replay_note({"revision": "abc1234"}) == ""
+
+
+def test_what_moved_is_shown_by_channel_and_cause() -> None:
+    assert report.versus_html(None) == ""
+    totals = {
+        "by_channel": {"real otel": {"cases": 3, "failing before": 2, "failing after": 0}},
+        "by_cause": {"product fix": 7},
+    }
+    page = report.versus_html({"source": "field", "cases_compared": 3, "totals": totals})
+    assert "What moved since field" in page
+    assert "real otel" in page
+    assert "product fix: 7 differences" in page

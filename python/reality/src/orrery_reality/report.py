@@ -296,6 +296,48 @@ def proof_html(proof: dict[str, Any] | None, verified: dict[str, Any] | None) ->
     )
 
 
+def replay_note(index: dict[str, Any]) -> str:
+    """A replay says so first: the runs are old, only the product is new."""
+    source = index.get("replay_of")
+    if not source:
+        return ""
+    judges = index.get("judges") or {}
+    judged = ", ".join(f"{judge} judged {worker}" for worker, judge in judges.items())
+    return (
+        f"<p class=finding><strong>This is a byte replay, not new model runs.</strong> Campaign "
+        f"<code>{e(source)}</code> was captured on another machine, at "
+        f"{e(', '.join(index['source_revisions']))}. Its recorded bytes were sent again into a "
+        f"new stack built from {e(index['revision'])}, so this page measures today's product on "
+        "real traffic, and says nothing new about the models. The live rerun on Linux is still "
+        f"pending. {e(judged)}{'.' if judged else ''}</p>"
+    )
+
+
+def versus_html(result: dict[str, Any] | None) -> str:
+    """What moved between a campaign and its replay, by cause."""
+    if result is None:
+        return ""
+    totals = result["totals"]
+    rows = "".join(
+        f"<tr><td>{e(key)}</td><td class=n>{number(value['cases'])}</td>"
+        f"<td class=n>{number(value['failing before'])}</td>"
+        f"<td class=n>{number(value['failing after'])}</td></tr>"
+        for key, value in totals["by_channel"].items()
+    )
+    causes = "".join(
+        f"<li>{e(cause)}: {number(count)} differences.</li>"
+        for cause, count in sorted(totals["by_cause"].items())
+    )
+    return (
+        f"<h2>What moved since {e(result['source'])}</h2>"
+        f"<p>{result['cases_compared']} cases exist on both sides. The real ones hold the same "
+        "bytes, so whatever moved there was not the model.</p>"
+        "<div class=wide><table><tr><th>Kind and channel</th><th class=n>Cases</th>"
+        f"<th class=n>Oracle failures before</th><th class=n>After</th></tr>{rows}</table></div>"
+        f"<ul>{causes}</ul>"
+    )
+
+
 def build(tag: str) -> dict[str, Any]:
     directory = matrix.COMPARE / tag
     cases = difference.load(directory)
@@ -316,6 +358,10 @@ def build(tag: str) -> dict[str, Any]:
         ),
         "proof": read_json(corpus.PROOFS / tag / "proof.json"),
         "verified": read_json(corpus.PROOFS / "verify.json"),
+        "versus": next(
+            (read_json(path) for path in sorted(directory.glob("versus-*.json"))),
+            None,
+        ),
     }
 
 
@@ -413,6 +459,8 @@ def page(data: dict[str, Any]) -> str:
         findings=grouped,
         matrix=layer_matrix(cases),
         proof=proof_html(data["proof"], data["verified"]),
+        replay_note=replay_note(index),
+        versus=versus_html(data["versus"]),
         limits=stopped + findings.LIMITS_HTML,
     )
 
@@ -420,6 +468,6 @@ def page(data: dict[str, Any]) -> str:
 def generate(tag: str) -> dict[str, Any]:
     data = build(tag)
     REPORT.write_text(page(data), encoding="utf-8")
-    summary = {key: value for key, value in data.items() if key != "cases"}
+    summary = {key: value for key, value in data.items() if key not in ("cases", "versus")}
     SUMMARY.write_text(json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8")
     return summary
