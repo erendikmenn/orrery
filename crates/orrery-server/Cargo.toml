@@ -52,6 +52,8 @@ rustix.workspace = true
 orrery-meta = { workspace = true, features = ["testing"] }
 orrery-queue = { workspace = true, features = ["testing"] }
 orrery-storage = { workspace = true, features = ["testing"] }
+# The kill-point tests hold row locks and read the state a crash left.
+sqlx.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 tower = { workspace = true, features = ["util"] }
