@@ -80,8 +80,8 @@ default, and **night**, its dark counterpart.
 | `panel` | Step detail, input fill | `#FBF9F4` | `#1F1E1A` |
 | `side` | Sidebar | `#EFEBE2` | `#141310` |
 | `ink` | Text | `#24211C` | `#ECE8DF` |
-| `muted` | Secondary text, labels, placeholders | `#6A645A` | `#A39C8F` |
-| `line` | The few borders | `#E3DED3` | `#2E2C27` |
+| `muted` | Secondary text, labels, placeholders, form control borders | `#6A645A` | `#A39C8F` |
+| `line` | The few separating lines | `#E3DED3` | `#2E2C27` |
 | `hover` | Hovered row or control | `#EDE8DD` | `#26241F` |
 | `sel` | Selected row, current nav item | `#E8E2D5` | `#2D2B25` |
 | `bar` | Waterfall bars, chart marks | `#9C9486` | `#77705F` |
@@ -112,9 +112,23 @@ both themes. That adds no colour and keeps the meaning. A unit test computes the
 ratio of every text and surface pair in both themes, and fails on any pair below 4.5
 other than this one.
 
-`bar` and `line` are below 3:1 on paper (`bar` on `bg` is 2.71, `line` on `bg` is
+**Form control borders.** The border of an input or select is what shows where the
+control is, so it needs 3:1 against the colours beside it (WCAG 2.1 success criterion
+1.4.11, non-text contrast): its own `panel` fill and the surface it sits on. It uses
+`muted`, an existing token, at these ratios from the same formula:
+
+| `muted` border on | `bg` | `panel` | `side` | `hover` | `sel` | `soft` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Paper | 5.29 | 5.57 | 4.93 | 4.80 | 4.54 | 4.91 |
+| Night | 6.52 | 6.12 | 6.82 | 5.69 | 5.20 | 5.37 |
+
+No other token passes in both themes: `line` is 1.04 to 1.33, and `bar` is 2.33 to 2.85
+on paper. The token test pins these ratios, and a scan of the source holds every
+border drawn all round, which only a control has, to `muted`.
+
+`bar` and `line` stay below 3:1 on paper (`bar` on `bg` is 2.71, `line` on `bg` is
 1.21). Nothing may depend on them alone: every bar has its duration as text beside
-it, and every input has a label.
+it, `line` only separates, and every input has a label.
 
 ### 2.4 Type
 
@@ -153,7 +167,7 @@ particular.
   Datasets, Experiments, Evaluators, Review queues, Settings.
 - **Page header.** Padding 12 px 20 px, gap 10 px, one bottom border in `line`:
   title, an optional attention word in accent, and a search input pushed right
-  (44 px tall, `flex: 0 1 280px`, minimum 180 px, `panel` fill, `line` border).
+  (44 px tall, `flex: 0 1 280px`, minimum 180 px, `panel` fill, `muted` border).
 - **Tables.** Grid rows, 44 px minimum, padding 0 12 px, gap 12 px, radius 6 px,
   hover on `hover`. Column heads 12 px `muted`, padding 8 px 12 px. Numbers right
   aligned in mono. The wrapper scrolls on its own, so a wide table never scrolls

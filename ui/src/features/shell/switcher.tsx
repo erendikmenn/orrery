@@ -40,7 +40,7 @@ function ProjectList({ workspaceId, onPicked }: { workspaceId: string; onPicked:
           type="search"
           value={text}
           onChange={(event) => setText(event.target.value)}
-          className="h-11 rounded-md border border-line bg-panel px-3 text-body text-ink"
+          className="h-11 rounded-md border border-muted bg-panel px-3 text-body text-ink"
         />
       </label>
       {projects.isError ? (

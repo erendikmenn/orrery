@@ -141,7 +141,7 @@ function SearchBox({
         placeholder="Search traces"
         value={text}
         onChange={(event) => setText(event.target.value)}
-        className="h-11 w-full rounded-md border border-line bg-panel px-3 text-ink"
+        className="h-11 w-full rounded-md border border-muted bg-panel px-3 text-ink"
       />
     </label>
   );

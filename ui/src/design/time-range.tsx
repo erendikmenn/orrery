@@ -41,7 +41,7 @@ function toLocalInput(timestamp: string | undefined): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-const FIELD = "h-11 rounded-md border border-line bg-panel px-2 text-body text-ink";
+const FIELD = "h-11 rounded-md border border-muted bg-panel px-2 text-body text-ink";
 
 function CustomRange({
   value,

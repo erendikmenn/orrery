@@ -78,7 +78,7 @@ export function SignInPage() {
             onChange={(event) => setKey(event.target.value)}
             aria-invalid={refused}
             aria-describedby={refused ? "sign-in-error" : undefined}
-            className="h-11 rounded-md border border-line bg-panel px-3 font-mono text-label text-ink"
+            className="h-11 rounded-md border border-muted bg-panel px-3 font-mono text-label text-ink"
           />
         </label>
         {refused ? (

@@ -55,6 +55,18 @@ const SURFACES = ["bg", "panel", "side", "hover", "sel", "soft"] as const;
 /** The one pair below 4.5:1, which docs/ui.md section 2.3 forbids components to use. */
 const FORBIDDEN = { theme: "paper", text: "accent", surface: "sel" } as const;
 
+/**
+ * A form control's border is non-text contrast: WCAG 1.4.11 asks 3:1 against what is
+ * beside it. `line` is 1.21 on paper's bg, so controls use `muted`. docs/ui.md section 2.3.
+ */
+const CONTROL_BORDER = "muted";
+
+/** The ratios of CONTROL_BORDER on each surface, in the order of SURFACES. */
+const CONTROL_BORDER_RATIOS: Record<Theme, number[]> = {
+  paper: [5.29, 5.57, 4.93, 4.8, 4.54, 4.91],
+  night: [6.52, 6.12, 6.82, 5.69, 5.2, 5.37],
+};
+
 /** The table of docs/ui.md section 2.3, in the order of SURFACES. */
 const RATIOS: Record<Theme, Record<(typeof TEXT)[number], number[]>> = {
   paper: {
@@ -142,6 +154,16 @@ describe.each(["paper", "night"] as const)("the %s theme", (theme) => {
     }
   });
 
+  it("gives a form control's border 3:1 on every surface, with the ratios of docs/ui.md", () => {
+    const measured = SURFACES.map((surface) =>
+      Number(contrast(colour(theme, CONTROL_BORDER), colour(theme, surface)).toFixed(2)),
+    );
+    expect(measured).toEqual(CONTROL_BORDER_RATIOS[theme]);
+    expect(Math.min(...measured)).toBeGreaterThanOrEqual(3);
+    // The control's own fill is one of them.
+    expect(contrast(colour(theme, CONTROL_BORDER), colour(theme, "panel"))).toBeGreaterThan(3);
+  });
+
   it("keeps the focus ring visible on every surface", () => {
     for (const surface of SURFACES) {
       expect(contrast(colour(theme, "accent"), colour(theme, surface))).toBeGreaterThanOrEqual(3);
@@ -188,6 +210,15 @@ describe("component code", () => {
     const surfaceAsText = /\b(?:text|placeholder)-(?:bg|panel|side|line|hover|sel|bar|soft)\b/;
     const offenders = checked.filter(([, source]) => surfaceAsText.test(source)).map(([p]) => p);
     expect(offenders).toEqual([]);
+  });
+
+  // Only a control has a border all round, and its colour must pass the 3:1 above.
+  it("draws a border all round only in the control border colour", () => {
+    const colours = checked.flatMap(([, source]) =>
+      [...source.matchAll(/\bborder (?:border-)?([a-z]+)\b/g)].map((match) => match[1]),
+    );
+    expect(colours.length).toBeGreaterThan(0);
+    expect([...new Set(colours)]).toEqual([CONTROL_BORDER]);
   });
 
   it("names no type size after a colour", () => {
