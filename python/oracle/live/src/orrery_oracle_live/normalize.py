@@ -31,6 +31,11 @@ from orrery_oracle.model.usage import langsmith_usage, otel_usage
 
 from .drivers import Operation, object_json
 
+# The mapping rules this model was read against, per protocol family. Any other version
+# stops at the archive boundary, so nobody runs the model on rules nobody read; README.md
+# says what each version changed and how the model answers it.
+REVIEWED_RULES = {"langsmith": 4, "otlp": 5}
+
 SCALARS = (
     "name",
     "run_type",
@@ -63,6 +68,10 @@ TIMES = (
     "last_heartbeat_at",
     "last_heartbeat_received_at",
 )
+
+
+def reviewed_rules(protocol: str) -> int:
+    return REVIEWED_RULES["otlp" if protocol.startswith("otlp") else "langsmith"]
 
 
 def iso(microseconds: int) -> str:
@@ -130,11 +139,11 @@ def normalize(
     *,
     error_encoding: Literal["json", "raw"] = "json",
 ) -> Prediction:
-    if envelope.mapping_rules != 1:
-        raise ValueError("unsupported mapping rules version; update the independent model")
     fields = op.fields
     values: dict[str, Json] = {}
     source: Literal["langsmith", "otlp"] = "langsmith" if op.kind != "span" else "otlp"
+    if envelope.mapping_rules != REVIEWED_RULES[source]:
+        raise ValueError("unsupported mapping rules version; update the independent model")
     if source == "langsmith":
         supported = {
             "id",
@@ -184,6 +193,8 @@ def normalize(
             raise ValueError("attributes must be an array")
         for item in attrs:
             entry = object_json(item)
+            if str(entry["key"]).startswith("ai."):
+                raise ValueError("outside declared OTLP attribute subset: rules v5 read ai.*")
             attr_value = object_json(entry["value"])
             if "stringValue" in attr_value:
                 attributes[str(entry["key"])] = attr_value["stringValue"]

@@ -45,6 +45,19 @@ Defaults follow the oracle's written gap policies. `--has-start all_starts`,
 `--missing-parent-time current_child`, and `--error-encoding raw` expose alternatives.
 Every report states the policy used. Changing policies is not a product fix.
 
+## Reviewed mapping rules
+
+Each protocol family counts its own versions, and `normalize.REVIEWED_RULES` names
+the one this model was read against: LangSmith 4, OTLP 5. A new version is refused
+until it has been read and added here; `capture-schema` is the same kind of review.
+
+| Version | What it changed (data-model) | Model |
+| --- | --- | --- |
+| 2 | Payload number tokens are preserved (ADR 0024) | Payloads are compared semantically under G2, and offloaded bytes exactly, so it predicts this unchanged |
+| 3 | Counts are finite mathematical integers: `3`, `3.0`, `3e0` (section 9) | `token_count` already reads these, and drops the rest |
+| 4 | Feedback rows are archived as `orrery-feedback` companions, with `feedback_materialized` on the original | The archive reader accepts the marker; the traffic sends no feedback |
+| 5 | OTLP `ai.*` attributes are read, ranked last (section 4.1) | Not modelled: `normalize` refuses such a span, and the traffic sends none |
+
 Verification for this nested workspace (in addition to the root `just check`):
 
 ```
@@ -56,8 +69,8 @@ uv run --project python/oracle/live pytest python/oracle/live/tests
 
 `provenance.json` records the git revision and SHA-256 of the independent model,
 live adapter, SQL, schema pin, lockfile and written contracts. It is captured before
-sending campaign operations. Mapping-rule versions other than v1 stop comparison
-at the archive boundary. A supplemental server may be selected with `--endpoint`;
+sending campaign operations. Mapping-rule versions other than the reviewed ones
+below stop comparison at the archive boundary. A supplemental server may be selected with `--endpoint`;
 only loopback HTTP endpoints in the lane's port range are accepted. This permits separate
 per-process metric measurements while using disjoint workspaces in the same owned
 compose project. It never selects the shared default-port instance.

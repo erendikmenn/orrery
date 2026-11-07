@@ -43,6 +43,7 @@ _REQUIRED = {
     "mapping_rules",
 }
 _OPTIONAL = {"content_type", "content_encoding", "project_hint", "rejected_feedback"}
+_FLAGS = {"feedback_materialized"}
 _KEY = re.compile(
     r"archive/v1/([^/]+)/([0-9]{4}/[0-9]{2}/[0-9]{2}/[0-9]{2})/"
     r"([a-z0-9-]{1,63})-([0-9a-f-]{36})\.seg\.zst\Z"
@@ -96,6 +97,7 @@ class ArchiveRecord:
     content_encoding: str | None = None
     project_hint: str | None = None
     rejected_feedback: frozenset[int] = frozenset()
+    feedback_materialized: bool = False
 
 
 def parse_envelope(value: Json, body: bytes) -> ArchiveRecord:
@@ -105,7 +107,7 @@ def parse_envelope(value: Json, body: bytes) -> ArchiveRecord:
     """
     if not isinstance(value, dict) or not value.keys() >= _REQUIRED:
         raise ValueError("incomplete archive envelope")
-    if value.keys() - (_REQUIRED | _OPTIONAL):
+    if value.keys() - (_REQUIRED | _OPTIONAL | _FLAGS):
         raise ValueError("unknown archive envelope keys")
     if _integer(value["v"], "v") != 1:
         raise ValueError("unsupported archive version")
@@ -124,6 +126,9 @@ def parse_envelope(value: Json, body: bytes) -> ArchiveRecord:
         _integer(value["mapping_rules"], "mapping_rules"),
     )
     optional = {key: _text(value[key], key) if key in value else None for key in _OPTIONAL}
+    materialized = value.get("feedback_materialized", False)
+    if not isinstance(materialized, bool):
+        raise ValueError("archive feedback_materialized must be a boolean")
     return ArchiveRecord(
         envelope,
         protocol,
@@ -133,6 +138,7 @@ def parse_envelope(value: Json, body: bytes) -> ArchiveRecord:
         optional["content_encoding"],
         optional["project_hint"],
         rejected_positions(optional["rejected_feedback"] or ""),
+        materialized,
     )
 
 
