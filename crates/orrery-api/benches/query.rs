@@ -448,6 +448,11 @@ fn main() {
         let first: Value = serde_json::from_slice(&first).unwrap();
         let mut next_traces = traces.clone();
         next_traces["cursor"] = first["next_cursor"].clone();
+        let threads_uri = format!("{base}/api/v1/projects/{project}/threads/query");
+        let newest = json!({"time_range": day, "limit": 1});
+        let (_, listed) = call(&client, Method::POST, &threads_uri, &key, Some(&newest)).await;
+        let listed: Value = serde_json::from_slice(&listed).unwrap();
+        let thread = listed["items"][0]["thread_id"].as_str().unwrap().to_owned();
         let probes = vec![
             Probe::post(
                 "Traces query: last 24 h, newest 50",
@@ -538,8 +543,12 @@ fn main() {
             Probe::get("Project stats: 7 days in 1 h buckets", stats_uri),
             Probe::post(
                 "Threads: last 24 h, most recent 50",
-                format!("{base}/api/v1/projects/{project}/threads/query"),
+                threads_uri.clone(),
                 json!({"time_range": day}),
+            ),
+            Probe::get(
+                "Thread detail: the most recent thread",
+                format!("{base}/api/v1/projects/{project}/threads/{thread}"),
             ),
             Probe::get("Projects list (with last run start)", format!("{base}/api/v1/projects")),
             Probe::post(
