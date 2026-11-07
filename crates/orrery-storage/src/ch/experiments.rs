@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::feedback::{NIL_PROJECT, NO_TIME, TABLE, add_stats, stats_sql};
 use super::read_rows::parse_status;
-use super::sql::{MODEL_TOKEN_SUMS, Params, Value};
+use super::sql::{MODEL_TOKEN_SUMS, Params, RUN_ID_KEY, Value};
 use super::{ClickHouseStorage, classify, cursor};
 use crate::error::StorageError;
 use crate::storage::MAX_TRACE_LOOKUP;
@@ -453,13 +453,13 @@ impl ClickHouseStorage {
         let sql = format!(
             "SELECT toString(example_id) AS example, toString(e.1) AS project, \
                arrayMap(r -> toUnixTimestamp64Micro(r.1), e.2) AS starts, \
-               arrayMap(r -> toString(r.2), e.2) AS runs, \
+               arrayMap(r -> UUIDNumToString(r.2), e.2) AS runs, \
                arrayMap(r -> toString(r.3), e.2) AS traces \
              FROM ( \
                SELECT example_id, groupArray((project_id, runs)) AS experiments \
                FROM ( \
                  SELECT assumeNotNull(reference_example_id) AS example_id, project_id, \
-                   groupArraySorted({MAX_RUNS_PER_EXAMPLE})((start_time, run_id, trace_id)) AS runs \
+                   groupArraySorted({MAX_RUNS_PER_EXAMPLE})((start_time, {RUN_ID_KEY}, trace_id)) AS runs \
                  FROM {source} \
                  WHERE is_root = 1 AND isNotNull(reference_example_id){after} \
                  GROUP BY example_id, project_id) \

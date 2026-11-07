@@ -26,7 +26,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::runs::unique;
-use super::sql::token_sum;
+use super::sql::{RUN_ID_KEY, token_sum};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 
@@ -325,7 +325,7 @@ impl ClickHouseStorage {
             "SELECT trace_id, run_id, parent_run_id, dotted_order, run_type, prompt_tokens, \
                completion_tokens, total_tokens, prompt_cost, completion_cost, total_cost \
              FROM ({own}) \
-             ORDER BY trace_id, run_id \
+             ORDER BY trace_id, {RUN_ID_KEY} \
              LIMIT {MAX_ROLLUP_RUNS_PER_TRACE} BY trace_id",
             own = own_usage("{traces:Array(UUID)}"),
         );

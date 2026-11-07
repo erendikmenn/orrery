@@ -3,7 +3,7 @@
   "runners": {
     "cargo": {
       "command": "cargo test --workspace --locked -- --list",
-      "count": 1034
+      "count": 1044
     },
     "node": {
       "command": "node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --test --test-name-pattern='^$' --test-reporter=tap js/e2e/tests/*.test.mjs",

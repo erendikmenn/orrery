@@ -1221,7 +1221,8 @@ fields (a run whose end arrived before its start; every OTLP run stores no
   comparison is met by some entry of the key. Literal values are never
   repeated in errors.
 - **Order and pages.** By start time, newest first (`order: "asc"` for the
-  reverse), `cursors.next` until `null`. `limit` is the page size, at most
+  reverse), ties by run id in the same direction
+  ([data model 6](data-model.md#6-dotted_order)), `cursors.next` until `null`. `limit` is the page size, at most
   100 (the default): a larger one, or 0, gives pages of 100. Both SDKs send
   the caller's own limit unchanged (`client.py › list_runs` puts
   `limit=500` in the body; JS `listRuns` likewise) and stop iterating at it

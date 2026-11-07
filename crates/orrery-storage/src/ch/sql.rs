@@ -38,6 +38,17 @@ pub(crate) const MODEL_TOKEN_SUMS: &str = concat!(
     " AS total_tokens"
 );
 
+/// `run_id` as a sort key: its 16 bytes in RFC 9562 order, the order of the
+/// canonical string and of [`orrery_core::ids::RunId`]. ClickHouse compares a
+/// `UUID` by its 64-bit halves, the second first, so a bare `run_id` in an
+/// `ORDER BY`, a tuple comparison or an `argMin` gives an order no other
+/// engine and no reader of the ids would (`docs/contracts/data-model.md`
+/// section 6).
+pub(crate) const RUN_ID_KEY: &str = "UUIDToNum(run_id)";
+
+/// `trace_id` as a sort key, as [`RUN_ID_KEY`].
+pub(crate) const TRACE_ID_KEY: &str = "UUIDToNum(trace_id)";
+
 /// A parameter value.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]

@@ -555,7 +555,25 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
   in latency/billing observations. The real parent replaces the placeholder.
   LangSmith-compatible reads never return it, `name` or
   `run_type` as `null` ([langsmith-compat.md 9](langsmith-compat.md#9-reading-runs-p1)).
-- Sibling order everywhere: `(start_time, run_id)`.
+- Run order everywhere: `(start_time, run_id)`, for the siblings of a trace
+  and for every tie of a read that orders runs. `run_id` compares as its 16
+  bytes in RFC 9562 order, the order of the canonical string and of `RunId`.
+  ClickHouse compares a `UUID` by its 64-bit halves, the second half first,
+  so its SQL compares `UUIDToNum(run_id)` wherever an order is decided
+  (`ORDER BY`, a tuple comparison, `argMin`); another engine must compare
+  bytes. Runs that tie are real: an agent's model call and the tool it asked
+  for can start in one microsecond.
+- That order decides the runs queries and their pages under every sort, the
+  trace tree and which runs a capped trace keeps (and, by trace id, which
+  traces a capped lookup of several keeps), a thread's turns and which are its
+  first and last, the runs of a comparison and which of them its cap keeps,
+  which runs the subtree rollups of a huge trace read, and the ties of
+  changed runs after their receive time (tested in
+  `crates/orrery-storage/tests/run_order.rs`).
+- A cursor is a place in one order, so a walk ends in the order it began in.
+  Cursors of the kinds `runs1` and `turns1` were issued in ClickHouse's own
+  order, and are honored in it to the end of their walk: a backfill keeps its
+  cursor in Postgres across a restart. New walks use `runs2` and `turns2`.
 
 ## 7. Threads
 
