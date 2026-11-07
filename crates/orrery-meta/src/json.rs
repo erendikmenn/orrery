@@ -9,8 +9,8 @@
 //! `jsonb` numbers are Postgres `numeric`: exponents are expanded to digits,
 //! so a token of a few bytes can become megabytes in every read, and it
 //! rejects others outright. These columns hold structural JSON (ADR 0024),
-//! so numbers bound for them are binary64, as they were before payloads kept
-//! their tokens; [`jsonb_value`] and [`jsonb_object`] refuse the others.
+//! so numbers bound for them are integers or their nearest binary64 value;
+//! [`jsonb_value`] and [`jsonb_object`] refuse the others.
 
 use serde_json::{Map, Value};
 

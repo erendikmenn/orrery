@@ -418,6 +418,116 @@ async fn stored_metadata_stays_bounded_by_what_was_sent() {
     f.drop().await;
 }
 
+/// The URL-encoded metadata filter `{"x":<number>}`.
+fn metadata_query(number: &str) -> String {
+    format!("metadata=%7B%22x%22%3A{number}%7D")
+}
+
+/// This pins the routes and real `@>` semantics. Any orrery-api test build has
+/// `float_roundtrip`, so the conversion itself is pinned in orrery-core, by
+/// `binary64_numbers_are_the_nearest_value_of_the_token` run alone.
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn jsonb_holds_the_nearest_value_and_a_filter_can_miss_an_older_row() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let dataset = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/datasets",
+            Some(&f.key),
+            Some(&json!({"name": "numbers-nearest"})),
+        ),
+    )
+    .await;
+    assert_eq!(dataset.status, StatusCode::OK, "{}", dataset.body);
+    let dataset_id = dataset.body["id"].as_str().unwrap().to_owned();
+    let example = |number: &str| {
+        let metadata = orrery_core::json::parse(&format!(r#"{{"x":{number}}}"#)).unwrap();
+        json!({"dataset_id": dataset_id, "inputs": {"q": 1}, "metadata": metadata})
+    };
+    // Every written row takes the nearest value, on the example route too.
+    // jsonb spells it as numeric does, so the value is what reads back.
+    let mut ids = Vec::new();
+    for (number, stored) in [
+        ("0.018424799999999998", 0.018_424_799_999_999_998),
+        ("9007199254740993.0", 9_007_199_254_740_992.0),
+        ("1.7976931348623158e308", f64::MAX),
+    ] {
+        let body = example(number);
+        let created = send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/examples",
+                Some(&f.key),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::OK, "{number}: {}", created.body);
+        assert_eq!(
+            created.body["metadata"]["x"].as_f64(),
+            Some(stored),
+            "{number}"
+        );
+        ids.push(created.body["id"].as_str().unwrap().to_owned());
+    }
+
+    // A row the earlier conversion wrote, holding the neighbouring value:
+    // nothing migrates it.
+    let old = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/examples",
+            Some(&f.key),
+            Some(&example("0.018424799999999998")),
+        ),
+    )
+    .await;
+    assert_eq!(old.status, StatusCode::OK, "{}", old.body);
+    let old_id = old.body["id"].as_str().unwrap().to_owned();
+    let updated = sqlx::query(
+        "UPDATE example_revisions SET metadata = '{\"x\":0.0184248}'::jsonb WHERE example_id = $1",
+    )
+    .bind(old_id.parse::<uuid::Uuid>().unwrap())
+    .execute(f.pg.meta.pool())
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+
+    let listed = |number: &str| {
+        request(
+            Method::GET,
+            &format!(
+                "/langsmith/examples?dataset={dataset_id}&{}",
+                metadata_query(number)
+            ),
+            Some(&f.key),
+            None,
+        )
+    };
+    let matched = |answer: &support::Answer| -> Vec<String> {
+        let rows = answer.body.as_array().unwrap();
+        rows.iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Both spellings of one value find the row of that value, not the old row.
+    for number in ["0.018424799999999998", "1.8424799999999998e-2"] {
+        let found = send(&router, listed(number)).await;
+        assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+        assert_eq!(matched(&found), vec![ids[0].clone()], "{number}");
+    }
+    let found = send(&router, listed("0.0184248")).await;
+    assert_eq!(matched(&found), vec![old_id], "the older row's own value");
+    let found = send(&router, listed("9007199254740993.0")).await;
+    assert_eq!(matched(&found), vec![ids[1].clone()]);
+    f.drop().await;
+}
+
 /// A JSON request with `body` as its exact bytes.
 fn raw(method: Method, path: &str, key: &str, body: String) -> Request<Body> {
     Request::builder()

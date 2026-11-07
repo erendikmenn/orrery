@@ -218,12 +218,16 @@ queries), **D** = `trace_runs` (trace and run detail).
   extreme exponents and integers beyond UInt64 retain their spelling. NaN and
   Infinity tokens are rejected. This is structural canonicalization, not
   numeric equivalence. Schema-typed timestamps, counts, prices and OTLP numeric
-  attributes retain their own conversion rules. Postgres jsonb metadata is
-  structural JSON, not a lexical payload store: its numbers are integers or
-  binary64 floats (`1e-200000` reads back `0.0`, integers past UInt64 are
-  rounded), and a number outside binary64 such as `1e400` refuses the write
-  or filter, naming the field. Postgres `numeric` would expand it to digits or
-  reject it. See [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
+  attributes retain their own conversion rules.
+- Postgres jsonb metadata is structural JSON, not a lexical payload store. An
+  integer that fits UInt64 or Int64 stays an integer, except `-0`. Every other
+  number becomes the nearest binary64 value (`1e-200000` reads back `0.0`,
+  integers past UInt64 are rounded), and a number whose nearest value is not
+  finite, such as `1e400`, refuses the write or filter, naming the field.
+  Filters convert their numbers the same way, so a filter can miss a row
+  written by the earlier conversion, which may hold a neighbouring value.
+  Postgres `numeric` would expand exponents to digits or reject them. See
+  [ADR 0024](../adr/0024-lossless-json-number-tokens.md).
 - In the source lists above, "first present" and "the first of" pass over a
   source whose value is `null` or an empty string: it counts as absent.
 - The raw OTel attribute map is always kept in `attributes`, whatever the

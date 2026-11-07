@@ -98,15 +98,15 @@ pub fn parse_with(text: &str, policy: NumberPolicy) -> Result<Value, ParseError>
     parser::Parser::new(text, policy).document()
 }
 
-/// `value` with every number as an integer or binary64 float, the way a
-/// parse with [`NumberPolicy::Legacy`] reads it: for stores that hold
-/// structural JSON, not lexical payloads (ADR 0024). `None` when a number
-/// does not fit binary64 (`1e400`). What comes back is short whatever the
-/// source token: `1e-200000` becomes `0.0`, so a store that expands exponents
-/// (Postgres `numeric`) cannot turn a few bytes into megabytes.
+/// `value` with every number as an integer or its nearest binary64 float: for
+/// stores that hold structural JSON, not lexical payloads (ADR 0024).
+/// `None` when the nearest value of a number is not finite (`1e400`).
+/// What comes back is short whatever the source token: `1e-200000` becomes
+/// `0.0`, so a store that expands exponents (Postgres `numeric`) cannot turn
+/// a few bytes into megabytes.
 pub fn binary64_numbers(value: Value) -> Option<Value> {
     Some(match value {
-        Value::Number(number) => parse_with(number.as_str(), NumberPolicy::Legacy).ok()?,
+        Value::Number(number) => Value::Number(structural_number(&number)?),
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
@@ -120,6 +120,21 @@ pub fn binary64_numbers(value: Value) -> Option<Value> {
         ),
         other => other,
     })
+}
+
+/// An integer that fits `UInt64` or `Int64`, except `-0`, else the nearest
+/// binary64 value. Not [`NumberPolicy::Legacy`]: that conversion is what
+/// mapping-1 replay must reproduce, and it is not correctly rounded.
+fn structural_number(number: &serde_json::Number) -> Option<serde_json::Number> {
+    if number.as_str() != "-0" {
+        if let Some(integer) = number.as_u64() {
+            return Some(integer.into());
+        }
+        if let Some(integer) = number.as_i64() {
+            return Some(integer.into());
+        }
+    }
+    serde_json::Number::from_f64(number.as_f64()?)
 }
 
 /// A schema-typed object payload, decoded from its original token stream.
@@ -370,6 +385,37 @@ mod tests {
             r#"{"a":[1000.0,0.0],"b":-0.0,"c":1.8446744073709552e+19,"d":7}"#
         );
         for out_of_range in ["1e400", "-1e400", "1e999999", r#"[{"x":[1e309]}]"#] {
+            assert_eq!(binary64_numbers(parse(out_of_range).unwrap()), None);
+        }
+    }
+
+    /// The first vectors tell this rule from Legacy only in a build without
+    /// `float_roundtrip`: the crate-alone step of `scripts/check.sh`.
+    #[test]
+    fn binary64_numbers_are_the_nearest_value_of_the_token() {
+        for (token, stored) in [
+            ("0.018424799999999998", "0.018424799999999998"),
+            ("9007199254740993", "9007199254740993"),
+            ("9007199254740993.0", "9007199254740992.0"),
+            ("1.7976931348623158e308", "1.7976931348623157e+308"),
+            ("179769313486231570000e288", "1.7976931348623157e+308"),
+            ("2.4703282292062328e-324", "5e-324"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("-9223372036854775808", "-9223372036854775808"),
+            ("-9223372036854775809", "-9.223372036854776e+18"),
+            ("-0", "-0.0"),
+            ("-0e0", "-0.0"),
+            ("-0.0", "-0.0"),
+            ("1E+003", "1000.0"),
+        ] {
+            let number = parse(token).unwrap();
+            assert_eq!(
+                binary64_numbers(number).unwrap().to_string(),
+                stored,
+                "{token}"
+            );
+        }
+        for out_of_range in ["1e400", "1e309", "1.7976931348623159e308"] {
             assert_eq!(binary64_numbers(parse(out_of_range).unwrap()), None);
         }
     }
