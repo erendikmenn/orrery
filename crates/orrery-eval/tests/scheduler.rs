@@ -796,16 +796,20 @@ async fn a_backfill_steps_past_an_experiment_deleted_under_it() {
     let past = Timestamp::now().saturating_add_micros(-3_600_000_000);
     let mut events = Vec::new();
     let mut runs = Vec::new();
-    for experiment in &experiments {
+    // Each experiment's runs start before the one's before it, so a cursor
+    // carried past a deleted experiment would skip all of the next one's.
+    for (index, experiment) in experiments.iter().rev().enumerate() {
         let mut of_experiment = HashSet::new();
+        let first = past.saturating_add_micros(i64::try_from(index).unwrap() * 10_000_000);
         for i in 0..2 {
-            let (run, mut event) = ended(f.scope, experiment.id, past.saturating_add_micros(i));
+            let (run, mut event) = ended(f.scope, experiment.id, first.saturating_add_micros(i));
             event.fields.reference_example_id = Some(ExampleId::new_v7());
             of_experiment.insert(run);
             events.push(event);
         }
         runs.push(of_experiment);
     }
+    runs.reverse();
     f.write(events).await;
     let rule = f.rule(RuleTarget::Dataset(dataset.id), 0, 1.0).await;
     f.meta()
