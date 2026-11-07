@@ -6,6 +6,7 @@ was opened, and no product code was changed. Lower-layer discrepancies are
 retained even when public reads happen to agree. P3, G5 and G6 came later: the model of
 mapping rules 5 and of feedback companions was written from the contract first, and
 the product source was opened afterwards, to place mutants and to describe these three.
+P4 came from a review that read the product's arithmetic and sent the value it gets wrong.
 
 ## Product divergences
 
@@ -59,6 +60,26 @@ uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live
 
 Open. Fixing it changes what a span maps to, so it needs the rules version the
 coordinator is settling.
+
+### P4 — A first chunk of whole milliseconds lands a microsecond early
+
+Data-model 4.1 sets `first_token_time` to the start plus
+`gen_ai.response.time_to_first_chunk` seconds, else plus `ai.response.msToFirstChunk`
+milliseconds. The product turns milliseconds into seconds in a double, multiplies back
+by 10^6 and truncates, so a whole number of microseconds that binary cannot hold exactly
+lands one short: 1001 ms gives 1,000,999 µs and 4.1 ms gives 4,099 µs; of the integers 1
+to 4999 ms, 95 do. Seconds truncate the same way: 1.001 s gives 1,000,999 µs. Every layer
+that reads `first_token_time` differs by one microsecond, and `first_token_p50_ms` reads
+1000.999 for 1001 in project and bucket totals.
+
+```sh
+uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/first-chunk-truncated.json --strict
+```
+
+Open. The traffic sends 1001, 4.1 and 1.001 s, so the lockstep reports this until it is
+fixed. Fixing it changes stored values, so it needs the rules version the coordinator is
+settling. Sub-microsecond values stay out of the traffic: the contract gives no rounding
+below a microsecond.
 
 ## Contract gaps exposed by live comparisons
 

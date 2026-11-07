@@ -1,6 +1,7 @@
 """The plans draw every source and render to attributes the model can read."""
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
@@ -20,6 +21,7 @@ from orrery_oracle.model.ids import uuid7
 
 SESSION = "00000000-0000-4000-8000-000000000001"
 REPRO = Path(__file__).parents[1] / "repros/rules-5-mapping.json"
+TRUNCATED = Path(__file__).parents[1] / "repros/first-chunk-truncated.json"
 
 
 def request(plan, *, protobuf):
@@ -287,3 +289,45 @@ def test_the_traffic_reaches_the_edges_the_unit_tests_name():
     assert row["run_type"] == "embedding"
     assert (row["inputs"], row["outputs"]) == ('{"text":"plain"}', '{"text":"plain"}')
     assert row["thread_id"] == "limit-scope".ljust(1024, "t")
+
+
+def truncated_us(seconds):
+    """Seconds held in a double, multiplied back to microseconds and truncated."""
+    return int(seconds * 1e6)
+
+
+def test_the_traffic_sends_first_chunks_that_truncating_a_double_gets_wrong():
+    """P4: the contract's start plus that many milliseconds or seconds, whole microseconds."""
+    exact = {value: int(Decimal(str(value)) * 1000) for value in (1001, 4.1)}
+    milliseconds = [value for value in ai_traffic.FIRST_CHUNK_VALUES if value is not None]
+    wrong = {
+        value
+        for value in milliseconds
+        if truncated_us(float(value) / 1e3) != int(Decimal(str(value)) * 1000)
+    }
+    assert wrong == set(exact)
+    seconds = [
+        value
+        for name in ("first-chunk", "late-first-chunk")
+        for key, value in ai_traffic.ABOVE[name]("t", "s")
+    ]
+    assert any(truncated_us(value) != int(Decimal(str(value)) * 1_000_000) for value in seconds)
+    for value, offset in exact.items():
+        plan = {
+            **ai_traffic.EMPTY_PLAN,
+            "operation": "ai.streamText.doStream",
+            "first_chunk": value,
+        }
+        (op,) = request(plan, protobuf=True).operations()
+        env = Envelope(uuid7(1000, 1), 1_000_000, UUID(SESSION), 20, 1, mapping_rules=5)
+        assert normalize(op, env, 0).row()["first_token_time"] == 1_000_000 + offset
+
+
+def test_the_first_chunk_repro_sends_both_units():
+    plan = loads(TRUNCATED.read_text())
+    sent = set()
+    for action_entry in plan:
+        entry = action_entry["ai"]
+        assert ai_traffic.settled(entry) == entry
+        sent.update(ai_traffic.coverage(entry))
+    assert {"ai-first_chunk", "ai-above-late-first-chunk"} <= sent

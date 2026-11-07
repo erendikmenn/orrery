@@ -76,7 +76,9 @@ The contract leaves these open, and the traffic stays off them:
 - Whether the items of an array attribute are JSON text. The SDK sends `ai.values` that
   way, so the traffic sends items that are not JSON, which both readings agree on.
 - How a first chunk rounds below a microsecond. The SDK's doubles reach that far, so
-  `span_mapping` refuses them and the traffic sends whole microseconds.
+  `span_mapping` refuses them and the traffic sends whole microseconds. These include
+  1001 ms, 4.1 ms and 1.001 s, which a double holding seconds cannot represent exactly;
+  the product truncates them a microsecond short ([P4](FINDINGS.md)).
 
 The audit compares every column data-model 10 defines for run feedback, in the archived
 record and in the stored row, which adds `is_deleted`. The feedback machine's creates send

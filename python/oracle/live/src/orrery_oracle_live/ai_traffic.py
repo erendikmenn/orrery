@@ -49,8 +49,10 @@ METADATA_KEYS = (
 )
 METADATA_FORMS = ("text", "number", "flag", "list", "empty", "long", "limit")
 TOKEN_VALUES: tuple[Json, ...] = (None, 3, 3.0, -1, 2.5)
-# Whole microseconds in binary: the contract gives no rounding below one.
-FIRST_CHUNK_VALUES: tuple[Json, ...] = (None, 0, 3, 12.5, 0.25)
+# Whole microseconds: the contract gives no rounding below one. 1001 and 4.1 are whole
+# microseconds that a double holding seconds cannot: a product that multiplies seconds
+# back to microseconds and truncates lands one short (P4 in FINDINGS.md).
+FIRST_CHUNK_VALUES: tuple[Json, ...] = (None, 0, 3, 12.5, 0.25, 1001, 4.1)
 # Names the contract does not read: they may only reach the raw attributes.
 UNNAMED: tuple[tuple[str, Json], ...] = (
     ("ai.usage.inputTokens", 9),
@@ -118,6 +120,7 @@ ABOVE: dict[str, Callable[[str, str], list[tuple[str, Json]]]] = {
     "openinference-tokens": lambda _, __: [("llm.token_count.prompt", 14)],
     "output-tokens": lambda _, __: [("gen_ai.usage.output_tokens", 2)],
     "first-chunk": lambda _, __: [("gen_ai.response.time_to_first_chunk", 0.5)],
+    "late-first-chunk": lambda _, __: [("gen_ai.response.time_to_first_chunk", 1.001)],
     "session": lambda _, scope: [("session.id", "session-" + scope)],
     "conversation": lambda _, scope: [("gen_ai.conversation.id", "conversation-" + scope)],
 }
