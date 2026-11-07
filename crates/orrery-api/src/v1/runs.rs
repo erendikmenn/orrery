@@ -82,7 +82,7 @@ fn payload_json(payload: &Payload) -> Value {
 
 /// A stored JSON object (`usage_details`, `attributes`), or `null`.
 fn object_or_null(text: Option<&str>) -> Value {
-    text.and_then(|text| serde_json::from_str::<Value>(text).ok())
+    text.and_then(|text| orrery_core::json::parse(text).ok())
         .filter(Value::is_object)
         .unwrap_or(Value::Null)
 }
@@ -117,7 +117,7 @@ pub fn detail_json(detail: &RunDetail) -> Result<Value, ApiError> {
     let links = detail
         .links
         .as_deref()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|text| orrery_core::json::parse(text).ok())
         .filter(Value::is_array)
         .unwrap_or_else(|| Value::Array(Vec::new()));
     run.insert("links".to_owned(), links);

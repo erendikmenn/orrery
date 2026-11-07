@@ -217,8 +217,15 @@ queries), **D** = `trace_runs` (trace and run detail).
   winning. Valid JSON number tokens are preserved exactly: `-0`, `1.0`, `1E+0`,
   extreme exponents and integers beyond UInt64 retain their spelling. NaN and
   Infinity tokens are rejected. This is structural canonicalization, not
-  numeric equivalence. Schema-typed timestamps, counts, prices and OTLP numeric
-  attributes retain their own conversion rules.
+  numeric equivalence.
+- Customer JSON held as text keeps its tokens on every read: the payload
+  fields, `usage_details`, `attributes` and `links`, example `inputs` and
+  `outputs`, and feedback `value`, `correction`, `extra` and `source_metadata`.
+  A new column that holds customer JSON as text follows this rule. A number
+  read into a schema-typed field follows that field's rule instead: timestamps,
+  token counts, the Decimal cost columns ([section 9](#9-tokens-and-cost)),
+  model prices and configuration stored as text. Its JSON spelling is not
+  contractual. OTLP numeric attributes retain their own conversion rules.
 - Postgres jsonb metadata is structural JSON, not a lexical payload store. An
   integer that fits UInt64 or Int64 stays an integer, except `-0`. Every other
   number becomes the nearest binary64 value (`1e-200000` reads back `0.0`,

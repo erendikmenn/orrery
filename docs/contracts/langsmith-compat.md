@@ -1263,7 +1263,8 @@ fields (a run whose end arrived before its start; every OTLP run stores no
 `GET /runs/{run_id}` also returns `parent_run_ids` (the ancestors named by
 `dotted_order`, root first), token and cost details from the run's
 `usage_metadata` (`prompt_token_details` from `input_token_details`,
-integers only; `completion_token_details`, `prompt_cost_details`,
+integers only (a stored count such as `3.0` or `1E+003` reads as the integer
+`3` or `1000`); `completion_token_details`, `prompt_cost_details`,
 `completion_cost_details` likewise), `app_path: null` (orrery's UI routes
 are not LangSmith's), and `s3_urls` only from processes that hold
 `ORRERY_URL_SIGNING_KEY` (empty otherwise). The `/langsmith/runs` prefix,
