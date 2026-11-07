@@ -1,8 +1,9 @@
+import socket
 from typing import Any
 
 import pytest
 
-from security.preflight import validate
+from security.preflight import refuse_occupied, validate
 
 ENV = {
     "COMPOSE_PROJECT_NAME": "orrery-w4",
@@ -53,3 +54,28 @@ def test_a_worktree_project_owns_only_its_own_port_range() -> None:
         validate(
             {**moved, "COMPOSE_PROJECT_NAME": "orrery-w7", "ORRERY_SECURITY_ZAP_PORT": "44487"}
         )
+
+
+def test_a_rerun_passes_over_the_time_wait_a_finished_server_left() -> None:
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        accepted, _ = listener.accept()
+        accepted.close()  # The side that closes first keeps the TIME-WAIT socket, on `port`.
+        assert client.recv(1) == b""
+        client.close()
+    with socket.socket() as plain, pytest.raises(OSError, match="in use"):
+        plain.bind(("127.0.0.1", port))
+    refuse_occupied(port)
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
+def test_a_live_listener_is_still_refused(address: str) -> None:
+    with socket.socket() as listener:
+        listener.bind((address, 0))
+        listener.listen()
+        with pytest.raises(OSError, match=r"in use|has a listener"):
+            refuse_occupied(listener.getsockname()[1])

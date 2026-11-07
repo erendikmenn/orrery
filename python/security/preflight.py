@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import socket
@@ -44,14 +45,29 @@ def validate(env: Mapping[str, str]) -> None:
             raise ValueError(f"{url} must use loopback and the isolated configured port")
 
 
+def refuse_occupied(port: int) -> None:
+    """Raise OSError for a listener; pass over a TIME-WAIT socket a finished lane left.
+
+    The server binds with SO_REUSEADDR, so a probe without it would fail a rerun for
+    60 s on connections the last run's server accepted and closed.
+    """
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+    # BSD stacks let that bind sit beside a wildcard listener, so ask for the listener too.
+    with socket.socket() as client:
+        client.settimeout(1)
+        if client.connect_ex(("127.0.0.1", port)) == 0:
+            raise OSError(errno.EADDRINUSE, f"port {port} has a listener")
+
+
 def main() -> None:
     validate(os.environ)
     # Refuse an occupied server port instead of attaching tests to someone else's
     # server. Database ports are owned by the project checked above.
     for name in PORTS[4:]:
         for offset in (0, 10):
-            with socket.socket() as probe:
-                probe.bind(("127.0.0.1", int(os.environ[name]) + offset))
+            refuse_occupied(int(os.environ[name]) + offset)
 
 
 if __name__ == "__main__":
