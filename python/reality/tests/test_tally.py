@@ -107,6 +107,33 @@ def test_tools_are_counted_with_sub_agents_and_rechecked_against_their_box(tmp_p
     assert [row["tool"] for row in table["outside_sandbox"]] == [tools[1].name]
 
 
+def test_a_twin_is_held_only_to_the_models_it_stands_for(tmp_path: Path) -> None:
+    (tmp_path / "cases").mkdir()
+
+    def kept(kind: str, source: str, value: int) -> None:
+        item = {
+            "case": {
+                "kind": kind,
+                "label": f"{source}-{kind}",
+                "source": source,
+                "scenario": "fix-calc",
+                "channel": "langsmith",
+            },
+            "layers": {"L0": {"tokens": {"prompt": value}}},
+            "oracle": {},
+        }
+        (tmp_path / "cases" / f"{source}.json").write_text(json.dumps(item))
+
+    kept("mock", "e2e-langsmith", 7)
+    kept("mock", "recorded-langsmith", 9_000)
+    kept("real", tally.HAIKU, 9_000)
+    kept("real", tally.LUNA, 53_000)
+    rows = tally.twin_table(tmp_path)
+    by_twin = {(row["twin"], tuple(row["models"])): row["mock_unrealistic"] for row in rows}
+    assert by_twin[("e2e-langsmith", (tally.HAIKU,))] == 1
+    assert by_twin[("recorded-langsmith", (tally.HAIKU,))] == 0
+
+
 def test_a_probe_that_never_ran_says_so() -> None:
     item = case()
     del item["layers"]["L14"]

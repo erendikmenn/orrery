@@ -6,14 +6,33 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from . import transcript, truth
-from .budget import STATE, Budget
+from . import difference, findings, transcript, truth
+from .budget import HAIKU, LUNA, STATE, TERRA, Budget
 from .matrix import COMPARE
 from .profile import WORST_FIRST
 from .scenario import SCENARIOS
 
 LAYERS = tuple(f"L{index}" for index in range(16))
 PROBED = {"L11", "L12", "L14", "L15"}
+# A channel, the twin frozen before any comparison, and which shape stands for which models.
+TWIN_SHAPES = (
+    (
+        "langsmith",
+        "e2e-langsmith",
+        (
+            ((HAIKU,), ("recorded-langsmith",)),
+            ((LUNA, TERRA), ("recorded-langsmith", "recorded-codex-langsmith")),
+        ),
+    ),
+    (
+        "otel",
+        "e2e-otlp",
+        (
+            ((HAIKU,), ("recorded-otlp",)),
+            ((LUNA, TERRA), ("recorded-otlp", "recorded-codex-otlp")),
+        ),
+    ),
+)
 
 
 def probe_status(layer: str, item: dict[str, Any]) -> str:
@@ -176,6 +195,42 @@ def judge_table(home: Path) -> dict[str, Any]:
     }
 
 
+def twin_table(home: Path) -> list[dict[str, Any]]:
+    """What is left of the mock's unrealism, each twin against the models it was shaped from.
+
+    This is in sample: a shape was written after these runs existed, from these runs. It
+    shows what a shape answers, and says nothing about traffic it has not seen.
+    """
+    cases = difference.load(home)
+    table = []
+    for channel, frozen, shapes in TWIN_SHAPES:
+        for models, names in shapes:
+            for twin in (frozen, *names):
+                rows = difference.rows_of(
+                    [
+                        item
+                        for item in cases
+                        if item["case"]["channel"] == channel
+                        and item["case"]["source"] in (twin, *models)
+                    ]
+                )
+                found, rest = difference.classify(rows, findings.RULES)
+                unreal = [item for item in found if item.klass == difference.MOCK_UNREALISTIC]
+                table.append(
+                    {
+                        "channel": channel,
+                        "models": list(models),
+                        "twin": twin,
+                        "mock_unrealistic": sum(len(item.rows) for item in unreal),
+                        "of_which_cost": sum(
+                            len(item.rows) for item in unreal if item.title.startswith("Cost")
+                        ),
+                        "unclassified": len(rest),
+                    }
+                )
+    return table
+
+
 def run_directories(tag: str) -> list[Path]:
     """This tag's jobs and no other's: a glob for `field` also finds `field-linux`."""
     found = []
@@ -238,6 +293,7 @@ def summarize(tag: str, budget: Budget | None = None) -> dict[str, Any]:
         "logs": read_json(home / "logs.json"),
         "ground_truth": truth_table(cases),
         "judges": judge_table(home),
+        "twins": twin_table(home),
         "usage": usage(tag, guard, {directory.name for directory in directories}),
         "stopped": [
             {"job": state["job"], "why": state["stopped"]} for state in states if "stopped" in state
