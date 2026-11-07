@@ -86,6 +86,8 @@ unit_tests() {
   step "lab: dependency interoperability and JS observer tests"
   uv run --project python/lab --locked --group test python python/lab/checks/usage.py
   node --test js/lab/tests/*.test.mjs
+  step "oracle live: harness tests (a standalone uv project, outside python's testpaths)"
+  uv run --project python/oracle/live --locked pytest python/oracle/live/tests
   step "ui: vitest"
   pnpm --dir ui test --run
 }
