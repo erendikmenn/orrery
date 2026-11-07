@@ -230,3 +230,19 @@ describe("polling", () => {
     expect(pollInterval(0, {})).toBe(false);
   });
 });
+
+describe("what the Filters button counts", () => {
+  it("counts a value only when it builds a filter", () => {
+    expect(panelFilterCount({ metadata_value: "x" })).toBe(0);
+    expect(panelFilterCount({ feedback_min: 1 })).toBe(0);
+    expect(panelFilterCount({ metadata_key: "k", metadata_value: "x" })).toBe(2);
+    expect(panelFilterCount({ feedback_key: "k", feedback_min: 1 })).toBe(2);
+  });
+
+  it("agrees with isNarrowed", () => {
+    const orphans = { metadata_value: "x", feedback_min: 1 };
+
+    expect(panelFilterCount(orphans)).toBe(0);
+    expect(isNarrowed(orphans)).toBe(false);
+  });
+});

@@ -100,6 +100,7 @@ export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanel
             <option value="success">ok</option>
             <option value="pending">running</option>
             <option value="error">error</option>
+            <option value="zombie">zombie</option>
           </select>
         </Field>
         <NumberField label="Latency at least (s)" name="latency_min" value={fields.latency_min} />

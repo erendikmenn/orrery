@@ -397,6 +397,23 @@ describe("search and filters", () => {
     await waitFor(() => expect(lastQuery(api)?.filter).toBeNull());
   });
 
+  it("offers every status the URL accepts, so Apply keeps it", async () => {
+    const { api } = renderApp(
+      `${TRACES}?status=zombie`,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (1)" }));
+    const status = screen.getByLabelText<HTMLSelectElement>("Status");
+    expect(status.value).toBe("zombie");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() =>
+      expect(lastQuery(api)?.filter).toEqual({ op: "eq", field: "status", value: "zombie" }),
+    );
+  });
+
   it("marks the panel when the server refuses a filter", async () => {
     renderApp(
       `${TRACES}?tag=beta`,

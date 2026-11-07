@@ -155,9 +155,17 @@ export function buildFilter(search: TracesSearch): RunFilter | null {
   return rest.length === 0 ? first : { op: "and", filters };
 }
 
-/** How many controls of the Filters panel are set. */
+/**
+ * How many controls of the Filters panel are set. A metadata value without its key and a
+ * score without its feedback key build no filter, so they do not count.
+ */
 export function panelFilterCount(search: TracesSearch): number {
-  return Object.keys(parseFilterFields(search)).length;
+  const { metadata_value, feedback_min, ...fields } = parseFilterFields(search);
+  return (
+    Object.keys(fields).length +
+    (fields.metadata_key !== undefined && metadata_value !== undefined ? 1 : 0) +
+    (fields.feedback_key !== undefined && feedback_min !== undefined ? 1 : 0)
+  );
 }
 
 /** Whether anything narrows the rows beyond the time range. */
