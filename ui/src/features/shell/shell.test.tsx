@@ -328,6 +328,24 @@ describe("switching", () => {
     ).toBe(true);
   });
 
+  it("ends a long project name with an ellipsis, and keeps the whole name", async () => {
+    const name = "a-very-long-project-name-that-does-not-fit-the-sidebar";
+    renderApp(
+      TRACES,
+      routes({
+        "GET /projects": () => ({ items: [project(OTHER_PROJECT_ID, name)], next_cursor: null }),
+      }),
+    );
+    await openSwitcher();
+
+    const link = await screen.findByRole("link", { name });
+
+    // text-overflow does nothing on a flex container, so it needs an element of its own.
+    expect(within(link).getByText(name).className).toContain("truncate");
+    expect(link.className).not.toContain("truncate");
+    expect(link.getAttribute("title")).toBe(name);
+  });
+
   it("pages through projects by cursor", async () => {
     const { api } = renderApp(
       TRACES,

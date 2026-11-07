@@ -10,6 +10,7 @@ import { useDebounced } from "../../design/use-debounced.ts";
 import type { Project, Workspace } from "./session.ts";
 
 const PAGE_SIZE = 20;
+const PICK = "flex min-h-11 items-center rounded-md px-2.5 hover:bg-hover";
 
 function ProjectList({ workspaceId, onPicked }: { workspaceId: string; onPicked: () => void }) {
   const [text, setText] = useState("");
@@ -55,9 +56,10 @@ function ProjectList({ workspaceId, onPicked }: { workspaceId: string; onPicked:
               to="/w/$workspaceId/p/$projectId/traces"
               params={{ workspaceId, projectId: project.id }}
               onClick={onPicked}
-              className="flex min-h-11 items-center truncate rounded-md px-2.5 hover:bg-hover"
+              title={project.name}
+              className={PICK}
             >
-              {project.name}
+              <span className="truncate">{project.name}</span>
             </Link>
           </li>
         ))}
