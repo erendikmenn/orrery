@@ -316,7 +316,8 @@ async fn lim047_default_price_poll_and_lowered_interval() {
 async fn lim047_project_cache_default_and_lowered_expiry() {
     use orrery_ingest::resolve::projects::ProjectResolver;
     let h = Harness::new().await;
-    for ttl in [Duration::from_secs(60), Duration::from_millis(50)] {
+    // The entry's age counts from before the lookup's own Postgres round trips.
+    for ttl in [Duration::from_secs(60), Duration::from_secs(1)] {
         let resolver = ProjectResolver::new(h.pg.meta.clone(), ttl);
         let name = format!("ttl-{}", uuid::Uuid::now_v7());
         let old = resolver.by_name(&h.scope, &name).await.unwrap();
