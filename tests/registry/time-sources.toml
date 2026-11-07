@@ -1462,9 +1462,9 @@ criterion_ids = ["QUE-026"]
 controls = "Database time determines the retention cutoff; eligibility is strict finished_at < cutoff. A run's budget is std monotonic time; the last-success gauge is process wall time."
 test_control = "compact_before accepts an explicit cutoff without replacing lease time; tests exercise minus/equal/plus one microsecond. compact_backlog takes retention and budget (a zero budget makes one pass)."
 sites = [
-  { function = "<module>", line = 22, code = "\"j.status IN ('succeeded', 'failed', 'cancelled') AND j.finished_at < $1 \\" },
-  { function = "record", line = 121, code = ".set(Timestamp::now().as_micros().div_euclid(1_000_000));" },
-  { function = "retention_cutoff", line = 130, code = "sqlx::query_scalar(\"SELECT clock_timestamp() - make_interval(secs => $1)\")" },
-  { function = "compact_backlog", line = 156, code = "|| started.elapsed() >= budget" },
-  { function = "compact_one", line = 278, code = "\"SELECT id FROM jobs WHERE id = $1 AND finished_at < $2 \\" },
+  { function = "<module>", line = 25, code = "\"j.status IN ('succeeded', 'failed', 'cancelled') AND j.finished_at < $1 \\" },
+  { function = "record", line = 124, code = ".set(Timestamp::now().as_micros().div_euclid(1_000_000));" },
+  { function = "retention_cutoff", line = 133, code = "sqlx::query_scalar(\"SELECT clock_timestamp() - make_interval(secs => $1)\")" },
+  { function = "compact_backlog", line = 159, code = "|| started.elapsed() >= budget" },
+  { function = "compact_one", line = 284, code = "\"SELECT id FROM jobs WHERE id = $1 AND finished_at < $2 \\" },
 ]

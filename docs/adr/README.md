@@ -34,7 +34,7 @@ current design as a whole is described in
 
 | [0022](0022-dependency-deletion-fences.md) | Fence work when dependencies are deleted | Accepted |
 
-| [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted |
+| [0023](0023-terminal-job-retention.md) | Compact terminal jobs while retaining idempotency receipts | Accepted; partially superseded by [0033](0033-compact-terminal-jobs-by-default.md) |
 
 | [0024](0024-lossless-json-number-tokens.md) | Preserve JSON number tokens in canonical payloads | Accepted; amended by [0032](0032-number-fidelity-by-store.md) |
 | [0025](0025-run-identity-and-trace-forest.md) | Select conflicting identities and render deterministic trace forests | Accepted |
@@ -47,6 +47,7 @@ current design as a whole is described in
 | [0030](0030-late-work-around-deleted-dependencies.md) | Late work around deleted dependencies | Accepted |
 | [0031](0031-traces-without-a-root.md) | Traces without a root | Accepted |
 | [0032](0032-number-fidelity-by-store.md) | Number fidelity by store | Accepted; amends 0024 |
+| [0033](0033-compact-terminal-jobs-by-default.md) | Compact terminal jobs by default | Accepted; partially supersedes 0023 |
 
 ## Writing a new ADR
 

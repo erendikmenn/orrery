@@ -14,15 +14,18 @@ const COMPACTION_BATCH: u32 = 500;
 const MAX_COUNTED_BACKLOG: i64 = 1_000_000;
 
 /// Which jobs `j` compaction may remove before the cutoff `$1`: terminal,
-/// finished strictly before it, and not held by a running experiment
-/// runner. The candidate query and the backlog gauge share it, so the
-/// gauge never counts a job no pass would take.
+/// finished strictly before it, and, for a job of an experiment runner,
+/// that runner no longer running and itself finished strictly before the
+/// cutoff (ADR 0033), so an experiment's failures stay retryable for a
+/// full retention period after it ends. The candidate query and the
+/// backlog gauge share it, so the gauge never counts a job no pass would
+/// take.
 macro_rules! eligible {
     () => {
         "j.status IN ('succeeded', 'failed', 'cancelled') AND j.finished_at < $1 \
          AND NOT EXISTS (SELECT 1 FROM experiment_runners r \
              WHERE r.workspace_id = j.workspace_id AND r.project_id = j.origin_experiment_id \
-             AND r.state = 'running')"
+             AND (r.state = 'running' OR r.finished_at >= $1))"
     };
 }
 
@@ -263,16 +266,19 @@ impl JobQueue {
         let mut tx = self.pool().begin().await?;
         // Runner first, then job, matching completion/retry. Recheck after
         // acquiring the lock: candidate selection is not the linearization.
-        let state: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM experiment_runners WHERE workspace_id = $1 \
+        let runner: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT state, finished_at FROM experiment_runners WHERE workspace_id = $1 \
              AND project_id = $2 FOR SHARE",
         )
         .bind(workspace)
         .bind(experiment)
         .fetch_optional(&mut *tx)
         .await?;
-        if state.as_deref() == Some("running") {
-            return Ok(false);
+        if let Some((state, finished)) = runner {
+            let before = before.to_datetime();
+            if state == "running" || finished.is_none_or(|finished| finished >= before) {
+                return Ok(false);
+            }
         }
         let locked: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM jobs WHERE id = $1 AND finished_at < $2 \

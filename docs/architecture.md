@@ -1418,9 +1418,14 @@ Terminal-job detail is retained for 30 days by default. Thereafter a bounded
 hourly compactor may remove it: detail lookup returns 404 and manual retry 409,
 while a compact receipt preserves the workspace-scoped idempotency key, original
 job ID, outcome, aggregate usage and immutable provenance until workspace erasure.
-Re-enqueue returns that identity without execution. Active leases and running
-experiment dependencies are never compacted. See
-[ADR 0023](adr/0023-terminal-job-retention.md) for cutoff, pin and rollout rules.
+Re-enqueue returns that identity without execution. Active jobs are never
+compacted. A job of an experiment runner becomes eligible only once that runner
+is no longer running and its own `finished_at` is also before the cutoff, so an
+experiment that outlives the retention period keeps its failures retryable for a
+full retention period after it ends. The horizon bounds job detail only. See
+[ADR 0023](adr/0023-terminal-job-retention.md) and
+[ADR 0033](adr/0033-compact-terminal-jobs-by-default.md) for cutoff, pin and
+rollout rules.
 `ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
 `ORRERY_JOB_COMPACTION_ENABLED` defaults to false during the rolling upgrade;
 enable it only after all enqueueing processes understand receipts. One process

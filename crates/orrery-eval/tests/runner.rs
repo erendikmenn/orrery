@@ -742,6 +742,83 @@ async fn retention_protects_running_dependencies_and_preserves_finished_progress
     db.drop().await;
 }
 
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn an_experiment_keeps_its_failures_a_full_retention_period_after_it_ends() {
+    let (db, queue, runner, scope, mut config) = setup().await;
+    config.repetitions = 1;
+    config.planned_runs = 3;
+    config.max_concurrency = 3;
+    config.evaluators.clear();
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let jobs = queue.lease(&request()).await.unwrap();
+    assert_eq!(jobs.len(), 3);
+    let failure = Failure {
+        error: "terminal test failure".into(),
+        retryable: false,
+        retry_after: None,
+    };
+    for job in &jobs {
+        runner.fail(&fence(&job.job), &failure).await.unwrap();
+    }
+    runner.tick().await.unwrap();
+    // The experiment outlived the retention period: its failures finished
+    // forty days before it did.
+    let pool = db.meta.pool();
+    let ended: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM finished_at) * 1000000)::bigint FROM experiment_runners \
+         WHERE project_id = $1 AND state = 'finished'",
+    )
+    .bind(config.project_id.as_uuid())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE jobs SET finished_at = (SELECT finished_at FROM experiment_runners \
+         WHERE project_id = $1) - interval '40 days' WHERE experiment_id = $1",
+    )
+    .bind(config.project_id.as_uuid())
+    .execute(pool)
+    .await
+    .unwrap();
+    let ended = orrery_core::time::Timestamp::from_micros(ended);
+    let retryable = || async {
+        let mut conn = pool.acquire().await.unwrap();
+        queue
+            .ensure_experiment_retryable_with(&mut conn, &scope, config.project_id)
+            .await
+    };
+
+    // Up to the runner's own horizon, nothing goes and a retry may run.
+    assert_eq!(queue.compact_before(ended, 500).await.unwrap(), 0);
+    let run = queue
+        .compact_backlog(Duration::from_secs(30 * 86_400), Duration::from_secs(60))
+        .await;
+    assert_eq!((run.compacted, run.backlog), (0, Some(0)));
+    for job in &jobs {
+        assert!(queue.get(&scope, job.job.id).await.unwrap().is_some());
+    }
+    assert!(retryable().await.is_ok());
+
+    // Strictly past it, the failures are compacted and retry is refused.
+    assert_eq!(
+        queue
+            .compact_before(ended.saturating_add_micros(1), 500)
+            .await
+            .unwrap(),
+        3
+    );
+    assert!(matches!(
+        retryable().await,
+        Err(orrery_queue::QueueError::Conflict(_))
+    ));
+    assert!(runner.retry(&scope, config.project_id).await.is_err());
+    db.drop().await;
+}
+
 fn keys() -> orrery_core::crypto::LocalKeyWrapper {
     orrery_core::crypto::LocalKeyWrapper::new(
         orrery_core::crypto::MasterKey::new(&[1; 32]).unwrap(),
