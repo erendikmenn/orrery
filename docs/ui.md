@@ -16,6 +16,7 @@ lands, its commit updates this table and the architecture status table.
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
+| Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
 [architecture section 12](architecture.md#12-ui-architecture), and section 11
@@ -410,17 +411,19 @@ returns stored secrets, so the app has nothing to mask.
 
 ## 5. Serving the assets
 
-Today the router in `crates/orrery-api/src/lib.rs` ends in a fallback answering 404.
-The plan replaces that fallback, in the processes that serve the API.
+`crates/orrery-api/src/assets.rs` is the router's fallback in the processes that serve
+the API. Elsewhere the fallback answers 404.
 
 **Build.** `pnpm --dir ui build` writes `ui/dist`, which is gitignored.
 
 **Embedding.** The assets are embedded with `rust-embed` (MIT), declared with
 `#[allow_missing = true]`. Debug builds read `ui/dist` from disk and release builds
-embed it. `allow_missing` matters because `scripts/check.sh` runs `cargo build`
-before the UI build, so a clean checkout has no `ui/dist` at compile time. The
-release build must therefore run the UI build first and fail if `ui/dist/index.html`
-is absent, so a release binary cannot ship without its UI.
+embed it, so `just run` shows the UI once `pnpm --dir ui build` has run. `allow_missing`
+matters because `scripts/check.sh` runs `cargo build` before the UI build, so a clean
+checkout has no `ui/dist` at compile time. A build script rebuilds a release binary
+when `ui/dist` changes, and warns when it is absent. It warns rather than fails,
+because the test images (`deploy/test/orrery.Dockerfile`) and `scripts/security.sh`
+build a release binary with no Node and need no UI.
 
 **Roles.** `all` and `api` serve the assets. `ingest` and `worker` keep today's 404.
 A split deployment needs no change, since its load balancer sends everything except
@@ -458,10 +461,11 @@ and never through an inline `style` attribute in served HTML.
 `127.0.0.1:8484` and `changeOrigin` for the Host check. The browser's Origin still
 reaches orrery, so writes need `ORRERY_HTTP_ALLOWED_ORIGINS=http://localhost:5173`.
 
-**Tests.** Integration tests must show that `/` and a deep link return `index.html`
-on `all` and `api`, that an unknown `/api/v1` path keeps its `Error` body, that
-`ingest` and `worker` still answer 404 at `/`, and that the headers above are
-present.
+**Tests.** `crates/orrery-api/tests/ui_assets.rs` drives the real router, with stores
+that never connect, so it needs no container. It shows that `/` and a deep link return
+`index.html` in a process that serves the API, that an unknown `/api/v1` path keeps its
+`Error` body, that a process that does not serve the API still answers 404 at `/`, and
+that the headers above are present. The rules themselves are unit tests in `assets.rs`.
 
 ## 6. Shared states
 

@@ -150,7 +150,7 @@ the SDKs reach it, end-to-end tests.
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check`, `evaluate_run` and `run_experiment_target` | Built |
 | The worker's `evaluate_run` (an LLM judge through the proxy, code in a sandboxed subprocess, the evaluator run tree in `evaluators`, deterministic feedback, error feedback) | Built |
 | The worker's `run_experiment_target` (chat templates through the proxy, pinned examples, target trace and reference example) | Built |
-| UI and serving its assets from the binary | In progress ([docs/ui.md](ui.md) says what is built; nothing is served at `/` yet) |
+| UI and serving its assets from the binary | In progress: the binary serves the UI at `/` in the `all` and `api` roles, and [docs/ui.md](ui.md) says which screens are built |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
 
 ## 3. System overview
@@ -1685,11 +1685,11 @@ not served).
 
 ## 12. UI architecture
 
-- **Stack:** React 19 + TypeScript + Vite SPA (scaffolded), TanStack Router and
-  Query (scaffolded), TanStack Table and Virtual, Tailwind CSS v4; API types
-  generated from the OpenAPI document. No Next.js and no Node server: the
-  built assets are served by the Rust binary (embedded in release builds) at
-  `/`, with an SPA fallback for client routes.
+- **Stack:** React 19 + TypeScript + Vite SPA, TanStack Router and Query,
+  TanStack Table and Virtual, Tailwind CSS v4; API types generated from the
+  OpenAPI document. No Next.js and no Node server: the built assets are served
+  by the Rust binary (embedded in release builds) at `/`, with an SPA fallback
+  for client routes ([docs/ui.md](ui.md) section 5).
 - **Development:** the Vite dev server proxies `/api` and `/langsmith` to
   `orrery --role all` on `127.0.0.1:8484`.
 - **Routes:** workspace-scoped pages for projects, runs table, trace view,
