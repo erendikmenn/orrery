@@ -10,6 +10,7 @@ import pytest
 from orrery_reality import claude
 from orrery_reality.budget import HAIKU, BudgetStop
 from orrery_reality.fixtures import SAMPLES, finished, opened_budget
+from orrery_reality.process import Finished, Line
 from orrery_reality.scenario import BIG_OUTPUT, FIX_CALC, Scenario
 from orrery_reality.transcript import NativeOtlp, RunRejected, events_of
 from orrery_reality.truth import claude_totals
@@ -200,6 +201,55 @@ def test_a_limit_message_during_a_run_stops_claude_permanently(
         claude.execute(FIX_CALC, "r", budget=budget, state=tmp_path)
     assert budget.stopped("claude") is not None
     assert budget.used(HAIKU) == 1
+
+
+def plain_run(*lines: str, stderr: str = "", returncode: int = 1) -> Finished:
+    return Finished(tuple(Line(1, line) for line in lines), stderr, returncode, False, 1, 2)
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        plain_run("You've hit your limit"),
+        plain_run("You've hit your limit", stderr="rate limit reached"),
+        plain_run('{"type": "system", "subtype": "init"}', "usage limit reached"),
+        plain_run(stderr="usage limit reached"),
+    ],
+)
+def test_a_limit_printed_as_plain_text_stops_claude(
+    run: Finished, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = opened_budget(tmp_path, tmp_path)
+    monkeypatch.setattr(claude, "version", lambda: "1")
+    monkeypatch.setattr(claude, "run_streaming", lambda *_args, **_kwargs: run)
+    with pytest.raises(RunRejected, match="names a limit"):
+        claude.execute(FIX_CALC, "r", budget=budget, state=tmp_path)
+    assert budget.stopped("claude") is not None
+    assert budget.summary()["stops"][0]["provider"] == "claude"
+
+
+def test_a_model_writing_about_limits_stops_nothing() -> None:
+    assert claude.plain_limit(('{"text": "the rate limit of the API"}',)) is None
+
+
+def test_a_cli_that_dies_on_its_arguments_is_not_a_failed_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = opened_budget(tmp_path, tmp_path)
+    run = plain_run(stderr="Error: --json-schema is not a valid JSON Schema")
+    monkeypatch.setattr(claude, "version", lambda: "1")
+    monkeypatch.setattr(claude, "run_streaming", lambda *_args, **_kwargs: run)
+    with pytest.raises(RunRejected, match="exited with rc=1 before its stream started"):
+        claude.execute(FIX_CALC, "r", budget=budget, state=tmp_path)
+    assert budget.stopped("claude") is None
+
+
+def test_paid_overage_stops_claude_although_the_status_is_allowed() -> None:
+    event = {
+        "type": "rate_limit_event",
+        "rate_limit_info": {"status": "allowed", "isUsingOverage": True},
+    }
+    assert claude.limit_message([event], "") == "rate_limit_event is using paid overage"
 
 
 def test_claude_gets_the_system_prompt_no_tools_and_the_schema() -> None:

@@ -139,13 +139,29 @@ def check_stream(events: list[dict[str, Any]], model: str = HAIKU) -> None:
                 raise RunRejected(f"result reports other models: {sorted(extra)}")
 
 
+def plain_limit(lines: tuple[str, ...]) -> str | None:
+    """A limit printed as plain text, which is no event: it must be seen before decoding."""
+    for line in lines:
+        try:
+            json.loads(line)
+        except ValueError:
+            if LIMIT_TEXT.search(line):
+                return "stdout names a limit"
+    return None
+
+
 def limit_message(events: list[dict[str, Any]], stderr: str) -> str | None:
-    """Any rate-limit or usage-limit message stops Claude for this whole workflow."""
+    """Any rate-limit or usage-limit message stops Claude for this whole workflow.
+
+    So does paid overage, which needs no limit to be reached and would bill the user.
+    """
     for event in events:
         if event.get("type") == "rate_limit_event":
             info = event.get("rate_limit_info") or {}
             if info.get("status") != "allowed":
                 return f"rate_limit_event status {info.get('status')!r}"
+            if info.get("isUsingOverage"):
+                return "rate_limit_event is using paid overage"
         elif event.get("type") == "result":
             if event.get("api_error_status") == 429:
                 return "result api_error_status 429"
@@ -417,12 +433,13 @@ def session(
         (directory / "stderr.txt").write_text(finished.stderr, encoding="utf-8")
         status = "timeout" if finished.timed_out else f"rc={finished.returncode}"
         lines = tuple(line.text for line in finished.lines)
-        events = events_of(lines)
-        limited = limit_message(events, finished.stderr)
+        limited = plain_limit(lines) or limit_message(events_of(lines), finished.stderr)
         if limited is not None:
             guard.stop("claude", limited)
             raise RunRejected(limited)
-        check_stream(events)
+        if not any(line.strip() for line in lines):
+            raise RunRejected(f"the CLI exited with {status} before its stream started")
+        check_stream(events_of(lines))
         return [
             Completed(record, part, box, before, directory, earlier)
             for record, part, earlier in records(finished, scenario, cli_version)
