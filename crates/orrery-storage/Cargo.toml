@@ -28,10 +28,14 @@ uuid.workspace = true
 testing = []
 
 [dev-dependencies]
+# The connector and connection of the in-memory store of the unit tests
+# (already used by clickhouse and hyper-util).
+hyper.workspace = true
 # The benchmark shares its workload with other crates' benchmarks
 # (`testing::workload`).
 orrery-storage = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["io-util", "test-util"] }
+tower-service.workspace = true
 
 [[bench]]
 name = "storage"
