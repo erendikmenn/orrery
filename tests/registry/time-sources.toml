@@ -279,13 +279,13 @@ criterion_ids = ["OFF-014", "OFF-017", "OPS-010"]
 controls = "250 ms archive-group flush timer; UUIDv7 segment key; monotonic write duration metrics."
 test_control = "No virtual Tokio clock is enabled in the current Cargo features. In-process tests can reduce the duration where configuration is exposed, otherwise wait in real time; cancellation can end waits. ArchiveConfig.flush_interval is exposed; shutdown forces a flush. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "default", line = 83, code = "flush_interval: Duration::from_millis(250)," },
-  { function = "collect", line = 319, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
-  { function = "collect", line = 341, code = "() = tokio::time::sleep_until(deadline) => break," },
-  { function = "write_segment", line = 436, code = "let started = Instant::now();" },
-  { function = "write_segment", line = 441, code = "Uuid::now_v7()," },
-  { function = "write_segment", line = 465, code = ".observe(started.elapsed().as_secs_f64());" },
-  { function = "write_segment", line = 487, code = "elapsed_ms = started.elapsed().as_millis()," },
+  { function = "default", line = 87, code = "flush_interval: Duration::from_millis(250)," },
+  { function = "collect", line = 442, code = "let deadline = tokio::time::Instant::now() + config.flush_interval;" },
+  { function = "collect", line = 463, code = "() = tokio::time::sleep_until(deadline) => break," },
+  { function = "write_segment", line = 553, code = "let started = Instant::now();" },
+  { function = "write_segment", line = 558, code = "Uuid::now_v7()," },
+  { function = "write_segment", line = 582, code = ".observe(started.elapsed().as_secs_f64());" },
+  { function = "write_segment", line = 604, code = "elapsed_ms = started.elapsed().as_millis()," },
 ]
 
 [[source]]
@@ -555,14 +555,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 426, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 427, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 468, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 483, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 500, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 512, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 544, code = "RequestId::new_v7()," },
-  { function = "create", line = 558, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 421, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 422, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 463, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 478, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 495, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 507, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 539, code = "RequestId::new_v7()," },
+  { function = "create", line = 553, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
@@ -1191,12 +1191,12 @@ criterion_ids = ["OPS-012", "OPS-015"]
 controls = "HTTP header10s deadline, accept-error100ms backoff and bounded graceful connection drain."
 test_control = "ServeLimits constructor inputs for header/drain; accept backoff fixed. Real-time Tokio timers."
 sites = [
-  { function = "<module>", line = 35, code = "pub header_read_timeout: Duration," },
-  { function = "default", line = 45, code = "header_read_timeout: Duration::from_secs(10)," },
-  { function = "default", line = 47, code = "drain: Duration::from_secs(10)," },
-  { function = "serve", line = 67, code = ".header_read_timeout(limits.header_read_timeout);" },
-  { function = "serve", line = 86, code = "tokio::time::sleep(Duration::from_millis(100)).await;" },
-  { function = "serve", line = 106, code = "if tokio::time::timeout(limits.drain, graceful.shutdown())" },
+  { function = "<module>", line = 51, code = "pub header_read_timeout: Duration," },
+  { function = "default", line = 61, code = "header_read_timeout: Duration::from_secs(10)," },
+  { function = "default", line = 63, code = "drain: Duration::from_secs(10)," },
+  { function = "serve", line = 138, code = ".header_read_timeout(limits.header_read_timeout);" },
+  { function = "serve", line = 157, code = "tokio::time::sleep(Duration::from_millis(100)).await;" },
+  { function = "serve", line = 177, code = "if tokio::time::timeout(limits.drain, graceful.shutdown())" },
 ]
 
 [[source]]

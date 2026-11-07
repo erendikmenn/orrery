@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -240,6 +241,37 @@ def test_aq02_fb15_a_thread_item_of_an_otlp_thread_lands_in_thread_stats(stack: 
     assert read.json()["thread"]["feedback_stats"][key]["n"] == 1
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="open decision, expires 2027-06-01: data-model 13 gives R7 without saying whether it "
+    "is exact or Float64; ClickHouse answers 582099.9999999999 where exact R7 is 582100",
+)
+def test_a_stats_quantile_is_the_exact_r7_value(stack: Stack) -> None:
+    tenant = stack.tenants[0]
+    project = stack.create(tenant, "/api/v1/projects", {"name": "quantile-" + uid()})
+    start = datetime.fromisoformat(timestamp(-700).replace("Z", "+00:00"))
+    runs = []
+    for latency_ms in (100, 100, 100, 600100):
+        run = run_body()
+        end = start + timedelta(milliseconds=latency_ms)
+        run.update(
+            {
+                "session_name": project["name"],
+                "start_time": start.isoformat().replace("+00:00", "Z"),
+                "end_time": end.isoformat().replace("+00:00", "Z"),
+                "dotted_order": start.strftime("%Y%m%dT%H%M%S%fZ") + str(run["id"]),
+            }
+        )
+        runs.append(run)
+    sent = stack.request(tenant, "POST", "/langsmith/runs/batch", body={"post": runs, "patch": []})
+    assert sent.status_code == 202, sent.text[:200]
+    window = urlencode({"from": timestamp(-800), "to": timestamp(10), "interval": "1h"})
+    stats = stack.request(tenant, "GET", f"/api/v1/projects/{project['id']}/stats?{window}")
+    assert stats.status_code == 200, stats.text[:200]
+    assert stats.json()["totals"]["run_count"] == 4
+    assert stats.json()["totals"]["latency_p99_ms"] == 582100
+
+
 def test_aq04_copying_an_offloaded_run_to_a_dataset_keeps_the_whole_value(stack: Stack) -> None:
     tenant = stack.tenants[0]
     run = run_body()
@@ -365,6 +397,21 @@ def query(stack: Stack, tenant: Tenant, run_filter: object) -> httpx.Response:
     )
 
 
+def query_text(stack: Stack, tenant: Tenant, run_filter: str) -> httpx.Response:
+    """For what Python's json cannot write: `run_filter` goes out as it stands."""
+    scope = {
+        "project_ids": [tenant.ids["project_id"]],
+        "time_range": {"from": timestamp(-60), "to": timestamp(60)},
+    }
+    return stack.request(
+        tenant,
+        "POST",
+        "/api/v1/runs/query",
+        content=f'{json.dumps(scope)[:-1]}, "filter": {run_filter}}}'.encode(),
+        headers={"content-type": "application/json"},
+    )
+
+
 def names(answer: httpx.Response, field: str) -> bool:
     return re.search(rf"\b{field}\b", answer.json()["error"]["message"]) is not None
 
@@ -386,7 +433,8 @@ def test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value(
     assert right.status_code == (200 if allowed else 400), (field, op, right.text[:200])
     if not allowed:
         assert names(right, field), right.text[:200]
-    for value in wrong_scalars(kind, secret):
+    nulls = [None] if op in ("gt", "gte", "lt", "lte") else []
+    for value in [*wrong_scalars(kind, secret), *nulls]:
         answer = query(stack, tenant, filter_of(op, field, value))
         assert answer.status_code == 400, (field, op, value)
         assert secret not in answer.text, (field, op)
@@ -395,18 +443,86 @@ def test_qy01_a_wrong_typed_value_names_the_field_and_never_echoes_the_value(
         answer = query(stack, tenant, filter_of(op, field, value))
         assert answer.status_code == 400, (field, op, value)
         assert secret not in answer.text, (field, op)
+        assert names(answer, field), (field, op, answer.text[:200])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="QY-01 finding, expires 2027-06-01: a list or object value is refused while the "
-    "filter is decoded, as `filter: must be a JSON scalar`, which names no RunField",
-)
 @pytest.mark.parametrize("value", [["x"], {"nested": "x"}], ids=["list", "object"])
 def test_qy01_a_list_or_object_value_names_the_field(stack: Stack, value: object) -> None:
     answer = query(stack, stack.tenants[0], filter_of("eq", "total_tokens", value))
     assert answer.status_code == 400
     assert names(answer, "total_tokens"), answer.text[:200]
+
+
+@pytest.mark.parametrize(
+    "run_filter",
+    [
+        {"op": "in", "field": "total_tokens", "values": [["x"]]},
+        {"op": "in", "field": "total_tokens", "values": [{"nested": "x"}]},
+        {"op": "in", "field": "total_tokens", "values": {"nested": "x"}},
+    ],
+    ids=["list-among-values", "object-among-values", "object-for-values"],
+)
+def test_qy01_a_list_or_object_in_the_values_of_in_names_the_field(
+    stack: Stack, run_filter: dict[str, object]
+) -> None:
+    answer = query(stack, stack.tenants[0], run_filter)
+    assert answer.status_code == 400
+    assert names(answer, "total_tokens"), answer.text[:200]
+
+
+@pytest.mark.parametrize(
+    ("field", "run_filter"),
+    [
+        ("model", '{"op": "eq", "field": "model", "value": 1e999}'),
+        ("total_tokens", '{"op": "eq", "field": "total_tokens", "value": -1e999}'),
+        ("total_tokens", '{"op": "eq", "field": "total_tokens", "value": [1e999]}'),
+        ("model", '{"op": "in", "field": "model", "values": [1e999]}'),
+        ("model", '{"op": "in", "field": "model", "values": [[1e999]]}'),
+        ("model", '{"op": "in", "field": "model", "values": 1e999}'),
+    ],
+    ids=["text", "number", "in-a-list", "among-values", "in-a-list-among-values", "as-values"],
+)
+def test_qy01_a_number_beyond_range_names_the_field(
+    stack: Stack, field: str, run_filter: str
+) -> None:
+    answer = query_text(stack, stack.tenants[0], run_filter)
+    assert answer.status_code == 400
+    assert names(answer, field), answer.text[:200]
+
+
+@pytest.mark.parametrize(
+    "run_filter",
+    [
+        filter_of("eq", "model", {"$serde_json::private::RawValue": '"canary"'}),
+        filter_of("eq", "model", {"$serde_json::private::RawValue": "canary"}),
+        filter_of("eq", "model", {"$serde_json::private::Number": "canary"}),
+        {
+            "op": "in",
+            "field": "model",
+            "values": {"$serde_json::private::RawValue": '["canary"]'},
+        },
+    ],
+    ids=["raw-text", "raw-junk", "number-junk", "raw-values"],
+)
+def test_qy01_an_object_spelling_a_private_serde_key_names_the_field(
+    stack: Stack, run_filter: dict[str, object]
+) -> None:
+    answer = query(stack, stack.tenants[0], run_filter)
+    assert answer.status_code == 400
+    assert "canary" not in answer.text
+    assert names(answer, "model"), answer.text[:200]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open decision, expires 2027-06-01: with arbitrary_precision serde_json hands over a "
+    "number as this very object, so nothing past the parser can tell them apart; refusing it "
+    "takes a change to how bodies are parsed",
+)
+def test_qy01_an_object_spelling_the_private_number_key_is_refused(stack: Stack) -> None:
+    value = {"$serde_json::private::Number": "5"}
+    answer = query(stack, stack.tenants[0], filter_of("eq", "total_tokens", value))
+    assert answer.status_code == 400
 
 
 @pytest.mark.parametrize("wrapper", ["and", "or", "not"])

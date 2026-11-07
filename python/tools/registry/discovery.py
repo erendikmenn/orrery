@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .existing import RUNNERS
+from .existing import PLATFORM_FIELD, RUNNERS
 from .model import read_json
+
+
+def host_target_os() -> str:
+    """This machine's name in Rust's `target_os`, which a record's platform uses."""
+    return {"darwin": "macos"}.get(sys.platform, sys.platform)
 
 
 def cargo_ids(path: Path) -> list[str]:
@@ -39,9 +45,18 @@ def cargo_ids(path: Path) -> list[str]:
 
 
 def verify_discovery(
-    records: list[dict[str, Any]], paths: dict[str, Path], root: Path
+    records: list[dict[str, Any]],
+    paths: dict[str, Path],
+    root: Path,
+    target_os: str | None = None,
 ) -> dict[str, int]:
-    """Compare multisets, so a duplicate name cannot hide an omitted test."""
+    """Compare multisets, so a duplicate name cannot hide an omitted test.
+
+    A record of another OS is not expected in `target_os`'s lists, so finding
+    it there is as much a difference as missing a test of this one.
+    """
+    target_os = target_os or host_target_os()
+    records = [r for r in records if r.get(PLATFORM_FIELD, target_os) == target_os]
     discovered = {"cargo": cargo_ids(paths["cargo"])}
     discovered["pytest"] = [
         "pytest:" + line

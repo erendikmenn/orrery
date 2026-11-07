@@ -182,6 +182,9 @@ def metadata(c: Context, probes: Probes, machine: Any) -> None:
     c.hit("read-only-sql-" + name)
 
 
+COMPANION_PATH = "/internal/feedback-materialization"
+
+
 def feedback_archive(c: Context, probes: Probes) -> None:
     records = probes.archives(c.workspace)
     roles = {row["role"] for row in c.log if row["role"] and row["role"] in os.environ}
@@ -229,6 +232,7 @@ def feedback_archive(c: Context, probes: Probes) -> None:
                 r
                 for r in available
                 if r.protocol == "orrery-feedback"
+                and r.path != COMPANION_PATH
                 and json.loads(r.body)["op"] == op
                 and json.loads(r.body)["feedback"]["id"] == identity
             ]
@@ -245,6 +249,25 @@ def feedback_archive(c: Context, probes: Probes) -> None:
             record.envelope.received_us <= row["acked_us"],
             2,
         )
+        if record.protocol != "orrery-feedback":
+            # Rules 4: a LangSmith change is acknowledged with its resolved row beside it.
+            c.check("LangSmith feedback is materialized", True, record.feedback_materialized, 2)
+            companions = [
+                r
+                for r in available
+                if r.path == COMPANION_PATH
+                and r.protocol == "orrery-feedback"
+                and r.envelope.seq_base == record.envelope.seq_base
+            ]
+            c.check("materialized feedback has one companion", 1, len(companions), 2)
+            for companion in companions:
+                available.remove(companion)
+                c.check(
+                    "companion precedes acknowledgment",
+                    True,
+                    companion.envelope.received_us <= row["acked_us"],
+                    2,
+                )
         if record.protocol == "orrery-feedback":
             normalized = json.loads(record.body)
             # The current wire wrapper carries version alongside feedback. Retain the

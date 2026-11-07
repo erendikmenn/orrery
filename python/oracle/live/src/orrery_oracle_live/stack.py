@@ -12,8 +12,18 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[5]
 STATE = ROOT / "python/oracle/.campaign"
-PROJECT = "orrery-w3"
-PORTS = (43123, 43900, 43532, 43333, 43484, 43317)
+# A worktree's lane: orrery-wN owns 40000 + 1000 N, so stacks of two worktrees cannot meet.
+LANE = int(os.environ.get("ORACLE_LANE", "3"))
+BASE = 40000 + 1000 * LANE
+PROJECT = f"orrery-w{LANE}"
+CLICKHOUSE_PORT, POSTGRES_PORT, HTTP_PORT, GRPC_PORT = (
+    BASE + 123,
+    BASE + 532,
+    BASE + 484,
+    BASE + 317,
+)
+PORTS = (CLICKHOUSE_PORT, BASE + 900, POSTGRES_PORT, BASE + 333, HTTP_PORT, GRPC_PORT)
+ENDPOINT = f"http://127.0.0.1:{HTTP_PORT}"
 
 
 def environment() -> dict[str, str]:
@@ -26,18 +36,18 @@ def environment() -> dict[str, str]:
     env.update(
         {
             "COMPOSE_PROJECT_NAME": PROJECT,
-            "ORRERY_CLICKHOUSE_HTTP_PORT": "43123",
-            "ORRERY_CLICKHOUSE_NATIVE_PORT": "43900",
-            "ORRERY_POSTGRES_PORT": "43532",
-            "ORRERY_S3_PORT": "43333",
+            "ORRERY_CLICKHOUSE_HTTP_PORT": str(CLICKHOUSE_PORT),
+            "ORRERY_CLICKHOUSE_NATIVE_PORT": str(BASE + 900),
+            "ORRERY_POSTGRES_PORT": str(POSTGRES_PORT),
+            "ORRERY_S3_PORT": str(BASE + 333),
             "ORRERY_CLICKHOUSE_DB": "orrery",
             "ORRERY_CLICKHOUSE_USER": "orrery",
             "ORRERY_CLICKHOUSE_PASSWORD": "orrery-dev",
             "ORRERY_POSTGRES_DB": "orrery",
-            "ORRERY_CLICKHOUSE_URL": "http://127.0.0.1:43123",
-            "ORRERY_DATABASE_URL": "postgres://orrery:orrery-dev@127.0.0.1:43532/orrery",
-            "ORRERY_LISTEN": "127.0.0.1:43484",
-            "ORRERY_OTLP_GRPC_LISTEN": "127.0.0.1:43317",
+            "ORRERY_CLICKHOUSE_URL": f"http://127.0.0.1:{CLICKHOUSE_PORT}",
+            "ORRERY_DATABASE_URL": f"postgres://orrery:orrery-dev@127.0.0.1:{POSTGRES_PORT}/orrery",
+            "ORRERY_LISTEN": f"127.0.0.1:{HTTP_PORT}",
+            "ORRERY_OTLP_GRPC_LISTEN": f"127.0.0.1:{GRPC_PORT}",
             "ORRERY_BLOB_URL": "file://" + str(STATE / "blobs"),
             "ORRERY_AUTH": "local",
             "ORRERY_ROLE": "all",
@@ -69,8 +79,8 @@ def start() -> None:
     if (STATE / "server.pid").exists():
         raise RuntimeError("owned server PID exists; stop this stack first")
     for port in PORTS:
-        if not 43000 <= port <= 43999:
-            raise RuntimeError("campaign port outside 43000-43999")
+        if not BASE <= port < BASE + 1000:
+            raise RuntimeError("campaign port outside this lane")
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", port))
     compose("up", "-d", "--wait")
@@ -90,7 +100,7 @@ def start() -> None:
                 if child.poll() is not None:
                     raise RuntimeError("orrery exited; inspect campaign server log")
                 try:
-                    if client.get("http://127.0.0.1:43484/readyz").status_code == 200:
+                    if client.get(ENDPOINT + "/readyz").status_code == 200:
                         break
                 except httpx.HTTPError:
                     pass
@@ -102,7 +112,7 @@ def start() -> None:
                 {
                     "project": PROJECT,
                     "pid": child.pid,
-                    "endpoint": "http://127.0.0.1:43484",
+                    "endpoint": ENDPOINT,
                     "ports": PORTS,
                 },
                 indent=2,

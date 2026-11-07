@@ -25,6 +25,7 @@ from orrery_e2e.secrets import SecretText
 from security.stack import Tenant, uid
 from security.test_limits import run_body
 from security.topology import Process, Topology, headers
+from security.wire import request_head, two_writes
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "crates"
@@ -491,3 +492,34 @@ def test_fam005_only_the_all_role_supervises_a_worker(topology: Topology, role: 
     assert process.popen.wait(timeout=30) != 0
     assert "only used in the all role" in process.log.read_text()
     assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("role", "path"),
+    [
+        ("ingest", "/langsmith/runs/batch"),
+        ("ingest", "/v1/traces"),
+        ("api", "/api/v1/runs/query"),
+        ("api", "/api/v1/projects"),
+    ],
+)
+def test_a_refusal_before_a_late_body_is_announced_on_each_role(
+    topology: Topology, role: str, path: str
+) -> None:
+    process = topology.spawn("api", migrate=True)
+    if role != "api":
+        process = topology.spawn(role)
+    body = b'{"name": "late"}'
+    head = request_head(
+        process.port,
+        "POST",
+        path,
+        [
+            ("x-api-key", "not-a-key"),
+            ("content-type", "application/json"),
+            ("content-length", str(len(body))),
+        ],
+        close=False,
+    )
+    outcomes = {two_writes(process.port, head, body)[1] for _ in range(20)}
+    assert outcomes <= {"announced", "reused"}, outcomes

@@ -386,6 +386,9 @@ lowercased with other characters than `[a-z0-9-]` replaced, else
 The HTTP server closes a connection whose client does not send a
 request's headers within 10 s (a half-sent request would otherwise hold
 it for ever) and serves at most 16,384 connections at once.
+An answer given before a request's body was read to its end, as a refusal on
+the headers is, says `Connection: close`: the connection cannot take another
+request until that body is gone, so a client is told, not left to find out.
 
 On SIGTERM or Ctrl-C a supervised local worker is stopped first, within
 a third of `ORRERY_SHUTDOWN_TIMEOUT_MS`, while the servers still serve
@@ -454,7 +457,9 @@ sequenceDiagram
   at once instead of waiting up to 250 ms, taking every write already
   queued behind it, and a closed group keeps taking queued writes while
   it waits for an insert slot, so concurrent single operations share
-  inserts and segments instead of costing one each. Client-side batching was measured against
+  inserts and segments instead of costing one each. The feedback companions
+  of a chunk go to the archive as one batch, so they share a segment however
+  the tasks are scheduled. Client-side batching was measured against
   ClickHouse `async_insert` and one insert per request: it sustains more
   events per second with a steadier p99 under load, and it is the batching
   the raw archive needs anyway ([benchmarks](benchmarks.md)). orrery's

@@ -64,6 +64,14 @@ def test_reservation_renewal_expiry_and_counts():
     assert queue.counts(12) == {"pending": 1, "completed": 1, "skipped": 0, "reserved": 0}
 
 
+def test_an_annotation_item_accepts_one_submission():
+    queue = AnnotationModel(states={"one": "pending"})
+    assert queue.submit("one", "a", "skipped", 1) == 200
+    assert queue.submit("one", "a", "completed", 2) == 409
+    assert queue.submit("one", "b", "skipped", 3) == 409
+    assert queue.states["one"] == "skipped"
+
+
 def test_optional_headers_and_workspace_identity():
     owner, foreign = str(UUID(int=1)), str(UUID(int=2))
     assert header_status(owner, None, langsmith=False) == 200

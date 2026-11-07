@@ -4,13 +4,15 @@ import subprocess
 
 import httpx
 
-from .stack import PROJECT, ROOT
+from .stack import CLICKHOUSE_PORT, PROJECT, ROOT
 
 
 def readers() -> None:
     # Only the separately owned project's databases; fake local credentials.
     with httpx.Client(
-        base_url="http://127.0.0.1:43123", trust_env=False, auth=("orrery", "orrery-dev")
+        base_url=f"http://127.0.0.1:{CLICKHOUSE_PORT}",
+        trust_env=False,
+        auth=("orrery", "orrery-dev"),
     ) as client:
         for query in (
             "CREATE USER IF NOT EXISTS oracle_probe IDENTIFIED WITH no_password",

@@ -57,7 +57,7 @@ def proxy(request: pytest.FixtureRequest) -> Iterator[tuple[Stack, Provider]]:
             "ORRERY_LLM_TIMEOUT_MS": "1000" if lowered else "120000",
         },
     )
-    provider = Provider(("127.0.0.1", 44506), Handler)
+    provider = Provider(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
     try:
@@ -71,7 +71,7 @@ def proxy(request: pytest.FixtureRequest) -> Iterator[tuple[Stack, Provider]]:
             body={
                 "name": "local-limit",
                 "api_key": "fake-local-provider",
-                "base_url": "http://127.0.0.1:44506/v1",
+                "base_url": f"http://127.0.0.1:{provider.server_port}/v1",
                 "default_model": "fixture",
             },
         )

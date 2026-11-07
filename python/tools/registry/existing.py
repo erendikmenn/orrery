@@ -28,6 +28,20 @@ TEST_FIELDS = {
     "helpers",
     "review",
 }
+# A test compiled for one OS only: discovery lists it there and nowhere else.
+PLATFORM_FIELD = "target_os"
+
+
+def rust_target_os(lines: list[str], function: str) -> str | None:
+    """The `target_os` a Rust test's own attributes compile it for, if any."""
+    definition = re.compile(rf"\bfn\s+{re.escape(function)}\s*(?:\(|<)")
+    index = next(i for i, line in enumerate(lines) if definition.search(line)) - 1
+    while index >= 0 and lines[index].lstrip().startswith("#["):
+        match = re.search(r'cfg\(target_os = "(\w+)"\)', lines[index])
+        if match:
+            return match[1]
+        index -= 1
+    return None
 
 
 def test_source_files(root: Path) -> set[str]:
@@ -106,7 +120,7 @@ def read_existing(directory: Path, criteria: set[str], root: Path) -> list[dict[
         if not isinstance(info["command"], str) or not info["command"].strip():
             raise ValueError("missing discovery command")
         for record in batch:
-            if set(record) != TEST_FIELDS or record["runner"] != runner:
+            if set(record) - {PLATFORM_FIELD} != TEST_FIELDS or record["runner"] != runner:
                 raise ValueError("malformed or misfiled existing test")
             for field in ("id", "name", "file", "function", "review"):
                 if not isinstance(record[field], str) or not record[field].strip():
@@ -142,6 +156,9 @@ def read_existing(directory: Path, criteria: set[str], root: Path) -> list[dict[
                 anchored = record["function"] in body
             if not anchored:
                 raise ValueError(f"existing test function not at its anchor: {record['id']}")
+            compiled_for = rust_target_os(lines, record["function"]) if runner == "cargo" else None
+            if record.get(PLATFORM_FIELD) != compiled_for:
+                raise ValueError(f"target_os differs from the test's cfg: {record['id']}")
             numbers = record["assertion_lines"]
             if (
                 not isinstance(numbers, list)

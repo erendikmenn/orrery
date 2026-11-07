@@ -109,11 +109,18 @@ def test_corruption_trailing_frames_and_resource_bounds():
         ({"received_at": "2026-10-27T12:00:00Z"}, "RFC3339"),
         ({"Authorization": "synthetic-canary"}, "unknown archive"),
         ({"content_type": None}, "must be text"),
+        ({"feedback_materialized": "true"}, "boolean"),
     ],
 )
 def test_invalid_envelope(patch, message):
     with pytest.raises(ValueError, match=message):
         parse_envelope({**ENVELOPE, **patch}, b"")
+
+
+def test_the_feedback_marker_is_optional_and_defaults_to_false():
+    assert parse_envelope(ENVELOPE, b"").feedback_materialized is False
+    marked = parse_envelope({**ENVELOPE, "feedback_materialized": True}, b"")
+    assert marked.feedback_materialized is True
 
 
 def test_workspace_hour_and_key_validation():

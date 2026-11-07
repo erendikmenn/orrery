@@ -337,10 +337,10 @@ impl FeedbackWriter {
         }
     }
 
-    /// Archive resolved-row companions without changing raw body bytes, all
-    /// at once, so they share the archive's group commit: a few segments,
-    /// not one for each handful of rows. `writes` is one bounded chunk, and
-    /// the archive's byte budget holds back what does not fit.
+    /// Archive resolved-row companions without changing raw body bytes, as
+    /// one batch, so they share a segment rather than one for each handful
+    /// of rows. `writes` is one bounded chunk, and the archive's byte budget
+    /// holds back what does not fit.
     pub(crate) async fn archive_companions(
         archive: &ArchiveWriter,
         scope: &WorkspaceScope,
@@ -357,12 +357,7 @@ impl FeedbackWriter {
                 Self::normalized(scope, "/internal/feedback-materialization", op, write)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        futures_util::future::try_join_all(
-            records
-                .into_iter()
-                .map(|record| archive.append_urgent(record)),
-        )
-        .await?;
+        archive.append_all_urgent(records).await?;
         Ok(())
     }
 

@@ -10,7 +10,6 @@ import re
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,6 +28,12 @@ def uid() -> str:
 
 def timestamp(seconds: int = 0) -> str:
     return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+
+def json_rows(text: str) -> list[dict[str, Any]]:
+    """The rows of a JSONEachRow answer. Only a newline ends one: an aggregate state is written
+    as raw bytes, and `splitlines` also breaks at the U+0085 they can spell."""
+    return [json.loads(line) for line in text.split("\n") if line]
 
 
 def protected(value: Any) -> Any:
@@ -52,20 +57,6 @@ class Tenant:
 
     def __repr__(self) -> str:
         return f"Tenant({self.label})"
-
-
-def once_more_if_disconnected(send: Callable[[], httpx.Response]) -> httpx.Response:
-    """Repeat a request that a stale pooled connection dropped.
-
-    orrery refuses a request as soon as its headers are read. httpx sends the body
-    in a second write, and a body that arrives after the answer makes the server
-    close the connection without a `Connection: close`, so the next request can
-    land on a connection that is already closing. That one never reached a handler.
-    """
-    try:
-        return send()
-    except httpx.RemoteProtocolError:
-        return send()
 
 
 class Stack:
@@ -274,7 +265,7 @@ class Stack:
         )
         if response.status_code != 200:
             raise RuntimeError("security ClickHouse observation failed (output withheld)")
-        return [json.loads(line) for line in response.text.splitlines() if line]
+        return json_rows(response.text)
 
     def request(
         self,
@@ -299,7 +290,7 @@ class Stack:
         elif body is not None:
             kwargs["json"] = body
         url = (self.local_endpoint if local else self.endpoint) + path
-        return once_more_if_disconnected(lambda: self.http.request(method, url, **kwargs))
+        return self.http.request(method, url, **kwargs)
 
     def multipart(
         self, tenant: Tenant, path: str, parts: list[tuple[str, bytes, str]], method: str = "POST"

@@ -30,10 +30,7 @@ def validate(env: Mapping[str, str]) -> None:
         )
     base = 40000 + 1000 * int(project[1]) if project[1] else 44000
     ports = [int(env[name]) for name in PORTS]
-    ports += [
-        int(env.get("ORRERY_SECURITY_PROVIDER_PORT", str(base + 486))),
-        int(env.get("ORRERY_SECURITY_ZAP_PORT", str(base + 487))),
-    ]
+    ports.append(int(env.get("ORRERY_SECURITY_ZAP_PORT", str(base + 487))))
     ports += [int(env[name]) + 10 for name in PORTS[4:]]  # crash-isolated depth fixture
     if len(set(ports)) != len(ports) or not all(base <= port <= base + 999 for port in ports):
         raise ValueError(f"all security ports must be distinct and inside {base}..{base + 999}")

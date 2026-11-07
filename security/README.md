@@ -35,11 +35,10 @@ the generic campaign guard's 30000–32767 range for this suite.
 
 The two regular server processes use 44484/44485 (HTTP) and 44317/44318
 (gRPC) by default. Heavy fixtures reserve offsets +10, +20, +30, +40 and +60 from those ports.
-The fake proxy provider uses 44506, TLS/relay probes 44508–44512, and HTTP
-connection/header probes 44496–44497. Run lanes sequentially.
-The local fake provider uses 44486 and the read-only ZAP bridge uses 44487;
-both can be overridden with `ORRERY_SECURITY_PROVIDER_PORT` and
-`ORRERY_SECURITY_ZAP_PORT` within the checked range. The server children do
+Fake providers, relays and connection probes bind a free port, so they cannot
+collide with another worktree. Run lanes sequentially. The read-only ZAP bridge
+uses 44487, which `ORRERY_SECURITY_ZAP_PORT` can override within the checked
+range. The server children do
 not inherit OpenRouter/OpenAI/Anthropic or AWS provider credentials. Generated
 server keys stay in memory/environment; no key file is written.
 
