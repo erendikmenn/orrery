@@ -101,10 +101,10 @@ measured by this profile.
 
 ## Controls, observers and accounting
 
-Pydantic AI 2.0.0 requires `genai-prices==0.0.62` here: newer releases add
-usage fields that this SDK silently discards. The isolated compatibility gate
-in `checks/usage.py` verifies a full OpenAI usage object through the real SDK
-parser, including zero-valued detail fields.
+Pydantic AI reads provider usage through `genai-prices`, so a change on either
+side can lose fields. The isolated compatibility gate in `checks/usage.py` runs
+on the `envs/pydantic-ai` lock and verifies a full OpenAI usage object through
+the real SDK parser, including zero-valued detail fields.
 
 The runner creates one real code evaluator and online project rule, an
 annotation queue, and a two-example LangSmith SDK experiment with exact-answer

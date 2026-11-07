@@ -6,6 +6,7 @@ import importlib
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,14 @@ def test_a_lab_lock_serves_an_app_or_is_the_shared_lock(project: str) -> None:
 
 def test_every_app_project_has_a_lock() -> None:
     assert set(runner.PROJECTS.values()) <= set(LAB_PROJECTS)
+
+
+def test_the_readme_names_only_the_locked_pydantic_ai_release() -> None:
+    lock = tomllib.loads((LAB / "envs/pydantic-ai/uv.lock").read_text())
+    locked = next(p["version"] for p in lock["package"] if p["name"] == "pydantic-ai-slim")
+    named = re.findall(r"Pydantic\s+AI\s+(\d+\.\d+\.\d+)", (LAB / "README.md").read_text())
+    assert named
+    assert set(named) == {locked}
 
 
 def test_the_oracle_harness_has_its_license_check() -> None:
