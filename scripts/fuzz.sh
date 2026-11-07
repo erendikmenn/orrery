@@ -4,6 +4,7 @@
 # host setting, so it tolerates what afl-system-config would have changed.
 #
 # Usage: scripts/fuzz.sh <target> [seconds]    fuzz for a budget (default 60)
+#                                              (api_v1_openapi starts a stack)
 #        scripts/fuzz.sh --list                the target names
 #        scripts/fuzz.sh --build               build the instrumented binaries
 #        scripts/fuzz.sh --replay              replay the corpora (no AFL++)
@@ -13,7 +14,8 @@
 #                                              print a crash's panic (no AFL++)
 #
 # A run writes under target/fuzz/: AFL++'s state in out/<target>/, its log in
-# logs/<target>-<UTC time>.log. It fails when the run left a crash or a hang.
+# logs/<target>-<UTC time>.log. It fails when the run left a crash or a hang,
+# or, for api_v1_openapi, when Schemathesis reports a failure.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -32,6 +34,7 @@ timeout_ms="${ORRERY_FUZZ_TIMEOUT_MS:-2000}"
 
 targets() {
   sed -n 's/^name = "\([a-z0-9_]*\)"$/\1/p' fuzz/Cargo.toml | grep -v '^orrery'
+  echo api_v1_openapi
 }
 
 dictionary_of() {
@@ -97,6 +100,55 @@ fuzz() {
     exit 1
   }
   report "${target}" "${log}"
+}
+
+# F-24 is not an AFL++ target: Schemathesis explores /api/v1 from
+# api/openapi.yaml over HTTP, against a real orrery on an isolated stack, with
+# its stateful links on. It stops the stack it started, by name.
+fuzz_openapi() {
+  local seconds="$1"
+  # shellcheck disable=SC1091
+  . scripts/lib/campaign-guard.sh
+  ORRERY_CAMPAIGN_SUITE=fuzz campaign_guard
+  local project="${COMPOSE_PROJECT_NAME}" out="${out_root}/api_v1_openapi" log orrery_pid=""
+  log="${log_root}/api_v1_openapi-$(date -u +%Y%m%dT%H%M%SZ).log"
+  mkdir -p "${out}" "${log_root}"
+  stop_stack() {
+    if [ -n "${orrery_pid}" ]; then
+      kill "${orrery_pid}" 2>/dev/null || true
+      wait "${orrery_pid}" 2>/dev/null || true
+    fi
+    docker compose -p "${project}" -f deploy/docker-compose.yml down -v >/dev/null 2>&1 || true
+  }
+  trap stop_stack EXIT
+  cargo build --locked -p orrery-server
+  docker compose -p "${project}" -f deploy/docker-compose.yml up -d --wait
+  ORRERY_MASTER_KEY="$(head -c 32 /dev/urandom | base64)" \
+    ORRERY_BLOB_URL="file://${out}/blobs" \
+    ./target/debug/orrery --role all --listen "${ORRERY_LISTEN}" \
+    --otlp-grpc-listen "${ORRERY_OTLP_GRPC_LISTEN}" >"${out}/orrery.log" 2>&1 &
+  orrery_pid=$!
+  for _ in $(seq 1 300); do
+    curl -fsS "${ORRERY_ENDPOINT}/healthz" >/dev/null 2>&1 && break
+    kill -0 "${orrery_pid}" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! curl -fsS "${ORRERY_ENDPOINT}/healthz" >/dev/null 2>&1; then
+    echo "error: orrery did not start; log: ${out}/orrery.log" >&2
+    exit 1
+  fi
+  echo "fuzzing api_v1_openapi for ${seconds} s; log: ${log}"
+  local status=0
+  nice -n 10 uv run --project fuzz/openapi --group test --locked schemathesis run api/openapi.yaml \
+    --url "${ORRERY_ENDPOINT}/api/v1" --checks not_a_server_error,response_schema_conformance \
+    --phases examples,coverage,fuzzing,stateful --max-time "${seconds}" --workers 2 \
+    --continue-on-failure --no-color --generation-database none --report junit --report-junit-path "${out}/junit.xml" \
+    >"${log}" 2>&1 || status=$?
+  tail -n 30 "${log}"
+  if [ "${status}" != 0 ]; then
+    echo "error: api_v1_openapi failed (${status}); log: ${log}" >&2
+    exit 1
+  fi
 }
 
 stat_of() {
@@ -174,5 +226,6 @@ case "${1:-}" in
     shift
     cargo run --manifest-path fuzz/Cargo.toml --locked --target-dir target/fuzz/replay --bin replay -- "$@"
     ;;
+  api_v1_openapi) fuzz_openapi "${2:-60}" ;;
   *) fuzz "$1" "${2:-60}" ;;
 esac

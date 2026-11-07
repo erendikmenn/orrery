@@ -3,7 +3,8 @@
 This is an independent Cargo workspace with its own `Cargo.lock`, like
 [harness/](../harness/README.md). `just check` does not build it; `just lint`
 checks the licenses of everything in its lockfile and the dependency audit
-covers it. The targets call product code in process: no stack is needed.
+covers it. The targets call product code in process: no stack is needed, except
+for `api_v1_openapi` (below).
 
 ## Engine and toolchain
 
@@ -49,6 +50,12 @@ The plan's `-rss_limit_mb=1024` is AFL++'s `-m 1024`
 AFL++ records as a crash. An input slower than 2 s is a hang
 (`ORRERY_FUZZ_TIMEOUT_MS`).
 
+`api_v1_openapi` (F-24) is the one target AFL++ does not drive: Schemathesis
+explores `/api/v1` from `api/openapi.yaml`, with its stateful links, against a
+real `orrery --role all`. The script starts an isolated stack through the
+campaign guard (which wants 80 GiB free), and stops it by name. Schemathesis
+has its own project, `openapi/`, whose lockfile `just lint` checks.
+
 Binaries are built with overflow checks and debug assertions, so arithmetic
 that would wrap silently in a release build is a crash here.
 
@@ -63,6 +70,7 @@ that would wrap silently in a release build is a crash here.
 | `src/alloc.rs` | The counting allocator and the allocation limit |
 | `corpus/<name>/` | Seeds, named by hash; replayed by `just fuzz --replay` |
 | `dict/` | Part names, JSON keys, OTLP attribute keys, filter keywords |
+| `openapi/` | The Schemathesis project of `api_v1_openapi` |
 
 Product internals the public API does not reach come through the `fuzzing`
 features of `orrery-blob` and `orrery-storage`, which only this workspace
@@ -98,6 +106,7 @@ abort, no hang", each target holds its code to an oracle:
 | F-21 | `merge_permutations` | permutation and duplication invariance; each field by the merge rule |
 | F-22 | `datasets_multipart` | through the real reader: parts counted, attachments streamed to the store |
 | F-23 | `timestamps` | round trip within microseconds, on both wire forms |
+| F-24 | `api_v1_openapi` | no 5xx; responses match `api/openapi.yaml` |
 
 Some contracts bound what a target can see. F-16 stops at the refusal at
 write: templates render in the Python worker, not in Rust. F-18 does not reach

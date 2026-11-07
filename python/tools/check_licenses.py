@@ -358,7 +358,7 @@ class NotInstalledError(RuntimeError):
 # The pnpm projects of the repository: (ecosystem label, directory).
 PNPM_PROJECTS = (("ui", "ui"), ("js-e2e", "js/e2e"), ("js-lab", "js/lab"))
 # The isolated framework environments, each checked in its own locked venv.
-LAB_PROJECTS = ("python/lab", "python/lab/envs/crewai")
+LAB_PROJECTS = ("python/lab", "python/lab/envs/crewai", "fuzz/openapi")
 
 
 def pnpm_packages(repo: Path, ecosystem: str, directory: str) -> Iterator[Package]:
