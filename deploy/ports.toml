@@ -11,7 +11,7 @@ ephemeral_floor = 32768
 
 [lanes]
 orrery = { ports = [14000, 19999], owner = "local development and the default just e2e" }
-orrery-w1 = { ports = [20000, 20999], owner = "unassigned worktree lane" }
+orrery-w1 = { ports = [20000, 20999], owner = "unassigned worktree lane; test_free_ports binds here" }
 orrery-w2 = { ports = [21000, 21999], owner = "unassigned worktree lane" }
 orrery-w3 = { ports = [22000, 22999], owner = "live oracle" }
 orrery-w4 = { ports = [23000, 23999], owner = "security, with orrery-campaign-security-<n>" }
