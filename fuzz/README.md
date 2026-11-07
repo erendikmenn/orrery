@@ -40,9 +40,13 @@ just fuzz --cmin langsmith_batch # minimize a corpus from the last run's queue
 just fuzz --reproduce langsmith_batch <file>  # print a crash's panic
 ```
 
-A run writes AFL++'s state to `target/fuzz/out/<target>/` and a log ending in
-its statistics to `target/fuzz/logs/`. It fails when it leaves a crash or a
-hang. `nice -n 10` applies to every run: start at most four at once.
+A run writes AFL++'s state to `target/fuzz/<target>/` and a log ending in its
+statistics to `target/fuzz/logs/`: `run_seconds` and `run_execs` are this run's,
+`run_time` and `execs_done` the total of the runs so far. A run resumes the
+queue of the last one, whose crashes and hangs AFL++ moves to `crashes.<time>`
+and `hangs.<time>`; `rm -rf target/fuzz/<target>` starts over from the committed
+corpus. A run fails when it leaves a crash or a hang. `nice -n 10` applies to
+every run: start at most four at once.
 
 The plan's `-rss_limit_mb=1024` is AFL++'s `-m 1024`
 (`ORRERY_FUZZ_MEMORY_MB`). AFL++ has no `-malloc_limit_mb`, so the allocator of

@@ -13,16 +13,18 @@
 #        scripts/fuzz.sh --reproduce <target> <file>...
 #                                              print a crash's panic (no AFL++)
 #
-# A run writes under target/fuzz/: AFL++'s state in out/<target>/, its log in
-# logs/<target>-<UTC time>.log. It fails when the run left a crash or a hang,
-# or, for api_v1_openapi, when Schemathesis reports a failure.
+# A run writes under target/fuzz/: AFL++'s state in <target>/, its log in
+# logs/<target>-<UTC time>.log. A run resumes the queue the last one left, so
+# the corpus grows from run to run; `rm -rf target/fuzz/<target>` starts over.
+# It fails when the run left a crash or a hang, or, for api_v1_openapi, when
+# Schemathesis reports a failure.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 root="$(pwd)"
 build_dir="${root}/target/fuzz/afl"
-out_root="${root}/target/fuzz/out"
+out_root="${root}/target/fuzz"
 log_root="${root}/target/fuzz/logs"
 
 # The plan's -rss_limit_mb=1024 is AFL++'s address-space limit, in MiB; the
@@ -89,8 +91,16 @@ fuzz() {
   local log
   log="${log_root}/${target}-$(date -u +%Y%m%dT%H%M%SZ).log"
   mkdir -p "${out}" "${log_root}"
-  # A fresh run each time: a corpus worth keeping is committed with --cmin.
-  rm -rf "${out:?}/default"
+  # The queue carries over: AFL++ imports it, recalibrates it against a new
+  # binary, and moves the last run's crashes and hangs to crashes.<time> and
+  # hangs.<time>. Its statistics carry over too, so report() takes the
+  # difference.
+  export AFL_AUTORESUME=1
+  local stats="${out}/default/fuzzer_stats" before_execs=0 before_seconds=0
+  if [ -f "${stats}" ]; then
+    before_execs="$(stat_of execs_done "${stats}")"
+    before_seconds="$(stat_of run_time "${stats}")"
+  fi
   echo "fuzzing ${target} for ${seconds} s; log: ${log}"
   nice -n 10 "$(afl_tool afl-fuzz)" -i "fuzz/corpus/${target}" -o "${out}" -x "$(dictionary_of "${target}")" \
     -m "${memory_limit_mb}" -t "${timeout_ms}" -V "${seconds}" -- \
@@ -99,7 +109,7 @@ fuzz() {
     echo "error: afl-fuzz failed for ${target}; log: ${log}" >&2
     exit 1
   }
-  report "${target}" "${log}"
+  report "${target}" "${log}" "${before_execs}" "${before_seconds}"
 }
 
 stop_stack() {
@@ -160,21 +170,25 @@ stat_of() {
 }
 
 report() {
-  local target="$1" log="$2"
+  local target="$1" log="$2" before_execs="$3" before_seconds="$4"
   local run="${out_root}/${target}/default"
-  local crashes hangs
+  local crashes hangs execs seconds
   crashes="$(find "${run}/crashes" -type f -name 'id:*' | wc -l | tr -d ' ')"
   # AFL++ drops a seed that crashes at its dry run and goes on without it.
   crashes="$((crashes + $(grep -ac 'program crashed with one of the test cases' "${log}" || true)))"
   hangs="$(find "${run}/hangs" -type f -name 'id:*' | wc -l | tr -d ' ')"
+  execs="$(stat_of execs_done "${run}/fuzzer_stats")"
+  seconds="$(stat_of run_time "${run}/fuzzer_stats")"
   {
     echo "target=${target}"
-    echo "execs_done=$(stat_of execs_done "${run}/fuzzer_stats")"
+    echo "run_seconds=$((seconds - before_seconds))"
+    echo "run_execs=$((execs - before_execs))"
+    echo "execs_done=${execs}"
     echo "execs_per_sec=$(stat_of execs_per_sec "${run}/fuzzer_stats")"
     echo "corpus_count=$(stat_of corpus_count "${run}/fuzzer_stats")"
     echo "edges_found=$(stat_of edges_found "${run}/fuzzer_stats")"
     echo "bitmap_cvg=$(stat_of bitmap_cvg "${run}/fuzzer_stats")"
-    echo "run_time=$(stat_of run_time "${run}/fuzzer_stats")"
+    echo "run_time=${seconds}"
     echo "crashes=${crashes}"
     echo "hangs=${hangs}"
   } | tee -a "${log}"
