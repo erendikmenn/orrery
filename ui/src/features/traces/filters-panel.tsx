@@ -22,13 +22,24 @@ function TextField({ label, name, value }: { label: string; name: string; value?
   );
 }
 
-function NumberField({ label, name, value }: { label: string; name: string; value?: number }) {
+function NumberField({
+  label,
+  name,
+  value,
+  min = "0",
+}: {
+  label: string;
+  name: string;
+  value?: number;
+  /** Latency, tokens and cost cannot be negative. A feedback score can. */
+  min?: string;
+}) {
   return (
     <Field label={label}>
       <input
         type="number"
         name={name}
-        min="0"
+        min={min || undefined}
         step="any"
         defaultValue={value}
         className={`${FIELD} font-mono`}
@@ -85,6 +96,7 @@ export function FiltersPanel({ fields, refusal, onApply, onClear }: FiltersPanel
           label="Feedback score at least"
           name="feedback_min"
           value={fields.feedback_min}
+          min=""
         />
       </div>
       {refusal ? (

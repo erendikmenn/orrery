@@ -288,6 +288,18 @@ describe("search and filters", () => {
     expect(screen.getByRole("button", { name: "Filters (2)" })).toBeDefined();
   });
 
+  it("lets a feedback score be negative, and nothing else", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+
+    expect(screen.getByLabelText("Feedback score at least").getAttribute("min")).toBeNull();
+    expect(screen.getByLabelText("Tokens at least").getAttribute("min")).toBe("0");
+  });
+
   it("removes a filter whose field was emptied", async () => {
     const { api } = renderApp(
       `${TRACES}?tag=beta`,

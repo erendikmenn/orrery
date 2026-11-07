@@ -59,6 +59,14 @@ describe("parseTracesSearch", () => {
     expect(parseTracesSearch({ tokens_min: "12" })).toEqual({ tokens_min: 12 });
   });
 
+  it("keeps text that looks like a number, as text", () => {
+    expect(parseTracesSearch({ q: 48213, tag: 7 })).toEqual({ q: "48213", tag: "7" });
+  });
+
+  it("keeps a negative feedback score, which is a score", () => {
+    expect(parseTracesSearch({ feedback_min: -1 })).toEqual({ feedback_min: -1 });
+  });
+
   it("leaves defaults out, so links stay short", () => {
     expect(parseTracesSearch({ range: "24h", sort: "start_time" })).toEqual({});
   });

@@ -42,8 +42,13 @@ export type TracesSearch = FilterFields & {
   dir?: "asc";
 };
 
-const text = (value: unknown): string | undefined =>
-  typeof value === "string" && value.trim() !== "" ? value : undefined;
+/** A hand-written `?q=48213` reaches here as a number, and it is still text. */
+function text(value: unknown): string | undefined {
+  if (typeof value === "number") {
+    return String(value);
+  }
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
 
 /** A URL may hold a number as a number or as text. */
 function number(value: unknown): number | undefined {
