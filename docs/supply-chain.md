@@ -62,12 +62,13 @@ also checks that diagnostic output contains no token. Scanner integrity and
 environment tests run in ordinary pytest. Initial tree/history scanning took
 3.16 seconds locally, including the gitleaks download.
 
-## Forbidden dependency
+## Forbidden dependencies
 
 `just lint` runs `python/tools/check_dependencies.py` over every tracked or
 untracked, non-ignored dependency declaration in the repository, not a fixed
-workspace list. It rejects case-insensitive `litellm` anywhere on a non-comment
-line, including transitive lock entries, aliases and dependency URLs. Whole
+workspace list. It rejects case-insensitive `litellm` and `pypdfium2` anywhere
+on a non-comment line, including transitive lock entries, entries behind a
+marker, aliases and dependency URLs, and names the match in its message. Whole
 lines beginning with `#` are policy comments, not declarations. Dependency-file
 symlinks fail rather than redirecting the scan outside the repository.
 

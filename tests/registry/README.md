@@ -173,8 +173,8 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,310** runner-discovered cases in
-the root test suites: 1,045 Rust, 3,250 pytest (including 2,460 in
+[existing-tests/](existing-tests/) records **4,317** runner-discovered cases in
+the root test suites: 1,045 Rust, 3,257 pytest (including 2,460 in
 `python/security`), 14 Node e2e and one UI test. The body review maps 3,588 tests
 and retains 722 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -187,7 +187,8 @@ fixes of the campaign review add 30 unmapped regressions.
 The fix of the aggregates' liveness check adds six unmapped cases, and its
 review five more.
 The accepted campaign decisions add 75 cases; those with no exact criterion
-stay unmapped with a review note naming their decision.
+stay unmapped with a review note naming their decision. The guards of the
+CrewAI exclusion add seven more on the same terms.
 The robustness catalog, archive-audit, baseline-comparison and results-export
 harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.

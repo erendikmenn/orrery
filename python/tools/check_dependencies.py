@@ -1,4 +1,4 @@
-"""Reject the forbidden provider dependency in every dependency and deployment declaration."""
+"""Reject forbidden dependencies by name in every dependency and deployment declaration."""
 
 from __future__ import annotations
 
@@ -10,7 +10,11 @@ from pathlib import Path
 
 from security_tools import ROOT, clean_environment
 
-FORBIDDEN = re.compile(rb"litellm", re.IGNORECASE)
+# Each name is refused whatever its package metadata says.
+FORBIDDEN = {
+    "litellm": re.compile(rb"litellm", re.IGNORECASE),
+    "pypdfium2": re.compile(rb"pypdfium2", re.IGNORECASE),
+}
 MANIFESTS = {
     "cargo.toml",
     "pyproject.toml",
@@ -48,13 +52,16 @@ def is_dependency_file(path: Path) -> bool:
     )
 
 
-def violations(path: Path) -> list[int]:
+def violations(path: Path) -> list[tuple[int, str]]:
+    """Each non-comment line naming a forbidden dependency, with the name it matched."""
     if path.is_symlink():
         raise ValueError("dependency declarations must not be symlinks")
     return [
-        number
+        (number, name)
         for number, line in enumerate(path.read_bytes().splitlines(), start=1)
-        if not line.lstrip().startswith(b"#") and FORBIDDEN.search(line)
+        if not line.lstrip().startswith(b"#")
+        for name, pattern in FORBIDDEN.items()
+        if pattern.search(line)
     ]
 
 
@@ -75,8 +82,8 @@ def check(repo: Path) -> int:
         if not path.exists() and not path.is_symlink():
             continue
         checked += 1
-        for line in violations(path):
-            print(f"{relative}:{line}: forbidden dependency litellm")
+        for line, name in violations(path):
+            print(f"{relative}:{line}: forbidden dependency {name}")
             failures += 1
     if checked == 0:
         raise ValueError("no source dependency files found")
