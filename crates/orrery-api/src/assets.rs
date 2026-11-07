@@ -243,13 +243,13 @@ mod tests {
     #[test]
     fn every_page_has_the_content_security_policy_and_other_files_do_not() {
         for response in [get_page("/"), get_page("/w/1"), get_file("/index.html")] {
-            let policy = response.headers()["content-security-policy"]
-                .to_str()
-                .unwrap();
-            assert!(policy.contains("default-src 'none'"));
-            assert!(policy.contains("script-src 'self'"));
-            assert!(policy.contains("frame-ancestors 'none'"));
-            assert!(!policy.contains("unsafe"));
+            // The whole string: the safety of a key held by the page rests on all of it.
+            assert_eq!(
+                response.headers()["content-security-policy"],
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+                 font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; \
+                 form-action 'none'; frame-ancestors 'none'"
+            );
         }
         assert!(
             !get_file("/theme-init.js")
@@ -325,6 +325,17 @@ mod tests {
         let response = serve(&source, &request(Method::GET, "/", "text/html"));
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn the_files_vite_builds_have_their_types() {
+        for (path, expected) in [
+            ("assets/a.js", "text/javascript; charset=utf-8"),
+            ("assets/a.css", "text/css; charset=utf-8"),
+            ("assets/a.svg", "image/svg+xml"),
+        ] {
+            assert_eq!(content_type(path), expected, "{path}");
+        }
     }
 
     #[test]
