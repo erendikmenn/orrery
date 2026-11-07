@@ -847,4 +847,20 @@ mod tests {
             assert!(task.await.unwrap().is_err());
         }
     }
+
+    #[tokio::test]
+    async fn a_writer_debugs_as_its_budget() {
+        let writer = ArchiveWriter::start(
+            BlobStore::in_memory(),
+            ArchiveConfig {
+                buffer_bytes: 10 * PERMIT_BYTES + 1,
+                ..config("node-debug")
+            },
+        );
+        assert_eq!(
+            format!("{writer:?}"),
+            "ArchiveWriter { budget_permits: 11, .. }"
+        );
+        writer.shutdown().await;
+    }
 }
