@@ -161,3 +161,72 @@ uv run --project python/oracle/live python -m orrery_oracle_live.domains.runner 
 uv run --project python/oracle/live python -m orrery_oracle_live.domains.audit --machine feedback --seed 11 --samples 3
 uv run --project python/oracle/live orrery-oracle-live down
 ```
+
+# Live verification record — 2026-11-07, rules 4 and 5 compared
+
+On `campaign/tooling` at 9915684, lane 5, clean tree, with the binary built in that
+worktree. The model of the `ai.*` attributes and of feedback records was written from
+the contract before the product source was opened; see the note in
+[FINDINGS.md](FINDINGS.md).
+
+| Run | Seed | Requested | Completed sequences | Ingest requests | `ai.*` spans | Divergence groups |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Lockstep | 20261107 | 100 × 8 | 106 | 773 | 176 | 0 |
+
+The `ai.*` spans covered all 13 operations of rule 6 and its wrappers, an unknown one
+and none, every input and output source of section 4.1, the three model names, 85
+`ai.usage.tokens` and 121 first chunks, each SDK metadata key, and all 15 sources the
+traffic declares above them. `summary.json` counts each as `ai-*`.
+
+[rules-5-mapping.json](repros/rules-5-mapping.json) replayed with no divergence, and so
+did the eight older plans except the known ones: G4 (quantile-rounding) and P3
+([ai-usage-tokens-rank.json](repros/ai-usage-tokens-rank.json), 8 groups at the
+token count). All six audits passed 3 of 3 samples at seeds 11 to 13, 1,922 requests and
+4,741 checks; the feedback audit compared 32 archived rows and 12 stored ones, including
+8 batched requests with a refused entry, and recorded G6 in 2 of the 3 feedback samples. The feedback machine
+passed 12 of 12 sequences at seed 11.
+
+Each new comparison was proved by a mutant of the product, built in a separate target
+directory and restored before any commit. The rules 5 plan and audit columns ran at
+9915684. The seeded column ran on the working tree just before those commits: the same
+model, with traffic that differs only in how `settled` treats an embedding, which keeps
+its tokens since.
+
+| Mutant (file) | Change | Rules 5 plan | Seeded lockstep |
+| --- | --- | --- | --- |
+| `model-order` (otlp/normalize.rs) | `AI_SDK_MODEL_ATTRIBUTES` reversed | 6 groups | 10 groups, 12 × 8 |
+| `model-dropped` | `ai.model.id` removed from it | 9 | 15, 30 × 10 |
+| `provider-dropped` | `AI_SDK_PROVIDER_ATTRIBUTES` empty | 9 | 10, 12 × 8 |
+| `run-type-stream` (run/run_type.rs) | `ai.streamText.doStream` no longer `llm` | 21 | 16, 12 × 8 |
+| `run-type-embed` | `ai.embedMany.doEmbed` no longer `embedding` | 11 | 6, 30 × 10 |
+| `run-type-tool` | `ai.toolCall` typed `chain` | 6 | 6, 12 × 8 |
+| `input-order` (otlp/messages.rs) | `ai.prompt` before `ai.prompt.messages` | 6 | 10, 12 × 8 |
+| `input-first` | `AI_SDK_INPUT_RULES` ahead of the others | 8 | 17, 30 × 10 |
+| `output-parsed` | `ai.response.text` parsed, not kept as text | 6 | 17, 12 × 8 |
+| `output-order` | `ai.response.toolCalls` before `ai.response.object` | 6 | 15, 12 × 8 |
+| `first-chunk` | milliseconds divided by 100 | 8 | 8, 12 × 8 |
+| `metadata-dropped` (otlp/metadata.rs) | `ai.telemetry.metadata.` not read | 31 | 126, 12 × 8 |
+| `tokens-anywhere` | `ai.usage.tokens` read off embeddings | 2 | 16, 12 × 8 |
+| `tokens-dropped` | `ai.usage.tokens` never read | 17 | 8, 30 × 10 |
+| `companion-comment` (feedback/writer.rs) | companion row without its comment | audit 6 of 6 seeds fail | |
+| `companion-score` | companion row without its value | 6 of 6 | |
+| `companion-version` | companion version one higher | 6 of 6 | |
+
+The unmutated binary gave no group at seed 20261107, at 60 × 8 and at 100 × 8. Four
+mutants survived the 12-sequence seed and were found at 30 × 10, seed 20261108, which
+has no unmutated run; every group there names only the fields the mutant changed. With the new row
+comparison switched off, the audit missed `companion-comment` in 4 of 6 seeds and
+`companion-score` in 2 of 6, leaving them to the replay check.
+
+```sh
+export ORACLE_LANE=5
+uv run --project python/oracle/live orrery-oracle-live up
+uv run --project python/oracle/live orrery-oracle-live run --sequences 100 --steps 8 --seed 20261107
+uv run --project python/oracle/live orrery-oracle-live replay python/oracle/live/repros/rules-5-mapping.json
+uv run --project python/oracle/live python -m orrery_oracle_live.domains.audit --seed 11 --samples 3
+uv run --project python/oracle/live python -m orrery_oracle_live.domains.runner feedback --sequences 12 --steps 8 --seed 11 --workers 2
+uv run --project python/oracle/live orrery-oracle-live down
+```
+
+The mutants and their runner are not committed. gRPC, S3, cost on `ai.*` spans and
+replay under a recorded earlier rules version were not run.
