@@ -7,6 +7,7 @@ another process never arrives. No model is called.
 from __future__ import annotations
 
 import datetime
+import uuid
 from typing import Any
 
 import pytest
@@ -109,7 +110,9 @@ def test_a_span_started_from_a_remote_traceparent_says_its_parent_is_remote(
 ) -> None:
     provider, memory = export_to(orrery_endpoint, "rootless-remote")
     tracer = provider.get_tracer("orrery-e2e")
-    trace_id, parent = 0x0AF7651916CD43DD8448EB211C80319C, 0xB7AD6B7169203331
+    # Fresh ids: a trace spans projects, so a rerun on the same stores would
+    # find its head in the project of the run before.
+    trace_id, parent = uuid.uuid4().int, uuid.uuid4().int >> 64
     carrier = {"traceparent": f"00-{trace_id:032x}-{parent:016x}-01"}
     remote = TraceContextTextMapPropagator().extract(carrier)
     with tracer.start_as_current_span("invoke_agent remote", context=remote):
@@ -132,8 +135,8 @@ def test_a_missing_local_parent_is_not_called_remote(orrery_endpoint: str) -> No
     provider, memory = export_to(orrery_endpoint, "rootless-local")
     tracer = provider.get_tracer("orrery-e2e")
     local = SpanContext(
-        trace_id=0x1BF7651916CD43DD8448EB211C80319C,
-        span_id=0xC7AD6B7169203331,
+        trace_id=uuid.uuid4().int,
+        span_id=uuid.uuid4().int >> 64,
         is_remote=False,
         trace_flags=TraceFlags(TraceFlags.SAMPLED),
     )
