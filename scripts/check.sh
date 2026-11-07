@@ -62,11 +62,13 @@ lint() {
   pnpm --dir ui lint
   step "ui: typecheck"
   pnpm --dir ui typecheck
+  step "ui: generated API types match api/openapi.yaml"
+  pnpm --dir ui api:check
   step "api: OpenAPI lint"
   uv run --directory python --locked python tools/lint_openapi.py ../api/openapi.yaml
   step "tests: campaign registry"
   uv run --directory python --locked python -m tools.registry report
-  step "deps: license policy (ADR 0009, ADR 0011, ADR 0020)"
+  step "deps: license policy (ADR 0009, ADR 0011, ADR 0020, ADR 0032)"
   uv run --directory python --locked python tools/check_licenses.py ..
   step "deps: RustSec/bans and OSV lockfile gates; pnpm advisory reports"
   uv run --directory python --locked python tools/audit_dependencies.py

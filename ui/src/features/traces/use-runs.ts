@@ -1,0 +1,120 @@
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+
+import { inWorkspace } from "../../api/client.ts";
+import { workspaceKey } from "../../api/query-client.ts";
+import type { components } from "../../api/schema.gen.ts";
+import {
+  type TimeWindow,
+  type TracesSearch,
+  buildFilter,
+  endsAtNow,
+  timeWindow,
+} from "./search.ts";
+import { uniqueRows } from "./trace-row.ts";
+
+type RunPage = components["schemas"]["RunPage"];
+type PageParam = { cursor: string | null; window: TimeWindow | null };
+/** `readAt` travels with the rows, so rows kept on screen keep the time they were read. */
+type WindowedPage = RunPage & { window: TimeWindow; readAt: number };
+
+const PAGE_SIZE = 50;
+const POLL_MS = 5000;
+
+/**
+ * Traces poll while only the first page is loaded and the range ends at now. Once a
+ * second page is in, rows must not move under the reader: docs/ui.md section 7.3.
+ */
+export function pollInterval(pagesLoaded: number, search: TracesSearch): number | false {
+  return pagesLoaded === 1 && endsAtNow(search) ? POLL_MS : false;
+}
+
+/**
+ * A poll starts a new fetch, which hides that the next page failed: the table would ask
+ * for it again on every tick. So polling waits for Try again or Refresh.
+ */
+function nextPageFailed(state: {
+  status: string;
+  fetchMeta: { fetchMore?: { direction: string } } | null;
+}): boolean {
+  return state.status === "error" && state.fetchMeta?.fetchMore?.direction === "forward";
+}
+
+/** A refetch reads every loaded page in turn, and rows move: Refresh is how that is asked for. */
+const onlyOnePage = (query: { state: { data?: { pages: unknown[] } } }): boolean =>
+  (query.state.data?.pages.length ?? 0) <= 1;
+
+export function useRuns(workspaceId: string, projectId: string, search: TracesSearch) {
+  const queryClient = useQueryClient();
+  const { view, q, sort, dir } = search;
+  const filter = useMemo(() => buildFilter(search), [search]);
+  const queryKey = workspaceKey(workspaceId, "runs", projectId, {
+    view,
+    q,
+    sort,
+    dir,
+    filter,
+    range: search.range,
+    from: search.from,
+    to: search.to,
+  });
+
+  const runs = useInfiniteQuery({
+    queryKey,
+    queryFn: async ({ pageParam, signal }): Promise<WindowedPage> => {
+      const window = pageParam.window ?? timeWindow(search, Date.now());
+      const page = await inWorkspace(workspaceId).post("/runs/query", {
+        body: {
+          project_ids: [projectId],
+          time_range: window,
+          filter,
+          search: q ?? null,
+          root_only: view !== "runs",
+          sort: { field: sort ?? "start_time", direction: dir ?? "desc" },
+          include_feedback_stats: false,
+          cursor: pageParam.cursor,
+          limit: PAGE_SIZE,
+        },
+        signal,
+      });
+      return { ...page, window, readAt: Date.now() };
+    },
+    initialPageParam: { cursor: null, window: null } as PageParam,
+    getNextPageParam: (last): PageParam | undefined =>
+      last.next_cursor === null ? undefined : { cursor: last.next_cursor, window: last.window },
+    // The rows stay while a filter changes. Another project's rows are not this project's.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[0] === workspaceId && previousQuery.queryKey[2] === projectId
+        ? previous
+        : undefined,
+    refetchOnMount: onlyOnePage,
+    refetchOnReconnect: onlyOnePage,
+    refetchInterval: (query) =>
+      nextPageFailed(query.state)
+        ? false
+        : pollInterval(query.state.data?.pages.length ?? 0, search),
+  });
+
+  const rows = useMemo(
+    () => uniqueRows(runs.data?.pages.flatMap((page) => page.items) ?? []),
+    [runs.data],
+  );
+
+  const [refreshes, setRefreshes] = useState(0);
+
+  /** Back to a fresh first page, which also starts polling again. */
+  const refresh = useCallback(() => {
+    setRefreshes((count) => count + 1);
+    queryClient.setQueryData<typeof runs.data>(queryKey, (data) =>
+      data ? { pages: data.pages.slice(0, 1), pageParams: [{ cursor: null, window: null }] } : data,
+    );
+    void runs.refetch();
+  }, [queryClient, queryKey, runs]);
+
+  const readAt = runs.data?.pages.at(-1)?.readAt ?? 0;
+
+  /** Names the list on screen: a new query or a refresh is another list. */
+  const listKey = `${JSON.stringify(queryKey)}:${refreshes}`;
+
+  return { runs, rows, readAt, refresh, listKey };
+}

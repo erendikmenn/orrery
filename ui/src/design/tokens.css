@@ -1,0 +1,74 @@
+/*
+ * The design tokens of orrery: docs/ui.md section 2. This is the only file that
+ * may hold a colour value. Paper is the default theme. <html data-theme="night">
+ * selects night.
+ */
+
+:root {
+  color-scheme: light;
+  --bg: #f6f3ec;
+  --panel: #fbf9f4;
+  --side: #efebe2;
+  --ink: #24211c;
+  --muted: #6a645a;
+  --line: #e3ded3;
+  --hover: #ede8dd;
+  --sel: #e8e2d5;
+  --bar: #9c9486;
+  --accent: #bd3b18;
+  --soft: #f8e8e0;
+}
+
+:root[data-theme="night"] {
+  color-scheme: dark;
+  --bg: #191815;
+  --panel: #1f1e1a;
+  --side: #141310;
+  --ink: #ece8df;
+  --muted: #a39c8f;
+  --line: #2e2c27;
+  --hover: #26241f;
+  --sel: #2d2b25;
+  --bar: #77705f;
+  --accent: #f2875f;
+  --soft: #3a231a;
+}
+
+/*
+ * `--color-*: initial` removes Tailwind's palette, so a utility such as
+ * bg-slate-100 produces nothing and only these tokens can be used. The same goes
+ * for type sizes and breakpoints.
+ */
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-side: var(--side);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-hover: var(--hover);
+  --color-sel: var(--sel);
+  --color-bar: var(--bar);
+  --color-accent: var(--accent);
+  --color-soft: var(--soft);
+
+  /*
+   * One line each to change the fonts of the whole app. The first is self-hosted
+   * (fonts.css, ADR 0032); the system stack stands in until it loads, or for a
+   * character it lacks.
+   */
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --text-*: initial;
+  --text-body: 13px;
+  --text-body--line-height: 1.45;
+  --text-title: 14px;
+  --text-heading: 15px;
+  --text-label: 12px;
+  --text-axis: 11px;
+
+  --breakpoint-*: initial;
+  --breakpoint-wide: 760px;
+}

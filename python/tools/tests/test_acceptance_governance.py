@@ -24,7 +24,7 @@ def test_acceptance_license_policy_accepts_installed_packages_and_refuses_unknow
         timeout=120,
     )
     assert checked.returncode == 0
-    assert "all allowed (ADR 0009, ADR 0011, ADR 0020)" in checked.stdout
+    assert "all allowed (ADR 0009, ADR 0011, ADR 0020, ADR 0032)" in checked.stdout
     assert all(
         ecosystem in checked.stdout
         for ecosystem in ["rust", "rust-harness", "python", "ui", "js-e2e"]

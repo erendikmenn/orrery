@@ -22,3 +22,8 @@ quota/credit exhaustion. Set `ORRERY_TEST_LLM_PROVIDER` to pin the provider and
 `ORRERY_TEST_MODEL` to override its model. Missing/exhausted providers skip the
 experiment; other failures remain failures. Public provider/model names are
 reported; API keys stay in the environment of the provider subprocess.
+
+`tests/ui_browser.test.mjs` drives the UI in headless Chromium through
+`playwright-core` instead. `just ui-e2e` (`scripts/ui-e2e.sh`) starts what it needs:
+its own compose project, the release binary in local mode and with API keys, and the
+browser. Without `ORRERY_UI_E2E_ENDPOINT` it is skipped, so `just e2e` skips it.

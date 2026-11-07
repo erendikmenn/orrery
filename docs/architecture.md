@@ -4,7 +4,7 @@
 > 2026-10-29. Milestones 2a and 2b implement tracing, feedback, versioned
 > datasets and examples, SDK and native experiments, evaluators and rules,
 > annotation queues, the job queue, worker API and Python worker. The UI
-> remains a scaffold ([implementation status](#implementation-status)).
+> is being built ([implementation status](#implementation-status)).
 > This document describes the implementation and the constraints every
 > change must respect. Decisions are recorded under `docs/adr/`
 > ([ADR 0001](adr/0001-record-architecture-decisions.md)); unresolved
@@ -150,7 +150,7 @@ the SDKs reach it, end-to-end tests.
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check`, `evaluate_run` and `run_experiment_target` | Built |
 | The worker's `evaluate_run` (an LLM judge through the proxy, code in a sandboxed subprocess, the evaluator run tree in `evaluators`, deterministic feedback, error feedback) | Built |
 | The worker's `run_experiment_target` (chat templates through the proxy, pinned examples, target trace and reference example) | Built |
-| UI and serving its assets from the binary | Planned (a Vite scaffold; nothing is served at `/`) |
+| UI and serving its assets from the binary | In progress: the binary serves the UI at `/` in the `all` and `api` roles, and [docs/ui.md](ui.md) says which screens are built |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
 
 ## 3. System overview
@@ -1631,8 +1631,9 @@ attempt (ADR 0016).
   integration test drives every operation
   against real stores and validates each response's status and body
   against the document, with every object schema made strict so an
-  undeclared field fails. The UI's TypeScript types will be generated from
-  it with `openapi-typescript`, and CI will fail when they are stale.
+  undeclared field fails. The UI's TypeScript types are generated from it
+  with `openapi-typescript` (`ui/src/api/schema.gen.ts`), and `just lint`
+  fails when they are stale.
 - Requests are read in the API's error shape: JSON bodies must be declared
   JSON (415 otherwise, which also makes a cross-site browser request
   preflighted, so a web page cannot drive a local-mode orrery with a
@@ -1684,13 +1685,21 @@ not served).
 
 ## 12. UI architecture
 
-- **Stack:** React 19 + TypeScript + Vite SPA (scaffolded), TanStack Router and
-  Query (scaffolded), TanStack Table and Virtual, Tailwind CSS v4; API types
-  generated from the OpenAPI document. No Next.js and no Node server: the
-  built assets are served by the Rust binary (embedded in release builds) at
-  `/`, with an SPA fallback for client routes.
-- **Development:** the Vite dev server proxies `/api` and `/langsmith` to
-  `orrery --role all` on `127.0.0.1:8484`.
+[docs/ui.md](ui.md) is the UI's plan and the record of what is built: its design rules,
+screens, states, and where it differs from this section (its section 11).
+
+- **Stack:** React 19 + TypeScript + Vite SPA, TanStack Router and Query,
+  TanStack Table and Virtual, Tailwind CSS v4; API types generated from the
+  OpenAPI document. No Next.js and no Node server: the built assets are served
+  by the Rust binary (embedded in release builds) at `/`, with an SPA fallback
+  for client routes ([docs/ui.md](ui.md) section 5). The fonts, Inter and
+  JetBrains Mono, are self-hosted among those assets
+  ([ADR 0032](adr/0032-inter-and-jetbrains-mono-under-the-ofl.md)).
+- **Development:** the Vite dev server (`just ui-dev`) proxies `/api` and
+  `/langsmith` to `orrery --role all` on `127.0.0.1:8484` (`just run`). It forwards
+  its own pages' Origin as orrery's, so local admission passes without
+  `ORRERY_HTTP_ALLOWED_ORIGINS`, and passes any other Origin unchanged
+  (`ui/src/dev-proxy.ts`, [docs/ui.md](ui.md) section 5).
 - **Routes:** workspace-scoped pages for projects, runs table, trace view,
   threads, stats, datasets, experiments and comparison, annotation queue
   review, and settings (API keys, provider credentials, evaluators, rules).
@@ -1704,7 +1713,9 @@ not served).
   main thread and shown as a lazily expanded viewer.
 - **Live data:** polling for open traces in v1; server-sent events later
   ([section 16.1](#161-ai-workers-and-multi-agent-traces)).
-- **Tests:** vitest with Testing Library now; Playwright later.
+- **Tests:** vitest with Testing Library for screens and rules, and a browser
+  end-to-end test (`just ui-e2e`) that drives headless Chromium through
+  playwright-core against the release binary ([docs/ui.md](ui.md) section 5).
 
 **Open question:** whether large tables and aggregates should move from JSON to
 Arrow IPC (the research report's recommendation for big result sets) once
@@ -1719,7 +1730,8 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Rust unit | Parsers (LangSmith JSON and multipart, OTLP protobuf and JSON), normalization rules, merge semantics (including property tests that permute event order), filter AST, crypto envelope, queue state machine | `just test`, CI `check` |
 | Rust integration | Real ClickHouse and Postgres from `deploy/docker-compose.yml`: storage conformance suite for the `Storage` trait, schema migrations, merge-on-read queries, lease fairness and rate limits under concurrency, tenant isolation, archive replay rebuilding identical runs and feedback from requests of both protocols and feedback changes of both APIs (built; project tombstones join the test with that feature) | `just test-integration` (`scripts/test-integration.sh`; tests marked `#[ignore = "needs containers: just test-integration"]`), CI `integration` |
 | Python unit | The worker's settings, API client, LLM adapter, lease loop (against a fake orrery on `httpx.MockTransport`: completion, failures, lost leases, shutdown, backoff, logs without secrets) and registry; schema validation and the code-evaluator subprocess with their job kinds | `just test` |
-| UI | vitest component and hook tests (planned with the UI; today the scaffold's) | `just test` |
+| UI | vitest component tests of whole screens against a fetch typed by the contract | `just test` |
+| UI end-to-end | The release binary serving its embedded UI, in local mode and with API keys, on a compose project of its own; runs sent through the real `langsmith` SDK; headless Chromium driving sign-in, workspace and project switch, the traces list, search, filters, a refused filter, sort, paging, theme and phone width, and the served headers, caching and fonts. No model call | `just ui-e2e` (`scripts/ui-e2e.sh`), not in CI yet |
 | End-to-end | A freshly built `orrery --role all` supervising the real `orrery-worker`, and a second process with API keys on the same stores; the real `langsmith` SDK (`@traceable`, wrapped OpenAI-compatible client, multipart + zstd, `evaluate()` and `aevaluate()` with a client-side LLM judge; with an orrery-side judge), native runner experiments, authenticated attachment evaluation and annotation reviews through both SDKs; and the real OpenTelemetry SDK (OTLP HTTP and gRPC, GenAI instrumentation); a provider credential stored through the API whose connection test runs as a job leased by the worker, through the LLM proxy, with its usage recorded and its token bucket corrected; real LLM calls through the shared provider chain | `just e2e`, CI `e2e` |
 
 - LLM tests must use the ordered OpenAI → Anthropic → OpenRouter provider
@@ -1750,6 +1762,9 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
   [ADR 0020](adr/0020-test-only-license-and-fixture-exceptions.md) authorizes
   test-only numpy/Pillow exceptions and licensed test-data use; the shipped
   dependency allowlist is unchanged.
+  [ADR 0032](adr/0032-inter-and-jetbrains-mono-under-the-ofl.md) allows the UI's two
+  fonts, Inter and JetBrains Mono, under the SIL Open Font License, and no other
+  package under it.
 
 ## 14. Deployment: local now, AWS later
 

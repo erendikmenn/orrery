@@ -162,6 +162,11 @@ authorizes numpy (0BSD), Pillow (MIT-CMU), PSF-2.0 and CNRI-Python
 in test-only dependency groups,
 CDLA-Permissive-2.0 downloaded test data, and CC-BY-4.0 / ODC-BY committed
 fixtures with a NOTICE. These exceptions never extend to shipped code.
+[ADR 0032](docs/adr/0032-inter-and-jetbrains-mono-under-the-ofl.md) allows exactly
+two fonts under the SIL Open Font License (OFL-1.1), in the UI only: Inter
+(`@fontsource/inter`) and JetBrains Mono (`@fontsource/jetbrains-mono`). They must
+ship as self-hosted font files, each copy with their license text and a NOTICE; no
+other package under the OFL passes.
 Unreadable license metadata needs a reviewed exact-version entry in
 `python/tools/manual_licenses.json`; a version change requires re-verification.
 
@@ -175,7 +180,8 @@ Code, comments, commit messages and repository docs are written in English.
   **real** ClickHouse and Postgres containers (`deploy/docker-compose.yml`),
   never mocks of those databases.
 - **Python:** pytest.
-- **UI:** vitest (Playwright later).
+- **UI:** vitest; `just ui-e2e` drives the built UI in headless Chromium
+  (playwright-core) against a real orrery.
 - **End-to-end:** drive real SDKs against a running orrery. Real LLM calls
   must use the shared Python/JS test provider chain: OpenAI (`OPENAI_API_KEY`,
   `https://api.openai.com/v1`, `gpt-4o-mini`), Anthropic (`ANTHROPIC_API_KEY`,
@@ -204,6 +210,7 @@ Code, comments, commit messages and repository docs are written in English.
 | `just test` | Unit tests: `cargo test`, pytest (without `e2e`), vitest. |
 | `just test-integration` | Starts the databases and the S3-compatible store, then runs Rust tests marked `#[ignore]` (`scripts/test-integration.sh`: `cargo test -- --ignored` with the S3 test's settings). |
 | `just e2e` | Starts the databases and `orrery --role all`, then runs `pytest -m e2e`. |
+| `just ui-e2e` | Starts its own stack (`orrery-uiw`) and the release binary with the UI embedded, then drives the UI in headless Chromium (`js/e2e/tests/ui_browser.test.mjs`); takes everything down after. |
 | `just lab` | Starts an isolated stack and runs a timed block of the real framework apps with observers (`python/lab/README.md`, `scripts/lab.sh`); needs `deploy/.env` set for the `orrery-w6` project. |
 | `just dev-up` / `just dev-down` / `just dev-reset` | Start / stop / stop and wipe the local ClickHouse + Postgres. |
 | `just run` | Run `orrery --role all` locally (extra args go to orrery). |

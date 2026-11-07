@@ -55,9 +55,20 @@ merge-gate *args:
 e2e *args:
     scripts/e2e.sh {{ args }}
 
+# Drive the UI in headless Chromium against the release binary on its own stack (args go to node --test)
+ui-e2e *args:
+    scripts/ui-e2e.sh {{ args }}
+
 # Build the orrery binary and the UI bundle
 build:
     scripts/check.sh build
+
+# Build the release binary with the UI embedded; stops if the UI did not build
+release:
+    pnpm --dir ui install --frozen-lockfile
+    pnpm --dir ui build
+    test -f ui/dist/index.html
+    cargo build --release --locked -p orrery-server
 
 # Run everything CI runs without containers (same as scripts/check.sh)
 check:

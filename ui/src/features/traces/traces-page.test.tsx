@@ -1,0 +1,1427 @@
+import { focusManager, onlineManager } from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { ApiFailure, type FakeRequest, type FakeRoutes } from "../../test/fake-api.ts";
+import {
+  OTHER_PROJECT_ID,
+  OTHER_WORKSPACE_ID,
+  PROJECT_ID,
+  WORKSPACE_ID,
+  project,
+  run,
+  workspace,
+} from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+type RunQuery = components["schemas"]["RunQuery"];
+type RunPage = components["schemas"]["RunPage"];
+
+const TRACES = `/w/${WORKSPACE_ID}/p/${PROJECT_ID}/traces`;
+
+const page = (items: RunPage["items"], next_cursor: string | null = null): RunPage => ({
+  items,
+  next_cursor,
+});
+
+const routes = (query: NonNullable<FakeRoutes["POST /runs/query"]>, extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /projects": () => ({ items: [project()], next_cursor: null }),
+    "GET /projects/{project_id}": () =>
+      project(PROJECT_ID, "default", { last_run_start_time: "2026-11-07T11:58:00.000000Z" }),
+    "POST /runs/query": query,
+    ...extra,
+  }) satisfies FakeRoutes;
+
+const queries = (api: ReturnType<typeof renderApp>["api"]) =>
+  api.requestsTo("POST /runs/query").map((request) => request.body as RunQuery);
+
+const lastQuery = (api: ReturnType<typeof renderApp>["api"]) => queries(api).at(-1);
+
+const table = () => screen.findByRole("table", { name: "Traces" });
+
+/** Serves `pages` pages of 50 runs, by cursor. */
+const paged = (pages: number): NonNullable<FakeRoutes["POST /runs/query"]> => {
+  const items = Array.from({ length: pages }, () => Array.from({ length: 50 }, () => run()));
+  return (request) => {
+    const at = Number((request.body as RunQuery).cursor ?? 0);
+    return page(items[at] ?? [], at + 1 < pages ? String(at + 1) : null);
+  };
+};
+
+const scrollToEnd = async () => {
+  const scroller = (await table()).parentElement as HTMLElement;
+  act(() => {
+    scroller.scrollTop = 44 * 45;
+    fireEvent.scroll(scroller);
+  });
+};
+
+/** Fake time that still creeps forward, so `findBy` and `waitFor` keep working. */
+const useTheClock = () =>
+  vi.useFakeTimers({
+    shouldAdvanceTime: true,
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
+
+const pollTick = () => act(() => vi.advanceTimersByTimeAsync(5000));
+
+let removeSize = () => {};
+
+beforeEach(() => {
+  clearApiKey();
+  window.localStorage.clear();
+  removeSize = giveElementsASize(1000, 440);
+});
+
+afterEach(() => {
+  removeSize();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("the query", () => {
+  it("reads root runs of the project in the last 24 hours, newest first", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    await table();
+
+    const body = lastQuery(api);
+    expect(body?.project_ids).toEqual([PROJECT_ID]);
+    expect(body?.root_only).toBe(true);
+    expect(body?.sort).toEqual({ field: "start_time", direction: "desc" });
+    expect(body?.filter).toBeNull();
+    expect(body?.search).toBeNull();
+    expect(body?.limit).toBe(50);
+    expect(body?.include_feedback_stats).toBe(false);
+    const { from, to } = body?.time_range ?? { from: "", to: "" };
+    expect(Date.parse(to) - Date.parse(from)).toBe(86_400_000);
+  });
+
+  it("sends the workspace", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    await table();
+
+    expect(api.requestsTo("POST /runs/query")[0]?.headers.get("x-workspace-id")).toBe(WORKSPACE_ID);
+  });
+
+  it("takes everything from a shared link", async () => {
+    const { api } = renderApp(
+      `${TRACES}?q=refund&errors=true&range=7d&sort=latency_ms&dir=asc&tag=beta`,
+      routes(() => page([run()])),
+    );
+
+    await table();
+
+    const body = lastQuery(api);
+    expect(body?.search).toBe("refund");
+    expect(body?.sort).toEqual({ field: "latency_ms", direction: "asc" });
+    expect(body?.filter).toEqual({
+      op: "and",
+      filters: [
+        { op: "eq", field: "status", value: "error" },
+        { op: "has_tag", tag: "beta" },
+      ],
+    });
+    const { from, to } = body?.time_range ?? { from: "", to: "" };
+    expect(Date.parse(to) - Date.parse(from)).toBe(604_800_000);
+  });
+});
+
+describe("a row", () => {
+  it("shows the values of the design", async () => {
+    renderApp(
+      TRACES,
+      routes(() =>
+        page([
+          run({
+            name: "answer_ticket #48213",
+            status: "error",
+            latency_ms: 8420,
+            total_tokens: 3118,
+            total_cost: 0.0021,
+          }),
+        ]),
+      ),
+    );
+
+    const row = within(await table())
+      .getAllByRole("row")
+      .at(1) as HTMLElement;
+    const cells = within(row)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent);
+    expect(cells[0]).toBe("answer_ticket #48213");
+    expect(cells[1]).toBe("error");
+    expect(cells.slice(3)).toEqual(["8.42 s", "3,118", "$0.0021"]);
+  });
+
+  it("is a real link to its trace", async () => {
+    const item = run();
+    renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+
+    const link = await screen.findByRole("link", { name: item.name ?? "" });
+
+    expect(link.getAttribute("href")).toBe(`/w/${WORKSPACE_ID}/traces/${item.trace_id}`);
+  });
+
+  it("opens from a click on its time, which is not the link", async () => {
+    const item = run();
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+    const time = (await table()).querySelector("time") as HTMLElement;
+
+    expect(time.getAttribute("title")).toBe(item.start_time);
+    fireEvent.click(time);
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/traces/${item.trace_id}`),
+    );
+  });
+
+  it("reads unnamed when the name has not arrived", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run({ name: null })])),
+    );
+
+    expect(await screen.findByRole("link", { name: "unnamed" })).toBeDefined();
+  });
+
+  it("shows an open run as running, with no latency, and unknown values as missing", async () => {
+    renderApp(
+      TRACES,
+      routes(() =>
+        page([
+          run({
+            status: "pending",
+            end_time: null,
+            latency_ms: null,
+            total_tokens: null,
+            total_cost: null,
+          }),
+        ]),
+      ),
+    );
+
+    const row = within(await table())
+      .getAllByRole("row")
+      .at(1) as HTMLElement;
+    const cells = within(row)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent);
+    expect(cells[1]).toBe("running");
+    expect(cells.slice(3)).toEqual(["-", "-", "-"]);
+  });
+
+  it("appears once when pages overlap", async () => {
+    const item = run();
+    const { api } = renderApp(
+      TRACES,
+      routes((request) => {
+        const body = request.body as RunQuery;
+        return body.cursor ? page([item]) : page([item], "next");
+      }),
+    );
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThanOrEqual(2));
+    await screen.findByText("1", { selector: "span" });
+
+    expect(screen.getAllByRole("link", { name: item.name ?? "" })).toHaveLength(1);
+  });
+});
+
+describe("the count", () => {
+  it("says how many rows are loaded, and never claims a total", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run(), run()])),
+    );
+
+    await table();
+
+    expect(screen.getByText(/loaded/).textContent).toBe("2 loaded");
+  });
+
+  it("tells a screen reader how many rows a search found, from a region already there", async () => {
+    renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).search ? page([]) : page([run()]))),
+    );
+    await table();
+    const region = screen.getByText(/loaded/);
+    expect(region.tagName).toBe("OUTPUT");
+    expect(region.textContent).toBe("1 loaded");
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "nothing" } });
+
+    await screen.findByText("Nothing matches these filters");
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe("0 loaded");
+  });
+
+  it("says when there is more", async () => {
+    const hold = new Promise<never>(() => {});
+    renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).cursor ? hold : page([run()], "next"))),
+    );
+
+    await table();
+
+    expect(screen.getByText(/loaded/).textContent).toBe("1 loaded, more to load");
+  });
+});
+
+describe("search and filters", () => {
+  it("searches after typing stops, and keeps it in the URL", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Search traces" }), {
+      target: { value: "refund" },
+    });
+
+    await waitFor(() => expect(lastQuery(api)?.search).toBe("refund"));
+    expect(router.state.location.search).toEqual({ q: "refund" });
+  });
+
+  it("shows the search of a shared link in the box", async () => {
+    renderApp(
+      `${TRACES}?q=refund`,
+      routes(() => page([run()])),
+    );
+
+    const box = await screen.findByRole<HTMLInputElement>("searchbox");
+
+    expect(box.value).toBe("refund");
+  });
+
+  it("toggles Errors only, in accent while pressed", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    const toggle = await screen.findByRole("button", { name: "Errors only" });
+
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(lastQuery(api)?.filter).toEqual({ op: "eq", field: "status", value: "error" }),
+    );
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.className).toContain("aria-pressed:text-accent");
+  });
+
+  it("marks a pressed toggle by more than colour", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    const errors = await screen.findByRole("button", { name: "Errors only" });
+    const every = screen.getByRole("button", { name: "Every run" });
+
+    // soft, because paper accent on sel is 4.28:1. The underline survives forced colours.
+    expect(errors.className).toContain("aria-pressed:bg-soft");
+    expect(errors.className).toContain("aria-pressed:underline");
+    expect(every.className).toContain("aria-pressed:bg-sel");
+    expect(every.className).toContain("aria-pressed:underline");
+  });
+
+  it("applies the Filters panel in one go, and keeps it in the URL", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Run type"), { target: { value: "llm" } });
+    fireEvent.change(screen.getByLabelText("Latency at least (s)"), { target: { value: "2" } });
+    const before = queries(api).length;
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThan(before));
+    expect(lastQuery(api)?.filter).toEqual({
+      op: "and",
+      filters: [
+        { op: "eq", field: "run_type", value: "llm" },
+        { op: "gte", field: "latency_ms", value: 2000 },
+      ],
+    });
+    expect(router.state.location.search).toEqual({ run_type: "llm", latency_min: 2 });
+    expect(screen.getByRole("button", { name: "Filters (2)" })).toBeDefined();
+  });
+
+  it("keeps the search and Errors only when the panel applies", async () => {
+    const { router } = renderApp(
+      `${TRACES}?q=refund&errors=true`,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "beta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ q: "refund", errors: true, tag: "beta" }),
+    );
+  });
+
+  it("lets a feedback score be negative, and nothing else", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+
+    expect(screen.getByLabelText("Feedback score at least").getAttribute("min")).toBeNull();
+    expect(screen.getByLabelText("Tokens at least").getAttribute("min")).toBe("0");
+  });
+
+  it("removes a filter whose field was emptied", async () => {
+    const { api } = renderApp(
+      `${TRACES}?tag=beta`,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (1)" }));
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() => expect(lastQuery(api)?.filter).toBeNull());
+  });
+
+  it("offers every status the URL accepts, so Apply keeps it", async () => {
+    const { api } = renderApp(
+      `${TRACES}?status=zombie`,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (1)" }));
+    const status = screen.getByLabelText<HTMLSelectElement>("Status");
+    expect(status.value).toBe("zombie");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() =>
+      expect(lastQuery(api)?.filter).toEqual({ op: "eq", field: "status", value: "zombie" }),
+    );
+  });
+
+  it("marks the panel when the server refuses a filter", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "the filter has too many levels", {
+            details: { field: "filter" },
+          }),
+      ),
+    );
+
+    const panel = await screen.findByRole("form", { name: "Filters" });
+
+    expect((await within(panel).findByRole("alert")).textContent).toBe(
+      "the filter has too many levels",
+    );
+  });
+
+  it("puts the refusal above the fields, where it is seen on a phone", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "the filter has too many levels", {
+            details: { field: "filter" },
+          }),
+      ),
+    );
+
+    const alert = await screen.findByRole("alert");
+
+    const position = alert.compareDocumentPosition(screen.getByLabelText("Run type"));
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("lets the Filters button close a refused panel, and keeps the refusal on screen", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "the filter has too many levels", {
+            details: { field: "filter" },
+          }),
+      ),
+    );
+    await screen.findByRole("alert");
+    const filters = screen.getByRole("button", { name: "Filters (1)" });
+
+    fireEvent.click(filters);
+
+    expect(screen.queryByRole("form", { name: "Filters" })).toBeNull();
+    expect(filters.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("alert").textContent).toContain("the filter has too many levels");
+
+    fireEvent.click(filters);
+
+    expect(screen.getByRole("form", { name: "Filters" })).toBeDefined();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+});
+
+describe("the view, sort and range", () => {
+  it("reads every run in the runs view, and links to the step", async () => {
+    const item = run({ is_root: false, trace_id: "00000000-0000-4000-8000-00000000abcd" });
+    const { api } = renderApp(
+      `${TRACES}?view=runs`,
+      routes(() => page([item])),
+    );
+
+    const link = await screen.findByRole("link", { name: item.name ?? "" });
+
+    expect(lastQuery(api)?.root_only).toBe(false);
+    expect(link.getAttribute("href")).toBe(
+      `/w/${WORKSPACE_ID}/traces/${item.trace_id}?step=${item.id}`,
+    );
+    expect(screen.getByRole("heading", { name: "Runs" })).toBeDefined();
+  });
+
+  it("changes to the runs view and back", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Every run" }));
+
+    await waitFor(() => expect(lastQuery(api)?.root_only).toBe(false));
+  });
+
+  it("sorts on the server, in both directions, from the first page", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).cursor ? page([]) : page([run()], "next"))),
+    );
+    await table();
+
+    fireEvent.click(screen.getByRole("button", { name: "Latency" }));
+    await waitFor(() =>
+      expect(queries(api).some((body) => body.sort?.field === "latency_ms")).toBe(true),
+    );
+    const sorted = queries(api).find((body) => body.sort?.field === "latency_ms");
+    expect(sorted?.sort?.direction).toBe("desc");
+    expect(sorted?.cursor).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Latency/ }));
+    await waitFor(() =>
+      expect(queries(api).some((body) => body.sort?.direction === "asc")).toBe(true),
+    );
+  });
+
+  it("returns to descending on a third click", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const latency = () => screen.getByRole("button", { name: /Latency/ });
+
+    fireEvent.click(latency());
+    await waitFor(() => expect(router.state.location.search).toEqual({ sort: "latency_ms" }));
+    fireEvent.click(latency());
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ sort: "latency_ms", dir: "asc" }),
+    );
+    fireEvent.click(latency());
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ sort: "latency_ms" }));
+  });
+
+  it("changes the range", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "1h" } });
+
+    await waitFor(() => {
+      const { from, to } = lastQuery(api)?.time_range ?? { from: "", to: "" };
+      expect(Date.parse(to) - Date.parse(from)).toBe(3_600_000);
+    });
+    expect(router.state.location.search).toEqual({ range: "1h" });
+  });
+
+  it("keeps Custom open while it is being filled in, and a preset closes it", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    const range = await screen.findByLabelText<HTMLSelectElement>("Range");
+
+    fireEvent.change(range, { target: { value: "custom" } });
+    expect(range.value).toBe("custom");
+    expect(screen.getByLabelText("From")).toBeDefined();
+    expect(router.state.location.search).toEqual({});
+
+    fireEvent.change(range, { target: { value: "24h" } });
+    await waitFor(() => expect(screen.queryByLabelText("From")).toBeNull());
+    expect(range.value).toBe("24h");
+  });
+
+  it("asks for a custom range and sends it as given", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01T10:00" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-02T10:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
+
+    await waitFor(() =>
+      expect(lastQuery(api)?.time_range).toEqual({
+        from: new Date("2026-11-01T10:00").toISOString(),
+        to: new Date("2026-11-02T10:00").toISOString(),
+      }),
+    );
+  });
+
+  it("shows a custom range in the browser's own time zone", async () => {
+    vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-180);
+    renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T10:00:00.000Z&to=2026-11-02T10:00:00.000Z`,
+      routes(() => page([run()])),
+    );
+
+    const from = await screen.findByLabelText<HTMLInputElement>("From");
+
+    expect(from.value).toBe("2026-11-01T13:00");
+    expect(screen.getByLabelText<HTMLInputElement>("To").value).toBe("2026-11-02T13:00");
+  });
+
+  it("refuses a custom range that ends before it starts", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-02T10:00" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-01T10:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
+
+    const refusal = await screen.findByRole("alert");
+    expect(refusal.textContent).toBe("From must be before To.");
+    expect(queries(api)).toHaveLength(before);
+    for (const label of ["From", "To"]) {
+      const input = screen.getByLabelText(label);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(input.getAttribute("aria-describedby")).toBe(refusal.id);
+    }
+  });
+});
+
+describe("empty", () => {
+  it("shows how to send traces to a project that has never had a run", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => project(PROJECT_ID, "support-agent"),
+      }),
+    );
+
+    expect(await screen.findByText("No traces yet")).toBeDefined();
+    const steps = (await screen.findByText(/LANGSMITH_ENDPOINT/)).textContent;
+    expect(steps).toContain("LANGSMITH_TRACING=true");
+    expect(steps).toContain(`LANGSMITH_ENDPOINT=${window.location.origin}/langsmith`);
+    expect(steps).toContain("LANGSMITH_PROJECT=support-agent");
+    expect(steps).toContain(`OTEL_EXPORTER_OTLP_ENDPOINT=${window.location.origin}`);
+    expect(steps).toContain("OTEL_EXPORTER_OTLP_HEADERS=Langsmith-Project=support-agent");
+    expect(screen.getByText(/LANGSMITH_API_KEY/).textContent).toContain("x-api-key");
+  });
+
+  it("encodes the project in the OTLP header, whose values are percent-encoded", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => project(PROJECT_ID, "support agent, eu"),
+      }),
+    );
+
+    const steps = (await screen.findByText(/LANGSMITH_ENDPOINT/)).textContent;
+
+    expect(steps).toContain("LANGSMITH_PROJECT=support agent, eu");
+    expect(steps).toContain("Langsmith-Project=support%20agent%2C%20eu");
+  });
+
+  it("wraps the steps at phone width, so no address runs off the screen", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => project(PROJECT_ID, "support-agent"),
+      }),
+    );
+
+    const steps = await screen.findByText(/LANGSMITH_ENDPOINT/);
+
+    expect(steps.className).toContain("wrap-anywhere");
+    expect(steps.className).toContain("whitespace-pre-wrap");
+    expect(steps.className).not.toContain("overflow-x-auto");
+  });
+
+  it("names the latest run and offers a wider range when this one is empty", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([])),
+    );
+
+    expect(await screen.findByText("No traces in this range")).toBeDefined();
+    expect(screen.getByText(/The latest run started/).querySelector("time")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 30 days" }));
+
+    await waitFor(() => {
+      const { from, to } = lastQuery(api)?.time_range ?? { from: "", to: "" };
+      expect(Date.parse(to) - Date.parse(from)).toBe(2_592_000_000);
+    });
+  });
+
+  it("shows 30 d in the range control after Show 30 days from a custom range", async () => {
+    const { router } = renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(() => page([])),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show 30 days" }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ range: "30d" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Range").value).toBe("30d");
+    expect(screen.queryByLabelText("From")).toBeNull();
+  });
+
+  it("leaves a Custom that was only being filled in when Show 30 days is pressed", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([])),
+    );
+    const widen = await screen.findByRole("button", { name: "Show 30 days" });
+    fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+
+    fireEvent.click(widen);
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ range: "30d" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Range").value).toBe("30d");
+  });
+
+  it("offers no wider range when the range is already 30 days", async () => {
+    renderApp(
+      `${TRACES}?range=30d`,
+      routes(() => page([])),
+    );
+
+    expect(await screen.findByText("No traces in this range")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Show 30 days" })).toBeNull();
+  });
+
+  it("offers Clear filters when a filter matched nothing", async () => {
+    const { api, router } = renderApp(
+      `${TRACES}?q=nothing&errors=true`,
+      routes(() => page([])),
+    );
+
+    expect(await screen.findByText("Nothing matches these filters")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    await waitFor(() => expect(lastQuery(api)?.search).toBeNull());
+    expect(lastQuery(api)?.filter).toBeNull();
+    expect(router.state.location.search).toEqual({});
+    expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+  });
+});
+
+describe("loading", () => {
+  it("shows the loading state in the frame until the first page arrives", async () => {
+    let finish: (value: RunPage) => void = () => {};
+    renderApp(
+      TRACES,
+      routes(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    );
+
+    await screen.findByRole("navigation", { name: "Main" });
+    expect(await screen.findByText("Loading ...")).toBeDefined();
+
+    finish(page([run()]));
+    expect(await table()).toBeDefined();
+  });
+
+  it("keeps the rows on screen while a new query runs", async () => {
+    const first = run();
+    let finish: (value: RunPage) => void = () => {};
+    renderApp(
+      TRACES,
+      routes((request: FakeRequest) =>
+        (request.body as RunQuery).filter
+          ? new Promise((resolve) => {
+              finish = resolve;
+            })
+          : page([first]),
+      ),
+    );
+    await table();
+
+    fireEvent.click(screen.getByRole("button", { name: "Errors only" }));
+    await waitFor(() => expect(finish).not.toBe(undefined));
+
+    expect(screen.getByRole("link", { name: first.name ?? "" })).toBeDefined();
+    act(() => finish(page([])));
+  });
+});
+
+describe("the keyboard's place", () => {
+  it("stays on Apply filters, and in the field Enter was pressed in", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    const apply = screen.getByRole("button", { name: "Apply filters" });
+    const tag = screen.getByLabelText<HTMLInputElement>("Tag");
+
+    fireEvent.change(tag, { target: { value: "beta" } });
+    apply.focus();
+    fireEvent.click(apply);
+    await waitFor(() => expect(router.state.location.search).toEqual({ tag: "beta" }));
+    await screen.findByRole("button", { name: "Filters (1)" });
+    expect(document.activeElement).toBe(apply);
+
+    fireEvent.change(tag, { target: { value: "gamma" } });
+    tag.focus();
+    fireEvent.submit(screen.getByRole("form", { name: "Filters" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ tag: "gamma" }));
+    expect(document.activeElement).toBe(tag);
+  });
+
+  it("shows in the open panel what the URL changes to from elsewhere", async () => {
+    const { router } = renderApp(
+      `${TRACES}?tag=beta&status=error`,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (2)" }));
+
+    await act(() => router.history.push(`${TRACES}?tag=gamma&latency_min=2`));
+
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Tag").value).toBe("gamma"));
+    expect(screen.getByLabelText<HTMLSelectElement>("Status").value).toBe("");
+    expect(screen.getByLabelText<HTMLInputElement>("Latency at least (s)").value).toBe("2");
+  });
+
+  it("keeps what was typed in the panel when the search changes", async () => {
+    const { router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "not applied yet" } });
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "refund" } });
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ q: "refund" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Tag").value).toBe("not applied yet");
+  });
+
+  it("goes to the Filters button when Clear filters leaves the panel", async () => {
+    renderApp(
+      `${TRACES}?tag=beta`,
+      routes(() => page([run()])),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Filters (1)" }));
+    const clear = screen.getByRole("button", { name: "Clear filters" });
+    clear.focus();
+
+    fireEvent.click(clear);
+
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Filters" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Filters/ }));
+  });
+
+  it("goes to the Filters button when Clear filters leaves the empty state", async () => {
+    renderApp(
+      `${TRACES}?q=nothing`,
+      routes((request) => ((request.body as RunQuery).search ? page([]) : page([run()]))),
+    );
+    const clear = await screen.findByRole("button", { name: "Clear filters" });
+    clear.focus();
+
+    fireEvent.click(clear);
+
+    await table();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filters" }));
+  });
+
+  it("goes to the Filters button when Show 30 days leaves the empty state", async () => {
+    renderApp(
+      TRACES,
+      routes((request) => {
+        const { from, to } = (request.body as RunQuery).time_range ?? { from: "", to: "" };
+        return Date.parse(to) - Date.parse(from) > 86_400_000 ? page([run()]) : page([]);
+      }),
+    );
+    const widen = await screen.findByRole("button", { name: "Show 30 days" });
+    widen.focus();
+
+    fireEvent.click(widen);
+
+    await table();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filters" }));
+  });
+
+  it("goes to the table when Refresh goes away", async () => {
+    renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    refresh.focus();
+
+    fireEvent.click(refresh);
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull());
+    expect(document.activeElement).toBe(await table());
+  });
+});
+
+describe("coming back to the list", () => {
+  beforeEach(() => useTheClock());
+  afterEach(() => vi.useRealTimers());
+
+  const leaveAndComeBack = async (router: ReturnType<typeof renderApp>["router"]) => {
+    await act(() => router.history.push(`/w/${WORKSPACE_ID}/settings/general`));
+    await screen.findByRole("heading", { name: "Settings" });
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    await act(() => router.history.back());
+    await screen.findByRole("heading", { name: "Traces" });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+  };
+
+  it("does not read every loaded page again", async () => {
+    const { api, router } = renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    await screen.findByRole("button", { name: "Refresh" });
+    const before = queries(api).length;
+
+    await leaveAndComeBack(router);
+
+    expect(queries(api)).toHaveLength(before);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDefined();
+  });
+
+  it("does not read them again when the connection returns", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    await screen.findByRole("button", { name: "Refresh" });
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = queries(api).length;
+
+    await act(async () => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("does not read a page again within 5 seconds", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    await act(() => router.history.push(`/w/${WORKSPACE_ID}/settings/general`));
+    await screen.findByRole("heading", { name: "Settings" });
+    await act(() => router.history.back());
+    await screen.findByRole("heading", { name: "Traces" });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("does not read again when the window gets the focus back", async () => {
+    // A custom range does not poll, so the data has gone out of date by then.
+    const { api } = renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(paged(1)),
+    );
+    await table();
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = queries(api).length;
+
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    focusManager.setFocused(undefined);
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("reads a single page again once it is out of date", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    await leaveAndComeBack(router);
+
+    expect(queries(api).length).toBeGreaterThan(before);
+  });
+});
+
+describe("while another list loads", () => {
+  const OTHER_TRACES = `/w/${WORKSPACE_ID}/p/${OTHER_PROJECT_ID}/traces`;
+  const slowly = new Promise<RunPage>(() => {});
+
+  it("abandons the read of a list nobody is waiting for", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).search ? slowly : page([run()]))),
+    );
+    await table();
+    const sent = vi.spyOn(globalThis, "fetch");
+    const box = screen.getByRole("searchbox");
+
+    fireEvent.change(box, { target: { value: "first" } });
+    await waitFor(() => expect(lastQuery(api)?.search).toBe("first"));
+    fireEvent.change(box, { target: { value: "second" } });
+    await waitFor(() => expect(lastQuery(api)?.search).toBe("second"));
+
+    const read = sent.mock.calls.find(([, init]) => String(init?.body).includes('"first"'));
+    expect(read?.[1]?.signal?.aborted).toBe(true);
+  });
+
+  it("keeps the age of each row, and does not say just now", async () => {
+    const item = run({ start_time: new Date(Date.now() - 2 * 3_600_000).toISOString() });
+    renderApp(
+      TRACES,
+      routes((request) => ((request.body as RunQuery).filter ? slowly : page([item]))),
+    );
+    await screen.findByRole("cell", { name: "2 h ago" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Errors only" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Errors only" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.getByRole("cell", { name: "2 h ago" })).toBeDefined();
+    expect(screen.queryByRole("cell", { name: "just now" })).toBeNull();
+  });
+
+  it("does not call a list empty before it has answered", async () => {
+    const { router } = renderApp(
+      `${TRACES}?q=nothing`,
+      routes((request) => ((request.body as RunQuery).search ? page([]) : slowly)),
+    );
+    await screen.findByText("Nothing matches these filters");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(await screen.findByText("Loading ...")).toBeDefined();
+    expect(screen.queryByText("No traces in this range")).toBeNull();
+    expect(screen.queryByText("No traces yet")).toBeNull();
+  });
+
+  it("shows nothing of the previous project on the next one", async () => {
+    const item = run();
+    const { router } = renderApp(
+      TRACES,
+      routes((request) =>
+        (request.body as RunQuery).project_ids?.includes(PROJECT_ID) ? page([item]) : slowly,
+      ),
+    );
+    await screen.findByRole("link", { name: item.name ?? "" });
+
+    await act(() => router.history.push(OTHER_TRACES));
+
+    await waitFor(() => expect(screen.queryByRole("link", { name: item.name ?? "" })).toBeNull());
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("does not show how to send traces to a project that has not answered", async () => {
+    const { api, router } = renderApp(
+      TRACES,
+      routes(
+        (request) =>
+          (request.body as RunQuery).project_ids?.includes(PROJECT_ID) ? page([]) : slowly,
+        { "GET /projects/{project_id}": () => project(PROJECT_ID, "empty-one") },
+      ),
+    );
+    await screen.findByText("No traces yet");
+
+    await act(() => router.history.push(OTHER_TRACES));
+
+    await waitFor(() =>
+      expect(queries(api).some((body) => body.project_ids?.includes(OTHER_PROJECT_ID))).toBe(true),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByText("No traces yet")).toBeNull();
+    expect(screen.getByText("Loading ...")).toBeDefined();
+  });
+
+  it("shows nothing of the previous workspace in the next one, even by the same id", async () => {
+    const item = run();
+    const { router } = renderApp(
+      TRACES,
+      routes(
+        (request) =>
+          request.headers.get("x-workspace-id") === WORKSPACE_ID ? page([item]) : slowly,
+        {
+          "GET /workspaces": () => ({
+            items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
+          }),
+        },
+      ),
+    );
+    await screen.findByRole("link", { name: item.name ?? "" });
+
+    await act(() => router.history.push(`/w/${OTHER_WORKSPACE_ID}/p/${PROJECT_ID}/traces`));
+
+    await waitFor(() => expect(screen.queryByRole("link", { name: item.name ?? "" })).toBeNull());
+  });
+});
+
+describe("errors", () => {
+  it("shows the error with its request id, and retries", async () => {
+    let failing = true;
+    renderApp(
+      TRACES,
+      routes(() => (failing ? new ApiFailure(500, "internal", "the read failed") : page([run()]))),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("the read failed");
+    expect(alert.textContent).toContain("req-test");
+
+    failing = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+
+    expect(await table()).toBeDefined();
+  });
+
+  it("waits out a 503 with Retry-After on its own", async () => {
+    let calls = 0;
+    const { api } = renderApp(
+      TRACES,
+      routes(() => {
+        calls += 1;
+        return calls === 1
+          ? new ApiFailure(503, "unavailable", "busy", { headers: { "retry-after": "0" } })
+          : page([run()]);
+      }),
+    );
+
+    expect(await table()).toBeDefined();
+    expect(queries(api)).toHaveLength(2);
+  });
+
+  it("says an operator is needed for a 503 without Retry-After, and does not retry", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => new ApiFailure(503, "unavailable", "no master key")),
+    );
+
+    expect(await screen.findByText("An operator is needed")).toBeDefined();
+    expect(queries(api)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("keeps the rows when a refresh fails, and says they may be stale", async () => {
+    const first = run();
+    let failing = false;
+    const { queryClient } = renderApp(
+      TRACES,
+      routes(() => (failing ? new ApiFailure(500, "internal", "the read failed") : page([first]))),
+    );
+    await table();
+
+    failing = true;
+    await act(() => queryClient.refetchQueries({ queryKey: [WORKSPACE_ID, "runs"] }));
+
+    expect(await screen.findByText(/may be out of date/)).toBeDefined();
+    expect(screen.getByRole("link", { name: first.name ?? "" })).toBeDefined();
+  });
+});
+
+describe("polling", () => {
+  beforeEach(() => useTheClock());
+  afterEach(() => vi.useRealTimers());
+
+  it("shows a new run at the next tick", async () => {
+    const first = run();
+    const second = run();
+    let items = [first];
+    renderApp(
+      TRACES,
+      routes(() => page(items)),
+    );
+    await table();
+    expect(screen.queryByRole("link", { name: second.name ?? "" })).toBeNull();
+
+    items = [second, first];
+    await pollTick();
+
+    expect(await screen.findByRole("link", { name: second.name ?? "" })).toBeDefined();
+  });
+
+  it("keeps the focus on a row link", async () => {
+    const item = run();
+    renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+    const link = await screen.findByRole("link", { name: item.name ?? "" });
+    link.focus();
+
+    await pollTick();
+    await pollTick();
+
+    expect(link.isConnected).toBe(true);
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("ages the Started column at each tick", async () => {
+    const item = run({ start_time: new Date(Date.now() - 50_000).toISOString() });
+    renderApp(
+      TRACES,
+      routes(() => page([item])),
+    );
+    expect((await screen.findByRole("cell", { name: "just now" })).textContent).toBe("just now");
+
+    await pollTick();
+    await pollTick();
+    await pollTick();
+
+    expect(await screen.findByRole("cell", { name: "1 min ago" })).toBeDefined();
+  });
+
+  it("does not ask for a failed next page again at the next tick", async () => {
+    const items = Array.from({ length: 50 }, () => run());
+    const { api } = renderApp(
+      TRACES,
+      routes(async (request) => {
+        if (!(request.body as RunQuery).cursor) {
+          return page(items, "next");
+        }
+        // A real network takes a moment, which is what lets the table see it loading.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new ApiFailure(500, "internal", "the read failed");
+      }),
+    );
+    await scrollToEnd();
+    await screen.findByText(/may be out of date/);
+
+    await pollTick();
+    await pollTick();
+    await pollTick();
+
+    expect(queries(api).filter((body) => body.cursor === "next")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+  });
+
+  it("offers Refresh while a next page has failed, and a poll cannot end that", async () => {
+    const items = Array.from({ length: 50 }, () => run());
+    const { api } = renderApp(
+      TRACES,
+      routes(async (request) => {
+        if (!(request.body as RunQuery).cursor) {
+          return page(items, "next");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new ApiFailure(503, "unavailable", "no master key");
+      }),
+    );
+    await scrollToEnd();
+    await screen.findByText(/may be out of date/);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    const before = queries(api).length;
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThan(before));
+    expect(lastQuery(api)?.cursor).toBeNull();
+    await waitFor(() => expect(screen.queryByText(/may be out of date/)).toBeNull());
+    await pollTick();
+    expect(queries(api).length).toBeGreaterThan(before + 1);
+  });
+
+  it("goes on in a tall window until the reader scrolls", async () => {
+    removeSize();
+    removeSize = giveElementsASize(1000, 1600);
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    await table();
+
+    await pollTick();
+    await pollTick();
+
+    expect(queries(api).map((body) => body.cursor)).toEqual([null, null, null]);
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+  });
+
+  it("ages a row by when it was read, not by the next render", async () => {
+    const item = run({ start_time: new Date(Date.now() - 30_000).toISOString() });
+    renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(() => page([item])),
+    );
+    await screen.findByRole("cell", { name: "just now" });
+
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+
+    expect(screen.getByRole("cell", { name: "just now" })).toBeDefined();
+  });
+
+  it("does not poll a custom range, which cannot gain new runs", async () => {
+    const { api } = renderApp(
+      `${TRACES}?range=custom&from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z`,
+      routes(() => page([run()])),
+    );
+    await table();
+    const before = queries(api).length;
+
+    await pollTick();
+    await pollTick();
+
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("stops once a second page is in, and Refresh starts it again", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    await scrollToEnd();
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    const loaded = queries(api).length;
+
+    await pollTick();
+    await pollTick();
+    expect(queries(api)).toHaveLength(loaded);
+
+    fireEvent.click(refresh);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull());
+    const refreshed = queries(api).length;
+
+    await pollTick();
+
+    expect(queries(api).length).toBeGreaterThan(refreshed);
+    expect(lastQuery(api)?.cursor).toBeNull();
+  });
+});
+
+describe("large data", () => {
+  it("keeps one page in the query window, and loads more on scroll", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+
+    await table();
+    const first = queries(api)[0];
+    await scrollToEnd();
+    await waitFor(() => expect(queries(api).length).toBeGreaterThanOrEqual(2));
+
+    const second = queries(api)[1];
+    expect(second?.cursor).toBe("1");
+    expect(second?.time_range).toEqual(first?.time_range);
+  });
+
+  it("stops asking when a next page fails, until asked to try again", async () => {
+    const items = Array.from({ length: 50 }, () => run());
+    let failing = true;
+    const { api } = renderApp(
+      TRACES,
+      routes(async (request) => {
+        if (!(request.body as RunQuery).cursor) {
+          return page(items, "next");
+        }
+        // A real network takes a moment, which is what lets the table see it loading.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return failing ? new ApiFailure(500, "internal", "the read failed") : page([run()]);
+      }),
+    );
+    await table();
+    await scrollToEnd();
+    const nextPages = () => queries(api).filter((body) => body.cursor === "next");
+
+    await screen.findByText(/may be out of date/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(nextPages()).toHaveLength(1);
+    expect(screen.getByText(/loaded/).textContent).toBe("50 loaded, more to load");
+
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.getByText(/loaded/).textContent).toBe("51 loaded"));
+    expect(nextPages()).toHaveLength(2);
+    expect(queries(api).filter((body) => body.cursor === null)).toHaveLength(1);
+  });
+
+  it("renders only the rows in view", async () => {
+    renderApp(TRACES, routes(paged(1)));
+
+    await table();
+
+    // Header row plus the ten that fit in 440 px, plus overscan.
+    expect(screen.getAllByRole("row").length).toBeLessThan(30);
+    expect(screen.getByText(/loaded/).textContent).toBe("50 loaded");
+  });
+
+  it("offers Refresh once a second page is in, back to a fresh first page", async () => {
+    const { api } = renderApp(TRACES, routes(paged(3)));
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+    await table();
+    await scrollToEnd();
+
+    const refresh = await screen.findByRole("button", { name: "Refresh" });
+    const before = queries(api).length;
+    fireEvent.click(refresh);
+
+    await waitFor(() => expect(queries(api).length).toBeGreaterThan(before));
+    expect(queries(api)[before]?.cursor).toBeNull();
+    await waitFor(() => expect(screen.getByText(/loaded/).textContent).toContain("50 loaded"));
+    expect(((await table()).parentElement as HTMLElement).scrollTop).toBe(0);
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+  });
+});

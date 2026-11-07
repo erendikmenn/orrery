@@ -1,4 +1,4 @@
-"""GOV-004, GOV-005 and WRK-015: repository rules checked over the source tree.
+"""GOV-004, GOV-005, WRK-015 and the docs' "later" notes: rules checked over the tree.
 
 Each rule is a small function of source text, so a test can also hand it a
 violation and prove the audit would see one.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import json
 import re
 import sys
 import textwrap
@@ -391,3 +392,47 @@ def test_wrk015_the_audit_sees_a_store_driver_or_a_provider_key() -> None:
     assert PROVIDER_PACKAGES.search("openai")
     names = worker_environment_names('os.environ["OPENAI_API_KEY"], "ORRERY_DATABASE_URL"')
     assert names == {"OPENAI_API_KEY", "ORRERY_DATABASE_URL"}
+
+
+def promised_later(text: str) -> list[str]:
+    """Tools a document names as coming later, as "(Playwright later)" does."""
+    return [name.lower() for name in re.findall(r"\(([A-Za-z][\w.-]*) later\)", text)]
+
+
+def in_use(tool: str, packages: set[str]) -> bool:
+    """Whether the repository already depends on that tool or on a part of it."""
+    return any(name == tool or name.startswith((f"{tool}-", f"@{tool}/")) for name in packages)
+
+
+def repository_packages() -> set[str]:
+    """Every package of the Rust and Python lockfiles and the JavaScript manifests."""
+    names: set[str] = set()
+    for lockfile in (REPO / "Cargo.lock", PYTHON / "uv.lock"):
+        names |= set(re.findall(r'^name = "([^"]+)"', lockfile.read_text(), re.MULTILINE))
+    for manifest in [REPO / "ui/package.json", *sorted((REPO / "js").glob("*/package.json"))]:
+        data = json.loads(manifest.read_text())
+        for field in ("dependencies", "devDependencies", "optionalDependencies"):
+            names |= set(data.get(field, {}))
+    return {name.lower() for name in names}
+
+
+def test_docs_promise_no_tool_for_later_that_is_already_in_use() -> None:
+    packages = repository_packages()
+    # One package from each ecosystem, so the audit reads all three.
+    assert {"serde", "pytest", "vitest"} <= packages
+    documents = [REPO / "AGENTS.md", *sorted((REPO / "docs").rglob("*.md"))]
+    stale = [
+        (document.relative_to(REPO).as_posix(), tool)
+        for document in documents
+        for tool in promised_later(document.read_text())
+        if in_use(tool, packages)
+    ]
+    assert stale == []
+
+
+def test_the_docs_audit_sees_a_tool_promised_for_later_but_in_use() -> None:
+    assert promised_later("- **UI:** vitest (Playwright later).") == ["playwright"]
+    assert promised_later("local FS now, S3 later") == []
+    assert in_use("playwright", {"playwright-core"})
+    assert in_use("playwright", {"@playwright/test"})
+    assert not in_use("playwright", {"vitest", "playwrights"})
