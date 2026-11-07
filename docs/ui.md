@@ -192,6 +192,8 @@ particular.
   offset -2 px, on `:focus-visible`.
 - Rows that open something are real links, so they can open in a new tab and are
   shareable. Toggles use `aria-pressed`.
+- A pressed toggle shows it with a fill and an underline, never colour alone. Errors
+  only fills with `soft`, because `accent` on `sel` is below 4.5:1 on paper.
 - A Skip to content link comes first, visible only on focus, and lands on the page's
   `h1`.
 - A change of path moves focus to the new page's `h1`, which is also how a screen

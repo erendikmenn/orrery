@@ -328,7 +328,7 @@ export function TracesPage() {
           onClick={() =>
             change((current) => ({ ...current, errors: current.errors ? undefined : true }))
           }
-          className="aria-pressed:text-accent"
+          className="aria-pressed:bg-soft aria-pressed:text-accent aria-pressed:underline"
         >
           Errors only
         </Button>
@@ -337,7 +337,7 @@ export function TracesPage() {
           onClick={() =>
             change((current) => ({ ...current, view: current.view ? undefined : "runs" }))
           }
-          className="aria-pressed:text-ink"
+          className="aria-pressed:bg-sel aria-pressed:text-ink aria-pressed:underline"
         >
           Every run
         </Button>

@@ -299,6 +299,22 @@ describe("search and filters", () => {
     expect(toggle.className).toContain("aria-pressed:text-accent");
   });
 
+  it("marks a pressed toggle by more than colour", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    const errors = await screen.findByRole("button", { name: "Errors only" });
+    const every = screen.getByRole("button", { name: "Every run" });
+
+    // soft, because paper accent on sel is 4.28:1. The underline survives forced colours.
+    expect(errors.className).toContain("aria-pressed:bg-soft");
+    expect(errors.className).toContain("aria-pressed:underline");
+    expect(every.className).toContain("aria-pressed:bg-sel");
+    expect(every.className).toContain("aria-pressed:underline");
+  });
+
   it("applies the Filters panel in one go, and keeps it in the URL", async () => {
     const { api, router } = renderApp(
       TRACES,
