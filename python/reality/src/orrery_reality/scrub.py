@@ -8,6 +8,7 @@ event order and every token count stay as the CLI wrote them.
 import json
 import re
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +20,29 @@ RUN_DIR = re.compile(r"[^\s\"'`]*/target/real-llm/sandbox/run-[^/\s\"'`]+")
 HOME = re.compile(r"/(?:Users|home)/[^/\s\"'`]+")
 # A CLI names a project's directory after its path, with dashes for the slashes.
 ENCODED_HOME = re.compile(r"-(?:Users|home)-[^-/\s\"'`]+")
+SESSION_ID = re.compile(r'"session_id": "([^"]+)"')
 DROPPED_KEYS = {"signature", "messaging_socket_path", "memory_paths"}
 ACCOUNT_ATTRIBUTES = ("user.", "organization.")
 DROPPED_STREAM = {"content_block_delta", "content_block_start", "content_block_stop"}
+
+
+def run_ids(runs: Path) -> set[str]:
+    """The session id of every stored run: real identifiers, which no commit may hold."""
+    ids: set[str] = set()
+    for path in runs.glob("*/record*.json"):
+        ids.update(SESSION_ID.findall(path.read_text(encoding="utf-8", errors="replace")[:4096]))
+    return ids
+
+
+def holding(paths: Iterable[Path], ids: set[str]) -> list[str]:
+    """The files that hold one of these ids, named without the id."""
+    found = []
+    for path in paths:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if ids & (set(UUID.findall(text)) | set(HEX_ID.findall(text))):
+                found.append(str(path))
+    return found
 
 
 class Scrubber:

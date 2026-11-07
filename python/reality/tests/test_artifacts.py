@@ -13,7 +13,7 @@ from orrery_reality.budget import STATE
     "recorded",
     [
         "/Users/someone/Projects/orrery-wt/real-llm/target/real-llm/runs/a/ledger-otel.jsonl",
-        "/home/dev/Projects/orrery-wt/real-llm/target/real-llm/runs/a/ledger-otel.jsonl",
+        "/home/someone/Projects/orrery/target/real-llm/runs/a/ledger-otel.jsonl",
     ],
 )
 def test_a_path_of_any_machine_lands_under_this_state(recorded: str) -> None:

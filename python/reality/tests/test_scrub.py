@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from orrery_reality import scrub
 from orrery_reality.scrub import Scrubber, scrub_rollout, scrub_spans, scrub_stream
 
 
@@ -33,16 +34,19 @@ def test_home_paths_emails_and_signatures_go() -> None:
 @pytest.mark.parametrize(
     ("value", "clean"),
     [
-        ("/home/dev/Projects/x", "/home/user/Projects/x"),
+        ("/home/someone/Projects/x", "/home/user/Projects/x"),
         ("/Users/someone/Projects/x", "/home/user/Projects/x"),
         ("cd '/home/some.one/x'", "cd '/home/user/x'"),
-        ("/home/dev/w/target/real-llm/sandbox/run-abc/calc.py", "/sandbox/calc.py"),
+        ("/home/someone/w/target/real-llm/sandbox/run-abc/calc.py", "/sandbox/calc.py"),
         ("/home/user/x", "/home/user/x"),
         (
             "/private/tmp/claude-501/-Users-someone-Projects-x/out",
             "/private/tmp/claude-501/-home-user-Projects-x/out",
         ),
-        ("/tmp/claude-1100/-home-dev-Projects-x/out", "/tmp/claude-1100/-home-user-Projects-x/out"),
+        (
+            "/tmp/claude-1100/-home-someone-Projects-x/out",
+            "/tmp/claude-1100/-home-user-Projects-x/out",
+        ),
     ],
 )
 def test_a_home_path_of_either_system_goes(value: str, clean: str) -> None:
@@ -87,3 +91,17 @@ def test_span_samples_keep_one_per_name_and_drop_account_attributes(tmp_path: Pa
     assert value["spans_seen"] == {"a": 2, "b": 1}
     assert value["samples"][0]["attributes"] == [model]
     assert value["samples"][1]["traceId"] == "id-0001"
+
+
+def test_a_real_run_id_in_a_committed_file_is_found_and_not_printed(tmp_path: Path) -> None:
+    real = "aaaaaaaa-1111-4222-8333-444444444444"
+    run = tmp_path / "runs/compare-x"
+    run.mkdir(parents=True)
+    (run / "record.json").write_text(json.dumps({"session_id": real}))
+    clean = tmp_path / "clean.py"
+    clean.write_text('SESSION = "bbbbbbbb-1111-4222-8333-444444444444"\n')
+    leaking = tmp_path / "leaking.py"
+    leaking.write_text(f'SESSION = "{real}"\n')
+    found = scrub.holding([clean, leaking, tmp_path / "gone"], scrub.run_ids(tmp_path / "runs"))
+    assert found == [str(leaking)]
+    assert real not in "".join(found)

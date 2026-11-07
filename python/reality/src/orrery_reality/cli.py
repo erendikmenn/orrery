@@ -3,6 +3,7 @@
 import argparse
 import dataclasses
 import json
+import subprocess
 import sys
 import time
 from typing import Any
@@ -16,13 +17,14 @@ from . import (
     pipeline,
     rejudge,
     reverify,
+    scrub,
     stack,
     tally,
     transcript,
     versus,
 )
 from . import report as comparison_report
-from .budget import HAIKU, LUNA, PROVIDERS, STATE, TERRA, Budget, BudgetStop
+from .budget import HAIKU, LUNA, PROVIDERS, ROOT, STATE, TERRA, Budget, BudgetStop
 from .orrery_api import Orrery
 from .scenario import SCENARIOS
 from .transcript import RunRejected
@@ -52,6 +54,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("up", help="start the orrery-w8 stack")
     sub.add_parser("down", help="stop the orrery-w8 stack and delete its volumes")
+    sub.add_parser("leak-scan", help="find this machine's real run ids in committed files")
     sub.add_parser("budget", help="print the ledger summary")
     opening = sub.add_parser("budget-open", help="start a ledger that is gone, on your word")
     opening.add_argument("--haiku-used", type=int, required=True, help="what the lost one spent")
@@ -124,6 +127,8 @@ def main() -> int:
         written = comparison_report.generate(args.tag)
         _print({key: written[key] for key in ("tag", "rows", "by_class", "unclassified")})
         return 1 if written["unclassified"] else 0
+    if args.command == "leak-scan":
+        return _leak_scan()
     if args.command == "campaign-rejudge":
         _print(rejudge.run(args.tag))
         return 0
@@ -207,6 +212,17 @@ def main() -> int:
         return 1
     finally:
         api.close()
+
+
+def _leak_scan() -> int:
+    """Files are named and ids are not: this runs where a log may be read by anyone."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    ids = scrub.run_ids(STATE / "runs")
+    found = scrub.holding((ROOT / name for name in tracked.split("\0") if name), ids)
+    _print({"real_run_ids": len(ids), "files_holding_one": found})
+    return 1 if found else 0
 
 
 def _corpus(api: Orrery, action: str, tag: str, detail_limit: int | None) -> int:

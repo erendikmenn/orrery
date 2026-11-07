@@ -63,9 +63,10 @@ build:
 check:
     scripts/check.sh
 
-# Scan the source tree and full Git history with the pinned gitleaks CLI
+# Scan the source tree and full Git history with the pinned gitleaks CLI, then this machine's real run ids
 secrets:
     uv run --directory python --locked python tools/check_secrets.py
+    uv run --directory python --locked orrery-reality leak-scan
 
 # Gate Rust bans and OSV lockfile vulnerabilities; report pnpm advisories
 audit:

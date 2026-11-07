@@ -18,7 +18,7 @@ from orrery_reality.scenario import SCENARIOS
 MAX_CORPUS_BYTES = 1_000_000
 EMAIL = "someone@mail.example"
 HOME = "/Users/someone/Projects/thing"
-SESSION = "5767cf54-2c7c-4f47-b549-bb3133a68c05"
+SESSION = "0b6f1d2e-7c44-4a9e-9d3a-52e8c1f0a6b7"
 RUN = "01a1b01c-869b-7134-8d34-ed178c48d701"
 
 
@@ -38,9 +38,9 @@ def body_with_secrets(home: str = HOME) -> bytes:
     [
         HOME,
         "/home/someone/Projects/thing",
-        "/home/dev",
+        "/home/someone",
         "/private/tmp/claude-501/-Users-someone-Projects-thing",
-        "/tmp/claude-1100/-home-dev-Projects-thing",
+        "/tmp/claude-1100/-home-someone-Projects-thing",
     ],
 )
 def test_a_scrub_keeps_every_length_and_removes_the_values(home: str) -> None:
@@ -58,7 +58,13 @@ def test_a_scrub_keeps_every_length_and_removes_the_values(home: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    [b"/Users/someone/x", b"/home/dev/x", b"-Users-someone-x", b"-home-dev-x", b"a@mail.example"],
+    [
+        b"/Users/someone/x",
+        b"/home/someone/x",
+        b"-Users-someone-x",
+        b"-home-someone-x",
+        b"a@mail.example",
+    ],
 )
 def test_what_a_fixture_must_not_hold_is_found(text: bytes) -> None:
     assert any(pattern.search(text) for pattern in corpus.FORBIDDEN)
