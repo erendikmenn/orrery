@@ -22,6 +22,8 @@ are those of the server that owned it, which do carry `SO_REUSEADDR`, so a rerun
 bind passes them. A probe in front of that server must bind the same way: see
 `refuse_occupied` in [preflight.py](../../python/security/preflight.py).
 
+Evidence is in [the measurement below](#what-held-the-old-ports).
+
 ## macOS
 
 The macOS ephemeral range is 49152-65535 (`sysctl net.inet.ip.portrange.first`), so
@@ -79,3 +81,33 @@ Add a row with a range nobody holds and run
 ranges, a range at or above the floor, and a fixed port outside every lane. It also
 scans the scripts, the deployment files and the Python and JS test trees for a host
 port literal at or above the floor.
+
+## What held the old ports
+
+`scripts/security.sh live` lost runs to os error 98 on 47495, 47687 and 47787 or 47788,
+with nothing listening there afterwards. The sockets of those runs are gone, so which
+one blocked each bind cannot be recovered. What can be measured is who holds such
+ports. On 2026-11-07 a sweep ran for 30 minutes, 531 passes, on the shared server while
+three stacks were busy. Each pass tried every port of 20000-29999 and 40000-49999 with
+a `SO_REUSEADDR` bind on 127.0.0.1, as orrery's listener does, and named each blocked
+port's sockets with `ss`:
+
+| Range | Ports blocked with no listener on them, per pass |
+| --- | --- |
+| 40000-49999 | mean 130, highest 554, never none; 3,277 distinct ports, 303 of them in 47000-47999 |
+| 20000-29999 | none in any pass |
+
+Every holder in 40000-49999 was a loopback connection with no listener behind it, 92 %
+of them in TIME-WAIT. The peers that dominate are the lanes' own servers: the real-LLM stack's orrery and
+ClickHouse (49484, 49123) and its bridge (49600), and the Postgres and ClickHouse of
+`orrery-w9` and `orrery-w7` (28432, 28123, 27432, 27123). So the lanes blocked each
+other: a client of one stack took a source port that was a server port of another.
+47788, one of the two ports that first run could have failed on, was seen held this way
+by a client of 49484.
+
+A direct trial agrees: on an open client's source port and on the TIME-WAIT it leaves, a
+`SO_REUSEADDR` bind fails with errno 98. On the TIME-WAIT of a connection a listener
+with that option accepted, the same bind passes.
+
+Older verification records name the ports of their day. They are history and stay
+as written.
