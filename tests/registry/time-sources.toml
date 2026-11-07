@@ -655,9 +655,9 @@ criterion_ids = ["CST-006", "CST-010"]
 controls = "Incremental price reload uses overlap below newest creation timestamp and periodic ticks (default30s)."
 test_control = "PriceCache refresh interval is supplied; catalog rows and received_at are explicit. Tests can trigger refresh; automatic refresh waits real time."
 sites = [
-  { function = "<module>", line = 27, code = "const RELOAD_OVERLAP_MICROS: i64 = 10 * 60 * 1_000_000;" },
-  { function = "load", line = 95, code = "let since = newest.saturating_add_micros(-RELOAD_OVERLAP_MICROS);" },
-  { function = "refresh_loop", line = 121, code = "let mut ticks = tokio::time::interval(interval);" },
+  { function = "<module>", line = 28, code = "const RELOAD_OVERLAP_MICROS: i64 = 10 * 60 * 1_000_000;" },
+  { function = "reload_start", line = 32, code = "newest.saturating_add_micros(-RELOAD_OVERLAP_MICROS)" },
+  { function = "refresh_loop", line = 126, code = "let mut ticks = tokio::time::interval(interval);" },
 ]
 
 [[source]]

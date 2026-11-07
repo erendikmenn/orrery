@@ -18,6 +18,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use orrery_core::pricing::{ModelPrice, PriceBook};
+use orrery_core::time::Timestamp;
 use orrery_meta::{MetaError, MetaStore, PriceTableVersion};
 use tokio::sync::{Mutex, Notify};
 
@@ -25,6 +26,11 @@ use tokio::sync::{Mutex, Notify};
 /// not hold: a row's `created_at` is its transaction's start, so rows
 /// may commit out of that order, but not minutes apart.
 const RELOAD_OVERLAP_MICROS: i64 = 10 * 60 * 1_000_000;
+
+/// The earliest `created_at` a reload reads, given the newest it holds.
+const fn reload_start(newest: Timestamp) -> Timestamp {
+    newest.saturating_add_micros(-RELOAD_OVERLAP_MICROS)
+}
 
 /// Builds `book` with `rows` added (`None`: a book of `rows` alone) on
 /// the blocking pool: compiling patterns takes CPU time.
@@ -92,8 +98,7 @@ impl PriceCache {
         let prices = self.meta.model_prices();
         let mut book = None;
         if let Some(newest) = version.and_then(|loaded| loaded.newest) {
-            let since = newest.saturating_add_micros(-RELOAD_OVERLAP_MICROS);
-            let added = prices.created_since(since).await?;
+            let added = prices.created_since(reload_start(newest)).await?;
             let grown = build(Some(self.book()), added).await?;
             // A row committed late, outside the overlap, is missed:
             // then every row is read.
@@ -129,5 +134,19 @@ pub(crate) async fn refresh_loop(cache: Arc<PriceCache>, interval: Duration, sto
             }
             () = stop.notified() => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reload_reads_from_ten_minutes_before_the_newest_row() {
+        let newest = Timestamp::parse("2026-10-27T12:00:00Z").unwrap();
+        assert_eq!(
+            reload_start(newest),
+            Timestamp::parse("2026-10-27T11:50:00Z").unwrap()
+        );
     }
 }

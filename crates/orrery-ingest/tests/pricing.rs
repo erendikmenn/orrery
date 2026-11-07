@@ -20,10 +20,12 @@ use orrery_core::pricing::UsdPerMillion;
 use orrery_core::time::Timestamp;
 use orrery_core::usage::Usd;
 use orrery_ingest::otlp::OtlpFormat;
+use orrery_ingest::prices::PriceCache;
 use orrery_ingest::testing::dotted_order;
 use orrery_ingest::testing::otlp::{attributes, encode, request, run_id, span, span_id, trace_id};
 use orrery_ingest::{IngestConfig, OtlpRequest, OtlpTransport};
 use orrery_meta::NewModelPrice;
+use orrery_meta::testing::backdate_price;
 use serde_json::{Value, json};
 
 use crate::common::{Harness, chunked};
@@ -342,5 +344,29 @@ async fn lim047_project_cache_default_and_lowered_expiry() {
                 .is_some()
         );
     }
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_price_committed_outside_the_overlap_is_read_with_every_row() {
+    let h = Harness::new().await;
+    let cache = PriceCache::new(h.pg.meta.clone());
+    let prices = h.pg.meta.model_prices();
+    prices
+        .create(&h.scope, &acme_price("^acme-held$"))
+        .await
+        .unwrap();
+    assert!(cache.refresh().await.unwrap());
+
+    // Its transaction started an hour ago: a reload's overlap does not reach
+    // it, and only the row count shows that the book holds too few.
+    let late = prices
+        .create(&h.scope, &acme_price("^acme-late$"))
+        .await
+        .unwrap();
+    backdate_price(&h.pg.meta, late.id, 3_600.0).await;
+    assert!(cache.refresh().await.unwrap());
+    assert!(cache.book().contains(late.id));
     h.drop().await;
 }
