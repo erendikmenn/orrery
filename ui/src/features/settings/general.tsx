@@ -21,7 +21,7 @@ export function GeneralSettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="flex flex-col items-start gap-4 overflow-y-auto p-5">
+      <div className="flex flex-col items-start gap-4 p-5">
         <ThemeControl />
         {storedApiKey() !== null ? <Button onClick={signOut}>Sign out</Button> : null}
       </div>

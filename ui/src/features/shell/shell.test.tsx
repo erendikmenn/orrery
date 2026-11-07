@@ -180,6 +180,29 @@ describe("the sidebar", () => {
   });
 });
 
+describe("the frame", () => {
+  // happy-dom lays nothing out, so these hold the rule. Chromium measured what it does.
+  it("scrolls the page content when it outgrows the window", async () => {
+    renderApp(`/w/${WORKSPACE_ID}/datasets`, routes());
+
+    const main = await screen.findByRole("main");
+
+    expect(main.className).toContain("overflow-y-auto");
+    expect(main.className).toContain("min-h-0");
+  });
+
+  it("lets sign-in grow past a short window, and scroll", async () => {
+    renderApp("/sign-in", {
+      "GET /workspaces": () => new ApiFailure(401, "unauthorized", "a key is needed"),
+    });
+
+    const heading = await screen.findByRole("heading", { name: "Sign in" });
+
+    expect(heading.parentElement?.className).toContain("min-h-dvh");
+    expect(heading.parentElement?.className).not.toContain(" h-dvh");
+  });
+});
+
 describe("switching", () => {
   const openSwitcher = async () =>
     fireEvent.click(await screen.findByRole("button", { name: /^Switch workspace or project/ }));

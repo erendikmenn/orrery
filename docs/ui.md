@@ -158,6 +158,9 @@ particular.
   hover on `hover`. Column heads 12 px `muted`, padding 8 px 12 px. Numbers right
   aligned in mono. The wrapper scrolls on its own, so a wide table never scrolls
   the page. No zebra stripes and no row borders.
+- **Vertical reach.** `main` scrolls when its content outgrows the window, and a table
+  keeps at least 256 px of height, so what sits above it, such as an open Filters
+  panel, stays reachable at any window height and zoom.
 - **Table markup.** `DataTable` (`ui/src/design/data-table.tsx`) uses `div`s with the
   roles `table`, `rowgroup`, `row`, `columnheader` and `cell`, and only the rows in view
   exist. It is not a `<table>`, because virtualized rows sit at absolute positions, and

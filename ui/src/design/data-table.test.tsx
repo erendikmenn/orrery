@@ -133,6 +133,17 @@ describe("DataTable", () => {
   });
 });
 
+describe("in a short window", () => {
+  it("keeps a height of its own, so rows stay on screen and the page scrolls instead", () => {
+    renderTable(items(3));
+
+    const scroller = screen.getByRole("table").parentElement as HTMLElement;
+
+    expect(scroller.className).toContain("min-h-64");
+    expect(scroller.className).not.toContain("min-h-0");
+  });
+});
+
 describe("another list", () => {
   it("starts from the top, and a new page of the same list does not", () => {
     const table = (data: Item[], listKey: string) => (

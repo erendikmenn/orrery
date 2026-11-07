@@ -57,7 +57,7 @@ export function SignInPage() {
     !(workspaces.error instanceof ApiError && workspaces.error.status === 401);
 
   return (
-    <div className="mx-auto flex h-dvh max-w-sm flex-col justify-center gap-4 p-5">
+    <div className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-4 p-5">
       <Logo />
       <h1 className="text-title font-semibold">Sign in</h1>
       {unreachable ? (
