@@ -144,6 +144,17 @@ describe("in a short window", () => {
   });
 });
 
+describe("the sticky head", () => {
+  it("leaves room above a focused row, so the head cannot cover it", () => {
+    renderTable(items(3));
+
+    const scroller = screen.getByRole("table").parentElement as HTMLElement;
+
+    // The head is 44 px, and the browser aligns the link, which sits 13 px into its row.
+    expect(scroller.className).toContain("scroll-pt-15");
+  });
+});
+
 describe("another list", () => {
   it("starts from the top, and a new page of the same list does not", () => {
     const table = (data: Item[], listKey: string) => (
