@@ -367,9 +367,10 @@ def safe_verify(tag: str, directory: str) -> list[str]:
     """A job that cannot be verified is a finding: it is written down, the others go on."""
     try:
         return verify(tag, directory)
-    except Exception:
+    except Exception as error:
         (Path(directory) / "verify-error.txt").write_text(traceback.format_exc())
-        raise
+        # As text: an httpx error cannot be unpickled, and that takes the whole pool down.
+        raise RuntimeError(f"{type(error).__name__}: {error}") from None
 
 
 def send_twins(home: Path, api: Orrery, scenarios: tuple[str, ...]) -> None:

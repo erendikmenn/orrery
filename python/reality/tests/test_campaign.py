@@ -1,9 +1,11 @@
 """What decides a campaign's order, its judges and its expected verdicts, without a stack."""
 
 import json
+import pickle
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from orrery_reality import campaign
@@ -168,3 +170,19 @@ def test_every_model_needs_a_judge_and_none_judges_itself() -> None:
         campaign.judges_of([f"{HAIKU}={LUNA}"])
     with pytest.raises(ValueError, match="does not name"):
         campaign.judges_of([f"{HAIKU}=gpt-5.6-terra"])
+
+
+def test_a_job_that_cannot_be_verified_leaves_the_others_their_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = httpx.Request("GET", "http://stack/run")
+
+    def refused(*_: str) -> list[str]:
+        response = httpx.Response(503, request=request)
+        raise httpx.HTTPStatusError("503", request=request, response=response)
+
+    monkeypatch.setattr(campaign, "verify", refused)
+    with pytest.raises(RuntimeError, match="HTTPStatusError: 503") as caught:
+        campaign.safe_verify("t", str(tmp_path))
+    assert pickle.loads(pickle.dumps(caught.value)).args == caught.value.args
+    assert "HTTPStatusError" in (tmp_path / "verify-error.txt").read_text()

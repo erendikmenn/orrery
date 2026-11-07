@@ -32,6 +32,7 @@ from orrery_oracle.model.offload import PAYLOAD_FIELDS
 from orrery_oracle.report.render_html import render
 from orrery_oracle.report.trace_report import LayerCheck, TraceReport, compare, diff
 
+from .orrery_api import patient_client
 from .recorder import operations_of
 from .stack import BLOBS, CLICKHOUSE_PORT, ENDPOINT, PROBE_USER
 
@@ -404,6 +405,8 @@ def predict(
     otlp = channel != "langsmith"
     probes = RealProbes()
     driver = Driver(ENDPOINT, directory / f"oracle-reads-{channel}.jsonl", channel)
+    driver.client.close()
+    driver.client = patient_client(ENDPOINT, 30)
     checker = RealChecker(
         driver, probes, directory, OTLP_GAPS if otlp else LANGSMITH_GAPS, revision
     )
