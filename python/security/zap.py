@@ -25,6 +25,11 @@ from security.stack import Stack
 from security.test_isolation import build
 
 
+def bridge_server(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
+    """The scanner gets the URL on its command line, so it needs no port known in advance."""
+    return ThreadingHTTPServer(("0.0.0.0", 0), handler)
+
+
 def canonical_url(url: str) -> str:
     parsed = urlsplit(url)
     query = urlencode(sorted(parse_qsl(parsed.query)))
@@ -146,8 +151,7 @@ def run(stack: Stack) -> None:
             self.end_headers()
             self.wfile.write(response.content)
 
-    # The scanner gets the URL on its command line, so it needs no port known in advance.
-    server = ThreadingHTTPServer(("0.0.0.0", 0), Bridge)
+    server = bridge_server(Bridge)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
