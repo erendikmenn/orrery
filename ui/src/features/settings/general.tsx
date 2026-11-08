@@ -16,7 +16,7 @@ import { resetSession, type Workspace, useWorkspaces, workspacesQuery } from "..
 import { SettingsFrame } from "./frame.tsx";
 
 const WORKSPACES_GRID = "minmax(160px, 2fr) 110px";
-const WORKSPACES_MIN_WIDTH = 300;
+const WORKSPACES_MIN_WIDTH = 306;
 
 const SECTION_HEAD = "text-label font-medium text-muted";
 

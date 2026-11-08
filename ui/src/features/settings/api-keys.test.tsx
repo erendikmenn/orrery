@@ -5,7 +5,7 @@ import { clearApiKey, storeApiKey, storedApiKey } from "../../api/auth.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
 import { WORKSPACE_ID, workspace } from "../../test/fixtures.ts";
-import { giveElementsASize } from "../../test/layout.ts";
+import { giveElementsASize, gridFloor } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
 type ApiKey = components["schemas"]["ApiKey"];
@@ -119,6 +119,25 @@ describe("the list of keys", () => {
     expect(within(revoked).queryByRole("button")).toBeNull();
     const active = await table("API keys");
     expect(within(active).queryByText("gone")).toBeNull();
+  });
+
+  it("is wide enough for its grid, so a row covers its Revoke button", async () => {
+    renderApp(
+      KEYS,
+      withKeys([
+        apiKey(),
+        apiKey({
+          id: "00000000-0000-4000-8000-000000000102",
+          name: "gone",
+          revoked_at: "2026-11-05T00:00:00.000000Z",
+        }),
+      ]),
+    );
+
+    for (const list of [await table("API keys"), await table("Revoked API keys")]) {
+      const floor = gridFloor(list.style.getPropertyValue("--table-grid"));
+      expect(Number.parseInt(list.style.minWidth, 10)).toBeGreaterThanOrEqual(floor);
+    }
   });
 
   it("says when every key is revoked", async () => {

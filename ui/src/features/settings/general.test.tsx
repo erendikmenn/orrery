@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearApiKey, storeApiKey, storedApiKey } from "../../api/auth.ts";
 import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
 import { OTHER_WORKSPACE_ID, WORKSPACE_ID, workspace } from "../../test/fixtures.ts";
-import { giveElementsASize } from "../../test/layout.ts";
+import { giveElementsASize, gridFloor } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
 const GENERAL = `/w/${WORKSPACE_ID}/settings/general`;
@@ -321,6 +321,15 @@ describe("the five states of General", () => {
 });
 
 describe("the list of workspaces", () => {
+  it("is wide enough for its grid", async () => {
+    renderApp(GENERAL, routes());
+
+    const table = await screen.findByRole("table", { name: "Workspaces" });
+
+    const floor = gridFloor(table.style.getPropertyValue("--table-grid"));
+    expect(Number.parseInt(table.style.minWidth, 10)).toBeGreaterThanOrEqual(floor);
+  });
+
   it("links each workspace and marks the current one with a word", async () => {
     renderApp(
       GENERAL,

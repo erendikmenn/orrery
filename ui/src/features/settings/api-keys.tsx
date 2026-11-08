@@ -19,10 +19,11 @@ type ApiKey = components["schemas"]["ApiKey"];
 /** The one time a key's secret exists on this page. docs/ui.md section 4.8. */
 type RevealedKey = { key: string; name: string };
 
+// A table's minimum width is its tracks, the 12 px gaps and 24 px of row padding.
 const ACTIVE_GRID = "minmax(160px, 2fr) 150px 100px 100px 130px 80px";
-const ACTIVE_MIN_WIDTH = 720;
+const ACTIVE_MIN_WIDTH = 804;
 const REVOKED_GRID = "minmax(160px, 2fr) 150px 100px 100px 100px";
-const REVOKED_MIN_WIDTH = 640;
+const REVOKED_MIN_WIDTH = 682;
 
 /** Whether this browser is signed in with the key of this row: the prefix identifies it. */
 function isKeyInUse(item: ApiKey): boolean {
