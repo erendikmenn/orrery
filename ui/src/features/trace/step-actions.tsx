@@ -81,6 +81,17 @@ function ActionForm({
   });
 
   const submitButton = useRef<HTMLButtonElement>(null);
+  const holder = useRef<HTMLDivElement>(null);
+  const formReady = !options.isPending && !options.isError && items.length > 0;
+
+  // This opened by replacing a button, and the list it needs may still be on its way:
+  // the keyboard waits here until there is something to go to.
+  useEffect(() => {
+    if (document.activeElement === document.body) {
+      holder.current?.focus();
+    }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the change is when what held the keyboard is replaced
+  }, [formReady]);
 
   const submit = () => {
     if (chosen !== undefined && !add.isPending) {
@@ -88,56 +99,73 @@ function ActionForm({
     }
   };
 
-  if (options.isPending) {
-    return <StateView kind="loading" />;
-  }
-  if (options.isError) {
-    return <StateView kind="error" error={options.error} onRetry={() => void options.refetch()} />;
-  }
-  if (items.length === 0) {
-    return <span className="text-muted">{choice.emptyText}</span>;
+  if (!formReady) {
+    return (
+      <div ref={holder} tabIndex={-1} className="flex flex-col gap-2">
+        {options.isPending ? (
+          <StateView kind="loading" />
+        ) : options.isError ? (
+          <StateView kind="error" error={options.error} onRetry={() => void options.refetch()} />
+        ) : (
+          <span className="text-muted">{choice.emptyText}</span>
+        )}
+        <div>
+          <Button className="-ml-2.5" onClick={() => onDone("")}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    );
   }
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-      className="flex flex-col gap-3 rounded-md bg-bg p-3"
-    >
-      <Field label={choice.fieldLabel}>
-        <select
-          value={chosen}
-          onChange={(event) => setTarget(event.target.value)}
-          className={FIELD}
-        >
-          {items.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </Field>
-      {add.isError ? (
-        <Refusal
-          error={add.error}
-          onRetry={() => {
-            // Try again goes away once pressed, so the keyboard waits on the submit button.
-            submitButton.current?.focus();
-            submit();
-          }}
-        />
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button ref={submitButton} strong type="submit" waiting={add.isPending} className="-ml-2.5">
-          {choice.label}
-        </Button>
-        <Button waiting={add.isPending} onClick={() => onDone("")}>
-          Cancel
-        </Button>
-        <Sending pending={add.isPending} />
-      </div>
-    </form>
+    <div ref={holder} tabIndex={-1}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+        className="flex flex-col gap-3 rounded-md bg-bg p-3"
+      >
+        <Field label={choice.fieldLabel}>
+          <select
+            value={chosen}
+            onChange={(event) => setTarget(event.target.value)}
+            className={FIELD}
+          >
+            {items.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {add.isError ? (
+          <Refusal
+            error={add.error}
+            onRetry={() => {
+              // Try again goes away once pressed, so the keyboard waits on the submit button.
+              submitButton.current?.focus();
+              submit();
+            }}
+          />
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            ref={submitButton}
+            strong
+            type="submit"
+            waiting={add.isPending}
+            className="-ml-2.5"
+          >
+            {choice.label}
+          </Button>
+          <Button waiting={add.isPending} onClick={() => onDone("")}>
+            Cancel
+          </Button>
+          <Sending pending={add.isPending} />
+        </div>
+      </form>
+    </div>
   );
 }
 

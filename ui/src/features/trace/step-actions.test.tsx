@@ -183,6 +183,48 @@ describe("the step's actions", () => {
     expect(await within(aside).findByText("This workspace has no datasets yet.")).toBeTruthy();
   });
 
+  it("has a way out when there is nothing to choose, and keeps the keyboard's place", async () => {
+    renderApp(TRACE, routes({ "GET /datasets": () => ({ items: [], next_cursor: null }) }));
+    const aside = await panel();
+    fireEvent.click(within(aside).getByRole("button", { name: "Add to dataset" }));
+    await within(aside).findByText("This workspace has no datasets yet.");
+    expect(document.activeElement).not.toBe(document.body);
+    expect(aside.contains(document.activeElement)).toBe(true);
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(aside).getByRole("button", { name: "Add to dataset" }),
+      ),
+    );
+  });
+
+  it("has a way out while the list loads and when it cannot be read", async () => {
+    let answer: "wait" | "fail" = "wait";
+    renderApp(
+      TRACE,
+      routes({
+        "GET /datasets": () =>
+          answer === "wait"
+            ? new Promise<never>(() => {})
+            : new ApiFailure(500, "internal", "datasets down"),
+        "GET /annotation-queues": () => new ApiFailure(500, "internal", "queues down"),
+      }),
+    );
+    const aside = await panel();
+    fireEvent.click(within(aside).getByRole("button", { name: "Add to dataset" }));
+    await within(aside).findByText("Loading ...");
+    expect(within(aside).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    fireEvent.click(within(aside).getByRole("button", { name: "Cancel" }));
+
+    answer = "fail";
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add to review queue" }));
+    await within(aside).findByText("queues down");
+    expect(within(aside).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(within(aside).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
   it("does not offer actions on a running step", async () => {
     renderApp(TRACE, routes({}, { status: "pending", end_time: null, latency_ms: null }));
     const aside = await screen.findByRole("complementary", { name: "Step detail" });
