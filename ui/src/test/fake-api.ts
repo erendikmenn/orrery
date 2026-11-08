@@ -15,9 +15,22 @@ export type FakeRequest = {
   query: URLSearchParams;
   headers: Headers;
   body: unknown;
+  /** The body as sent, for what JSON.parse would change. */
+  rawBody: string | undefined;
 };
 
-type Reply<Result> = Result | ApiFailure | Promise<Result | ApiFailure>;
+/** A reply that is not JSON, or whose text the JSON encoder would change. */
+export class RawReply {
+  readonly body: string;
+  readonly contentType: string;
+
+  constructor(body: string, contentType = "application/json") {
+    this.body = body;
+    this.contentType = contentType;
+  }
+}
+
+type Reply<Result> = Result | ApiFailure | RawReply | Promise<Result | ApiFailure | RawReply>;
 
 type FailureOptions = {
   headers?: Record<string, string>;
@@ -71,6 +84,10 @@ function respond(reply: unknown): Response {
     };
     return new Response(JSON.stringify({ error }), { status: reply.status, headers });
   }
+  if (reply instanceof RawReply) {
+    headers.set("content-type", reply.contentType);
+    return new Response(reply.body, { status: 200, headers });
+  }
   if (reply === undefined) {
     return new Response(null, { status: 204, headers });
   }
@@ -105,6 +122,7 @@ export function fakeApi(routes: FakeRoutes): FakeApi {
       query: url.searchParams,
       headers: new Headers(init?.headers),
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      rawBody: typeof init?.body === "string" ? init.body : undefined,
     };
     requests.push({ ...request, route: entry.route });
     const handler = entry.handler as (request: FakeRequest) => unknown;

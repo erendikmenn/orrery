@@ -1,5 +1,6 @@
 import { authHeaders } from "./auth.ts";
 import { apiErrorFrom, noResponseError } from "./errors.ts";
+import { bodyText } from "./json-text.ts";
 import type { paths } from "./schema.gen.ts";
 
 const BASE = "/api/v1";
@@ -83,11 +84,16 @@ export type ClientScope = {
   apiKey?: string;
 };
 
+type Reader<Result> = (response: Response) => Promise<Result>;
+
+const readJson = <Result>(response: Response) => response.json() as Promise<Result>;
+
 async function send<Result>(
   method: Method,
   path: string,
   options: LooseOptions = {},
   scope: ClientScope,
+  read: Reader<Result> = readJson,
 ): Promise<Result> {
   const headers: Record<string, string> = {
     accept: "application/json",
@@ -106,7 +112,7 @@ async function send<Result>(
     response = await fetch(buildUrl(path, options), {
       method: method.toUpperCase(),
       headers,
-      body: hasBody ? JSON.stringify(options.body) : undefined,
+      body: hasBody ? bodyText(options.body) : undefined,
       signal: options.signal,
     });
   } catch (error) {
@@ -121,7 +127,7 @@ async function send<Result>(
   if (response.status === 204) {
     return undefined as Result;
   }
-  return (await response.json()) as Result;
+  return read(response);
 }
 
 type Call<M extends Method> = <P extends PathOf<M>>(
@@ -129,12 +135,21 @@ type Call<M extends Method> = <P extends PathOf<M>>(
   ...options: OptionsArg<OperationOf<M, P>>
 ) => Promise<ResultOf<OperationOf<M, P>>>;
 
+type ReadAs<Result> = <P extends PathOf<"get">>(
+  path: P,
+  ...options: OptionsArg<OperationOf<"get", P>>
+) => Promise<Result>;
+
 export type ApiClient = {
   get: Call<"get">;
   post: Call<"post">;
   put: Call<"put">;
   patch: Call<"patch">;
   delete: Call<"delete">;
+  /** A read as text, so its numbers keep their digits: json-text.ts. */
+  getText: ReadAs<string>;
+  /** A download, which a link could not make: it carries the headers of the client. */
+  getBlob: ReadAs<Blob>;
 };
 
 /** A typed call of each HTTP method, for one workspace. */
@@ -143,12 +158,18 @@ export function apiClient(scope: ClientScope): ApiClient {
     (method: Method) =>
     <Result>(path: string, options?: LooseOptions) =>
       send<Result>(method, path, options, scope);
+  const readAs =
+    <Result>(read: Reader<Result>): ReadAs<Result> =>
+    (path, ...rest) =>
+      send("get", path as string, (rest[0] ?? {}) as LooseOptions, scope, read);
   return {
     get: call("get") as Call<"get">,
     post: call("post") as Call<"post">,
     put: call("put") as Call<"put">,
     patch: call("patch") as Call<"patch">,
     delete: call("delete") as Call<"delete">,
+    getText: readAs((response) => response.text()),
+    getBlob: readAs((response) => response.blob()),
   };
 }
 
