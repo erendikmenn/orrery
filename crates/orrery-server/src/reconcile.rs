@@ -35,8 +35,8 @@ pub struct ReconcileReport {
     pub deletions_scheduled: usize,
     /// Workspace data keys shredded again.
     pub keys_shredded: u64,
-    /// Erasures that could not be repeated; the rest of the reconcile still
-    /// ran.
+    /// Erasures or workspaces that could not be processed; the rest of the
+    /// reconcile still ran.
     pub failures: usize,
 }
 
@@ -67,10 +67,19 @@ pub async fn reconcile(
         .await
         .context("cannot list tombstones")?
     {
-        if meta.workspaces().find(workspace).await?.is_none() {
-            continue;
+        // A failure stays with this workspace; the loop runs again in an
+        // hour and the others are not left waiting.
+        let outcome = async {
+            if meta.workspaces().find(workspace).await?.is_none() {
+                return Ok::<(), anyhow::Error>(());
+            }
+            reconcile_workspace(meta, storage, blob, workspace, &mut report).await
         }
-        reconcile_workspace(meta, storage, blob, workspace, &mut report).await?;
+        .await;
+        if let Err(err) = outcome {
+            tracing::warn!(error = %err, %workspace, "reconciling a workspace failed");
+            report.failures += 1;
+        }
     }
     Ok(report)
 }

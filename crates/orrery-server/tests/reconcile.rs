@@ -287,3 +287,61 @@ async fn a_restored_store_is_cleaned_after_the_workspace_row_is_gone() {
     db.drop().await;
     ch.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn one_bad_tombstone_workspace_does_not_stop_the_others() {
+    let ch = TestClickHouse::create().await;
+    let db = TestDatabase::create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let blob = blob_store(&dir).await;
+    let tenant = db.meta.ensure_local_tenant().await.unwrap();
+    let org = db.meta.organizations().create("second").await.unwrap();
+    let other = db.meta.workspaces().create(org.id, "w2").await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scopes = [tenant.workspace.scope(), other.scope()];
+    let storage: Arc<dyn Storage> = Arc::new(ch.storage.clone());
+    let bad = *scopes
+        .iter()
+        .min_by_key(|scope| scope.workspace_id())
+        .unwrap();
+    let good = *scopes
+        .iter()
+        .max_by_key(|scope| scope.workspace_id())
+        .unwrap();
+    // The workspace the pass lists first holds an unreadable tombstone.
+    let path = dir.path().join(format!(
+        "tombstones/v1/{}/traces-bad.json",
+        bad.workspace_id()
+    ));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"not json").unwrap();
+    let trace = TraceId::new_v7();
+    blob.put_tombstone(
+        good.workspace_id(),
+        &Tombstone {
+            kind: TombstoneKind::Traces,
+            project_id: None,
+            trace_ids: vec![trace],
+            run_ids: Vec::new(),
+            feedback_ids: Vec::new(),
+            deleted_at: Timestamp::now(),
+            hours: Vec::new(),
+            created_before: None,
+        },
+    )
+    .await
+    .unwrap();
+    let report = reconcile(&db.meta, &storage, &blob).await.unwrap();
+    assert_eq!(report.failures, 1, "{report:?}");
+    assert_eq!(report.traces_fenced, 1, "{report:?}");
+    assert!(
+        db.meta
+            .trace_deletions()
+            .is_fenced(&good, trace)
+            .await
+            .unwrap()
+    );
+    db.drop().await;
+    ch.drop().await;
+}
