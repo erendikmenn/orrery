@@ -122,6 +122,26 @@ pub const MAX_TRACE_LOOKUP: usize = 1_000;
 /// The most projects one [`Storage::last_run_starts`] call may name.
 pub const MAX_PROJECT_LOOKUP: usize = 1_000;
 
+/// The most traces one deletion may name.
+pub const MAX_TRACE_DELETE: usize = 1_000;
+
+/// What a trace occupies: its runs, projects, receive hours and blobs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceFootprint {
+    /// The trace.
+    pub trace_id: TraceId,
+    /// The projects holding its runs.
+    pub project_ids: std::collections::BTreeSet<ProjectId>,
+    /// Its runs.
+    pub run_ids: std::collections::BTreeSet<RunId>,
+    /// The unix hours its events were received in.
+    pub received_hours: std::collections::BTreeSet<i64>,
+    /// Its offloaded payload blobs.
+    pub payload_keys: std::collections::BTreeSet<String>,
+    /// Its attachment blobs.
+    pub attachment_keys: std::collections::BTreeSet<String>,
+}
+
 /// A run named together with its trace, which makes its lookup a
 /// primary-key read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -367,6 +387,31 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         project_id: ProjectId,
         query: &StatsQuery,
     ) -> Result<RootlessCounts, StorageError>;
+
+    /// What each of `trace_ids` (at most [`MAX_TRACE_DELETE`]) occupies;
+    /// traces without stored runs are absent.
+    async fn trace_footprints(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+    ) -> Result<Vec<TraceFootprint>, StorageError>;
+
+    /// The source runs (judge traces) of the feedback on `run_ids`.
+    async fn feedback_source_runs(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<RunId>, StorageError>;
+
+    /// Removes every row of `trace_ids` from the trace store (ClickHouse
+    /// mutations, waited for): run events, merged runs, attachments and
+    /// the feedback on `run_ids`. Idempotent.
+    async fn delete_traces(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        run_ids: &[RunId],
+    ) -> Result<(), StorageError>;
 
     /// The stored identities of `run_ids` (at most 10,000), with their
     /// merged `dotted_order`; runs not stored are absent. Used to complete

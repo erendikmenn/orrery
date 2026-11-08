@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use orrery_core::ids::{JobId, WorkspaceScope};
+use orrery_core::ids::{JobId, RunId, TraceId, WorkspaceScope};
 use orrery_core::job::{JobStatus, random_jitter, retry_delay};
 use orrery_core::metrics::{JobOutcomeLabels, metrics};
 use orrery_core::time::Timestamp;
@@ -347,6 +347,48 @@ impl JobQueue {
         let job = settle(tx, cancelled).await?;
         record_outcome(job.kind.metric_label(), "cancelled");
         Ok(job)
+    }
+
+    /// Cancels the queued jobs of the workspace that name a run or trace of
+    /// a deletion, and returns the traces those jobs may write (the
+    /// evaluator traces of jobs named by the deletion, ADR 0034). Finished
+    /// jobs are left alone; leased jobs finish, and the fence refuses
+    /// their writes.
+    pub async fn cancel_jobs_naming(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        run_ids: &[RunId],
+    ) -> Result<(u64, Vec<TraceId>), QueueError> {
+        let traces: Vec<String> = trace_ids.iter().map(|t| t.as_uuid().to_string()).collect();
+        let runs: Vec<String> = run_ids.iter().map(|r| r.as_uuid().to_string()).collect();
+        let written: Vec<(String,)> = sqlx::query_as(
+            "SELECT DISTINCT grants#>>'{trace,trace_id}' FROM jobs \
+             WHERE workspace_id = $1 AND (grants->'traces' ?| $2 OR grants->'runs' ?| $3 \
+                 OR grants->'feedback_runs' ?| $3) \
+               AND grants#>>'{trace,trace_id}' IS NOT NULL",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&traces)
+        .bind(&runs)
+        .fetch_all(self.pool())
+        .await?;
+        let cancelled = sqlx::query(
+            "UPDATE jobs SET status = 'cancelled', finished_at = now(), updated_at = now() \
+             WHERE workspace_id = $1 AND (grants->'traces' ?| $2 OR grants->'runs' ?| $3 \
+                 OR grants->'feedback_runs' ?| $3) AND status = 'queued'",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&traces)
+        .bind(&runs)
+        .execute(self.pool())
+        .await?;
+        let job_traces = written
+            .iter()
+            .filter_map(|(text,)| text.parse().ok())
+            .map(TraceId::from_uuid)
+            .collect();
+        Ok((cancelled.rows_affected(), job_traces))
     }
 
     /// The transactional form of [`Self::cancel`]. The caller commits and

@@ -8,6 +8,7 @@ pub mod attachments;
 pub mod auth;
 pub mod caches;
 pub mod datasets;
+pub mod deletion;
 pub mod error;
 pub mod health;
 pub mod langsmith;

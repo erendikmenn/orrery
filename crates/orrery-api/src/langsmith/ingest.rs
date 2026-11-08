@@ -21,7 +21,7 @@ use orrery_core::ids::RunId;
 use orrery_ingest::{Ingest, IngestError, RequestInfo};
 use serde_json::json;
 
-use crate::auth::{Actor, LangSmithApi};
+use crate::auth::{Actor, LangSmithApi, Tenant};
 use crate::error::LangSmithError;
 use crate::state::AppState;
 
@@ -172,4 +172,41 @@ pub async fn update_run(
         Ok(()) => accepted(),
         Err(err) => failed(&err),
     }
+}
+
+/// `POST /runs/delete`'s body: LangSmith's spec states these two fields.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunsDelete {
+    session_id: orrery_core::ids::ProjectId,
+    trace_ids: Vec<orrery_core::ids::TraceId>,
+}
+
+/// LangSmith's `POST /runs/delete`: an admin principal deletes traces of a
+/// session, answered 200 with an empty object. The rows go in the
+/// background (`docs/contracts/data-model.md` section 4.4).
+pub async fn delete_runs(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    tenant: Tenant<LangSmithApi>,
+    crate::langsmith::request::LangSmithJson(body): crate::langsmith::request::LangSmithJson<
+        RunsDelete,
+    >,
+) -> Result<Response, LangSmithError> {
+    if !tenant.is_admin() {
+        return Err(LangSmithError::new(
+            ErrorCode::Forbidden,
+            "this operation needs an admin API key",
+        ));
+    }
+    let requested_by = crate::v1::annotations::caller(tenant.principal());
+    crate::deletion::delete_traces(
+        &state,
+        tenant.scope(),
+        body.session_id,
+        body.trace_ids,
+        &requested_by,
+    )
+    .await
+    .map_err(|err| LangSmithError::new(err.code, err.message))?;
+    Ok(axum::Json(serde_json::json!({})).into_response())
 }

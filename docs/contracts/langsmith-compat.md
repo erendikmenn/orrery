@@ -1169,6 +1169,16 @@ P2: `evaluate_comparative` (`POST /datasets/comparative` returning a
 `feedback_group_id`), `POST /datasets/{id}/runs` (`get_experiment_results`,
 deprecated), `POST /sessions/{id}/insights`.
 
+## 8a. Deleting runs: `POST /runs/delete` (P1)
+
+Body `{"session_id": "<uuid>", "trace_ids": ["<uuid>", ...]}`, both required,
+at most 1000 ids; unknown fields are 422. Only an admin principal (an `admin`
+key or the local user); others 403. Answers 200 `{}`: the trace is fenced and
+a tombstone written before the answer, and its rows go in the background.
+Ids with stored runs only in another project are ignored; ids with no stored
+run are fenced, so a late span cannot create them
+([data-model.md 4.4](data-model.md#44-personal-data)).
+
 ## 9. Reading runs (P1)
 
 Every trace-store read has a monotonic deadline (default three seconds,

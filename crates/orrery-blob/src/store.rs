@@ -167,6 +167,21 @@ impl BlobStore {
         .await
     }
 
+    /// Deletes a blob of the workspace of `scope`; a missing blob is fine.
+    pub async fn delete_owned(
+        &self,
+        scope: &orrery_core::ids::WorkspaceScope,
+        key: &str,
+    ) -> Result<(), BlobError> {
+        if crate::keys::workspace_of(key) != Some(scope.workspace_id()) {
+            return Err(BlobError::ForeignKey);
+        }
+        match self.delete(key).await {
+            Err(BlobError::NotFound) | Ok(()) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Reads the blob at `key`, refusing one larger than `limit` bytes
     /// before reading it.
     pub(crate) async fn get(&self, key: &str, limit: u64) -> Result<Bytes, BlobError> {

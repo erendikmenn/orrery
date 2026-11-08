@@ -266,3 +266,36 @@ tests = [
   "rust:orrery-api:trace_fence::a_leased_job_reads_nothing_of_a_fenced_trace",
 ]
 orders = []
+
+[[row]]
+row = 23
+name = "Trace → AQ item"
+tests = [
+  "rust:orrery-api:trace_deletion::the_background_pass_removes_rows_blobs_and_cascades",
+]
+orders = []
+
+[[row]]
+row = 24
+name = "Trace → queued or leased job"
+tests = [
+  "rust:orrery-api:trace_deletion::the_background_pass_removes_rows_blobs_and_cascades",
+  "rust:orrery-api:trace_fence::a_leased_job_reads_nothing_of_a_fenced_trace",
+]
+orders = []
+
+[[row]]
+row = 25
+name = "Trace → judge trace"
+tests = [
+  "rust:orrery-api:trace_deletion::the_background_pass_removes_rows_blobs_and_cascades",
+]
+orders = []
+
+[[row]]
+row = 26
+name = "Trace → example"
+tests = [
+  "rust:orrery-api:trace_deletion::the_background_pass_removes_rows_blobs_and_cascades",
+]
+orders = []

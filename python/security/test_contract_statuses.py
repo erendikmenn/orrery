@@ -118,6 +118,8 @@ RESIDUAL = {
     (f"PATCH {CREDENTIAL}/{{credential_id}}", "503"): NO_MASTER_KEY,
     ("POST /api/v1/annotation-queues", "409"): TAKEN,
     ("POST /api/v1/api-keys", "403"): "needs a member key asking for admin: key_roles.rs",
+    ("POST /api/v1/traces/delete", "403"): "needs a member key: trace_deletion.rs",
+    ("POST /api/v1/traces/delete", "404"): "needs an unknown project: trace_deletion.rs",
     (
         "PUT /api/v1/workspaces/{workspace_id}/redaction-policy",
         "403",

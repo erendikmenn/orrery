@@ -75,3 +75,81 @@ pub async fn get(
     })
     .into_response())
 }
+
+/// `TraceDeleteRequest`: traces of one project.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceDeleteRequest {
+    project_id: String,
+    trace_ids: Vec<String>,
+}
+
+/// The `TraceDeletion` schema.
+fn deletion_json(deletion: &orrery_meta::TraceDeletion) -> serde_json::Value {
+    serde_json::json!({
+        "id": deletion.id,
+        "status": deletion.status,
+        "project_id": deletion.project_id,
+        "trace_count": deletion.trace_ids.len(),
+        "passes": deletion.passes,
+        "created_at": deletion.created_at,
+        "finished_at": deletion.finished_at,
+    })
+}
+
+/// `POST /traces/delete`: an admin principal fences traces of a project;
+/// the rows go in the background (202).
+pub async fn delete(
+    State(state): State<AppState>,
+    tenant: crate::auth::Tenant,
+    ApiJson(body): ApiJson<TraceDeleteRequest>,
+) -> Result<axum::response::Response, ApiError> {
+    tenant.require_admin()?;
+    let project: orrery_core::ids::ProjectId = body.project_id.parse().map_err(|_| {
+        ApiError::invalid(&orrery_core::error::ValidationError::new(
+            "project_id",
+            "must be a UUID",
+        ))
+    })?;
+    let traces = body
+        .trace_ids
+        .iter()
+        .map(|id| {
+            id.parse().map_err(|_| {
+                ApiError::invalid(&orrery_core::error::ValidationError::new(
+                    "trace_ids",
+                    "must hold UUIDs",
+                ))
+            })
+        })
+        .collect::<Result<Vec<TraceId>, ApiError>>()?;
+    let deleted = crate::deletion::delete_traces(
+        &state,
+        tenant.scope(),
+        project,
+        traces,
+        &crate::v1::annotations::caller(tenant.principal()),
+    )
+    .await?;
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(deletion_json(&deleted.deletion)),
+    )
+        .into_response())
+}
+
+/// `GET /trace-deletions/{deletion_id}`: how a deletion is going.
+pub async fn deletion(
+    State(state): State<AppState>,
+    tenant: crate::auth::Tenant,
+    axum::extract::Path(deletion_id): axum::extract::Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    let id: uuid::Uuid = path_id(&deletion_id, "trace deletion")?;
+    let deletion = state
+        .meta()
+        .trace_deletions()
+        .get(tenant.scope(), id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("trace deletion"))?;
+    Ok(Json(deletion_json(&deletion)).into_response())
+}

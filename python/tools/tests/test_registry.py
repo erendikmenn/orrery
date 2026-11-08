@@ -689,7 +689,7 @@ def test_the_committed_f_del_family_covers_every_row_of_the_contract() -> None:
     table = families.contract_rows(
         REPO / "docs/contracts/data-model.md", "### 12.1 Deletion fences and retained history"
     )
-    assert sorted(table) == list(range(1, 23))
+    assert sorted(table) == list(range(1, 27))
 
 
 def test_readme_states_the_counts_of_the_rows() -> None:

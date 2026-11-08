@@ -49,6 +49,9 @@ use tokio::time::MissedTickBehavior;
 /// How long one hourly compactor run may keep draining the backlog.
 const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);
 
+/// Between trace deletion passes.
+const DELETION_INTERVAL: Duration = Duration::from_secs(30);
+
 /// How often the loops run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoopConfig {
@@ -152,6 +155,7 @@ impl Loops {
                 }
             }
         };
+        let stores_deletion = stores.clone();
         let sweeper = {
             let grace = config.orphan_grace;
             every(config.sweep_interval, stopped.clone(), move || {
@@ -162,6 +166,7 @@ impl Loops {
                 }
             })
         };
+        let deleter = deletion_loop(queue, &stores_deletion, stopped.clone());
         let reaper = {
             let queue = queue.clone();
             every(config.reap_interval, stopped.clone(), move || {
@@ -189,6 +194,7 @@ impl Loops {
                 tokio::spawn(depth),
                 tokio::spawn(compactor),
                 tokio::spawn(sweeper),
+                tokio::spawn(deleter),
                 tokio::spawn(scheduler),
             ],
         }
@@ -203,6 +209,27 @@ impl Loops {
             }
         }
     }
+}
+
+/// The trace deletion passes (`orrery_api::deletion`).
+fn deletion_loop(
+    queue: &JobQueue,
+    stores: &Stores,
+    stopped: watch::Receiver<bool>,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let stores = orrery_api::deletion::DeletionStores {
+        storage: Arc::clone(&stores.storage),
+        meta: stores.meta.clone(),
+        blob: stores.blob.clone(),
+        queue: queue.clone(),
+    };
+    every(DELETION_INTERVAL, stopped, move || {
+        let stores = stores.clone();
+        async move {
+            orrery_api::deletion::run_due(&stores, orrery_api::deletion::DeletionConfig::default())
+                .await;
+        }
+    })
 }
 
 /// Runs `tick` every `interval` (the first at once) until `stop` is set

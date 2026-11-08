@@ -281,6 +281,61 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /traces/delete:
+    post:
+      tags: [Traces]
+      operationId: deleteTraces
+      summary: Delete traces of a project
+      description: |
+        Fences the traces, writes a tombstone and answers; rows, blobs and
+        the deletion's cascades go in the background (ADR 0034, data model
+        4.4). An admin principal only. Ids with stored runs only in another
+        project are ignored; ids with no stored run are fenced, so a late
+        span cannot create them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TraceDeleteRequest'
+      responses:
+        '202':
+          description: The deletion, in progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceDeletion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /trace-deletions/{deletion_id}:
+    parameters:
+      - name: deletion_id
+        in: path
+        required: true
+        description: The deletion.
+        schema:
+          $ref: '#/components/schemas/Uuid'
+    get:
+      tags: [Traces]
+      operationId: getTraceDeletion
+      summary: How a trace deletion is going
+      responses:
+        '200':
+          description: The deletion.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceDeletion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /projects:
     get:
       tags: [Projects]
@@ -5694,6 +5749,40 @@ components:
           maxItems: 64
           items: {type: string, minLength: 1, maxLength: 128}
           description: Keys removed on top of the defaults; none may be reserved.
+    TraceDeleteRequest:
+      type: object
+      additionalProperties: false
+      required: [project_id, trace_ids]
+      properties:
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        trace_ids:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/Uuid'
+    TraceDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, status, project_id, trace_count, passes, created_at, finished_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        status:
+          type: string
+          enum: [pending, done, failed]
+        project_id:
+          $ref: '#/components/schemas/NullableUuid'
+        trace_count:
+          type: integer
+          description: Traces fenced by the request.
+        passes:
+          type: integer
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        finished_at:
+          $ref: '#/components/schemas/NullableTimestamp'
     ApiKeyRole:
       type: string
       enum: [member, admin]

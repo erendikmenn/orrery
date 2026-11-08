@@ -1807,6 +1807,10 @@ Details and rationale are in [ADR 0008](adr/0008-testing-with-real-containers-an
 | Traffic | Direct | Load balancer routing by path prefix; gRPC on its own listener |
 | Tenancy | One organization and workspace by default | Pool model: shared clusters, `workspace_id` everywhere; silo or BYOC for regulated customers later |
 
+Trace deletion and redaction ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md))
+reuse a fence and tombstones and remove physical data in a background pass;
+retention stays a separate decision and must reuse this path.
+
 **Open question:** per-workspace retention (ClickHouse TTL cannot vary per
 tenant directly; options are retention-class partitions or lightweight deletes,
 plus blob lifecycle rules).

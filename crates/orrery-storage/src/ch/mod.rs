@@ -18,6 +18,7 @@ mod sql;
 mod stats;
 mod threads;
 mod trace;
+mod trace_delete;
 mod traces;
 mod writer;
 
@@ -594,6 +595,40 @@ impl Storage for ClickHouseStorage {
             limit,
             store.read_identities(scope, run_ids),
         )
+        .await
+    }
+
+    async fn trace_footprints(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+    ) -> Result<Vec<crate::storage::TraceFootprint>, StorageError> {
+        self.mutation("trace_footprints", |store| async move {
+            store.read_trace_footprints(scope, trace_ids).await
+        })
+        .await
+    }
+
+    async fn feedback_source_runs(
+        &self,
+        scope: &WorkspaceScope,
+        run_ids: &[RunId],
+    ) -> Result<Vec<RunId>, StorageError> {
+        self.mutation("feedback_source_runs", |store| async move {
+            store.read_feedback_source_runs(scope, run_ids).await
+        })
+        .await
+    }
+
+    async fn delete_traces(
+        &self,
+        scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
+        run_ids: &[RunId],
+    ) -> Result<(), StorageError> {
+        self.mutation("delete_traces", |store| async move {
+            store.delete_trace_rows(scope, trace_ids, run_ids).await
+        })
         .await
     }
 

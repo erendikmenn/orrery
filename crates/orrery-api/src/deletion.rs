@@ -1,0 +1,296 @@
+//! Deleting traces (`docs/contracts/data-model.md` section 4.4, ADR 0034).
+//!
+//! The synchronous part ([`delete_traces`], shared by
+//! `POST /api/v1/traces/delete` and LangSmith's `POST /runs/delete`)
+//! records the fence, writes the tombstone and answers. The background
+//! part ([`run_due`], on the worker loops) waits a settle delay, reads
+//! what the traces occupy and removes it: run events, merged runs,
+//! attachments and feedback (ClickHouse mutations, waited for), payload
+//! and attachment blobs, annotation queue items, and the judge and job
+//! traces of what named them. Queued jobs naming them are cancelled. The
+//! pass runs again an hour later for rows a ClickHouse retry delayed.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use orrery_blob::{BlobStore, Tombstone, TombstoneKind};
+use orrery_core::error::ErrorCode;
+use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceScope};
+use orrery_core::time::Timestamp;
+use orrery_meta::{MetaStore, TraceDeletion};
+use orrery_queue::JobQueue;
+use orrery_storage::{MAX_TRACE_DELETE, Storage, TraceFootprint};
+
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// How long the first removal waits: longer than the 60 s deferred window,
+/// the 10 s fence cache and a margin, so nothing in flight can follow.
+pub const TRACE_DELETE_SETTLE: Duration = Duration::from_secs(120);
+
+/// What came of a delete.
+#[derive(Debug)]
+pub struct DeletedTraces {
+    /// The recorded deletion.
+    pub deletion: TraceDeletion,
+}
+
+/// Fences `trace_ids` of `project`, writes the tombstone and records the
+/// deletion. Ids with stored runs only in another project are ignored;
+/// ids with no stored run are fenced, so a late span cannot create them.
+pub async fn delete_traces(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    project: ProjectId,
+    trace_ids: Vec<TraceId>,
+    requested_by: &str,
+) -> Result<DeletedTraces, ApiError> {
+    if trace_ids.is_empty() || trace_ids.len() > MAX_TRACE_DELETE {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "trace_ids must hold 1 to 1000 ids",
+        ));
+    }
+    if state.meta().projects().get(scope, project).await?.is_none() {
+        return Err(ApiError::not_found("project"));
+    }
+    let requested: BTreeSet<TraceId> = trace_ids.into_iter().collect();
+    let requested: Vec<TraceId> = requested.into_iter().collect();
+    let footprints = state.storage().trace_footprints(scope, &requested).await?;
+    let elsewhere: BTreeSet<TraceId> = footprints
+        .iter()
+        .filter(|footprint| !footprint.project_ids.contains(&project))
+        .map(|footprint| footprint.trace_id)
+        .collect();
+    let fenced: Vec<TraceId> = requested
+        .into_iter()
+        .filter(|trace| !elsewhere.contains(trace))
+        .collect();
+    let settle = i64::try_from(TRACE_DELETE_SETTLE.as_micros()).unwrap_or(i64::MAX);
+    let deletion = state
+        .meta()
+        .trace_deletions()
+        .fence(
+            scope,
+            Some(project),
+            &fenced,
+            requested_by,
+            Timestamp::now().saturating_add_micros(settle),
+        )
+        .await?;
+    state
+        .blob()
+        .put_tombstone(
+            scope.workspace_id(),
+            &Tombstone {
+                kind: TombstoneKind::Traces,
+                project_id: Some(project),
+                trace_ids: fenced.clone(),
+                deleted_at: deletion.created_at,
+                hours: Vec::new(),
+                created_before: None,
+            },
+        )
+        .await
+        .map_err(|err| {
+            tracing::warn!(error = %err, "writing a trace tombstone failed");
+            ApiError::new(ErrorCode::Unavailable, "the blob store is unavailable")
+        })?;
+    if let Some(ingest) = state.ingest() {
+        ingest.fence_traces(scope, &fenced);
+    }
+    tracing::info!(
+        workspace = %scope.workspace_id(),
+        deletion = %deletion.id,
+        traces = fenced.len(),
+        "traces deleted"
+    );
+    Ok(DeletedTraces { deletion })
+}
+
+/// Why a pass failed.
+type PassError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Tuning of the deletion loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeletionConfig {
+    /// The second pass runs this long after the first.
+    pub repeat_after: Duration,
+    /// How long a pass's claim lasts before another process retries it.
+    pub claim: Duration,
+}
+
+impl Default for DeletionConfig {
+    fn default() -> Self {
+        Self {
+            repeat_after: Duration::from_secs(3_600),
+            claim: Duration::from_secs(1_800),
+        }
+    }
+}
+
+/// What a pass needs.
+#[derive(Clone)]
+pub struct DeletionStores {
+    /// The trace store.
+    pub storage: Arc<dyn Storage>,
+    /// The metadata store.
+    pub meta: MetaStore,
+    /// The blob store.
+    pub blob: BlobStore,
+    /// The job queue.
+    pub queue: JobQueue,
+}
+
+/// Runs the deletions whose next pass is due; returns how many ran.
+pub async fn run_due(stores: &DeletionStores, config: DeletionConfig) -> usize {
+    let mut done = 0;
+    loop {
+        let due = stores
+            .meta
+            .trace_deletions()
+            .claim_due(Timestamp::now(), config.claim)
+            .await;
+        let deletion = match due {
+            Ok(Some(deletion)) => deletion,
+            Ok(None) => return done,
+            Err(err) => {
+                tracing::warn!(error = %err, "claiming a trace deletion failed");
+                return done;
+            }
+        };
+        let id = deletion.id;
+        match pass(stores, &deletion).await {
+            Ok(()) => {
+                // Two passes: a late rewrite of a row the first one removed
+                // comes from a ClickHouse retry that is finished within the
+                // hour.
+                let next = (deletion.passes == 0).then(|| {
+                    let micros = i64::try_from(config.repeat_after.as_micros()).unwrap_or(i64::MAX);
+                    Timestamp::now().saturating_add_micros(micros)
+                });
+                if let Err(err) = stores.meta.trace_deletions().finish_pass(id, next).await {
+                    tracing::warn!(error = %err, %id, "recording a trace deletion pass failed");
+                }
+                done += 1;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, %id, "a trace deletion pass failed");
+                let _ = stores
+                    .meta
+                    .trace_deletions()
+                    .fail_pass(id, &err.to_string())
+                    .await;
+            }
+        }
+    }
+}
+
+/// One pass over one deletion: idempotent, because a crash between its
+/// steps repeats it.
+async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), PassError> {
+    #[allow(clippy::disallowed_methods)] // The deletion row names its workspace.
+    let scope = WorkspaceScope::new(deletion.workspace_id);
+    let mut traces: BTreeSet<TraceId> = deletion.trace_ids.iter().copied().collect();
+    let chunk: Vec<TraceId> = traces.iter().copied().take(MAX_TRACE_DELETE).collect();
+    let mut footprints = stores.storage.trace_footprints(&scope, &chunk).await?;
+    let runs: Vec<RunId> = footprints
+        .iter()
+        .flat_map(|f| f.run_ids.iter().copied())
+        .collect();
+
+    // Cascades: judge traces (the feedback's source runs root their
+    // traces), then the jobs that named these traces and their own traces.
+    let mut extra: BTreeSet<TraceId> = stores
+        .storage
+        .feedback_source_runs(&scope, &runs)
+        .await?
+        .into_iter()
+        .map(|run| TraceId::from_uuid(run.as_uuid()))
+        .collect();
+    let (cancelled, job_traces) = stores
+        .queue
+        .cancel_jobs_naming(&scope, &chunk, &runs)
+        .await?;
+    extra.extend(job_traces);
+    extra.retain(|trace| !traces.contains(trace));
+
+    if !extra.is_empty() {
+        // Fence them too before removing anything, so they stay gone.
+        let list: Vec<TraceId> = extra.iter().copied().collect();
+        stores
+            .meta
+            .trace_deletions()
+            .fence_only(&scope, deletion.project_id, &list)
+            .await?;
+        traces.extend(list.iter().copied());
+        footprints.extend(stores.storage.trace_footprints(&scope, &list).await?);
+    }
+    let all_traces: Vec<TraceId> = traces.iter().copied().collect();
+    let all_runs: Vec<RunId> = footprints
+        .iter()
+        .flat_map(|f| f.run_ids.iter().copied())
+        .collect();
+
+    // The hours are what the archive scrub visits; record them while the
+    // rows that hold them are still there.
+    let hours: BTreeSet<i64> = footprints
+        .iter()
+        .flat_map(|f| f.received_hours.iter().copied())
+        .collect();
+    if deletion.passes == 0 {
+        stores
+            .blob
+            .put_tombstone(
+                deletion.workspace_id,
+                &Tombstone {
+                    kind: TombstoneKind::Traces,
+                    project_id: deletion.project_id,
+                    trace_ids: all_traces.clone(),
+                    deleted_at: deletion.created_at,
+                    hours: hours.into_iter().collect(),
+                    created_before: None,
+                },
+            )
+            .await?;
+    }
+
+    for footprint in &footprints {
+        delete_blobs(stores, &scope, footprint).await?;
+    }
+    stores
+        .storage
+        .delete_traces(&scope, &all_traces, &all_runs)
+        .await?;
+    let items = stores
+        .meta
+        .annotation_queues()
+        .delete_items_of_traces(&scope, &all_traces)
+        .await?;
+    tracing::info!(
+        deletion = %deletion.id,
+        traces = all_traces.len(),
+        runs = all_runs.len(),
+        cancelled_jobs = cancelled,
+        annotation_items = items,
+        pass = deletion.passes + 1,
+        "trace deletion pass finished"
+    );
+    Ok(())
+}
+
+async fn delete_blobs(
+    stores: &DeletionStores,
+    scope: &WorkspaceScope,
+    footprint: &TraceFootprint,
+) -> Result<(), PassError> {
+    for key in footprint
+        .payload_keys
+        .iter()
+        .chain(&footprint.attachment_keys)
+    {
+        stores.blob.delete_owned(scope, key).await?;
+    }
+    Ok(())
+}

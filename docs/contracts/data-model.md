@@ -382,6 +382,26 @@ application-chosen, `session.id` names a thread. Under a gateway sign-in Claude
 Code's `user.id` is the identity provider's subject; operators there should add
 it to `drop_keys`.
 
+**Deleting traces.** An admin principal deletes traces of a project
+(`POST /api/v1/traces/delete`, or LangSmith's `POST /runs/delete`). Before the
+answer, orrery records a fence in Postgres and writes a tombstone. From then
+on, in every project of the workspace, every event, feedback write and job read
+or write for a fenced trace is dropped or refused, and drops are counted as
+`trace_deleted`; replay honours the tombstone whatever the receive order. A
+worker pass removes the trace from `run_events`, `runs`, `run_attachments` and
+`feedback_v2` with synchronous ClickHouse mutations and deletes its payload and
+attachment blobs, and repeats once an hour later. Within 15 minutes of the
+answer while ClickHouse is healthy the rows are gone (measured: a 1,000-trace
+mutation on 2,000,000 rows and 14 parts took 3 s; the first pass waits a 2 minute
+settle). Also removed: its annotation queue items, the judge traces its
+feedback names through `source_run_id`, and the traces of jobs that named it.
+Queued jobs naming it are cancelled. Dataset examples made from it are
+retained, as a separate customer copy; `source_run_id` stays as a bare id.
+Deleting a project alone stays a fence, not erasure
+([12.1](#121-deletion-fences-and-retained-history)). V1 has no deletion by
+attribute or metadata. Ids with stored runs only in another project are
+ignored; ids with no stored run are fenced, so a late span cannot create them.
+
 **Archive.** A record keeps its request as received, redacted keys included. No
 API serves the archive; only `orrery replay` and operators of the blob store
 read it. `redacted_keys` in the envelope lists the keys actually removed from
@@ -1421,7 +1441,8 @@ queue).
 
 ### 12.1 Deletion fences and retained history
 
-Deletion is a business-work fence, not trace/blob erasure. Metadata tombstones
+Deleting a project or other business object is a fence, not erasure; trace
+deletion and workspace erasure are defined in [4.4](#44-personal-data). Metadata tombstones
 must never be resurrected by deferred ingest or a worker. Deletion and admission
 of dependent work serialize in Postgres; cleanup after acknowledgement alone is
 insufficient. Immutable inputs and permitted output targets determine whether an
@@ -1453,6 +1474,10 @@ defines the transaction boundary; no atomic Postgres/ClickHouse commit is assume
 | 20 Trace → deferred update | A deferred update of a fenced trace is dropped before it can resolve or reach `default`. |
 | 21 Trace → feedback | Feedback naming a fenced trace, or a run of one, is refused (404) or dropped and counted. |
 | 22 Trace → job read | A leased job's read of a fenced trace or of a run of one answers 404. |
+| 23 Trace → AQ item | A deletion's pass removes the trace's annotation queue items. |
+| 24 Trace → queued or leased job | Queued jobs naming the trace are cancelled by its pass; a leased job's writes are refused by the fence. |
+| 25 Trace → judge trace | The judge traces its feedback names through `source_run_id`, and the job traces of jobs that named it, are deleted with it. |
+| 26 Trace → example | Dataset examples made from the trace are retained; `source_run_id` stays as a bare id. |
 
 A database deadlock or serialization conflict is retryable service unavailability
 (503), with no partially committed metadata operation. Clients retry the same

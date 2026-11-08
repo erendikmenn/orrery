@@ -1,0 +1,480 @@
+//! Deleting traces end to end against real ClickHouse and Postgres and a
+//! blob store (`docs/contracts/data-model.md` section 4.4, ADR 0034): the
+//! admin gate, the tombstone written before the answer, the fence, and
+//! the physical removal of rows, blobs and cascades.
+
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::too_many_lines
+)]
+
+mod support;
+
+use axum::http::{Method, StatusCode};
+use orrery_api::deletion::{DeletionConfig, DeletionStores, run_due};
+use orrery_core::ids::{RunId, TraceId};
+use orrery_core::job::{JobGrants, JobKind};
+use orrery_core::time::Timestamp;
+use orrery_meta::ApiKeyRole;
+use orrery_queue::{JobQueue, NewJob, QueueConfig};
+use orrery_storage::Storage as _;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use support::{Fixture, ago, ended, request, root_run, send};
+
+const LARGE_OUTPUT_BYTES: usize = 70 * 1024;
+
+async fn admin(f: &Fixture) -> String {
+    f.pg.meta
+        .api_keys()
+        .create_with_role(&f.scope, "ops", None, ApiKeyRole::Admin)
+        .await
+        .unwrap()
+        .key
+        .expose()
+        .clone()
+}
+
+fn stores(f: &Fixture) -> DeletionStores {
+    DeletionStores {
+        storage: Arc::new(f.ch.storage.clone()),
+        meta: f.pg.meta.clone(),
+        blob: f.blob.clone(),
+        queue: JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default()),
+    }
+}
+
+/// Makes the settle delay already passed, and runs what is due.
+async fn run_passes(f: &Fixture) -> usize {
+    sqlx::query("UPDATE trace_deletions SET next_pass_at = now() - interval '1 hour' WHERE status = 'pending'")
+        .execute(f.pg.meta.pool())
+        .await
+        .unwrap();
+    run_due(
+        &stores(f),
+        DeletionConfig {
+            repeat_after: Duration::from_secs(3_600),
+            claim: Duration::from_secs(60),
+        },
+    )
+    .await
+}
+
+fn traced(name: &str) -> (RunId, Value) {
+    let run = RunId::new_v7();
+    let output = json!({"answer": "y".repeat(LARGE_OUTPUT_BYTES)});
+    (
+        run,
+        ended(
+            root_run(run, ago(30), "app", name, "chain"),
+            10,
+            &output,
+            None,
+        ),
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn only_admins_delete_traces_and_the_tombstone_comes_first() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let (run, post) = traced("doomed");
+    f.ingest_batch(&router, &json!({"post": [post]})).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+            .to_string();
+    let trace = run.to_string();
+    let body = json!({"project_id": project, "trace_ids": [trace]});
+
+    // A member key is refused, and the trace stays unfenced.
+    let refused = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&f.key),
+            Some(&body),
+        ),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    let trace_id = TraceId::from_uuid(run.as_uuid());
+    assert!(
+        !f.pg
+            .meta
+            .trace_deletions()
+            .is_fenced(&f.scope, trace_id)
+            .await
+            .unwrap()
+    );
+
+    // An unknown project is 404, for an admin too.
+    let admin_key = admin(&f).await;
+    let unknown = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": TraceId::new_v7().to_string(), "trace_ids": [trace]})),
+        ),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
+
+    // An admin key gets 202 and a deletion id, with the fence and the
+    // tombstone durable before the answer.
+    let accepted = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&body),
+        ),
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    assert!(
+        f.pg.meta
+            .trace_deletions()
+            .is_fenced(&f.scope, trace_id)
+            .await
+            .unwrap()
+    );
+    let tombstones = f
+        .blob
+        .list_tombstones(f.scope.workspace_id())
+        .await
+        .unwrap();
+    assert_eq!(tombstones.len(), 1);
+    assert_eq!(tombstones[0].trace_ids, vec![trace_id]);
+    let id = accepted.body["id"].as_str().unwrap();
+    let status = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/trace-deletions/{id}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK, "{}", status.body);
+    assert_eq!(status.body["status"], "pending");
+    assert_eq!(status.body["trace_count"], 1);
+
+    // A late span of the deleted trace is dropped by the same process.
+    let late = RunId::new_v7();
+    let mut late_post = root_run(late, ago(20), "app", "late", "chain");
+    late_post["trace_id"] = json!(trace);
+    let dotted = format!(
+        "{}.{}",
+        orrery_ingest::testing::dotted_order(None, ago(30), run),
+        orrery_core::dotted_order::segment_text(ago(20), late)
+    );
+    late_post["dotted_order"] = json!(dotted);
+    late_post["parent_run_id"] = json!(trace);
+    f.ingest_batch(&router, &json!({"post": [late_post]})).await;
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, late, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn langsmith_deletes_ignore_runs_of_other_projects_and_fence_unknown_ids() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (run, post) = traced("in-app");
+    let (other, other_post) = traced("in-other");
+    let mut other_post = other_post;
+    other_post["session_name"] = json!("other");
+    f.ingest_batch(&router, &json!({"post": [post, other_post]}))
+        .await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+            .to_string();
+    let unknown = TraceId::new_v7();
+    let answer = send(
+        &router,
+        request(
+            Method::POST,
+            "/langsmith/runs/delete",
+            Some(&admin_key),
+            Some(&json!({"session_id": project, "trace_ids": [run.to_string(), other.to_string(), unknown.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body, json!({}));
+    let fenced =
+        f.pg.meta
+            .trace_deletions()
+            .fenced_among(
+                &f.scope,
+                &[
+                    TraceId::from_uuid(run.as_uuid()),
+                    TraceId::from_uuid(other.as_uuid()),
+                    unknown,
+                ],
+            )
+            .await
+            .unwrap();
+    assert!(fenced.contains(&TraceId::from_uuid(run.as_uuid())));
+    assert!(!fenced.contains(&TraceId::from_uuid(other.as_uuid())));
+    assert!(fenced.contains(&unknown), "a late span cannot create it");
+
+    // A member key and unknown fields are refused the LangSmith way.
+    for (key, body, status) in [
+        (
+            f.key.as_str(),
+            json!({"session_id": project, "trace_ids": [unknown.to_string()]}),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            admin_key.as_str(),
+            json!({"session_id": project, "trace_ids": [unknown.to_string()], "metadata": {}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let answer = send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/runs/delete",
+                Some(key),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, status, "{}", answer.body);
+    }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_background_pass_removes_rows_blobs_and_cascades() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (run, post) = traced("gone");
+    let (keep, keep_post) = traced("kept");
+    f.ingest_batch(&router, &json!({"post": [post, keep_post]}))
+        .await;
+    let trace = TraceId::from_uuid(run.as_uuid());
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+
+    // The run has feedback from an evaluator job, and a queued job names it.
+    let judge = RunId::new_v7();
+    let (_, judge_post) = {
+        let mut body = root_run(judge, ago(20), "evaluators", "judge", "chain");
+        body["trace_id"] = json!(judge.to_string());
+        (judge, body)
+    };
+    f.ingest_batch(&router, &json!({"post": [judge_post]}))
+        .await;
+    let feedback = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/feedback",
+            Some(&f.key),
+            Some(&json!({"run_id": run.to_string(), "key": "score", "score": 1, "source_run_id": judge.to_string()})),
+        ),
+    )
+    .await;
+    assert_eq!(feedback.status, StatusCode::CREATED, "{}", feedback.body);
+
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), "del:job");
+    job.grants = JobGrants {
+        runs: vec![run],
+        traces: vec![trace],
+        ..JobGrants::default()
+    };
+    let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());
+    queue.enqueue(&f.scope, &[job]).await.unwrap();
+
+    // An annotation queue holds the run, and a dataset example was made
+    // from it.
+    let queue_id = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/annotation-queues",
+            Some(&f.key),
+            Some(&json!({"name": "q"})),
+        ),
+    )
+    .await
+    .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let items = format!("/api/v1/annotation-queues/{queue_id}/items");
+    let added = send(
+        &router,
+        request(
+            Method::POST,
+            &items,
+            Some(&f.key),
+            Some(&json!({"run_ids": [run.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    let dataset = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/datasets",
+            Some(&f.key),
+            Some(&json!({"name": "kept"})),
+        ),
+    )
+    .await
+    .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let example = send(
+        &router,
+        request(
+            Method::POST,
+            &format!("/api/v1/datasets/{dataset}/examples"),
+            Some(&f.key),
+            Some(&json!({"examples": [{"inputs": {"q": 1}, "source_run_id": run.to_string()}]})),
+        ),
+    )
+    .await;
+    assert_eq!(example.status, StatusCode::CREATED, "{}", example.body);
+
+    let live =
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .unwrap();
+    let pointer = live
+        .outputs
+        .as_ref()
+        .and_then(|p| p.pointer.clone())
+        .expect("the outputs are offloaded");
+
+    let accepted = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [run.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    let id = accepted.body["id"].as_str().unwrap().to_owned();
+
+    assert_eq!(run_passes(&f).await, 1);
+    // The rows and blobs are gone; the other trace stays.
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, keep, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(f.blob.fetch_payload(&f.scope, &pointer).await.is_err());
+    // The judge trace and the feedback are gone too.
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, judge, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.pg.meta
+            .trace_deletions()
+            .is_fenced(&f.scope, TraceId::from_uuid(judge.as_uuid()))
+            .await
+            .unwrap()
+    );
+    // The queued job naming it was cancelled.
+    let jobs: Vec<(String,)> = sqlx::query_as("SELECT status FROM jobs")
+        .fetch_all(f.pg.meta.pool())
+        .await
+        .unwrap();
+    assert_eq!(jobs, vec![("cancelled".to_owned(),)]);
+
+    // The queue item is gone, the example stays with a bare source id.
+    let listed = send(&router, request(Method::GET, &items, Some(&f.key), None)).await;
+    assert_eq!(listed.body["items"], json!([]), "{}", listed.body);
+    let examples = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/datasets/{dataset}/examples"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(examples.status, StatusCode::OK, "{}", examples.body);
+    assert_eq!(examples.body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(examples.body["items"][0]["source_run_id"], run.to_string());
+
+    // A second pass (for rows a ClickHouse retry delayed) finishes it.
+    assert_eq!(run_passes(&f).await, 1);
+    let status = send(
+        &router,
+        request(
+            Method::GET,
+            &format!("/api/v1/trace-deletions/{id}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status.body["status"], "done", "{}", status.body);
+    assert_eq!(status.body["passes"], 2);
+    let _ = Timestamp::now();
+    f.drop().await;
+}

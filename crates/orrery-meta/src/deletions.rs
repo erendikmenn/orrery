@@ -127,6 +127,28 @@ impl<'a> TraceDeletions<'a> {
         Ok(row.into())
     }
 
+    /// Fences `trace_ids` without recording a deletion: traces a deletion
+    /// pass found belong to (judge and job traces).
+    pub async fn fence_only(
+        &self,
+        scope: &WorkspaceScope,
+        project_id: Option<ProjectId>,
+        trace_ids: &[TraceId],
+    ) -> Result<(), MetaError> {
+        let ids: Vec<Uuid> = trace_ids.iter().map(TraceId::as_uuid).collect();
+        sqlx::query(
+            "INSERT INTO deleted_traces (workspace_id, trace_id, project_id) \
+             SELECT $1, t, $2 FROM unnest($3::uuid[]) AS t \
+             ON CONFLICT (workspace_id, trace_id) DO NOTHING",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(project_id.map(|p| p.as_uuid()))
+        .bind(&ids)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The deletion `id` of the workspace.
     pub async fn get(
         &self,
