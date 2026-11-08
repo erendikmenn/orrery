@@ -13,6 +13,7 @@ import {
   judge,
 } from "../../test/evaluator-fixtures.ts";
 import { WORKSPACE_ID, project, run, workspace } from "../../test/fixtures.ts";
+import { MISSING } from "../../design/format.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
@@ -525,6 +526,151 @@ describe("the test action", () => {
 
     const message = await within(dialog).findByText("No run matches");
     expect(regions).toContain(message.closest("output"));
+  });
+
+  describe("the run picker's reads", () => {
+    const second = run({ id: "00000000-0000-4000-8000-0000000000f3", name: "next page" });
+    type QueryBody = {
+      cursor: string | null;
+      project_ids: string[];
+      sort: unknown;
+      time_range: { from: string; to: string };
+    };
+    const bodies = (api: ReturnType<typeof renderApp>["api"]) =>
+      api.requestsTo("POST /runs/query").map((request) => request.body as QueryBody);
+    const paged = {
+      "POST /runs/query": ({ body }: { body: unknown }) =>
+        (body as QueryBody).cursor === null
+          ? { items: [aRun], next_cursor: "page-2" }
+          : { items: [aRun, second], next_cursor: null },
+    } satisfies FakeRoutes;
+
+    it("asks for the newest first, and for the next page by its cursor in the same window", async () => {
+      const { api } = renderApp(PAGE, routes(paged));
+      const dialog = await openTest();
+      fireEvent.click(await within(dialog).findByRole("button", { name: "Load more" }));
+      await within(dialog).findByRole("radio", { name: /next page/ });
+
+      const [first, next] = bodies(api);
+      expect(first?.sort).toEqual({ field: "start_time", direction: "desc" });
+      expect(first?.cursor).toBeNull();
+      expect(next?.cursor).toBe("page-2");
+      expect(next?.time_range).toEqual(first?.time_range);
+    });
+
+    it("lists a run once when the next page repeats it", async () => {
+      renderApp(PAGE, routes(paged));
+      const dialog = await openTest();
+      fireEvent.click(await within(dialog).findByRole("button", { name: "Load more" }));
+      await within(dialog).findByRole("radio", { name: /next page/ });
+      expect(within(dialog).getAllByRole("radio")).toHaveLength(2);
+    });
+
+    it("reads the project chosen, not only the current one", async () => {
+      const other = project("00000000-0000-4000-8000-0000000000f9", "other");
+      const { api } = renderApp(
+        PAGE,
+        routes({ "GET /projects": () => ({ items: [project(), other], next_cursor: null }) }),
+      );
+      const dialog = await openTest();
+      await within(dialog).findByRole("radio", { name: /answer/ });
+      await within(dialog).findByRole("option", { name: "other" });
+
+      fireEvent.change(within(dialog).getByLabelText("Project"), { target: { value: other.id } });
+      await waitFor(() => expect(bodies(api).at(-1)?.project_ids).toEqual([other.id]));
+    });
+
+    it("reads the range chosen", async () => {
+      const { api } = renderApp(PAGE, routes());
+      const dialog = await openTest();
+      await within(dialog).findByRole("radio", { name: /answer/ });
+
+      fireEvent.change(within(dialog).getByLabelText("Range"), { target: { value: "7d" } });
+      await waitFor(() => {
+        const window = bodies(api).at(-1)?.time_range;
+        expect(new Date(window?.to ?? 0).getTime() - new Date(window?.from ?? 0).getTime()).toBe(
+          604_800_000,
+        );
+      });
+    });
+
+    it("keeps the rows and says they may be stale when the next page fails", async () => {
+      const { api } = renderApp(
+        PAGE,
+        routes({
+          "POST /runs/query": ({ body }) =>
+            (body as QueryBody).cursor === null
+              ? { items: [aRun], next_cursor: "page-2" }
+              : new ApiFailure(500, "internal", "broken"),
+        }),
+      );
+      const dialog = await openTest();
+      fireEvent.click(await within(dialog).findByRole("button", { name: "Load more" }));
+
+      expect(await within(dialog).findByText(/may be out of date/)).toBeTruthy();
+      expect(within(dialog).getByRole("radio", { name: /answer/ })).toBeTruthy();
+      expect(api.requestsTo("POST /runs/query")).toHaveLength(2);
+    });
+  });
+
+  it("does not show the old result while a new test runs", async () => {
+    let held = false;
+    renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () => (held ? new Promise(() => {}) : done()),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    await within(dialog).findByText("good reasoning");
+
+    held = true;
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    await within(dialog).findByText(/Waiting up to 30 s/);
+    expect(within(dialog).queryByText("good reasoning")).toBeNull();
+  });
+
+  it("sends a test once, however often it is pressed while on its way", async () => {
+    const { api } = renderApp(PAGE, routes({ [POST_TEST]: () => new Promise(() => {}) }));
+    const dialog = await openTest();
+    await pick(dialog);
+    const button = within(dialog).getByRole("button", { name: /Run test/ });
+    fireEvent.click(button);
+    await within(dialog).findByText(/Waiting up to 30 s/);
+
+    fireEvent.click(button);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.requestsTo(POST_TEST)).toHaveLength(1);
+  });
+
+  it("cannot be dismissed while the request is on its way", async () => {
+    renderApp(PAGE, routes({ [POST_TEST]: () => new Promise(() => {}) }));
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    await within(dialog).findByText(/Waiting up to 30 s/);
+
+    const allowed = fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(allowed).toBe(false);
+  });
+
+  it("shows a score that is null as missing, not as zero", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () =>
+          done({ result: { feedback: [{ key: "correct", score: null, is_error: false }] } }),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    const key = await within(dialog).findByText("correct");
+    const entry = key.closest("li") as HTMLElement;
+    expect(within(entry).getByText(MISSING)).toBeTruthy();
+    expect(within(entry).queryByText("0")).toBeNull();
   });
 
   it("says when the runs could not be read", async () => {
