@@ -256,7 +256,7 @@ impl FeedbackWriter {
         let traces: Vec<_> = writes.iter().filter_map(|w| w.feedback.trace_id).collect();
         if !self
             .meta
-            .trace_deletions()
+            .trace_deletions_for_feedback()
             .fenced_among(scope, &traces)
             .await?
             .is_empty()

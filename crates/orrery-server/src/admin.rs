@@ -747,6 +747,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs containers: just test-integration"]
+    #[allow(clippy::too_many_lines)]
     async fn data_keys_rotate_to_a_new_master_key_and_shred() {
         use base64::Engine as _;
         use orrery_core::crypto::{LocalKeyWrapper, MasterKey};
@@ -773,13 +774,18 @@ mod tests {
             .await
             .unwrap();
         let b64 = |byte: u8| base64::engine::general_purpose::STANDARD.encode([byte; 32]);
+        let blobs = tempfile::tempdir().unwrap();
+        let blob_url = format!("file://{}", blobs.path().display());
         let run_with = |args: Vec<String>| {
             let db = &db;
+            let blob_url = blob_url.clone();
             async move {
                 let mut full = vec![
                     "orrery".to_owned(),
                     "--database-url".to_owned(),
                     db.config.url.expose().clone(),
+                    "--blob-url".to_owned(),
+                    blob_url.clone(),
                 ];
                 full.extend(args);
                 let refs: Vec<&str> = full.iter().map(String::as_str).collect();
