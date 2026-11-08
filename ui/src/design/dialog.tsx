@@ -1,0 +1,94 @@
+import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from "react";
+
+import { Button } from "./button.tsx";
+import { FormFailure } from "./field.tsx";
+
+type DialogProps = {
+  title: string;
+  /** Runs when the dialog is dismissed: Escape, or its own Cancel or Close control. */
+  onClose: () => void;
+  /**
+   * Where focus lands when the dialog goes away, if the control that opened it is gone.
+   * Otherwise the browser returns focus to that control.
+   */
+  focusAfterClose?: RefObject<HTMLElement | null>;
+  children: ReactNode;
+};
+
+/**
+ * A modal dialog on the native element: the browser keeps focus inside it, answers Escape
+ * and puts focus back when it closes. The caller mounts it to open and unmounts it to close.
+ */
+export function Dialog({ title, onClose, focusAfterClose, children }: DialogProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  // A layout effect, so close() runs while the element is still in the document and
+  // the browser can hand focus back.
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+    }
+    return () => {
+      dialog?.close();
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- wanted: where focus goes is decided when it closes
+      focusAfterClose?.current?.focus();
+    };
+  }, [focusAfterClose]);
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onClose={onClose}
+      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border border-muted bg-panel p-5 text-ink"
+    >
+      <h2 id={titleId} className="mb-3 text-heading font-semibold">
+        {title}
+      </h2>
+      {children}
+    </dialog>
+  );
+}
+
+type ConfirmDialogProps = {
+  title: string;
+  /** The word on the button that does it. */
+  confirmLabel: string;
+  /** The word while it is being done. */
+  busyLabel: string;
+  busy: boolean;
+  /** Why it failed. The dialog stays open and offers Try again when that can help. */
+  error: unknown;
+  onConfirm: () => void;
+  onClose: () => void;
+  focusAfterClose?: RefObject<HTMLElement | null>;
+  children: ReactNode;
+};
+
+/** Asks before something that cannot be undone. Cancel comes first, and takes the focus. */
+export function ConfirmDialog({
+  title,
+  confirmLabel,
+  busyLabel,
+  busy,
+  error,
+  onConfirm,
+  onClose,
+  focusAfterClose,
+  children,
+}: ConfirmDialogProps) {
+  return (
+    <Dialog title={title} onClose={onClose} focusAfterClose={focusAfterClose}>
+      <div className="flex flex-col gap-2">{children}</div>
+      <FormFailure error={error} onRetry={onConfirm} />
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <Button onClick={onClose}>Cancel</Button>
+        <Button strong aria-disabled={busy} onClick={() => !busy && onConfirm()}>
+          {busy ? busyLabel : confirmLabel}
+        </Button>
+      </div>
+    </Dialog>
+  );
+}

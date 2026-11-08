@@ -1,0 +1,76 @@
+import { type ComponentProps, useId } from "react";
+
+import { ApiError } from "../api/errors.ts";
+import { StateView } from "./state-view.tsx";
+
+/** A text input, select or date: 44 px tall, on panel, outlined in muted. */
+export const FIELD_CONTROL =
+  "h-11 w-full rounded-md border border-muted bg-panel px-3 text-body text-ink";
+
+type TextFieldProps = Omit<ComponentProps<"input">, "className"> & {
+  label: string;
+  /** Why the server refused this field: section 4.6 of docs/ui.md. */
+  error?: string | null;
+  /** Data rather than prose: a key, a model, a date. */
+  mono?: boolean;
+  /** Extra text for the wrapper, such as its share of a row. */
+  className?: string;
+};
+
+export function TextField({
+  label,
+  error,
+  mono = false,
+  className,
+  ref,
+  ...props
+}: TextFieldProps) {
+  const errorId = useId();
+  return (
+    <div className={`flex flex-col gap-1 ${className ?? ""}`}>
+      <label className="flex flex-col gap-1 text-label text-muted">
+        {label}
+        <input
+          ref={ref}
+          {...props}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          className={`${FIELD_CONTROL} ${mono ? "font-mono" : ""}`}
+        />
+      </label>
+      {error ? (
+        <p id={errorId} role="alert" className="font-medium text-accent">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** The message of a refusal that names `field`, for the control that shows it. */
+export function fieldError(error: unknown, field: string): string | null {
+  return error instanceof ApiError && error.field === field ? error.message : null;
+}
+
+/**
+ * What a form shows when submitting it failed, unless the failure is already marked on
+ * one of its `fields`. It sits inside a form with 20 px of padding either side.
+ */
+export function FormFailure({
+  error,
+  fields = [],
+  onRetry,
+}: {
+  error: unknown;
+  fields?: string[];
+  onRetry?: () => void;
+}) {
+  if (!error || fields.some((field) => fieldError(error, field) !== null)) {
+    return null;
+  }
+  return (
+    <div className="-mx-5">
+      <StateView kind="error" error={error} onRetry={onRetry} />
+    </div>
+  );
+}
