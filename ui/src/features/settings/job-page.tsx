@@ -173,12 +173,24 @@ function LastError({ job }: { job: Job }) {
   );
 }
 
-function ValueSection({ title, lines }: { title: string; lines: JsonLine[] | null }) {
+function ValueSection({
+  title,
+  lines,
+  waiting = false,
+}: {
+  title: string;
+  lines: JsonLine[] | null;
+  /** The job is not finished, so a value can still come. */
+  waiting?: boolean;
+}) {
   return (
     <section aria-label={title} className="flex flex-col gap-1 px-5">
       <h2 className="text-label font-medium text-muted">{title}</h2>
       {lines === null ? (
-        <p className="text-muted">No {title.toLowerCase()} yet.</p>
+        <p className="text-muted">
+          No {title.toLowerCase()}
+          {waiting ? " yet" : ""}.
+        </p>
       ) : (
         <div className="rounded-md bg-panel p-3">
           <JsonView lines={lines} label={title} />
@@ -216,7 +228,8 @@ function JobDetail({
 }) {
   const queryClient = useQueryClient();
   const [asking, setAsking] = useState<Action | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  // What an action said, for as long as the job stays in the state that action left it in.
+  const [note, setNote] = useState<{ text: string; status: Job["status"] } | null>(null);
   // Where focus goes after the action: the button that was pressed goes away with it.
   const afterAction = useRef<HTMLElement | null>(null);
 
@@ -249,11 +262,11 @@ function JobDetail({
         action === "retry" ? "/jobs/{job_id}/retry" : "/jobs/{job_id}/cancel",
         { path: { job_id: jobId } },
       ),
-    onSuccess: async (_, action) => {
+    onSuccess: async (updated, action) => {
       // Waited for, so the dialog closes on the state it caused.
       await readJobsAgain();
       afterAction.current = backLink.current;
-      setNote(ACTIONS[action].done);
+      setNote({ text: ACTIONS[action].done, status: updated.status });
       setAsking(null);
     },
     onError: () => {
@@ -263,6 +276,7 @@ function JobDetail({
 
   const ask = (action: Action) => {
     act.reset();
+    setNote(null);
     afterAction.current = null;
     setAsking(action);
   };
@@ -309,10 +323,12 @@ function JobDetail({
             Cancel job
           </Button>
         ) : null}
-        <output className="min-w-0 text-muted">{note}</output>
+        <output className="min-w-0 text-muted">
+          {note?.status === job.status ? note.text : null}
+        </output>
       </div>
       <ValueSection title="Payload" lines={payload} />
-      <ValueSection title="Result" lines={result} />
+      <ValueSection title="Result" lines={result} waiting={isLive(job.status)} />
       {asking !== null && action !== null ? (
         <ConfirmDialog
           title={action.title}

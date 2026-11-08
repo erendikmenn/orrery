@@ -609,6 +609,12 @@ describe("the page of one job", () => {
     expect(screen.queryByRole("group", { name: "Result" })).toBeNull();
   });
 
+  it("says a finished job has no result, without promising one", async () => {
+    renderApp(JOB_PAGE, withJob(job({ status: "failed", result: null })));
+    expect(await screen.findByText("No result.")).toBeDefined();
+    expect(screen.queryByText("No result yet.")).toBeNull();
+  });
+
   it("folds a large payload to its first level", async () => {
     const big = Object.fromEntries(
       Array.from({ length: 300 }, (_, index) => [`field-${index}`, { nested: index }]),
@@ -703,6 +709,28 @@ describe("the page of one job", () => {
       await waitFor(() =>
         expect(api.requestsTo("GET /jobs/{job_id}").length).toBeGreaterThan(before),
       );
+    });
+
+    it("stops saying a job is queued again once it has moved on", async () => {
+      fakeTimers();
+      let current = job({ status: "failed" });
+      renderApp(
+        JOB_PAGE,
+        routes({
+          "GET /jobs/{job_id}": () => current,
+          "POST /jobs/{job_id}/retry": () => {
+            current = job({ status: "queued" });
+            return current;
+          },
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Retry job" }));
+      const dialog = await screen.findByRole("dialog", { name: "Retry this job?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Retry job" }));
+      await screen.findByText("The job is queued again.");
+      current = job({ status: "succeeded" });
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      await waitFor(() => expect(screen.queryByText("The job is queued again.")).toBeNull());
     });
 
     it("does not promise a retry of a job that an experiment owns", async () => {
