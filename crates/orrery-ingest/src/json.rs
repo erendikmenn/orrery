@@ -338,13 +338,15 @@ mod tests {
 
     #[test]
     fn recorded_main_parts_take_the_number_rules_of_their_version() {
+        // Parsed under the current rules, as streaming reads a main part.
         let object = || {
             let parsed = parse(br#"{"a":1E003}"#).unwrap();
             parsed.as_object().unwrap().clone()
         };
         let text = |rules| {
+            let exact = object();
             canonical(&Value::Object(
-                with_mapping_rules(rules, || recorded_object(object())).unwrap(),
+                with_mapping_rules(rules, || recorded_object(exact)).unwrap(),
             ))
         };
         assert_eq!(text(1), r#"{"a":1000.0}"#);
