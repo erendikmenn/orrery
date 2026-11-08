@@ -600,4 +600,111 @@ mod tests {
             Err(IngestError::DecodedTooLarge { limit: 9 })
         ));
     }
+
+    #[test]
+    fn the_parsers_size_errors_are_decoded_too_large() {
+        assert!(matches!(
+            multipart_error(multer::Error::StreamSizeExceeded { limit: 7 }),
+            IngestError::DecodedTooLarge { limit: 7 }
+        ));
+        assert!(matches!(
+            multipart_error(multer::Error::FieldSizeExceeded {
+                limit: 9,
+                field_name: Some("post.x".to_owned()),
+            }),
+            IngestError::DecodedTooLarge { limit: 9 }
+        ));
+        assert!(matches!(
+            multipart_error(multer::Error::IncompleteStream),
+            IngestError::Unreadable(_)
+        ));
+    }
+
+    async fn read_within(
+        body: Vec<u8>,
+        limits: PartLimits,
+        budget_bytes: usize,
+    ) -> Result<MultipartRequest, IngestError> {
+        let blob = BlobStore::in_memory();
+        let budget = MemoryBudget::new(budget_bytes, Duration::from_millis(10));
+        let mut reservation = budget.reservation();
+        #[allow(clippy::disallowed_methods)]
+        let scope = WorkspaceScope::new(WorkspaceId::new_v7());
+        let sink = AttachmentSink {
+            blob: &blob,
+            scope,
+            request_id: RequestId::new_v7(),
+            limit: 1 << 20,
+        };
+        read_multipart(
+            stream::iter(vec![Ok(Bytes::from(body))]),
+            "B",
+            &sink,
+            limits,
+            &mut reservation,
+            0,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn parts_and_operations_may_fill_their_limits_exactly() {
+        let limits = PartLimits {
+            max_operations: 2,
+            max_parts: 3,
+        };
+        let (a, b, c) = (RunId::new_v7(), RunId::new_v7(), RunId::new_v7());
+        let main = |run: RunId| part(&format!("post.{run}"), "application/json", b"{}");
+        let mut body = [main(a), main(b)].concat();
+        body.extend(part(&format!("post.{a}.inputs"), "application/json", b"{}"));
+        let mut closed = body.clone();
+        closed.extend_from_slice(b"--B--\r\n");
+        let read = read_within(closed, limits, 64 << 20).await.unwrap();
+        assert_eq!((read.parts, read.ops.len()), (3, 2));
+        body.extend(part(
+            &format!("post.{b}.outputs"),
+            "application/json",
+            b"{}",
+        ));
+        body.extend_from_slice(b"--B--\r\n");
+        assert!(matches!(
+            read_within(body, limits, 64 << 20).await,
+            Err(IngestError::TooManyParts { limit: 3 })
+        ));
+        let mut three = [main(a), main(b), main(c)].concat();
+        three.extend_from_slice(b"--B--\r\n");
+        assert!(matches!(
+            read_within(
+                three,
+                PartLimits {
+                    max_parts: 8,
+                    ..limits
+                },
+                64 << 20
+            )
+            .await,
+            Err(IngestError::TooManyOperations { limit: 2 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_part_is_charged_for_the_values_it_parses_into() {
+        // 6,000 values: 12 KB of text, 768,000 bytes once parsed.
+        let values = format!("[{}0]", "0,".repeat(5_999));
+        let mut body = part(
+            &format!("post.{RUN}.inputs"),
+            "application/json",
+            values.as_bytes(),
+        );
+        body.extend_from_slice(b"--B--\r\n");
+        let limits = PartLimits {
+            max_operations: 10,
+            max_parts: 10,
+        };
+        assert!(matches!(
+            read_within(body.clone(), limits, 512 << 10).await,
+            Err(IngestError::ExpandsTooMuch { limit }) if limit == 512 << 10
+        ));
+        read_within(body, limits, 1 << 20).await.unwrap();
+    }
 }

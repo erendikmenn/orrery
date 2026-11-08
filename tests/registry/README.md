@@ -173,9 +173,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,340** runner-discovered cases in
-the root test suites: 1,101 Rust, 3,224 pytest (including 2,423 in
-`python/security`), 14 Node e2e and one UI test. The body review maps 3,585 tests
+[existing-tests/](existing-tests/) records **4,343** runner-discovered cases in
+the root test suites: 1,104 Rust, 3,224 pytest (including 2,423 in
+`python/security`), 14 Node e2e and one UI test. The body review maps 3,588 tests
 and retains 755 with empty mappings. Linux adds one connection-limit case that a
 macOS discovery never lists.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
