@@ -185,6 +185,23 @@ describe("feedback on a step", () => {
     await waitFor(() => expect(api.requestsTo("GET /feedback").length).toBeGreaterThan(1));
   });
 
+  it("gives an entry a valid id on an origin where randomUUID is missing", async () => {
+    const getRandomValues = crypto.getRandomValues.bind(crypto);
+    vi.stubGlobal("crypto", { getRandomValues });
+    const { api } = renderApp(TRACE, routes({ "POST /feedback": () => entry() }));
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
+    fireEvent.click(
+      within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
+    );
+    await waitFor(() => expect(api.requestsTo("POST /feedback")).toHaveLength(1));
+    const body = api.requestsTo("POST /feedback")[0]?.body as { id: string };
+    expect(body.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
   it("needs a key", async () => {
     const { api } = renderApp(TRACE, routes({ "POST /feedback": () => entry() }));
     const aside = await panel();
