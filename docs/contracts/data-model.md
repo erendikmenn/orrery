@@ -420,15 +420,19 @@ tombstones, removing again any rows of a tombstoned trace the restore brought
 back.
 
 **Scrub.** A worker pass runs daily. After `ORRERY_ARCHIVE_SCRUB_AFTER_DAYS`
-(1-30, default 7), for OTLP records, the value of each key in `redacted_keys`
-is removed from the archived bytes, its key kept so an in-place replay lists it
-under `attributes.redacted` and writes the same row. At the same pass the spans
-of tombstoned traces are removed whatever their age, through the hours their
-tombstones list: a span keeps its position and its ids only. A record wholly
-covered is removed. Every other byte stays, so `seq`, `event_id` and unknown
-fields survive; a scrubbed body is stored decoded, with `content_encoding` left
-out, `scrubbed: true` and the removed spans in `scrubbed_ops` (replay skips
-them). A segment is replaced, by one put, only after both versions were decoded
+(1-30, default 7), the value of each key in `redacted_keys` is removed from a
+record's archived bytes, its key kept so an in-place replay lists it under
+`attributes.redacted` and writes the same row. At the same pass the operations
+of tombstoned traces are removed from the archive whatever their age, through the
+hours their tombstones list. A record wholly covered is removed. Otherwise an
+OTLP span keeps its position and its ids only; a LangSmith batch keeps a stub
+in place of a covered operation, and a multipart body keeps every part with
+empty bytes, because attachment keys use the part index and operation indexes
+follow main parts. Every other byte stays, so `seq`, `event_id`, attachment keys
+and unknown fields survive; a scrubbed body is stored decoded, with
+`content_encoding` left out, `scrubbed: true` and the removed positions in
+`scrubbed_ops` (replay skips them). Single-operation records of a covered run
+and `orrery-feedback` records of a covered trace are removed. A segment is replaced, by one put, only after both versions were decoded
 and compared. A record that fails the comparison stays as it was and is counted
 in `orrery_archive_scrub_failed_total`; the bound does not hold for it until
 that is resolved. Copies in bucket versions, object lock or backups are outside

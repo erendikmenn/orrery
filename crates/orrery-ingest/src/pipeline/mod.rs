@@ -35,6 +35,7 @@ mod otlp;
 mod place;
 mod replay;
 mod scrub;
+mod scrub_langsmith;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,6 +62,7 @@ use self::place::Placed;
 use self::replay::ReplayState;
 pub use self::replay::{ReplayMode, ReplayReport, Replayed};
 pub use self::scrub::{ScrubError, Scrubbed, Scrubber};
+pub use self::scrub_langsmith::Tombstoned;
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};
 use crate::counters::{CountersSnapshot, IngestCounters};
@@ -621,6 +623,12 @@ impl Inner {
             for candidate in &decoded.candidates {
                 check_job_trace(grant, candidate)?;
             }
+        }
+        let mut decoded = decoded;
+        if !request.scrubbed_ops.is_empty() {
+            decoded
+                .candidates
+                .retain(|candidate| !request.scrubbed_ops.contains(&candidate.index));
         }
         let span = request.span.clone();
         async move {

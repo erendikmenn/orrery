@@ -53,6 +53,10 @@ pub struct Tombstone {
     /// The traces of a `traces` tombstone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trace_ids: Vec<TraceId>,
+    /// The runs of the traces of a `traces` tombstone, as far as they were
+    /// stored when the delete was processed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_ids: Vec<orrery_core::ids::RunId>,
     /// When it was deleted.
     pub deleted_at: Timestamp,
     /// Archive hours (unix hours) holding the traces, when known.
@@ -258,6 +262,7 @@ mod tests {
             kind: TombstoneKind::Traces,
             project_id: Some(ProjectId::new_v7()),
             trace_ids: vec![trace],
+            run_ids: Vec::new(),
             deleted_at: Timestamp::now(),
             hours: vec![493_000],
             created_before: None,

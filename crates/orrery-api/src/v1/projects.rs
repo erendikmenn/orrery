@@ -293,6 +293,7 @@ pub async fn delete(
                 kind: orrery_blob::TombstoneKind::Project,
                 project_id: Some(id),
                 trace_ids: Vec::new(),
+                run_ids: Vec::new(),
                 deleted_at: Timestamp::now(),
                 hours: Vec::new(),
                 created_before: None,

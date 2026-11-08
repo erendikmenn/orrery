@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use orrery_blob::{ArchiveRecord, BlobStore, TombstoneKind};
-use orrery_core::ids::{TraceId, WorkspaceId, WorkspaceScope};
+use orrery_core::ids::{WorkspaceId, WorkspaceScope};
 use orrery_core::metrics::metrics;
 use orrery_core::time::Timestamp;
 use orrery_ingest::body::BodyLimits;
-use orrery_ingest::{Scrubbed, Scrubber};
+use orrery_ingest::{Scrubbed, Scrubber, Tombstoned};
 use orrery_meta::MetaStore;
 
 /// The microseconds of an hour.
@@ -61,7 +61,7 @@ async fn scrub_segment(
     scrubber: &Scrubber,
     key: &str,
     cutoff: Timestamp,
-    tombstoned: &HashSet<TraceId>,
+    tombstoned: &Tombstoned,
     report: &mut ScrubReport,
 ) -> anyhow::Result<()> {
     let records = blob
@@ -108,11 +108,9 @@ pub(crate) async fn scrub_record(
     scrubber: &Scrubber,
     record: &ArchiveRecord,
     scrub_keys: bool,
-    tombstoned: &HashSet<TraceId>,
+    tombstoned: &Tombstoned,
 ) -> Result<Scrubbed, orrery_ingest::ScrubError> {
-    scrubber
-        .scrub_otlp_record(record, scrub_keys, tombstoned)
-        .await
+    scrubber.scrub_record(record, scrub_keys, tombstoned).await
 }
 
 /// Scrubs one workspace's archive.
@@ -133,12 +131,15 @@ pub(crate) async fn scrub_workspace(
         .into_iter()
         .collect();
     let entries = blob.list_tombstone_entries(workspace).await?;
-    let mut tombstoned: HashSet<TraceId> = HashSet::new();
+    let mut tombstoned = Tombstoned::default();
     let mut tombstone_hours: BTreeSet<i64> = BTreeSet::new();
     let mut pending: Vec<String> = Vec::new();
     for (key, tombstone) in &entries {
         if tombstone.kind == TombstoneKind::Traces {
-            tombstoned.extend(tombstone.trace_ids.iter().copied());
+            tombstoned
+                .traces
+                .extend(tombstone.trace_ids.iter().copied());
+            tombstoned.runs.extend(tombstone.run_ids.iter().copied());
             if !done.contains(key) {
                 tombstone_hours.extend(tombstone.hours.iter().copied());
                 if !tombstone.hours.is_empty() {

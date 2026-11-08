@@ -25,6 +25,7 @@ use prost::Message as _;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use super::scrub_langsmith::{self, Tombstoned};
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::MemoryBudget;
 use crate::error::IngestError;
@@ -172,27 +173,37 @@ impl Scrubber {
         }
     }
 
-    /// Scrubs one OTLP record: the values of its `redacted_keys`, when it
-    /// is old enough for them (`scrub_keys`), and the spans of
-    /// `tombstoned` traces. Anything other than OTLP is
-    /// [`Scrubbed::Unchanged`].
-    pub async fn scrub_otlp_record(
+    /// Scrubs one archived record: the values of its `redacted_keys`, when
+    /// it is old enough for them (`scrub_keys`), and whatever of
+    /// `tombstoned` traces it holds.
+    pub async fn scrub_record(
         &self,
         record: &ArchiveRecord,
         scrub_keys: bool,
-        tombstoned: &HashSet<TraceId>,
+        tombstoned: &Tombstoned,
     ) -> Result<Scrubbed, ScrubError> {
-        let Some(format) = otlp_format(record.envelope.protocol) else {
-            return Ok(Scrubbed::Unchanged);
-        };
         let body = self.decoded_body(record).await?;
+        let Some(format) = otlp_format(record.envelope.protocol) else {
+            if tombstoned.is_empty() {
+                return Ok(Scrubbed::Unchanged);
+            }
+            let envelope = record.envelope.clone();
+            let tombstoned = tombstoned.clone();
+            return tokio::task::spawn_blocking(move || {
+                crate::json::with_mapping_rules(envelope.mapping_rules, || {
+                    scrub_langsmith::scrub_decoded(envelope, &body, &tombstoned)
+                })
+            })
+            .await
+            .map_err(|_| ScrubError::Undecodable)?;
+        };
         let rules = record.envelope.mapping_rules;
         let keys: Arc<HashSet<String>> = if scrub_keys {
             Arc::new(record.envelope.redacted_keys.iter().cloned().collect())
         } else {
             Arc::new(HashSet::new())
         };
-        let tombstoned = Arc::new(tombstoned.clone());
+        let tombstoned = Arc::new(tombstoned.traces.clone());
         let envelope = record.envelope.clone();
         tokio::task::spawn_blocking(move || {
             scrub_decoded(&body, format, rules, &keys, &tombstoned, envelope)

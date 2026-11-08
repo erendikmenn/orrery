@@ -364,6 +364,7 @@ async fn keys(
                     kind: orrery_blob::TombstoneKind::Shred,
                     project_id: None,
                     trace_ids: Vec::new(),
+                    run_ids: Vec::new(),
                     deleted_at: Timestamp::now(),
                     hours: Vec::new(),
                     created_before: Some(Timestamp::now()),

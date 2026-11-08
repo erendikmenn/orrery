@@ -222,6 +222,7 @@ async fn replay_skips_tombstoned_traces_per_operation_in_any_order() {
                 kind: TombstoneKind::Traces,
                 project_id: None,
                 trace_ids: vec![TraceId::from_uuid(doomed.as_uuid())],
+                run_ids: Vec::new(),
                 deleted_at: Timestamp::now(),
                 hours: Vec::new(),
                 created_before: None,

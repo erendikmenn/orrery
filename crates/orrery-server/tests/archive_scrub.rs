@@ -279,6 +279,7 @@ async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
                 kind: TombstoneKind::Traces,
                 project_id: None,
                 trace_ids: vec![TraceId::from_bytes(doomed)],
+                run_ids: Vec::new(),
                 deleted_at: Timestamp::now(),
                 hours: vec![hour],
                 created_before: None,
@@ -335,6 +336,96 @@ async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
         .unwrap();
     assert_eq!((again.rewritten, again.removed), (0, 0), "{again:?}");
     let _ = trace(doomed);
+    replay.shutdown().await;
+    fresh.drop().await;
+    s.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn langsmith_records_lose_their_tombstoned_operations_and_keep_positions() {
+    let s = stack().await;
+    let at = Timestamp::now().saturating_add_micros(-1_000_000);
+    let (doomed, kept) = (RunId::new_v7(), RunId::new_v7());
+    let post = |id: RunId, name: &str| {
+        json!({
+            "id": id.to_string(), "trace_id": id.to_string(), "name": name, "run_type": "chain",
+            "start_time": at.to_rfc3339(),
+            "dotted_order": orrery_ingest::testing::dotted_order(None, at, id),
+            "inputs": {"secret": name}, "session_name": "app",
+        })
+    };
+    let body =
+        serde_json::to_vec(&json!({"post": [post(doomed, "bye"), post(kept, "stays")]})).unwrap();
+    s.ingest
+        .batch(
+            RequestInfo {
+                scope: s.scope,
+                job_trace: None,
+                path: "/langsmith/runs/batch",
+                content_type: Some("application/json"),
+                content_encoding: None,
+                content_length: None,
+            },
+            stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::from(body))]),
+        )
+        .await
+        .unwrap();
+    s.archive.shutdown().await;
+    let hour = s.records().await[0].envelope.received_at.as_micros() / 3_600_000_000;
+    s.blob
+        .put_tombstone(
+            s.scope.workspace_id(),
+            &Tombstone {
+                kind: TombstoneKind::Traces,
+                project_id: None,
+                trace_ids: vec![TraceId::from_uuid(doomed.as_uuid())],
+                run_ids: Vec::new(),
+                deleted_at: Timestamp::now(),
+                hours: vec![hour],
+                created_before: None,
+            },
+        )
+        .await
+        .unwrap();
+    let report = scrub_archive(&s.pg.meta, &s.blob, Duration::from_secs(7 * 86400))
+        .await
+        .unwrap();
+    assert_eq!((report.rewritten, report.failed), (1, 0), "{report:?}");
+    let records = s.records().await;
+    assert_eq!(records[0].envelope.scrubbed_ops, vec![0]);
+    assert!(!in_bytes(&records[0].body, "bye"));
+    assert!(in_bytes(&records[0].body, "stays"));
+
+    let fresh = TestClickHouse::create().await;
+    let replay = Ingest::start(
+        IngestStores {
+            storage: Arc::new(fresh.storage.clone()),
+            meta: s.pg.meta.clone(),
+            blob: s.blob.clone(),
+            archive: Arc::clone(&s.archive),
+        },
+        IngestConfig::default(),
+    );
+    replay
+        .replay_workspace(s.scope.workspace_id(), ReplayMode::Fresh)
+        .await
+        .unwrap();
+    assert!(
+        fresh
+            .storage
+            .get_run(&s.scope, doomed, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let stored = fresh
+        .storage
+        .get_run(&s.scope, kept, None)
+        .await
+        .unwrap()
+        .expect("the other operation of the batch replays");
+    assert_eq!(stored.summary.name.as_deref(), Some("stays"));
     replay.shutdown().await;
     fresh.drop().await;
     s.drop().await;
