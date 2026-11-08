@@ -1,18 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import {
-  type FormEvent,
-  type RefObject,
-  createContext,
-  useContext,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, type RefObject, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { describeError } from "../../api/errors.ts";
-import { Button } from "../../design/button.tsx";
+import { Button, STANDALONE_LINK } from "../../design/button.tsx";
 import { type DataColumn, DataTable, ROW_LINK } from "../../design/data-table.tsx";
 import { FormFailure, TextField, fieldError } from "../../design/field.tsx";
 import { MISSING } from "../../design/format.ts";
@@ -35,9 +27,6 @@ type VersionsPanelProps = {
   now: number;
   onReadAsOf: (asOf: string) => void;
 };
-
-/** What a row of the table does to its tags. It reaches the rows around the table: new columns would remount them. */
-const TagRemoval = createContext<{ remove: (tag: string) => void; busy: boolean } | null>(null);
 
 function TagForm({
   workspaceId,
@@ -134,27 +123,52 @@ function TagForm({
   );
 }
 
-function TagList({ tags }: { tags: string[] }) {
-  const removal = useContext(TagRemoval);
-  if (tags.length === 0) {
-    return <span className="text-muted">{MISSING}</span>;
+/** Reading a tag and removing it. Its own list: rows have one height, and tags do not fit one. */
+function TagList({
+  workspaceId,
+  datasetId,
+  split,
+  rows,
+  busy,
+  onRemove,
+}: {
+  workspaceId: string;
+  datasetId: string;
+  split: string[] | undefined;
+  rows: DatasetVersion[];
+  busy: boolean;
+  onRemove: (tag: string) => void;
+}) {
+  const tagged = rows.flatMap((row) => row.tags.map((tag) => ({ tag, version: row.version })));
+  if (tagged.length === 0) {
+    return null;
   }
   return (
-    <span className="inline-flex flex-wrap items-center gap-x-1">
-      {tags.map((tag) => (
-        <span key={tag} className="inline-flex items-center gap-x-0.5">
-          <MonoValue>{tag}</MonoValue>
+    <ul aria-label="Tags" className="flex max-h-44 flex-wrap gap-x-4 overflow-y-auto">
+      {tagged.map(({ tag, version }) => (
+        <li key={tag} className="flex max-w-full min-w-0 items-center gap-x-1.5">
+          <Link
+            to="/w/$workspaceId/datasets/$datasetId"
+            params={{ workspaceId, datasetId }}
+            search={{ tag, split }}
+            className={`${STANDALONE_LINK} min-w-0 font-mono text-label wrap-anywhere`}
+          >
+            {tag}
+          </Link>
+          <span className="shrink-0 text-muted">
+            version <MonoValue>{version.toLocaleString("en-US")}</MonoValue>
+          </span>
           <Button
             aria-label={`Remove tag ${tag}`}
-            aria-disabled={removal?.busy}
-            onClick={() => (removal?.busy ? undefined : removal?.remove(tag))}
-            className="px-1.5"
+            aria-disabled={busy}
+            onClick={() => (busy ? undefined : onRemove(tag))}
+            className="shrink-0 px-1.5"
           >
             Remove
           </Button>
-        </span>
+        </li>
       ))}
-    </span>
+    </ul>
   );
 }
 
@@ -238,7 +252,14 @@ function columnsFor({
     {
       id: "tags",
       header: "Tags",
-      cell: (row) => <TagList tags={row.tags} />,
+      cell: (row) =>
+        row.tags.length > 0 ? (
+          <span title={row.tags.join(", ")}>
+            <MonoValue>{row.tags.join(", ")}</MonoValue>
+          </span>
+        ) : (
+          <span className="text-muted">{MISSING}</span>
+        ),
     },
   ];
 }
@@ -262,11 +283,6 @@ export function VersionsPanel(props: VersionsPanelProps) {
       tagInput.current?.focus();
     },
   });
-  const removeTag = remove.mutate;
-  const removal = useMemo(
-    () => ({ remove: removeTag, busy: remove.isPending }),
-    [removeTag, remove.isPending],
-  );
   const columns = useMemo(
     () => columnsFor({ workspaceId, datasetId, search, reading, latestVersion, now, onReadAsOf }),
     [workspaceId, datasetId, search, reading, latestVersion, now, onReadAsOf],
@@ -283,27 +299,33 @@ export function VersionsPanel(props: VersionsPanelProps) {
         />
       ) : null}
       {latestVersion > 0 ? <ReadAsOfForm value={search.as_of} onRead={onReadAsOf} /> : null}
+      <TagList
+        workspaceId={workspaceId}
+        datasetId={datasetId}
+        split={search.split}
+        rows={rows}
+        busy={remove.isPending}
+        onRemove={remove.mutate}
+      />
       <FormFailure error={remove.error} />
       {versions.isError && rows.length > 0 ? (
         <StaleNote error={versions.error} onRetry={() => versions.refetch()} />
       ) : null}
       {rows.length > 0 ? (
         <div className="-mx-2 flex h-72 flex-col">
-          <TagRemoval value={removal}>
-            <DataTable
-              label="Versions"
-              columns={columns}
-              data={rows}
-              getRowId={getRowId}
-              template={GRID}
-              minWidth={MIN_WIDTH}
-              selectedRowId={reading === undefined ? undefined : String(reading)}
-              hasMore={versions.hasNextPage}
-              loadingMore={versions.isFetchingNextPage}
-              onLoadMore={versions.isFetchNextPageError ? undefined : versions.fetchNextPage}
-              listKey={datasetId}
-            />
-          </TagRemoval>
+          <DataTable
+            label="Versions"
+            columns={columns}
+            data={rows}
+            getRowId={getRowId}
+            template={GRID}
+            minWidth={MIN_WIDTH}
+            selectedRowId={reading === undefined ? undefined : String(reading)}
+            hasMore={versions.hasNextPage}
+            loadingMore={versions.isFetchingNextPage}
+            onLoadMore={versions.isFetchNextPageError ? undefined : versions.fetchNextPage}
+            listKey={datasetId}
+          />
         </div>
       ) : versions.isPending ? (
         <StateView kind="loading" />

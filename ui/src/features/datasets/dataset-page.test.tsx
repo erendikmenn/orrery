@@ -744,6 +744,68 @@ describe("the versions panel", () => {
     expect(link.getAttribute("href")).toBe(`${DATASET}?version=2`);
   });
 
+  it("keeps a row to its height: its tags are text, and are worked in their own list", async () => {
+    renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "GET /datasets/{dataset_id}/versions": () => ({
+          items: [version(3), version(2, ["production", "staging", "canary"])],
+          next_cursor: null,
+        }),
+      }),
+    );
+
+    const panel = await open();
+    const row = await within(panel).findByRole("row", { name: /Version 2/ });
+    expect(within(row).getByText("production, staging, canary")).toBeTruthy();
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(row).getAllByRole("link")).toHaveLength(1);
+
+    const tags = within(panel).getByRole("list", { name: "Tags" });
+    for (const tag of ["production", "staging", "canary"]) {
+      expect(within(tags).getByRole("button", { name: `Remove tag ${tag}` })).toBeTruthy();
+    }
+    expect(within(tags).getAllByText("2")).toHaveLength(3);
+  });
+
+  it("reads a tag from its link, its name exact, and keeps the split", async () => {
+    const { api, router } = renderApp(
+      `${DATASET}?split=hard`,
+      routes(() => page([example()], 3), {
+        "GET /datasets/{dataset_id}/versions": () => ({
+          items: [version(3), version(2, ["1.10"])],
+          next_cursor: null,
+        }),
+      }),
+    );
+
+    const panel = await open();
+    fireEvent.click(await within(panel).findByRole("link", { name: "1.10" }));
+
+    await waitFor(() =>
+      expect(api.requestsTo("GET /datasets/{dataset_id}/examples").at(-1)?.query.get("tag")).toBe(
+        "1.10",
+      ),
+    );
+    expect(router.state.location.search).toEqual({ tag: "1.10", split: ["hard"] });
+  });
+
+  it("has no list of tags when no version has one", async () => {
+    renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "GET /datasets/{dataset_id}/versions": () => ({
+          items: [version(3)],
+          next_cursor: null,
+        }),
+      }),
+    );
+
+    const panel = await open();
+    await within(panel).findByRole("row", { name: /Version 3/ });
+    expect(within(panel).queryByRole("list", { name: "Tags" })).toBeNull();
+  });
+
   it("marks the version on screen as selected", async () => {
     renderApp(
       DATASET,
