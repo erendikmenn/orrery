@@ -471,4 +471,27 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn event_kinds_print_their_storage_names() {
+        assert_eq!(
+            EventKind::ALL.map(|kind| kind.to_string()),
+            ["start", "update", "end", "heartbeat"]
+        );
+    }
+
+    #[test]
+    fn event_sources_have_the_codes_of_their_storage_enum() {
+        // ClickHouse: source Enum8('langsmith' = 1, 'otlp' = 2, 'orrery' = 3).
+        for (code, source) in [
+            (1, EventSource::Langsmith),
+            (2, EventSource::Otlp),
+            (3, EventSource::Orrery),
+        ] {
+            assert_eq!(source.code(), code);
+            assert_eq!(EventSource::from_code(code), Some(source));
+        }
+        assert_eq!(EventSource::from_code(0), None);
+        assert_eq!(EventSource::from_code(4), None);
+    }
 }
