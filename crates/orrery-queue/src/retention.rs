@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use orrery_core::metrics::{OutcomeLabels, metrics};
 use orrery_core::time::Timestamp;
+use orrery_meta::MetaError;
 use uuid::Uuid;
 
 use crate::{JobQueue, QueueError};
@@ -30,12 +31,32 @@ macro_rules! eligible {
 }
 
 /// What one pass saw and did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct Pass {
     /// Candidates the pass selected.
     seen: u64,
-    /// Jobs it compacted: the others were locked or pinned meanwhile.
+    /// Jobs it compacted: the others were locked, pinned meanwhile, or
+    /// skipped.
     compacted: u64,
+    /// The first error of a job the pass skipped ([`row_fault`]).
+    failed: Option<QueueError>,
+}
+
+/// Whether `error` belongs to the one job a pass tried: its data broke a
+/// constraint or an invariant. The pass then skips that job and goes on,
+/// so a job that can never be compacted cannot hold back the jobs ordered
+/// after it. Any other error (Postgres unavailable or failing) ends the
+/// run.
+const fn row_fault(error: &QueueError) -> bool {
+    matches!(
+        error,
+        QueueError::Corrupt(_)
+            | QueueError::Store(
+                MetaError::Conflict { .. }
+                    | MetaError::MissingReference { .. }
+                    | MetaError::Invalid { .. }
+            )
+    )
 }
 
 /// How a compactor run ended (`queue_compaction_runs_total{outcome}`).
@@ -46,7 +67,8 @@ pub enum CompactionOutcome {
     /// The run ended with eligible jobs left: its budget was spent, or
     /// the rows left were locked.
     Partial,
-    /// A statement failed; what committed before it stays compacted.
+    /// A statement failed, or a job could not be compacted and was
+    /// skipped; what committed stays compacted.
     Error,
     /// Compaction is held by the operator; nothing was compacted.
     Held,
@@ -142,18 +164,24 @@ impl JobQueue {
     /// remains. One cutoff holds for the whole run, so jobs finishing
     /// meanwhile cannot keep it going. A pass goes on after a full batch
     /// even when some rows were locked, and stops when it found fewer
-    /// candidates than a batch or compacted none of them. The backlog is
-    /// sampled after a failed run too. Records the run in the metrics
+    /// candidates than a batch or compacted none of them. A job that
+    /// cannot be compacted is skipped, and the run goes on and ends as
+    /// `error` with the first such failure. The backlog is sampled after a
+    /// failed run too. Records the run in the metrics
     /// ([`CompactionReport::record`]).
     pub async fn compact_backlog(&self, retention: Duration, budget: Duration) -> CompactionReport {
         let started = Instant::now();
         let mut report = CompactionReport::new(CompactionOutcome::Ok);
+        let mut skipped = None;
         let run = async {
             let before = self.retention_cutoff(retention).await?;
             report.cutoff = Some(before);
             loop {
                 let pass = self.compact_pass(before, COMPACTION_BATCH).await?;
                 report.compacted = report.compacted.saturating_add(pass.compacted);
+                if let Some(error) = pass.failed {
+                    skipped.get_or_insert(error);
+                }
                 if pass.seen < u64::from(COMPACTION_BATCH)
                     || pass.compacted == 0
                     || started.elapsed() >= budget
@@ -171,6 +199,10 @@ impl JobQueue {
                 report.cutoff
             }
         };
+        if let Some(error) = skipped {
+            report.outcome = CompactionOutcome::Error;
+            report.error.get_or_insert(error);
+        }
         if let Some(before) = before {
             match self.sample_backlog(before).await {
                 Ok(backlog) => report.backlog = Some(backlog),
@@ -226,12 +258,16 @@ impl JobQueue {
     /// Compacts terminal detail strictly before `before`, at most `limit`
     /// jobs (and never more than one batch). Explicit cutoff permits
     /// boundary verification without replacing the database's lease clock.
+    /// A job that cannot be compacted fails the call, after the pass has
+    /// compacted the others.
     pub async fn compact_before(&self, before: Timestamp, limit: u32) -> Result<u64, QueueError> {
-        Ok(self.compact_pass(before, limit).await?.compacted)
+        let pass = self.compact_pass(before, limit).await?;
+        pass.failed.map_or(Ok(pass.compacted), Err)
     }
 
     /// One pass: selects the eligible candidates, then compacts each in a
-    /// transaction of its own.
+    /// transaction of its own, skipping a job that cannot be compacted
+    /// ([`row_fault`]).
     async fn compact_pass(&self, before: Timestamp, limit: u32) -> Result<Pass, QueueError> {
         let candidates: Vec<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(concat!(
             "SELECT j.id, j.workspace_id, j.origin_experiment_id FROM jobs j WHERE ",
@@ -244,11 +280,17 @@ impl JobQueue {
         .await?;
         let mut pass = Pass {
             seen: u64::try_from(candidates.len()).unwrap_or(u64::MAX),
-            compacted: 0,
+            ..Pass::default()
         };
         for (id, workspace, experiment) in candidates {
-            if self.compact_one(id, workspace, experiment, before).await? {
-                pass.compacted += 1;
+            match self.compact_one(id, workspace, experiment, before).await {
+                Ok(true) => pass.compacted += 1,
+                Ok(false) => {}
+                Err(error) if row_fault(&error) => {
+                    tracing::warn!(job_id = %id, error = %error, "job compaction skipped a job");
+                    pass.failed.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
             }
         }
         Ok(pass)

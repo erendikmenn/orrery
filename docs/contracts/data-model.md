@@ -1407,7 +1407,9 @@ detail only, not traces, feedback, blobs, runner targets or the raw archive.
 - **Compaction:** one job per transaction, the runner's row locked before the
   job's, a job locked by another transaction skipped. The receipt is upserted
   from the job row, a missing or misattributed receipt repaired, and the row
-  deleted only once exactly one receipt row was written (tested).
+  deleted only once exactly one receipt row was written (tested). A job whose
+  receipt cannot be written is left in place and logged, and the run goes on
+  with the jobs after it and ends as `error` (tested).
 - **After compaction:** `GET /jobs/{job_id}` is 404, `GET /jobs` omits the job,
   a job retry is 409, cancel and worker calls find no job, an experiment retry
   that needs a compacted failure is 409, and `last_job_error` no longer reflects

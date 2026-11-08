@@ -1435,7 +1435,9 @@ process before boot. One process
 at a time runs compaction: each hourly worker/all run takes a Postgres advisory
 lock, and a process that does not get it skips the run. A run compacts passes
 of at most 500 rows until a pass finds fewer, compacts none, or 30 minutes are
-spent; a backlog that outgrows that extends actual retention and shows in
+spent. A job that cannot be compacted is skipped and logged, so it cannot hold
+back the jobs after it, and the run ends as `error`. A backlog that outgrows
+the 30 minutes extends actual retention and shows in
 `queue_compaction_backlog`. Every run logs its outcome, cutoff, rows compacted,
 duration and remaining backlog, and counts in `queue_compaction_runs_total`; a
 held run (compaction disabled) still samples the backlog, so a hold or a failure

@@ -300,6 +300,57 @@ async fn compaction_repairs_a_missing_or_misattributed_receipt() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_job_that_cannot_be_compacted_does_not_hold_back_the_others() {
+    let db = TestDatabase::create().await;
+    let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+    let scope = workspace(&db, "stuck").await;
+    let jobs = q
+        .enqueue(&scope, &[job("stuck"), job("next"), job("last")])
+        .await
+        .unwrap();
+    let pool = db.meta.pool();
+    for (enqueued, hours) in jobs.iter().zip([3, 2, 1]) {
+        q.cancel(&scope, enqueued.id).await.unwrap();
+        sqlx::query(
+            "UPDATE jobs SET finished_at = now() - make_interval(hours => $2) WHERE id = $1",
+        )
+        .bind(enqueued.id.as_uuid())
+        .bind(hours)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    // The oldest job, first in every run's order, can never be compacted:
+    // its id already names another key's receipt.
+    sqlx::query("UPDATE job_receipts SET idempotency_key = 'elsewhere' WHERE job_id = $1")
+        .bind(jobs[0].id.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    let budget = std::time::Duration::from_secs(60);
+
+    // The run skips it, compacts the jobs behind it, and still fails.
+    let run = q.compact_backlog(std::time::Duration::ZERO, budget).await;
+    assert_eq!(
+        (run.outcome, run.compacted, run.backlog),
+        (CompactionOutcome::Error, 2, Some(1))
+    );
+    assert!(matches!(run.error, Some(QueueError::Store(_))));
+    assert!(q.get(&scope, jobs[0].id).await.unwrap().is_some());
+    for enqueued in &jobs[1..] {
+        assert!(q.get(&scope, enqueued.id).await.unwrap().is_none());
+    }
+    // Every later run reports it again.
+    let run = q.compact_backlog(std::time::Duration::ZERO, budget).await;
+    assert_eq!(
+        (run.outcome, run.compacted, run.backlog),
+        (CompactionOutcome::Error, 0, Some(1))
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn rule_and_experiment_stats_read_receipts_from_the_index_alone() {
     let db = TestDatabase::create().await;
     let q = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
