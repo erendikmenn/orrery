@@ -140,9 +140,13 @@ function JobOutcome({ job, usesModel }: { job: Job; usesModel: boolean }) {
           )}
           <p className="text-muted">
             Nothing was stored as feedback.
-            {usesModel && job.usage.llm_calls > 0
-              ? ` Tokens: ${formatTokens(job.usage.prompt_tokens)} in, ${formatTokens(job.usage.completion_tokens)} out.`
-              : ""}
+            {usesModel && job.usage.llm_calls > 0 ? (
+              <>
+                {" "}
+                Tokens: <MonoValue>{formatTokens(job.usage.prompt_tokens)}</MonoValue> in,{" "}
+                <MonoValue>{formatTokens(job.usage.completion_tokens)}</MonoValue> out.
+              </>
+            ) : null}
           </p>
         </div>
       );
@@ -350,7 +354,9 @@ function RunPicker({
                   checked={picked?.id === run.id}
                   onChange={() => onPick(run)}
                 />
-                <span className="min-w-0 flex-1 truncate">{run.name ?? run.id}</span>
+                <span className="min-w-0 flex-1 truncate">
+                  {run.name ?? <MonoValue>{run.id}</MonoValue>}
+                </span>
                 <StatusText status={run.status} />
                 <span className="text-muted">
                   <TimeAgo value={run.start_time} now={now} />
@@ -488,7 +494,10 @@ export function TestDialog({
           <p className="text-muted">Pick a run to test on.</p>
         ) : (
           <p>
-            Testing on <span className="font-medium wrap-anywhere">{picked.name ?? picked.id}</span>
+            Testing on{" "}
+            <span className="font-medium wrap-anywhere">
+              {picked.name ?? <MonoValue>{picked.id}</MonoValue>}
+            </span>
             .
           </p>
         )}

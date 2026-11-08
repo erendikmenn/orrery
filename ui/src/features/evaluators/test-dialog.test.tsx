@@ -127,6 +127,43 @@ describe("the test action", () => {
     });
   });
 
+  it("shows a judge's tokens as data, and no tokens for a job that called no model", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () =>
+          done({ usage: { prompt_tokens: 1200, completion_tokens: 80, llm_calls: 1 } }),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+
+    const note = await within(dialog).findByText(/Nothing was stored as feedback/);
+    expect(note.textContent).toContain("Tokens: 1,200 in, 80 out.");
+    expect(within(note).getByText("1,200").classList.contains("font-mono")).toBe(true);
+    expect(within(note).getByText("80").classList.contains("font-mono")).toBe(true);
+  });
+
+  it("names a run that has no name by its id, as data", async () => {
+    const nameless = run({ id: "00000000-0000-4000-8000-0000000000f7", name: null as never });
+    renderApp(
+      PAGE,
+      routes({ "POST /runs/query": () => ({ items: [nameless], next_cursor: null }) }),
+    );
+    const dialog = await openTest();
+    const radio = await within(dialog).findByRole("radio");
+    expect(
+      within(radio.closest("label") as HTMLElement)
+        .getByText(nameless.id)
+        .classList.contains("font-mono"),
+    ).toBe(true);
+
+    fireEvent.click(radio);
+    const line = within(dialog).getByText(/Testing on/);
+    expect(within(line).getByText(nameless.id).classList.contains("font-mono")).toBe(true);
+  });
+
   it("shows an evaluator error as an error, in the entry it belongs to", async () => {
     renderApp(
       PAGE,
