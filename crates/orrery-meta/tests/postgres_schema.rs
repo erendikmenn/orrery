@@ -274,7 +274,7 @@ async fn scan_positions(db: &TestDb, rule: Uuid) -> ScanPositions {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
-async fn a_rule_cursor_stopped_in_a_tie_scans_it_again_on_upgrade() {
+async fn every_rule_cursor_that_names_a_run_scans_its_place_again_on_upgrade() {
     let db = TestDb::migrated_to(24).await;
     let workspace = db.workspace().await;
     let project: Uuid = sqlx::query_scalar(
@@ -322,7 +322,7 @@ async fn a_rule_cursor_stopped_in_a_tie_scans_it_again_on_upgrade() {
 
     MIGRATOR.run(&db.pool).await.unwrap();
 
-    // Only the place in the tie moves, to before every run of it.
+    // Postgres cannot tell a tie: every place that names a run moves before its runs.
     assert_eq!(
         scan_positions(&db, stopped).await,
         (
