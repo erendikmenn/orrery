@@ -108,6 +108,18 @@ describe("the example page", () => {
     );
   });
 
+  it("ignores a pin that is not valid, and stays writable", async () => {
+    const { api } = renderApp(
+      `${EXAMPLE}?version=abc`,
+      routes(() => stored()),
+    );
+
+    expect(await screen.findByRole("button", { name: "Edit example" })).toBeTruthy();
+    expect(
+      api.requestsTo("GET /datasets/{dataset_id}/examples/{example_id}")[0]?.query.has("version"),
+    ).toBe(false);
+  });
+
   it("links to the run it came from, once it knows the run's trace", async () => {
     const source = run();
     renderApp(

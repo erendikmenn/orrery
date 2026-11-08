@@ -12,7 +12,13 @@ import { type AddResult, AddExamplesDialog } from "./add-examples-dialog.tsx";
 import { DetailsPanel } from "./details-panel.tsx";
 import { ExperimentsPanel } from "./experiments-panel.tsx";
 import { type ExampleView, useDataset, useExamples } from "./queries.ts";
-import { type DatasetSearch, type VersionPin, isPinned, pinOf } from "./search.ts";
+import {
+  type DatasetSearch,
+  type VersionPin,
+  isPinned,
+  parseDatasetSearch,
+  pinOf,
+} from "./search.ts";
 import { VersionsPanel } from "./versions-panel.tsx";
 
 const GRID = "minmax(220px, 2fr) minmax(180px, 2fr) 120px 96px";
@@ -169,7 +175,9 @@ function PanelToggle({
 
 export function DatasetPage() {
   const { workspaceId, datasetId } = useParams({ from: FROM });
-  const search = useSearch({ from: FROM });
+  // Read again: the router leaves in place what its validator dropped.
+  const rawSearch = useSearch({ from: FROM });
+  const search = useMemo(() => parseDatasetSearch(rawSearch), [rawSearch]);
   const navigate = useNavigate({ from: FROM });
   const dataset = useDataset(workspaceId, datasetId);
   const { examples, rows, version, drifted, listKey, refresh } = useExamples(

@@ -18,7 +18,7 @@ import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { Fact } from "./fact.tsx";
 import { formText, jsonErrors, seedText } from "./json-input.ts";
 import { type ExampleView, afterDatasetWrite, useExample } from "./queries.ts";
-import { type VersionPin, isPinned, pinOf } from "./search.ts";
+import { type VersionPin, isPinned, parsePin } from "./search.ts";
 
 const FROM = "/w/$workspaceId/datasets/$datasetId/examples/$exampleId";
 
@@ -289,7 +289,8 @@ function DeleteExampleDialog({
 
 export function ExamplePage() {
   const { workspaceId, datasetId, exampleId } = useParams({ from: FROM });
-  const pin = pinOf(useSearch({ from: FROM }));
+  // Read again: the router leaves in place what its validator dropped.
+  const pin = parsePin(useSearch({ from: FROM }));
   const navigate = useNavigate();
   const view = useExample(workspaceId, datasetId, exampleId, pin);
   const [now] = useState(() => Date.now());

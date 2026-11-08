@@ -97,6 +97,38 @@ describe("which version the page reads", () => {
     expect(query?.has("tag")).toBe(false);
   });
 
+  it.each([
+    ["version=abc", {}],
+    ["version=abc&tag=prod", { tag: "prod" }],
+    ["tag=true", {}],
+    ["as_of=yesterday", {}],
+  ])("sends only what is valid of %s", async (typed, sent) => {
+    const { api } = renderApp(
+      `${DATASET}?${typed}`,
+      routes(() => page([example()], 3)),
+    );
+
+    const note = await reading(/Reading version 3/);
+    expect(note.textContent).not.toContain("(tag )");
+    const query = api.requestsTo("GET /datasets/{dataset_id}/examples")[0]?.query;
+    expect(
+      Object.fromEntries([...(query?.entries() ?? [])].filter(([name]) => name !== "limit")),
+    ).toEqual(sent);
+  });
+
+  it("reads a split named as a bare number", async () => {
+    const { api } = renderApp(
+      `${DATASET}?split=5`,
+      routes(() => page([example()], 3)),
+    );
+
+    await reading(/Reading version 3/);
+    expect(api.requestsTo("GET /datasets/{dataset_id}/examples")[0]?.query.getAll("split")).toEqual(
+      ["5"],
+    );
+    expect(screen.getByRole("button", { name: "5" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("stays writable when a pinned read is the newest version", async () => {
     renderApp(
       `${DATASET}?version=3`,
