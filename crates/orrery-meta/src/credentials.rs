@@ -607,11 +607,6 @@ impl<'a> ProviderCredentials<'a> {
         Ok(report)
     }
 
-    /// Destroys every data key of the workspace (crypto-shredding): the
-    /// wrapped keys are overwritten and retired, so no secret stored under
-    /// them can ever be decrypted again, whatever master key is at hand;
-    /// the credentials stay, unusable until their secret is stored again
-    /// (under a new key). Returns how many keys were destroyed.
     /// Shreds the workspace's data keys created before `before`, never later
     /// ones: a shred repeated after a restore (ADR 0034). Returns how many.
     pub async fn shred_before(
@@ -634,6 +629,11 @@ impl<'a> ProviderCredentials<'a> {
         Ok(destroyed.rows_affected())
     }
 
+    /// Destroys every data key of the workspace (crypto-shredding): the
+    /// wrapped keys are overwritten and retired, so no secret stored under
+    /// them can ever be decrypted again, whatever master key is at hand;
+    /// the credentials stay, unusable until their secret is stored again
+    /// (under a new key). Returns how many keys were destroyed.
     pub async fn shred(&self, scope: &WorkspaceScope) -> Result<u64, MetaError> {
         let destroyed = sqlx::query(
             "UPDATE workspace_keys SET master_key_id = $2, \
