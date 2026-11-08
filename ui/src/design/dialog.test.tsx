@@ -1,0 +1,140 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { type RefObject, useRef, useState } from "react";
+import { describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "../api/errors.ts";
+import { ConfirmDialog, Dialog } from "./dialog.tsx";
+
+function Opened({ children }: { children?: (close: () => void) => React.ReactNode }) {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <Dialog title="Hello" onClose={() => setOpen(false)}>
+      {children?.(() => setOpen(false))}
+    </Dialog>
+  ) : (
+    <p>closed</p>
+  );
+}
+
+describe("Dialog", () => {
+  it("opens modally, named by its title", () => {
+    render(<Opened />);
+
+    const dialog = screen.getByRole("dialog", { name: "Hello" });
+    expect(dialog).toHaveProperty("open", true);
+  });
+
+  it("tells its owner when the browser closes it, as Escape does", () => {
+    render(<Opened />);
+
+    fireEvent(screen.getByRole("dialog"), new Event("close"));
+
+    expect(screen.getByText("closed")).toBeTruthy();
+  });
+
+  it("closes the element when its owner unmounts it", () => {
+    render(<Opened>{(close) => <button onClick={close}>Done</button>}</Opened>);
+    const dialog = screen.getByRole("dialog") as HTMLDialogElement;
+    const closeSpy = vi.spyOn(dialog, "close");
+
+    fireEvent.click(screen.getByText("Done"));
+
+    expect(closeSpy).toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("hands focus to the given control when it closes", () => {
+    function Page() {
+      const [open, setOpen] = useState(true);
+      const after: RefObject<HTMLButtonElement | null> = useRef(null);
+      return (
+        <>
+          <button ref={after}>Stays</button>
+          {open ? (
+            <Dialog title="Hello" onClose={() => setOpen(false)} focusAfterClose={after}>
+              <button onClick={() => setOpen(false)}>Done</button>
+            </Dialog>
+          ) : null}
+        </>
+      );
+    }
+    render(<Page />);
+    screen.getByText("Done").focus();
+
+    fireEvent.click(screen.getByText("Done"));
+
+    expect(document.activeElement).toBe(screen.getByText("Stays"));
+  });
+});
+
+describe("ConfirmDialog", () => {
+  const props = {
+    title: "Revoke it?",
+    confirmLabel: "Revoke",
+    busyLabel: "Revoking ...",
+    busy: false,
+    error: null as unknown,
+    onConfirm: () => {},
+    onClose: () => {},
+  };
+
+  it("does nothing until confirmed, and offers Cancel first", () => {
+    const onConfirm = vi.fn<() => void>();
+    const onClose = vi.fn<() => void>();
+    render(
+      <ConfirmDialog {...props} onConfirm={onConfirm} onClose={onClose}>
+        <p>Sure?</p>
+      </ConfirmDialog>,
+    );
+
+    const buttons = screen.getAllByRole("button").map((button) => button.textContent);
+    expect(buttons).toEqual(["Cancel", "Revoke"]);
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("does not confirm twice while it is busy", () => {
+    const onConfirm = vi.fn<() => void>();
+    render(
+      <ConfirmDialog {...props} busy onConfirm={onConfirm}>
+        <p>Sure?</p>
+      </ConfirmDialog>,
+    );
+
+    const button = screen.getByRole("button", { name: "Revoking ..." });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    act(() => button.click());
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("shows why it failed and offers Try again when that can help", () => {
+    const onConfirm = vi.fn<() => void>();
+    render(
+      <ConfirmDialog
+        {...props}
+        error={new ApiError(500, "internal", "boom", "req-1")}
+        onConfirm={onConfirm}
+      >
+        <p>Sure?</p>
+      </ConfirmDialog>,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("boom");
+    expect(alert.textContent).toContain("req-1");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Try again when nothing would change", () => {
+    render(
+      <ConfirmDialog {...props} error={new ApiError(404, "not_found", "gone")}>
+        <p>Sure?</p>
+      </ConfirmDialog>,
+    );
+
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+});
