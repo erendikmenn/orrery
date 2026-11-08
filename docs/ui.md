@@ -15,7 +15,7 @@ screen is still to come exists, and says so.
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
-| Workspace settings ([section 7.8](#78-workspace-settings)) | General and API keys built, with the tabs of every section; the other sections say so |
+| Workspace settings ([section 7.8](#78-workspace-settings)) | General, API keys and Provider credentials built, with the tabs of every section; the other sections say so |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -476,6 +476,11 @@ are cleared when the dialog closes, and they are kept out of the query cache,
 search params and logs. Secret inputs use `autocomplete="off"`. The API never
 returns stored secrets, so the app has nothing to mask.
 
+A provider `api_key` is typed into an uncontrolled `type="password"` input with no
+`name`: React copies a controlled value into the element's `value` attribute, so a
+controlled input would put the secret in the DOM's markup. It is read only inside the
+mutation that sends it, because what a mutation is called with stays in its cache.
+
 ## 5. Serving the assets
 
 `crates/orrery-api/src/assets.rs` is the router's fallback in the processes that serve
@@ -886,6 +891,9 @@ Holds the theme choice, and Sign out when a key is in use. Create is local mode 
 - Test makes a real provider call, which spends money, and the button says so. A 200
   with `ok: false` is a failed test, not an API error: show `error` and
   `provider_status`. With Through worker, a 202 returns a job to poll.
+- An edit reads the credential again with `getProviderCredential`, and a save sends only
+  the fields that changed as a merge patch. `extra_headers` is replaced whole, as the
+  server does; a test uses the credential's default model unless another is typed.
 
 **Feedback keys.** `listFeedbackConfigs`, `putFeedbackConfig`, `deleteFeedbackConfig`.
 A 409 on delete means a rubric uses the key.
