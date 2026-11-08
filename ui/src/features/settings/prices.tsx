@@ -178,6 +178,7 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
         <PriceDialog
           workspaceId={workspaceId}
           onClose={() => setAdding(false)}
+          onConflict={refresh}
           onCreated={(pattern) => {
             setAdding(false);
             setNote(`Price for ${pattern} added. It applies to events received from now on.`);

@@ -147,10 +147,12 @@ type DialogProps = {
   workspaceId: string;
   onClose: () => void;
   onCreated: (pattern: string) => void;
+  /** The server refused with a 409: what it knows differs, so the list reads itself again. */
+  onConflict: () => void;
 };
 
 /** Adds a row of the workspace's prices. docs/ui.md section 7.8. */
-export function PriceDialog({ workspaceId, onClose, onCreated }: DialogProps) {
+export function PriceDialog({ workspaceId, onClose, onCreated, onConflict }: DialogProps) {
   const [pattern, setPattern] = useState("");
   const [provider, setProvider] = useState("");
   const [input, setInput] = useState("");
@@ -167,6 +169,11 @@ export function PriceDialog({ workspaceId, onClose, onCreated }: DialogProps) {
   const save = useMutation({
     mutationFn: (body: PriceCreate) => inWorkspace(workspaceId).post("/model-prices", { body }),
     onSuccess: (price) => onCreated(price.model_pattern),
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        onConflict();
+      }
+    },
   });
 
   useRefusalFocus(formElement, save.error, refusals);

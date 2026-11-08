@@ -403,8 +403,8 @@ describe("adding a price", () => {
     await waitFor(() => expect(document.activeElement).toBe(field));
   });
 
-  it("says the workspace has its 500 rows on a 409, and keeps the form", async () => {
-    renderApp(
+  it("says the workspace has its 500 rows on a 409, keeps the form, and reads the list", async () => {
+    const { api } = renderApp(
       PAGE,
       withPrices([], {
         "POST /model-prices": () =>
@@ -419,6 +419,7 @@ describe("adding a price", () => {
     expect((within(dialog).getByLabelText("Model pattern") as HTMLInputElement).value).toBe(
       "keep-me",
     );
+    await waitFor(() => expect(api.requestsTo("GET /model-prices").length).toBeGreaterThan(1));
   });
 
   it("never retries a failed add on its own, and offers Try again", async () => {
