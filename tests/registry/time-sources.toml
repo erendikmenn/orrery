@@ -924,9 +924,9 @@ sites = [
   { function = "try_from", line = 334, code = ".map_err(|_| MetaError::Corrupt(\"negative heartbeat TTL\"))?," },
   { function = "create_with", line = 396, code = "let id = project.id.unwrap_or_else(ProjectId::new_v7);" },
   { function = "create_with", line = 415, code = "coalesce($9, now()), $10, $11 \\" },
-  { function = "update", line = 750, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
-  { function = "update", line = 759, code = "updated_at = now() \\" },
-  { function = "delete", line = 798, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
+  { function = "update", line = 767, code = "|| jsonb_build_object('ended_at', to_jsonb(now()))) \\" },
+  { function = "update", line = 776, code = "updated_at = now() \\" },
+  { function = "delete", line = 815, code = "\"UPDATE projects SET deleted_at = now(), updated_at = now() \\" },
 ]
 
 [[source]]

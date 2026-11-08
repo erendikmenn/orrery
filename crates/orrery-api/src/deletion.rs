@@ -52,7 +52,14 @@ pub async fn delete_traces(
             "trace_ids must hold 1 to 1000 ids",
         ));
     }
-    if state.meta().projects().get(scope, project).await?.is_none() {
+    // A deleted project's traces stay stored until something like this
+    // deletes them, so a deleted project is still a valid target.
+    if !state
+        .meta()
+        .projects()
+        .exists_or_deleted(scope, project)
+        .await?
+    {
         return Err(ApiError::not_found("project"));
     }
     let requested: BTreeSet<TraceId> = trace_ids.into_iter().collect();

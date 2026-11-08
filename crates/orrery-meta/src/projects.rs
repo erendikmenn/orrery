@@ -449,6 +449,23 @@ impl<'a> Projects<'a> {
         Ok(row.is_some())
     }
 
+    /// Whether the project exists, a deleted (tombstoned) one included: a
+    /// deleted project's runs stay in the trace store until a delete names
+    /// them, so a trace delete must still reach them.
+    pub async fn exists_or_deleted(
+        &self,
+        scope: &WorkspaceScope,
+        id: ProjectId,
+    ) -> Result<bool, MetaError> {
+        let row: Option<(i32,)> =
+            sqlx::query_as("SELECT 1 FROM projects WHERE workspace_id = $1 AND id = $2")
+                .bind(scope.workspace_id().as_uuid())
+                .bind(id.as_uuid())
+                .fetch_optional(self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
     /// The live project `id`.
     pub async fn get(
         &self,

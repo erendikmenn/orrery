@@ -415,8 +415,9 @@ Queued jobs naming it are cancelled. Dataset examples made from it are
 retained, as a separate customer copy; `source_run_id` stays as a bare id.
 Deleting a project alone stays a fence, not erasure
 ([12.1](#121-deletion-fences-and-retained-history)). V1 has no deletion by
-attribute or metadata. Ids with stored runs only in another project are
-ignored; ids with no stored run are fenced, so a late span cannot create them.
+attribute or metadata. A delete may name a project that was already deleted.
+Ids with stored runs only in another project are ignored; ids with no stored
+run are fenced, so a late span cannot create them.
 
 **Erasing a workspace.** `orrery admin erase-workspace --workspace <id> --yes`
 refuses new requests of the workspace (revoking its API keys), writes

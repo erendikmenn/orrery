@@ -527,6 +527,69 @@ async fn the_follow_up_tombstone_lists_runs_feedback_and_every_feedback_hour() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn the_traces_of_a_deleted_project_can_still_be_deleted() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (run, post) = traced("gone");
+    f.ingest_batch(&router, &json!({"post": [post]})).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let deleted = send(
+        &router,
+        request(
+            Method::DELETE,
+            &format!("/api/v1/projects/{project}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+
+    let accepted = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [run.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    assert_eq!(run_passes(&f).await, 1);
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // An id that was never a project still is not one.
+    let unknown = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": TraceId::new_v7().to_string(), "trace_ids": [run.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_delete_at_the_cap_with_a_cascade_finishes() {
     let f = Fixture::new().await;
     let router = f.router();
