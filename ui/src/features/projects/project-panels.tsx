@@ -8,7 +8,7 @@ import { Button } from "../../design/button.tsx";
 import { FIELD, Field } from "../../design/field.tsx";
 import { StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
-import { type Project, refreshProjects, useProject } from "./use-projects.ts";
+import { type Project, projectWriteKey, refreshProjects, useProject } from "./use-projects.ts";
 
 type ProjectCreate = components["schemas"]["ProjectCreate"];
 type ProjectUpdate = components["schemas"]["ProjectUpdate"];
@@ -175,7 +175,9 @@ function ProjectForm({
         <Button ref={submitButton} strong type="submit" waiting={pending}>
           {submitLabel}
         </Button>
-        <Button onClick={onCancel}>Cancel</Button>
+        <Button waiting={pending} onClick={onCancel}>
+          Cancel
+        </Button>
         <Sending pending={pending} />
       </div>
     </form>
@@ -197,6 +199,7 @@ export function CreatePanel({
 }) {
   const queryClient = useQueryClient();
   const create = useMutation({
+    mutationKey: projectWriteKey(workspaceId),
     mutationFn: (body: ProjectCreate) => inWorkspace(workspaceId).post("/projects", { body }),
     onSettled: () => refreshProjects(queryClient, workspaceId),
     onSuccess: onDone,
@@ -231,6 +234,7 @@ export function EditPanel({
   const queryClient = useQueryClient();
   const current = useProject(workspaceId, project.id);
   const update = useMutation({
+    mutationKey: projectWriteKey(workspaceId),
     mutationFn: (body: ProjectUpdate) =>
       inWorkspace(workspaceId).patch("/projects/{project_id}", {
         path: { project_id: project.id },
@@ -304,6 +308,7 @@ export function DeletePanel({
   const deleteButton = useRef<HTMLButtonElement>(null);
   const baseId = useId();
   const remove = useMutation({
+    mutationKey: projectWriteKey(workspaceId),
     mutationFn: () =>
       inWorkspace(workspaceId).delete("/projects/{project_id}", {
         path: { project_id: project.id },
@@ -348,7 +353,7 @@ export function DeletePanel({
         >
           Delete project
         </Button>
-        <Button ref={cancelButton} onClick={onCancel}>
+        <Button ref={cancelButton} waiting={remove.isPending} onClick={onCancel}>
           Cancel
         </Button>
         <Sending pending={remove.isPending} />

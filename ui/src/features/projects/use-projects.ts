@@ -62,6 +62,10 @@ export function useProject(workspaceId: string, projectId: string) {
   });
 }
 
+/** Every write of this screen carries this key, so the page can tell one is under way. */
+export const projectWriteKey = (workspaceId: string) =>
+  workspaceKey(workspaceId, "projects", "write");
+
 /**
  * After any write, success or not (a name may be taken, a project may be gone), every
  * list that shows projects reads again: this page, the switcher and the sidebar.

@@ -1,3 +1,4 @@
+import { useIsMutating } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 
@@ -9,7 +10,7 @@ import { SearchBox } from "../../design/search-box.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { CreatePanel, DeletePanel, EditPanel } from "./project-panels.tsx";
-import { type Project, useProjects } from "./use-projects.ts";
+import { type Project, projectWriteKey, useProjects } from "./use-projects.ts";
 
 const FROM = "/w/$workspaceId/projects";
 
@@ -26,11 +27,36 @@ type OpenPanel = (panel: Panel) => void;
 /** When the rows were read. As on Traces, it does not go through the columns. */
 const ReadAt = createContext(0);
 
+/** Whether a write is under way. A sent write cannot be called back, so its panel stays. */
+const Writing = createContext(false);
+
 function When({ value }: { value: string | null | undefined }) {
   return (
     <span className="text-muted">
       <TimeAgo value={value} now={useContext(ReadAt)} />
     </span>
+  );
+}
+
+function RowActions({ project, open }: { project: Project; open: OpenPanel }) {
+  const writing = useContext(Writing);
+  return (
+    <>
+      <Button
+        className="align-top"
+        waiting={writing}
+        onClick={(event) => open({ kind: "edit", project, from: event.currentTarget })}
+      >
+        Edit<span className="sr-only"> {project.name}</span>
+      </Button>
+      <Button
+        className="align-top"
+        waiting={writing}
+        onClick={(event) => open({ kind: "delete", project, from: event.currentTarget })}
+      >
+        Delete<span className="sr-only"> {project.name}</span>
+      </Button>
+    </>
   );
 }
 
@@ -76,22 +102,7 @@ function columnsFor(workspaceId: string, open: OpenPanel): DataColumn<Project>[]
     {
       id: "actions",
       header: "Actions",
-      cell: (project) => (
-        <>
-          <Button
-            className="align-top"
-            onClick={(event) => open({ kind: "edit", project, from: event.currentTarget })}
-          >
-            Edit<span className="sr-only"> {project.name}</span>
-          </Button>
-          <Button
-            className="align-top"
-            onClick={(event) => open({ kind: "delete", project, from: event.currentTarget })}
-          >
-            Delete<span className="sr-only"> {project.name}</span>
-          </Button>
-        </>
-      ),
+      cell: (project) => <RowActions project={project} open={open} />,
     },
   ];
 }
@@ -104,6 +115,7 @@ function ProjectsView({ workspaceId }: { workspaceId: string }) {
   const [panel, setPanel] = useState<Panel | null>(null);
   const newButton = useRef<HTMLButtonElement>(null);
   const { projects, rows, readAt } = useProjects(workspaceId, q);
+  const writing = useIsMutating({ mutationKey: projectWriteKey(workspaceId) }) > 0;
 
   const onSearch = useCallback(
     (text: string | undefined) =>
@@ -154,6 +166,7 @@ function ProjectsView({ workspaceId }: { workspaceId: string }) {
         <Button
           strong
           ref={newButton}
+          waiting={writing}
           aria-expanded={creating}
           onClick={(event) =>
             creating ? setPanel(null) : setPanel({ kind: "create", from: event.currentTarget })
@@ -193,18 +206,20 @@ function ProjectsView({ workspaceId }: { workspaceId: string }) {
       ) : null}
       {hasRows ? (
         <ReadAt value={readAt}>
-          <DataTable
-            label="Projects"
-            columns={columns}
-            data={rows}
-            getRowId={getRowId}
-            template={GRID}
-            minWidth={MIN_WIDTH}
-            hasMore={projects.hasNextPage}
-            loadingMore={projects.isFetchingNextPage}
-            onLoadMore={projects.isFetchNextPageError ? undefined : projects.fetchNextPage}
-            listKey={`${workspaceId}:${q ?? ""}`}
-          />
+          <Writing value={writing}>
+            <DataTable
+              label="Projects"
+              columns={columns}
+              data={rows}
+              getRowId={getRowId}
+              template={GRID}
+              minWidth={MIN_WIDTH}
+              hasMore={projects.hasNextPage}
+              loadingMore={projects.isFetchingNextPage}
+              onLoadMore={projects.isFetchNextPageError ? undefined : projects.fetchNextPage}
+              listKey={`${workspaceId}:${q ?? ""}`}
+            />
+          </Writing>
         </ReadAt>
       ) : projects.isPending || projects.isPlaceholderData ? (
         <StateView kind="loading" />

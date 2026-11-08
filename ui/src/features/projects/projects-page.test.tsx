@@ -880,6 +880,88 @@ describe("a write on its way", () => {
     expect(document.activeElement).toBe(doit);
   });
 
+  it("keeps the delete panel until the answer, since a sent write cannot be called back", async () => {
+    const remove = held<undefined>();
+    renderApp(
+      PROJECTS,
+      routes(() => page([project(PROJECT_ID, "doomed"), project(OTHER_PROJECT_ID, "other")]), {
+        "DELETE /projects/{project_id}": remove.reply,
+        "GET /projects/{project_id}": () => project(OTHER_PROJECT_ID, "other"),
+      }),
+    );
+    fireEvent.click(await openDelete());
+    await waiting(button("Delete project"));
+
+    const row = await rowOf("other");
+    const edit = within(row).getByRole("button", { name: "Edit other" });
+    expect(button("Cancel").getAttribute("aria-disabled")).toBe("true");
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      within(row).getByRole("button", { name: "Delete other" }).getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(newProject().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button("Cancel"));
+    fireEvent.click(edit);
+    fireEvent.click(newProject());
+
+    expect(screen.getByRole("region", { name: "Delete doomed?" })).toBeDefined();
+    expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+
+    await remove.answer(undefined);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Delete doomed?" })).toBeNull(),
+    );
+    expect(newProject().getAttribute("aria-disabled")).toBeNull();
+    expect(edit.getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("shows a failed save in its own panel, as no other panel could open meanwhile", async () => {
+    const patch = held<components["schemas"]["Project"]>();
+    renderApp(
+      PROJECTS,
+      routes(() => page([project(PROJECT_ID, "first"), project(OTHER_PROJECT_ID, "other")]), {
+        "GET /projects/{project_id}": (request) =>
+          request.path.endsWith(PROJECT_ID)
+            ? project(PROJECT_ID, "first")
+            : project(OTHER_PROJECT_ID, "other"),
+        "PATCH /projects/{project_id}": patch.reply,
+      }),
+    );
+    const row = await rowOf("first");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit first" }));
+    type((await screen.findByRole("textbox", { name: "Name" })) as HTMLInputElement, "renamed");
+    fireEvent.click(button("Save project"));
+    await waiting(button("Save project"));
+
+    expect(button("Cancel").getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(within(await rowOf("other")).getByRole("button", { name: "Edit other" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("form", { name: "Edit other" })).toBeNull();
+
+    await patch.answer(broke());
+
+    const form = await screen.findByRole("form", { name: "Edit first" });
+    expect(within(form).getByRole("alert").textContent).toContain("Something went wrong");
+    expect(nameField().value).toBe("renamed");
+  });
+
+  it("keeps the new project's form while it is sent", async () => {
+    const post = held<components["schemas"]["Project"]>();
+    renderApp(
+      PROJECTS,
+      routes(() => page([project()]), { "POST /projects": post.reply }),
+    );
+    const create = await openCreate();
+    fireEvent.click(create);
+    await waiting(create);
+
+    fireEvent.click(button("Cancel"));
+    fireEvent.click(newProject());
+
+    expect(nameField().value).toBe("new one");
+  });
+
   it("deletes once however often it is pressed", async () => {
     const remove = held<undefined>();
     const { api } = renderApp(

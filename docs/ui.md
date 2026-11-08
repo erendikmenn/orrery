@@ -623,7 +623,8 @@ volume is not offered ([L8](#92-limits-inside-served-screens)). The `evaluators`
 project is an ordinary tracing project and is listed like any other. Delete
 confirms in words what the contract says: the project leaves every list at once,
 and its runs stay readable by run and trace id. `heartbeat_ttl_seconds` is reserved
-and is not shown.
+and is not shown. A sent write cannot be called back, so while one is on its way its
+panel stays: Cancel, New project and the rows' Edit and Delete wait for the answer.
 
 **States.**
 
