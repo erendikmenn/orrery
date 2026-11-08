@@ -225,6 +225,16 @@ def test_jobs_above_the_disk_budget_are_refused(capsys: pytest.CaptureFixture[st
     assert "invalid choice" in capsys.readouterr().err
 
 
+def test_eight_jobs_stay_within_the_32_cores() -> None:
+    arguments, _ = mutants.parse_arguments(["run", "merge", "--jobs", "8"])
+    assert arguments.jobs == mutants.MAX_JOBS == 8
+    assert mutants.MAX_JOBS * int(mutants.BUILD_TASKS) <= 32
+    assert mutants.MAX_JOBS * int(mutants.TEST_THREADS) <= 32
+    command = mutants.cargo_command(group(), 8, Path("out"), [])
+    assert command[command.index("--jobs") + 1] == "8"
+    assert command[command.index("--jobserver-tasks") + 1] == "4"
+
+
 def test_a_partial_run_keeps_the_full_result() -> None:
     full = mutants.output_directory(group(), [])
     assert full.name == "egress"

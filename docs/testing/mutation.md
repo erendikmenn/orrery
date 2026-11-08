@@ -64,11 +64,12 @@ and the group does not declare `needs_stack`.
 
 ## Disk and load
 
-Each job copies the tree and builds it, so `--jobs` stops at 3. Copies go
+Each job copies the tree and builds it, so `--jobs` stops at 8. Copies go
 under `target/mutants/tmp`, not `/tmp`, and are removed at the end. A run
 refuses to start, and stops if already running, below 80 GiB free
 (`ORRERY_MUTANTS_MIN_FREE_GIB` sets another floor). Runs have `nice -n 10`,
-at most 6 compile tasks and 4 test threads per job.
+at most 4 compile tasks and 4 test threads per job, so eight jobs stay within
+32 cores.
 
 ## Accepted survivors
 

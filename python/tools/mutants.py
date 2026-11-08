@@ -46,14 +46,14 @@ MUTATION_PROJECT = ROOT / "python" / "mutation"
 WORKER = ROOT / "python" / "worker"
 
 # Each job holds a full copy of the tree and its build output (robustness plan
-# 8.1, campaign disk budget).
-MAX_JOBS = 3
+# 8.1), so the free-disk floor below, not this limit, is what protects the disk.
+MAX_JOBS = 8
 # The floor of scripts/lib/campaign_guard.py; ORRERY_MUTANTS_MIN_FREE_GIB overrides it.
 DEFAULT_MIN_FREE_GIB = 80
 DISK_POLL_SECONDS = 30.0
 STOP_GRACE_SECONDS = 60.0
-# Compile and test slots, so three jobs together stay well under the 16 cores.
-BUILD_TASKS = "6"
+# Compile and test slots per job, so eight jobs together stay within the 32 cores.
+BUILD_TASKS = "4"
 TEST_THREADS = "4"
 
 CARGO_TOOL = "cargo-mutants"
