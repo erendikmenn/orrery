@@ -60,6 +60,7 @@ describe("the example page", () => {
     expect(await screen.findByText(/12345678901234567890/)).toBeTruthy();
     expect(screen.getByText(/1\.10/)).toBeTruthy();
     expect(screen.getByText("base, hard")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Inputs", level: 2 })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Metadata" })).toBeTruthy();
   });
 

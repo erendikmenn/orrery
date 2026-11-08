@@ -21,7 +21,7 @@ export function JsonBlock({ label, text }: { label: string; text: string }) {
   const cut = !all && shown.length > SHOWN_CHARS;
   return (
     <section aria-label={label} className="flex min-w-0 flex-col gap-1">
-      <h3 className="text-label font-medium text-muted">{label}</h3>
+      <h2 className="text-label font-medium text-muted">{label}</h2>
       <pre className="rounded-md bg-panel p-3 font-mono text-label leading-[1.55] wrap-anywhere whitespace-pre-wrap text-ink">
         {cut ? shown.slice(0, SHOWN_CHARS) : shown}
       </pre>

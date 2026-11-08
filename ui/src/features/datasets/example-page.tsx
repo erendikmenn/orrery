@@ -392,7 +392,7 @@ export function ExamplePage() {
         ) : null}
         {(example.attachments?.length ?? 0) > 0 ? (
           <section aria-label="Attachments" className="flex flex-col gap-1">
-            <h3 className="text-label font-medium text-muted">Attachments</h3>
+            <h2 className="text-label font-medium text-muted">Attachments</h2>
             <ul className="flex flex-col">
               {example.attachments?.map((attachment) => (
                 <AttachmentRow
