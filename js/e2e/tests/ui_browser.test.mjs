@@ -474,6 +474,19 @@ test("a filter the server refuses shows its reason in the panel", { skip }, asyn
   await closePage(page);
 });
 
+test("a project id that is not a UUID reads as not found, at the gutter", { skip }, async () => {
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  await page.goto(`${endpoint}/w/${first.id}/p/not-a-uuid/traces?errors=true`);
+  await page.getByText("Not found in this workspace").waitFor();
+  assert.equal(await loaded(page).textContent(), "");
+  const errorsOnly = await page.getByRole("button", { name: "Errors only" }).boundingBox();
+  const range = await page.locator("main label").filter({ hasText: "Range" }).boundingBox();
+  assert.equal(errorsOnly.x, range.x);
+  await shot(page, "project-not-found");
+  await closePage(page);
+});
+
 test("the theme changes, stays, and the fonts come from this origin", { skip }, async () => {
   const page = await openMain();
   await until(() => page.evaluate(() => document.fonts.check('13px "Inter"')), "Inter is loaded");

@@ -328,7 +328,7 @@ export function TracesPage() {
       </PageHeader>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 text-muted">
         {/* Always there: a live region only speaks when text changes inside it. */}
-        <output>
+        <output className="empty:-mr-3">
           {countKnown ? (
             <>
               <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
