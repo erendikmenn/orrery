@@ -200,9 +200,6 @@ function NothingHere({
   if (project.isPending) {
     return <StateView kind="loading" />;
   }
-  if (isNotFound(project.error)) {
-    return <StateView kind="error" error={project.error} onRetry={() => project.refetch()} />;
-  }
   if (isNarrowed(search)) {
     return (
       <StateView kind="empty" title="Nothing matches these filters">
@@ -318,11 +315,14 @@ export function TracesPage() {
   const activeFilters = panelFilterCount(search);
   const pagesLoaded = runs.data?.pages.length ?? 0;
   const hasRows = rows.length > 0;
-  // The run query answers an empty page for a project that does not exist: only this tells.
-  const listEmpty = !hasRows && !runs.isPending && !runs.isPlaceholderData && !runs.isError;
+  // The run query answers an empty page for an unknown project and refuses an id that is
+  // not a UUID, where getProject answers 404: only that read tells.
+  const projectRefused = refusedField?.startsWith("project_ids") === true;
+  const listEmpty =
+    !hasRows && !runs.isPending && !runs.isPlaceholderData && (!runs.isError || projectRefused);
   const project = useProject(workspaceId, projectId, listEmpty);
-  const countKnown =
-    hasRows || (runs.isSuccess && !project.isPending && !isNotFound(project.error));
+  const projectGone = isNotFound(project.error);
+  const countKnown = hasRows || (runs.isSuccess && !project.isPending && !projectGone);
 
   return (
     <>
@@ -409,7 +409,9 @@ export function TracesPage() {
             tableRef={tableElement}
           />
         </ReadAt>
-      ) : runs.isPending || runs.isPlaceholderData ? (
+      ) : projectGone ? (
+        <StateView kind="error" error={project.error} />
+      ) : runs.isPending || runs.isPlaceholderData || (projectRefused && project.isPending) ? (
         <StateView kind="loading" />
       ) : runs.isError ? (
         refusal && filtersShown ? null : (

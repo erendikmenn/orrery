@@ -332,6 +332,69 @@ describe("a project that does not exist", () => {
     expect(screen.queryByText(/loaded/)).toBeNull();
   });
 
+  it("says so for an id that is not a UUID, which the run query refuses", async () => {
+    renderApp(
+      TRACES,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "project_ids[0]: UUID parsing failed", {
+            details: { field: "project_ids[0]" },
+          }),
+        missing,
+      ),
+    );
+
+    expect(await screen.findByText("Not found in this workspace")).toBeDefined();
+    expect(screen.queryByText("The request was refused")).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("waits for the project rather than show a refusal it may replace", async () => {
+    renderApp(
+      TRACES,
+      routes(
+        () =>
+          new ApiFailure(400, "invalid_request", "project_ids[0]: UUID parsing failed", {
+            details: { field: "project_ids[0]" },
+          }),
+        { "GET /projects/{project_id}": () => new Promise<never>(() => {}) },
+      ),
+    );
+
+    expect(await screen.findByText("Loading ...")).toBeDefined();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  describe("once it has said so", () => {
+    beforeEach(() => useTheClock());
+    afterEach(() => vi.useRealTimers());
+
+    it("keeps saying so when a later read of the list fails", async () => {
+      let failing = false;
+      const { api } = renderApp(
+        TRACES,
+        routes(() => (failing ? new ApiFailure(500, "internal", "ch down") : page([])), missing),
+      );
+      await screen.findByText("Not found in this workspace");
+
+      failing = true;
+      const reads = queries(api).length;
+      // Past the 5 s a page counts as fresh, so the return of the connection reads again.
+      await act(() => vi.advanceTimersByTimeAsync(6000));
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(queries(api).length).toBeGreaterThan(reads);
+      expect(screen.getByText("Not found in this workspace")).toBeDefined();
+      expect(screen.queryByText("Something went wrong in orrery")).toBeNull();
+    });
+  });
+
   it("keeps the count when the project could not be read for another reason", async () => {
     renderApp(
       TRACES,
