@@ -527,12 +527,16 @@ describe("More", () => {
           }),
         {
           "GET /runs/{run_id}/attachments/{name}": () =>
-            new ApiFailure(404, "not_found", "no such attachment"),
+            new ApiFailure(404, "not_found", "no such attachment", {
+              headers: { "x-request-id": "req-attachment" },
+            }),
         },
       ),
     );
     const aside = await openMore();
     fireEvent.click(within(aside).getByRole("button", { name: "Download" }));
     expect(await within(aside).findByText("Not found in this workspace")).toBeTruthy();
+    expect(within(aside).getByText("no such attachment")).toBeTruthy();
+    expect(within(aside).getByText("req-attachment")).toBeTruthy();
   });
 });

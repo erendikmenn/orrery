@@ -2,7 +2,6 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
-import { describeError } from "../../api/errors.ts";
 import type { JsonLine } from "../../api/json-lossless.ts";
 import { Button } from "../../design/button.tsx";
 import { MISSING, formatBytes, formatDuration, formatTokens } from "../../design/format.ts";
@@ -16,6 +15,7 @@ import { FeedbackSection } from "./feedback-section.tsx";
 import { StepActions } from "./step-actions.tsx";
 import type { StepRow } from "./trace-model.ts";
 import { useFullPayload, useRun } from "./use-trace.ts";
+import { Refusal } from "./write-state.tsx";
 
 const SECTION_HEAD = "text-label font-medium text-muted";
 
@@ -218,16 +218,12 @@ function Download({ workspaceId, traceId, runId, name }: OwnerProps & { name: st
     }
   };
   return (
-    <span className="flex flex-col items-end">
+    <div className="flex min-w-0 flex-col items-end">
       <Button waiting={state.pending} onClick={() => void run()}>
         {state.pending ? "Downloading ..." : "Download"}
       </Button>
-      {state.error ? (
-        <span role="alert" className="font-medium text-accent">
-          {describeError(state.error).title}
-        </span>
-      ) : null}
-    </span>
+      {state.error ? <Refusal error={state.error} /> : null}
+    </div>
   );
 }
 
