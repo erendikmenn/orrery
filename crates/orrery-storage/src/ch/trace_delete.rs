@@ -34,6 +34,11 @@ struct AttachmentRow {
     blob_key: String,
 }
 
+/// The most ids one query parameter carries: the client posts each
+/// parameter as a form field and ClickHouse refuses a field over 128 KiB,
+/// about 3,300 UUIDs.
+const MAX_IDS_PER_QUERY: usize = 2_000;
+
 fn check_size(traces: &[TraceId]) -> Result<(), StorageError> {
     if traces.len() > MAX_TRACE_DELETE {
         return Err(StorageError::Invalid(
@@ -141,28 +146,28 @@ impl ClickHouseStorage {
         scope: &WorkspaceScope,
         run_ids: &[RunId],
     ) -> Result<Vec<RunId>, StorageError> {
-        if run_ids.is_empty() {
-            return Ok(Vec::new());
+        let ws = scope.workspace_id().as_uuid().to_string();
+        let mut found = BTreeSet::new();
+        for chunk in run_ids.chunks(MAX_IDS_PER_QUERY) {
+            let rows: Vec<String> = self
+                .client
+                .query_raw(
+                    "SELECT DISTINCT toString(assumeNotNull(source_run_id)) FROM feedback_v2 \
+                     WHERE workspace_id = {ws:UUID} AND run_id IN {runs:Array(UUID)} \
+                       AND source_run_id IS NOT NULL",
+                )
+                .param("ws", ws.clone())
+                .param("runs", uuids(chunk.iter().map(RunId::as_uuid)))
+                .fetch_all()
+                .await
+                .map_err(|e| classify(&e))?;
+            found.extend(
+                rows.iter()
+                    .filter_map(|text| text.parse().ok())
+                    .map(RunId::from_uuid),
+            );
         }
-        let found: Vec<String> = self
-            .client
-            .query_raw(
-                "SELECT DISTINCT toString(assumeNotNull(source_run_id)) FROM feedback_v2 \
-                 WHERE workspace_id = {ws:UUID} AND run_id IN {runs:Array(UUID)} \
-                   AND source_run_id IS NOT NULL",
-            )
-            .param("ws", scope.workspace_id().as_uuid().to_string())
-            .param("runs", uuids(run_ids.iter().map(RunId::as_uuid)))
-            .fetch_all()
-            .await
-            .map_err(|e| classify(&e))?;
-        Ok(found
-            .iter()
-            .filter_map(|text| text.parse().ok())
-            .map(RunId::from_uuid)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect())
+        Ok(found.into_iter().collect())
     }
 
     pub(crate) async fn erase_workspace_rows(
@@ -208,15 +213,15 @@ impl ClickHouseStorage {
                     .map_err(|e| classify(&e))?;
             }
         }
-        if !run_ids.is_empty() {
+        for chunk in run_ids.chunks(MAX_IDS_PER_QUERY) {
             self.writes
                 .query_raw(
                     "ALTER TABLE feedback_v2 DELETE \
                      WHERE workspace_id = {ws:UUID} AND run_id IN {runs:Array(UUID)} \
                      SETTINGS mutations_sync = 1",
                 )
-                .param("ws", ws)
-                .param("runs", uuids(run_ids.iter().map(RunId::as_uuid)))
+                .param("ws", ws.clone())
+                .param("runs", uuids(chunk.iter().map(RunId::as_uuid)))
                 .execute()
                 .await
                 .map_err(|e| classify(&e))?;
