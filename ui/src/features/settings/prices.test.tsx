@@ -227,13 +227,56 @@ describe("the list of prices", () => {
     expect(seeded).toContain("-");
   });
 
+  it("shows the whole of a row's cut values in a dialog a keyboard can reach", async () => {
+    renderApp(
+      PAGE,
+      withPrices([
+        price({
+          model_pattern: "^a-long-pattern-that-does-not-fit-its-column$",
+          provider: "openai",
+          input_usd_per_million: 123456.123456789,
+          input_price_details: { cached: 0.075, audio: 10 },
+          output_price_details: { reasoning: 1.5 },
+          priority: 7,
+          valid_from: "2026-10-01T00:00:00.000000Z",
+        }),
+      ]),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "View ^a-long-pattern-that-does-not-fit-its-column$",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Model price" });
+    const text = dialog.textContent ?? "";
+    expect(text).toContain("^a-long-pattern-that-does-not-fit-its-column$");
+    expect(text).toContain("openai");
+    expect(text).toContain("$123456.123456789");
+    expect(text).toContain("cached $0.075");
+    expect(text).toContain("audio $10");
+    expect(text).toContain("reasoning $1.5");
+    expect(text).toContain("7");
+    expect(text).toContain("2026-10-01");
+    expect(text).toContain("this workspace");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("puts the whole of a cut price in its cell's tooltip", async () => {
+    renderApp(PAGE, withPrices([price({ input_usd_per_million: 123456.123456789 })]));
+    await screen.findByRole("table", { name: "Model prices" });
+    expect(screen.getByText("$123456.123456789").closest("[title]")?.getAttribute("title")).toBe(
+      "$123456.123456789",
+    );
+  });
+
   it("holds a table wide enough for its tracks, which scrolls by itself", async () => {
     renderApp(PAGE, withPrices([price()]));
     const table = await screen.findByRole("table", { name: "Model prices" });
-    expect(table.getAttribute("style") ?? "").toContain("min-width: 1120px");
+    expect(table.getAttribute("style") ?? "").toContain("min-width: 1202px");
     expect(
-      gridFloor("minmax(200px, 2fr) 110px 90px 90px minmax(130px, 1fr) 70px 100px 120px 90px"),
-    ).toBe(1120);
+      gridFloor("minmax(200px, 2fr) 110px 90px 90px minmax(130px, 1fr) 70px 100px 120px 90px 70px"),
+    ).toBe(1202);
   });
 
   it("pages by cursor when the reader scrolls, and keeps the order given", async () => {

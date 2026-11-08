@@ -1,11 +1,12 @@
 import { useParams } from "@tanstack/react-router";
-import { useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button } from "../../design/button.tsx";
 import { DataTable, type DataColumn } from "../../design/data-table.tsx";
+import { Dialog } from "../../design/dialog.tsx";
 import { MISSING } from "../../design/format.ts";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
@@ -16,8 +17,8 @@ import { loadedCount, useCursorList } from "./use-cursor-list.ts";
 type ModelPrice = components["schemas"]["ModelPrice"];
 
 // A table's minimum width is its tracks, the 12 px gaps and 24 px of row padding.
-const GRID = "minmax(200px, 2fr) 110px 90px 90px minmax(130px, 1fr) 70px 100px 120px 90px";
-const MIN_WIDTH = 1120;
+const GRID = "minmax(200px, 2fr) 110px 90px 90px minmax(130px, 1fr) 70px 100px 120px 90px 70px";
+const MIN_WIDTH = 1202;
 
 /**
  * USD per million, exact to nine decimal places. Written out rather than left to String,
@@ -51,7 +52,15 @@ function validFrom(value: string | null | undefined) {
   );
 }
 
-function priceColumns(now: number): DataColumn<ModelPrice>[] {
+function priceCell(value: string) {
+  return (
+    <span title={value}>
+      <MonoValue>{value}</MonoValue>
+    </span>
+  );
+}
+
+function priceColumns(now: number, onView: (item: ModelPrice) => void): DataColumn<ModelPrice>[] {
   return [
     {
       id: "pattern",
@@ -78,13 +87,13 @@ function priceColumns(now: number): DataColumn<ModelPrice>[] {
       id: "input",
       header: "Input / M",
       align: "right",
-      cell: (item) => <MonoValue>{formatPerMillion(item.input_usd_per_million)}</MonoValue>,
+      cell: (item) => priceCell(formatPerMillion(item.input_usd_per_million)),
     },
     {
       id: "output",
       header: "Output / M",
       align: "right",
-      cell: (item) => <MonoValue>{formatPerMillion(item.output_usd_per_million)}</MonoValue>,
+      cell: (item) => priceCell(formatPerMillion(item.output_usd_per_million)),
     },
     {
       id: "details",
@@ -113,7 +122,88 @@ function priceColumns(now: number): DataColumn<ModelPrice>[] {
       header: "Added",
       cell: (item) => <TimeAgo value={item.created_at} now={now} />,
     },
+    {
+      id: "view",
+      header: "Details",
+      cell: (item) => (
+        <Button onClick={() => onView(item)} aria-label={`View ${item.model_pattern}`}>
+          View
+        </Button>
+      ),
+    },
   ];
+}
+
+function Detail({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-label text-muted">{label}</dt>
+      <dd className="wrap-anywhere">{children}</dd>
+    </div>
+  );
+}
+
+function detailLines(details: ModelPrice["input_price_details"]) {
+  const entries = Object.entries(details);
+  return entries.length === 0 ? (
+    <span>{MISSING}</span>
+  ) : (
+    <ul>
+      {entries.map(([name, price]) => (
+        <li key={name}>
+          <MonoValue>{`${name} ${formatPerMillion(price)}`}</MonoValue>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Everything of a row, whose cells are cut to one line. A row opens nothing else, and a tooltip
+ * reaches neither keyboards nor touch. docs/ui.md section 7.8.
+ */
+function PriceDetailsDialog({
+  item,
+  now,
+  onClose,
+}: {
+  item: ModelPrice;
+  now: number;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog title="Model price" onClose={onClose}>
+      <dl className="flex flex-col gap-2">
+        <Detail label="Model pattern">
+          <MonoValue>{item.model_pattern}</MonoValue>
+        </Detail>
+        <Detail label="Provider">
+          {item.provider === null ? "every" : <MonoValue>{item.provider}</MonoValue>}
+        </Detail>
+        <Detail label="Input / M">
+          <MonoValue>{formatPerMillion(item.input_usd_per_million)}</MonoValue>
+        </Detail>
+        <Detail label="Output / M">
+          <MonoValue>{formatPerMillion(item.output_usd_per_million)}</MonoValue>
+        </Detail>
+        <Detail label="Input token types">{detailLines(item.input_price_details)}</Detail>
+        <Detail label="Output token types">{detailLines(item.output_price_details)}</Detail>
+        <Detail label="Priority">
+          <MonoValue>{item.priority}</MonoValue>
+        </Detail>
+        <Detail label="Valid from">{validFrom(item.valid_from)}</Detail>
+        <Detail label="Source">{sourceOf(item)}</Detail>
+        <Detail label="Added">
+          <TimeAgo value={item.created_at} now={now} />
+        </Detail>
+      </dl>
+      <div className="mt-4 flex justify-end">
+        <Button strong onClick={onClose}>
+          Close
+        </Button>
+      </div>
+    </Dialog>
+  );
 }
 
 const getRowId = (item: ModelPrice) => item.id;
@@ -121,6 +211,7 @@ const getRowId = (item: ModelPrice) => item.id;
 function PricesScreen({ workspaceId }: { workspaceId: string }) {
   const [adding, setAdding] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<ModelPrice | null>(null);
   const newButton = useRef<HTMLButtonElement>(null);
 
   const { list, rows, readAt, refresh, listKey } = useCursorList<ModelPrice>({
@@ -132,7 +223,7 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
       }),
   });
 
-  const columns = useMemo(() => priceColumns(readAt), [readAt]);
+  const columns = useMemo(() => priceColumns(readAt, setViewing), [readAt]);
   const hasRows = rows.length > 0;
   const count = list.data ? loadedCount(rows.length, "price", list.hasNextPage) : null;
 
@@ -181,6 +272,9 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
           </StateView>
         )}
       </div>
+      {viewing ? (
+        <PriceDetailsDialog item={viewing} now={readAt} onClose={() => setViewing(null)} />
+      ) : null}
       {adding ? (
         <PriceDialog
           workspaceId={workspaceId}

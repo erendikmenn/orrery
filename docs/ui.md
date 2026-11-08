@@ -917,6 +917,8 @@ A 409 means the workspace has its 500 rows. The list pages by cursor, newest fir
 server gives it, and a price with a global scope reads `global`, with its `source`. The form
 takes the token-type breakdown as rows of name and price, a valid-from date (the start of
 that day in UTC), and a priority, which sends the contract's default of 0 when left empty.
+A row's cells are cut to one line and it opens nothing else, so each has a View button: a
+read-only dialog with the whole pattern, provider, prices and token types.
 
 **Jobs.** `listJobs` (`kind`, `status`, `rule_id`, `experiment_id`), `getJob`,
 `retryJob`, `cancelJob`.
