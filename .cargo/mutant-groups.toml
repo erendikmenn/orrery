@@ -116,6 +116,11 @@ files = [
 files = ["crates/orrery-llm/src/policy.rs"]
 mutation_score = 100.0
 
+# Two mutants of this group stay timeouts, not kills: "replace || with &&" and
+# "replace >= with <" in lease's loop-ending condition (lease.rs:245) never let a
+# lease return when it found nothing, so every test that expects an empty lease
+# spins until cargo-mutants stops it. They are real hangs, not equivalent mutants,
+# so they are kept out of exclude_re and counted in the denominator.
 [[group]]
 id = "queue"
 name = "Queue"
