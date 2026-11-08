@@ -1175,6 +1175,23 @@ test("each button of a credential's row is a target of at least 44 px", { skip }
   await remove();
 });
 
+test("a hovered button in a hovered row shows that it is the one", { skip }, async () => {
+  const name = `hover-${suffix}`;
+  const remove = await storedCredential(name);
+  const page = await openPage(endpoint);
+  await page.goto(credentialsPage());
+  const edit = page.getByRole("button", { name: `Edit ${name}` });
+  const colour = () => edit.evaluate((button) => getComputedStyle(button).color);
+  await page.getByRole("button", { name: `Test ${name}` }).hover();
+  const atRest = await colour();
+
+  await edit.hover();
+
+  assert.notEqual(await colour(), atRest, "the hovered button looks like its neighbours");
+  await closePage(page);
+  await remove();
+});
+
 test("without a master key, saving a credential says an operator must act", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);

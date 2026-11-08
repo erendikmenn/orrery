@@ -5,13 +5,16 @@ type ButtonProps = ComponentProps<"button"> & {
   strong?: boolean;
 };
 
-/** A control labelled with a word: at least 44 px each way, no fill until hovered or pressed. */
+/**
+ * A control labelled with a word: at least 44 px each way, no fill until hovered or pressed.
+ * Hovered, its text turns ink too: inside a hovered row the fill alone is the row's own.
+ */
 export function Button({ strong = false, className = "", ...props }: ButtonProps) {
   return (
     <button
       type="button"
       {...props}
-      className={`min-h-11 min-w-11 rounded-md px-2.5 text-left font-medium hover:bg-hover ${strong ? "text-ink" : "text-muted"} ${className}`}
+      className={`min-h-11 min-w-11 rounded-md px-2.5 text-left font-medium hover:bg-hover hover:text-ink ${strong ? "text-ink" : "text-muted"} ${className}`}
     />
   );
 }
