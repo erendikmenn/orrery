@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type RefObject, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useEffect, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -138,6 +138,14 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
   const [keyProblem, setKeyProblem] = useState<string | null>(null);
   const nextRowId = useRef(Object.keys(credential?.extra_headers ?? {}).length);
   const addHeaderButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+
+  // After a read, what held focus is gone. A new form gets this from the dialog.
+  useEffect(() => {
+    if (baseline !== null) {
+      nameInput.current?.focus();
+    }
+  }, [baseline]);
 
   const updateRow = (rowId: number, change: Partial<HeaderRow>) =>
     setRows((current) => current.map((row) => (row.rowId === rowId ? { ...row, ...change } : row)));
@@ -183,6 +191,7 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
   return (
     <form onSubmit={handle} className="flex flex-col gap-3">
       <TextField
+        ref={nameInput}
         label="Name"
         required
         autoComplete="off"
@@ -396,14 +405,15 @@ export function CredentialDialog({ workspaceId, credentialId, onClose, onSaved }
     >
       {credentialId !== null && read.isPending ? <StateView kind="loading" /> : null}
       {credentialId !== null && read.isError && read.data === undefined ? (
-        <>
-          <div className="-mx-5">
-            <StateView kind="error" error={read.error} onRetry={() => void read.refetch()} />
-          </div>
-          <div className="flex justify-end">
-            <Button onClick={onClose}>Close</Button>
-          </div>
-        </>
+        <div className="-mx-5">
+          <StateView kind="error" error={read.error} onRetry={() => void read.refetch()} />
+        </div>
+      ) : null}
+      {/* While the read runs too: a touch screen has no Escape, and the page is inert. */}
+      {credentialId !== null && credential === null ? (
+        <div className="flex justify-end">
+          <Button onClick={onClose}>Close</Button>
+        </div>
       ) : null}
       {credentialId === null || credential !== null ? (
         <CredentialForm

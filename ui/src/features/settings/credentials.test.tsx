@@ -791,6 +791,49 @@ describe("editing a credential", () => {
     expect(api.requestsTo("PATCH /provider-credentials/{credential_id}")).toHaveLength(0);
   });
 
+  it("can be closed while the read is on its way, as a touch screen has no Escape", async () => {
+    let release: (value: Credential) => void = () => {};
+    renderApp(
+      PAGE,
+      withItems([stored], {
+        "GET /provider-credentials/{credential_id}": () =>
+          new Promise<Credential>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit openrouter" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit credential" });
+    await within(dialog).findByText("Loading ...");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    release(stored);
+  });
+
+  it("gives Close's focus to the first field once the read has arrived", async () => {
+    let release: (value: Credential) => void = () => {};
+    renderApp(
+      PAGE,
+      withItems([stored], {
+        "GET /provider-credentials/{credential_id}": () =>
+          new Promise<Credential>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit openrouter" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit credential" });
+    within(dialog).getByRole("button", { name: "Close" }).focus();
+
+    release(stored);
+
+    const name = await within(dialog).findByLabelText("Name");
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+  });
+
   it("leaves the Edit button in place while it edits, for focus to come back to", async () => {
     renderApp(
       PAGE,
