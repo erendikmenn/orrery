@@ -31,6 +31,11 @@ function refusedField(error: unknown): FieldName | null {
     : null;
 }
 
+/** Says a write is on its way. Always there: a live region only speaks when its text changes. */
+function Sending({ pending }: { pending: boolean }) {
+  return <output className="self-center text-muted">{pending ? "Sending ..." : null}</output>;
+}
+
 /** What a refused field says, with the response's request id when there was a response. */
 function FieldRefusal({ id, error, message }: { id: string; error: unknown; message: string }) {
   const requestId = error instanceof ApiError ? error.requestId : null;
@@ -73,6 +78,7 @@ function ProjectForm({
   const form = useRef<HTMLFormElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const descriptionInput = useRef<HTMLInputElement>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
   const baseId = useId();
   const [blank, setBlank] = useState(false);
 
@@ -102,6 +108,12 @@ function ProjectForm({
     }
     setBlank(false);
     onSubmit({ name, description });
+  };
+
+  // Try again goes away once pressed, so the keyboard's place moves to what stays.
+  const retry = () => {
+    submitButton.current?.focus();
+    send();
   };
 
   const nameRefusal = blank
@@ -158,12 +170,13 @@ function ProjectForm({
           ) : null}
         </div>
       </div>
-      {error && field === null ? <StateView kind="error" error={error} onRetry={send} /> : null}
+      {error && field === null ? <StateView kind="error" error={error} onRetry={retry} /> : null}
       <div className="flex flex-wrap gap-2">
-        <Button strong type="submit" disabled={pending}>
+        <Button ref={submitButton} strong type="submit" waiting={pending}>
           {submitLabel}
         </Button>
         <Button onClick={onCancel}>Cancel</Button>
+        <Sending pending={pending} />
       </div>
     </form>
   );
@@ -288,6 +301,7 @@ export function DeletePanel({
 }) {
   const queryClient = useQueryClient();
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
   const baseId = useId();
   const remove = useMutation({
     mutationFn: () =>
@@ -316,15 +330,28 @@ export function DeletePanel({
         feedback are not deleted: they stay readable by run and trace id, outside every project.
       </p>
       {remove.error ? (
-        <StateView kind="error" error={remove.error} onRetry={() => remove.mutate()} />
+        <StateView
+          kind="error"
+          error={remove.error}
+          onRetry={() => {
+            deleteButton.current?.focus();
+            remove.mutate();
+          }}
+        />
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button strong disabled={remove.isPending} onClick={() => remove.mutate()}>
+        <Button
+          ref={deleteButton}
+          strong
+          waiting={remove.isPending}
+          onClick={() => remove.mutate()}
+        >
           Delete project
         </Button>
         <Button ref={cancelButton} onClick={onCancel}>
           Cancel
         </Button>
+        <Sending pending={remove.isPending} />
       </div>
     </section>
   );

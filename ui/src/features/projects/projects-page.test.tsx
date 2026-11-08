@@ -758,6 +758,147 @@ describe("deleting", () => {
   });
 });
 
+describe("a write on its way", () => {
+  /** A write that answers when the test says so. */
+  const held = <Answer,>() => {
+    let release: (value: Answer | ApiFailure) => void = () => {};
+    return {
+      reply: () =>
+        new Promise<Answer | ApiFailure>((resolve) => {
+          release = resolve;
+        }),
+      answer: (value: Answer | ApiFailure) => act(async () => release(value)),
+    };
+  };
+  const broke = () => new ApiFailure(500, "internal", "broke");
+  const waiting = (control: HTMLElement) =>
+    waitFor(() => expect(control.getAttribute("aria-disabled")).toBe("true"));
+
+  const openCreate = async () => {
+    await table();
+    fireEvent.click(newProject());
+    type(nameField(), "new one");
+    return button("Create project");
+  };
+  const openDelete = async () => {
+    const row = await rowOf("doomed");
+    fireEvent.click(within(row).getByRole("button", { name: "Delete doomed" }));
+    return button("Delete project");
+  };
+
+  it("keeps the focus on Create project, says it is sending, and stays after a failure", async () => {
+    const post = held<components["schemas"]["Project"]>();
+    renderApp(
+      PROJECTS,
+      routes(() => page([project()]), { "POST /projects": post.reply }),
+    );
+    const create = await openCreate();
+    create.focus();
+
+    fireEvent.click(create);
+
+    await waiting(create);
+    expect(create.hasAttribute("disabled")).toBe(false);
+    expect(document.activeElement).toBe(create);
+    expect(screen.getByText("Sending ...")).toBeDefined();
+
+    await post.answer(broke());
+
+    await screen.findByText("Something went wrong in orrery");
+    expect(document.activeElement).toBe(create);
+    expect(create.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryByText("Sending ...")).toBeNull();
+  });
+
+  it("hands Try again's focus to Create project, also when the retry fails", async () => {
+    const post = held<components["schemas"]["Project"]>();
+    renderApp(
+      PROJECTS,
+      routes(() => page([project()]), { "POST /projects": post.reply }),
+    );
+    const create = await openCreate();
+    fireEvent.click(create);
+    await waiting(create);
+    await post.answer(broke());
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waiting(create);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(document.activeElement).toBe(create);
+
+    await post.answer(broke());
+
+    await screen.findByRole("button", { name: "Try again" });
+    expect(document.activeElement).toBe(create);
+  });
+
+  it("sends a form once however often it is pressed", async () => {
+    const post = held<components["schemas"]["Project"]>();
+    const { api } = renderApp(
+      PROJECTS,
+      routes(() => page([project()]), { "POST /projects": post.reply }),
+    );
+    const create = await openCreate();
+
+    fireEvent.click(create);
+    await waiting(create);
+    fireEvent.click(create);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(api.requestsTo("POST /projects")).toHaveLength(1);
+  });
+
+  it("keeps the focus on Delete project, and takes it there from Try again", async () => {
+    const remove = held<undefined>();
+    renderApp(
+      PROJECTS,
+      routes(() => page([project(PROJECT_ID, "doomed")]), {
+        "DELETE /projects/{project_id}": remove.reply,
+      }),
+    );
+    const doit = await openDelete();
+    doit.focus();
+
+    fireEvent.click(doit);
+
+    await waiting(doit);
+    expect(doit.hasAttribute("disabled")).toBe(false);
+    expect(document.activeElement).toBe(doit);
+    expect(screen.getByText("Sending ...")).toBeDefined();
+
+    await remove.answer(broke());
+    expect(document.activeElement).toBe(doit);
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waiting(doit);
+    expect(document.activeElement).toBe(doit);
+  });
+
+  it("deletes once however often it is pressed", async () => {
+    const remove = held<undefined>();
+    const { api } = renderApp(
+      PROJECTS,
+      routes(() => page([project(PROJECT_ID, "doomed")]), {
+        "DELETE /projects/{project_id}": remove.reply,
+      }),
+    );
+    const doit = await openDelete();
+
+    fireEvent.click(doit);
+    await waiting(doit);
+    fireEvent.click(doit);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(api.requestsTo("DELETE /projects/{project_id}")).toHaveLength(1);
+  });
+});
+
 describe("a change of workspace", () => {
   it("closes the panel and keeps nothing of the old workspace on screen", async () => {
     let answerOther: (value: ProjectPage) => void = () => {};

@@ -253,6 +253,9 @@ particular.
 - A control that goes away once pressed hands focus to a control that stays, and a
   form that applies keeps focus where it was. Traces: Clear filters and Show 30 days
   go to the Filters button, Refresh to the table.
+- A control that waits for a write is `aria-disabled`, never `disabled`, which would
+  drop its focus to the body. It looks idle, ignores a press, and a live region beside
+  it says "Sending ...". Projects: Try again hands focus to the form's submit button.
 - The step tree is a `treegrid`: Up and Down move, Left and Right collapse and
   expand, Enter selects. A selected step also updates the URL.
 - Status is always a word, never colour alone.

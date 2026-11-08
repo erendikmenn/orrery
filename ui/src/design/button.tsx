@@ -3,15 +3,34 @@ import type { ComponentProps } from "react";
 type ButtonProps = ComponentProps<"button"> & {
   /** The main action of its place, in ink instead of muted. */
   strong?: boolean;
+  /**
+   * What it does is already under way, or cannot be pressed until something is. Not
+   * `disabled`: that would drop the focus of whoever pressed it to the body.
+   */
+  waiting?: boolean;
 };
 
 /** A control labelled with a word: 44 px tall, no fill until hovered or pressed. */
-export function Button({ strong = false, className = "", ...props }: ButtonProps) {
+export function Button({
+  strong = false,
+  waiting = false,
+  className = "",
+  onClick,
+  ...props
+}: ButtonProps) {
   return (
     <button
       type="button"
       {...props}
-      className={`min-h-11 rounded-md px-2.5 text-left font-medium hover:bg-hover ${strong ? "text-ink" : "text-muted"} ${className}`}
+      aria-disabled={waiting ? true : undefined}
+      onClick={(event) => {
+        if (waiting) {
+          event.preventDefault();
+        } else {
+          onClick?.(event);
+        }
+      }}
+      className={`min-h-11 rounded-md px-2.5 text-left font-medium not-aria-disabled:hover:bg-hover aria-disabled:cursor-default aria-disabled:text-muted ${strong ? "text-ink" : "text-muted"} ${className}`}
     />
   );
 }
