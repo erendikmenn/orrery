@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { describeError } from "../../api/errors.ts";
@@ -12,6 +12,7 @@ import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { type DatasetVersion, afterTagWrite, useVersions } from "./queries.ts";
 import type { DatasetSearch } from "./search.ts";
+import { UnderLabel } from "./under-label.tsx";
 
 const GRID = "100px 110px minmax(160px, 1fr)";
 const MIN_WIDTH = 400;
@@ -27,18 +28,6 @@ type VersionsPanelProps = {
   now: number;
   onReadAsOf: (asOf: string) => void;
 };
-
-/** Lines a button up with the fields beside it, whichever of them shows an error below. */
-function UnderLabel({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span aria-hidden="true" className="invisible text-label">
-        Label
-      </span>
-      {children}
-    </div>
-  );
-}
 
 function TagForm({
   workspaceId,

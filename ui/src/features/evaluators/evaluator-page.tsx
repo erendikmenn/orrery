@@ -14,6 +14,7 @@ import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { Fact } from "../datasets/fact.tsx";
 import { LiveNote } from "../datasets/live-note.tsx";
+import { UnderLabel } from "../datasets/under-label.tsx";
 import { DefinitionView } from "./definition-view.tsx";
 import { type Draft, draftFromEvaluator } from "./draft.ts";
 import { EvaluatorForm } from "./evaluator-form.tsx";
@@ -218,39 +219,45 @@ function RevisionNav({
   return (
     <section aria-label="Revisions" className="flex flex-col gap-2">
       <h2 className="text-label font-medium text-muted">Revisions</h2>
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-        <output className="text-muted">
-          Reading revision <MonoValue>{reading}</MonoValue> of <MonoValue>{latest}</MonoValue>
-          {reading === latest ? ", the current one" : ", read-only"}
-        </output>
-        {reading > 1 ? (
-          <Link ref={olderLink} {...link(reading - 1)}>
-            Older
-          </Link>
-        ) : null}
-        {reading < latest ? (
-          <Link ref={newerLink} {...link(reading + 1)}>
-            Newer
-          </Link>
-        ) : null}
-        {reading < latest ? <Link {...link(latest)}>Current</Link> : null}
-        {latest > 1 ? (
-          <form onSubmit={goTo} noValidate className="flex items-end gap-2">
+      <output className="block text-muted">
+        Reading revision <MonoValue>{reading}</MonoValue> of <MonoValue>{latest}</MonoValue>
+        {reading === latest ? ", the current one" : ", read-only"}
+      </output>
+      {latest > 1 ? (
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+          <UnderLabel>
+            <div className="flex flex-wrap gap-x-4">
+              {reading > 1 ? (
+                <Link ref={olderLink} {...link(reading - 1)}>
+                  Older
+                </Link>
+              ) : null}
+              {reading < latest ? (
+                <Link ref={newerLink} {...link(reading + 1)}>
+                  Newer
+                </Link>
+              ) : null}
+              {reading < latest ? <Link {...link(latest)}>Current</Link> : null}
+            </div>
+          </UnderLabel>
+          <form onSubmit={goTo} noValidate className="flex items-start gap-2">
             <TextField
               label="Revision"
               name="revision"
               inputMode="numeric"
               autoComplete="off"
               mono
-              className="w-24"
+              className="w-40"
               value={text}
               onChange={(event) => setText(event.target.value)}
               error={refused ? `Enter a number from 1 to ${latest}.` : null}
             />
-            <Button type="submit">Read</Button>
+            <UnderLabel>
+              <Button type="submit">Read</Button>
+            </UnderLabel>
           </form>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
     </section>
   );
 }

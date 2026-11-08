@@ -332,6 +332,13 @@ describe("reading earlier revisions", () => {
     await waitFor(() => expect(router.state.location.search).toMatchObject({ revision: 1 }));
   });
 
+  it("keeps Read beside the field, whether or not the field shows an error", async () => {
+    renderApp(PAGE, routes());
+    const read = await screen.findByRole("button", { name: "Read" });
+    expect(read.closest("form")?.classList.contains("items-start")).toBe(true);
+    expect(read.previousElementSibling?.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("forgets a refused number when the page moves to another revision by link", async () => {
     renderApp(
       `${PAGE}?revision=2`,
