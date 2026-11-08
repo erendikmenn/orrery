@@ -190,6 +190,8 @@ function JudgeFields({
       judge.messages.map((row) => (row.rowId === rowId ? { ...row, ...change } : row)),
     );
 
+  const addMessage = useRef<HTMLButtonElement>(null);
+
   const schemaError =
     clientErrors[SCHEMA_FIELD] ??
     (error instanceof ApiError && error.field !== null && underSchema(error.field)
@@ -224,12 +226,14 @@ function JudgeFields({
               </label>
               {judge.messages.length > 1 ? (
                 <Button
-                  onClick={() =>
+                  onClick={() => {
+                    // This button goes away with its row: section 2.6 of docs/ui.md.
+                    addMessage.current?.focus();
                     set(
                       "messages",
                       judge.messages.filter((other) => other.rowId !== row.rowId),
-                    )
-                  }
+                    );
+                  }}
                 >
                   Remove message {index + 1}
                 </Button>
@@ -251,6 +255,7 @@ function JudgeFields({
         ) : null}
         <div>
           <Button
+            ref={addMessage}
             strong
             className="-ml-2.5"
             onClick={() => set("messages", [...judge.messages, newMessage()])}

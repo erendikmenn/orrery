@@ -151,6 +151,20 @@ describe("the new evaluator form", () => {
     ]);
   });
 
+  it("hands focus to Add message when a message is removed", async () => {
+    renderApp(PAGE, routes());
+    await form();
+    fireEvent.click(screen.getByRole("button", { name: "Add message" }));
+    const remove = screen.getByRole("button", { name: "Remove message 2" });
+    remove.focus();
+    fireEvent.click(remove);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Remove message 2" })).toBeNull(),
+    );
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add message" }));
+  });
+
   it("marks the message the server refused, by its details.field", async () => {
     renderApp(
       PAGE,

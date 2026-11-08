@@ -402,6 +402,51 @@ describe("the test action", () => {
     expect(within(dialog).queryByRole("button", { name: "Clear filters" })).toBeNull();
   });
 
+  it("hands focus to the first new run when Load more goes away with the last page", async () => {
+    const second = run({ id: "00000000-0000-4000-8000-0000000000f3", name: "next page" });
+    renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": ({ body }) =>
+          (body as { cursor: string | null }).cursor === null
+            ? { items: [aRun], next_cursor: "page-2" }
+            : { items: [second], next_cursor: null },
+      }),
+    );
+    const dialog = await openTest();
+    const more = await within(dialog).findByRole("button", { name: "Load more" });
+    more.focus();
+    fireEvent.click(more);
+
+    const radio = await within(dialog).findByRole("radio", { name: /next page/ });
+    expect(within(dialog).queryByRole("button", { name: "Load more" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(radio));
+  });
+
+  it("keeps focus on Load more while there are more pages", async () => {
+    const second = run({ id: "00000000-0000-4000-8000-0000000000f3", name: "next page" });
+    renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": ({ body }) =>
+          (body as { cursor: string | null }).cursor === null
+            ? { items: [aRun], next_cursor: "page-2" }
+            : { items: [second], next_cursor: "page-3" },
+      }),
+    );
+    const dialog = await openTest();
+    const more = await within(dialog).findByRole("button", { name: "Load more" });
+    more.focus();
+    fireEvent.click(more);
+
+    await within(dialog).findByRole("radio", { name: /next page/ });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole("button", { name: "Load more" }),
+      ),
+    );
+  });
+
   it("says when the runs could not be read", async () => {
     renderApp(
       PAGE,

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { type RefObject, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { describeError } from "../../api/errors.ts";
@@ -242,6 +242,22 @@ function RunPicker({
     // The button goes away with the empty state: section 2.6 of docs/ui.md.
     searchField.current?.focus();
   };
+  const listElement = useRef<HTMLDivElement>(null);
+  const loadingFrom = useRef<number | null>(null);
+
+  // Load more goes away with the last page: the first run it brought takes focus.
+  useEffect(() => {
+    const from = loadingFrom.current;
+    if (from === null || query.isFetchingNextPage) {
+      return;
+    }
+    loadingFrom.current = null;
+    if (!query.hasNextPage) {
+      const radios = listElement.current?.querySelectorAll<HTMLElement>('input[type="radio"]');
+      radios?.[Math.min(from, radios.length - 1)]?.focus();
+    }
+  }, [query.hasNextPage, query.isFetchingNextPage]);
+
   // Without a current project there is nothing to list; a failed list only costs the choice.
   const projectFailure =
     projectId === undefined && current.isError
@@ -310,7 +326,7 @@ function RunPicker({
           {query.isError ? (
             <StaleNote error={query.error} onRetry={() => void query.refetch()} />
           ) : null}
-          <div className="max-h-64 overflow-y-auto">
+          <div ref={listElement} className="max-h-64 overflow-y-auto">
             {rows.map((run) => (
               <label
                 key={run.id}
@@ -335,7 +351,12 @@ function RunPicker({
             <div>
               <Button
                 aria-disabled={query.isFetchingNextPage}
-                onClick={() => !query.isFetchingNextPage && void query.fetchNextPage()}
+                onClick={() => {
+                  if (!query.isFetchingNextPage) {
+                    loadingFrom.current = rows.length;
+                    void query.fetchNextPage();
+                  }
+                }}
                 className="-ml-2.5"
               >
                 {query.isFetchingNextPage ? "Loading ..." : "Load more"}

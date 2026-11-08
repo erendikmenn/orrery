@@ -351,6 +351,44 @@ describe("reading earlier revisions", () => {
     expect(screen.queryByText("Enter a number from 1 to 3.")).toBeNull();
   });
 
+  it.each([
+    ["Older", "revision=2", "Newer"],
+    ["Newer", "revision=2", "Older"],
+    ["Current", "revision=2", "Older"],
+  ])("hands focus on when %s goes away with the end it reached", async (name, from, stays) => {
+    renderApp(
+      `${PAGE}?${from}`,
+      routes({
+        "GET /evaluators/{evaluator_id}/revisions/{revision}": ({ path }) =>
+          revision({ revision: Number(path.split("/").at(-1)) }),
+      }),
+    );
+    const link = await screen.findByRole("link", { name });
+    link.focus();
+    fireEvent.click(link);
+
+    await waitFor(() => expect(screen.queryByRole("link", { name })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("link", { name: stays })),
+    );
+  });
+
+  it("leaves focus on a link that stays", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators/{evaluator_id}/revisions/{revision}": ({ path }) =>
+          revision({ revision: Number(path.split("/").at(-1)) }),
+      }),
+    );
+    const older = await screen.findByRole("link", { name: "Older" });
+    older.focus();
+    fireEvent.click(older);
+
+    await screen.findByRole("link", { name: "Current" });
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Older" }));
+  });
+
   it("says an unknown revision is not found, and offers the current one", async () => {
     renderApp(
       `${PAGE}?revision=2`,

@@ -176,12 +176,30 @@ function RevisionNav({
     setText(String(reading));
     setRefused(false);
   }
+  const olderLink = useRef<HTMLAnchorElement>(null);
+  const newerLink = useRef<HTMLAnchorElement>(null);
+  const followed = useRef(false);
   const link = (revision: number) => ({
     to: "/w/$workspaceId/evaluators/$evaluatorId" as const,
     params: { workspaceId, evaluatorId },
     search: revision === latest ? {} : { revision },
     className: STANDALONE_LINK,
+    onClick: () => {
+      followed.current = true;
+    },
   });
+
+  // At either end the link just followed goes away: the one that stays takes focus.
+  useEffect(() => {
+    if (!followed.current) {
+      return;
+    }
+    followed.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body || !active.isConnected) {
+      (reading > 1 ? olderLink : newerLink).current?.focus();
+    }
+  }, [reading]);
 
   const goTo = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -205,8 +223,16 @@ function RevisionNav({
           Reading revision <MonoValue>{reading}</MonoValue> of <MonoValue>{latest}</MonoValue>
           {reading === latest ? ", the current one" : ", read-only"}
         </output>
-        {reading > 1 ? <Link {...link(reading - 1)}>Older</Link> : null}
-        {reading < latest ? <Link {...link(reading + 1)}>Newer</Link> : null}
+        {reading > 1 ? (
+          <Link ref={olderLink} {...link(reading - 1)}>
+            Older
+          </Link>
+        ) : null}
+        {reading < latest ? (
+          <Link ref={newerLink} {...link(reading + 1)}>
+            Newer
+          </Link>
+        ) : null}
         {reading < latest ? <Link {...link(latest)}>Current</Link> : null}
         {latest > 1 ? (
           <form onSubmit={goTo} noValidate className="flex items-end gap-2">
