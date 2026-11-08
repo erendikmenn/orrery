@@ -40,7 +40,7 @@ function TagForm({
   tagInput: RefObject<HTMLInputElement | null>;
 }) {
   const queryClient = useQueryClient();
-  const [reserved, setReserved] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
 
   const putTag = useMutation({
     mutationFn: (input: { tag: string; version: number }) =>
@@ -59,11 +59,15 @@ function TagForm({
     const element = event.currentTarget;
     const form = new FormData(element);
     const tag = String(form.get("tag")).trim();
-    if (tag === RESERVED_TAG) {
-      setReserved(true);
+    if (tag === "") {
+      setRefused("Give the tag a name.");
       return;
     }
-    setReserved(false);
+    if (tag === RESERVED_TAG) {
+      setRefused("The tag latest is reserved: it always follows the newest version.");
+      return;
+    }
+    setRefused(null);
     putTag.mutate(
       { tag, version: Number(form.get("version")) },
       {
@@ -93,11 +97,7 @@ function TagForm({
           ref={tagInput}
           required
           autoComplete="off"
-          error={
-            reserved
-              ? "The tag latest is reserved: it always follows the newest version."
-              : fieldError(error, "tag")
-          }
+          error={refused ?? fieldError(error, "tag")}
           className="flex-[1_1_160px]"
         />
         <TextField

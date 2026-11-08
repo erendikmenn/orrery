@@ -860,6 +860,27 @@ describe("the versions panel", () => {
     expect((within(panel).getByLabelText("Tag") as HTMLInputElement).value).toBe("typing");
   });
 
+  it("refuses a tag of only spaces without asking the server, and marks the field", async () => {
+    const { api } = renderApp(
+      DATASET,
+      routes(
+        () => page([example()], 3),
+        versionsRoutes({
+          "PUT /datasets/{dataset_id}/tags/{tag}": () => version(3),
+        }),
+      ),
+    );
+
+    const panel = await open();
+    const tag = await within(panel).findByLabelText("Tag");
+    fireEvent.change(tag, { target: { value: "   " } });
+    fireEvent.submit(within(panel).getByRole("form", { name: "Add tag" }));
+
+    expect(await within(panel).findByText("Give the tag a name.")).toBeTruthy();
+    expect(tag.getAttribute("aria-invalid")).toBe("true");
+    expect(api.requestsTo("PUT /datasets/{dataset_id}/tags/{tag}")).toHaveLength(0);
+  });
+
   it("refuses the reserved tag latest without asking the server", async () => {
     const { api } = renderApp(
       DATASET,
