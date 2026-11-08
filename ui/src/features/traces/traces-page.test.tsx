@@ -289,6 +289,62 @@ describe("the count", () => {
   });
 });
 
+describe("a project that does not exist", () => {
+  const missing = {
+    "GET /projects/{project_id}": () => new ApiFailure(404, "not_found", "project not found"),
+  } satisfies FakeRoutes;
+
+  it("shows only that it was not found, with no count beside it", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), missing),
+    );
+
+    expect(await screen.findByText("Not found in this workspace")).toBeDefined();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("says so in a link with filters, which have nothing to clear", async () => {
+    renderApp(
+      `${TRACES}?q=refund&errors=true`,
+      routes(() => page([]), missing),
+    );
+
+    expect(await screen.findByText("Not found in this workspace")).toBeDefined();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("gives no count before the project has answered", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => new Promise<never>(() => {}),
+      }),
+    );
+
+    await waitFor(() => expect(queries(api)).toHaveLength(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(screen.getByText("Loading ...")).toBeDefined();
+    expect(screen.queryByText(/loaded/)).toBeNull();
+  });
+
+  it("keeps the count when the project could not be read for another reason", async () => {
+    renderApp(
+      TRACES,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => new ApiFailure(500, "internal", "the read failed"),
+      }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("the read failed");
+    expect(screen.getByText(/loaded/).textContent).toBe("0 loaded");
+  });
+});
+
 describe("search and filters", () => {
   it("searches after typing stops, and keeps it in the URL", async () => {
     const { api, router } = renderApp(

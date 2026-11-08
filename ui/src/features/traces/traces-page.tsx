@@ -169,30 +169,40 @@ function SendTraces({ projectName }: { projectName: string }) {
   );
 }
 
-function NothingHere({
-  search,
-  workspaceId,
-  projectId,
-  now,
-  onClear,
-  onWiden,
-}: {
-  search: TracesSearch;
-  workspaceId: string;
-  projectId: string;
-  now: number;
-  onClear: () => void;
-  onWiden: () => void;
-}) {
-  const project = useQuery({
+function useProject(workspaceId: string, projectId: string, enabled: boolean) {
+  return useQuery({
     queryKey: workspaceKey(workspaceId, "project", projectId),
     queryFn: ({ signal }) =>
       inWorkspace(workspaceId).get("/projects/{project_id}", {
         path: { project_id: projectId },
         signal,
       }),
+    enabled,
   });
+}
 
+const isNotFound = (error: unknown): boolean => error instanceof ApiError && error.status === 404;
+
+function NothingHere({
+  search,
+  project,
+  now,
+  onClear,
+  onWiden,
+}: {
+  search: TracesSearch;
+  project: ReturnType<typeof useProject>;
+  now: number;
+  onClear: () => void;
+  onWiden: () => void;
+}) {
+  // Waits even when filtered: a project that does not exist has no filters to clear.
+  if (project.isPending) {
+    return <StateView kind="loading" />;
+  }
+  if (isNotFound(project.error)) {
+    return <StateView kind="error" error={project.error} onRetry={() => project.refetch()} />;
+  }
   if (isNarrowed(search)) {
     return (
       <StateView kind="empty" title="Nothing matches these filters">
@@ -201,9 +211,6 @@ function NothingHere({
         </Button>
       </StateView>
     );
-  }
-  if (project.isPending) {
-    return <StateView kind="loading" />;
   }
   if (project.isError) {
     return <StateView kind="error" error={project.error} onRetry={() => project.refetch()} />;
@@ -311,6 +318,11 @@ export function TracesPage() {
   const activeFilters = panelFilterCount(search);
   const pagesLoaded = runs.data?.pages.length ?? 0;
   const hasRows = rows.length > 0;
+  // The run query answers an empty page for a project that does not exist: only this tells.
+  const listEmpty = !hasRows && !runs.isPending && !runs.isPlaceholderData && !runs.isError;
+  const project = useProject(workspaceId, projectId, listEmpty);
+  const countKnown =
+    hasRows || (runs.isSuccess && !project.isPending && !isNotFound(project.error));
 
   return (
     <>
@@ -320,7 +332,7 @@ export function TracesPage() {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 text-muted">
         {/* Always there: a live region only speaks when text changes inside it. */}
         <output>
-          {runs.isSuccess || hasRows ? (
+          {countKnown ? (
             <>
               <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
               {runs.hasNextPage ? ", more to load" : ""}
@@ -405,8 +417,7 @@ export function TracesPage() {
       ) : (
         <NothingHere
           search={search}
-          workspaceId={workspaceId}
-          projectId={projectId}
+          project={project}
           now={readAt}
           onClear={clearFilters}
           onWiden={widenRange}

@@ -684,6 +684,9 @@ selection, or "all matching" through `run_filter` and `max_items`.
   A failed next page leaves the rows, a Try again button and Refresh. Nothing asks for
   that page again until one is pressed, and polling waits for them too, because a poll
   would hide the failure.
+  A project that does not exist reads as an empty page from `queryRuns`, so an empty
+  list waits for `getProject`, filtered or not. A 404 there shows "Not found in this
+  workspace" alone, with no loaded count and no Clear filters.
 - Running spans: a `pending` row reads running with latency `-`. Tokens and cost show
   whatever has rolled up so far. Polling refreshes the first page only. Once the user
   loads a second page, polling stops and a Refresh button takes over, so rows do not
