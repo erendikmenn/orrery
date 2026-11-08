@@ -925,6 +925,96 @@ test("a trace of fifty thousand steps stays usable", { skip }, async () => {
   await closePage(page);
 });
 
+test(
+  "a long trace keeps the keyboard's row in view, and long names on the page",
+  { skip },
+  async () => {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const traceId = randomUUID();
+    const start = Date.parse("2026-11-07T11:58:00Z");
+    const longName = `agent.${"unbroken_segment.".repeat(6)}end`;
+    const idOf = (index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+    const runs = Array.from({ length: 400 }, (_, index) => ({
+      id: idOf(index),
+      project_id: mainProjectId,
+      name: index === 0 ? longName : `step-${index}`,
+      status: "success",
+      start_time: new Date(start + index).toISOString(),
+      end_time: new Date(start + index + 50).toISOString(),
+      latency_ms: 50,
+      dotted_order: `${index}`,
+      depth: index === 0 ? 0 : 1,
+      placeholder: false,
+    }));
+    const tree = {
+      trace_id: traceId,
+      runs,
+      run_count: runs.length,
+      start_time: runs[0].start_time,
+      end_time: runs.at(-1).end_time,
+    };
+    await page.route(`**/api/v1/traces/${traceId}`, (route) => route.fulfill({ json: tree }));
+    await page.route(`**/api/v1/projects/${mainProjectId}`, async (route) => {
+      const response = await route.fetch();
+      const json = { ...(await response.json()), name: "project_".repeat(30) };
+      await route.fulfill({ response, json });
+    });
+    const url = `${endpoint}/w/${first.id}/traces/${traceId}`;
+
+    /** The row's top and bottom against the part of the scroller not under the column heads. */
+    const placeOf = (selector) =>
+      page.evaluate((target) => {
+        const row = document.querySelector(target).getBoundingClientRect();
+        const scroller = document.querySelector('[role="treegrid"]').parentElement;
+        const heads = document.querySelector('[role="treegrid"] [role="rowgroup"]');
+        const top = heads.getBoundingClientRect().bottom;
+        const bottom = scroller.getBoundingClientRect().top + scroller.clientHeight;
+        return { above: top - row.top, below: row.bottom - bottom };
+      }, selector);
+    const assertWhole = ({ above, below }, what) => {
+      assert.ok(above <= 0.5, `${what}: ${above} px under the heads`);
+      assert.ok(below <= 0.5, `${what}: ${below} px below the view`);
+    };
+
+    await page.goto(url);
+    await stepNamed(page, longName).waitFor();
+    await page.getByText(/^in project_/).waitFor();
+    await assertNoSidewaysScroll(page);
+
+    // Every press along the bottom edge shows the whole of the row and its ring.
+    await stepNamed(page, longName).focus();
+    for (let presses = 0; presses < 12; presses += 1) {
+      await page.keyboard.press("ArrowDown");
+      await until(
+        async () =>
+          (await page.evaluate(() => document.activeElement?.getAttribute("data-step") ?? "")) ===
+          idOf(presses + 1),
+        "focus moves to the next row",
+      );
+      assertWhole(await placeOf("[data-step]:focus"), `row ${presses + 1}`);
+    }
+
+    // PageDown keeps the focus on a row, in view.
+    await page.keyboard.press("PageDown");
+    await page.keyboard.press("PageDown");
+    await until(async () => {
+      const id = await page.evaluate(() => document.activeElement?.getAttribute("data-step"));
+      return id && Number(id.slice(-12)) > 13;
+    }, "PageDown keeps the focus on a row further down");
+    assertWhole(await placeOf("[data-step]:focus"), "after PageDown");
+
+    // A deep link opens with the step's row whole.
+    await page.goto(`${url}?step=${idOf(300)}`);
+    await page.locator(`[data-step="${idOf(300)}"]`).waitFor();
+    await until(async () => {
+      const place = await placeOf(`[data-step="${idOf(300)}"]`);
+      return place.above <= 0.5 && place.below <= 0.5;
+    }, "the selected step's row is whole");
+    await closePage(page);
+  },
+);
+
 test("signing in takes a good key and refuses a bad one", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
