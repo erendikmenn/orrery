@@ -112,6 +112,27 @@ describe("feedback on a step", () => {
     expect(await within(aside).findByText("No feedback on this step.")).toBeTruthy();
   });
 
+  it("does not say a step has none while more pages are unread", async () => {
+    renderApp(
+      TRACE,
+      routes({
+        "GET /feedback": (request) =>
+          request.query.get("cursor")
+            ? { items: [entry({ key: "second-page" })], next_cursor: null }
+            : { items: [entry({ run_id: OTHER_STEP, key: "elsewhere" })], next_cursor: "c1" },
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByRole("button", { name: "Load more feedback" });
+    expect(within(aside).queryByText("No feedback on this step.")).toBeNull();
+    expect(within(aside).getByText("None on this step in what has been read so far.")).toBeTruthy();
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Load more feedback" }));
+
+    await within(aside).findByText("second-page");
+    expect(within(aside).queryByText(/None on this step/)).toBeNull();
+  });
+
   it("keeps the panel when feedback cannot be read, and offers a retry", async () => {
     let calls = 0;
     renderApp(

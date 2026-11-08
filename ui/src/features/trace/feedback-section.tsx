@@ -445,7 +445,11 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
         <StateView kind="error" error={feedback.error} onRetry={() => void feedback.refetch()} />
       ) : null}
       {feedback.isSuccess && entries.length === 0 ? (
-        <span className="text-muted">No feedback on this step.</span>
+        <span className="text-muted">
+          {feedback.hasNextPage
+            ? "None on this step in what has been read so far."
+            : "No feedback on this step."}
+        </span>
       ) : null}
       {entries.length > 0 ? (
         <ul className="flex flex-col gap-3">
