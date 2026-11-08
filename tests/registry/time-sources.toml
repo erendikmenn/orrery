@@ -555,14 +555,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 459, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 460, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 501, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 516, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 533, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 545, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 577, code = "RequestId::new_v7()," },
-  { function = "create_filed", line = 613, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 461, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 462, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 503, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 518, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 535, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 547, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 579, code = "RequestId::new_v7()," },
+  { function = "create_filed", line = 615, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
@@ -582,8 +582,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "check_feedback", line = 174, code = "max_age: self.config.max_start_age," },
-  { function = "check_feedback", line = 175, code = "max_ahead: self.config.max_start_ahead," },
+  { function = "check_feedback", line = 176, code = "max_age: self.config.max_start_age," },
+  { function = "check_feedback", line = 177, code = "max_ahead: self.config.max_start_ahead," },
 ]
 
 [[source]]
@@ -605,14 +605,14 @@ criterion_ids = ["ING-055", "ING-040", "CST-010"]
 controls = "Ingest defaults: budget wait5s, age400d/lead24h, project TTL60s, deferred tick250ms, price poll30s; receive stamps wall time and UUIDv7."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. IngestConfig exposes durations. Replay supplies archived received_at/seq/request_id; it does not advance receive clock."
 sites = [
-  { function = "default", line = 136, code = "buffer_wait: Duration::from_secs(5)," },
-  { function = "default", line = 138, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
-  { function = "default", line = 139, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
-  { function = "default", line = 141, code = "project_cache_ttl: Duration::from_secs(60)," },
-  { function = "default", line = 143, code = "deferred_interval: Duration::from_millis(250)," },
-  { function = "default", line = 144, code = "price_refresh_interval: Duration::from_secs(30)," },
-  { function = "receive", line = 482, code = "let request_id = RequestId::new_v7();" },
-  { function = "receive", line = 494, code = "received_at: Timestamp::now()," },
+  { function = "default", line = 138, code = "buffer_wait: Duration::from_secs(5)," },
+  { function = "default", line = 140, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
+  { function = "default", line = 141, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
+  { function = "default", line = 143, code = "project_cache_ttl: Duration::from_secs(60)," },
+  { function = "default", line = 145, code = "deferred_interval: Duration::from_millis(250)," },
+  { function = "default", line = 146, code = "price_refresh_interval: Duration::from_secs(30)," },
+  { function = "receive", line = 488, code = "let request_id = RequestId::new_v7();" },
+  { function = "receive", line = 500, code = "received_at: Timestamp::now()," },
 ]
 
 [[source]]
@@ -644,8 +644,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 350, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 351, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 353, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 354, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]
@@ -1108,8 +1108,8 @@ criterion_ids = ["OPS-012", "WRK-013"]
 controls = "Allocate supervised-worker grace from server shutdown budget."
 test_control = "AppConfig.shutdown_timeout input; supervisor settings receive the derived duration."
 sites = [
-  { function = "start", line = 117, code = "max_start_age: config.ingest.max_start_age," },
-  { function = "start", line = 118, code = "max_start_ahead: config.ingest.max_start_ahead," },
+  { function = "start", line = 127, code = "max_start_age: config.ingest.max_start_age," },
+  { function = "start", line = 128, code = "max_start_ahead: config.ingest.max_start_ahead," },
 ]
 
 [[source]]
@@ -1120,15 +1120,15 @@ controls = "Reaper5s, queue-depth15s, orphan sweep hourly with24h grace, job com
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Internal LoopConfig exposes intervals/grace, the compaction interval and retention; sweep accepts explicit cutoff. Tests call sweep and compact directly or shorten ticks; no public clock override."
 sites = [
   { function = "<module>", line = 54, code = "const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);" },
-  { function = "default", line = 84, code = "reap_interval: Duration::from_secs(5)," },
-  { function = "default", line = 85, code = "depth_interval: Duration::from_secs(15)," },
-  { function = "default", line = 86, code = "sweep_interval: Duration::from_secs(3_600)," },
-  { function = "default", line = 87, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
-  { function = "default", line = 89, code = "compaction_interval: Duration::from_secs(3_600)," },
-  { function = "start", line = 169, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
-  { function = "every", line = 269, code = "let mut timer = tokio::time::interval(interval);" },
-  { function = "every", line = 273, code = "_ = stop.wait_for(|stop| *stop) => false," },
-  { function = "every", line = 280, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "default", line = 86, code = "reap_interval: Duration::from_secs(5)," },
+  { function = "default", line = 87, code = "depth_interval: Duration::from_secs(15)," },
+  { function = "default", line = 88, code = "sweep_interval: Duration::from_secs(3_600)," },
+  { function = "default", line = 89, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
+  { function = "default", line = 91, code = "compaction_interval: Duration::from_secs(3_600)," },
+  { function = "start", line = 172, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
+  { function = "every", line = 296, code = "let mut timer = tokio::time::interval(interval);" },
+  { function = "every", line = 300, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "every", line = 307, code = "_ = stop.wait_for(|stop| *stop) => false," },
 ]
 
 [[source]]
@@ -1139,23 +1139,23 @@ controls = "Construct and validate configurable query, connection, shutdown, wri
 test_control = "Flags/environment set documented ORRERY_* durations; inspect each site and owning struct. Defaults not exposed by a flag still require in-process config; no global clock."
 sites = [
   { function = "<module>", line = 126, code = "pub clickhouse_query_timeout_ms: u64," },
-  { function = "<module>", line = 422, code = "pub shutdown_timeout_ms: u64," },
-  { function = "<module>", line = 443, code = "pub llm_connect_timeout_ms: u64," },
-  { function = "<module>", line = 452, code = "pub llm_timeout_ms: u64," },
-  { function = "<module>", line = 517, code = "pub shutdown_timeout: Duration," },
-  { function = "resolve", line = 601, code = "if self.clickhouse_query_timeout_ms < 1_000 {" },
-  { function = "resolve", line = 670, code = "query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms)," },
-  { function = "resolve", line = 677, code = "acquire_timeout: Duration::from_secs(10)," },
-  { function = "resolve", line = 692, code = "shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms)," },
-  { function = "llm_config", line = 726, code = "if !(100..=60_000).contains(&self.llm_connect_timeout_ms) {" },
-  { function = "llm_config", line = 729, code = "if !(1_000..=600_000).contains(&self.llm_timeout_ms) {" },
-  { function = "llm_config", line = 736, code = "connect_timeout: Duration::from_millis(self.llm_connect_timeout_ms)," },
-  { function = "llm_config", line = 737, code = "timeout: Duration::from_millis(self.llm_timeout_ms)," },
-  { function = "check_process_limits", line = 783, code = "if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {" },
-  { function = "writer_config", line = 832, code = "flush_interval: Duration::from_millis(self.writer_flush_interval_ms)," },
-  { function = "ingest_config", line = 888, code = "buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms)," },
-  { function = "ingest_config", line = 890, code = "max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600)," },
-  { function = "ingest_config", line = 891, code = "max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600)," },
+  { function = "<module>", line = 428, code = "pub shutdown_timeout_ms: u64," },
+  { function = "<module>", line = 449, code = "pub llm_connect_timeout_ms: u64," },
+  { function = "<module>", line = 458, code = "pub llm_timeout_ms: u64," },
+  { function = "<module>", line = 523, code = "pub shutdown_timeout: Duration," },
+  { function = "resolve", line = 609, code = "if self.clickhouse_query_timeout_ms < 1_000 {" },
+  { function = "resolve", line = 678, code = "query_timeout: Duration::from_millis(self.clickhouse_query_timeout_ms)," },
+  { function = "resolve", line = 685, code = "acquire_timeout: Duration::from_secs(10)," },
+  { function = "resolve", line = 700, code = "shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms)," },
+  { function = "llm_config", line = 737, code = "if !(100..=60_000).contains(&self.llm_connect_timeout_ms) {" },
+  { function = "llm_config", line = 740, code = "if !(1_000..=600_000).contains(&self.llm_timeout_ms) {" },
+  { function = "llm_config", line = 747, code = "connect_timeout: Duration::from_millis(self.llm_connect_timeout_ms)," },
+  { function = "llm_config", line = 748, code = "timeout: Duration::from_millis(self.llm_timeout_ms)," },
+  { function = "check_process_limits", line = 794, code = "if !(1_000..=600_000).contains(&self.shutdown_timeout_ms) {" },
+  { function = "writer_config", line = 843, code = "flush_interval: Duration::from_millis(self.writer_flush_interval_ms)," },
+  { function = "ingest_config", line = 899, code = "buffer_wait: Duration::from_millis(self.ingest_buffer_wait_ms)," },
+  { function = "ingest_config", line = 901, code = "max_start_age: Duration::from_secs(self.ingest_max_start_age_days * 24 * 3600)," },
+  { function = "ingest_config", line = 902, code = "max_start_ahead: Duration::from_secs(self.ingest_max_start_ahead_hours * 3600)," },
 ]
 
 [[source]]
@@ -1165,14 +1165,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 183, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 184, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 186, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 217, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 241, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 246, code = "stop_timeout," },
-  { function = "stopped", line = 316, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 441, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 184, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 185, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 187, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 218, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 242, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 247, code = "stop_timeout," },
+  { function = "stopped", line = 317, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 442, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]

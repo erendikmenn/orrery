@@ -419,7 +419,23 @@ before that time, never later ones, and rebuilds the trace fence from the
 tombstones, removing again any rows of a tombstoned trace the restore brought
 back.
 
-**Archive.** A record keeps its request as received, redacted keys included. No
+**Scrub.** A worker pass runs daily. After `ORRERY_ARCHIVE_SCRUB_AFTER_DAYS`
+(1-30, default 7), for OTLP records, the value of each key in `redacted_keys`
+is removed from the archived bytes, its key kept so an in-place replay lists it
+under `attributes.redacted` and writes the same row. At the same pass the spans
+of tombstoned traces are removed whatever their age, through the hours their
+tombstones list: a span keeps its position and its ids only. A record wholly
+covered is removed. Every other byte stays, so `seq`, `event_id` and unknown
+fields survive; a scrubbed body is stored decoded, with `content_encoding` left
+out, `scrubbed: true` and the removed spans in `scrubbed_ops` (replay skips
+them). A segment is replaced, by one put, only after both versions were decoded
+and compared. A record that fails the comparison stays as it was and is counted
+in `orrery_archive_scrub_failed_total`; the bound does not hold for it until
+that is resolved. Copies in bucket versions, object lock or backups are outside
+orrery.
+
+**Archive.** A record keeps its request as received until the scrub, redacted
+keys included. No
 API serves the archive; only `orrery replay` and operators of the blob store
 read it. `redacted_keys` in the envelope lists the keys actually removed from
 that request. Replay removes exactly those; replay into fresh tables removes
@@ -830,7 +846,8 @@ archived **before** it is acknowledged
 replay can rebuild ClickHouse completely: human labels survive, and deleted
 feedback, runs and projects stay deleted. A segment holds the records of
 one workspace and one receive hour from one group commit; it is one zstd
-frame with a content checksum, written once and never changed. A record is
+frame with a content checksum, written once and changed only by the scrub
+([4.4](#44-personal-data)). A record is
 a big-endian u32 envelope length, the envelope as JSON (at most 64 KiB), a
 big-endian u64 body length and the body bytes exactly as received (still
 compressed if they arrived compressed). Envelope (`content_type`,
@@ -852,7 +869,9 @@ none):
   "seq_count": 42,
   "mapping_rules": 1,
   "rejected_feedback": "<base64url bitmap>",
-  "redacted_keys": ["user.email"]
+  "redacted_keys": ["user.email"],
+  "scrubbed_ops": "<base64url bitmap>",
+  "scrubbed": true
 }
 ```
 
@@ -879,7 +898,11 @@ receive time, or a project that did not exist
 the configs are by then; the refused entries keep their `seq` values, so
 the others get the same versions.
 `redacted_keys` (left out when empty) lists, sorted, the attribute keys removed
-from the request before mapping ([4.4](#44-personal-data)).
+from the request before mapping ([4.4](#44-personal-data)). `scrubbed_ops`
+(a bitmap like `rejected_feedback`, left out when empty) names the operation
+positions the scrub removed, which a replay skips; `scrubbed` (optional, default
+false) marks a record the scrub rewrote: its body is stored decoded, with
+`content_encoding` left out.
 `feedback_materialized` (optional, default false) marks an original request
 whose feedback is preserved in companion `orrery-feedback` records (§10).
 Companions retain the complete resolved rows, including their original versions;
@@ -888,7 +911,7 @@ original request body bytes are never replaced. Acknowledgement requires both.
 `mapping_rules` is the version of the rules of the record's protocol
 family (LangSmith and OTLP each count their own versions from 1). Version 2
 preserves payload number tokens; version 1 replay retains its original numeric
-conversion and overflow rejection. Raw archive bytes are never rewritten.
+conversion and overflow rejection. Only the scrub rewrites raw archive bytes.
 An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected
 while decoding (OTLP/JSON spans with a field of the wrong type) take no

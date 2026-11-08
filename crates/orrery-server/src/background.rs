@@ -74,6 +74,8 @@ pub(crate) struct LoopConfig {
     /// (false holds it; ADR 0033).
     pub job_retention: Duration,
     pub job_compaction_enabled: bool,
+    /// When a record's redacted values are scrubbed from the archive.
+    pub archive_scrub_after: Duration,
     /// The rule scheduler's tuning.
     pub scheduler: orrery_eval::SchedulerConfig,
 }
@@ -89,6 +91,7 @@ impl Default for LoopConfig {
             compaction_interval: Duration::from_secs(3_600),
             job_retention: Duration::from_secs(30 * 86400),
             job_compaction_enabled: false,
+            archive_scrub_after: Duration::from_secs(7 * 86400),
         }
     }
 }
@@ -172,6 +175,11 @@ impl Loops {
         };
         let deleter = deletion_loop(queue, &stores_deletion, stopped.clone());
         let reconciler = reconcile_loop(&stores_deletion, stopped.clone());
+        let scrubber = scrub_loop(
+            &stores_deletion,
+            config.archive_scrub_after,
+            stopped.clone(),
+        );
         let reaper = {
             let queue = queue.clone();
             every(config.reap_interval, stopped.clone(), move || {
@@ -201,6 +209,7 @@ impl Loops {
                 tokio::spawn(sweeper),
                 tokio::spawn(deleter),
                 tokio::spawn(reconciler),
+                tokio::spawn(scrubber),
                 tokio::spawn(scheduler),
             ],
         }
@@ -254,6 +263,24 @@ fn reconcile_loop(
                 }
                 Ok(_) => {}
                 Err(err) => tracing::warn!(error = %err, "the reconcile failed"),
+            }
+        }
+    })
+}
+
+/// The daily archive scrub (ADR 0034).
+fn scrub_loop(
+    stores: &Stores,
+    after: Duration,
+    stopped: watch::Receiver<bool>,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let stores = stores.clone();
+    every(crate::scrub::SCRUB_INTERVAL, stopped, move || {
+        let stores = stores.clone();
+        async move {
+            match crate::scrub::scrub_archive(&stores.meta, &stores.blob, after).await {
+                Ok(report) => tracing::info!(?report, "archive scrub finished"),
+                Err(err) => tracing::warn!(error = %err, "the archive scrub failed"),
             }
         }
     })

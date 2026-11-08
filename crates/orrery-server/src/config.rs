@@ -271,6 +271,12 @@ pub struct Settings {
     #[arg(long, env = "ORRERY_MIGRATE", global = true)]
     pub migrate: Option<bool>,
 
+    /// Days after which a record's redacted values are scrubbed from the
+    /// archive (1-30). ADR 0034.
+    #[arg(long, env = "ORRERY_ARCHIVE_SCRUB_AFTER_DAYS", default_value_t = 7,
+        value_parser = clap::value_parser!(u32).range(1..=30), global = true)]
+    pub archive_scrub_after_days: u32,
+
     /// Terminal-job detail retention; receipts remain until workspace erasure.
     #[arg(long, env = "ORRERY_JOB_RETENTION_DAYS", default_value_t = 30,
         value_parser = clap::value_parser!(u32).range(1..=36500), global = true)]
@@ -519,6 +525,8 @@ pub struct Config {
     pub api_read_buffer_bytes: usize,
     /// Retention of terminal-job detail.
     pub job_retention: Duration,
+    /// When a record's redacted values are scrubbed from the archive.
+    pub archive_scrub_after: Duration,
     /// Whether this process compacts job detail (ADR 0033: off until its
     /// gates pass; false is an operator hold).
     pub job_compaction_enabled: bool,
@@ -692,6 +700,9 @@ impl Settings {
             shutdown_timeout: Duration::from_millis(self.shutdown_timeout_ms),
             api_read_buffer_bytes: self.api_read_buffer_bytes,
             job_retention: Duration::from_secs(u64::from(self.job_retention_days) * 86400),
+            archive_scrub_after: Duration::from_secs(
+                u64::from(self.archive_scrub_after_days) * 86400,
+            ),
             job_compaction_enabled: self.job_compaction_enabled,
             llm_allowed_hosts: self.llm_allowed_hosts,
             llm,

@@ -282,6 +282,7 @@ impl Ingest {
             feedback_materialized: envelope.feedback_materialized,
             redaction: Some(state.keys_for(envelope.redacted_keys)),
             removed_keys: Vec::new(),
+            scrubbed_ops: envelope.scrubbed_ops,
         };
         match protocol {
             ArchiveProtocol::LangsmithMultipart => {
@@ -341,6 +342,8 @@ impl Ingest {
             rejected_feedback: Vec::new(),
             feedback_materialized: request.feedback_materialized,
             redacted_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
         };
         let writer = FeedbackWriter::new(
             Arc::clone(&inner.stores.storage),

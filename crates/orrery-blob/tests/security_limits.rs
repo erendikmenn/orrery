@@ -31,6 +31,8 @@ fn envelope(workspace: WorkspaceId) -> ArchiveEnvelope {
         rejected_feedback: vec![],
         feedback_materialized: false,
         redacted_keys: Vec::new(),
+        scrubbed_ops: Vec::new(),
+        scrubbed: false,
     }
 }
 

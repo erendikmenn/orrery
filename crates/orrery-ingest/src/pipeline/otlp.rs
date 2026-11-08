@@ -442,6 +442,9 @@ impl Inner {
         Ok((0_u32..)
             .zip(spans.into_iter().zip(projects))
             .map(|(index, (span, project))| {
+                if request.scrubbed_ops.contains(&index) {
+                    return Placed::Dropped(Dropped::new(RejectReason::TraceDeleted, None));
+                }
                 let span = match span {
                     Ok(span) => span,
                     Err(rejected) => {

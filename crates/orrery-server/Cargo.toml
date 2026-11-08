@@ -49,6 +49,7 @@ uuid.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+orrery-ingest = { workspace = true, features = ["testing"] }
 orrery-meta = { workspace = true, features = ["testing"] }
 orrery-queue = { workspace = true, features = ["testing"] }
 orrery-storage = { workspace = true, features = ["testing"] }

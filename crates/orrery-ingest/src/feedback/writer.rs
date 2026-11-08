@@ -369,6 +369,8 @@ impl FeedbackWriter {
                 rejected_feedback: Vec::new(),
                 feedback_materialized: false,
                 redacted_keys: Vec::new(),
+                scrubbed_ops: Vec::new(),
+                scrubbed: false,
             },
             body,
         }

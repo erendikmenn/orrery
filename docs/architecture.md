@@ -1033,8 +1033,9 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   answer 429/503.
 - **Durability.** Each segment is written once, under a fresh UUIDv7 key,
   with one atomic put (a staged file renamed into place and fsynced on the
-  local filesystem, one PUT on S3), so it is never partially visible and
-  never overwritten. A crash loses only records that were not
+  local filesystem, one PUT on S3), so it is never partially visible; only
+  the offline scrub replaces a segment ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md)),
+  after decoding and comparing both versions. A crash loses only records that were not
   acknowledged, which the clients retry; shutdown writes every queued
   record first.
 - A segment is a zstd-compressed sequence of length-prefixed records. Each
@@ -1873,7 +1874,7 @@ plus blob lifecycle rules).
     `writer_buffered_bytes` for the group commit;
   - archive and blob store: `archive_segments_total{outcome}`,
     `archive_group_records`, `archive_segment_bytes`,
-    `archive_segment_duration_seconds`, `archive_buffered_bytes`,
+    `archive_segment_duration_seconds`, `archive_buffered_bytes`, `archive_scrub_failed_total`, `archive_scrubbed_total`,
     `blob_operations_total{operation, outcome}`,
     `blob_operation_duration_seconds{operation}`,
     `blob_orphans_deleted_total{kind}` (`run_attachment`, `example`: blobs

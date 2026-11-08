@@ -111,6 +111,11 @@ impl MetaStore {
         TraceDeletions::new(&self.pool)
     }
 
+    /// The archive scrub's progress.
+    pub const fn archive_scrub(&self) -> crate::deletions::ArchiveScrub<'_> {
+        crate::deletions::ArchiveScrub::new(&self.pool)
+    }
+
     /// Workspace redaction policies.
     pub const fn redaction_policies(&self) -> RedactionPolicies<'_> {
         RedactionPolicies::new(&self.pool)

@@ -34,6 +34,7 @@ mod langsmith;
 mod otlp;
 mod place;
 mod replay;
+mod scrub;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -59,6 +60,7 @@ pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
 use self::replay::ReplayState;
 pub use self::replay::{ReplayMode, ReplayReport, Replayed};
+pub use self::scrub::{ScrubError, Scrubbed, Scrubber};
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};
 use crate::counters::{CountersSnapshot, IngestCounters};
@@ -228,6 +230,10 @@ struct InFlight {
     redaction: Option<KeySet>,
     /// The attribute keys removed from this request, for the archive.
     removed_keys: Vec<String>,
+    /// The positions a replay skips ([`ArchiveEnvelope`]'s `scrubbed_ops`).
+    ///
+    /// [`ArchiveEnvelope`]: orrery_blob::ArchiveEnvelope
+    scrubbed_ops: Vec<u32>,
 }
 
 /// Trace ingest of every protocol. Cheap to clone; clones share the
@@ -512,6 +518,7 @@ impl Inner {
             feedback_materialized: false,
             redaction: None,
             removed_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
         })
     }
 

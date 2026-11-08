@@ -176,6 +176,19 @@ impl BlobStore {
         &self,
         workspace: WorkspaceId,
     ) -> Result<Vec<Tombstone>, BlobError> {
+        Ok(self
+            .list_tombstone_entries(workspace)
+            .await?
+            .into_iter()
+            .map(|(_, tombstone)| tombstone)
+            .collect())
+    }
+
+    /// Every tombstone of `workspace` with its key, in key order.
+    pub async fn list_tombstone_entries(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<(String, Tombstone)>, BlobError> {
         let prefix = Path::from(format!(
             "{}/{}/{workspace}",
             keys::TOMBSTONES,
@@ -192,10 +205,11 @@ impl BlobStore {
         let mut tombstones = Vec::with_capacity(listed.len());
         for key in listed {
             let bytes = self.get(&key, MAX_TOMBSTONE_BYTES).await?;
-            tombstones.push(
+            tombstones.push((
+                key,
                 serde_json::from_slice(&bytes)
                     .map_err(|_| BlobError::Corrupt("invalid tombstone"))?,
-            );
+            ));
         }
         Ok(tombstones)
     }

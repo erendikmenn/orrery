@@ -38,6 +38,8 @@ fn record(workspace: WorkspaceId, received_at: Timestamp, body: Bytes) -> Archiv
             rejected_feedback: vec![],
             feedback_materialized: false,
             redacted_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
         },
         body,
     }

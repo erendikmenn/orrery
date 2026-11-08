@@ -67,6 +67,7 @@ fn acceptance_langsmith_event_kinds_ignore_wire_hints_and_classify_end_presence(
             feedback_materialized: false,
             redaction: None,
             removed_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
         };
         let mut known = Known {
             created_in: HashMap::new(),

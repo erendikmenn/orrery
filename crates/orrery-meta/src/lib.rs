@@ -73,7 +73,7 @@ pub use datasets::{
     DATASET_NAME_CONSTRAINT, Dataset, DatasetFilter, DatasetSummary, DatasetUpdate, DatasetVersion,
     Datasets, NewDataset, ResolvedVersion,
 };
-pub use deletions::{TraceDeletion, TraceDeletions};
+pub use deletions::{ArchiveScrub, TraceDeletion, TraceDeletions};
 pub use error::MetaError;
 pub use evaluators::{
     EVALUATOR_CREDENTIAL_CONSTRAINT, EVALUATOR_NAME_CONSTRAINT, Evaluator, EvaluatorRevision,
@@ -177,7 +177,7 @@ mod tests {
             versions,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28, 29, 30, 31, 32
+                24, 25, 26, 27, 28, 29, 30, 31, 32, 33
             ]
         );
         for migration in MIGRATOR.iter() {

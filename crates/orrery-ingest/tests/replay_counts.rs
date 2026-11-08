@@ -181,6 +181,8 @@ async fn archived(h: &Harness, received_at: Timestamp, seq: u64, batch: &serde_j
             rejected_feedback: Vec::new(),
             feedback_materialized: false,
             redacted_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
         },
         body: Bytes::from(serde_json::to_vec(batch).unwrap()),
     };

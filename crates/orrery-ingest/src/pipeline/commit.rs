@@ -65,6 +65,8 @@ fn archive_record(request: &InFlight, seq: SeqBlock, rejected_feedback: Vec<u32>
             rejected_feedback,
             feedback_materialized: false,
             redacted_keys: request.removed_keys.clone(),
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
         },
         body: request.raw.clone(),
     }

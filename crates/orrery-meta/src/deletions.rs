@@ -281,3 +281,71 @@ impl<'a> TraceDeletions<'a> {
         Ok(())
     }
 }
+
+/// The archive scrub's progress per workspace.
+#[derive(Clone, Copy, Debug)]
+pub struct ArchiveScrub<'a> {
+    pool: &'a PgPool,
+}
+
+impl<'a> ArchiveScrub<'a> {
+    pub(crate) const fn new(pool: &'a PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// The last unix hour the scrub finished for the workspace.
+    pub async fn cursor(&self, scope: &WorkspaceScope) -> Result<Option<i64>, MetaError> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT last_hour FROM archive_scrub_cursors WHERE workspace_id = $1")
+                .bind(scope.workspace_id().as_uuid())
+                .fetch_optional(self.pool)
+                .await?;
+        Ok(row.map(|(hour,)| hour))
+    }
+
+    /// Records the last hour the scrub finished.
+    pub async fn advance_cursor(
+        &self,
+        scope: &WorkspaceScope,
+        last_hour: i64,
+    ) -> Result<(), MetaError> {
+        sqlx::query(
+            "INSERT INTO archive_scrub_cursors (workspace_id, last_hour) VALUES ($1, $2) \
+             ON CONFLICT (workspace_id) DO UPDATE SET last_hour = EXCLUDED.last_hour, \
+             updated_at = now()",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(last_hour)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The tombstones whose hours were processed.
+    pub async fn done_tombstones(&self, scope: &WorkspaceScope) -> Result<Vec<String>, MetaError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT tombstone FROM archive_scrub_tombstones WHERE workspace_id = $1",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(t,)| t).collect())
+    }
+
+    /// Records that a tombstone's hours were processed.
+    pub async fn finish_tombstone(
+        &self,
+        scope: &WorkspaceScope,
+        tombstone: &str,
+    ) -> Result<(), MetaError> {
+        sqlx::query(
+            "INSERT INTO archive_scrub_tombstones (workspace_id, tombstone) VALUES ($1, $2) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(tombstone)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+}

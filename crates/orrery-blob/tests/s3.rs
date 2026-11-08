@@ -149,6 +149,8 @@ async fn s3_stores_payloads_attachments_and_archive_segments() {
             rejected_feedback: Vec::new(),
             feedback_materialized: false,
             redacted_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
         },
         body: Bytes::from_static(b"\x0a\x00"),
     };

@@ -252,6 +252,10 @@ pub struct Metrics {
     pub archive_segment_duration: Histogram,
     /// Bytes queued and in flight in the archive writer.
     pub archive_buffered_bytes: Gauge,
+    /// Archived records the scrub could not verify and left as they were.
+    pub archive_scrub_failed: Counter,
+    /// Records rewritten or removed by the scrub.
+    pub archive_scrubbed: Counter,
     /// Blob store operations, by operation and outcome.
     pub blob_operations: Family<OpOutcomeLabels, Counter>,
     /// Blob store operation durations, by operation.
@@ -351,6 +355,8 @@ impl Metrics {
             archive_segment_bytes: bytes(),
             archive_segment_duration: seconds(),
             archive_buffered_bytes: Gauge::default(),
+            archive_scrub_failed: Counter::default(),
+            archive_scrubbed: Counter::default(),
             blob_operations: Family::default(),
             blob_duration: Family::new_with_constructor(seconds),
             postgres_connections: Family::default(),
@@ -409,6 +415,16 @@ impl Metrics {
             "ingest_operations",
             "Ingested operations (runs, spans) by protocol and result",
             metrics.ingest_operations.clone(),
+        );
+        registry.register(
+            "archive_scrub_failed",
+            "Archived records the scrub could not verify and left as they were",
+            metrics.archive_scrub_failed.clone(),
+        );
+        registry.register(
+            "archive_scrubbed",
+            "Archived records rewritten or removed by the scrub",
+            metrics.archive_scrubbed.clone(),
         );
         registry.register(
             "ingest_rejected_operations",

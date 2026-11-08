@@ -22,6 +22,8 @@ pub use writer::{ArchiveConfig, ArchiveWriter, ArchivedRecord, MAX_NODE_ID_LEN, 
 
 use crate::error::BlobError;
 use crate::keys;
+use bytes::Bytes;
+
 use crate::store::BlobStore;
 
 /// The largest compressed segment that [`BlobStore::read_archive_segment`]
@@ -68,6 +70,27 @@ impl BlobStore {
             .collect();
         workspaces.sort_unstable();
         Ok(workspaces)
+    }
+
+    /// Replaces the archive segment `key` with `records` (one atomic put),
+    /// or removes it when none remain: only the archive scrub rewrites a
+    /// segment (ADR 0034).
+    pub async fn replace_archive_segment(
+        &self,
+        key: &str,
+        records: &[ArchiveRecord],
+    ) -> Result<(), BlobError> {
+        if records.is_empty() {
+            return self.delete(key).await;
+        }
+        let encoded: Vec<(Vec<u8>, Bytes)> = records
+            .iter()
+            .map(|record| Ok((record.envelope.to_json()?, record.body.clone())))
+            .collect::<Result<_, BlobError>>()?;
+        let bytes = tokio::task::spawn_blocking(move || segment::encode(&encoded, 3))
+            .await
+            .map_err(|_| BlobError::Internal("a blocking task failed"))??;
+        self.put(key, Bytes::from(bytes)).await
     }
 
     /// The records of the archive segment `key`, in the order they were
