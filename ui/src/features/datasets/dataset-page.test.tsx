@@ -529,8 +529,10 @@ describe("the examples table", () => {
     let failing = true;
     const { api } = renderApp(
       DATASET,
-      routes(({ query }) => {
+      routes(async ({ query }) => {
         if (query.get("cursor") === "more") {
+          // Long enough to render as loading, as a real request is.
+          await new Promise((resolve) => setTimeout(resolve, 5));
           return failing
             ? new ApiFailure(500, "internal", "broken")
             : page([example({ inputs: { n: "second" } })], 3);
