@@ -646,6 +646,94 @@ async fn a_delete_removes_every_fresh_replay_copy_of_a_payload() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_row_a_delayed_write_lands_after_the_first_pass_is_removed_by_the_second() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (run, post) = traced("gone");
+    f.ingest_batch(&router, &json!({"post": [post]})).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let stored =
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .unwrap();
+    send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [run.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(run_passes(&f).await, 1);
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A group commit that was already in flight lands after the first pass
+    // (a retried insert ClickHouse accepts late).
+    let request_id = orrery_core::ids::RequestId::new_v7();
+    let now = Timestamp::now();
+    f.ch.storage
+        .write(orrery_storage::WriteBatch::of_events(
+            f.scope,
+            vec![orrery_core::run::RunEvent {
+                identity: orrery_core::run::RunIdentity {
+                    workspace_id: f.scope.workspace_id(),
+                    project_id: project,
+                    trace_id: stored.summary.trace_id,
+                    run_id: run,
+                    start_time: stored.summary.start_time,
+                },
+                event_id: orrery_core::ids::EventId::derive(request_id, 0),
+                seq: 1,
+                kind: orrery_core::run::EventKind::Start,
+                event_time: now,
+                received_at: now,
+                source: orrery_core::run::EventSource::Langsmith,
+                request_id,
+                fields: orrery_core::run::RunFields::default(),
+            }],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    assert_eq!(run_passes(&f).await, 1);
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the second pass removes what landed late"
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_delete_at_the_cap_with_a_cascade_finishes() {
     let f = Fixture::new().await;
     let router = f.router();

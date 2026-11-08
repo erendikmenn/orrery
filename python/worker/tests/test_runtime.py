@@ -146,6 +146,38 @@ async def test_transient_lease_errors_back_off_and_recover(
         assert "hi" not in record.getMessage()
 
 
+CANARY = "customer-content-canary@example.invalid"
+
+
+async def test_customer_content_of_a_job_reaches_no_log_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Data model 4.4: at the finest level, neither a payload nor a model output is logged."""
+
+    def chat(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": f"echo {CANARY}"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+
+    fake = FakeOrrery(
+        leases=[[job(model="fake/model", max_tokens=4, prompt=CANARY)]],
+        chat=chat,
+    )
+    worker = Worker(SETTINGS, default_registry(), transport=fake.transport(), sleep=quick)
+    worker_logger = logging.getLogger("orrery_worker")
+    worker_logger.propagate = True
+    with caplog.at_level(logging.DEBUG):
+        await run_until(worker, lambda: fake.reports(), timeout=15)
+    assert fake.reports()[0][0] == "complete"
+    for record in caplog.records:
+        text = record.getMessage() + str(record.__dict__)
+        assert CANARY not in text, text
+
+
 def test_backoff_doubles_up_to_its_cap_with_jitter() -> None:
     backoff = Backoff(base=1.0, cap=8.0)
     delays = [backoff.next() for _ in range(6)]

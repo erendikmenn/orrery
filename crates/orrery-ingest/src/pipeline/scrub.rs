@@ -1076,6 +1076,26 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_refuses_a_value_left_under_a_key_it_was_told_to_remove() {
+        let original = request();
+        let body = original.encode_to_vec();
+        // Nothing was removed; the normalized forms still match (the key is
+        // redacted in both), so only the value check catches this.
+        let unchanged = rewrite_proto(&body, &HashSet::new(), &BTreeSet::new()).unwrap();
+        assert!(matches!(
+            verify(
+                &original,
+                &unchanged,
+                OtlpFormat::Protobuf,
+                6,
+                &keys(&["user.email"]),
+                &BTreeSet::new(),
+            ),
+            Err(ScrubError::Mismatch)
+        ));
+    }
+
+    #[test]
     fn a_mismatch_is_detected() {
         let original = request();
         let body = original.encode_to_vec();
