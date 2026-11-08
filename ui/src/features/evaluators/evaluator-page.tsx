@@ -24,6 +24,7 @@ import {
   useEvaluatorRevision,
   useEvaluatorRules,
 } from "./queries.ts";
+import { TestDialog } from "./test-dialog.tsx";
 
 const FROM = "/w/$workspaceId/evaluators/$evaluatorId";
 const RULES_GRID = "minmax(160px, 2fr) 90px 90px 70px";
@@ -232,6 +233,7 @@ export function EvaluatorPage() {
     enabled: evaluator.data?.value.kind === "llm_judge",
   });
   const [now] = useState(() => Date.now());
+  const [testing, setTesting] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const exact = evaluator.data;
   const latest = exact?.value.revision;
@@ -272,6 +274,7 @@ export function EvaluatorPage() {
       ) : (
         <div className="flex max-w-3xl flex-col gap-5 px-5 py-4">
           <div className="-ml-2.5 flex flex-wrap items-center gap-2">
+            {older === undefined ? <Button onClick={() => setTesting(true)}>Test</Button> : null}
             <Button onClick={() => setDeleting(true)}>Delete</Button>
           </div>
           <dl className="flex flex-wrap gap-x-6 gap-y-3">
@@ -321,6 +324,14 @@ export function EvaluatorPage() {
           <RulesPanel workspaceId={workspaceId} evaluatorId={evaluatorId} />
         </div>
       )}
+      {testing && value ? (
+        <TestDialog
+          workspaceId={workspaceId}
+          target={{ evaluator_id: evaluatorId }}
+          kind={value.kind}
+          onClose={() => setTesting(false)}
+        />
+      ) : null}
       {deleting && value ? (
         <DeleteDialog
           workspaceId={workspaceId}

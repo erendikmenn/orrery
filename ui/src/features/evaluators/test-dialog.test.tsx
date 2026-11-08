@@ -1,0 +1,314 @@
+import { focusManager } from "@tanstack/react-query";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
+import {
+  EVALUATOR_ID,
+  codeEvaluator,
+  credential,
+  job,
+  judge,
+} from "../../test/evaluator-fixtures.ts";
+import { WORKSPACE_ID, project, run, workspace } from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+const PAGE = `/w/${WORKSPACE_ID}/evaluators/${EVALUATOR_ID}`;
+const POST_TEST = "POST /evaluators/test";
+type TestBody = components["schemas"]["EvaluatorTest"];
+
+const aRun = run({
+  id: "00000000-0000-4000-8000-0000000000f1",
+  trace_id: "00000000-0000-4000-8000-0000000000f2",
+  name: "answer",
+});
+
+const routes = (extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /projects": () => ({ items: [project()], next_cursor: null }),
+    "GET /projects/{project_id}": () => project(),
+    "GET /provider-credentials": () => ({ items: [credential()] }),
+    "GET /evaluators/{evaluator_id}": () => judge(),
+    "GET /evaluator-rules": () => ({ items: [], next_cursor: null }),
+    "POST /runs/query": () => ({ items: [aRun], next_cursor: null }),
+    ...extra,
+  }) satisfies FakeRoutes;
+
+let removeSize = () => {};
+
+beforeEach(() => {
+  clearApiKey();
+  window.localStorage.clear();
+  removeSize = giveElementsASize(1000, 440);
+});
+
+afterEach(() => {
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
+  removeSize();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function openTest() {
+  fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+  return screen.findByRole("dialog", { name: "Test evaluator" });
+}
+
+async function pick(dialog: HTMLElement) {
+  fireEvent.click(await within(dialog).findByRole("radio", { name: /answer/ }));
+}
+
+function done(fields: Parameters<typeof job>[0] = {}) {
+  return job({
+    status: "succeeded",
+    result: {
+      feedback: [
+        { key: "correct", score: true, value: null, comment: "good reasoning", is_error: false },
+      ],
+    },
+    ...fields,
+  });
+}
+
+describe("the test action", () => {
+  it("says a judge's test is charged, on the button that runs it", async () => {
+    renderApp(PAGE, routes());
+    const dialog = await openTest();
+    expect(within(dialog).getByRole("button", { name: "Run test (spends money)" })).toBeTruthy();
+    expect(within(dialog).getByText(/The provider charges/)).toBeTruthy();
+  });
+
+  it("does not say a code test is charged", async () => {
+    renderApp(PAGE, routes({ "GET /evaluators/{evaluator_id}": () => codeEvaluator() }));
+    const dialog = await openTest();
+    expect(within(dialog).getByRole("button", { name: "Run test" })).toBeTruthy();
+    expect(within(dialog).queryByText(/spends money/)).toBeNull();
+  });
+
+  it("does nothing until a run is picked", async () => {
+    const { api } = renderApp(PAGE, routes({ [POST_TEST]: () => done() }));
+    const dialog = await openTest();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    expect(api.requestsTo(POST_TEST)).toHaveLength(0);
+    expect(within(dialog).getByText("Pick a run to test on.")).toBeTruthy();
+  });
+
+  it("calls testEvaluator with the picked run and shows what would be written", async () => {
+    const { api } = renderApp(PAGE, routes({ [POST_TEST]: () => done() }));
+    const dialog = await openTest();
+    await pick(dialog);
+    expect(within(dialog).getByText(/Testing on/)).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+
+    expect(await within(dialog).findByText("good reasoning")).toBeTruthy();
+    expect(within(dialog).getByText("correct")).toBeTruthy();
+    expect(within(dialog).getByText("true")).toBeTruthy();
+    expect(within(dialog).getByText(/Nothing was stored as feedback/)).toBeTruthy();
+    const body = api.requestsTo(POST_TEST)[0]?.body as TestBody;
+    expect(body).toEqual({
+      evaluator_id: EVALUATOR_ID,
+      run_id: aRun.id,
+      trace_id: aRun.trace_id,
+      wait_seconds: 30,
+    });
+  });
+
+  it("shows an evaluator error as an error, in the entry it belongs to", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () =>
+          done({
+            result: {
+              feedback: [{ key: "correct", comment: "no such variable", is_error: true }],
+            },
+          }),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+
+    expect(await within(dialog).findByText("evaluator error")).toBeTruthy();
+    expect(within(dialog).getByText("no such variable")).toBeTruthy();
+  });
+
+  it("says when the evaluator returned nothing", async () => {
+    renderApp(PAGE, routes({ [POST_TEST]: () => done({ result: { feedback: [] } }) }));
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    expect(await within(dialog).findByText("The evaluator returned no feedback.")).toBeTruthy();
+  });
+
+  it("does not break on a result in a shape it does not know", async () => {
+    renderApp(PAGE, routes({ [POST_TEST]: () => done({ result: { feedback: "text" } }) }));
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    expect(await within(dialog).findByText("The evaluator returned no feedback.")).toBeTruthy();
+  });
+
+  it("shows a failed job's reason in accent as an alert", async () => {
+    renderApp(
+      PAGE,
+      routes({ [POST_TEST]: () => job({ status: "failed", last_error: "worker said no" }) }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    expect(await within(dialog).findByRole("alert")).toBeTruthy();
+    expect(within(dialog).getByText("worker said no")).toBeTruthy();
+  });
+
+  it("says a run the server cannot find, where the action was, and stays open", async () => {
+    renderApp(
+      PAGE,
+      routes({ [POST_TEST]: () => new ApiFailure(404, "not_found", "run not found") }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    expect(await within(dialog).findByText("run not found")).toBeTruthy();
+    expect(within(dialog).getByText(/Request id/)).toBeTruthy();
+  });
+
+  it("while a test job waits: Queued says a worker is needed, Running does not, then polls to the result", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () => job({ status: "queued" }),
+        "GET /jobs/{job_id}": () => {
+          reads += 1;
+          return reads === 1 ? job({ status: "leased", attempts: 1 }) : done();
+        },
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+
+    await within(dialog).findByText(/Queued. A worker must be running/);
+    const button = within(dialog).getByRole("button", { name: "Testing ..." });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await within(dialog).findByText("Running.");
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await within(dialog).findByText("good reasoning");
+
+    const finished = api.requestsTo("GET /jobs/{job_id}").length;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(api.requestsTo("GET /jobs/{job_id}")).toHaveLength(finished);
+  });
+
+  it("does not poll while the tab is hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () => job({ status: "queued" }),
+        "GET /jobs/{job_id}": () => job({ status: "queued" }),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    await within(dialog).findByText(/Queued. A worker must be running/);
+
+    focusManager.setFocused(false);
+    const before = api.requestsTo("GET /jobs/{job_id}").length;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(api.requestsTo("GET /jobs/{job_id}")).toHaveLength(before);
+  });
+
+  it("keeps showing a job that could not be read again, and offers Try again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () => job({ status: "queued" }),
+        "GET /jobs/{job_id}": () => new ApiFailure(500, "internal", "broken"),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    await within(dialog).findByText(/Queued. A worker must be running/);
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await within(dialog).findByText(/may be out of date/);
+    expect(within(dialog).getByText(/Queued. A worker must be running/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
+    const after = api.requestsTo("GET /jobs/{job_id}").length;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(api.requestsTo("GET /jobs/{job_id}")).toHaveLength(after);
+  });
+
+  it("offers Close once the request is back, and asks to wait while it is on its way", async () => {
+    let answer: (reply: ReturnType<typeof done>) => void = () => {};
+    renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () =>
+          new Promise<ReturnType<typeof done>>((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+
+    await within(dialog).findByText(/Waiting up to 30 s/);
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    expect(close.getAttribute("aria-disabled")).toBe("true");
+    answer(done());
+    await within(dialog).findByText("good reasoning");
+    expect(close.getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("reads runs from the current project, roots first; Every run widens it, search narrows it", async () => {
+    const { api } = renderApp(PAGE, routes());
+    const dialog = await openTest();
+    await within(dialog).findByRole("radio", { name: /answer/ });
+    const first = api.requestsTo("POST /runs/query")[0]?.body as Record<string, unknown>;
+    expect(first).toMatchObject({
+      project_ids: [project().id],
+      root_only: true,
+      limit: 50,
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Every run" }));
+    fireEvent.change(within(dialog).getByRole("searchbox"), { target: { value: "needle" } });
+    await waitFor(() => {
+      const last = api.requestsTo("POST /runs/query").at(-1)?.body as Record<string, unknown>;
+      expect(last).toMatchObject({ root_only: false, search: "needle" });
+    });
+  });
+
+  it("says when nothing matches, and offers no result to a run that is not there", async () => {
+    renderApp(PAGE, routes({ "POST /runs/query": () => ({ items: [], next_cursor: null }) }));
+    const dialog = await openTest();
+    expect(await within(dialog).findByText("No run matches")).toBeTruthy();
+    expect(within(dialog).getByText("Pick a run to test on.")).toBeTruthy();
+  });
+
+  it("says when the runs could not be read", async () => {
+    renderApp(
+      PAGE,
+      routes({ "POST /runs/query": () => new ApiFailure(500, "internal", "broken") }),
+    );
+    const dialog = await openTest();
+    expect(await within(dialog).findByText(/Something went wrong in orrery/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+});
