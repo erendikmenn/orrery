@@ -548,6 +548,25 @@ describe("the page of one job", () => {
     expect(within(facts).getByText("A worker has this job.")).toBeDefined();
   });
 
+  it("says a run time and a lease that are still ahead as ahead, never as just now", async () => {
+    const ahead = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    renderApp(
+      JOB_PAGE,
+      withJob(
+        job({
+          status: "leased",
+          run_after: ahead(90),
+          locked_until: ahead(5.5),
+          finished_at: null,
+        }),
+      ),
+    );
+    await screen.findByText("idem-1");
+    const fact = (label: string) => screen.getByText(label).closest("div")?.textContent;
+    expect(fact("Run after")).toBe("Run afterin 1 h");
+    expect(fact("Lease until")).toBe("Lease untilin 5 min");
+  });
+
   it("shows last_error in accent when failed, and plainly otherwise", async () => {
     renderApp(JOB_PAGE, withJob(job({ status: "failed", last_error: "boom" })));
     const error = await screen.findByText("boom");

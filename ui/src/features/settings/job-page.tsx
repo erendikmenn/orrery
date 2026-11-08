@@ -12,7 +12,7 @@ import { ConfirmDialog } from "../../design/dialog.tsx";
 import { MISSING, formatTokens } from "../../design/format.ts";
 import { JsonView } from "../../design/json-view.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
-import { MonoValue, TimeAgo } from "../../design/values.tsx";
+import { MonoValue, TimeAgo, TimeUntil } from "../../design/values.tsx";
 import { SettingsFrame } from "./frame.tsx";
 import { JOB_POLL_MS, JobStatusText, isLive } from "./job-status.tsx";
 import { isUuid } from "./jobs-search.ts";
@@ -89,13 +89,13 @@ function JobFacts({ job, now, workspaceId }: { job: Job; now: number; workspaceI
         <TimeAgo value={job.updated_at} now={now} />
       </Fact>
       <Fact label="Run after">
-        <TimeAgo value={job.run_after} now={now} />
+        <TimeUntil value={job.run_after} now={now} />
       </Fact>
       <Fact label="First leased">
         <TimeAgo value={job.first_leased_at} now={now} />
       </Fact>
       <Fact label="Lease until">
-        <TimeAgo value={job.locked_until} now={now} />
+        <TimeUntil value={job.locked_until} now={now} />
       </Fact>
       <Fact label="Finished">
         <TimeAgo value={job.finished_at} now={now} />

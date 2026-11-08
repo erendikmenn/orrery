@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { MISSING, formatRelative } from "./format.ts";
+import { MISSING, formatRelative, formatUntil } from "./format.ts";
 
 /** Data: tokens, durations, costs, ids. */
 export function MonoValue({ children }: { children: ReactNode }) {
@@ -15,6 +15,18 @@ export function TimeAgo({ value, now }: { value: string | null | undefined; now:
   return (
     <time dateTime={value} title={value}>
       {formatRelative(value, now)}
+    </time>
+  );
+}
+
+/** A time that can still be ahead, such as when a job may next run. */
+export function TimeUntil({ value, now }: { value: string | null | undefined; now: number }) {
+  if (value === null || value === undefined) {
+    return <span>{MISSING}</span>;
+  }
+  return (
+    <time dateTime={value} title={value}>
+      {formatUntil(value, now)}
     </time>
   );
 }

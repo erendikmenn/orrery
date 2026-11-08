@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatCost, formatDuration, formatRelative, formatTokens } from "./format.ts";
+import { formatCost, formatDuration, formatRelative, formatTokens, formatUntil } from "./format.ts";
 
 describe("formatDuration", () => {
   it("shows seconds with two decimals", () => {
@@ -59,5 +59,21 @@ describe("formatRelative", () => {
 
   it("does not claim a time for a value it cannot read", () => {
     expect(formatRelative("not a time", now)).toBe("-");
+  });
+});
+
+describe("formatUntil", () => {
+  const now = Date.parse("2026-11-07T12:00:00Z");
+
+  it("says how far ahead, in the largest unit that fits", () => {
+    expect(formatUntil("2026-11-07T12:00:40Z", now)).toBe("in under a minute");
+    expect(formatUntil("2026-11-07T12:05:30Z", now)).toBe("in 5 min");
+    expect(formatUntil("2026-11-07T15:00:00Z", now)).toBe("in 3 h");
+    expect(formatUntil("2026-11-09T13:00:00Z", now)).toBe("in 2 d");
+  });
+
+  it("reads a time already past as how long ago it was", () => {
+    expect(formatUntil("2026-11-07T11:57:59Z", now)).toBe("2 min ago");
+    expect(formatUntil("not a time", now)).toBe("-");
   });
 });

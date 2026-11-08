@@ -56,3 +56,21 @@ export function formatRelative(timestamp: string, now: number): string {
   }
   return `${WHOLE.format(Math.floor(age / DAY))} d ago`;
 }
+
+/** `in 5 min`, for a time still ahead. One already past reads as `formatRelative` does. */
+export function formatUntil(timestamp: string, now: number): string {
+  const ahead = Date.parse(timestamp) - now;
+  if (Number.isNaN(ahead) || ahead <= 0) {
+    return formatRelative(timestamp, now);
+  }
+  if (ahead < MINUTE) {
+    return "in under a minute";
+  }
+  if (ahead < HOUR) {
+    return `in ${Math.floor(ahead / MINUTE)} min`;
+  }
+  if (ahead < DAY) {
+    return `in ${Math.floor(ahead / HOUR)} h`;
+  }
+  return `in ${WHOLE.format(Math.floor(ahead / DAY))} d`;
+}
