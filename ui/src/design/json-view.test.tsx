@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { parseJson, prettyLines } from "../api/json-lossless.ts";
@@ -107,6 +107,25 @@ describe("a large value", () => {
       expect((placed[position + 1] as (typeof placed)[number]).top - top).toBe(height(element));
     }
     measured.mockRestore();
+  });
+
+  it("keeps the focused fold in the page when the lines scroll far from it", async () => {
+    const wide = Array.from({ length: 400 }, (_, i) => `"k${i}":{"a":${i}}`).join(",");
+    view(`{${wide}}`);
+    const group = screen.getByRole("group", { name: "Input" });
+    const fold = screen.getByRole("button", { name: "k0, 1 key" });
+    fold.focus();
+
+    group.scrollTop = 5000;
+    fireEvent.scroll(group);
+
+    await waitFor(() => expect(group.textContent).toContain("k250"));
+    expect(fold.isConnected).toBe(true);
+    expect(document.activeElement).toBe(fold);
+
+    fold.blur();
+    fireEvent.scroll(group);
+    await waitFor(() => expect(fold.isConnected).toBe(false));
   });
 
   it("keeps the folds of a value that refreshes as the same document", () => {

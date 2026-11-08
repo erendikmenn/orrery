@@ -18,6 +18,7 @@ import { openRowFromValue } from "../../design/data-table.tsx";
 import { MISSING, formatDuration } from "../../design/format.ts";
 import { rowSurface } from "../../design/row-surface.ts";
 import { StatusText, statusOf } from "../../design/status-text.tsx";
+import { rangeKeeping } from "../../design/range-keeping.ts";
 import { MonoValue } from "../../design/values.tsx";
 import {
   type StepRow,
@@ -217,9 +218,9 @@ const onAControl = (event: KeyboardEvent<HTMLDivElement>): boolean =>
   event.target instanceof Element && event.target.closest("a, button") !== null;
 
 /**
- * The tree and the waterfall, one row per step. A treegrid: Up and Down move, Left and
- * Right collapse and expand, Enter selects (docs/ui.md section 2.6). Only the rows in
- * view exist, so its cost does not depend on the size of the trace.
+ * The tree and the waterfall, one row per step. A treegrid: Up, Down, PageUp and PageDown
+ * move, Left and Right collapse and expand, Enter selects (docs/ui.md section 2.6). Only
+ * the rows in view exist, so its cost does not depend on the size of the trace.
  */
 function idOfFirstVisible(
   rows: StepRow[],
@@ -250,6 +251,8 @@ export function StepTree({
   }, [visible, rows]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  /** The row holding the focus, which stays in the page however far the view scrolls. */
+  const focusHeld = useRef<string | null>(null);
   // oxlint-disable-next-line react/incompatible-library -- no React Compiler in this build
   const virtualizer = useVirtualizer({
     count: visible.length,
@@ -258,6 +261,11 @@ export function StepTree({
     overscan: OVERSCAN,
     scrollMargin: ROWS_START,
     scrollPaddingStart: ROWS_START,
+    rangeExtractor: (range) =>
+      rangeKeeping(
+        range,
+        focusHeld.current === null ? undefined : positionOf.get(focusHeld.current),
+      ),
   });
 
   const rowElements = useRef(new Map<string, HTMLDivElement>());
@@ -299,7 +307,10 @@ export function StepTree({
     });
   }).current;
 
-  const activate = useRef((id: string) => setActiveId(id)).current;
+  const activate = useRef((id: string) => {
+    focusHeld.current = id;
+    setActiveId(id);
+  }).current;
 
   const select = (id: string) =>
     void navigate({ search: (current) => ({ ...current, step: id }), replace: true });
@@ -320,6 +331,10 @@ export function StepTree({
       focusWanted.current = id;
     }
   };
+
+  /** A screenful of rows, for PageUp and PageDown. */
+  const pageRows = (): number =>
+    Math.max(1, Math.floor(((scrollRef.current?.clientHeight ?? 0) - ROWS_START) / ROW_HEIGHT));
 
   const parentPosition = (position: number): number => {
     const depth = (rows[visible[position] as number] as StepRow).depth;
@@ -351,6 +366,12 @@ export function StepTree({
         break;
       case "ArrowUp":
         moveTo(Math.max(position - 1, 0));
+        break;
+      case "PageDown":
+        moveTo(Math.min(position + pageRows(), onLast));
+        break;
+      case "PageUp":
+        moveTo(Math.max(position - pageRows(), 0));
         break;
       case "Home":
         moveTo(0);
@@ -412,6 +433,11 @@ export function StepTree({
         aria-label="Steps"
         aria-rowcount={visible.length + 1}
         onKeyDown={onKeyDown}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            focusHeld.current = null;
+          }
+        }}
         style={gridStyle}
       >
         <div role="rowgroup" className="sticky top-0 z-10 bg-bg text-label text-muted">

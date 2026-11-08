@@ -671,6 +671,45 @@ describe("keeping a row in view", () => {
     await waitFor(() => expect(lastScrollTop()).toBe(42 + 101 * 44 - VIEW_HEIGHT));
   });
 
+  it("moves by a screenful with PageDown and PageUp, and keeps the focus on a row", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(longTrace())),
+    );
+    await grid();
+    (rowOf("s-0") as HTMLElement).focus();
+
+    // 860 px of view, less 42 px above the rows, holds 18 rows of 44 px.
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "PageDown" });
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("s-18")));
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "PageUp" });
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("s-0")));
+  });
+
+  it("keeps the focused row in the page when the view scrolls far from it", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(longTrace())),
+    );
+    const treegrid = await grid();
+    const scroller = treegrid.parentElement as HTMLElement;
+    const row = rowOf("s-0") as HTMLElement;
+    row.focus();
+
+    scroller.scrollTop = 9000;
+    fireEvent.scroll(scroller);
+
+    await waitFor(() => expect(rowOf("s-200")).toBeDefined());
+    expect(row.isConnected).toBe(true);
+    expect(document.activeElement).toBe(row);
+
+    // Once the focus has gone elsewhere the row is ordinary again.
+    row.blur();
+    fireEvent.scroll(scroller);
+    await waitFor(() => expect(row.isConnected).toBe(false));
+  });
+
   it("brings the next row wholly into view at the bottom edge", async () => {
     renderApp(
       TRACE,
