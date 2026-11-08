@@ -29,7 +29,7 @@ use super::scrub_langsmith::{self, Tombstoned};
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::MemoryBudget;
 use crate::error::IngestError;
-use crate::otlp::proto::{ExportTraceServiceRequest, KeyValue};
+use crate::otlp::proto::{ExportTraceServiceRequest, KeyValue, Span};
 use crate::otlp::redact::redact;
 use crate::otlp::{self, OtlpFormat, normalize::NormalizedSpan, normalize::normalize_redacted};
 
@@ -129,8 +129,19 @@ fn no_value_for(request: &ExportTraceServiceRequest, keys: &HashSet<String>) -> 
     })
 }
 
+/// Whether a tombstoned position holds its ids and nothing else.
+fn ids_only(span: &Span) -> bool {
+    *span
+        == Span {
+            trace_id: span.trace_id.clone(),
+            span_id: span.span_id.clone(),
+            ..Span::default()
+        }
+}
+
 /// The gate: the scrubbed body decodes to the original minus the removed
-/// values and spans, in the same positions, and holds no value of `keys`.
+/// values and spans, in the same positions, each removed span holding only
+/// its ids, and holds no value of `keys`.
 fn verify(
     original: &ExportTraceServiceRequest,
     scrubbed: &[u8],
@@ -141,6 +152,17 @@ fn verify(
 ) -> Result<(), ScrubError> {
     let decoded = decode_body(scrubbed, format, rules)?;
     if !no_value_for(&decoded, keys) {
+        return Err(ScrubError::Mismatch);
+    }
+    let positioned = decoded
+        .resource_spans
+        .iter()
+        .flat_map(|group| &group.scope_spans)
+        .flat_map(|scope_spans| &scope_spans.spans);
+    if (0_u32..)
+        .zip(positioned)
+        .any(|(position, span)| removed.contains(&position) && !ids_only(span))
+    {
         return Err(ScrubError::Mismatch);
     }
     let before = normalized(original.clone(), keys, rules);
@@ -238,16 +260,28 @@ fn scrub_decoded(
 ) -> Result<Scrubbed, ScrubError> {
     let original = decode_body(body, format, rules)?;
     let (removed, total) = tombstoned_positions(&original, tombstoned);
-    if keys.is_empty() && removed.is_empty() {
+    // A JSON span the decoder rejected is in the body but not among the
+    // decoded positions; its trace may still be tombstoned.
+    let (accepted, rejected_hits) = match format {
+        OtlpFormat::Protobuf => (None, BTreeSet::new()),
+        OtlpFormat::Json => crate::json::with_mapping_rules(rules, || {
+            let decoded = otlp::json::decode(body).map_err(|_| ScrubError::Invalid)?;
+            let hits = rejected_tombstoned(body, &decoded.raw_positions, tombstoned)?;
+            Ok::<_, ScrubError>((Some(decoded.raw_positions), hits))
+        })?,
+    };
+    if keys.is_empty() && removed.is_empty() && rejected_hits.is_empty() {
         return Ok(Scrubbed::Unchanged);
     }
     // Everything of a request whose every span is tombstoned goes.
-    if total > 0 && removed.len() == total {
+    if total > 0 && removed.len() == total && rejected_hits.is_empty() {
         return Ok(Scrubbed::Removed);
     }
     let scrubbed = match format {
         OtlpFormat::Protobuf => rewrite_proto(body, keys, &removed)?,
-        OtlpFormat::Json => rewrite_json(body, keys, &removed)?,
+        OtlpFormat::Json => {
+            rewrite_json(body, keys, &removed, accepted.as_deref(), &rejected_hits)?
+        }
     };
     verify(&original, &scrubbed, format, rules, keys, &removed)?;
     envelope.content_encoding = None;
@@ -605,11 +639,66 @@ fn attribute_splices(
     Ok(())
 }
 
+/// The raw positions of the spans the decoder rejected whose trace id is
+/// tombstoned (`accepted` holds the raw positions of the decoded spans).
+fn rejected_tombstoned(
+    body: &[u8],
+    accepted: &[u32],
+    tombstoned: &HashSet<TraceId>,
+) -> Result<BTreeSet<u32>, ScrubError> {
+    let mut hits = BTreeSet::new();
+    if tombstoned.is_empty() {
+        return Ok(hits);
+    }
+    let accepted: HashSet<u32> = accepted.iter().copied().collect();
+    let repaired = crate::json::repair(body);
+    let root: JsonRoot<'_> = serde_json::from_str(&repaired).map_err(invalid)?;
+    let mut position: u32 = 0;
+    for raw_group in &root.resource_spans {
+        let group: JsonGroup<'_> = parse_raw(raw_group)?;
+        for raw_scope_spans in &group.scope_spans {
+            let scope_spans: JsonScopeSpans<'_> = parse_raw(raw_scope_spans)?;
+            for raw_span in &scope_spans.spans {
+                let this = position;
+                position += 1;
+                if accepted.contains(&this) {
+                    continue;
+                }
+                let span: JsonSpan<'_> = parse_raw(raw_span)?;
+                let trace = span
+                    .trace_id
+                    .and_then(|raw| serde_json::from_str::<Cow<'_, str>>(raw.get()).ok())
+                    .and_then(|text| otlp::json::trace_id_of(text.as_ref()))
+                    .map(TraceId::from_bytes);
+                if trace.is_some_and(|trace| tombstoned.contains(&trace)) {
+                    hits.insert(this);
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
 fn rewrite_json(
     body: &[u8],
     keys: &HashSet<String>,
     removed: &BTreeSet<u32>,
+    accepted: Option<&[u32]>,
+    rejected_hits: &BTreeSet<u32>,
 ) -> Result<Vec<u8>, ScrubError> {
+    // `removed` counts decoded spans; rewriting walks the body's raw spans.
+    let removed: BTreeSet<u32> = match accepted {
+        None => removed.clone(),
+        Some(accepted) => removed
+            .iter()
+            .map(|&decoded| {
+                usize::try_from(decoded)
+                    .ok()
+                    .and_then(|index| accepted.get(index).copied())
+                    .ok_or(ScrubError::Mismatch)
+            })
+            .collect::<Result<_, _>>()?,
+    };
     let repaired = crate::json::repair(body);
     let base: &str = &repaired;
     let root: JsonRoot<'_> = serde_json::from_str(base).map_err(invalid)?;
@@ -631,6 +720,17 @@ fn rewrite_json(
                 let span: JsonSpan<'_> = parse_raw(raw_span)?;
                 let this = position;
                 position += 1;
+                if rejected_hits.contains(&this) {
+                    // A span the decoder rejected: its bytes go, and a stub
+                    // that is rejected too keeps every other span's place.
+                    let (start, end) = range_of(base, raw_span).ok_or(ScrubError::Invalid)?;
+                    splices.push(Splice {
+                        start,
+                        end,
+                        text: "{\"traceId\":0}".to_owned(),
+                    });
+                    continue;
+                }
                 if removed.contains(&this) {
                     // Its ids alone, so its position stays.
                     let (start, end) = range_of(base, raw_span).ok_or(ScrubError::Invalid)?;
@@ -788,7 +888,8 @@ mod tests {
     fn json_splicing_keeps_number_tokens_and_unknown_fields() {
         let text = br#"{"resourceSpans":[{"resource":{"attributes":[{"key":"user.email","value":{"stringValue":"a@example.invalid"}}]},"scopeSpans":[{"spans":[{"traceId":"0102030405060708090a0b0c0d0e0f10","spanId":"0102030405060708","name":"n","startTimeUnixNano":"1793000000000000000","attributes":[{"key":"user.email","value":{"stringValue":"b@example.invalid"}},{"key":"x","value":{"doubleValue":1.50e+02,"extraField":1}}]}]}],"future":[1E-3]}]}"#;
         let scrub_keys = keys(&["user.email"]);
-        let rewritten = rewrite_json(text, &scrub_keys, &BTreeSet::new()).unwrap();
+        let rewritten =
+            rewrite_json(text, &scrub_keys, &BTreeSet::new(), None, &BTreeSet::new()).unwrap();
         let out = std::str::from_utf8(&rewritten).unwrap();
         assert!(!out.contains("example.invalid"), "{out}");
         assert!(out.contains("1.50e+02"), "{out}");
@@ -858,6 +959,122 @@ mod tests {
         assert!(!contains(&late.body, "res@example.invalid"));
     }
 
+    /// One group of spans in OTLP/JSON; a span of `bad` decodes as a
+    /// rejected span (its name is a number).
+    fn json_body(spans: &[(u8, &str, bool)]) -> Vec<u8> {
+        let spans: Vec<String> = spans
+            .iter()
+            .map(|(id, content, bad)| {
+                let name = if *bad { "1".to_owned() } else { format!("\"{content}\"") };
+                format!(
+                    "{{\"traceId\":\"{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}\
+                     {id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}\",\
+                     \"spanId\":\"{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}{id:02x}\",\
+                     \"name\":{name},\"startTimeUnixNano\":\"1793000000000000000\",\
+                     \"attributes\":[{{\"key\":\"secret\",\"value\":{{\"stringValue\":\"{content}\"}}}}]}}"
+                )
+            })
+            .collect();
+        format!(
+            "{{\"resourceSpans\":[{{\"scopeSpans\":[{{\"spans\":[{}]}}]}}]}}",
+            spans.join(",")
+        )
+        .into_bytes()
+    }
+
+    fn scrubbed_json(body: &[u8], doomed: u8) -> ArchiveRecord {
+        let tombstoned = HashSet::from([TraceId::from_bytes([doomed; 16])]);
+        let envelope = ArchiveEnvelope {
+            request_id: orrery_core::ids::RequestId::new_v7(),
+            received_at: orrery_core::time::Timestamp::now(),
+            workspace_id: orrery_core::ids::WorkspaceId::new_v7(),
+            protocol: ArchiveProtocol::OtlpHttpJson,
+            path: "/v1/traces".to_owned(),
+            content_type: None,
+            content_encoding: None,
+            project_hint: None,
+            seq_base: 1,
+            seq_count: 3,
+            mapping_rules: 6,
+            rejected_feedback: Vec::new(),
+            feedback_materialized: false,
+            redacted_keys: Vec::new(),
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
+        };
+        match scrub_decoded(
+            body,
+            OtlpFormat::Json,
+            6,
+            &HashSet::new(),
+            &tombstoned,
+            envelope,
+        )
+        .unwrap()
+        {
+            Scrubbed::Replaced(record) => *record,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_json_span_the_decoder_rejected_does_not_shift_the_positions() {
+        // Rejected span, tombstoned span, kept span: the tombstoned one is
+        // decoded position 0 but raw position 1.
+        let body = json_body(&[
+            (7, "keptrejected", true),
+            (3, "SECRETVALUE", false),
+            (9, "keptvalue", false),
+        ]);
+        let record = scrubbed_json(&body, 3);
+        assert_eq!(record.envelope.scrubbed_ops, vec![0]);
+        let text = String::from_utf8_lossy(&record.body);
+        assert!(!text.contains("SECRETVALUE"), "{text}");
+        assert!(text.contains("keptrejected"), "{text}");
+        assert!(text.contains("keptvalue"), "{text}");
+    }
+
+    #[test]
+    fn a_rejected_span_of_a_tombstoned_trace_loses_its_bytes() {
+        // Two spans of the tombstoned trace, the first rejected, and a kept
+        // span: the rejected span's content goes, and the others keep their
+        // places (the tombstoned decoded span is at decoded position 0).
+        let body = json_body(&[
+            (3, "SECRETREJECTED", true),
+            (3, "SECRETDECODED", false),
+            (9, "keptvalue", false),
+        ]);
+        let record = scrubbed_json(&body, 3);
+        assert_eq!(record.envelope.scrubbed_ops, vec![0]);
+        let text = String::from_utf8_lossy(&record.body);
+        assert!(!text.contains("SECRETREJECTED"), "{text}");
+        assert!(!text.contains("SECRETDECODED"), "{text}");
+        assert!(text.contains("keptvalue"), "{text}");
+        // Replayed, it decodes to the two positions: the stub stays rejected.
+        let decoded = otlp::json::decode(&record.body).unwrap();
+        assert_eq!(decoded.raw_positions, vec![1, 2], "{text}");
+        assert_eq!(decoded.rejected.len(), 1);
+    }
+
+    #[test]
+    fn the_gate_refuses_a_removed_position_left_with_content() {
+        let original = request();
+        let body = original.encode_to_vec();
+        // The rewrite skipped the position the gate was told is removed.
+        let rewritten = rewrite_proto(&body, &HashSet::new(), &BTreeSet::new()).unwrap();
+        assert!(matches!(
+            verify(
+                &original,
+                &rewritten,
+                OtlpFormat::Protobuf,
+                6,
+                &HashSet::new(),
+                &[0_u32].into_iter().collect(),
+            ),
+            Err(ScrubError::Mismatch)
+        ));
+    }
+
     #[test]
     fn a_mismatch_is_detected() {
         let original = request();
@@ -889,7 +1106,8 @@ mod tests {
             let body = std::fs::read(&path).unwrap();
             let scrub_keys = keys(&["user.email", "user.account_id", "service.name"]);
             let original = decode_body(&body, OtlpFormat::Json, 6).unwrap();
-            let rewritten = rewrite_json(&body, &scrub_keys, &BTreeSet::new()).unwrap();
+            let rewritten =
+                rewrite_json(&body, &scrub_keys, &BTreeSet::new(), None, &BTreeSet::new()).unwrap();
             verify(
                 &original,
                 &rewritten,
