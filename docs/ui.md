@@ -740,7 +740,9 @@ it reads "at least 1 step failed". Trace token and cost totals sit beside it.
   state is client-side. `rendered_parent_run_id` is the displayed parent.
 - The time axis runs from the trace's `start_time` to its `end_time` or, while it is
   open, the last poll. Five ticks.
-- Default selection: the first run with status `error`, else the first real run.
+- Default selection: the first run with status `error`, else the first real run,
+  decided once when the tree first answers. A poll that finds an earlier failure does
+  not move it.
 - An error step has an accent name and bar.
 
 **Step detail** is the panel of section 2.5. Duration from `latency_ms`. Tokens are

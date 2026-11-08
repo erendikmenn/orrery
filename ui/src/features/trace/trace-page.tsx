@@ -1,4 +1,5 @@
 import { Link, useParams, useSearch } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { isNotFound } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
@@ -84,13 +85,27 @@ function rowById(rows: StepRow[], id: string): StepRow | null {
   return rows.find((row) => row.id === id) ?? null;
 }
 
+/**
+ * The step a trace opens on, decided once when its tree first answers. An open trace's
+ * first failure can change at any poll, and that must not move a panel someone is using.
+ */
+function useOpeningStep(traceId: string, defaultStepId: string | null): string | null {
+  const [opening, setOpening] = useState<{ traceId: string; stepId: string } | null>(null);
+  const pinned = opening?.traceId === traceId;
+  if (!pinned && defaultStepId !== null) {
+    setOpening({ traceId, stepId: defaultStepId });
+  }
+  return pinned ? opening.stepId : defaultStepId;
+}
+
 export function TracePage() {
   const { workspaceId, traceId } = useParams({ from: ROUTE });
   const search = useSearch({ from: ROUTE });
   const tree = useTrace(workspaceId, traceId);
 
   const trace = tree.data;
-  const selectedId = search.step ?? trace?.defaultStepId ?? null;
+  const openingStep = useOpeningStep(traceId, trace?.defaultStepId ?? null);
+  const selectedId = search.step ?? openingStep;
   const selectedRow = trace && selectedId !== null ? rowById(trace.rows, selectedId) : null;
   const title = trace ? (trace.headName ?? "unnamed") : "Trace";
 

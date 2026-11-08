@@ -15,7 +15,7 @@
     },
     "vitest": {
       "command": "pnpm --dir ui exec vitest list --json",
-      "count": 481
+      "count": 482
     }
   },
   "schema_version": 1,

@@ -11,6 +11,7 @@ import {
   TRACE_ID,
   WORKSPACE_ID,
   project,
+  run,
   skeleton,
   workspace,
 } from "../../test/fixtures.ts";
@@ -292,6 +293,50 @@ describe("running spans", () => {
       await vi.advanceTimersByTimeAsync(9000);
     });
     expect(api.requestsTo("GET /traces/{trace_id}")).toHaveLength(3);
+  });
+
+  it("keeps the step it opened on when a poll finds an earlier failure", async () => {
+    useTheClock();
+    let failed = false;
+    const runs = () => [
+      skeleton({
+        id: STEP_A,
+        name: "agent",
+        depth: 0,
+        end_time: null,
+        latency_ms: null,
+        status: "pending",
+      }),
+      skeleton({ id: STEP_B, name: "tool", depth: 1, status: failed ? "error" : "success" }),
+    ];
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(runs(), { end_time: null }), {
+        "GET /runs/{run_id}": (request) =>
+          run({
+            id: request.path.split("/").at(-1) as string,
+            trace_id: TRACE_ID,
+            name: request.path.endsWith(STEP_A) ? "agent" : "tool",
+          }),
+        "GET /feedback": () => ({ items: [], next_cursor: null }),
+        "GET /feedback-configs": () => ({ items: [] }),
+      }),
+    );
+    await grid();
+    const aside = screen.getByRole("complementary", { name: "Step detail" });
+    await within(aside).findByRole("heading", { level: 2, name: "agent" });
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "half written" } });
+
+    failed = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    await screen.findByText("1 step failed");
+
+    expect(within(aside).getByRole("heading", { level: 2 }).textContent).toBe("agent");
+    expect(within(aside).getByLabelText<HTMLInputElement>(/^Key/).value).toBe("half written");
+    expect(rowOf("agent")?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("polls every 15 s above 5,000 runs", async () => {
