@@ -173,10 +173,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,363** runner-discovered cases in
-the root test suites: 1,123 Rust, 3,225 pytest (including 2,423 in
+[existing-tests/](existing-tests/) records **4,366** runner-discovered cases in
+the root test suites: 1,126 Rust, 3,225 pytest (including 2,423 in
 `python/security`), 14 Node e2e and one UI test. The body review maps 3,589 tests
-and retains 759 with empty mappings. Linux adds one connection-limit case that a
+and retains 762 with empty mappings. Linux adds one connection-limit case that a
 macOS discovery never lists.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -200,7 +200,7 @@ The `egress` mutation group adds 5 more: one mapped to BYK-010, two to BYK-009,
 one to LLM-012, one unmapped.
 The `merge` mutation group adds 4 more: one mapped to OFF-002, three unmapped.
 The `queue` mutation group adds 12 more, unmapped.
-The `decoders` mutation group adds 27 more.
+The `decoders` mutation group adds 30 more.
 The lab adds twenty usage/cap/gateway cases, twelve reconciliation/egress cases,
 twelve token-audit/configuration cases, nineteen block-observer cases and six
 scoped-license cases. D16 adds eleven provider-policy cases and removes the

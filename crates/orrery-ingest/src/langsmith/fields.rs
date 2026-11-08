@@ -261,4 +261,25 @@ mod tests {
         let (_, fields) = normalize(op(OpKind::Patch, json!({"events": [{"name": "end"}]})));
         assert_eq!(fields.first_token_time, None);
     }
+
+    #[test]
+    fn the_run_type_example_and_tags_carry_over() {
+        let example = "01a17e76-9c64-738e-9cc4-e33934b7a2de";
+        let (_, fields) = normalize(op(
+            OpKind::Post,
+            json!({
+                "run_type": "retriever",
+                "reference_example_id": example,
+                "tags": ["a", "b"],
+                "end_time": "2026-10-27T17:44:25Z",
+            }),
+        ));
+        assert_eq!(fields.run_type, Some(RunType::new("retriever".to_owned())));
+        assert_eq!(fields.reference_example_id, Some(example.parse().unwrap()));
+        assert_eq!(fields.tags, Some(vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(
+            fields.end_time,
+            Some(Timestamp::parse("2026-10-27T17:44:25Z").unwrap())
+        );
+    }
 }
