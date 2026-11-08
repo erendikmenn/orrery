@@ -548,4 +548,24 @@ mod tests {
             "{err:?}"
         );
     }
+
+    #[tokio::test]
+    async fn parts_debug_by_name_and_know_their_position() {
+        let body = b"--XbX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n\
+            --XbX\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2\r\n--XbX--\r\n";
+        let mut parts = Parts::new(chunked(body, 7), "XbX");
+        assert_eq!(format!("{parts:?}"), "Parts { .. }");
+        let mut seen = Vec::new();
+        while let Some(mut part) = parts.next_part().await.unwrap() {
+            seen.push((format!("{part:?}"), part.index()));
+            while part.chunk().await.unwrap().is_some() {}
+        }
+        assert_eq!(
+            seen,
+            [
+                (r#"Part { name: Some("a"), .. }"#.to_owned(), 0),
+                (r#"Part { name: Some("b"), .. }"#.to_owned(), 1),
+            ]
+        );
+    }
 }
