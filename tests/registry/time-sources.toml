@@ -1119,16 +1119,16 @@ criterion_ids = ["QUE-013", "QUE-022", "OFF-012"]
 controls = "Reaper5s, queue-depth15s, orphan sweep hourly with24h grace, job compactor hourly with a 30 min run budget; subtract grace from wall time and run periodic loops."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Internal LoopConfig exposes intervals/grace, the compaction interval and retention; sweep accepts explicit cutoff. Tests call sweep and compact directly or shorten ticks; no public clock override."
 sites = [
-  { function = "<module>", line = 48, code = "const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);" },
-  { function = "default", line = 75, code = "reap_interval: Duration::from_secs(5)," },
-  { function = "default", line = 76, code = "depth_interval: Duration::from_secs(15)," },
-  { function = "default", line = 77, code = "sweep_interval: Duration::from_secs(3_600)," },
-  { function = "default", line = 78, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
-  { function = "default", line = 80, code = "compaction_interval: Duration::from_secs(3_600)," },
-  { function = "start", line = 148, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
-  { function = "every", line = 202, code = "let mut timer = tokio::time::interval(interval);" },
-  { function = "every", line = 206, code = "_ = stop.wait_for(|stop| *stop) => false," },
-  { function = "every", line = 213, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "<module>", line = 50, code = "const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);" },
+  { function = "default", line = 77, code = "reap_interval: Duration::from_secs(5)," },
+  { function = "default", line = 78, code = "depth_interval: Duration::from_secs(15)," },
+  { function = "default", line = 79, code = "sweep_interval: Duration::from_secs(3_600)," },
+  { function = "default", line = 80, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
+  { function = "default", line = 82, code = "compaction_interval: Duration::from_secs(3_600)," },
+  { function = "start", line = 161, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
+  { function = "every", line = 215, code = "let mut timer = tokio::time::interval(interval);" },
+  { function = "every", line = 219, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "every", line = 226, code = "_ = stop.wait_for(|stop| *stop) => false," },
 ]
 
 [[source]]

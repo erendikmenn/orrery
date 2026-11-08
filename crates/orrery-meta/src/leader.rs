@@ -18,8 +18,8 @@ use crate::error::MetaError;
 /// The advisory lock key of the rule scheduler: the bytes of `orrery_r`.
 pub const RULE_SCHEDULER_LOCK: i64 = 0x6f72_7265_7279_5f72;
 
-/// The advisory lock key of the job compactor, taken for each run: the
-/// bytes of `orrery_c`.
+/// The advisory lock key of the job compactor, which the leading process
+/// keeps between its runs: the bytes of `orrery_c`.
 pub const JOB_COMPACTOR_LOCK: i64 = 0x6f72_7265_7279_5f63;
 
 /// A held leadership lock and the connection that holds it.

@@ -16,9 +16,11 @@
 //!   (`orrery_blob::orphans`). A lookup that fails deletes nothing.
 //! - **The job compactor** removes terminal job detail past the retention
 //!   period, keeping receipts (ADR 0023), hourly and in one process at a
-//!   time: each run takes the compactor lock, and a process that does not
-//!   get it skips the run. Every run is logged and counted by outcome;
-//!   a held run (compaction disabled) still samples the backlog.
+//!   time: the process that takes the compactor lock keeps it between its
+//!   runs and leads every run while it lives, and the others skip theirs,
+//!   so the runs of all processes stay one an hour. Every run is logged
+//!   and counted by outcome; a held run (compaction disabled) still
+//!   samples the backlog.
 //!
 //! Each loop runs on its own interval until [`Loops::stop`]; an error is
 //! logged and the loop carries on at its next tick. Several processes may
@@ -131,13 +133,24 @@ impl Loops {
         let compactor = {
             let queue = queue.clone();
             let meta = stores.meta.clone();
-            every(config.compaction_interval, stopped.clone(), move || {
-                let queue = queue.clone();
-                let meta = meta.clone();
-                async move {
-                    compact(&queue, &meta, &config).await;
+            let leader = Arc::new(tokio::sync::Mutex::new(None));
+            let ticks = {
+                let leader = Arc::clone(&leader);
+                every(config.compaction_interval, stopped.clone(), move || {
+                    let queue = queue.clone();
+                    let meta = meta.clone();
+                    let leader = Arc::clone(&leader);
+                    async move {
+                        compact(&queue, &meta, &config, &mut *leader.lock().await).await;
+                    }
+                })
+            };
+            async move {
+                ticks.await;
+                if let Some(lock) = leader.lock().await.take() {
+                    lock.release().await;
                 }
-            })
+            }
         };
         let sweeper = {
             let grace = config.orphan_grace;
@@ -219,37 +232,59 @@ where
     }
 }
 
-/// One compactor run, when this process takes the compactor lock: compacts
-/// (or, held, samples the backlog), logs and records the run. `None` when
-/// another process holds the lock; this process then reports no backlog,
-/// so the maximum across processes is the runner's.
+/// One compactor run, when this process leads the compactor: compacts
+/// (or, held, samples the backlog), logs and records the run. Leading is
+/// holding the compactor lock in `leader`, which this keeps between runs:
+/// the leader runs every run of its own hourly timer while it lives, and
+/// no other process starts a run between them, so a run's 30 minutes stay
+/// the most of each hour compaction takes. A leader whose lock connection
+/// failed takes the lock again or stops leading. `None` when another
+/// process leads; this process then reports no backlog, so the maximum
+/// across processes is the leader's.
 pub(crate) async fn compact(
     queue: &JobQueue,
     meta: &MetaStore,
     config: &LoopConfig,
+    leader: &mut Option<LeaderLock>,
 ) -> Option<CompactionReport> {
-    let report = match LeaderLock::try_acquire(meta.pool(), JOB_COMPACTOR_LOCK).await {
-        Ok(Some(lock)) => {
-            let report = if config.job_compaction_enabled {
-                queue
-                    .compact_backlog(config.job_retention, COMPACTION_BUDGET)
-                    .await
-            } else {
-                queue.hold_compaction(config.job_retention).await
-            };
-            lock.release().await;
-            report
-        }
-        Ok(None) => {
-            metrics().queue_compaction_backlog.set(0);
-            return None;
-        }
-        Err(error) => {
-            let report = CompactionReport::failed(error.into());
-            report.record();
-            report
-        }
+    let leads = match leader.as_mut() {
+        Some(lock) => lock.check().await,
+        None => false,
     };
+    if !leads {
+        if leader.take().is_some() {
+            tracing::warn!("the job compactor lost its lock; another process may lead now");
+        }
+        match LeaderLock::try_acquire(meta.pool(), JOB_COMPACTOR_LOCK).await {
+            Ok(Some(lock)) => {
+                tracing::info!("this process leads the job compactor");
+                *leader = Some(lock);
+            }
+            Ok(None) => {
+                metrics().queue_compaction_backlog.set(0);
+                return None;
+            }
+            Err(error) => {
+                let report = CompactionReport::failed(error.into());
+                report.record();
+                log_run(&report);
+                return Some(report);
+            }
+        }
+    }
+    let report = if config.job_compaction_enabled {
+        queue
+            .compact_backlog(config.job_retention, COMPACTION_BUDGET)
+            .await
+    } else {
+        queue.hold_compaction(config.job_retention).await
+    };
+    log_run(&report);
+    Some(report)
+}
+
+/// Logs a compactor run.
+fn log_run(report: &CompactionReport) {
     let cutoff = report.cutoff.map(|cutoff| cutoff.to_string());
     let duration_ms = u64::try_from(report.duration.as_millis()).unwrap_or(u64::MAX);
     if let Some(error) = &report.error {
@@ -280,7 +315,6 @@ pub(crate) async fn compact(
             "job compactor run"
         );
     }
-    Some(report)
 }
 
 /// One reaper run: passes while a pass fills its batch.
@@ -547,26 +581,27 @@ mod tests {
             job_compaction_enabled: false,
             ..config
         };
-        let report = compact(&queue, &db.meta, &held).await.unwrap();
+        let (mut one, mut other) = (None, None);
+        let report = compact(&queue, &db.meta, &held, &mut one).await.unwrap();
         assert_eq!(
             (report.outcome, report.compacted, report.backlog),
             (CompactionOutcome::Held, 0, Some(1))
         );
         assert!(queue.get(&scope, first).await.unwrap().is_some());
 
-        // While another process holds the compactor lock, this one does
-        // not run, and reports a backlog of 0 (other tests of this binary
-        // may write the gauge meanwhile, but only the 0 of their empty
-        // backlogs).
-        let other = LeaderLock::try_acquire(db.meta.pool(), JOB_COMPACTOR_LOCK)
-            .await
-            .unwrap()
-            .unwrap();
+        // The process that ran keeps the compactor lock between its runs,
+        // so another process starts none in between, and reports a backlog
+        // of 0 (other tests of this binary may write the gauge meanwhile,
+        // but only the 0 of their empty backlogs).
         metrics().queue_compaction_backlog.set(123_456);
-        assert!(compact(&queue, &db.meta, &config).await.is_none());
+        assert!(
+            compact(&queue, &db.meta, &config, &mut other)
+                .await
+                .is_none()
+        );
         assert_eq!(metrics().queue_compaction_backlog.get(), 0);
         assert!(queue.get(&scope, first).await.unwrap().is_some());
-        other.release().await;
+        one.take().unwrap().release().await;
 
         // The loops' first tick compacts at once, a later tick what
         // finished since, and the stop stays prompt.
@@ -584,6 +619,12 @@ mod tests {
         let started = Instant::now();
         loops.stop().await;
         assert!(started.elapsed() < Duration::from_secs(2));
+        // The stop released the loops' lock.
+        let lock = LeaderLock::try_acquire(db.meta.pool(), JOB_COMPACTOR_LOCK)
+            .await
+            .unwrap();
+        assert!(lock.is_some());
+        lock.unwrap().release().await;
         let again = queue
             .enqueue(&scope, &[NewJob::new(kind.clone(), "compact-first")])
             .await
@@ -593,6 +634,63 @@ mod tests {
             Some((first, false))
         );
         ch.drop().await;
+        db.drop().await;
+    }
+
+    /// The advisory locks held in `db`'s database.
+    async fn advisory_locks(db: &TestDatabase) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .fetch_one(db.meta.pool())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs containers: just test-integration"]
+    async fn the_compactor_leader_keeps_its_lock_until_it_ends() {
+        let db = TestDatabase::create().await;
+        let queue = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+        let held = LoopConfig::default();
+        let (mut one, mut other) = (None, None);
+        let run = async |leader: &mut Option<LeaderLock>| {
+            compact(&queue, &db.meta, &held, leader)
+                .await
+                .map(|report| report.outcome)
+        };
+
+        // The process that ran first runs every run while it lives; the
+        // other starts none in between.
+        assert_eq!(run(&mut one).await, Some(CompactionOutcome::Held));
+        assert_eq!(run(&mut other).await, None);
+        assert_eq!(run(&mut one).await, Some(CompactionOutcome::Held));
+        assert_eq!(run(&mut other).await, None);
+
+        // A leader whose lock connection ended takes the lock again.
+        let ended: Vec<bool> = sqlx::query_scalar(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .fetch_all(db.meta.pool())
+        .await
+        .unwrap();
+        assert_eq!(ended, vec![true]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while advisory_locks(&db).await > 0 {
+            assert!(Instant::now() < deadline, "the lock outlived its session");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(run(&mut one).await, Some(CompactionOutcome::Held));
+        assert_eq!(run(&mut other).await, None);
+
+        // Once it is gone, the other process leads.
+        one.take().unwrap().release().await;
+        assert_eq!(run(&mut other).await, Some(CompactionOutcome::Held));
+        assert_eq!(run(&mut one).await, None);
+        other.take().unwrap().release().await;
+        assert_eq!(advisory_locks(&db).await, 0);
         db.drop().await;
     }
 

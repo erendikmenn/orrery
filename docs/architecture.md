@@ -1432,8 +1432,11 @@ pass ([benchmarks](benchmarks.md#seeded-retention-horizon-2026-11-07)). Setting
 it true compacts at boot and removes detail past the horizon for good; false
 holds compaction per process, so a hold is set on every `worker` and `all`
 process before boot. One process
-at a time runs compaction: each hourly worker/all run takes a Postgres advisory
-lock, and a process that does not get it skips the run. A run compacts passes
+at a time runs compaction: the worker/all process that takes a Postgres advisory
+lock keeps it between its hourly runs and runs them while it lives, and the
+others skip theirs, so apart from a handover compaction takes at most 30
+minutes of each hour however many processes run. A leader that loses the lock's connection takes the lock
+again or stops leading. A run compacts passes
 of at most 500 rows until a pass finds fewer, compacts none, or 30 minutes are
 spent. A job that cannot be compacted is skipped and logged, so it cannot hold
 back the jobs after it, and the run ends as `error`. A backlog that outgrows

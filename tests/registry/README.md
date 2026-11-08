@@ -184,9 +184,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,479** runner-discovered cases in
-the root test suites: 1,187 Rust, 3,274 pytest (including 2,461 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,739 tests
+[existing-tests/](existing-tests/) records **4,480** runner-discovered cases in
+the root test suites: 1,188 Rust, 3,274 pytest (including 2,461 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,740 tests
 and retains 740 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
@@ -232,13 +232,15 @@ QUE-026 now states ADR 0033's contract and its two load gates (S-06 at 1-day
 retention and a seeded 30M-job horizon), with the default's flip gated; amendments
 restate BHV-0777, BHV-0855 (H-04) and VOL-0024 (S-06) for D23 without changing
 their signatures.
-The review of D23 adds three cases mapped to QUE-026: a job that can never be
+The review of D23 adds four cases mapped to QUE-026: a job that can never be
 compacted no longer holds back the jobs ordered after it, each run's metrics,
-where only an `ok` run reports success, and the runner rule at the exact
-cutoff, in the candidate query and in the recheck under the runner lock. It
+where only an `ok` run reports success, the runner rule at the exact cutoff,
+in the candidate query and in the recheck under the runner lock, and one
+compactor leader across processes, which keeps the lock between its runs. It
 also adds one unmapped case: a refused queue call releases the job row it
 locked before it returns. The worker loop's case also
-checks that a process without the compactor lock reports a backlog of 0.
+checks that a process without the compactor lock reports a backlog of 0, and
+that stopping the loops releases the lock.
 RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
 `python/security`, and eight criteria with their rows, BHV-1353 to
 1360, plus BHV-1361, a negative row under EVL-016; THR-001 and BHV-1041 now name
