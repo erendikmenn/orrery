@@ -30,6 +30,13 @@ import {
 import type { LoadedTrace } from "./use-trace.ts";
 
 const ROW_HEIGHT = 44;
+/** The sticky column heads, which the rows scroll beneath. */
+const HEADER_HEIGHT = 34;
+/**
+ * Where the rows start in the scroller, and how much of its top they cannot be read under:
+ * its 8 px of top padding, then the column heads, which stick inside that padding.
+ */
+const ROWS_START = 8 + HEADER_HEIGHT;
 const OVERSCAN = 12;
 const TEMPLATE = "210px minmax(0, 1fr) 64px";
 const MIN_WIDTH = 540;
@@ -249,6 +256,8 @@ export function StepTree({
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: OVERSCAN,
+    scrollMargin: ROWS_START,
+    scrollPaddingStart: ROWS_START,
   });
 
   const rowElements = useRef(new Map<string, HTMLDivElement>());
@@ -409,7 +418,8 @@ export function StepTree({
           <div
             role="row"
             aria-rowindex={1}
-            className="grid items-center gap-3 px-3 py-2 [grid-template-columns:var(--steps-grid)]"
+            style={{ height: HEADER_HEIGHT }}
+            className="grid items-center gap-3 px-3 [grid-template-columns:var(--steps-grid)]"
           >
             <span role="columnheader">Step</span>
             <span role="columnheader" className="flex justify-between font-mono text-axis">
@@ -436,7 +446,7 @@ export function StepTree({
                 selected={row.id === selectedId}
                 expanded={row.hasChildren && !collapsed.has(row.id)}
                 tabbable={row.id === tabId}
-                top={item.start}
+                top={item.start - ROWS_START}
                 workspaceId={workspaceId}
                 traceId={traceId}
                 onToggle={toggle}

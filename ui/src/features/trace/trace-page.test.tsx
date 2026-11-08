@@ -537,6 +537,75 @@ describe("the keyboard", () => {
   });
 });
 
+describe("keeping a row in view", () => {
+  // 8 px of padding and the 34 px of column heads come before the first row, so the
+  // row at a position p ends at 42 + (p + 1) * 44.
+  const VIEW_HEIGHT = 860;
+  const longTrace = (selectedIndex = -1) =>
+    Array.from({ length: 400 }, (_, index) =>
+      skeleton({
+        ...(index === selectedIndex ? { id: STEP_B } : {}),
+        name: `s-${index}`,
+        depth: index === 0 ? 0 : 1,
+      }),
+    );
+  let scrollTo: ReturnType<typeof vi.spyOn>;
+  const lastScrollTop = () => (scrollTo.mock.calls.at(-1)?.[0] as ScrollToOptions | undefined)?.top;
+
+  beforeEach(() => {
+    scrollTo = vi.spyOn(Element.prototype, "scrollTo");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get: () => 400 * 44 + 66,
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    scrollTo.mockRestore();
+  });
+
+  it("opens a step of the URL with the whole of its row above the fold", async () => {
+    renderApp(
+      `${TRACE}?step=${STEP_B}`,
+      baseRoutes(() => tree(longTrace(100))),
+    );
+    await grid();
+    await waitFor(() => expect(lastScrollTop()).toBe(42 + 101 * 44 - VIEW_HEIGHT));
+  });
+
+  it("brings the next row wholly into view at the bottom edge", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(longTrace())),
+    );
+    await grid();
+    (rowOf("s-18") as HTMLElement).focus();
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
+
+    expect(lastScrollTop()).toBe(42 + 20 * 44 - VIEW_HEIGHT);
+  });
+
+  it("keeps a row from going up under the column heads", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(longTrace())),
+    );
+    const treegrid = await grid();
+    const scroller = treegrid.parentElement as HTMLElement;
+    scroller.scrollTop = 1000;
+    fireEvent.scroll(scroller);
+    await waitFor(() => expect(rowOf("s-23")).toBeDefined());
+    (rowOf("s-23") as HTMLElement).focus();
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowUp" });
+
+    // The row starts at 42 + 22 * 44 = 1010: its top comes to rest just under the heads.
+    expect(lastScrollTop()).toBe(1010 - 42);
+  });
+});
+
 describe("the project of a trace", () => {
   it("reads the head's project, which may be another project than the last used", async () => {
     const { api } = renderApp(
