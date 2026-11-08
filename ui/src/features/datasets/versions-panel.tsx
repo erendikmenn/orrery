@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, type RefObject, useMemo, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { describeError } from "../../api/errors.ts";
@@ -27,6 +27,18 @@ type VersionsPanelProps = {
   now: number;
   onReadAsOf: (asOf: string) => void;
 };
+
+/** Lines a button up with the fields beside it, whichever of them shows an error below. */
+function UnderLabel({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span aria-hidden="true" className="invisible text-label">
+        Label
+      </span>
+      {children}
+    </div>
+  );
+}
 
 function TagForm({
   workspaceId,
@@ -90,7 +102,7 @@ function TagForm({
       onSubmit={submit}
       className="flex flex-col gap-2 rounded-md bg-panel p-3"
     >
-      <div className="flex flex-wrap items-end gap-2">
+      <div className="flex flex-wrap items-start gap-2">
         <TextField
           label="Tag"
           name="tag"
@@ -112,9 +124,11 @@ function TagForm({
           error={fieldError(error, "version")}
           className="w-28"
         />
-        <Button strong type="submit" aria-disabled={putTag.isPending}>
-          {putTag.isPending ? "Adding ..." : canRetry ? "Try again" : "Add tag"}
-        </Button>
+        <UnderLabel>
+          <Button strong type="submit" aria-disabled={putTag.isPending}>
+            {putTag.isPending ? "Adding ..." : canRetry ? "Try again" : "Add tag"}
+          </Button>
+        </UnderLabel>
       </div>
       <p className="text-label text-muted">
         A tag names one version. Adding a tag that exists moves it to this version.
@@ -201,7 +215,7 @@ function ReadAsOfForm({
           onRead(time.toISOString());
         }
       }}
-      className="flex flex-wrap items-end gap-2"
+      className="flex flex-wrap items-start gap-2"
     >
       <TextField
         label="Read as of a time"
@@ -212,9 +226,11 @@ function ReadAsOfForm({
         defaultValue={value === undefined ? undefined : toLocalInput(value)}
         error={refused ? "Give a date and a time." : null}
       />
-      <Button strong type="submit">
-        Read as of
-      </Button>
+      <UnderLabel>
+        <Button strong type="submit">
+          Read as of
+        </Button>
+      </UnderLabel>
     </form>
   );
 }
