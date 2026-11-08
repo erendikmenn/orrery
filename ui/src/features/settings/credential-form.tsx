@@ -139,6 +139,8 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
   const nextRowId = useRef(Object.keys(credential?.extra_headers ?? {}).length);
   const addHeaderButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const formElement = useRef<HTMLFormElement>(null);
+  const [refusals, setRefusals] = useState(0);
 
   // After a read, what held focus is gone. A new form gets this from the dialog.
   useEffect(() => {
@@ -146,6 +148,17 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
       nameInput.current?.focus();
     }
   }, [baseline]);
+
+  // On a phone the field a save was refused on can be far above Save, out of view, so
+  // what is wrong comes into view and a marked field takes the focus. Section 7.8.
+  useEffect(() => {
+    if (!error && refusals === 0) {
+      return;
+    }
+    const refusal = formElement.current?.querySelector('[role="alert"]');
+    refusal?.parentElement?.querySelector<HTMLElement>('input[aria-invalid="true"]')?.focus();
+    refusal?.scrollIntoView({ block: "nearest" });
+  }, [error, refusals]);
 
   const updateRow = (rowId: number, change: Partial<HeaderRow>) =>
     setRows((current) => current.map((row) => (row.rowId === rowId ? { ...row, ...change } : row)));
@@ -167,6 +180,7 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
         : null,
     );
     if (read.problem !== null || blank) {
+      setRefusals((count) => count + 1);
       return;
     }
     const headers = Object.fromEntries(read.headers);
@@ -189,7 +203,7 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
   };
 
   return (
-    <form onSubmit={handle} className="flex flex-col gap-3">
+    <form ref={formElement} onSubmit={handle} className="flex flex-col gap-3">
       <TextField
         ref={nameInput}
         label="Name"

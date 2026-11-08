@@ -1080,6 +1080,34 @@ test("a long unbroken credential name stays within a phone once saved", { skip }
   await closePage(page);
 });
 
+test("a field the server refuses comes into view with focus, at a phone's height", { skip }, async () => {
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 640 } });
+  await page.goto(credentialsPage());
+  await page.getByRole("button", { name: "New credential" }).click();
+  const form = page.getByRole("dialog", { name: "New provider credential" });
+  await form.getByLabel("Name", { exact: true }).fill(`refused-${suffix}`);
+  const url = form.getByLabel(/^Base URL/);
+  await url.fill("ftp://example.invalid/v1");
+  await form.getByLabel("API key", { exact: true }).fill(`sk-fake-refused-${suffix}`);
+  for (const row of [1, 2]) {
+    await form.getByRole("button", { name: "Add header" }).click();
+    await form.getByLabel(`Header ${row} name`).fill(`X-Row-${row}`);
+  }
+  await form.getByRole("button", { name: "Save credential" }).click();
+
+  const refusal = form.getByRole("alert");
+  await refusal.waitFor();
+  const seen = await refusal.evaluate((element) => {
+    const dialog = element.closest("dialog").getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    return { top: box.top - dialog.top, bottom: dialog.bottom - box.bottom };
+  });
+  assert.ok(seen.top >= 0 && seen.bottom >= 0, `the refusal is out of view: ${JSON.stringify(seen)}`);
+  assert.equal(await url.evaluate((input) => input === document.activeElement), true);
+  await page.keyboard.press("Escape");
+  await closePage(page);
+});
+
 test("without a master key, saving a credential says an operator must act", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);

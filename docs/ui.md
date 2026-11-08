@@ -894,6 +894,8 @@ Holds the theme choice, and Sign out when a key is in use. Create is local mode 
 - An edit reads the credential again with `getProviderCredential`, and a save sends only
   the fields that changed as a merge patch. `extra_headers` is replaced whole, as the
   server does; a test uses the credential's default model unless another is typed.
+- A save refused on a field moves focus to that field and brings its message into view,
+  since on a phone the form scrolls and the field can be far above Save.
 
 **Feedback keys.** `listFeedbackConfigs`, `putFeedbackConfig`, `deleteFeedbackConfig`.
 A 409 on delete means a rubric uses the key.

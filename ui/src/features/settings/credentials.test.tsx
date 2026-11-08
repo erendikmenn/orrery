@@ -326,6 +326,102 @@ describe("adding a credential", () => {
     expect(field("API key").getAttribute("aria-invalid")).toBe("true");
   });
 
+  describe("a refusal the eye may not reach, at the top of a long form on a phone", () => {
+    const scrolledTo = () => {
+      const scrolled: Element[] = [];
+      vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function record(
+        this: Element,
+      ) {
+        scrolled.push(this);
+      });
+      return scrolled;
+    };
+
+    it("moves focus to the field the server names, and shows its message", async () => {
+      const scrolled = scrolledTo();
+      renderApp(
+        PAGE,
+        withItems([], {
+          "POST /provider-credentials": () =>
+            new ApiFailure(400, "invalid_request", "must be https", {
+              details: { field: "base_url" },
+            }),
+        }),
+      );
+      const dialog = await openNew();
+      fillRequired();
+      within(dialog).getByRole("button", { name: "Save credential" }).focus();
+
+      submitForm(dialog);
+
+      const alert = await within(dialog).findByRole("alert");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          field("Base URL, up to but not including /chat/completions"),
+        ),
+      );
+      expect(scrolled).toEqual([alert]);
+    });
+
+    it("moves focus again each time a local check refuses the same field", async () => {
+      const scrolled = scrolledTo();
+      renderApp(PAGE, withItems([]));
+      const dialog = await openNew();
+      type("Name", "openai");
+      type("Base URL, up to but not including /chat/completions", "https://api.openai.com/v1");
+      type("API key", "   ");
+      const save = within(dialog).getByRole("button", { name: "Save credential" });
+      save.focus();
+
+      submitForm(dialog);
+      await within(dialog).findByText("Enter the provider's API key.");
+      await waitFor(() => expect(document.activeElement).toBe(field("API key")));
+
+      save.focus();
+      submitForm(dialog);
+
+      await waitFor(() => expect(document.activeElement).toBe(field("API key")));
+      expect(scrolled).toHaveLength(2);
+    });
+
+    it("shows a problem with the headers, which has no one field to focus", async () => {
+      const scrolled = scrolledTo();
+      renderApp(PAGE, withItems([]));
+      const dialog = await openNew();
+      fillRequired();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add header" }));
+      type("Header 1 value", "no name");
+      const save = within(dialog).getByRole("button", { name: "Save credential" });
+      save.focus();
+
+      submitForm(dialog);
+
+      const alert = await within(dialog).findByText("A header with a value needs a name.");
+      await waitFor(() => expect(scrolled).toEqual([alert]));
+      expect(document.activeElement).toBe(save);
+    });
+
+    it("leaves focus on Save when the failure is not about a field", async () => {
+      const scrolled = scrolledTo();
+      renderApp(
+        PAGE,
+        withItems([], {
+          "POST /provider-credentials": () => new ApiFailure(500, "internal", "storage failed"),
+        }),
+      );
+      const dialog = await openNew();
+      fillRequired();
+      const save = within(dialog).getByRole("button", { name: "Save credential" });
+      save.focus();
+
+      submitForm(dialog);
+
+      await within(dialog).findByText("storage failed");
+      await waitFor(() => expect(scrolled).toHaveLength(1));
+      expect(document.activeElement).toBe(save);
+    });
+  });
+
   it("refuses a key of spaces without asking the server", async () => {
     const { api } = renderApp(PAGE, withItems([]));
     const dialog = await openNew();
