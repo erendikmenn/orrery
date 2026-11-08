@@ -187,6 +187,19 @@ describe("the step detail panel", () => {
     expect(await within(aside).findByText("Traceback (most recent call last)")).toBeTruthy();
   });
 
+  it("makes the preview of an offloaded value a labelled tab stop", async () => {
+    renderApp(
+      TRACE,
+      routes(() => detail({ outputs: { offloaded: true, preview: "start", size_bytes: 99 } })),
+    );
+    const aside = await panel();
+    const preview = await within(aside).findByRole("group", {
+      name: "Output, start of the value",
+    });
+    expect(preview.textContent).toBe("start");
+    expect(preview.getAttribute("tabindex")).toBe("0");
+  });
+
   it("hands the keyboard to the value when its Load button goes away", async () => {
     renderApp(
       TRACE,

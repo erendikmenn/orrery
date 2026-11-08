@@ -592,6 +592,7 @@ describe("the keyboard", () => {
     );
     const treegrid = await grid();
     expect((treegrid.parentElement as HTMLElement).getAttribute("tabindex")).toBe("0");
+    expect(screen.getByRole("group", { name: "Steps, scrollable" })).toBe(treegrid.parentElement);
   });
 
   it("collapses with the row's own control, and keeps it to itself", async () => {

@@ -44,9 +44,17 @@ function Absent({ children }: { children: ReactNode }) {
 }
 
 /** A preview is plain text: it stops at 8 KiB, so it is not JSON in general. */
-function PlainPreview({ text }: { text: string }) {
+function PlainPreview({ text, label }: { text: string; label: string }) {
   return (
-    <pre className="max-h-96 overflow-auto font-mono text-label leading-[1.55] wrap-anywhere whitespace-pre-wrap">
+    // A labelled tab stop: the keyboard reaches what scrolls here only through this.
+    <pre
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- the text itself is the pre
+      role="group"
+      aria-label={label}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+      tabIndex={0}
+      className="max-h-96 overflow-auto font-mono text-label leading-[1.55] wrap-anywhere whitespace-pre-wrap"
+    >
       {text}
     </pre>
   );
@@ -106,7 +114,9 @@ function PayloadBlock({
         </>
       ) : (
         <>
-          {source.preview ? <PlainPreview text={source.preview} /> : null}
+          {source.preview ? (
+            <PlainPreview text={source.preview} label={`${title}, start of the value`} />
+          ) : null}
           <p className="text-muted">
             This value is stored apart{source.preview ? ", and this is its start" : ""}.
           </p>
@@ -263,7 +273,7 @@ function More({
                   The index of metadata, cut at 1,024 bytes.
                   {extra?.kind === "offloaded" ? " The full value is in Extra below." : ""}
                 </p>
-                <PlainPreview text={JSON.stringify(run.metadata, null, 2)} />
+                <PlainPreview text={JSON.stringify(run.metadata, null, 2)} label="Metadata index" />
               </>
             ) : (
               <Absent>{MISSING}</Absent>

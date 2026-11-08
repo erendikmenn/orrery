@@ -424,9 +424,15 @@ export function StepTree({
   const gridStyle = { "--steps-grid": TEMPLATE, minWidth: MIN_WIDTH } as CSSProperties;
 
   return (
-    // Tabbable: below 540 px the Time column is off to the side, and this reaches it.
-    // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-    <div ref={scrollRef} tabIndex={0} className="min-h-0 flex-1 overflow-auto px-2 pt-2 pb-6">
+    <div
+      ref={scrollRef}
+      role="group"
+      aria-label="Steps, scrollable"
+      // Tabbable: below 540 px the Time column is off to the side, and this reaches it.
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+      tabIndex={0}
+      className="min-h-0 flex-1 overflow-auto px-2 pt-2 pb-6"
+    >
       <div
         role="treegrid"
         tabIndex={-1}
