@@ -666,4 +666,39 @@ mod tests {
             .unwrap();
         assert_eq!(&body[..], b"ababab");
     }
+
+    #[tokio::test]
+    async fn a_body_may_decode_to_exactly_its_limit() {
+        let data = vec![b'x'; 1_000];
+        let limits = |max_decoded_bytes| BodyLimits {
+            max_decoded_bytes,
+            ..BodyLimits::default()
+        };
+        for (raw, encoding) in [
+            (gzip(&data), ContentEncoding::Gzip),
+            (zstd(&data), ContentEncoding::Zstd),
+            (data.clone(), ContentEncoding::Identity),
+        ] {
+            assert_eq!(
+                collect_stream(raw.clone(), encoding, limits(1_000))
+                    .await
+                    .unwrap(),
+                data,
+                "{encoding:?}"
+            );
+            assert_eq!(
+                decode_all(&raw, encoding, limits(1_000)).await.unwrap(),
+                data,
+                "{encoding:?}"
+            );
+            assert!(matches!(
+                collect_stream(raw.clone(), encoding, limits(999)).await,
+                Err(IngestError::DecodedTooLarge { limit: 999 })
+            ));
+            assert!(matches!(
+                decode_all(&raw, encoding, limits(999)).await,
+                Err(IngestError::DecodedTooLarge { limit: 999 })
+            ));
+        }
+    }
 }
