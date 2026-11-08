@@ -9,6 +9,7 @@ import {
   useParams,
 } from "@tanstack/react-router";
 
+import { NotBuiltSettingsPage } from "./features/settings/frame.tsx";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
@@ -100,6 +101,15 @@ const settingsGeneralRoute = createRoute({
   component: GeneralSettingsPage,
 });
 
+/** A tab of section 7.8 whose screen is still to come, with the tabs around it. */
+function settingsNotBuilt<const Path extends string>(path: Path, title: string) {
+  return createRoute({
+    getParentRoute: () => workspaceRoute,
+    path,
+    component: () => <NotBuiltSettingsPage title={title} />,
+  });
+}
+
 const routeTree = rootRoute.addChildren([
   homeRoute,
   signInRoute,
@@ -131,11 +141,11 @@ const routeTree = rootRoute.addChildren([
     notBuilt(workspaceRoute, "queues/$queueId/review", "Review"),
     settingsIndexRoute,
     settingsGeneralRoute,
-    notBuilt(workspaceRoute, "settings/api-keys", "API keys"),
-    notBuilt(workspaceRoute, "settings/credentials", "Provider credentials"),
-    notBuilt(workspaceRoute, "settings/feedback-keys", "Feedback keys"),
-    notBuilt(workspaceRoute, "settings/prices", "Model prices"),
-    notBuilt(workspaceRoute, "settings/jobs", "Jobs"),
+    settingsNotBuilt("settings/api-keys", "API keys"),
+    settingsNotBuilt("settings/credentials", "Provider credentials"),
+    settingsNotBuilt("settings/feedback-keys", "Feedback keys"),
+    settingsNotBuilt("settings/prices", "Model prices"),
+    settingsNotBuilt("settings/jobs", "Jobs"),
     notBuilt(workspaceRoute, "settings/jobs/$jobId", "Job"),
   ]),
 ]);
