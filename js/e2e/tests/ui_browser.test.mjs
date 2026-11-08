@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
@@ -747,6 +748,340 @@ test("API keys work by keyboard alone, with a visible focus ring", { skip }, asy
   await page.keyboard.press("Enter");
   await confirm.waitFor({ state: "detached" });
   assert.equal(await focused(), revokeName, "focus after Cancel");
+  await closePage(page);
+});
+
+/** An OpenAI-compatible provider local to the test: nothing leaves this machine. */
+async function localProvider() {
+  const calls = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      const parsed = JSON.parse(body || "{}");
+      calls.push({ path: request.url, authorization: request.headers.authorization, ...parsed });
+      if (parsed.model === "refused-model") {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "invalid api key" } }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          id: "chatcmpl-local",
+          object: "chat.completion",
+          choices: [
+            { index: 0, finish_reason: "stop", message: { role: "assistant", content: "OK" } },
+          ],
+          usage: { prompt_tokens: 7, completion_tokens: 1, total_tokens: 8 },
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+    calls,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+const credentialsWorkspace = () => workspaces.find((item) => item.name !== "ui-e2e-second").id;
+
+/** What a page could leak a secret into, other than memory, which unit tests cover. */
+const pageSurfaces = (page) =>
+  page.evaluate(() => [
+    document.documentElement.outerHTML,
+    window.location.href,
+    JSON.stringify({ ...window.localStorage }),
+    JSON.stringify({ ...window.sessionStorage }),
+  ]);
+
+async function assertSecretAbsent(page, secret, where) {
+  const leaked = (await pageSurfaces(page)).some((text) => text.includes(secret));
+  assert.equal(leaked, false, `${where}: the secret is in the page`);
+}
+
+async function recordConsole(page) {
+  const lines = [];
+  page.on("console", (message) => lines.push(message.text()));
+  return lines;
+}
+
+test(
+  "a provider credential is added, tested, rotated and deleted, and its key never comes back",
+  { skip },
+  async () => {
+    const provider = await localProvider();
+    const firstKey = `sk-fake-first-${suffix}`;
+    const rotatedKey = `sk-fake-rotated-${suffix}`;
+    const name = `local-${suffix}`;
+    const page = await openPage(endpoint);
+    const logged = await recordConsole(page);
+    const responses = [];
+    page.on("response", async (response) => {
+      if (response.url().includes("/provider-credentials")) {
+        responses.push(await response.text().catch(() => ""));
+      }
+    });
+    const dialog = (title) => page.getByRole("dialog", { name: title });
+    const row = () =>
+      page.getByRole("table", { name: "Provider credentials" }).getByRole("row").filter({ hasText: name });
+
+    await page.goto(`${endpoint}${settingsPath("credentials")}`);
+    await page.getByText("No provider credentials yet").waitFor();
+    await shot(page, "credentials-empty");
+
+    await page.getByRole("button", { name: "New credential" }).click();
+    const form = dialog("New provider credential");
+    await form.waitFor();
+    await form.getByLabel("Name", { exact: true }).fill(name);
+    await form.getByLabel(/^Base URL/).fill(provider.baseUrl);
+    await form.getByLabel("API key", { exact: true }).fill(firstKey);
+    await form.getByLabel("Default model (optional)").fill("test-model");
+    await form.getByRole("button", { name: "Add header" }).click();
+    await form.getByLabel("Header 1 name").fill("X-Lab");
+    await form.getByLabel("Header 1 value").fill("orrery");
+
+    const typed = await form.getByLabel("API key", { exact: true }).evaluate((input) => ({
+      value: input.value,
+      attribute: input.getAttribute("value"),
+      type: input.type,
+    }));
+    assert.equal(typed.value, firstKey);
+    assert.equal(typed.attribute, null, "the secret is not in a DOM attribute");
+    assert.equal(typed.type, "password");
+    await assertSecretAbsent(page, firstKey, "while typing");
+
+    await form.getByRole("button", { name: "Save credential" }).click();
+    await page.getByText(`Credential ${name} added.`).waitFor();
+    await row().waitFor();
+    await shot(page, "credentials-list");
+    await assertSecretAbsent(page, firstKey, "after saving");
+
+    // A test call really reaches the provider, with the key that was stored.
+    await row().getByRole("button", { name: `Test ${name}` }).click();
+    const tester = dialog(`Test ${name}`);
+    await tester.waitFor();
+    await tester.getByRole("button", { name: "Send test call (spends money)" }).click();
+    await tester.getByText("The test call worked.").waitFor();
+    assert.equal(provider.calls.length, 1);
+    assert.equal(provider.calls[0].path, "/v1/chat/completions");
+    assert.equal(provider.calls[0].model, "test-model");
+    assert.equal(provider.calls[0].authorization, `Bearer ${firstKey}`);
+    await shot(page, "credentials-test-worked");
+
+    // The provider refusing is a failed test, not a failure of the API.
+    await tester.getByLabel("Model").fill("refused-model");
+    await tester.getByRole("button", { name: "Send test call (spends money)" }).click();
+    const refused = tester.getByRole("alert");
+    await refused.getByText("The test call failed.").waitFor();
+    assert.match(await refused.textContent(), /the provider answered 401/);
+    assert.match(await refused.textContent(), /401/);
+    assert.equal(await refused.getByText("Request id").count(), 0);
+    await shot(page, "credentials-test-failed");
+
+    // No worker runs in this stack, so the job stays queued, and polling reports that.
+    const callsBefore = provider.calls.length;
+    await tester.getByLabel("Model").fill("test-model");
+    await tester.getByRole("button", { name: "Through worker" }).click();
+    await tester.getByRole("button", { name: "Send test call (spends money)" }).click();
+    await tester.getByText(/^Queued\. A worker must be running/).waitFor();
+    assert.match(await tester.textContent(), /0 of 3/);
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    assert.equal(provider.calls.length, callsBefore, "a queued job called nothing");
+    await tester.getByRole("button", { name: "Close" }).click();
+    await tester.waitFor({ state: "detached" });
+
+    // Rotation: the field starts empty, and the next call uses the new key.
+    await row().getByRole("button", { name: `Edit ${name}` }).click();
+    const editor = dialog("Edit credential");
+    await editor.waitFor();
+    const keyField = editor.getByLabel("New API key (empty keeps the stored one)");
+    assert.equal(await keyField.inputValue(), "");
+    assert.equal(await editor.getByLabel("Header 1 name").inputValue(), "X-Lab");
+    await assertSecretAbsent(page, firstKey, "when editing");
+    await keyField.fill(rotatedKey);
+    await assertSecretAbsent(page, rotatedKey, "while rotating");
+    await editor.getByRole("button", { name: "Save credential" }).click();
+    await page.getByText(`Credential ${name} saved, and its key replaced.`).waitFor();
+
+    await row().getByRole("button", { name: `Test ${name}` }).click();
+    const retester = dialog(`Test ${name}`);
+    await retester.getByRole("button", { name: "Send test call (spends money)" }).click();
+    await retester.getByText("The test call worked.").waitFor();
+    assert.equal(provider.calls.at(-1).authorization, `Bearer ${rotatedKey}`);
+    await retester.getByRole("button", { name: "Close" }).click();
+    await retester.waitFor({ state: "detached" });
+
+    // A live evaluator holds the credential: delete refuses and says why.
+    const listed = await api(endpoint, "/provider-credentials", {
+      workspaceId: credentialsWorkspace(),
+    });
+    const stored = listed.items.find((item) => item.name === name);
+    const evaluator = await fetch(`${endpoint}/api/v1/evaluators`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-workspace-id": credentialsWorkspace() },
+      body: JSON.stringify({
+        name: `holder-${suffix}`,
+        kind: "llm_judge",
+        provider_credential_id: stored.id,
+        config: {
+          model: "test-model",
+          messages: [{ role: "user", content: "{{inputs.q}}" }],
+          output_schema: { type: "object", properties: { good: { type: "boolean" } } },
+        },
+      }),
+    });
+    assert.equal(evaluator.status, 201);
+    const { id: evaluatorId } = await evaluator.json();
+
+    await row().getByRole("button", { name: `Delete ${name}` }).click();
+    const confirm = dialog("Delete this credential?");
+    await confirm.waitFor();
+    await confirm.getByRole("button", { name: "Delete credential" }).click();
+    const inUse = confirm.getByRole("alert");
+    await inUse.getByText("That conflicts with the current state").waitFor();
+    assert.match(await inUse.textContent(), /A live evaluator or running experiment uses/);
+    await shot(page, "credentials-delete-in-use");
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await confirm.waitFor({ state: "detached" });
+
+    const dropped = await fetch(`${endpoint}/api/v1/evaluators/${evaluatorId}`, {
+      method: "DELETE",
+      headers: { "x-workspace-id": credentialsWorkspace() },
+    });
+    assert.equal(dropped.status, 204);
+
+    await row().getByRole("button", { name: `Delete ${name}` }).click();
+    await confirm.waitFor();
+    await confirm.getByRole("button", { name: "Delete credential" }).click();
+    await confirm.waitFor({ state: "detached" });
+    await page.getByText(`Credential ${name} deleted.`).waitFor();
+    await page.getByText("No provider credentials yet").waitFor();
+
+    for (const secret of [firstKey, rotatedKey]) {
+      await assertSecretAbsent(page, secret, "after the whole journey");
+      assert.ok(
+        responses.every((text) => !text.includes(secret)),
+        "a response returned the secret",
+      );
+      assert.ok(
+        logged.every((text) => !text.includes(secret)),
+        "the console printed the secret",
+      );
+    }
+    await closePage(page);
+    await provider.close();
+  },
+);
+
+test("Provider credentials work by keyboard alone, at phone width, in night", { skip }, async () => {
+  const page = await openPage(endpoint, {
+    viewport: { width: 360, height: 740 },
+    colorScheme: "dark",
+  });
+  await page.goto(`${endpoint}${settingsPath("credentials")}`);
+  await page.getByRole("button", { name: "New credential" }).waitFor();
+  await assertNoSidewaysScroll(page, "Credentials, night");
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "night");
+
+  const ringOf = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const focusedName = () =>
+    page.evaluate(() => {
+      const element = document.activeElement;
+      return element?.labels?.[0]?.textContent ?? element?.textContent;
+    });
+
+  await page.locator("h1").focus();
+  await until(async () => {
+    await page.keyboard.press("Tab");
+    return (await focusedName()) === "New credential";
+  }, "Tab reaches New credential");
+  assert.equal(await ringOf(), "solid 2px");
+  await page.keyboard.press("Enter");
+  const form = page.getByRole("dialog", { name: "New provider credential" });
+  await form.waitFor();
+  const box = await form.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 360, "the dialog fits the width");
+
+  // The key field takes focus by Tab, with the ring, and accepts Enter to submit.
+  const field = form.getByLabel("API key", { exact: true });
+  await field.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await ringOf(), "solid 2px");
+  await form.getByLabel("Name", { exact: true }).fill(`keyboard-${suffix}`);
+  await form.getByLabel(/^Base URL/).fill("https://api.openai.invalid/v1");
+  await field.fill(`sk-fake-keyboard-${suffix}`);
+  await shot(page, "credentials-form-phone-night");
+  await page.keyboard.press("Enter");
+  await page.getByText(`Credential keyboard-${suffix} added.`).waitFor();
+  await assertSecretAbsent(page, `sk-fake-keyboard-${suffix}`, "after keyboard save");
+  await assertNoSidewaysScroll(page, "Credentials, list on a phone");
+  await shot(page, "credentials-list-phone-night");
+
+  // Escape gives focus back to the control that opened the dialog.
+  const edit = page.getByRole("button", { name: `Edit keyboard-${suffix}` });
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("dialog", { name: "Edit credential" });
+  await editor.waitFor();
+  await editor.getByLabel("Name", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await until(
+    () => page.evaluate(() => document.querySelector("dialog") === null),
+    "the closed dialog leaves the page",
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+    `Edit keyboard-${suffix}`,
+    "focus after Escape",
+  );
+
+  // Delete goes by keyboard too, and focus lands on New credential once the row is gone.
+  await page.getByRole("button", { name: `Delete keyboard-${suffix}` }).focus();
+  await page.keyboard.press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Delete this credential?" });
+  await confirm.waitFor();
+  await confirm.getByRole("button", { name: "Delete credential" }).focus();
+  await page.keyboard.press("Enter");
+  await confirm.waitFor({ state: "detached" });
+  assert.equal(await focusedName(), "New credential");
+  await closePage(page);
+});
+
+test("without a master key, saving a credential says an operator must act", { skip }, async () => {
+  const page = await openPage(authEndpoint);
+  await page.goto(`${authEndpoint}/`);
+  await page.getByLabel("API key").fill(apiKey());
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("heading", { name: "Traces" }).waitFor();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByText("Provider credentials").click();
+  await page.getByRole("button", { name: "New credential" }).click();
+  const form = page.getByRole("dialog", { name: "New provider credential" });
+  await form.waitFor();
+  const secret = `sk-fake-unsaved-${suffix}`;
+  await form.getByLabel("Name", { exact: true }).fill(`nokey-${suffix}`);
+  await form.getByLabel(/^Base URL/).fill("https://api.openai.invalid/v1");
+  await form.getByLabel("API key", { exact: true }).fill(secret);
+
+  await form.getByRole("button", { name: "Save credential" }).click();
+
+  const alert = form.getByRole("alert");
+  await alert.getByText("An operator is needed").waitFor();
+  assert.match(await alert.textContent(), /ORRERY_MASTER_KEY/);
+  assert.equal(await alert.getByRole("button", { name: "Try again" }).count(), 0);
+  assert.equal(await form.getByLabel("Name", { exact: true }).inputValue(), `nokey-${suffix}`);
+  await assertSecretAbsent(page, secret, "after a refused save");
+  await shot(page, "credentials-no-master-key");
   await closePage(page);
 });
 
