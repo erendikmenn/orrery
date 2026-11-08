@@ -162,6 +162,7 @@ describe("the example page", () => {
     );
 
     const link = await screen.findByRole("link", { name: source.id });
+    expect(link.className).toContain("min-h-11");
     expect(link.getAttribute("href")).toBe(
       `/w/${WORKSPACE_ID}/traces/00000000-0000-4000-8000-0000000000aa?step=${source.id}`,
     );

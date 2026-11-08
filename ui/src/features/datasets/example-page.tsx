@@ -49,7 +49,7 @@ function SourceRun({ workspaceId, runId }: { workspaceId: string; runId: string 
         to="/w/$workspaceId/traces/$traceId"
         params={{ workspaceId, traceId: run.data.trace_id }}
         search={{ step: runId }}
-        className="text-ink underline"
+        className={STANDALONE_LINK}
       >
         <MonoValue>{runId}</MonoValue>
       </Link>
