@@ -27,6 +27,8 @@ export type CodeDraft = {
   timeout_seconds: string;
   memory_mb: string;
   feedback_keys: string;
+  /** The keys as stored, which the field's text cannot always tell apart. */
+  stored_keys: readonly string[];
 };
 
 export type DraftKind = "llm_judge" | "code";
@@ -75,6 +77,7 @@ export function emptyDraft(): Draft {
       timeout_seconds: "",
       memory_mb: "",
       feedback_keys: "",
+      stored_keys: [],
     },
   };
 }
@@ -117,6 +120,7 @@ export function draftFromEvaluator(exact: ExactJson<Evaluator>): Draft | null {
       timeout_seconds: optional(config.timeout_seconds),
       memory_mb: optional(config.memory_mb),
       feedback_keys: (value.feedback_keys ?? []).join(", "),
+      stored_keys: value.feedback_keys ?? [],
     };
   }
   return draft;
@@ -152,11 +156,30 @@ function readNumber(
   return number;
 }
 
-const splitKeys = (text: string): string[] =>
-  text
-    .split(/[,\n]/)
-    .map((key) => key.trim())
-    .filter((key) => key !== "");
+/**
+ * The keys of the field's text: split on commas and new lines, except that a stored key
+ * a split would change (the contract allows a comma in one) stays whole while it is
+ * still written as it is stored.
+ */
+function splitKeys(text: string, stored: readonly string[]): string[] {
+  const whole = stored
+    .filter((key) => /[,\n]/.test(key) || key !== key.trim())
+    .sort((left, right) => right.length - left.length);
+  const keys: string[] = [];
+  let rest = text;
+  while (rest !== "") {
+    const kept = whole.find(
+      (key) => rest.startsWith(key) && /^\s*(?:[,\n]|$)/.test(rest.slice(key.length)),
+    );
+    const end = kept?.length ?? rest.search(/[,\n]|$/);
+    const key = kept ?? rest.slice(0, end).trim();
+    if (key !== "") {
+      keys.push(key);
+    }
+    rest = rest.slice(end).replace(/^\s*[,\n] ?/, "");
+  }
+  return keys;
+}
 
 /** The body of a write, or what must be fixed first. The server checks everything else. */
 export function writeFromDraft(draft: Draft): WriteResult {
@@ -196,7 +219,7 @@ export function writeFromDraft(draft: Draft): WriteResult {
     write = {
       ...base,
       config: { source: code.source, timeout_seconds: timeout, memory_mb: memory } as CodeConfig,
-      feedback_keys: splitKeys(code.feedback_keys),
+      feedback_keys: splitKeys(code.feedback_keys, code.stored_keys),
     };
   }
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, write };

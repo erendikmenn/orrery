@@ -74,6 +74,43 @@ describe("writeFromDraft", () => {
   });
 });
 
+describe("a stored feedback key with a separator in it", () => {
+  const stored = (keys: string[]) => {
+    const draft = draftFromEvaluator(exact(codeEvaluator({ feedback_keys: keys })));
+    if (draft === null) {
+      throw new Error("expected a draft");
+    }
+    return draft;
+  };
+
+  it("stays whole through an edit that did not touch the keys", () => {
+    for (const keys of [["a,b", "c"], ["only,one"], ["x\ny", " z ", "q"]]) {
+      expect(writeFromDraft(stored(keys))).toMatchObject({
+        ok: true,
+        write: { feedback_keys: keys },
+      });
+    }
+  });
+
+  it("stays whole beside a key added after it, and the longest one wins", () => {
+    const draft = stored(["a,b,c", "a,b", "d"]);
+    draft.code.feedback_keys = `${draft.code.feedback_keys}, e`;
+    expect(writeFromDraft(draft)).toMatchObject({
+      ok: true,
+      write: { feedback_keys: ["a,b,c", "a,b", "d", "e"] },
+    });
+  });
+
+  it("splits when the person rewrote it with a separator", () => {
+    const draft = stored(["a,b", "c"]);
+    draft.code.feedback_keys = "a, b, c";
+    expect(writeFromDraft(draft)).toMatchObject({
+      ok: true,
+      write: { feedback_keys: ["a", "b", "c"] },
+    });
+  });
+});
+
 describe("draftFromEvaluator", () => {
   it("keeps a stored output schema's text, digits and key order", () => {
     const text = JSON.stringify({ ...judge(), name: "n" }).replace(
