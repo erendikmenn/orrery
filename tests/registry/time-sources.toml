@@ -1098,7 +1098,7 @@ test_control = "No process wall-clock injection exists. Tests can supply past/fu
 sites = [
   { function = "create_api_key", line = 164, code = "if expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
   { function = "create_api_key", line = 189, code = "\"expires_at\": created.record.expires_at," },
-  { function = "sync_prices", line = 416, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
+  { function = "sync_prices", line = 417, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
 ]
 
 [[source]]
@@ -1303,17 +1303,17 @@ sites = [
   { function = "stalled", line = 296, code = "tokio::time::sleep(period).await;" },
   { function = "stalled", line = 298, code = "if !matches!(tokio::time::timeout(period, ping).await, Ok(Ok(_))) {" },
   { function = "timed", line = 346, code = "let result = tokio::time::timeout(limit, read)" },
-  { function = "<module>", line = 808, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 811, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
-  { function = "execution_limit", line = 824, code = "config.query_timeout + config.query_timeout / 5" },
-  { function = "server_limit", line = 830, code = "left.saturating_sub(left / 10).min(query_timeout)" },
-  { function = "record", line = 855, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 865, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 872, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 873, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 877, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 888, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 889, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 811, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 814, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
+  { function = "execution_limit", line = 827, code = "config.query_timeout + config.query_timeout / 5" },
+  { function = "server_limit", line = 833, code = "left.saturating_sub(left / 10).min(query_timeout)" },
+  { function = "record", line = 858, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 868, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 875, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 876, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 880, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 891, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 892, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]

@@ -150,6 +150,9 @@ pub(crate) async fn scrub_workspace(
                 .traces
                 .extend(tombstone.trace_ids.iter().copied());
             tombstoned.runs.extend(tombstone.run_ids.iter().copied());
+            tombstoned
+                .feedback
+                .extend(tombstone.feedback_ids.iter().copied());
             if !done.contains(key) {
                 tombstone_hours.extend(tombstone.hours.iter().copied());
                 if !tombstone.hours.is_empty() {

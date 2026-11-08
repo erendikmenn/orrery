@@ -39,15 +39,12 @@ async fn a_run_list_over_the_form_field_limit_is_read_and_deleted() {
     }
     let created = db.storage.create_feedback(&scope, entries).await.unwrap();
 
-    let mut sources = db
+    let footprint = db
         .storage
-        .feedback_source_runs(&scope, &runs)
+        .feedback_footprint(&scope, &[], &runs)
         .await
         .unwrap();
-    sources.sort();
-    let mut expected = judges.to_vec();
-    expected.sort();
-    assert_eq!(sources, expected);
+    assert_eq!(footprint.source_runs, judges.into_iter().collect());
 
     db.storage
         .delete_traces(&scope, &[trace], &runs)
@@ -58,10 +55,10 @@ async fn a_run_list_over_the_form_field_limit_is_read_and_deleted() {
     }
     assert_eq!(
         db.storage
-            .feedback_source_runs(&scope, &runs)
+            .feedback_footprint(&scope, &[], &runs)
             .await
             .unwrap(),
-        Vec::new()
+        orrery_storage::FeedbackFootprint::default()
     );
 }
 

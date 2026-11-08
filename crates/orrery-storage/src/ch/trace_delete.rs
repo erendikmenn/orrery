@@ -6,12 +6,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
+use orrery_core::ids::{FeedbackId, RunId, TraceId, WorkspaceScope};
 use orrery_core::run::BlobPointer;
 
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
-use crate::storage::{MAX_TRACE_DELETE, TraceFootprint};
+use crate::storage::{FeedbackFootprint, MAX_TRACE_DELETE, TraceFootprint};
 
 /// One row of a trace's events, as text.
 #[derive(clickhouse::Row, serde::Deserialize)]
@@ -26,6 +26,14 @@ struct EventRow {
     events_ref: Option<String>,
     extra_ref: Option<String>,
     serialized_ref: Option<String>,
+}
+
+#[derive(clickhouse::Row, serde::Deserialize)]
+struct FeedbackRow {
+    id: String,
+    source: String,
+    created: i64,
+    modified: i64,
 }
 
 #[derive(clickhouse::Row, serde::Deserialize)]
@@ -141,33 +149,49 @@ impl ClickHouseStorage {
         Ok(footprints.into_values().collect())
     }
 
-    pub(crate) async fn read_feedback_source_runs(
+    pub(crate) async fn read_feedback_footprint(
         &self,
         scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
         run_ids: &[RunId],
-    ) -> Result<Vec<RunId>, StorageError> {
+    ) -> Result<FeedbackFootprint, StorageError> {
         let ws = scope.workspace_id().as_uuid().to_string();
-        let mut found = BTreeSet::new();
-        for chunk in run_ids.chunks(MAX_IDS_PER_QUERY) {
-            let rows: Vec<String> = self
+        let mut footprint = FeedbackFootprint::default();
+        let lists = trace_ids
+            .chunks(MAX_IDS_PER_QUERY)
+            .map(|chunk| ("trace_id", uuids(chunk.iter().map(TraceId::as_uuid))))
+            .chain(
+                run_ids
+                    .chunks(MAX_IDS_PER_QUERY)
+                    .map(|chunk| ("run_id", uuids(chunk.iter().map(RunId::as_uuid)))),
+            );
+        for (column, ids) in lists {
+            let rows: Vec<FeedbackRow> = self
                 .client
-                .query_raw(
-                    "SELECT DISTINCT toString(assumeNotNull(source_run_id)) FROM feedback_v2 \
-                     WHERE workspace_id = {ws:UUID} AND run_id IN {runs:Array(UUID)} \
-                       AND source_run_id IS NOT NULL",
-                )
+                .query_raw(&format!(
+                    "SELECT DISTINCT toString(id) AS id, \
+                            ifNull(toString(source_run_id), '') AS source, \
+                            intDiv(toUnixTimestamp64Micro(created_at), 3600000000) AS created, \
+                            intDiv(toUnixTimestamp64Micro(modified_at), 3600000000) AS modified \
+                     FROM feedback_v2 \
+                     WHERE workspace_id = {{ws:UUID}} AND {column} IN {{ids:Array(UUID)}}"
+                ))
                 .param("ws", ws.clone())
-                .param("runs", uuids(chunk.iter().map(RunId::as_uuid)))
+                .param("ids", ids)
                 .fetch_all()
                 .await
                 .map_err(|e| classify(&e))?;
-            found.extend(
-                rows.iter()
-                    .filter_map(|text| text.parse().ok())
-                    .map(RunId::from_uuid),
-            );
+            for row in rows {
+                if let Ok(id) = row.id.parse() {
+                    footprint.ids.insert(FeedbackId::from_uuid(id));
+                }
+                if let Ok(source) = row.source.parse() {
+                    footprint.source_runs.insert(RunId::from_uuid(source));
+                }
+                footprint.hours.extend(row.created..=row.modified);
+            }
         }
-        Ok(found.into_iter().collect())
+        Ok(footprint)
     }
 
     pub(crate) async fn erase_workspace_rows(

@@ -88,6 +88,7 @@ pub async fn delete_traces(
                 project_id: Some(project),
                 trace_ids: fenced.clone(),
                 run_ids: Vec::new(),
+                feedback_ids: Vec::new(),
                 deleted_at: deletion.created_at,
                 hours: Vec::new(),
                 created_before: None,
@@ -205,11 +206,13 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
     // their own traces. A feedback's `source_run_id` is anything a key
     // chose to send, so only a run that is the trace of a real job counts
     // as a judge trace; a client-set source run is left alone.
-    let source_traces: Vec<TraceId> = stores
+    let feedback = stores
         .storage
-        .feedback_source_runs(&scope, &runs)
-        .await?
-        .into_iter()
+        .feedback_footprint(&scope, &requested, &runs)
+        .await?;
+    let source_traces: Vec<TraceId> = feedback
+        .source_runs
+        .iter()
         .map(|run| TraceId::from_uuid(run.as_uuid()))
         .collect();
     let mut extra: BTreeSet<TraceId> = stores
@@ -255,6 +258,7 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
     let hours: BTreeSet<i64> = footprints
         .iter()
         .flat_map(|f| f.received_hours.iter().copied())
+        .chain(feedback.hours.iter().copied())
         .collect();
     if deletion.passes == 0 {
         stores
@@ -266,6 +270,7 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
                     project_id: deletion.project_id,
                     trace_ids: all_traces.clone(),
                     run_ids: all_runs.clone(),
+                    feedback_ids: feedback.ids.iter().copied().collect(),
                     deleted_at: deletion.created_at,
                     hours: hours.into_iter().collect(),
                     created_before: None,

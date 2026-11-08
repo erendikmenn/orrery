@@ -450,6 +450,83 @@ async fn a_source_run_set_by_a_client_does_not_cascade() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn the_follow_up_tombstone_lists_runs_feedback_and_every_feedback_hour() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (run, post) = traced("gone");
+    f.ingest_batch(&router, &json!({"post": [post]})).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let trace = TraceId::from_uuid(run.as_uuid());
+
+    // Feedback stamped five days ago, in an hour with no event of the trace.
+    let old = ago(5 * 24 * 3600);
+    let mut feedback =
+        orrery_core::feedback::NewFeedback::new(orrery_core::ids::FeedbackId::new_v7(), "score");
+    feedback.run_id = Some(run);
+    feedback.trace_id = Some(trace);
+    feedback.written = Some(orrery_core::feedback::FeedbackStamp {
+        at: old,
+        version: 7,
+    });
+    let rows =
+        f.ch.storage
+            .prepare_feedback(&f.scope, vec![feedback])
+            .await
+            .unwrap();
+    let id = rows[0].id;
+    let mut batch = orrery_storage::WriteBatch::new(f.scope);
+    batch.feedback = rows
+        .into_iter()
+        .map(|feedback| orrery_storage::FeedbackWrite {
+            feedback,
+            deleted: false,
+        })
+        .collect();
+    batch.urgent = true;
+    f.ch.storage.write(batch).await.unwrap();
+
+    send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [run.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(run_passes(&f).await, 1);
+    let tombstones = f
+        .blob
+        .list_tombstones(f.scope.workspace_id())
+        .await
+        .unwrap();
+    let follow_up = tombstones
+        .iter()
+        .find(|t| !t.run_ids.is_empty())
+        .expect("the first pass writes the follow-up tombstone");
+    assert_eq!(follow_up.run_ids, vec![run]);
+    assert_eq!(follow_up.feedback_ids, vec![id]);
+    let hour = old.as_micros().div_euclid(3_600_000_000);
+    assert!(follow_up.hours.contains(&hour), "{:?}", follow_up.hours);
+    assert!(
+        follow_up.hours.iter().any(|h| *h != hour),
+        "the trace's own hours are listed too: {:?}",
+        follow_up.hours
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_delete_at_the_cap_with_a_cascade_finishes() {
     let f = Fixture::new().await;
     let router = f.router();

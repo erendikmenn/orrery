@@ -275,6 +275,7 @@ async fn a_tombstone_rewrite_inside_the_delay_still_scrubs_the_key_later() {
                 project_id: None,
                 trace_ids: vec![TraceId::from_bytes(doomed)],
                 run_ids: Vec::new(),
+                feedback_ids: Vec::new(),
                 deleted_at: Timestamp::now(),
                 hours: vec![hour],
                 created_before: None,
@@ -477,6 +478,84 @@ async fn a_bad_segment_is_retried_and_stops_no_other_workspace() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn multipart_feedback_of_a_tombstoned_run_is_scrubbed_and_replays() {
+    let s = stack().await;
+    let (doomed, kept) = (RunId::new_v7(), RunId::new_v7());
+    let form = orrery_ingest::testing::Multipart::new();
+    let content_type = form.content_type();
+    let body = form
+        .json(
+            &format!("feedback.{}", orrery_core::ids::FeedbackId::new_v7()),
+            &json!({"run_id": doomed.to_string(), "key": "k", "comment": CANARY}),
+        )
+        .json(
+            &format!("feedback.{}", orrery_core::ids::FeedbackId::new_v7()),
+            &json!({"run_id": kept.to_string(), "key": "k", "comment": "kept-note"}),
+        )
+        .finish();
+    s.ingest
+        .multipart(
+            RequestInfo {
+                scope: s.scope,
+                job_trace: None,
+                path: "/langsmith/runs/multipart",
+                content_type: Some(&content_type),
+                content_encoding: None,
+                content_length: None,
+            },
+            stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::from(body))]),
+        )
+        .await
+        .unwrap();
+    s.archive.shutdown().await;
+    let hour = s.records().await[0].envelope.received_at.as_micros() / 3_600_000_000;
+    s.blob
+        .put_tombstone(
+            s.scope.workspace_id(),
+            &Tombstone {
+                kind: TombstoneKind::Traces,
+                project_id: None,
+                trace_ids: vec![TraceId::from_uuid(doomed.as_uuid())],
+                run_ids: vec![doomed],
+                feedback_ids: Vec::new(),
+                deleted_at: Timestamp::now(),
+                hours: vec![hour],
+                created_before: None,
+            },
+        )
+        .await
+        .unwrap();
+    let report = scrub_archive(
+        &s.pg.meta,
+        &s.blob,
+        Duration::from_secs(7 * 86400),
+        BodyLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.failed, 0, "{report:?}");
+    // The raw multipart lost the comment, and each companion row of the
+    // doomed run left.
+    for record in s.records().await {
+        assert!(
+            !in_bytes(&record.body, CANARY),
+            "{:?}",
+            record.envelope.protocol
+        );
+    }
+    // A replay of the rewritten body still parses: a stub, not an emptied
+    // part, keeps its seq block.
+    let replayed = s
+        .ingest
+        .replay_workspace(s.scope.workspace_id(), ReplayMode::InPlace)
+        .await
+        .unwrap();
+    assert_eq!(replayed.failed.len(), 0, "{replayed:?}");
+    s.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
     let s = stack().await;
     // Inside the delay on purpose: a tombstone does not wait for it.
@@ -527,6 +606,7 @@ async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
                 project_id: None,
                 trace_ids: vec![TraceId::from_bytes(doomed)],
                 run_ids: Vec::new(),
+                feedback_ids: Vec::new(),
                 deleted_at: Timestamp::now(),
                 hours: vec![hour],
                 created_before: None,
@@ -638,6 +718,7 @@ async fn langsmith_records_lose_their_tombstoned_operations_and_keep_positions()
                 project_id: None,
                 trace_ids: vec![TraceId::from_uuid(doomed.as_uuid())],
                 run_ids: Vec::new(),
+                feedback_ids: Vec::new(),
                 deleted_at: Timestamp::now(),
                 hours: vec![hour],
                 created_before: None,

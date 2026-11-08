@@ -440,7 +440,10 @@ back.
 record's archived bytes, its key kept so an in-place replay lists it under
 `attributes.redacted` and writes the same row. At the same pass the operations
 of tombstoned traces are removed from the archive whatever their age, through the
-hours their tombstones list. A record wholly covered is removed. Otherwise an
+hours their tombstones list (the receive hours of their events and, from each
+feedback row's creation to its last change, of their feedback); a record
+archived after the deletion is reached at its age, up to the delay later. A
+record wholly covered is removed. Otherwise an
 OTLP span keeps its position and its ids only; a LangSmith batch keeps a stub
 in place of a covered operation, and a multipart body keeps every part with
 empty bytes, because attachment keys use the part index and operation indexes
@@ -448,7 +451,9 @@ follow main parts. Every other byte stays, so `seq`, `event_id`, attachment keys
 and unknown fields survive; a scrubbed body is stored decoded, with
 `content_encoding` left out, `scrubbed: true` once its redacted values are
 gone, and the removed positions in `scrubbed_ops` (replay skips them). Single-operation records of a covered run
-and `orrery-feedback` records of a covered trace are removed. A segment is replaced, by one put, only after both versions were decoded
+and `orrery-feedback` records of a covered trace are removed, as are LangSmith
+feedback updates and deletes of a covered trace's feedback; a covered feedback
+part of a multipart body keeps a stub with its ids, so a replay still counts it. A segment is replaced, by one put, only after both versions were decoded
 and compared. A record that fails the comparison stays as it was, and a segment
 that cannot be read stays too; each is counted in
 `orrery_archive_scrub_failed_total`, and its hour is visited again on every pass

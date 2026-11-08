@@ -609,13 +609,16 @@ impl Storage for ClickHouseStorage {
         .await
     }
 
-    async fn feedback_source_runs(
+    async fn feedback_footprint(
         &self,
         scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
         run_ids: &[RunId],
-    ) -> Result<Vec<RunId>, StorageError> {
-        self.mutation("feedback_source_runs", |store| async move {
-            store.read_feedback_source_runs(scope, run_ids).await
+    ) -> Result<crate::storage::FeedbackFootprint, StorageError> {
+        self.mutation("feedback_footprint", |store| async move {
+            store
+                .read_feedback_footprint(scope, trace_ids, run_ids)
+                .await
         })
         .await
     }

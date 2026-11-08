@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use bytes::Bytes;
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
-use orrery_core::ids::{RunId, TraceId};
+use orrery_core::ids::{FeedbackId, RunId, TraceId};
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -31,12 +31,14 @@ pub struct Tombstoned {
     pub traces: HashSet<TraceId>,
     /// The runs of the deleted traces, as far as they were stored.
     pub runs: HashSet<RunId>,
+    /// The feedback on them, as far as it was stored.
+    pub feedback: HashSet<FeedbackId>,
 }
 
 impl Tombstoned {
     /// Whether nothing is tombstoned.
     pub fn is_empty(&self) -> bool {
-        self.traces.is_empty() && self.runs.is_empty()
+        self.traces.is_empty() && self.runs.is_empty() && self.feedback.is_empty()
     }
 }
 
@@ -55,17 +57,21 @@ fn covered(candidate: &Candidate, tombstoned: &Tombstoned) -> bool {
 }
 
 /// The body of a record whose operations are all covered is removed, and a
-/// partly covered one rewritten by `rewrite`.
+/// partly covered one rewritten by `rewrite`. `feedback` says how its
+/// feedback parts fared: some covered, or some kept (a body with covered
+/// feedback is rewritten even when no operation is covered, and is removed
+/// only when nothing else of it is kept).
 fn finish(
     mut envelope: ArchiveEnvelope,
     positions: BTreeSet<u32>,
     total: usize,
+    feedback: FeedbackParts,
     rewritten: impl FnOnce() -> Result<Vec<u8>, ScrubError>,
 ) -> Result<Scrubbed, ScrubError> {
-    if positions.is_empty() {
+    if positions.is_empty() && !feedback.covered {
         return Ok(Scrubbed::Unchanged);
     }
-    if positions.len() == total {
+    if positions.len() == total && !feedback.kept {
         return Ok(Scrubbed::Removed);
     }
     let body = rewritten()?;
@@ -182,7 +188,13 @@ fn scrub_batch(
         verify_batch(body, out.as_bytes(), &positions)?;
         Ok(out.into_bytes())
     };
-    finish(envelope, positions.clone(), total, rewrite)
+    finish(
+        envelope,
+        positions.clone(),
+        total,
+        FeedbackParts::default(),
+        rewrite,
+    )
 }
 
 #[derive(Deserialize)]
@@ -215,6 +227,15 @@ fn verify_batch(
         }
     }
     Ok(())
+}
+
+/// How the feedback parts of a multipart body fared in a scrub.
+#[derive(Clone, Copy, Default)]
+struct FeedbackParts {
+    /// Some is about a deleted trace.
+    covered: bool,
+    /// Some is not.
+    kept: bool,
 }
 
 /// One part of a multipart body, by byte range of the body.
@@ -274,13 +295,13 @@ fn part_name(headers: &[u8]) -> Option<&str> {
     rest.split('"').next()
 }
 
-/// A part with empty bytes, its `Content-Length` zero.
-fn emptied(headers: &[u8]) -> Result<Vec<u8>, ScrubError> {
+/// A part's headers with its `Content-Length` set to `length`.
+fn with_length(headers: &[u8], length: usize) -> Result<Vec<u8>, ScrubError> {
     let text = std::str::from_utf8(headers).map_err(|_| ScrubError::Invalid)?;
     let mut lines = Vec::new();
     for line in text.split("\r\n") {
         if line.to_ascii_lowercase().starts_with("content-length") {
-            lines.push("Content-Length: 0".to_owned());
+            lines.push(format!("Content-Length: {length}"));
         } else {
             lines.push(line.to_owned());
         }
@@ -302,8 +323,16 @@ fn scrub_multipart(
     let mut covered_runs: HashSet<RunId> = HashSet::new();
     let mut positions = BTreeSet::new();
     let mut total = 0_u32;
+    let mut feedback = FeedbackParts::default();
     for part in &parts {
         let name = part_name(part.headers).unwrap_or_default();
+        if matches!(PartName::parse(name), Some(PartName::Feedback(_))) {
+            if part_covered(name, part.content, &HashSet::new(), tombstoned) {
+                feedback.covered = true;
+            } else {
+                feedback.kept = true;
+            }
+        }
         if let Some(PartName::Main(kind, run)) = PartName::parse(name) {
             let index = total;
             total = total.saturating_add(1);
@@ -328,8 +357,10 @@ fn scrub_multipart(
             out.extend_from_slice(delimiter.as_bytes());
             out.extend_from_slice(b"\r\n");
             if drop_content {
-                out.extend_from_slice(&emptied(part.headers)?);
+                let replacement = feedback_stub(name, part.content);
+                out.extend_from_slice(&with_length(part.headers, replacement.len())?);
                 out.extend_from_slice(b"\r\n\r\n");
+                out.extend_from_slice(replacement.as_bytes());
             } else {
                 out.extend_from_slice(part.headers);
                 out.extend_from_slice(b"\r\n\r\n");
@@ -342,11 +373,32 @@ fn scrub_multipart(
         verify_multipart(&parts, &out, &boundary, &covered_runs, tombstoned)?;
         Ok(out)
     };
-    finish(envelope, positions, total_usize, rewrite)
+    finish(envelope, positions, total_usize, feedback, rewrite)
+}
+
+/// What a covered part is replaced with: nothing, or for a feedback part
+/// the identifiers of its write and a placeholder key, so that it still
+/// decodes as a feedback entry (a replay counts it among the record's
+/// `seq` values) and is fenced again by what it names.
+fn feedback_stub(name: &str, content: &[u8]) -> String {
+    if !matches!(PartName::parse(name), Some(PartName::Feedback(_))) {
+        return String::new();
+    }
+    let Ok(Value::Object(object)) = json::parse(content) else {
+        return "{\"key\":\"deleted\"}".to_owned();
+    };
+    let mut stub = serde_json::Map::new();
+    for field in ["run_id", "trace_id"] {
+        if let Some(value) = object.get(field) {
+            stub.insert(field.to_owned(), value.clone());
+        }
+    }
+    stub.insert("key".to_owned(), Value::String("deleted".to_owned()));
+    Value::Object(stub).to_string()
 }
 
 /// Whether a part's content goes: any part of a covered operation, and a
-/// feedback part about a covered run.
+/// feedback part about a covered run or trace, or naming deleted feedback.
 fn part_covered(
     name: &str,
     content: &[u8],
@@ -357,7 +409,9 @@ fn part_covered(
         Some(
             PartName::Main(_, run) | PartName::Field(_, run, _) | PartName::Attachment(run, _),
         ) => covered_runs.contains(&run),
-        Some(PartName::Feedback(_)) => feedback_covered(content, covered_runs, tombstoned),
+        Some(PartName::Feedback(id)) => {
+            tombstoned.feedback.contains(&id) || feedback_covered(content, covered_runs, tombstoned)
+        }
         None => false,
     }
 }
@@ -402,7 +456,7 @@ fn verify_multipart(
             return Err(ScrubError::Mismatch);
         }
         if part_covered(name, old.content, covered_runs, tombstoned) {
-            if !new.content.is_empty() {
+            if new.content != feedback_stub(name, old.content).as_bytes() {
                 return Err(ScrubError::Mismatch);
             }
         } else if old.content != new.content || old.headers != new.headers {
@@ -422,6 +476,14 @@ fn feedback_record_covered(body: &[u8], tombstoned: &Tombstoned) -> bool {
         .get("feedback")
         .and_then(Value::as_object)
         .unwrap_or(&object);
+    if row
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse::<FeedbackId>().ok())
+        .is_some_and(|id| tombstoned.feedback.contains(&id))
+    {
+        return true;
+    }
     let empty = HashSet::new();
     let text = serde_json::to_vec(row).unwrap_or_default();
     feedback_covered(&text, &empty, tombstoned)
@@ -445,6 +507,20 @@ pub(super) fn scrub_decoded(
             } else {
                 Ok(Scrubbed::Unchanged)
             }
+        }
+        // An update or delete names only its feedback, in the path.
+        ArchiveProtocol::LangsmithFeedbackUpdate | ArchiveProtocol::LangsmithFeedbackDelete => {
+            let named = envelope
+                .path
+                .rsplit('/')
+                .next()
+                .and_then(|id| id.parse::<FeedbackId>().ok())
+                .is_some_and(|id| tombstoned.feedback.contains(&id));
+            Ok(if named {
+                Scrubbed::Removed
+            } else {
+                Scrubbed::Unchanged
+            })
         }
         _ => Ok(Scrubbed::Unchanged),
     }
@@ -491,6 +567,7 @@ mod tests {
         Tombstoned {
             traces: [TraceId::from_uuid(run.as_uuid())].into(),
             runs: HashSet::new(),
+            feedback: HashSet::new(),
         }
     }
 
@@ -556,6 +633,7 @@ mod tests {
         let by_run = Tombstoned {
             traces: HashSet::new(),
             runs: [run].into(),
+            feedback: HashSet::new(),
         };
         assert_eq!(
             scrub_single(&env, &body, &by_run).unwrap(),
@@ -604,6 +682,88 @@ mod tests {
             text.matches("bye").count(),
             1,
             "the kept op's input stays: {text}"
+        );
+    }
+
+    #[test]
+    fn a_multipart_body_holding_only_covered_feedback_is_rewritten() {
+        let (doomed, kept) = (RunId::new_v7(), RunId::new_v7());
+        let (covered, other) = (FeedbackId::new_v7(), FeedbackId::new_v7());
+        let form = Multipart::new();
+        let content_type = form.content_type();
+        let body = form
+            .json(
+                &format!("feedback.{covered}"),
+                &json!({"run_id": doomed.to_string(), "key": "k", "comment": "SECRET-NOTE"}),
+            )
+            .json(
+                &format!("feedback.{other}"),
+                &json!({"run_id": kept.to_string(), "key": "k", "comment": "kept-note"}),
+            )
+            .finish();
+        let by_run = Tombstoned {
+            traces: HashSet::new(),
+            runs: [doomed].into(),
+            feedback: HashSet::new(),
+        };
+        let scrubbed = scrub_multipart(
+            envelope(
+                ArchiveProtocol::LangsmithMultipart,
+                Some(content_type.clone()),
+            ),
+            &body,
+            &by_run,
+        )
+        .unwrap();
+        let Scrubbed::Replaced(record) = scrubbed else {
+            panic!("{scrubbed:?}")
+        };
+        let text = String::from_utf8_lossy(&record.body);
+        assert!(!text.contains("SECRET-NOTE"), "{text}");
+        assert!(text.contains("kept-note"), "{text}");
+        assert!(text.contains(&format!("feedback.{covered}")), "{text}");
+        assert!(
+            text.contains(&doomed.to_string()),
+            "the stub keeps what it names"
+        );
+        // A form of feedback with nothing else to keep goes whole.
+        let alone_form = Multipart::new();
+        let alone_type = alone_form.content_type();
+        let alone = alone_form
+            .json(
+                &format!("feedback.{covered}"),
+                &json!({"run_id": doomed.to_string(), "key": "k", "comment": "SECRET-NOTE"}),
+            )
+            .finish();
+        assert_eq!(
+            scrub_multipart(
+                envelope(ArchiveProtocol::LangsmithMultipart, Some(alone_type)),
+                &alone,
+                &by_run,
+            )
+            .unwrap(),
+            Scrubbed::Removed
+        );
+    }
+
+    #[test]
+    fn an_update_of_deleted_feedback_goes_by_its_id() {
+        let id = FeedbackId::new_v7();
+        let mut env = envelope(ArchiveProtocol::LangsmithFeedbackUpdate, None);
+        env.path = format!("/langsmith/feedback/{id}");
+        let body = serde_json::to_vec(&json!({"comment": "SECRET-EDIT"})).unwrap();
+        let named = Tombstoned {
+            traces: HashSet::new(),
+            runs: HashSet::new(),
+            feedback: [id].into(),
+        };
+        assert_eq!(
+            scrub_decoded(env.clone(), &body, &named).unwrap(),
+            Scrubbed::Removed
+        );
+        assert_eq!(
+            scrub_decoded(env, &body, &Tombstoned::default()).unwrap(),
+            Scrubbed::Unchanged
         );
     }
 

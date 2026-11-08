@@ -142,6 +142,18 @@ pub struct TraceFootprint {
     pub attachment_keys: std::collections::BTreeSet<String>,
 }
 
+/// What the feedback of deleted runs and traces occupies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeedbackFootprint {
+    /// The source runs it names (candidate judge traces).
+    pub source_runs: std::collections::BTreeSet<RunId>,
+    /// The feedback ids.
+    pub ids: std::collections::BTreeSet<orrery_core::ids::FeedbackId>,
+    /// The unix hours its archive records may be in: every hour from a
+    /// row's creation to its last change.
+    pub hours: std::collections::BTreeSet<i64>,
+}
+
 /// A run named together with its trace, which makes its lookup a
 /// primary-key read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -396,12 +408,13 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
         trace_ids: &[TraceId],
     ) -> Result<Vec<TraceFootprint>, StorageError>;
 
-    /// The source runs (judge traces) of the feedback on `run_ids`.
-    async fn feedback_source_runs(
+    /// What the feedback on `run_ids` or naming `trace_ids` occupies.
+    async fn feedback_footprint(
         &self,
         scope: &WorkspaceScope,
+        trace_ids: &[TraceId],
         run_ids: &[RunId],
-    ) -> Result<Vec<RunId>, StorageError>;
+    ) -> Result<FeedbackFootprint, StorageError>;
 
     /// Removes every row of `trace_ids` from the trace store (ClickHouse
     /// mutations, waited for): run events, merged runs, attachments and

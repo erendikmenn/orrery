@@ -61,6 +61,10 @@ pub struct Tombstone {
     /// stored when the delete was processed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_ids: Vec<orrery_core::ids::RunId>,
+    /// The feedback on them, so its update and delete records can be
+    /// found in the archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feedback_ids: Vec<orrery_core::ids::FeedbackId>,
     /// When it was deleted.
     pub deleted_at: Timestamp,
     /// Archive hours (unix hours) holding the traces, when known.
@@ -77,7 +81,9 @@ impl Tombstone {
     /// scrub takes from whichever part names them.
     fn parts(&self) -> Vec<Self> {
         let chunks = |ids: usize| ids.div_ceil(MAX_TOMBSTONE_IDS).max(1);
-        let count = chunks(self.trace_ids.len()).max(chunks(self.run_ids.len()));
+        let count = chunks(self.trace_ids.len())
+            .max(chunks(self.run_ids.len()))
+            .max(chunks(self.feedback_ids.len()));
         (0..count)
             .map(|index| {
                 let slice = |len: usize| {
@@ -86,11 +92,17 @@ impl Tombstone {
                 };
                 let trace_ids = slice(self.trace_ids.len());
                 let run_ids = slice(self.run_ids.len());
+                let feedback_ids = slice(self.feedback_ids.len());
                 Self {
                     kind: self.kind,
                     project_id: self.project_id,
                     trace_ids: self.trace_ids.get(trace_ids).unwrap_or_default().to_vec(),
                     run_ids: self.run_ids.get(run_ids).unwrap_or_default().to_vec(),
+                    feedback_ids: self
+                        .feedback_ids
+                        .get(feedback_ids)
+                        .unwrap_or_default()
+                        .to_vec(),
                     deleted_at: self.deleted_at,
                     hours: if index == 0 {
                         self.hours.clone()
@@ -327,6 +339,7 @@ mod tests {
             project_id: Some(ProjectId::new_v7()),
             trace_ids: vec![trace],
             run_ids: Vec::new(),
+            feedback_ids: Vec::new(),
             deleted_at: Timestamp::now(),
             hours: vec![493_000],
             created_before: None,
@@ -370,6 +383,7 @@ mod tests {
             project_id: Some(ProjectId::new_v7()),
             trace_ids: vec![trace],
             run_ids: runs.clone(),
+            feedback_ids: Vec::new(),
             deleted_at: Timestamp::now(),
             hours: vec![493_000],
             created_before: None,

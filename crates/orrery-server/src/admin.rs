@@ -365,6 +365,7 @@ async fn keys(
                     project_id: None,
                     trace_ids: Vec::new(),
                     run_ids: Vec::new(),
+                    feedback_ids: Vec::new(),
                     deleted_at: Timestamp::now(),
                     hours: Vec::new(),
                     created_before: Some(Timestamp::now()),
