@@ -89,6 +89,17 @@ pub enum AdminCommand {
         #[arg(long)]
         workspace: WorkspaceId,
     },
+    /// Erase a workspace: refuse its requests, remove its trace store rows,
+    /// its blobs and its Postgres rows. Leaves a marker with only the id and
+    /// time, so a restored deployment erases it again. Irreversible.
+    EraseWorkspace {
+        /// The workspace.
+        #[arg(long)]
+        workspace: WorkspaceId,
+        /// Required: this cannot be undone.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Import global model prices from OpenRouter's public models API: a
     /// row for each model that has none yet or whose price changed.
     SyncPrices {
@@ -125,6 +136,13 @@ pub async fn run(
     let result = match command {
         AdminCommand::RotateMasterKey | AdminCommand::ShredWorkspaceKeys { .. } => {
             keys(&meta, config, command).await
+        }
+        AdminCommand::EraseWorkspace { workspace, yes } => {
+            if yes {
+                crate::erase::erase_command(&meta, config, workspace).await
+            } else {
+                Err(anyhow!("erase-workspace is irreversible; pass --yes"))
+            }
         }
         command => execute(&meta, command).await,
     };
@@ -247,6 +265,9 @@ async fn execute(meta: &MetaStore, command: AdminCommand) -> anyhow::Result<serd
         | AdminCommand::RevokeWorkerToken { .. } => worker_tokens(meta, command).await,
         AdminCommand::RotateMasterKey | AdminCommand::ShredWorkspaceKeys { .. } => {
             bail!("data key commands need the configuration")
+        }
+        AdminCommand::EraseWorkspace { .. } => {
+            bail!("erase-workspace needs the configuration")
         }
         AdminCommand::SyncPrices { url, from_file } => {
             sync_prices(meta, &url, from_file.as_deref()).await
@@ -455,6 +476,18 @@ mod tests {
                 ..
             }
         ));
+        let (_, command) = parse(&[
+            "orrery",
+            "admin",
+            "erase-workspace",
+            "--workspace",
+            workspace,
+            "--yes",
+        ]);
+        assert!(matches!(
+            command,
+            AdminCommand::EraseWorkspace { yes: true, .. }
+        ));
         let (_, command) = parse(&["orrery", "admin", "sync-prices"]);
         assert_eq!(
             command,
@@ -487,6 +520,7 @@ mod tests {
                 "--key-role",
                 "owner",
             ],
+            &["orrery", "admin", "erase-workspace"],
             &["orrery", "admin", "delete-everything"],
         ] {
             assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");

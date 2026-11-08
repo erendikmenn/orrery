@@ -63,7 +63,99 @@ pub struct Tombstone {
     pub created_before: Option<Timestamp>,
 }
 
+/// What a workspace erasure leaves behind: only the id and time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErasureMarker {
+    /// The erased workspace.
+    pub workspace_id: WorkspaceId,
+    /// When the erasure started.
+    pub erased_at: Timestamp,
+}
+
+/// Prefixes of one workspace that an erasure removes.
+fn workspace_prefixes(workspace: WorkspaceId) -> [String; 5] {
+    [
+        format!("{}/{}/{workspace}", keys::ARCHIVE, keys::ARCHIVE_VERSION),
+        format!(
+            "{}/{}/{workspace}",
+            keys::TOMBSTONES,
+            keys::TOMBSTONE_VERSION
+        ),
+        format!("{}/{workspace}", keys::PAYLOADS),
+        format!("{}/{workspace}", keys::ATTACHMENTS),
+        format!("{}/{workspace}", keys::EXAMPLES),
+    ]
+}
+
 impl BlobStore {
+    /// Writes the erasure marker of `workspace`.
+    pub async fn put_erasure_marker(&self, marker: &ErasureMarker) -> Result<(), BlobError> {
+        let json =
+            serde_json::to_vec(marker).map_err(|_| BlobError::Internal("marker encoding"))?;
+        self.put(&keys::erasure_key(marker.workspace_id), Bytes::from(json))
+            .await
+    }
+
+    /// Every erasure marker.
+    pub async fn list_erasure_markers(&self) -> Result<Vec<ErasureMarker>, BlobError> {
+        let prefix = Path::from(format!("{}/v1", keys::ERASURES));
+        let listed: Vec<String> = self
+            .backend()
+            .list(Some(&prefix))
+            .map_ok(|meta| meta.location.to_string())
+            .try_collect()
+            .await
+            .map_err(|err| BlobError::store("erasure list", err))?;
+        let mut markers = Vec::with_capacity(listed.len());
+        for key in listed {
+            let bytes = self.get(&key, MAX_TOMBSTONE_BYTES).await?;
+            markers.push(
+                serde_json::from_slice(&bytes)
+                    .map_err(|_| BlobError::Corrupt("invalid erasure marker"))?,
+            );
+        }
+        Ok(markers)
+    }
+
+    /// Deletes everything of `workspace` from the store: its archive,
+    /// tombstones, payloads, attachments, examples and fresh-replay
+    /// payloads. The erasure marker stays. Returns the objects removed.
+    pub async fn delete_workspace_blobs(&self, workspace: WorkspaceId) -> Result<u64, BlobError> {
+        let mut removed = 0_u64;
+        let prefixes = workspace_prefixes(workspace);
+        let replay_needle = format!("/{}/{workspace}/", keys::PAYLOADS);
+        for prefix in prefixes {
+            removed += self.delete_listed(&Path::from(prefix), None).await?;
+        }
+        removed += self
+            .delete_listed(&Path::from(keys::REPLAYS), Some(replay_needle.as_str()))
+            .await?;
+        Ok(removed)
+    }
+
+    /// Deletes every object under `prefix` (those containing `needle`
+    /// when given); how many.
+    async fn delete_listed(&self, prefix: &Path, needle: Option<&str>) -> Result<u64, BlobError> {
+        let listed: Vec<String> = self
+            .backend()
+            .list(Some(prefix))
+            .map_ok(|meta| meta.location.to_string())
+            .try_collect()
+            .await
+            .map_err(|err| BlobError::store("workspace list", err))?;
+        let mut removed = 0_u64;
+        for key in listed {
+            if needle.is_some_and(|needle| !key.contains(needle)) {
+                continue;
+            }
+            match self.delete(&key).await {
+                Ok(()) | Err(BlobError::NotFound) => removed += 1,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(removed)
+    }
+
     /// Writes a tombstone; returns once it is durable. Each write is a
     /// new key, so a retry leaves a second identical tombstone, which
     /// replay and the reconcile treat as one.

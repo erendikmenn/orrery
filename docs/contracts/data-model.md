@@ -402,6 +402,13 @@ Deleting a project alone stays a fence, not erasure
 attribute or metadata. Ids with stored runs only in another project are
 ignored; ids with no stored run are fenced, so a late span cannot create them.
 
+**Erasing a workspace.** `orrery admin erase-workspace --workspace <id> --yes`
+refuses new requests of the workspace (revoking its API keys), writes
+`erasures/v1/{workspace_id}.json`, then removes its ClickHouse rows, its
+`archive/`, `tombstones/`, `payloads/`, `attachments/`, `examples/` and
+fresh-replay payload prefixes, and its Postgres rows (every table cascades from
+the workspace). The marker holds only the id and time.
+
 **Archive.** A record keeps its request as received, redacted keys included. No
 API serves the archive; only `orrery replay` and operators of the blob store
 read it. `redacted_keys` in the envelope lists the keys actually removed from
@@ -799,6 +806,7 @@ archive.
 | Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time; `{node}` is the writing process's node id, `[a-z0-9-]{1,63}`, and `{segment_uuid}` a fresh UUIDv7, so keys sort by hour, then node, then time) |
 | Replay payload field | `replays/{replay_id}/payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst` (a replay into fresh tables writes its offloaded payloads here, never over a key the live tables point to) |
 | Tombstone | `tombstones/v1/{workspace_id}/{kind}-{uuid}.json` ([8.4](#84-raw-event-archive)) |
+| Erasure marker | `erasures/v1/{workspace_id}.json` (`{"workspace_id", "erased_at"}`, outside the workspace's prefixes) |
 | Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store |
 
 ### 8.4 Raw event archive

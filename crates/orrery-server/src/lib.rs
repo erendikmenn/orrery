@@ -11,6 +11,7 @@ mod admission;
 mod app;
 mod background;
 pub mod config;
+pub mod erase;
 pub mod openrouter;
 pub mod replay;
 pub mod serve;

@@ -818,9 +818,9 @@ sites = [
   { function = "<module>", line = 196, code = "expires_at: Option<DateTime<Utc>>," },
   { function = "<module>", line = 204, code = "\"id, workspace_id, name, prefix, created_at, last_used_at, expires_at, revoked_at, role\"" },
   { function = "revoke", line = 308, code = "\"UPDATE api_keys SET revoked_at = coalesce(revoked_at, now()) \\" },
-  { function = "lookup", line = 324, code = "\"SELECT id, workspace_id, secret_sha256, expires_at, revoked_at, role \\" },
-  { function = "lookup", line = 338, code = "expires_at: optional_timestamp(row.expires_at)," },
-  { function = "insert_api_key", line = 379, code = ".bind(expires_at.map(Timestamp::to_datetime))" },
+  { function = "lookup", line = 336, code = "\"SELECT id, workspace_id, secret_sha256, expires_at, revoked_at, role \\" },
+  { function = "lookup", line = 350, code = "expires_at: optional_timestamp(row.expires_at)," },
+  { function = "insert_api_key", line = 391, code = ".bind(expires_at.map(Timestamp::to_datetime))" },
 ]
 
 [[source]]
@@ -959,7 +959,7 @@ criterion_ids = ["TEN-001"]
 controls = "Workspace rename timestamp."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "rename", line = 261, code = "\"UPDATE workspaces SET name = $2, updated_at = now() WHERE id = $1 RETURNING \"," },
+  { function = "rename", line = 271, code = "\"UPDATE workspaces SET name = $2, updated_at = now() WHERE id = $1 RETURNING \"," },
 ]
 
 [[source]]
@@ -1096,9 +1096,9 @@ criterion_ids = ["KEY-005", "CST-013"]
 controls = "Reject already expired admin-created keys; price-import creation time from process clock."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. --expires-at and import file supply inputs; import_global accepts explicit time below CLI layer."
 sites = [
-  { function = "create_api_key", line = 146, code = "if expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
-  { function = "create_api_key", line = 171, code = "\"expires_at\": created.record.expires_at," },
-  { function = "sync_prices", line = 375, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
+  { function = "create_api_key", line = 164, code = "if expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
+  { function = "create_api_key", line = 189, code = "\"expires_at\": created.record.expires_at," },
+  { function = "sync_prices", line = 396, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
 ]
 
 [[source]]
@@ -1165,14 +1165,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 181, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 182, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 184, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 215, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 239, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 244, code = "stop_timeout," },
-  { function = "stopped", line = 314, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 439, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 182, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 183, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 185, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 216, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 240, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 245, code = "stop_timeout," },
+  { function = "stopped", line = 315, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 440, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]
@@ -1303,17 +1303,17 @@ sites = [
   { function = "stalled", line = 296, code = "tokio::time::sleep(period).await;" },
   { function = "stalled", line = 298, code = "if !matches!(tokio::time::timeout(period, ping).await, Ok(Ok(_))) {" },
   { function = "timed", line = 346, code = "let result = tokio::time::timeout(limit, read)" },
-  { function = "<module>", line = 801, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
-  { function = "<module>", line = 804, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
-  { function = "execution_limit", line = 817, code = "config.query_timeout + config.query_timeout / 5" },
-  { function = "server_limit", line = 823, code = "left.saturating_sub(left / 10).min(query_timeout)" },
-  { function = "record", line = 848, code = "metrics().store_query(operation, outcome, started.elapsed());" },
-  { function = "<module>", line = 858, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
-  { function = "http_client", line = 865, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
-  { function = "http_client", line = 866, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
-  { function = "http_client", line = 870, code = ".pool_idle_timeout(Duration::from_secs(2))" },
-  { function = "base_client", line = 881, code = "\"max_execution_time\"," },
-  { function = "base_client", line = 882, code = "config.query_timeout.as_secs().max(1).to_string()," },
+  { function = "<module>", line = 808, code = "const CANCELLATION_GRACE: Duration = Duration::from_secs(1);" },
+  { function = "<module>", line = 811, code = "const MIN_LIVENESS_PERIOD: Duration = Duration::from_secs(1);" },
+  { function = "execution_limit", line = 824, code = "config.query_timeout + config.query_timeout / 5" },
+  { function = "server_limit", line = 830, code = "left.saturating_sub(left / 10).min(query_timeout)" },
+  { function = "record", line = 855, code = "metrics().store_query(operation, outcome, started.elapsed());" },
+  { function = "<module>", line = 865, code = "const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);" },
+  { function = "http_client", line = 872, code = "connector.set_keepalive(Some(Duration::from_secs(60)));" },
+  { function = "http_client", line = 873, code = "connector.set_connect_timeout(Some(CONNECT_TIMEOUT));" },
+  { function = "http_client", line = 877, code = ".pool_idle_timeout(Duration::from_secs(2))" },
+  { function = "base_client", line = 888, code = "\"max_execution_time\"," },
+  { function = "base_client", line = 889, code = "config.query_timeout.as_secs().max(1).to_string()," },
 ]
 
 [[source]]

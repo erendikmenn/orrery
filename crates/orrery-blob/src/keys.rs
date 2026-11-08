@@ -28,6 +28,9 @@ pub const ARCHIVE_VERSION: &str = "v1";
 pub const TOMBSTONES: &str = "tombstones";
 /// The tombstone format version in tombstone keys.
 pub const TOMBSTONE_VERSION: &str = "v1";
+/// The kind segment of workspace erasure markers (followed by the
+/// format version): outside every workspace's prefixes.
+pub const ERASURES: &str = "erasures";
 /// The kind segment of payloads a replay into fresh tables wrote (never a
 /// key the live tables point to).
 pub const REPLAYS: &str = "replays";
@@ -149,6 +152,11 @@ pub fn tombstone_key(workspace_id: WorkspaceId, kind: &str, id: Uuid) -> String 
         "{TOMBSTONES}/{TOMBSTONE_VERSION}/{workspace_id}/{kind}-{}.json",
         id.as_hyphenated()
     )
+}
+
+/// `erasures/v1/{workspace}.json`
+pub fn erasure_key(workspace_id: WorkspaceId) -> String {
+    format!("{ERASURES}/v1/{workspace_id}.json")
 }
 
 /// The workspace a key belongs to, if it is a key of a known kind.

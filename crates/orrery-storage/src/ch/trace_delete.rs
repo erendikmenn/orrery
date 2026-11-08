@@ -165,6 +165,25 @@ impl ClickHouseStorage {
             .collect())
     }
 
+    pub(crate) async fn erase_workspace_rows(
+        &self,
+        scope: &WorkspaceScope,
+    ) -> Result<(), StorageError> {
+        let ws = scope.workspace_id().as_uuid().to_string();
+        for table in ["run_events", "runs", "run_attachments", "feedback_v2"] {
+            self.writes
+                .query_raw(&format!(
+                    "ALTER TABLE {table} DELETE WHERE workspace_id = {{ws:UUID}} \
+                     SETTINGS mutations_sync = 1"
+                ))
+                .param("ws", ws.clone())
+                .execute()
+                .await
+                .map_err(|e| classify(&e))?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn delete_trace_rows(
         &self,
         scope: &WorkspaceScope,

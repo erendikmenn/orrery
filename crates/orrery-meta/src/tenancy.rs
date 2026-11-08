@@ -177,6 +177,16 @@ pub struct Workspaces<'a> {
 }
 
 impl<'a> Workspaces<'a> {
+    /// Deletes the workspace's row: every table of it cascades (a
+    /// workspace erasure, ADR 0034). Whether it existed.
+    pub async fn erase(&self, workspace: WorkspaceId) -> Result<bool, MetaError> {
+        let result = sqlx::query("DELETE FROM workspaces WHERE id = $1")
+            .bind(workspace.as_uuid())
+            .execute(self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     pub(crate) const fn new(pool: &'a PgPool) -> Self {
         Self { pool }
     }

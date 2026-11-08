@@ -31,4 +31,4 @@ pub use error::BlobError;
 pub use payload::MAX_FETCH_BYTES;
 pub use signed_url::{SignedAttachment, UrlSigner};
 pub use store::BlobStore;
-pub use tombstone::{Tombstone, TombstoneKind};
+pub use tombstone::{ErasureMarker, Tombstone, TombstoneKind};

@@ -364,6 +364,8 @@ come before or after them:
   no imported row yet or whose price changed, in one transaction
   ([data model 9](contracts/data-model.md#9-tokens-and-cost)). It prints
   how many models it read, skipped and added.
+- `orrery admin erase-workspace --workspace <id> --yes` erases a workspace
+  ([data model 4.4](contracts/data-model.md#44-personal-data)).
 - `orrery replay [--workspace <id>]... [--allow-existing]` rebuilds the
   trace store from the raw event archive into the ClickHouse database
   `--clickhouse-database` names (created and migrated), with the

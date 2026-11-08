@@ -316,6 +316,18 @@ impl<'a> ApiKeys<'a> {
         row.map(TryInto::try_into).transpose()
     }
 
+    /// Revokes every key of the workspace; how many (a workspace erasure
+    /// refuses its requests first).
+    pub async fn revoke_all(&self, scope: &WorkspaceScope) -> Result<u64, MetaError> {
+        let result = sqlx::query(
+            "UPDATE api_keys SET revoked_at = coalesce(revoked_at, now()) WHERE workspace_id = $1",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .execute(self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// The stored key with `prefix`, whatever its workspace: the lookup
     /// that authentication starts from. Check the presented key with
     /// [`StoredApiKey::check`].

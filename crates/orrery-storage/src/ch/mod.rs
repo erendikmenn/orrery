@@ -632,6 +632,13 @@ impl Storage for ClickHouseStorage {
         .await
     }
 
+    async fn erase_workspace(&self, scope: &WorkspaceScope) -> Result<(), StorageError> {
+        self.mutation("erase_workspace", |store| async move {
+            store.erase_workspace_rows(scope).await
+        })
+        .await
+    }
+
     async fn referenced_attachment_keys(
         &self,
         scope: &WorkspaceScope,
