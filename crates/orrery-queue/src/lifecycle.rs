@@ -6,10 +6,11 @@
 //! call took it), the reservation goes back to the buckets in the same
 //! transaction.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use orrery_core::ids::{JobId, RunId, TraceId, WorkspaceScope};
-use orrery_core::job::{JobStatus, random_jitter, retry_delay};
+use orrery_core::job::{JobKind, JobStatus, random_jitter, retry_delay};
 use orrery_core::metrics::{JobOutcomeLabels, metrics};
 use orrery_core::time::Timestamp;
 use serde_json::Value;
@@ -373,22 +374,31 @@ impl JobQueue {
         .bind(&runs)
         .fetch_all(self.pool())
         .await?;
-        let cancelled = sqlx::query(
+        let cancelled: Vec<(String,)> = sqlx::query_as(
             "UPDATE jobs SET status = 'cancelled', finished_at = now(), updated_at = now() \
              WHERE workspace_id = $1 AND (grants->'traces' ?| $2 OR grants->'runs' ?| $3 \
-                 OR grants->'feedback_runs' ?| $3) AND status = 'queued'",
+                 OR grants->'feedback_runs' ?| $3) AND status = 'queued' \
+             RETURNING kind",
         )
         .bind(scope.workspace_id().as_uuid())
         .bind(&traces)
         .bind(&runs)
-        .execute(self.pool())
+        .fetch_all(self.pool())
         .await?;
+        let mut by_kind: std::collections::HashMap<&'static str, u64> = HashMap::new();
+        for (kind,) in &cancelled {
+            let label = JobKind::new(kind).map_or("other", |kind| kind.metric_label());
+            *by_kind.entry(label).or_default() += 1;
+        }
+        for (label, count) in by_kind {
+            record_outcomes(label, "cancelled", count);
+        }
         let job_traces = written
             .iter()
             .filter_map(|(text,)| text.parse().ok())
             .map(TraceId::from_uuid)
             .collect();
-        Ok((cancelled.rows_affected(), job_traces))
+        Ok((cancelled.len() as u64, job_traces))
     }
 
     /// Which of `traces` are the trace of a job of this workspace, whatever
@@ -590,8 +600,7 @@ impl JobQueue {
         .await?;
         tx.commit().await?;
         for (kind, status) in outcomes {
-            let kind =
-                orrery_core::job::JobKind::new(&kind).map_or("other", |kind| kind.metric_label());
+            let kind = JobKind::new(&kind).map_or("other", |kind| kind.metric_label());
             record_outcome(
                 kind,
                 if status == "queued" {
