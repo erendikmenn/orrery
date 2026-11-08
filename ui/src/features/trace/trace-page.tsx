@@ -114,7 +114,7 @@ export function TracePage() {
       <PageHeader
         before={<BackLink trace={trace} workspaceId={workspaceId} />}
         title={title}
-        attention={trace ? failedWord(trace) : undefined}
+        attention={(trace ? failedWord(trace) : undefined) ?? ""}
       >
         {trace ? <Totals trace={trace} /> : null}
       </PageHeader>
@@ -170,6 +170,12 @@ export function TracePage() {
             aria-label="Step detail"
             className="flex min-w-0 flex-col gap-4 bg-panel p-5 @min-[860px]:flex-[1_1_340px] @min-[860px]:overflow-y-auto"
           >
+            {/* Selecting a step leaves the focus where it was, so this says what changed. */}
+            <output className="sr-only">
+              {selectedRow
+                ? `Showing ${selectedRow.placeholder ? "not received" : (selectedRow.name ?? "unnamed")}`
+                : null}
+            </output>
             <StepDetail
               key={`${traceId}:${selectedId ?? ""}`}
               workspaceId={workspaceId}

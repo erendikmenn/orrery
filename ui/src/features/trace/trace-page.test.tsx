@@ -161,6 +161,53 @@ describe("the tree of a trace", () => {
     expect(projectName.className).toContain("wrap-anywhere");
   });
 
+  it("says a poll's new failure and a change of step in live regions", async () => {
+    useTheClock();
+    let failed = false;
+    const runs = () => [
+      skeleton({
+        id: STEP_A,
+        name: "agent",
+        depth: 0,
+        end_time: null,
+        latency_ms: null,
+        status: "pending",
+      }),
+      skeleton({ id: STEP_B, name: "tool", depth: 1, status: failed ? "error" : "success" }),
+    ];
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(runs(), { end_time: null }), {
+        "GET /runs/{run_id}": (request) =>
+          run({
+            id: request.path.split("/").at(-1) as string,
+            trace_id: TRACE_ID,
+            name: request.path.endsWith(STEP_A) ? "agent" : "tool",
+          }),
+        "GET /feedback": () => ({ items: [], next_cursor: null }),
+        "GET /feedback-configs": () => ({ items: [] }),
+      }),
+    );
+    await grid();
+    const header = screen.getByRole("banner", { name: "" });
+    const attention = within(header)
+      .getAllByRole("status")
+      .find((element) => element.textContent === "") as HTMLElement;
+    const stepNow = document.querySelector("aside output.sr-only") as HTMLElement;
+    await waitFor(() => expect(stepNow.textContent).toBe("Showing agent"));
+
+    failed = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+
+    await screen.findByText("1 step failed");
+    expect(attention.textContent).toBe("1 step failed");
+
+    fireEvent.click(screen.getByRole("link", { name: "tool" }));
+    await waitFor(() => expect(stepNow.textContent).toBe("Showing tool"));
+  });
+
   it("keeps an unknown status from breaking a row", async () => {
     renderApp(
       TRACE,

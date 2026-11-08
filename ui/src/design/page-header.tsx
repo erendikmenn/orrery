@@ -4,7 +4,10 @@ type PageHeaderProps = {
   title: string;
   /** What comes before the title, such as a way back. */
   before?: ReactNode;
-  /** A word that needs a look, in accent, beside the title. */
+  /**
+   * A word that needs a look, in accent, beside the title. Pass "" while there is none on
+   * a page where one can appear: a live region only speaks when its text changes.
+   */
   attention?: string;
   /** What sits at the right end, usually the search input. */
   children?: ReactNode;
@@ -27,7 +30,9 @@ export function PageHeader({ before, title, attention, children }: PageHeaderPro
       >
         {title}
       </h1>
-      {attention ? <span className="font-medium text-accent">{attention}</span> : null}
+      {attention === undefined ? null : (
+        <output className="font-medium text-accent empty:-mr-2.5">{attention}</output>
+      )}
       {children}
     </header>
   );
