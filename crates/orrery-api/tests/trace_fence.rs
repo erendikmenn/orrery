@@ -59,7 +59,9 @@ async fn a_leased_job_reads_nothing_of_a_fenced_trace() {
         .to_owned();
     let run_url = format!("/api/v1/runs/{run}");
     let trace_url = format!("/api/v1/traces/{trace}");
-    for url in [&run_url, &trace_url] {
+    let payload_url = format!("/api/v1/runs/{run}/payloads/outputs");
+    let urls = [&run_url, &trace_url, &payload_url];
+    for url in urls {
         let read = send(&router, request(Method::GET, url, Some(&key), None)).await;
         assert_eq!(read.status, StatusCode::OK, "{url}: {}", read.body);
     }
@@ -68,7 +70,7 @@ async fn a_leased_job_reads_nothing_of_a_fenced_trace() {
         .fence(&f.scope, None, &[trace], "test", Timestamp::now())
         .await
         .unwrap();
-    for url in [&run_url, &trace_url] {
+    for url in urls {
         let read = send(&router, request(Method::GET, url, Some(&key), None)).await;
         assert_eq!(read.status, StatusCode::NOT_FOUND, "{url}: {}", read.body);
     }

@@ -198,6 +198,7 @@ pub async fn payload(
         .find(|f| f.as_str() == field)
         .ok_or_else(|| ApiError::not_found("payload field"))?;
     let detail = stored_run(&state, tenant.scope(), &run_id, hint.trace_id).await?;
+    refuse_fenced_job(&state, &actor, detail.summary.trace_id).await?;
     let payload = match field {
         PayloadField::Inputs => detail.inputs,
         PayloadField::Outputs => detail.outputs,
