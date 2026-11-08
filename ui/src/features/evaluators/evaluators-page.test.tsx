@@ -122,7 +122,10 @@ describe("the evaluators list", () => {
       routes({
         "GET /evaluators": ({ query }) =>
           query.has("cursor")
-            ? new ApiFailure(500, "internal", "broken")
+            ? new Promise((resolve) => {
+                // Held as a real request is: a table never seen loading does not ask again.
+                setTimeout(() => resolve(new ApiFailure(500, "internal", "broken")), 5);
+              })
             : { items: [judge()], next_cursor: "page-2" },
       }),
     );
