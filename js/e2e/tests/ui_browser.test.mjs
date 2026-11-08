@@ -749,6 +749,182 @@ test("a project write that fails keeps the keyboard where it was", { skip }, asy
   await closePage(page);
 });
 
+const stepsGrid = (page) => page.getByRole("treegrid", { name: "Steps" });
+const stepNamed = (page, name) =>
+  stepsGrid(page)
+    .getByRole("row")
+    .filter({ has: page.getByRole("link", { name, exact: true }) });
+const detailPanel = (page) => page.getByRole("complementary", { name: "Step detail" });
+
+/** Opens a trace of the main project the way a reader does: from its row in the list. */
+async function openTraceRow(page, name) {
+  await rowNamed(page, name).getByRole("link", { name, exact: true }).click();
+  await stepsGrid(page).waitFor();
+}
+
+test("a trace opens from the list with its tree, its detail and a worker", { skip }, async () => {
+  const page = await openMain();
+  await openTraceRow(page, "with-needle");
+
+  await page.getByRole("heading", { level: 1, name: "with-needle" }).waitFor();
+  await stepNamed(page, "needle-child").waitFor();
+  await page.getByRole("link", { name: "All traces" }).waitFor();
+  assert.match(await page.locator("main header").textContent(), /3,118 tokens/);
+
+  // The root is the first real run, so the panel opens on it, and its payload comes through
+  // the worker: the content security policy must let that run.
+  const panel = detailPanel(page);
+  await panel.getByRole("heading", { level: 2, name: "with-needle" }).waitFor();
+  await panel.getByRole("group", { name: "Input" }).filter({ hasText: needle }).waitFor();
+  await until(async () => page.workers().length > 0, "a Web Worker decodes the run");
+
+  await stepNamed(page, "needle-child").getByRole("link", { name: "needle-child" }).click();
+  await panel.getByRole("heading", { level: 2, name: "needle-child" }).waitFor();
+  await until(async () => /[?&]step=/.test(page.url()), "the URL names the step");
+  await shot(page, "trace-tree-detail-paper");
+  await closePage(page);
+});
+
+test("a failed trace says what failed and where", { skip }, async () => {
+  const page = await openMain();
+  await openTraceRow(page, "failing-0");
+
+  await page.locator("main header").getByText("1 step failed").waitFor();
+  const panel = detailPanel(page);
+  await panel.getByText("deliberate failure").waitFor();
+  assert.match(await stepNamed(page, "failing-0").textContent(), /error/);
+  await shot(page, "trace-failed-paper");
+  await closePage(page);
+});
+
+test("an open trace reads running, and is polled while it is open", { skip }, async () => {
+  const page = await openMain();
+  await openTraceRow(page, "still-open");
+
+  const row = stepNamed(page, "still-open");
+  assert.match(await row.textContent(), /running/);
+  const panel = detailPanel(page);
+  await panel.getByText("No output yet").waitFor();
+  await panel.getByText(/Last event/).waitFor();
+
+  const reads = [];
+  page.on("request", (request) => {
+    if (/\/api\/v1\/traces\//.test(request.url())) {
+      reads.push(request.url());
+    }
+  });
+  await until(async () => reads.length >= 2, "the tree is polled", 10_000);
+  await closePage(page);
+});
+
+test("the trace screen by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const focusedStep = (page) =>
+    page.evaluate(() => document.activeElement?.getAttribute?.("data-step") ?? null);
+  const focusedName = (page) =>
+    page.evaluate(() => document.activeElement?.querySelector("a")?.textContent ?? null);
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    await page.goto(`${endpoint}/w/${first.id}/p/${mainProjectId}/traces`);
+    await traces(page).waitFor();
+    await openTraceRow(page, "with-needle");
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await assertNoSidewaysScroll(page);
+
+    // Tab reaches a step row, with a ring on it.
+    for (let presses = 0; presses < 50 && (await focusedStep(page)) === null; presses += 1) {
+      await page.keyboard.press("Tab");
+    }
+    assert.ok(await focusedStep(page), "Tab reaches a step of the tree");
+    assert.equal(await focusRing(page), "solid 2px");
+
+    // Right on an open row moves to the child, Left returns, Left again collapses.
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await focusedName(page), "needle-child");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await focusedName(page), "with-needle");
+    await page.keyboard.press("ArrowLeft");
+    await until(
+      async () =>
+        (await stepNamed(page, "with-needle").getAttribute("aria-expanded")) === "false",
+      "Left collapses",
+    );
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await focusedName(page), "needle-child");
+
+    // Enter selects, and the URL follows.
+    await page.keyboard.press("Enter");
+    await detailPanel(page).getByRole("heading", { level: 2, name: "needle-child" }).waitFor();
+    assert.match(page.url(), /[?&]step=/);
+
+    // More opens by keyboard, and what it holds stays inside the width of the screen.
+    const more = detailPanel(page).getByText("More", { exact: true });
+    await more.focus();
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await detailPanel(page).getByText("Identifiers").waitFor();
+    await assertNoSidewaysScroll(page);
+    await shot(page, `trace-phone-${theme}`);
+    await closePage(page);
+  }
+});
+
+test("a trace of fifty thousand steps stays usable", { skip }, async () => {
+  const page = await openPage(endpoint);
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const traceId = randomUUID();
+  const start = Date.parse("2026-11-07T11:58:00Z");
+  const runs = Array.from({ length: 50_000 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    project_id: mainProjectId,
+    name: `step-${index}`,
+    status: "success",
+    start_time: new Date(start + index).toISOString(),
+    end_time: new Date(start + index + 50).toISOString(),
+    latency_ms: 50,
+    dotted_order: `${index}`,
+    depth: index === 0 ? 0 : 1,
+    placeholder: false,
+  }));
+  const tree = {
+    trace_id: traceId,
+    runs,
+    run_count: 61_000,
+    start_time: runs[0].start_time,
+    end_time: runs.at(-1).end_time,
+  };
+  await page.route(`**/api/v1/traces/${traceId}`, (route) => route.fulfill({ json: tree }));
+
+  await page.goto(`${endpoint}/w/${first.id}/traces/${traceId}`);
+  await stepNamed(page, "step-0").waitFor();
+  await page.getByText(/First 50,000 of 61,000 steps/).waitFor();
+  assert.ok(page.workers().length > 0, "the row list was prepared in a worker");
+  assert.ok((await stepsGrid(page).locator("[data-step]").count()) < 100);
+
+  // End reaches the last row by keyboard, and only rows around it are in the page.
+  await stepNamed(page, "step-0").focus();
+  await page.keyboard.press("End");
+  await stepNamed(page, "step-49999").waitFor();
+  await until(
+    async () =>
+      (await page.evaluate(() => document.activeElement?.querySelector("a")?.textContent)) ===
+      "step-49999",
+    "focus reaches the last row",
+  );
+  assert.ok((await stepsGrid(page).locator("[data-step]").count()) < 100);
+  await closePage(page);
+});
+
 test("signing in takes a good key and refuses a bad one", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
