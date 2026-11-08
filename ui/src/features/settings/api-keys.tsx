@@ -199,9 +199,11 @@ function activeKeyColumns(now: number, onRevoke: (item: ApiKey) => void): DataCo
       id: "name",
       header: "Name",
       cell: (item) => (
-        <span title={item.name}>
-          {item.name}
-          {isKeyInUse(item) ? <span className="ml-2 text-muted">in use here</span> : null}
+        <span className="flex gap-2">
+          <span title={item.name} className="min-w-0 truncate">
+            {item.name}
+          </span>
+          {isKeyInUse(item) ? <span className="flex-none text-muted">in use here</span> : null}
         </span>
       ),
     },

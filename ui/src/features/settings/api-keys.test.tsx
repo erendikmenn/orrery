@@ -166,6 +166,10 @@ describe("the list of keys", () => {
     const rows = within(list).getAllByRole("row");
     expect(rows[1]?.textContent).toContain("in use here");
     expect(rows[2]?.textContent).not.toContain("in use here");
+    // The name gives way on a narrow table, so the word that matters stays readable.
+    const word = within(rows[1] as HTMLElement).getByText("in use here");
+    expect(word.className).toContain("flex-none");
+    expect(word.previousElementSibling?.className).toContain("truncate");
   });
 });
 
