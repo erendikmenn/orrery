@@ -203,6 +203,70 @@ describe("editing an evaluator", () => {
     await waitFor(() => expect(screen.queryByText(", read-only")).toBeNull());
   });
 
+  it("writes everything a judge has back through an edit it did not touch", async () => {
+    const config = {
+      messages: [
+        { role: "system" as const, content: "You grade." },
+        { role: "assistant" as const, content: "Understood." },
+        { role: "user" as const, content: "{{inputs.q}}" },
+      ],
+      output_schema: { type: "object", properties: { correct: { type: "boolean" } } },
+      comment_field: "correct",
+      model: "stored-model",
+      temperature: 0.7,
+      max_tokens: 321,
+      response_format: "json_object" as const,
+    };
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators/{evaluator_id}": () =>
+          judge({ description: "kept words", config: config as never }),
+        "PUT /evaluators/{evaluator_id}": () => judge({ revision: 4 }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByRole("option", { name: "openrouter main" });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.requestsTo("PUT /evaluators/{evaluator_id}")).toHaveLength(1));
+    const body = api.requestsTo("PUT /evaluators/{evaluator_id}")[0]?.body as Write;
+    expect(body).toEqual({
+      name: "correctness",
+      description: "kept words",
+      kind: "llm_judge",
+      provider_credential_id: credential().id,
+      config,
+    });
+  });
+
+  it("writes everything a code evaluator has back through an edit it did not touch", async () => {
+    const config = {
+      source: "def evaluate(run, example):\n    return {}\n",
+      timeout_seconds: 7,
+      memory_mb: 64,
+    };
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators/{evaluator_id}": () =>
+          codeEvaluator({ description: "kept words", config, feedback_keys: ["a", "b"] }),
+        "PUT /evaluators/{evaluator_id}": () => codeEvaluator({ revision: 2 }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.requestsTo("PUT /evaluators/{evaluator_id}")).toHaveLength(1));
+    expect(api.requestsTo("PUT /evaluators/{evaluator_id}")[0]?.body).toEqual({
+      name: "word-count",
+      description: "kept words",
+      kind: "code",
+      config,
+      feedback_keys: ["a", "b"],
+    });
+  });
+
   it("keeps a stored schema's exact text through an edit it did not touch", async () => {
     const text = JSON.stringify(judge()).replace(
       '"correct":{"type":"boolean","description":"Whether it is correct"}',

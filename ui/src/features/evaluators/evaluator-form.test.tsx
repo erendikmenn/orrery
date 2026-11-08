@@ -235,6 +235,98 @@ describe("the new evaluator form", () => {
     expect(second.getAttribute("aria-invalid")).toBeNull();
   });
 
+  it.each([
+    ["Name", "name"],
+    ["Description", "description"],
+    ["Comment field", "config.comment_field"],
+    ["Model", "config.model"],
+  ])("marks %s on a judge for a refusal of it, and shows why", async (label, field) => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /evaluators": () =>
+          new ApiFailure(400, "invalid_request", "not this", { details: { field } }),
+      }),
+    );
+    await fillJudge();
+    submit();
+
+    const message = await screen.findByText("not this");
+    expect(screen.getByLabelText(label).getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByLabelText(label).getAttribute("aria-describedby")).toBe(message.id);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it.each([
+    ["Source", "config.source"],
+    ["Feedback keys", "feedback_keys"],
+    ["Timeout (seconds)", "config.timeout_seconds"],
+    ["Memory (MB)", "config.memory_mb"],
+  ])("marks %s on code for a refusal of it, and shows why", async (label, field) => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /evaluators": () =>
+          new ApiFailure(400, "invalid_request", "not this", { details: { field } }),
+      }),
+    );
+    await form();
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "code" } });
+    type("Name", "c");
+    type("Source", "def evaluate(run, example):\n    return {}\n");
+    type("Feedback keys", "words");
+    submit();
+
+    await screen.findByText("not this");
+    expect(screen.getByLabelText(label).getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("says a refusal of the messages as a whole under the messages", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /evaluators": () =>
+          new ApiFailure(400, "invalid_request", "needs a user message", {
+            details: { field: "config.messages" },
+          }),
+      }),
+    );
+    await fillJudge();
+    submit();
+
+    const message = await screen.findByRole("alert");
+    expect(message.textContent).toBe("needs a user message");
+    expect(within(screen.getByRole("region", { name: "Messages" })).getByRole("alert")).toBe(
+      message,
+    );
+  });
+
+  it("sends no credential when none was chosen, so the server can say so", async () => {
+    const { api } = renderApp(PAGE, routes({ "POST /evaluators": () => judge() }));
+    await form();
+    type("Name", "n");
+    type("Model", "m");
+    submit();
+
+    await waitFor(() => expect(api.requestsTo("POST /evaluators")).toHaveLength(1));
+    expect(api.requestsTo("POST /evaluators")[0]?.body).not.toHaveProperty(
+      "provider_credential_id",
+    );
+  });
+
+  it("sends a save once, however often it is pressed while on its way", async () => {
+    const { api } = renderApp(PAGE, routes({ "POST /evaluators": () => new Promise(() => {}) }));
+    await fillJudge();
+    submit();
+    const button = await screen.findByRole("button", { name: "Creating ..." });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+
+    fireEvent.submit(screen.getByRole("form", { name: "Create evaluator" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.requestsTo("POST /evaluators")).toHaveLength(1);
+  });
+
   it("marks the keys field for a refusal of one key, and only there", async () => {
     renderApp(
       PAGE,
