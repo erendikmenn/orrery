@@ -1220,6 +1220,222 @@ test("without a master key, saving a credential says an operator must act", { sk
   await closePage(page);
 });
 
+const focusedText = (page) =>
+  page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+const ringAt = (page) =>
+  page.evaluate(() => {
+    const style = getComputedStyle(document.activeElement);
+    return `${style.outlineStyle} ${style.outlineWidth}`;
+  });
+
+test("Feedback keys work by keyboard alone, at phone width, in night", { skip }, async () => {
+  const key = `score/${suffix}`;
+  const page = await openPage(endpoint, {
+    viewport: { width: 360, height: 740 },
+    colorScheme: "dark",
+  });
+  await page.goto(`${endpoint}${settingsPath("feedback-keys")}`);
+  await page.getByRole("button", { name: "New feedback key" }).waitFor();
+  await assertNoSidewaysScroll(page, "Feedback keys, night");
+
+  await page.locator("h1").focus();
+  await until(async () => {
+    await page.keyboard.press("Tab");
+    return (await focusedText(page)) === "New feedback key";
+  }, "Tab reaches New feedback key");
+  assert.equal(await ringAt(page), "solid 2px");
+  await page.keyboard.press("Enter");
+  const form = page.getByRole("dialog", { name: "New feedback key" });
+  await form.waitFor();
+  const box = await form.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 360, "the dialog fits the width");
+
+  await form.getByLabel("Key", { exact: true }).fill(key);
+  await form.getByLabel("Lowest score (optional)").fill("0");
+  await form.getByLabel("Highest score (optional)").fill("1");
+  await shot(page, "feedback-keys-form-phone-night");
+  await page.keyboard.press("Enter");
+  await page.getByText(`Key ${key} added.`).waitFor();
+  await page.getByRole("table", { name: "Feedback keys" }).getByText("0 to 1").waitFor();
+  await assertNoSidewaysScroll(page, "Feedback keys, list on a phone");
+  await shot(page, "feedback-keys-list-phone-night");
+
+  // A categorical replacement through Edit, whose rows fit the width too.
+  const edit = page.getByRole("button", { name: `Edit ${key}` });
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  const editor = page.getByRole("dialog", { name: `Edit ${key}` });
+  await editor.waitFor();
+  await editor.getByLabel("Type").selectOption("categorical");
+  await editor.getByRole("button", { name: "Add row" }).click();
+  await editor.getByRole("button", { name: "Add row" }).click();
+  await editor.getByLabel("Row 1 value").fill("0");
+  await editor.getByLabel("Row 1 label (optional)").fill("no");
+  await editor.getByLabel("Row 2 value").fill("1");
+  await editor.getByLabel("Row 2 label (optional)").fill("yes");
+  await assertNoSidewaysScroll(page, "Feedback keys, editor with rows");
+  await editor.getByRole("button", { name: "Save key" }).click();
+  await page.getByText(`Key ${key} saved.`).waitFor();
+  await page.getByRole("table", { name: "Feedback keys" }).getByText("2 categories").waitFor();
+
+  // The server's own refusal: a row whose value repeats is marked in the dialog.
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  await editor.waitFor();
+  await editor.getByLabel("Row 2 value").fill("0");
+  await page.keyboard.press("Enter");
+  await editor.getByRole("alert").waitFor();
+  assert.match(await editor.getByRole("alert").textContent(), /\S/);
+  await page.keyboard.press("Escape");
+  await editor.waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+    `Edit ${key}`,
+    "focus after Escape",
+  );
+
+  // Delete, by keyboard, and focus lands on the button that stays.
+  await page.getByRole("button", { name: `Delete ${key}` }).focus();
+  await page.keyboard.press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Delete this key?" });
+  await confirm.waitFor();
+  await confirm.getByRole("button", { name: "Delete key" }).focus();
+  await page.keyboard.press("Enter");
+  await confirm.waitFor({ state: "detached" });
+  assert.equal(await focusedText(page), "New feedback key");
+  await page.getByText(`Key ${key} deleted.`).waitFor();
+  await closePage(page);
+});
+
+test("a model price is added, and the server's refusal marks its pattern", { skip }, async () => {
+  const pattern = `^browser-${suffix}$`;
+  const page = await openPage(endpoint);
+  await page.goto(`${endpoint}${settingsPath("prices")}`);
+  await page.getByRole("button", { name: "New price" }).click();
+  const form = page.getByRole("dialog", { name: "New model price" });
+  await form.waitFor();
+  assert.match(await form.textContent(), /never changed or removed/);
+  await form.getByLabel("Model pattern").fill("(");
+  await form.getByLabel("Input, USD per million tokens").fill("1.5");
+  await form.getByLabel("Output, USD per million tokens").fill("2");
+  await form.getByRole("button", { name: "Add price" }).click();
+  const field = form.getByLabel("Model pattern");
+  await until(
+    async () => (await field.getAttribute("aria-invalid")) === "true",
+    "the refused pattern is marked",
+  );
+  await until(
+    () => field.evaluate((element) => element === document.activeElement),
+    "focus moves to the refused pattern",
+  );
+  await field.fill(pattern);
+  await form.getByRole("button", { name: "Add token type" }).first().click();
+  await form.getByLabel("Input token types (optional): row 1 token type").fill("cache_read");
+  await form.getByLabel("Input token types (optional): row 1 USD per million").fill("0.5");
+  await form.getByRole("button", { name: "Add price" }).click();
+  await page.getByText(`Price for ${pattern} added. It applies to events received from now on.`).waitFor();
+  const row = page.getByRole("table", { name: "Model prices" }).getByRole("row", { name: new RegExp(`browser-${suffix}`) });
+  await row.waitFor();
+  assert.match(await row.textContent(), /\$1\.5/);
+  assert.match(await row.textContent(), /in cache_read \$0\.5/);
+  assert.match(await row.textContent(), /this workspace/);
+  await shot(page, "prices-list");
+  await closePage(page);
+
+  // At phone width the wide table scrolls by itself and the page does not.
+  const phone = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme: "dark" });
+  await phone.goto(`${endpoint}${settingsPath("prices")}`);
+  await phone.getByRole("table", { name: "Model prices" }).waitFor();
+  await assertNoSidewaysScroll(phone, "Model prices on a phone");
+  await phone.getByRole("button", { name: "New price" }).click();
+  const small = phone.getByRole("dialog", { name: "New model price" });
+  await small.waitFor();
+  const box = await small.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 360, "the price dialog fits the width");
+  await assertNoSidewaysScroll(phone, "the price dialog on a phone");
+  await shot(phone, "prices-form-phone-night");
+  await closePage(phone);
+});
+
+test("a queued job is listed, filtered, cancelled and retried on its page", { skip }, async (t) => {
+  const provider = await localProvider();
+  t.after(() => provider.close());
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const headers = { "content-type": "application/json", "x-workspace-id": first.id };
+  const created = await fetch(`${endpoint}/api/v1/provider-credentials`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      name: `job-check-${suffix}`,
+      provider: "openai_compatible",
+      base_url: provider.baseUrl,
+      api_key: `sk-fake-job-${suffix}`,
+      default_model: "test-model",
+    }),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const credential = await created.json();
+  // No worker runs in this stack, so the job stays queued and calls nothing.
+  const tested = await fetch(`${endpoint}/api/v1/provider-credentials/${credential.id}/test`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ through_worker: true, max_tokens: 1 }),
+  });
+  assert.equal(tested.status, 202, await tested.clone().text());
+  const job = await tested.json();
+
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme: "dark" });
+  await page.goto(`${endpoint}${settingsPath("jobs")}?status=queued&kind=credential_check`);
+  const table = page.getByRole("table", { name: "Jobs" });
+  await table.waitFor();
+  await page.getByRole("link", { name: job.id }).waitFor();
+  assert.equal(await page.locator('select[name="status"]').inputValue(), "queued");
+  await page.getByText(/Queued jobs wait for a worker/).waitFor();
+  await assertNoSidewaysScroll(page, "Jobs on a phone");
+  await shot(page, "jobs-list-phone-night");
+
+  // A filter the server refuses is marked where it was typed.
+  await page.getByLabel("Rule id").fill("not-a-uuid");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await until(
+    async () => (await page.getByLabel("Rule id").getAttribute("aria-invalid")) === "true",
+    "the refused rule id is marked",
+  );
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.getByRole("link", { name: job.id }).waitFor();
+  assert.equal(await page.locator('select[name="status"]').inputValue(), "");
+
+  await page.getByRole("link", { name: job.id }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Job", level: 1 }).waitFor();
+  await page.getByText("Queued. A worker must be running to take this job.").waitFor();
+  assert.match(await page.getByRole("group", { name: "Payload" }).textContent(), /test-model/);
+  await assertNoSidewaysScroll(page, "One job on a phone");
+  await shot(page, "job-queued-phone-night");
+
+  const act = async (button, title) => {
+    await page.getByRole("button", { name: button }).focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: title });
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: button }).focus();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await focusedText(page), "All jobs", `focus after ${button}`);
+  };
+  await act("Cancel job", "Cancel this job?");
+  await page.getByText("This job was cancelled.").waitFor();
+  await act("Retry job", "Retry this job?");
+  await page.getByText("Queued. A worker must be running to take this job.").waitFor();
+  assert.deepEqual(provider.calls, [], "a queued job called nothing");
+
+  // A job no longer in the database explains itself instead of a bare not found.
+  await page.goto(`${endpoint}${settingsPath("jobs")}/${randomUUID()}`);
+  await page.getByRole("alert").getByText(/compacted/).waitFor();
+  await shot(page, "job-not-found-phone-night");
+  await closePage(page);
+});
+
 test("a key created in Settings signs in, and revoking it signs out", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
