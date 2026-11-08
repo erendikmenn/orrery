@@ -1059,6 +1059,47 @@ async fn every_response_matches_the_contract() {
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}");
     }
 
+    // Redaction policy and trace deletion.
+    let route = "/workspaces/{workspace_id}/redaction-policy";
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/workspaces/{workspace}/redaction-policy"),
+        None,
+    )
+    .await;
+    r.ok(
+        put.clone(),
+        route,
+        &format!("/workspaces/{workspace}/redaction-policy"),
+        Some(&json!({"keep_keys": ["user.email"], "drop_keys": ["user.id"]})),
+    )
+    .await;
+    let project = r
+        .ok(
+            post.clone(),
+            "/projects",
+            "/projects",
+            Some(&json!({"name": "to-delete"})),
+        )
+        .await;
+    let deleted = r
+        .ok(
+            post.clone(),
+            "/traces/delete",
+            "/traces/delete",
+            Some(&json!({"project_id": project["id"], "trace_ids": [uuid::Uuid::now_v7().to_string()]})),
+        )
+        .await;
+    let route = "/trace-deletions/{deletion_id}";
+    r.ok(
+        get.clone(),
+        route,
+        &format!("/trace-deletions/{}", deleted["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+
     // Every implemented operation answered at least one success.
     let seen = r.seen.lock().unwrap().clone();
     for operation in orrery_api::v1::operations() {
