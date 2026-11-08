@@ -1,7 +1,8 @@
 import { type ComponentProps, useId } from "react";
 
-import { ApiError } from "../api/errors.ts";
+import { ApiError, describeError } from "../api/errors.ts";
 import { StateView } from "./state-view.tsx";
+import { MonoValue } from "./values.tsx";
 
 /** A text input, select or date: 44 px tall, on panel, outlined in muted. */
 export const FIELD_CONTROL =
@@ -53,8 +54,9 @@ export function fieldError(error: unknown, field: string): string | null {
 }
 
 /**
- * What a form shows when submitting it failed, unless the failure is already marked on
- * one of its `fields`. It sits inside a form with 20 px of padding either side.
+ * What a form shows when submitting it failed. A failure already marked on one of its
+ * `fields` leaves only its request id here, which every error view shows: section 4.6.
+ * It sits inside a form with 20 px of padding either side.
  */
 export function FormFailure({
   error,
@@ -65,8 +67,16 @@ export function FormFailure({
   fields?: string[];
   onRetry?: () => void;
 }) {
-  if (!error || fields.some((field) => fieldError(error, field) !== null)) {
+  if (!error) {
     return null;
+  }
+  if (fields.some((field) => fieldError(error, field) !== null)) {
+    const { requestId } = describeError(error);
+    return requestId ? (
+      <p className="text-muted">
+        Request id <MonoValue>{requestId}</MonoValue>
+      </p>
+    ) : null;
   }
   return (
     <div className="-mx-5">
