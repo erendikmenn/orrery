@@ -199,7 +199,9 @@ impl ClickHouseStorage {
         let ws = scope.workspace_id().as_uuid().to_string();
         let traces = uuids(trace_ids.iter().map(TraceId::as_uuid));
         if !traces.is_empty() {
-            for table in ["run_events", "runs", "run_attachments"] {
+            // Feedback by trace too: a row can name a trace whose run was
+            // never stored.
+            for table in ["run_events", "runs", "run_attachments", "feedback_v2"] {
                 self.writes
                     .query_raw(&format!(
                         "ALTER TABLE {table} DELETE \

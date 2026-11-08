@@ -64,3 +64,30 @@ async fn a_run_list_over_the_form_field_limit_is_read_and_deleted() {
         Vec::new()
     );
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn feedback_is_deleted_by_its_trace_when_its_run_was_never_stored() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let trace = TraceId::new_v7();
+    let mut entry = NewFeedback::new(FeedbackId::new_v7(), "correctness");
+    entry.run_id = Some(RunId::new_v7());
+    entry.trace_id = Some(trace);
+    let created = db
+        .storage
+        .create_feedback(&scope, vec![entry])
+        .await
+        .unwrap();
+    db.storage
+        .delete_traces(&scope, &[trace], &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        db.storage
+            .get_feedback(&scope, created[0].id)
+            .await
+            .unwrap(),
+        None
+    );
+}
