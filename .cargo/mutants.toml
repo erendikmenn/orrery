@@ -48,6 +48,7 @@ exclude_re = [
   'crates/orrery-queue/src/calls\.rs:93:72: replace \* with [+/] in JobQueue::finish_call',
   # equivalent: locked_until and the time it is compared with are microseconds of the database clock read after the row lock, so the two can only be equal in the single microsecond a lease ends; nothing can set the database clock, and a test cannot arrange a check to land on exactly that microsecond, so > and >= cannot be told apart.
   'crates/orrery-queue/src/lifecycle\.rs:49:44: replace > with >= in JobLock::holds',
+  # cargo-mutants 27.1.0 does not apply exclude_re to delete-field mutants, so these two keep running and are reported as missed; they are listed for their reason.
   # equivalent: BodyLimits::default() sets max_body_bytes to 64 MiB, the same value as MAX_BODY_BYTES, so the limits decoded() builds are equal with the field or without it.
   'crates/orrery-api/src/datasets/multipart\.rs:131:9: delete field max_body_bytes from struct BodyLimits expression in decoded',
   # equivalent: BodyLimits::default() sets max_decoded_bytes to 256 MiB, the same value as MAX_DECODED_BYTES, so the limits decoded() builds are equal with the field or without it.
