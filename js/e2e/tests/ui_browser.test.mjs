@@ -591,8 +591,13 @@ test("a key refused later returns to sign-in, and back to the same page", { skip
   await closePage(page);
 });
 
+// The shell's root does not scroll: `main` does, and an open dialog scrolls by itself.
 const noSidewaysScroll = (page) =>
-  page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  page.evaluate(() =>
+    [document.querySelector("main"), ...document.querySelectorAll("dialog[open]")].every(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  );
 
 const examples = (page) => page.getByRole("table", { name: "Examples" });
 const reading = (page) => page.locator("main output").first();
@@ -676,6 +681,17 @@ test(
     await panel.getByLabel("Tag", { exact: true }).fill("latest");
     await panel.getByRole("button", { name: "Add tag" }).click();
     await panel.getByText(/reserved/).waitFor();
+
+    // An error under one field leaves the fields and the button in line.
+    const tops = [];
+    for (const control of [
+      panel.getByLabel("Tag", { exact: true }),
+      panel.getByLabel("Version", { exact: true }),
+      panel.getByRole("button", { name: "Add tag" }),
+    ]) {
+      tops.push(Math.round((await control.boundingBox()).y));
+    }
+    assert.deepEqual(tops, [tops[0], tops[0], tops[0]], "the add tag row stays in line");
 
     await panel.getByRole("row", { name: /Version 1/ }).getByRole("link").click();
     await readingSays(page, "an older version, read-only");
@@ -761,6 +777,88 @@ test("the datasets screens hold at phone width, by keyboard, in both themes", { 
     await page.getByRole("button", { name: "Edit example" }).click();
     await page.getByRole("dialog", { name: "Edit example" }).waitFor();
     assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the edit form`);
+    await closePage(page);
+  }
+
+  // Long unbroken names, tags that do not fit a row, and what goes away when pressed.
+  const longName = `long_${suffix}_${"unbroken_name_".repeat(7)}`;
+  const longSplit = `split_${"s".repeat(60)}`;
+  const longTag = `tag_${"t".repeat(90)}`;
+  const longCreated = await fetch(`${endpoint}/api/v1/datasets`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-workspace-id": first.id },
+    body: JSON.stringify({ name: longName }),
+  });
+  assert.equal(longCreated.status, 201);
+  const long = await longCreated.json();
+  const longWritten = await fetch(`${endpoint}/api/v1/datasets/${long.id}/examples`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-workspace-id": first.id },
+    body: JSON.stringify({ examples: [{ inputs: { a: 1 }, splits: [longSplit] }] }),
+  });
+  assert.equal(longWritten.status, 201);
+  for (const tag of ["production", "staging", "canary", longTag, "remove-paper", "remove-night"]) {
+    const tagged = await fetch(`${endpoint}/api/v1/datasets/${long.id}/tags/${tag}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify({ version: 1 }),
+    });
+    assert.equal(tagged.status, 200, tag);
+  }
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 780 }, colorScheme });
+    const url = `${endpoint}/w/${first.id}/datasets/${long.id}`;
+    await page.goto(url);
+    await examples(page).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: a long name and split stay in the page`);
+
+    await page.getByRole("button", { name: "Versions", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Versions" });
+    await panel.getByRole("table", { name: "Versions" }).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: tags stay in the page`);
+    const tallest = await panel.evaluate((element) =>
+      Math.max(
+        ...[...element.querySelectorAll('[role="cell"]')].map(
+          (cell) => cell.getBoundingClientRect().height,
+        ),
+      ),
+    );
+    assert.ok(tallest <= 44, `${theme}: a row of tags keeps to its 44 px, measured ${tallest}`);
+    await shot(page, `datasets-tags-${theme}-360`);
+
+    // Removing a tag, by keyboard, leaves the reading where it was.
+    const remove = panel.getByRole("button", { name: `Remove tag remove-${theme}` });
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await until(async () => (await remove.count()) === 0, "the tag goes away");
+    assert.equal(new URL(page.url()).search, "", `${theme}: removing a tag keeps the reading`);
+
+    await page.getByRole("button", { name: "Details", exact: true }).click();
+    await page.getByRole("button", { name: "Delete dataset" }).click();
+    await page.getByRole("dialog", { name: "Delete dataset" }).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: a long name stays in the dialog`);
+    await page.keyboard.press("Escape");
+    await until(() => page.evaluate(() => !document.querySelector("dialog[open]")), "the dialog closes");
+
+    await page.goto(`${url}?tag=${longTag}`);
+    await readingSays(page, longTag);
+    assert.ok(await noSidewaysScroll(page), `${theme}: a long tag stays in the page`);
+
+    // A control that goes away once pressed hands focus to one that stays.
+    await page.goto(`${url}?version=1`);
+    await readingSays(page, "version 1");
+    await page.getByRole("link", { name: /Read the latest/ }).focus();
+    await page.keyboard.press("Enter");
+    await until(() => new URL(page.url()).search === "", "the pin goes away");
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.textContent),
+      "Versions",
+      `${theme}: focus stays on the page`,
+    );
     await closePage(page);
   }
 
