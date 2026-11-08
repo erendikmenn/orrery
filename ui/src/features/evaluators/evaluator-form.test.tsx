@@ -115,6 +115,28 @@ describe("the new evaluator form", () => {
     });
   });
 
+  it("says which fields are required, and marks each for assistive technology too", async () => {
+    renderApp(PAGE, routes());
+    await form();
+    await screen.findByRole("option", { name: "openrouter main" });
+    expect(
+      screen.getByText("Name, Output schema, Model and Credential are required."),
+    ).toBeTruthy();
+    for (const label of ["Name", "Output schema", "Model", "Credential"]) {
+      expect(screen.getByLabelText(label).hasAttribute("required")).toBe(true);
+    }
+    // The contract and the server accept a message with empty content.
+    expect(screen.getByLabelText("Content of message 1").hasAttribute("required")).toBe(false);
+    expect(screen.getByLabelText("Description").hasAttribute("required")).toBe(false);
+    expect(screen.getByLabelText("Comment field").hasAttribute("required")).toBe(false);
+
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "code" } });
+    expect(screen.getByText("Name, Source and Feedback keys are required.")).toBeTruthy();
+    for (const label of ["Name", "Source", "Feedback keys"]) {
+      expect(screen.getByLabelText(label).hasAttribute("required")).toBe(true);
+    }
+  });
+
   it("does not lose what was typed when the kind changes back", async () => {
     renderApp(PAGE, routes());
     await form();

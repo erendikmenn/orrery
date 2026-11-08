@@ -53,6 +53,12 @@ const MARKED: Record<DraftKind, readonly string[]> = {
   ],
 };
 
+/** What the contract requires of each kind, said once above the fields. */
+const REQUIRED_NOTE: Record<DraftKind, string> = {
+  llm_judge: "Name, Output schema, Model and Credential are required.",
+  code: "Name, Source and Feedback keys are required.",
+};
+
 const ROW_FIELD = /^config\.messages\[\d+\]\.content$/;
 const KEY_FIELD = /^feedback_keys\[\d+\]$/;
 
@@ -147,6 +153,7 @@ function CredentialField({
   return (
     <SelectField
       label="Credential"
+      required
       value={value}
       error={error}
       onChange={(event) => onChange(event.target.value)}
@@ -267,6 +274,7 @@ function JudgeFields({
 
       <JsonField
         label="Output schema"
+        required
         hint="A JSON schema object of 1 to 20 properties. Each property is a feedback key."
         rows={8}
         value={judge.output_schema}
@@ -366,6 +374,7 @@ function CodeFields({
       </p>
       <JsonField
         label="Source"
+        required
         hint={`Python that defines evaluate(run, example). At most ${SOURCE_LIMIT.toLocaleString("en-US")} characters.`}
         rows={14}
         value={code.source}
@@ -494,6 +503,7 @@ export function EvaluatorForm({
         className="flex max-w-3xl flex-col gap-4 px-5 py-4"
         noValidate
       >
+        <p className="text-muted">{REQUIRED_NOTE[draft.kind]}</p>
         <TextField
           ref={nameRef}
           label="Name"
