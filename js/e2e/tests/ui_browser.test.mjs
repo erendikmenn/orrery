@@ -546,6 +546,16 @@ async function assertNoSidewaysScroll(page, where) {
     window: window.innerWidth,
   }));
   assert.equal(widths.page, widths.window, `${where}: the page scrolls sideways`);
+  await assertFits(page.locator("main"), where);
+}
+
+/** That nothing inside an element makes it scroll sideways. */
+async function assertFits(locator, where) {
+  const { inner, box } = await locator.evaluate((element) => ({
+    inner: element.scrollWidth,
+    box: element.clientWidth,
+  }));
+  assert.ok(inner <= box, `${where}: ${inner} px of content in ${box} px`);
 }
 
 const settingsPath = (path) =>
@@ -635,10 +645,40 @@ test(
     // A closed dialog stops matching before React drops the key from the page.
     await until(async () => !(await page.content()).includes(shown), "the key leaves the page");
 
+    // A long unbroken name must not run out of a dialog, and a row covers its Revoke button.
+    const longKey = `k${"x".repeat(199)}`;
+    await nameField.fill(longKey);
+    await nameField.press("Enter");
+    await dialog.waitFor();
+    await assertFits(dialog, "the key dialog with a long name");
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const longRevoke = page.getByRole("button", { name: `Revoke ${longKey}` });
+    assert.equal(
+      await longRevoke.evaluate(
+        (button) =>
+          button.getBoundingClientRect().right <=
+          button.closest("[role=row]").getBoundingClientRect().right + 0.5,
+      ),
+      true,
+      "the Revoke button sits outside its row",
+    );
+    await longRevoke.click();
+    const longConfirm = page.getByRole("dialog", { name: "Revoke this key?" });
+    await longConfirm.waitFor();
+    await assertFits(longConfirm, "the revoke dialog with a long name");
+    await longConfirm.getByRole("button", { name: "Cancel" }).click();
+    await longConfirm.waitFor({ state: "detached" });
+
     await page.getByRole("link", { name: "General", exact: true }).click();
     await page.getByRole("button", { name: "Paper" }).click();
     assert.equal(await theme(), "paper");
     await assertNoSidewaysScroll(page, "General, paper again");
+    const longWorkspace = `w${"y".repeat(199)}`;
+    await page.getByLabel("New workspace name").fill(longWorkspace);
+    await page.getByRole("button", { name: "Create workspace" }).click();
+    await page.getByText(`Workspace ${longWorkspace} created.`).waitFor();
+    await assertNoSidewaysScroll(page, "General, after creating a long name");
     await page.getByRole("button", { name: "System" }).click();
     await closePage(page);
   },
@@ -686,6 +726,27 @@ test("API keys work by keyboard alone, with a visible focus ring", { skip }, asy
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   assert.equal(await page.evaluate(() => document.activeElement?.tagName), "INPUT");
+
+  // Escape and Cancel give focus back to the Revoke button that opened the dialog.
+  const revokeName = `Revoke keyboard-${suffix}`;
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+  await page.getByRole("button", { name: revokeName }).focus();
+  await page.keyboard.press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Revoke this key?" });
+  await confirm.waitFor();
+  await page.keyboard.press("Escape");
+  // Escape closes the element at once, and React drops it when the close event arrives.
+  await until(
+    () => page.evaluate(() => document.querySelector("dialog") === null),
+    "the closed dialog leaves the page",
+  );
+  assert.equal(await focused(), revokeName, "focus after Escape");
+  await page.keyboard.press("Enter");
+  await confirm.waitFor();
+  // Cancel comes first in the dialog, so it holds the focus.
+  await page.keyboard.press("Enter");
+  await confirm.waitFor({ state: "detached" });
+  assert.equal(await focused(), revokeName, "focus after Cancel");
   await closePage(page);
 });
 
@@ -723,6 +784,19 @@ test("a key created in Settings signs in, and revoking it signs out", { skip }, 
     .getByRole("row")
     .filter({ hasText: name });
   await row.getByText("in use here").waitFor();
+  // The name gives way on a narrow table, and the word stays inside its cell.
+  await page.setViewportSize({ width: 360, height: 740 });
+  assert.equal(
+    await row
+      .getByText("in use here")
+      .evaluate(
+        (word) =>
+          word.getBoundingClientRect().right <=
+          word.closest("[role=cell]").getBoundingClientRect().right + 0.5,
+      ),
+    true,
+    "the word is clipped",
+  );
 
   await row.getByRole("button", { name: `Revoke ${name}` }).click();
   const confirm = page.getByRole("dialog", { name: "Revoke this key?" });
