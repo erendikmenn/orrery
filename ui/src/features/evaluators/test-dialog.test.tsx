@@ -286,6 +286,28 @@ describe("the test action", () => {
     expect(api.requestsTo("GET /jobs/{job_id}")).toHaveLength(after);
   });
 
+  it("hands the test back when the job can no longer be read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        [POST_TEST]: () => job({ status: "queued" }),
+        "GET /jobs/{job_id}": () => new ApiFailure(404, "not_found", "job not found"),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    await within(dialog).findByText(/Queued. A worker must be running/);
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await within(dialog).findByText(/may be out of date/);
+    const button = within(dialog).getByRole("button", { name: "Run test (spends money)" });
+    expect(button.getAttribute("aria-disabled")).toBe("false");
+    fireEvent.click(button);
+    await waitFor(() => expect(api.requestsTo(POST_TEST)).toHaveLength(2));
+  });
+
   it("offers Close once the request is back, and asks to wait while it is on its way", async () => {
     let answer: (reply: ReturnType<typeof done>) => void = () => {};
     renderApp(

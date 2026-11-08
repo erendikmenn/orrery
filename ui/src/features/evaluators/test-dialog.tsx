@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { type RefObject, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
+import { describeError } from "../../api/errors.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button } from "../../design/button.tsx";
@@ -415,7 +416,10 @@ export function TestDialog({
 
   const job = useTestJob(workspaceId, started);
   const polled = job.data;
-  const waiting = polled !== undefined && started !== null && isWaiting(polled);
+  // A job that can no longer be read stays on screen as it was last seen, but is no longer
+  // being waited for: reading it again would not help, and only a new test can go on.
+  const lost = job.isError && !describeError(job.error).canRetry;
+  const waiting = polled !== undefined && started !== null && isWaiting(polled) && !lost;
   const running = send.isPending || waiting;
   const usesModel = kind !== "code";
 
