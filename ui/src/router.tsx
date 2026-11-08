@@ -9,6 +9,7 @@ import {
   useParams,
 } from "@tanstack/react-router";
 
+import { ApiKeysPage } from "./features/settings/api-keys.tsx";
 import { NotBuiltSettingsPage } from "./features/settings/frame.tsx";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
@@ -101,6 +102,12 @@ const settingsGeneralRoute = createRoute({
   component: GeneralSettingsPage,
 });
 
+const settingsApiKeysRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "settings/api-keys",
+  component: ApiKeysPage,
+});
+
 /** A tab of section 7.8 whose screen is still to come, with the tabs around it. */
 function settingsNotBuilt<const Path extends string>(path: Path, title: string) {
   return createRoute({
@@ -141,7 +148,7 @@ const routeTree = rootRoute.addChildren([
     notBuilt(workspaceRoute, "queues/$queueId/review", "Review"),
     settingsIndexRoute,
     settingsGeneralRoute,
-    settingsNotBuilt("settings/api-keys", "API keys"),
+    settingsApiKeysRoute,
     settingsNotBuilt("settings/credentials", "Provider credentials"),
     settingsNotBuilt("settings/feedback-keys", "Feedback keys"),
     settingsNotBuilt("settings/prices", "Model prices"),

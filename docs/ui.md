@@ -15,7 +15,7 @@ screen is still to come exists, and says so.
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
-| Workspace settings ([section 7.8](#78-workspace-settings)) | General built, with the tabs of every section; the other sections say so |
+| Workspace settings ([section 7.8](#78-workspace-settings)) | General and API keys built, with the tabs of every section; the other sections say so |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
