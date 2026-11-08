@@ -150,7 +150,7 @@ function CreateWorkspaceForm() {
         fields={["name"]}
         onRetry={() => create.mutate(name.trim())}
       />
-      <output className="text-muted">
+      <output className="wrap-anywhere text-muted">
         {created === null ? null : `Workspace ${created} created.`}
       </output>
     </form>

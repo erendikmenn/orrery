@@ -38,6 +38,12 @@ describe("Dialog", () => {
     expect(dialog).toHaveProperty("open", true);
   });
 
+  it("breaks a long unbroken name inside itself, so it never runs past the edge", () => {
+    render(<Opened />);
+
+    expect(screen.getByRole("dialog").className).toContain("wrap-anywhere");
+  });
+
   it("tells its owner when the browser closes it, as Escape does", () => {
     render(<Opened />);
 

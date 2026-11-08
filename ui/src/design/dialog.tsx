@@ -72,7 +72,7 @@ export function Dialog({
           onClose();
         }
       }}
-      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border border-muted bg-panel p-5 text-ink"
+      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border border-muted bg-panel p-5 wrap-anywhere text-ink"
     >
       <h2 id={titleId} className="mb-3 text-heading font-semibold">
         {title}

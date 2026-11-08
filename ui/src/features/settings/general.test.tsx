@@ -374,6 +374,18 @@ describe("creating a workspace", () => {
     await within(table).findByRole("link", { name: "Second" });
   });
 
+  it("breaks a long created name, so it cannot widen the page at 360 px", async () => {
+    const name = "n".repeat(200);
+    renderApp(GENERAL, routes({ "POST /workspaces": () => workspace(OTHER_WORKSPACE_ID, name) }));
+    const field = (await screen.findByLabelText("New workspace name")) as HTMLInputElement;
+
+    fireEvent.change(field, { target: { value: name } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+
+    const created = await screen.findByText(`Workspace ${name} created.`);
+    expect(created.className).toContain("wrap-anywhere");
+  });
+
   it("shows a conflict and keeps what was typed", async () => {
     renderApp(
       GENERAL,
