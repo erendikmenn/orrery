@@ -14,7 +14,7 @@ current design as a whole is described in
 | [0003](0003-clickhouse-with-an-event-model.md) | ClickHouse with an event model for trace storage | Accepted |
 | [0004](0004-postgres-for-metadata-and-the-job-queue.md) | Postgres for metadata and the job queue | Accepted |
 | [0005](0005-langsmith-sdk-compatibility-and-otlp-ingest.md) | LangSmith SDK wire compatibility and OTLP as the ingest protocols | Accepted; partially superseded by [0010](0010-checked-in-contracts.md) |
-| [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted |
+| [0006](0006-payload-offload-and-raw-event-archive.md) | Payload offload and a raw event archive | Accepted; amended by [0034](0034-personal-data-redaction-and-erasure.md) |
 | [0007](0007-byok-and-a-thin-openai-compatible-llm-adapter.md) | BYOK credentials and a thin OpenAI-compatible LLM adapter | Accepted; amended by [0013](0013-an-orrery-side-llm-proxy-keeps-provider-keys-in-rust.md) |
 | [0008](0008-testing-with-real-containers-and-openrouter.md) | Testing with real containers, real SDKs and OpenRouter | Accepted |
 | [0009](0009-dependency-license-policy-and-private-first-repo.md) | Dependency license policy and a private-first repository | Accepted; open question decided by [0011](0011-license-exceptions-and-automated-license-checks.md) |
@@ -48,6 +48,7 @@ current design as a whole is described in
 | [0031](0031-traces-without-a-root.md) | Traces without a root | Accepted |
 | [0032](0032-number-fidelity-by-store.md) | Number fidelity by store | Accepted; amends 0024 |
 | [0033](0033-compact-terminal-jobs-by-default.md) | Compact terminal jobs by default | Accepted; partially supersedes 0023 |
+| [0034](0034-personal-data-redaction-and-erasure.md) | Personal data, attribute redaction and trace erasure | Accepted; amends 0006 |
 
 ## Writing a new ADR
 

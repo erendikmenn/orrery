@@ -1,6 +1,7 @@
 # 0006. Payload offload and a raw event archive
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0034](0034-personal-data-redaction-and-erasure.md):
+  archived bytes may be replaced by its offline scrub
 - **Date:** 2026-10-27
 
 ## Context
