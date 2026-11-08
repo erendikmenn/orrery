@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
@@ -80,6 +80,8 @@ function ActionForm({
     onSuccess: () => onDone(items.find((item) => item.id === chosen)?.name ?? ""),
   });
 
+  const submitButton = useRef<HTMLButtonElement>(null);
+
   const submit = () => {
     if (chosen !== undefined && !add.isPending) {
       add.mutate(chosen);
@@ -116,9 +118,18 @@ function ActionForm({
           ))}
         </select>
       </Field>
-      {add.isError ? <Refusal error={add.error} onRetry={submit} /> : null}
+      {add.isError ? (
+        <Refusal
+          error={add.error}
+          onRetry={() => {
+            // Try again goes away once pressed, so the keyboard waits on the submit button.
+            submitButton.current?.focus();
+            submit();
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button strong type="submit" waiting={add.isPending} className="-ml-2.5">
+        <Button ref={submitButton} strong type="submit" waiting={add.isPending} className="-ml-2.5">
           {choice.label}
         </Button>
         <Button waiting={add.isPending} onClick={() => onDone("")}>
@@ -134,8 +145,20 @@ function ActionForm({
 export function StepActions({ workspaceId, traceId, runId }: ActionProps) {
   const [open, setOpen] = useState<Choice | null>(null);
   const [added, setAdded] = useState<string | null>(null);
+  const datasetButton = useRef<HTMLButtonElement>(null);
+  const queueButton = useRef<HTMLButtonElement>(null);
+  const handBack = useRef<Choice | null>(null);
+
+  // The form goes away, so the keyboard returns to the button that opened it.
+  useEffect(() => {
+    if (open === null && handBack.current !== null) {
+      (handBack.current === DATASET ? datasetButton : queueButton).current?.focus();
+      handBack.current = null;
+    }
+  }, [open]);
 
   const finish = (name: string) => {
+    handBack.current = open;
     setOpen(null);
     setAdded(name === "" ? null : name);
   };
@@ -154,6 +177,7 @@ export function StepActions({ workspaceId, traceId, runId }: ActionProps) {
       ) : (
         <div className="-ml-2.5 flex flex-wrap gap-1">
           <Button
+            ref={datasetButton}
             onClick={() => {
               setAdded(null);
               setOpen(DATASET);
@@ -162,6 +186,7 @@ export function StepActions({ workspaceId, traceId, runId }: ActionProps) {
             Add to dataset
           </Button>
           <Button
+            ref={queueButton}
             onClick={() => {
               setAdded(null);
               setOpen(QUEUE);

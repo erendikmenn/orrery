@@ -331,4 +331,83 @@ describe("feedback on a step", () => {
     expect(await within(aside).findByText("Not allowed")).toBeTruthy();
     expect(within(aside).getByText("correctness")).toBeTruthy();
   });
+
+  it("hands the keyboard to Add feedback when the form goes away", async () => {
+    renderApp(TRACE, routes({ "POST /feedback": () => entry() }));
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.click(within(aside).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(aside).getByRole("button", { name: "Add feedback" }),
+      ),
+    );
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
+    fireEvent.click(
+      within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(aside).getByRole("button", { name: "Add feedback" }),
+      ),
+    );
+  });
+
+  it("hands the keyboard to Edit when an edit ends, and to Delete when a delete is kept", async () => {
+    renderApp(TRACE, routes());
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
+    fireEvent.click(within(aside).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(aside).getByRole("button", { name: "Edit" })),
+    );
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(aside).getByRole("button", { name: "Keep it" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(aside).getByRole("button", { name: "Delete" })),
+    );
+  });
+
+  it("hands the keyboard on when a deleted entry leaves the page", async () => {
+    renderApp(TRACE, routes({ "DELETE /feedback/{feedback_id}": () => undefined }));
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(aside).getByRole("button", { name: "Add feedback" }),
+      ),
+    );
+  });
+
+  it("hands the keyboard to the submit button when Try again is pressed", async () => {
+    let calls = 0;
+    renderApp(
+      TRACE,
+      routes({
+        "POST /feedback": () => {
+          calls += 1;
+          return calls === 1
+            ? new ApiFailure(503, "busy", "try later", { headers: { "retry-after": "1" } })
+            : new Promise<Feedback>(() => {});
+        },
+      }),
+    );
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
+    fireEvent.click(
+      within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
+    );
+    await within(aside).findByText("try later");
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Try again" }));
+
+    expect((document.activeElement as HTMLElement).textContent).toBe("Add feedback");
+  });
 });

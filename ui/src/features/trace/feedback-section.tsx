@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -98,6 +98,7 @@ function FeedbackForm({
   // One id per entry, so a Try again cannot record it twice: the write is idempotent by id.
   const [entryId] = useState(() => crypto.randomUUID());
   const keysId = useId();
+  const submitButton = useRef<HTMLButtonElement>(null);
 
   const create = useMutation({
     mutationFn: (body: FeedbackBody) => inWorkspace(workspaceId).post("/feedback", { body }),
@@ -174,9 +175,24 @@ function FeedbackForm({
           className={FIELD}
         />
       </Field>
-      {create.isError ? <Refusal error={create.error} onRetry={send} /> : null}
+      {create.isError ? (
+        <Refusal
+          error={create.error}
+          onRetry={() => {
+            // Try again goes away once pressed, so the keyboard waits on the submit button.
+            submitButton.current?.focus();
+            send();
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button strong type="submit" waiting={create.isPending} className="-ml-2.5">
+        <Button
+          ref={submitButton}
+          strong
+          type="submit"
+          waiting={create.isPending}
+          className="-ml-2.5"
+        >
           Add feedback
         </Button>
         <Button waiting={create.isPending} onClick={onDone}>
@@ -206,6 +222,7 @@ function EditForm({
   const [score, setScore] = useState(initialScore);
   const [comment, setComment] = useState(entry.comment ?? "");
   const config = configs.find((item) => item.feedback_key === entry.key);
+  const submitButton = useRef<HTMLButtonElement>(null);
 
   const update = useMutation({
     mutationFn: (body: FeedbackUpdate) =>
@@ -260,9 +277,23 @@ function EditForm({
           className={FIELD}
         />
       </Field>
-      {update.isError ? <Refusal error={update.error} onRetry={send} /> : null}
+      {update.isError ? (
+        <Refusal
+          error={update.error}
+          onRetry={() => {
+            submitButton.current?.focus();
+            send();
+          }}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button strong type="submit" waiting={update.isPending} className="-ml-2.5">
+        <Button
+          ref={submitButton}
+          strong
+          type="submit"
+          waiting={update.isPending}
+          className="-ml-2.5"
+        >
           Save
         </Button>
         <Button waiting={update.isPending} onClick={onDone}>
@@ -280,15 +311,32 @@ function Entry({
   entry,
   configs,
   readAt,
+  onRemoved,
 }: {
   workspaceId: string;
   traceId: string;
   entry: Feedback;
   configs: FeedbackConfig[];
   readAt: number;
+  /** This entry is about to leave the page, and the keyboard's place must not go with it. */
+  onRemoved: () => void;
 }) {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
+  const editButton = useRef<HTMLButtonElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  /** Which button takes the focus back once the row has returned to its resting state. */
+  const handBack = useRef<"edit" | "delete" | null>(null);
+  useEffect(() => {
+    if (mode === "view" && handBack.current !== null) {
+      (handBack.current === "edit" ? editButton : deleteButton).current?.focus();
+      handBack.current = null;
+    }
+  }, [mode]);
+  const leave = (button: "edit" | "delete") => {
+    handBack.current = button;
+    setMode("view");
+  };
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: feedbackKey(workspaceId, traceId) });
   const remove = useMutation({
@@ -297,6 +345,7 @@ function Entry({
         path: { feedback_id: entry.id },
         query: {},
       }),
+    onSuccess: onRemoved,
     onSettled: refresh,
   });
 
@@ -308,7 +357,7 @@ function Entry({
           traceId={traceId}
           entry={entry}
           configs={configs}
-          onDone={() => setMode("view")}
+          onDone={() => leave("edit")}
         />
       </li>
     );
@@ -338,15 +387,19 @@ function Entry({
           >
             Delete
           </Button>
-          <Button waiting={remove.isPending} onClick={() => setMode("view")}>
+          <Button waiting={remove.isPending} onClick={() => leave("delete")}>
             Keep it
           </Button>
           <Sending pending={remove.isPending} />
         </div>
       ) : (
         <div className="-ml-2.5 flex flex-wrap items-center gap-1">
-          <Button onClick={() => setMode("edit")}>Edit</Button>
-          <Button onClick={() => setMode("confirm")}>Delete</Button>
+          <Button ref={editButton} onClick={() => setMode("edit")}>
+            Edit
+          </Button>
+          <Button ref={deleteButton} onClick={() => setMode("confirm")}>
+            Delete
+          </Button>
         </div>
       )}
     </li>
@@ -358,6 +411,18 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
   const feedback = useTraceFeedback(workspaceId, traceId);
   const configs = useFeedbackConfigs(workspaceId);
   const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const focusAddAfterForm = useRef(false);
+  useEffect(() => {
+    if (!adding && focusAddAfterForm.current) {
+      addButton.current?.focus();
+      focusAddAfterForm.current = false;
+    }
+  }, [adding]);
+  const closeForm = () => {
+    focusAddAfterForm.current = true;
+    setAdding(false);
+  };
   const entries = (feedback.data?.pages.flatMap((page) => page.items) ?? []).filter(
     (entry) => entry.run_id === runId,
   );
@@ -383,6 +448,7 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
               entry={entry}
               configs={configItems}
               readAt={feedback.dataUpdatedAt}
+              onRemoved={() => addButton.current?.focus()}
             />
           ))}
         </ul>
@@ -404,11 +470,11 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
           traceId={traceId}
           runId={runId}
           configs={configItems}
-          onDone={() => setAdding(false)}
+          onDone={closeForm}
         />
       ) : (
         <div>
-          <Button strong className="-ml-2.5" onClick={() => setAdding(true)}>
+          <Button ref={addButton} strong className="-ml-2.5" onClick={() => setAdding(true)}>
             Add feedback
           </Button>
         </div>

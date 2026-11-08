@@ -187,6 +187,20 @@ describe("the step detail panel", () => {
     expect(await within(aside).findByText("Traceback (most recent call last)")).toBeTruthy();
   });
 
+  it("hands the keyboard to the value when its Load button goes away", async () => {
+    renderApp(
+      TRACE,
+      routes(() => detail({ outputs: { offloaded: true, preview: "start", size_bytes: 99 } }), {
+        "GET /runs/{run_id}/payloads/{field}": () => ({ answer: "whole" }),
+      }),
+    );
+    const aside = await panel();
+    const load = await within(aside).findByRole("button", { name: "Load the full value, 99 B" });
+    fireEvent.click(load);
+    const output = await within(aside).findByRole("group", { name: "Output" });
+    expect(document.activeElement).toBe(output.parentElement);
+  });
+
   it("keeps the tree when a full value cannot be read, and offers to try again", async () => {
     let calls = 0;
     renderApp(

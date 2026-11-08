@@ -190,4 +190,17 @@ describe("the step's actions", () => {
     await waitFor(() => expect(within(aside).queryByText("Actions")).toBeNull());
     expect(within(aside).queryByRole("button", { name: "Add to dataset" })).toBeNull();
   });
+
+  it("hands the keyboard back to the button that opened the form", async () => {
+    renderApp(TRACE, routes());
+    const aside = await panel();
+    fireEvent.click(within(aside).getByRole("button", { name: "Add to review queue" }));
+    await within(aside).findByRole("option", { name: "refund review" });
+    fireEvent.click(within(aside).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(aside).getByRole("button", { name: "Add to review queue" }),
+      ),
+    );
+  });
 });

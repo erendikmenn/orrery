@@ -59,7 +59,8 @@ function Totals({ trace }: { trace: LoadedTrace }) {
   return (
     <span className="ml-auto flex flex-wrap gap-3 text-muted">
       <span>
-        <MonoValue>{formatTokens(trace.totalTokens)}</MonoValue> tokens
+        <MonoValue>{formatTokens(trace.totalTokens)}</MonoValue>{" "}
+        {trace.totalTokens === 1 ? "token" : "tokens"}
       </span>
       <MonoValue>{formatCost(trace.totalCost)}</MonoValue>
     </span>

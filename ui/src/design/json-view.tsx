@@ -80,7 +80,8 @@ function Line({
   onToggle,
 }: { line: JsonLine; index: number; lines: JsonLine[] } & Folding) {
   const style = { paddingLeft: `${line.depth * INDENT_PX}px` };
-  if (line.kind === "open") {
+  // The outermost bracket has nothing to fold away from.
+  if (line.kind === "open" && line.depth > 0) {
     return (
       <FoldLine
         line={line}
@@ -95,7 +96,7 @@ function Line({
   return (
     <div style={style} className="wrap-anywhere">
       <Key text={line.key} />
-      {line.kind === "close" ? (
+      {line.kind === "close" || line.kind === "open" ? (
         <span>
           {line.text}
           {line.comma ? "," : ""}

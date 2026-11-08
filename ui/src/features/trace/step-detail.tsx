@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { describeError } from "../../api/errors.ts";
@@ -69,6 +69,7 @@ function PayloadBlock({
   empty: ReactNode;
 }) {
   const [asked, setAsked] = useState(false);
+  const block = useRef<HTMLDivElement>(null);
   const full = useFullPayload(workspaceId, traceId, runId, field, asked);
   if (source === undefined) {
     return <Absent>{empty}</Absent>;
@@ -76,25 +77,36 @@ function PayloadBlock({
   if (source.kind === "inline") {
     return <JsonView lines={source.lines} label={title} />;
   }
-  if (full.isSuccess) {
-    return <JsonView lines={full.data} label={title} />;
-  }
   return (
-    <div className="flex flex-col gap-2">
-      {source.preview ? <PlainPreview text={source.preview} /> : null}
-      <p className="text-muted">
-        This value is stored apart{source.preview ? ", and this is its start" : ""}.
-      </p>
-      {asked && full.isPending ? <StateView kind="loading" /> : null}
-      {full.isError ? (
-        <StateView kind="error" error={full.error} onRetry={() => void full.refetch()} />
-      ) : null}
-      {asked && (full.isPending || full.isError) ? null : (
-        <div>
-          <Button strong className="-ml-2.5" onClick={() => setAsked(true)}>
-            Load the full value, {formatBytes(source.sizeBytes)}
-          </Button>
-        </div>
+    // Load goes away once pressed: the keyboard waits here, whatever replaces it.
+    <div ref={block} tabIndex={-1} className="flex flex-col gap-2">
+      {full.isSuccess ? (
+        <JsonView lines={full.data} label={title} />
+      ) : (
+        <>
+          {source.preview ? <PlainPreview text={source.preview} /> : null}
+          <p className="text-muted">
+            This value is stored apart{source.preview ? ", and this is its start" : ""}.
+          </p>
+          {asked && full.isPending ? <StateView kind="loading" /> : null}
+          {full.isError ? (
+            <StateView kind="error" error={full.error} onRetry={() => void full.refetch()} />
+          ) : null}
+          {asked && (full.isPending || full.isError) ? null : (
+            <div>
+              <Button
+                strong
+                className="-ml-2.5"
+                onClick={() => {
+                  block.current?.focus();
+                  setAsked(true);
+                }}
+              >
+                Load the full value, {formatBytes(source.sizeBytes)}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -107,6 +119,7 @@ function ErrorBlock({
   runId,
 }: OwnerProps & { source: PayloadSource | undefined }) {
   const [asked, setAsked] = useState(false);
+  const block = useRef<HTMLDivElement>(null);
   const full = useFullPayload(workspaceId, traceId, runId, "error", asked);
   if (source === undefined) {
     return null;
@@ -123,7 +136,8 @@ function ErrorBlock({
         ? (source.preview ?? "")
         : "");
   return (
-    <div className="flex flex-col gap-2">
+    // Load goes away once pressed: the keyboard waits here, as for any offloaded value.
+    <div ref={block} tabIndex={-1} className="flex flex-col gap-2">
       <div className="rounded-md bg-soft px-3 py-2.5 font-mono text-label wrap-anywhere whitespace-pre-wrap text-accent">
         {shown}
       </div>
@@ -132,7 +146,15 @@ function ErrorBlock({
           {full.isError ? (
             <StateView kind="error" error={full.error} onRetry={() => void full.refetch()} />
           ) : (
-            <Button strong className="-ml-2.5" waiting={asked} onClick={() => setAsked(true)}>
+            <Button
+              strong
+              className="-ml-2.5"
+              waiting={asked}
+              onClick={() => {
+                block.current?.focus();
+                setAsked(true);
+              }}
+            >
               {asked ? "Loading ..." : `Load the full error, ${formatBytes(source.sizeBytes)}`}
             </Button>
           )}
@@ -142,7 +164,7 @@ function ErrorBlock({
   );
 }
 
-function Fragment({ title, lines }: { title: string; lines: JsonLine[] | null }) {
+function LinesSection({ title, lines }: { title: string; lines: JsonLine[] | null }) {
   return lines === null ? null : (
     <Section title={title}>
       <JsonView lines={lines} label={title} />
@@ -214,7 +236,7 @@ function More({
           )}
         </Section>
         {run.metadataLines ? (
-          <Fragment title="Metadata" lines={run.metadataLines} />
+          <LinesSection title="Metadata" lines={run.metadataLines} />
         ) : (
           <Section title="Metadata">
             {Object.keys(run.metadata).length > 0 ? (
@@ -235,7 +257,7 @@ function More({
             <PayloadBlock field="extra" title="Extra" source={extra} empty={MISSING} {...owner} />
           </Section>
         ) : null}
-        <Fragment title="Usage" lines={run.usageLines} />
+        <LinesSection title="Usage" lines={run.usageLines} />
         <Section title="Events">
           <PayloadBlock
             field="events"
@@ -245,7 +267,7 @@ function More({
             {...owner}
           />
         </Section>
-        <Fragment title="Attributes" lines={run.attributeLines} />
+        <LinesSection title="Attributes" lines={run.attributeLines} />
         <Section title="Serialized">
           <PayloadBlock
             field="serialized"

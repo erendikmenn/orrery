@@ -488,6 +488,15 @@ describe("the keyboard", () => {
     expect(router.state.location.search).toMatchObject({ step: STEP_B });
   });
 
+  it("keeps the scroller itself on the focus path, for the columns beside the view", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree(nested())),
+    );
+    const treegrid = await grid();
+    expect((treegrid.parentElement as HTMLElement).getAttribute("tabindex")).toBe("0");
+  });
+
   it("collapses with the row's own control, and keeps it to itself", async () => {
     renderApp(
       `${TRACE}?step=${STEP_A}`,
