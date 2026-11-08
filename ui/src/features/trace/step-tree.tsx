@@ -214,6 +214,15 @@ const onAControl = (event: KeyboardEvent<HTMLDivElement>): boolean =>
  * Right collapse and expand, Enter selects (docs/ui.md section 2.6). Only the rows in
  * view exist, so its cost does not depend on the size of the trace.
  */
+function idOfFirstVisible(
+  rows: StepRow[],
+  visible: number[],
+  items: { index: number }[],
+): string | undefined {
+  const index = visible[items[0]?.index ?? -1];
+  return index === undefined ? undefined : (rows[index] as StepRow).id;
+}
+
 export function StepTree({
   trace,
   workspaceId,
@@ -369,18 +378,18 @@ export function StepTree({
   };
 
   const items = virtualizer.getVirtualItems();
-  const renderedActive = items.some(
-    (item) => (rows[visible[item.index] as number] as StepRow).id === activeId,
-  );
-  const fallbackTab = (rows[visible[items[0]?.index ?? -1] as number] as StepRow | undefined)?.id;
-  const tabId = renderedActive
+  const idAt = (position: number) => (rows[visible[position] as number] as StepRow).id;
+  const inView = (id: string | null) => items.some((item) => idAt(item.index) === id);
+  // A row in view is always tabbable: the keyboard's own place when that is on screen,
+  // else the selected step, else the first row shown.
+  const tabId = inView(activeId)
     ? activeId
-    : selectedId !== null &&
-        items.some((item) => (rows[visible[item.index] as number] as StepRow).id === selectedId)
+    : inView(selectedId)
       ? selectedId
-      : fallbackTab;
+      : idOfFirstVisible(rows, visible, items);
 
-  const axis = timeAxis(trace, trace.readAt);
+  // Memoized so a poll that changes nothing leaves the row components as they are.
+  const axis = useMemo(() => timeAxis(trace, trace.readAt), [trace]);
   const ticks = axisTicks(axis.spanMs);
   const gridStyle = { "--steps-grid": TEMPLATE, minWidth: MIN_WIDTH } as CSSProperties;
 
