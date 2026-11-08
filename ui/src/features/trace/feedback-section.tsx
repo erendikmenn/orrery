@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
-import { ApiError, describeError } from "../../api/errors.ts";
+import { ApiError } from "../../api/errors.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button } from "../../design/button.tsx";
 import { FIELD, Field } from "../../design/field.tsx";
@@ -10,6 +10,7 @@ import { MISSING } from "../../design/format.ts";
 import { StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { feedbackKey, useFeedbackConfigs, useTraceFeedback } from "./use-trace.ts";
+import { Refusal, Sending } from "./write-state.tsx";
 
 type Feedback = components["schemas"]["Feedback"];
 type FeedbackConfig = components["schemas"]["FeedbackConfig"];
@@ -30,33 +31,6 @@ function valueText(value: unknown): string | null {
     return null;
   }
   return typeof value === "string" ? value : JSON.stringify(value);
-}
-
-/** Says a write is on its way. Always there: a live region only speaks when its text changes. */
-function Sending({ pending }: { pending: boolean }) {
-  return <output className="self-center text-muted">{pending ? "Sending ..." : null}</output>;
-}
-
-function Refusal({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const { title, message, requestId, canRetry } = describeError(error);
-  return (
-    <div role="alert" className="flex flex-col gap-1 wrap-anywhere">
-      <p className="font-medium text-accent">{title}</p>
-      <p>{message}</p>
-      {requestId ? (
-        <p className="text-muted">
-          Request id <MonoValue>{requestId}</MonoValue>
-        </p>
-      ) : null}
-      {canRetry && onRetry ? (
-        <div>
-          <Button className="-ml-2.5" onClick={onRetry}>
-            Try again
-          </Button>
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 function ScoreField({

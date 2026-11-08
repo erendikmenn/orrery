@@ -13,6 +13,7 @@ import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import type { DecodedRun, PayloadField, PayloadSource } from "../../workers/decoders.ts";
 import { errorText } from "../../workers/decoders.ts";
 import { FeedbackSection } from "./feedback-section.tsx";
+import { StepActions } from "./step-actions.tsx";
 import type { StepRow } from "./trace-model.ts";
 import { useFullPayload, useRun } from "./use-trace.ts";
 
@@ -359,6 +360,8 @@ function PanelBody({
         />
       </Section>
       <FeedbackSection workspaceId={workspaceId} traceId={traceId} runId={run.id} />
+      {/* A running step has no merged output to copy, so its actions wait until it ends. */}
+      {running ? null : <StepActions workspaceId={workspaceId} traceId={traceId} runId={run.id} />}
       <More run={run} readAt={readAt} workspaceId={workspaceId} traceId={traceId} />
     </>
   );

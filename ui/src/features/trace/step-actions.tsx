@@ -1,0 +1,177 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+
+import { inWorkspace } from "../../api/client.ts";
+import { workspaceKey } from "../../api/query-client.ts";
+import { Button } from "../../design/button.tsx";
+import { FIELD, Field } from "../../design/field.tsx";
+import { StateView } from "../../design/state-view.tsx";
+import { Refusal, Sending } from "./write-state.tsx";
+
+const LIST_LIMIT = 200;
+
+type Option = { id: string; name: string };
+type ActionProps = { workspaceId: string; traceId: string; runId: string };
+
+type Choice = {
+  label: string;
+  fieldLabel: string;
+  queryKey: string;
+  list: (workspaceId: string, signal: AbortSignal) => Promise<Option[]>;
+  send: (workspaceId: string, targetId: string, traceId: string, runId: string) => Promise<unknown>;
+  emptyText: string;
+};
+
+const DATASET: Choice = {
+  label: "Add to dataset",
+  fieldLabel: "Dataset",
+  queryKey: "datasets",
+  emptyText: "This workspace has no datasets yet.",
+  list: async (workspaceId, signal) => {
+    const page = await inWorkspace(workspaceId).get("/datasets", {
+      query: { limit: LIST_LIMIT },
+      signal,
+    });
+    return page.items.map((item) => ({ id: item.id, name: item.name }));
+  },
+  send: (workspaceId, datasetId, traceId, runId) =>
+    inWorkspace(workspaceId).post("/datasets/{dataset_id}/examples/from-runs", {
+      path: { dataset_id: datasetId },
+      body: { runs: [{ run_id: runId, trace_id: traceId }], use_outputs_as_reference: true },
+    }),
+};
+
+const QUEUE: Choice = {
+  label: "Add to review queue",
+  fieldLabel: "Review queue",
+  queryKey: "queues",
+  emptyText: "This workspace has no review queues yet.",
+  list: async (workspaceId, signal) => {
+    const page = await inWorkspace(workspaceId).get("/annotation-queues", {
+      query: { limit: LIST_LIMIT },
+      signal,
+    });
+    return page.items.map((item) => ({ id: item.id, name: item.name }));
+  },
+  send: (workspaceId, queueId, _traceId, runId) =>
+    inWorkspace(workspaceId).post("/annotation-queues/{queue_id}/items", {
+      path: { queue_id: queueId },
+      body: { run_ids: [runId] },
+    }),
+};
+
+function ActionForm({
+  choice,
+  workspaceId,
+  traceId,
+  runId,
+  onDone,
+}: ActionProps & { choice: Choice; onDone: (added: string) => void }) {
+  const [target, setTarget] = useState("");
+  const options = useQuery({
+    queryKey: workspaceKey(workspaceId, choice.queryKey, "options"),
+    queryFn: ({ signal }) => choice.list(workspaceId, signal),
+  });
+  const items = options.data ?? [];
+  const chosen = target === "" ? items[0]?.id : target;
+
+  const add = useMutation({
+    mutationFn: (targetId: string) => choice.send(workspaceId, targetId, traceId, runId),
+    onSuccess: () => onDone(items.find((item) => item.id === chosen)?.name ?? ""),
+  });
+
+  const submit = () => {
+    if (chosen !== undefined && !add.isPending) {
+      add.mutate(chosen);
+    }
+  };
+
+  if (options.isPending) {
+    return <StateView kind="loading" />;
+  }
+  if (options.isError) {
+    return <StateView kind="error" error={options.error} onRetry={() => void options.refetch()} />;
+  }
+  if (items.length === 0) {
+    return <span className="text-muted">{choice.emptyText}</span>;
+  }
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+      className="flex flex-col gap-3 rounded-md bg-bg p-3"
+    >
+      <Field label={choice.fieldLabel}>
+        <select
+          value={chosen}
+          onChange={(event) => setTarget(event.target.value)}
+          className={FIELD}
+        >
+          {items.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {add.isError ? <Refusal error={add.error} onRetry={submit} /> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button strong type="submit" waiting={add.isPending} className="-ml-2.5">
+          {choice.label}
+        </Button>
+        <Button waiting={add.isPending} onClick={() => onDone("")}>
+          Cancel
+        </Button>
+        <Sending pending={add.isPending} />
+      </div>
+    </form>
+  );
+}
+
+/** docs/ui.md section 7.4: copy this step into a dataset, or queue it for review. */
+export function StepActions({ workspaceId, traceId, runId }: ActionProps) {
+  const [open, setOpen] = useState<Choice | null>(null);
+  const [added, setAdded] = useState<string | null>(null);
+
+  const finish = (name: string) => {
+    setOpen(null);
+    setAdded(name === "" ? null : name);
+  };
+
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-label font-medium text-muted">Actions</h3>
+      {open ? (
+        <ActionForm
+          choice={open}
+          workspaceId={workspaceId}
+          traceId={traceId}
+          runId={runId}
+          onDone={finish}
+        />
+      ) : (
+        <div className="-ml-2.5 flex flex-wrap gap-1">
+          <Button
+            onClick={() => {
+              setAdded(null);
+              setOpen(DATASET);
+            }}
+          >
+            Add to dataset
+          </Button>
+          <Button
+            onClick={() => {
+              setAdded(null);
+              setOpen(QUEUE);
+            }}
+          >
+            Add to review queue
+          </Button>
+        </div>
+      )}
+      <output className="text-muted">{added ? `Added to ${added}.` : null}</output>
+    </section>
+  );
+}
