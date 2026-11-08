@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { type RefObject, useRef, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { type RefObject, StrictMode, useRef, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../api/errors.ts";
 import { ConfirmDialog, Dialog } from "./dialog.tsx";
@@ -16,6 +16,20 @@ function Opened({ children }: { children?: (close: () => void) => React.ReactNod
   );
 }
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** A browser queues the close event as a task, where happy-dom dispatches it at once. */
+function queueCloseEventsAsBrowsersDo() {
+  vi.spyOn(window.HTMLDialogElement.prototype, "close").mockImplementation(function close(
+    this: HTMLDialogElement,
+  ) {
+    this.removeAttribute("open");
+    setTimeout(() => this.dispatchEvent(new Event("close")));
+  });
+}
+
 describe("Dialog", () => {
   it("opens modally, named by its title", () => {
     render(<Opened />);
@@ -27,9 +41,22 @@ describe("Dialog", () => {
   it("tells its owner when the browser closes it, as Escape does", () => {
     render(<Opened />);
 
-    fireEvent(screen.getByRole("dialog"), new Event("close"));
+    act(() => (screen.getByRole("dialog") as HTMLDialogElement).close());
 
     expect(screen.getByText("closed")).toBeTruthy();
+  });
+
+  it("stays open through the second run of StrictMode's effect", async () => {
+    queueCloseEventsAsBrowsersDo();
+    render(
+      <StrictMode>
+        <Opened />
+      </StrictMode>,
+    );
+
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
+
+    expect(screen.getByRole("dialog", { name: "Hello" })).toHaveProperty("open", true);
   });
 
   it("closes the element when its owner unmounts it", () => {

@@ -41,7 +41,13 @@ export function Dialog({ title, onClose, focusAfterClose, children }: DialogProp
     <dialog
       ref={ref}
       aria-labelledby={titleId}
-      onClose={onClose}
+      onClose={(event) => {
+        // The close event is queued. Under StrictMode's second run of the effect above, it
+        // arrives from a close() that a showModal() has already undone.
+        if (!event.currentTarget.open) {
+          onClose();
+        }
+      }}
       className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border border-muted bg-panel p-5 text-ink"
     >
       <h2 id={titleId} className="mb-3 text-heading font-semibold">

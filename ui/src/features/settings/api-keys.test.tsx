@@ -329,7 +329,7 @@ describe("the key shown once", () => {
   it("is gone as well when the browser closes the dialog, as Escape does", async () => {
     await opened();
 
-    fireEvent(screen.getByRole("dialog"), new Event("close"));
+    act(() => (screen.getByRole("dialog") as HTMLDialogElement).close());
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.body.innerHTML).not.toContain("S3cretPart");
