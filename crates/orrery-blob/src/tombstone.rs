@@ -200,6 +200,21 @@ impl BlobStore {
         Ok(tombstones)
     }
 
+    /// The workspaces that have tombstones.
+    pub async fn list_tombstone_workspaces(&self) -> Result<Vec<WorkspaceId>, BlobError> {
+        let prefix = Path::from(format!("{}/{}", keys::TOMBSTONES, keys::TOMBSTONE_VERSION));
+        let listing = self
+            .backend()
+            .list_with_delimiter(Some(&prefix))
+            .await
+            .map_err(|err| BlobError::store("tombstone list", err))?;
+        Ok(listing
+            .common_prefixes
+            .iter()
+            .filter_map(|path| path.filename()?.parse().ok())
+            .collect())
+    }
+
     /// The traces deleted in `workspace`, from its tombstones.
     pub async fn tombstoned_traces(
         &self,

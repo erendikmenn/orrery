@@ -1390,7 +1390,10 @@ with an AES-256-GCM envelope ([ADR 0007](adr/0007-byok-and-a-thin-openai-compati
   retires a workspace's wrapped DEKs, so no secret stored under them can
   be decrypted again with any master key; the credentials stay, unusable
   (the proxy answers 422) until their secret is stored again, under a new
-  DEK. Deleting a workspace deletes its keys and credentials with it.
+  DEK. Deleting a workspace deletes its keys and credentials with it. A shred
+  also writes a tombstone before it is acknowledged, and the worker's reconcile
+  re-shreds keys created before it after a restore, never later ones
+  ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md)).
 - **As built** (`orrery_core::crypto`, `orrery-meta`'s
   `ProviderCredentials`): RustCrypto `aes-gcm` with zeroized key
   schedules for both layers; the workspace's DEK is created with its first

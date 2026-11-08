@@ -407,7 +407,17 @@ refuses new requests of the workspace (revoking its API keys), writes
 `erasures/v1/{workspace_id}.json`, then removes its ClickHouse rows, its
 `archive/`, `tombstones/`, `payloads/`, `attachments/`, `examples/` and
 fresh-replay payload prefixes, and its Postgres rows (every table cascades from
-the workspace). The marker holds only the id and time.
+the workspace). The marker holds only the id and time. After a crash or a
+restore the worker finishes or repeats the erasure from the marker, at start
+and hourly, as it does for the deletions below.
+
+**Crypto-shredding.** `orrery admin shred-workspace-keys` destroys provider
+credential secrets only. Traces are not encrypted under those keys, and shredding
+erases no trace data. A shred writes `tombstones/v1/{workspace_id}/shred-{uuid}.json`
+before it is acknowledged. After a restore the worker re-shreds keys created
+before that time, never later ones, and rebuilds the trace fence from the
+tombstones, removing again any rows of a tombstoned trace the restore brought
+back.
 
 **Archive.** A record keeps its request as received, redacted keys included. No
 API serves the archive; only `orrery replay` and operators of the blob store

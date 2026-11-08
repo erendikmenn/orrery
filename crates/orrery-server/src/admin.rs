@@ -352,6 +352,25 @@ async fn keys(
                 .await
                 .map_err(schema_hint)?
                 .ok_or_else(|| anyhow!("no workspace {workspace}"))?;
+            // Durable before it is acknowledged, so a restored Postgres
+            // backup cannot bring the keys back unnoticed: the reconcile
+            // re-shreds what was created before this time (ADR 0034).
+            let blob = orrery_blob::BlobStore::open(&config.blob_url)
+                .await
+                .context("cannot open the blob store")?;
+            blob.put_tombstone(
+                workspace.id,
+                &orrery_blob::Tombstone {
+                    kind: orrery_blob::TombstoneKind::Shred,
+                    project_id: None,
+                    trace_ids: Vec::new(),
+                    deleted_at: Timestamp::now(),
+                    hours: Vec::new(),
+                    created_before: Some(Timestamp::now()),
+                },
+            )
+            .await
+            .context("cannot write the shred tombstone")?;
             let destroyed = meta
                 .provider_credentials()
                 .shred(&workspace.scope())

@@ -22,6 +22,10 @@
 //!   and counted by outcome; a held run (compaction disabled) still
 //!   samples the backlog.
 //!
+//! - **The trace deletion passes** remove what deleted traces occupy
+//!   (`orrery_api::deletion`), and **the reconcile** re-applies erasure
+//!   markers and tombstones at start and hourly ([`crate::reconcile`]).
+//!
 //! Each loop runs on its own interval until [`Loops::stop`]; an error is
 //! logged and the loop carries on at its next tick. Several processes may
 //! run them at once: the reaper claims its rows with `FOR UPDATE SKIP
@@ -167,6 +171,7 @@ impl Loops {
             })
         };
         let deleter = deletion_loop(queue, &stores_deletion, stopped.clone());
+        let reconciler = reconcile_loop(&stores_deletion, stopped.clone());
         let reaper = {
             let queue = queue.clone();
             every(config.reap_interval, stopped.clone(), move || {
@@ -195,6 +200,7 @@ impl Loops {
                 tokio::spawn(compactor),
                 tokio::spawn(sweeper),
                 tokio::spawn(deleter),
+                tokio::spawn(reconciler),
                 tokio::spawn(scheduler),
             ],
         }
@@ -228,6 +234,27 @@ fn deletion_loop(
         async move {
             orrery_api::deletion::run_due(&stores, orrery_api::deletion::DeletionConfig::default())
                 .await;
+        }
+    })
+}
+
+/// The reconcile of tombstones and erasure markers: at start, then hourly
+/// (ADR 0034).
+fn reconcile_loop(
+    stores: &Stores,
+    stopped: watch::Receiver<bool>,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let stores = stores.clone();
+    every(crate::reconcile::RECONCILE_INTERVAL, stopped, move || {
+        let stores = stores.clone();
+        async move {
+            match crate::reconcile::reconcile(&stores.meta, &stores.storage, &stores.blob).await {
+                Ok(report) if report != crate::reconcile::ReconcileReport::default() => {
+                    tracing::warn!(?report, "the reconcile re-applied deletions");
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(error = %err, "the reconcile failed"),
+            }
         }
     })
 }

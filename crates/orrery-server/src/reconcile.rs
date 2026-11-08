@@ -1,0 +1,132 @@
+//! Re-applying deletions after a crash or restore (ADR 0034,
+//! `docs/contracts/data-model.md` section 4.4).
+//!
+//! Tombstones and erasure markers live in the blob store, outside
+//! Postgres and ClickHouse, so a restore of either database can bring back
+//! what was deleted. This loop reads them at start and hourly: it finishes
+//! or repeats erasures from their markers; rebuilds the trace fence from
+//! tombstones, and schedules removal of any tombstoned trace whose rows
+//! came back; and re-shreds workspace data keys created before a shred
+//! tombstone, never later ones. It is idempotent.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context as _;
+use orrery_blob::{BlobStore, TombstoneKind};
+use orrery_core::ids::{WorkspaceId, WorkspaceScope};
+use orrery_core::time::Timestamp;
+use orrery_meta::MetaStore;
+use orrery_storage::Storage;
+
+use crate::erase::erase_workspace;
+
+/// How often the reconcile runs.
+pub(crate) const RECONCILE_INTERVAL: Duration = Duration::from_secs(3_600);
+
+/// What a reconcile did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReconcileReport {
+    /// Erasures finished or repeated.
+    pub erasures: usize,
+    /// Tombstoned traces fenced again.
+    pub traces_fenced: usize,
+    /// Deletions scheduled again for rows that came back.
+    pub deletions_scheduled: usize,
+    /// Workspace data keys shredded again.
+    pub keys_shredded: u64,
+}
+
+/// Runs the reconcile once.
+pub async fn reconcile(
+    meta: &MetaStore,
+    storage: &Arc<dyn Storage>,
+    blob: &BlobStore,
+) -> anyhow::Result<ReconcileReport> {
+    let mut report = ReconcileReport::default();
+    for marker in blob
+        .list_erasure_markers()
+        .await
+        .context("cannot list erasure markers")?
+    {
+        if meta.workspaces().find(marker.workspace_id).await?.is_some() {
+            erase_workspace(meta, storage, blob, marker.workspace_id, Duration::ZERO)
+                .await
+                .with_context(|| format!("cannot erase workspace {}", marker.workspace_id))?;
+            report.erasures += 1;
+        }
+    }
+    for workspace in blob
+        .list_tombstone_workspaces()
+        .await
+        .context("cannot list tombstones")?
+    {
+        if meta.workspaces().find(workspace).await?.is_none() {
+            continue;
+        }
+        reconcile_workspace(meta, storage, blob, workspace, &mut report).await?;
+    }
+    Ok(report)
+}
+
+async fn reconcile_workspace(
+    meta: &MetaStore,
+    storage: &Arc<dyn Storage>,
+    blob: &BlobStore,
+    workspace: WorkspaceId,
+    report: &mut ReconcileReport,
+) -> anyhow::Result<()> {
+    #[allow(clippy::disallowed_methods)] // The tombstone names its workspace.
+    let scope = WorkspaceScope::new(workspace);
+    let deletions = meta.trace_deletions();
+    for tombstone in blob.list_tombstones(workspace).await? {
+        match tombstone.kind {
+            TombstoneKind::Traces => {
+                let fenced = deletions.fenced_among(&scope, &tombstone.trace_ids).await?;
+                let missing: Vec<_> = tombstone
+                    .trace_ids
+                    .iter()
+                    .copied()
+                    .filter(|trace| !fenced.contains(trace))
+                    .collect();
+                if !missing.is_empty() {
+                    deletions
+                        .fence_only(&scope, tombstone.project_id, &missing)
+                        .await?;
+                    report.traces_fenced += missing.len();
+                }
+                let footprints = storage
+                    .trace_footprints(&scope, &tombstone.trace_ids)
+                    .await
+                    .context("cannot read tombstoned traces")?;
+                if !footprints.is_empty() {
+                    let stored: Vec<_> = footprints.iter().map(|f| f.trace_id).collect();
+                    deletions
+                        .fence(
+                            &scope,
+                            tombstone.project_id,
+                            &stored,
+                            "reconcile",
+                            Timestamp::now(),
+                        )
+                        .await?;
+                    report.deletions_scheduled += 1;
+                }
+            }
+            TombstoneKind::Project => {
+                if let Some(project) = tombstone.project_id {
+                    meta.projects().delete(&scope, project).await?;
+                }
+            }
+            TombstoneKind::Shred => {
+                if let Some(created_before) = tombstone.created_before {
+                    report.keys_shredded += meta
+                        .provider_credentials()
+                        .shred_before(&scope, created_before)
+                        .await?;
+                }
+            }
+        }
+    }
+    Ok(())
+}

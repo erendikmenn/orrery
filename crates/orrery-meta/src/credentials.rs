@@ -612,6 +612,28 @@ impl<'a> ProviderCredentials<'a> {
     /// them can ever be decrypted again, whatever master key is at hand;
     /// the credentials stay, unusable until their secret is stored again
     /// (under a new key). Returns how many keys were destroyed.
+    /// Shreds the workspace's data keys created before `before`, never later
+    /// ones: a shred repeated after a restore (ADR 0034). Returns how many.
+    pub async fn shred_before(
+        &self,
+        scope: &WorkspaceScope,
+        before: Timestamp,
+    ) -> Result<u64, MetaError> {
+        let destroyed = sqlx::query(
+            "UPDATE workspace_keys SET master_key_id = $2, \
+                 wrapped_key = '\\x000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'::bytea, \
+                 nonce = '\\x000000000000000000000000'::bytea, \
+                 retired_at = coalesce(retired_at, now()) \
+             WHERE workspace_id = $1 AND master_key_id <> $2 AND created_at < $3",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(SHREDDED_KEY_ID)
+        .bind(before.to_datetime())
+        .execute(self.pool)
+        .await?;
+        Ok(destroyed.rows_affected())
+    }
+
     pub async fn shred(&self, scope: &WorkspaceScope) -> Result<u64, MetaError> {
         let destroyed = sqlx::query(
             "UPDATE workspace_keys SET master_key_id = $2, \

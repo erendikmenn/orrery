@@ -832,7 +832,7 @@ test_control = "Postgres now() is transaction-start time; clock_timestamp() is s
 sites = [
   { function = "create", line = 282, code = "let id = CredentialId::new_v7();" },
   { function = "update", line = 393, code = "updated_at = now() \\" },
-  { function = "shred", line = 620, code = "retired_at = coalesce(retired_at, now()) \\" },
+  { function = "shred", line = 626, code = "retired_at = coalesce(retired_at, now()) \\" },
 ]
 
 [[source]]
@@ -1098,7 +1098,7 @@ test_control = "No process wall-clock injection exists. Tests can supply past/fu
 sites = [
   { function = "create_api_key", line = 164, code = "if expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
   { function = "create_api_key", line = 189, code = "\"expires_at\": created.record.expires_at," },
-  { function = "sync_prices", line = 396, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
+  { function = "sync_prices", line = 415, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
 ]
 
 [[source]]
@@ -1119,16 +1119,16 @@ criterion_ids = ["QUE-013", "QUE-022", "OFF-012"]
 controls = "Reaper5s, queue-depth15s, orphan sweep hourly with24h grace, job compactor hourly with a 30 min run budget; subtract grace from wall time and run periodic loops."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Internal LoopConfig exposes intervals/grace, the compaction interval and retention; sweep accepts explicit cutoff. Tests call sweep and compact directly or shorten ticks; no public clock override."
 sites = [
-  { function = "<module>", line = 50, code = "const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);" },
-  { function = "default", line = 80, code = "reap_interval: Duration::from_secs(5)," },
-  { function = "default", line = 81, code = "depth_interval: Duration::from_secs(15)," },
-  { function = "default", line = 82, code = "sweep_interval: Duration::from_secs(3_600)," },
-  { function = "default", line = 83, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
-  { function = "default", line = 85, code = "compaction_interval: Duration::from_secs(3_600)," },
-  { function = "start", line = 165, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
-  { function = "every", line = 242, code = "let mut timer = tokio::time::interval(interval);" },
-  { function = "every", line = 246, code = "_ = stop.wait_for(|stop| *stop) => false," },
-  { function = "every", line = 253, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "<module>", line = 54, code = "const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);" },
+  { function = "default", line = 84, code = "reap_interval: Duration::from_secs(5)," },
+  { function = "default", line = 85, code = "depth_interval: Duration::from_secs(15)," },
+  { function = "default", line = 86, code = "sweep_interval: Duration::from_secs(3_600)," },
+  { function = "default", line = 87, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
+  { function = "default", line = 89, code = "compaction_interval: Duration::from_secs(3_600)," },
+  { function = "start", line = 169, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
+  { function = "every", line = 269, code = "let mut timer = tokio::time::interval(interval);" },
+  { function = "every", line = 273, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "every", line = 280, code = "_ = stop.wait_for(|stop| *stop) => false," },
 ]
 
 [[source]]
@@ -1165,14 +1165,14 @@ criterion_ids = ["OPS-012", "OPS-017"]
 controls = "Partition shutdown budget, bound flush and server drain; cancellation wakes loops."
 test_control = "shutdown_timeout config controls budget; signals/stop channels trigger shutdown. Real-time Tokio timers, no virtual clock feature."
 sites = [
-  { function = "run_server", line = 182, code = "Some(_) => config.shutdown_timeout / 3," },
-  { function = "run_server", line = 183, code = "None => std::time::Duration::ZERO," },
-  { function = "run_server", line = 185, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
-  { function = "run_server", line = 216, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
-  { function = "<module>", line = 240, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
-  { function = "start", line = 245, code = "stop_timeout," },
-  { function = "stopped", line = 315, code = "let _ = stop.wait_for(|stop| *stop).await;" },
-  { function = "serve_all", line = 440, code = "tokio::time::sleep(drain).await;" },
+  { function = "run_server", line = 183, code = "Some(_) => config.shutdown_timeout / 3," },
+  { function = "run_server", line = 184, code = "None => std::time::Duration::ZERO," },
+  { function = "run_server", line = 186, code = "let budget = config.shutdown_timeout.saturating_sub(worker_stop);" },
+  { function = "run_server", line = 217, code = "match tokio::time::timeout(flush, app.shutdown()).await {" },
+  { function = "<module>", line = 241, code = "fn start(self, url: String, stop_timeout: std::time::Duration) -> supervisor::Supervisor {" },
+  { function = "start", line = 246, code = "stop_timeout," },
+  { function = "stopped", line = 316, code = "let _ = stop.wait_for(|stop| *stop).await;" },
+  { function = "serve_all", line = 441, code = "tokio::time::sleep(drain).await;" },
 ]
 
 [[source]]
