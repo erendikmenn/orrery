@@ -44,7 +44,7 @@ export type TracesSearch = FilterFields & {
 };
 
 /** A hand-written `?q=48213` reaches here as a number, and it is still text. */
-function text(value: unknown): string | undefined {
+export function text(value: unknown): string | undefined {
   if (typeof value === "number") {
     return String(value);
   }

@@ -55,6 +55,8 @@ const descriptionField = () =>
   screen.getByRole("textbox", { name: "Description" }) as HTMLInputElement;
 const button = (name: string) => screen.getByRole("button", { name });
 const newProject = () => button("New project");
+const searchBox = () =>
+  screen.getByRole("searchbox", { name: "Search projects" }) as HTMLInputElement;
 const type = (input: HTMLInputElement, value: string) =>
   fireEvent.change(input, { target: { value } });
 
@@ -231,6 +233,30 @@ describe("search", () => {
     expect(
       (screen.getByRole("searchbox", { name: "Search projects" }) as HTMLInputElement).value,
     ).toBe("support");
+  });
+
+  it("reads a hand-written number in the URL as the text it is", async () => {
+    const { api } = renderApp(
+      `${PROJECTS}?q=123`,
+      routes(() => page([project(PROJECT_ID, "bot 123")])),
+    );
+
+    await table();
+
+    expect(searchBox().value).toBe("123");
+    expect(listReads(api)[0]?.query.get("name_contains")).toBe("123");
+  });
+
+  it.each(["true", "[1]", '{"a":1}'])("drops a hand-written ?q=%s", async (q) => {
+    const { api } = renderApp(
+      `${PROJECTS}?q=${encodeURIComponent(q)}`,
+      routes(() => page([project()])),
+    );
+
+    await table();
+
+    expect(searchBox().value).toBe("");
+    expect(listReads(api)[0]?.query.get("name_contains")).toBeNull();
   });
 
   it("keeps the rows on screen while a new search is on its way", async () => {

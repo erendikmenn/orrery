@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
+import { text } from "../traces/search.ts";
 import { projectKey } from "../traces/use-runs.ts";
 
 export type Project = components["schemas"]["Project"];
@@ -12,8 +13,9 @@ const PAGE_SIZE = 50;
 
 export type ProjectsSearch = { q?: string };
 
+/** The router keeps a raw param the validator leaves out, so a dropped `q` is set to undefined. */
 export function parseProjectsSearch(search: Record<string, unknown>): ProjectsSearch {
-  return typeof search.q === "string" && search.q !== "" ? { q: search.q } : {};
+  return { q: text(search.q) };
 }
 
 export function useProjects(workspaceId: string, q: string | undefined) {
