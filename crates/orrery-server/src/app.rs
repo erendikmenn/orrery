@@ -57,6 +57,7 @@ fn loop_config(config: &Config) -> LoopConfig {
         job_retention: config.job_retention,
         job_compaction_enabled: config.job_compaction_enabled,
         archive_scrub_after: config.archive_scrub_after,
+        archive_body_limits: config.ingest.body,
         ..LoopConfig::default()
     }
 }
@@ -157,7 +158,7 @@ impl App {
                 meta: meta.clone(),
                 blob: state.blob().clone(),
             };
-            Loops::start(state.queue(), stores, loop_config(config))
+            Loops::start(state.queue(), stores, &loop_config(config))
         });
         Ok(Self {
             state,

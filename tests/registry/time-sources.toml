@@ -1108,8 +1108,8 @@ criterion_ids = ["OPS-012", "WRK-013"]
 controls = "Allocate supervised-worker grace from server shutdown budget."
 test_control = "AppConfig.shutdown_timeout input; supervisor settings receive the derived duration."
 sites = [
-  { function = "start", line = 127, code = "max_start_age: config.ingest.max_start_age," },
-  { function = "start", line = 128, code = "max_start_ahead: config.ingest.max_start_ahead," },
+  { function = "start", line = 128, code = "max_start_age: config.ingest.max_start_age," },
+  { function = "start", line = 129, code = "max_start_ahead: config.ingest.max_start_ahead," },
 ]
 
 [[source]]
@@ -1120,15 +1120,15 @@ controls = "Reaper5s, queue-depth15s, orphan sweep hourly with24h grace, job com
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Internal LoopConfig exposes intervals/grace, the compaction interval and retention; sweep accepts explicit cutoff. Tests call sweep and compact directly or shorten ticks; no public clock override."
 sites = [
   { function = "<module>", line = 54, code = "const COMPACTION_BUDGET: Duration = Duration::from_secs(30 * 60);" },
-  { function = "default", line = 86, code = "reap_interval: Duration::from_secs(5)," },
-  { function = "default", line = 87, code = "depth_interval: Duration::from_secs(15)," },
-  { function = "default", line = 88, code = "sweep_interval: Duration::from_secs(3_600)," },
-  { function = "default", line = 89, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
-  { function = "default", line = 91, code = "compaction_interval: Duration::from_secs(3_600)," },
-  { function = "start", line = 172, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
-  { function = "every", line = 296, code = "let mut timer = tokio::time::interval(interval);" },
-  { function = "every", line = 300, code = "_ = stop.wait_for(|stop| *stop) => false," },
-  { function = "every", line = 307, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "default", line = 88, code = "reap_interval: Duration::from_secs(5)," },
+  { function = "default", line = 89, code = "depth_interval: Duration::from_secs(15)," },
+  { function = "default", line = 90, code = "sweep_interval: Duration::from_secs(3_600)," },
+  { function = "default", line = 91, code = "orphan_grace: Duration::from_secs(24 * 3_600)," },
+  { function = "default", line = 93, code = "compaction_interval: Duration::from_secs(3_600)," },
+  { function = "start", line = 176, code = "sweep(&stores, Timestamp::now().saturating_add_micros(-micros)).await;" },
+  { function = "every", line = 302, code = "let mut timer = tokio::time::interval(interval);" },
+  { function = "every", line = 306, code = "_ = stop.wait_for(|stop| *stop) => false," },
+  { function = "every", line = 313, code = "_ = stop.wait_for(|stop| *stop) => false," },
 ]
 
 [[source]]

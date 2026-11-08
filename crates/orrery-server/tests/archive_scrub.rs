@@ -21,6 +21,7 @@ use orrery_blob::{
 };
 use orrery_core::ids::{RunId, TraceId, WorkspaceScope};
 use orrery_core::time::Timestamp;
+use orrery_ingest::body::BodyLimits;
 use orrery_ingest::otlp::OtlpFormat;
 use orrery_ingest::testing::otlp::{
     attributes, encode, request, run_id, span, span_id, trace, trace_id,
@@ -194,17 +195,27 @@ async fn the_scrub_removes_a_redacted_value_after_its_delay_only() {
     assert!(in_bytes(&s.records().await[0].body, CANARY));
 
     // Inside the delay nothing changes.
-    let report = scrub_archive(&s.pg.meta, &s.blob, Duration::from_secs(7 * 86400))
-        .await
-        .unwrap();
+    let report = scrub_archive(
+        &s.pg.meta,
+        &s.blob,
+        Duration::from_secs(7 * 86400),
+        BodyLimits::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.rewritten, 0, "{report:?}");
     assert!(in_bytes(&s.records().await[0].body, CANARY));
 
     // Past it, the value is gone from the archive and the key stays listed.
     s.age_archive(10).await;
-    let report = scrub_archive(&s.pg.meta, &s.blob, Duration::from_secs(7 * 86400))
-        .await
-        .unwrap();
+    let report = scrub_archive(
+        &s.pg.meta,
+        &s.blob,
+        Duration::from_secs(7 * 86400),
+        BodyLimits::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!((report.rewritten, report.failed), (1, 0), "{report:?}");
     let records = s.records().await;
     assert_eq!(records.len(), 1);
@@ -221,9 +232,14 @@ async fn the_scrub_removes_a_redacted_value_after_its_delay_only() {
     assert_eq!(s.attributes_of(run).await, before);
 
     // A second pass finds nothing left to do.
-    let again = scrub_archive(&s.pg.meta, &s.blob, Duration::from_secs(86400))
-        .await
-        .unwrap();
+    let again = scrub_archive(
+        &s.pg.meta,
+        &s.blob,
+        Duration::from_secs(86400),
+        BodyLimits::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(again.rewritten, 0, "{again:?}");
     s.drop().await;
 }
@@ -267,7 +283,9 @@ async fn a_tombstone_rewrite_inside_the_delay_still_scrubs_the_key_later() {
         .await
         .unwrap();
     let delay = Duration::from_secs(7 * 86400);
-    scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    scrub_archive(&s.pg.meta, &s.blob, delay, BodyLimits::default())
+        .await
+        .unwrap();
     let records = s.records().await;
     assert_eq!(records[0].envelope.scrubbed_ops, vec![0]);
     assert!(!records[0].envelope.scrubbed, "the keys are still to do");
@@ -277,12 +295,50 @@ async fn a_tombstone_rewrite_inside_the_delay_still_scrubs_the_key_later() {
     );
 
     s.age_archive(10).await;
-    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay, BodyLimits::default())
+        .await
+        .unwrap();
     assert_eq!((report.rewritten, report.failed), (1, 0), "{report:?}");
     let records = s.records().await;
     assert!(records[0].envelope.scrubbed);
     assert!(!in_bytes(&records[0].body, CANARY));
     let _ = run_id(kept, kept_span);
+    s.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn the_scrub_decodes_records_within_the_configured_limits() {
+    let s = stack().await;
+    let at = Timestamp::now().saturating_add_micros(-1_000_000);
+    s.send(vec![span(
+        trace_id(),
+        span_id(),
+        None,
+        "x",
+        at,
+        Some(at),
+        attributes(&[("user.email", json!(CANARY))]),
+    )])
+    .await;
+    s.archive.shutdown().await;
+    s.age_archive(10).await;
+    let delay = Duration::from_secs(7 * 86400);
+    let tight = BodyLimits {
+        max_body_bytes: 8,
+        max_decoded_bytes: 8,
+        ..BodyLimits::default()
+    };
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay, tight)
+        .await
+        .unwrap();
+    assert_eq!((report.rewritten, report.failed), (0, 1), "{report:?}");
+    assert!(in_bytes(&s.records().await[0].body, CANARY));
+    // The hour stays due; under the real limits the same record goes.
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay, BodyLimits::default())
+        .await
+        .unwrap();
+    assert_eq!((report.rewritten, report.failed), (1, 0), "{report:?}");
     s.drop().await;
 }
 
@@ -311,12 +367,16 @@ async fn only_one_scrub_pass_runs_at_a_time() {
             .await
             .unwrap()
             .expect("the lock is free");
-    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay, BodyLimits::default())
+        .await
+        .unwrap();
     assert_eq!(report, orrery_server::scrub::ScrubReport::default());
     assert!(in_bytes(&s.records().await[0].body, CANARY));
 
     held.release().await;
-    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay, BodyLimits::default())
+        .await
+        .unwrap();
     assert_eq!(report.rewritten, 1, "{report:?}");
     s.drop().await;
 }
@@ -368,7 +428,9 @@ async fn a_bad_segment_is_retried_and_stops_no_other_workspace() {
     std::fs::write(&corrupt_path, b"not a zstd stream").unwrap();
 
     let delay = Duration::from_secs(7 * 86400);
-    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay, BodyLimits::default())
+        .await
+        .unwrap();
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(report.workspaces_failed, 0, "{report:?}");
     let second = mine.max(theirs);
@@ -400,7 +462,9 @@ async fn a_bad_segment_is_retried_and_stops_no_other_workspace() {
         .replace_archive_segment(&corrupt_key, &back)
         .await
         .unwrap();
-    let again = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    let again = scrub_archive(&s.pg.meta, &s.blob, delay, BodyLimits::default())
+        .await
+        .unwrap();
     assert_eq!(again.failed, 0, "{again:?}");
     let body = s.blob.read_archive_segment(&corrupt_key).await.unwrap();
     assert!(
@@ -471,9 +535,14 @@ async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
         .await
         .unwrap();
 
-    let report = scrub_archive(&s.pg.meta, &s.blob, Duration::from_secs(7 * 86400))
-        .await
-        .unwrap();
+    let report = scrub_archive(
+        &s.pg.meta,
+        &s.blob,
+        Duration::from_secs(7 * 86400),
+        BodyLimits::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!((report.rewritten, report.removed), (1, 1), "{report:?}");
     let records = s.records().await;
     assert_eq!(records.len(), 1, "the wholly covered record is gone");
@@ -514,9 +583,14 @@ async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
             .is_some()
     );
     // The pass marked the tombstone done: a second pass does nothing.
-    let again = scrub_archive(&s.pg.meta, &s.blob, Duration::from_secs(7 * 86400))
-        .await
-        .unwrap();
+    let again = scrub_archive(
+        &s.pg.meta,
+        &s.blob,
+        Duration::from_secs(7 * 86400),
+        BodyLimits::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!((again.rewritten, again.removed), (0, 0), "{again:?}");
     let _ = trace(doomed);
     replay.shutdown().await;
@@ -571,9 +645,14 @@ async fn langsmith_records_lose_their_tombstoned_operations_and_keep_positions()
         )
         .await
         .unwrap();
-    let report = scrub_archive(&s.pg.meta, &s.blob, Duration::from_secs(7 * 86400))
-        .await
-        .unwrap();
+    let report = scrub_archive(
+        &s.pg.meta,
+        &s.blob,
+        Duration::from_secs(7 * 86400),
+        BodyLimits::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!((report.rewritten, report.failed), (1, 0), "{report:?}");
     let records = s.records().await;
     assert_eq!(records[0].envelope.scrubbed_ops, vec![0]);

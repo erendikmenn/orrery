@@ -76,6 +76,8 @@ pub(crate) struct LoopConfig {
     pub job_compaction_enabled: bool,
     /// When a record's redacted values are scrubbed from the archive.
     pub archive_scrub_after: Duration,
+    /// The limits archived bodies were accepted under.
+    pub archive_body_limits: orrery_ingest::body::BodyLimits,
     /// The rule scheduler's tuning.
     pub scheduler: orrery_eval::SchedulerConfig,
 }
@@ -92,6 +94,7 @@ impl Default for LoopConfig {
             job_retention: Duration::from_secs(30 * 86400),
             job_compaction_enabled: false,
             archive_scrub_after: Duration::from_secs(7 * 86400),
+            archive_body_limits: orrery_ingest::body::BodyLimits::default(),
         }
     }
 }
@@ -115,7 +118,8 @@ pub(crate) struct Loops {
 
 impl Loops {
     /// Starts the loops over `queue` and `stores`.
-    pub(crate) fn start(queue: &JobQueue, stores: Stores, config: LoopConfig) -> Self {
+    pub(crate) fn start(queue: &JobQueue, stores: Stores, config: &LoopConfig) -> Self {
+        let config = *config;
         tracing::info!(
             retention_days = config.job_retention.as_secs_f64() / 86_400.0,
             compaction_enabled = config.job_compaction_enabled,
@@ -178,6 +182,7 @@ impl Loops {
         let scrubber = scrub_loop(
             &stores_deletion,
             config.archive_scrub_after,
+            config.archive_body_limits,
             stopped.clone(),
         );
         let reaper = {
@@ -272,13 +277,14 @@ fn reconcile_loop(
 fn scrub_loop(
     stores: &Stores,
     after: Duration,
+    limits: orrery_ingest::body::BodyLimits,
     stopped: watch::Receiver<bool>,
 ) -> impl std::future::Future<Output = ()> + Send + 'static {
     let stores = stores.clone();
     every(crate::scrub::SCRUB_INTERVAL, stopped, move || {
         let stores = stores.clone();
         async move {
-            match crate::scrub::scrub_archive(&stores.meta, &stores.blob, after).await {
+            match crate::scrub::scrub_archive(&stores.meta, &stores.blob, after, limits).await {
                 Ok(report) => tracing::info!(?report, "archive scrub finished"),
                 Err(err) => tracing::warn!(error = %err, "the archive scrub failed"),
             }
@@ -599,7 +605,7 @@ mod tests {
         let loops = Loops::start(
             &queue,
             stores(&ch, &db),
-            LoopConfig {
+            &LoopConfig {
                 reap_interval: Duration::from_millis(50),
                 depth_interval: Duration::from_millis(50),
                 ..LoopConfig::default()
@@ -686,7 +692,7 @@ mod tests {
 
         // The loops' first tick compacts at once, a later tick what
         // finished since, and the stop stays prompt.
-        let loops = Loops::start(&queue, stores(&ch, &db), config);
+        let loops = Loops::start(&queue, stores(&ch, &db), &config);
         let deadline = Instant::now() + Duration::from_secs(10);
         while queue.get(&scope, first).await.unwrap().is_some() {
             assert!(Instant::now() < deadline, "the first tick did not compact");

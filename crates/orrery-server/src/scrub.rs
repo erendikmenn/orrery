@@ -203,8 +203,9 @@ pub async fn scrub_archive(
     meta: &MetaStore,
     blob: &BlobStore,
     after: Duration,
+    limits: BodyLimits,
 ) -> anyhow::Result<ScrubReport> {
-    let scrubber = Scrubber::new(BodyLimits::default(), 2 * 1024 * 1024 * 1024);
+    let scrubber = Scrubber::new(limits, 2 * 1024 * 1024 * 1024);
     let micros = i64::try_from(after.as_micros()).unwrap_or(i64::MAX);
     let cutoff = Timestamp::now().saturating_add_micros(-micros);
     let mut report = ScrubReport::default();
