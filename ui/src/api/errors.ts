@@ -51,6 +51,9 @@ function parseBody(text: string): ErrorBody["error"] | null {
   }
 }
 
+export const isNotFound = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 404;
+
 /** Not every failure has an `Error` body: a proxy in front of orrery may answer. */
 export async function apiErrorFrom(response: Response): Promise<ApiError> {
   const body = parseBody(await response.text().catch(() => ""));

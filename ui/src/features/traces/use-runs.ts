@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
+import { isNotFound } from "../../api/errors.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import type { TimeWindow } from "../../design/time-range.tsx";
@@ -12,6 +13,9 @@ type RunPage = components["schemas"]["RunPage"];
 type PageParam = { cursor: string | null; window: TimeWindow | null };
 /** `readAt` travels with the rows, so rows kept on screen keep the time they were read. */
 type WindowedPage = RunPage & { window: TimeWindow; readAt: number };
+
+export const projectKey = (workspaceId: string, projectId: string) =>
+  workspaceKey(workspaceId, "project", projectId);
 
 const PAGE_SIZE = 50;
 const POLL_MS = 5000;
@@ -85,7 +89,8 @@ export function useRuns(workspaceId: string, projectId: string, search: TracesSe
     refetchOnMount: onlyOnePage,
     refetchOnReconnect: onlyOnePage,
     refetchInterval: (query) =>
-      nextPageFailed(query.state)
+      nextPageFailed(query.state) ||
+      isNotFound(queryClient.getQueryState(projectKey(workspaceId, projectId))?.error)
         ? false
         : pollInterval(query.state.data?.pages.length ?? 0, search),
   });

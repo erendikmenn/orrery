@@ -444,7 +444,7 @@ out any `Retry-After`.
 
 | What | Every | While |
 | --- | --- | --- |
-| Traces, first page | 5 s | Only the first page is loaded and the range ends at now |
+| Traces, first page | 5 s | Only the first page is loaded, the range ends at now and the project read has not answered 404 |
 | Trace tree | 3 s, or 15 s above 5,000 runs | A real run of the trace has no `end_time` |
 | Selected step | 3 s | That step is `pending` |
 | Thread detail | 5 s | The latest turn is `pending` |

@@ -371,6 +371,21 @@ describe("a project that does not exist", () => {
     beforeEach(() => useTheClock());
     afterEach(() => vi.useRealTimers());
 
+    it("stops asking for the list", async () => {
+      const { api } = renderApp(
+        TRACES,
+        routes(() => page([]), missing),
+      );
+      await screen.findByText("Not found in this workspace");
+      const reads = queries(api).length;
+
+      await pollTick();
+      await pollTick();
+      await pollTick();
+
+      expect(queries(api)).toHaveLength(reads);
+    });
+
     it("keeps saying so when a later read of the list fails", async () => {
       let failing = false;
       const { api } = renderApp(

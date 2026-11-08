@@ -11,8 +11,7 @@ import {
 } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
-import { ApiError } from "../../api/errors.ts";
-import { workspaceKey } from "../../api/query-client.ts";
+import { ApiError, isNotFound } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
 import { DataTable, type DataColumn, ROW_LINK } from "../../design/data-table.tsx";
 import { formatCost, formatDuration, formatTokens } from "../../design/format.ts";
@@ -33,7 +32,7 @@ import {
   withoutFilters,
 } from "./search.ts";
 import { type TraceRow, rowHasAttention } from "./trace-row.ts";
-import { useRuns } from "./use-runs.ts";
+import { projectKey, useRuns } from "./use-runs.ts";
 
 const GRID = "minmax(180px, 2fr) 90px 100px 90px 80px 80px";
 const MIN_WIDTH = 640;
@@ -171,7 +170,7 @@ function SendTraces({ projectName }: { projectName: string }) {
 
 function useProject(workspaceId: string, projectId: string, enabled: boolean) {
   return useQuery({
-    queryKey: workspaceKey(workspaceId, "project", projectId),
+    queryKey: projectKey(workspaceId, projectId),
     queryFn: ({ signal }) =>
       inWorkspace(workspaceId).get("/projects/{project_id}", {
         path: { project_id: projectId },
@@ -180,8 +179,6 @@ function useProject(workspaceId: string, projectId: string, enabled: boolean) {
     enabled,
   });
 }
-
-const isNotFound = (error: unknown): boolean => error instanceof ApiError && error.status === 404;
 
 function NothingHere({
   search,
