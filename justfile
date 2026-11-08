@@ -74,9 +74,10 @@ release:
 check:
     scripts/check.sh
 
-# Scan the source tree and full Git history with the pinned gitleaks CLI
+# Scan the source tree and full Git history with the pinned gitleaks CLI, then this machine's real run ids
 secrets:
     uv run --directory python --locked python tools/check_secrets.py
+    uv run --directory python --locked orrery-reality leak-scan
 
 # Gate Rust bans and OSV lockfile vulnerabilities; report pnpm advisories
 audit:
@@ -89,6 +90,10 @@ robustness *args:
 # Run a timed framework lab block with its observers (needs deploy/.env for orrery-w6; args go to the runner)
 lab *args:
     scripts/lab.sh {{ args }}
+
+# Run real Claude and Codex CLI traffic through an isolated stack (args go to orrery-reality; default is the pilot)
+reality *args:
+    scripts/reality.sh {{ args }}
 
 # Start the UI dev server
 ui-dev:

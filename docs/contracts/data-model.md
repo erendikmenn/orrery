@@ -391,11 +391,15 @@ last-writer-wins). The merge key is compared lexicographically:
   as an absent key.
 - **Explicit empty values do overwrite:** `tags: []`, `extra.metadata: {}`,
   `name: ""` are values (tested). Arrays and maps therefore carry a
-  `*_set` flag instead of using emptiness as "absent".
+  `*_set` flag instead of using emptiness as "absent". The one exception is
+  a LangSmith patch whose whole `extra` is empty, which provides nothing
+  ([langsmith-compat 4.2](langsmith-compat.md#42-the-run-operation-wire-fields)).
 - **Objects and arrays are whole values.** `extra`, `outputs`, `tags`,
-  `events` and the `metadata` map are replaced, never deep-merged (the SDKs
-  send full values on every patch). The `metadata` map and `extra` come from
-  the same event field and so always agree.
+  `events` and the `metadata` map are replaced, never deep-merged: a client
+  that changes one resends it whole, as `RunTree` does and as the SDKs' own
+  post-and-patch combining assumes. The `metadata` map and `extra` come from
+  the same event field and so always agree: an `extra` without a `metadata`
+  key provides an empty map.
 - **A payload and its blob pointer move together:** `inputs` and
   `inputs_ref` are chosen by the same condition (`inputs` provided), so a
   later inline value also clears an older pointer (tested).
@@ -555,7 +559,30 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
   in latency/billing observations. The real parent replaces the placeholder.
   LangSmith-compatible reads never return it, `name` or
   `run_type` as `null` ([langsmith-compat.md 9](langsmith-compat.md#9-reading-runs-p1)).
-- Sibling order everywhere: `(start_time, run_id)`.
+- Run order everywhere: `(start_time, run_id)`, for the siblings of a trace
+  and for every tie of a read that orders runs. `run_id` compares as its 16
+  bytes in RFC 9562 order, the order of the canonical string and of `RunId`.
+  ClickHouse compares a `UUID` by its 64-bit halves, the second half first,
+  so its SQL compares `UUIDToNum(run_id)` wherever an order is decided
+  (`ORDER BY`, a tuple comparison, `argMin`); another engine must compare
+  bytes. Runs that tie are real: an agent's model call and the tool it asked
+  for can start in one microsecond.
+- That order decides the runs queries and their pages under every sort, the
+  trace tree and which runs a capped trace keeps (and, by trace id, which
+  traces a capped lookup of several keeps), a thread's turns and which are its
+  first and last, the runs of a comparison and which of them its cap keeps,
+  which runs the subtree rollups of a huge trace read, and the ties of
+  changed runs after their receive time (tested in
+  `crates/orrery-storage/tests/run_order.rs`).
+- A cursor is a place in one order, so a walk ends in the order it began in.
+  Cursors of the kinds `runs1` and `turns1` were issued in ClickHouse's own
+  order, and are honored in it to the end of their walk: a backfill keeps its
+  cursor in Postgres across a restart. New walks use `runs2` and `turns2`. A
+  rule's cursors hold no kind, and Postgres cannot tell which of them stopped
+  in a ClickHouse tie: migration 0025 moved every rule cursor that names a run
+  to the nil id. A cursor in a tie scans that tie again, one whose receive and
+  start time no other run shares scans only its own run again, and job
+  idempotency keys keep either from enqueuing a run twice (tested).
 
 ## 7. Threads
 
@@ -705,7 +732,12 @@ original request body bytes are never replaced. Acknowledgement requires both.
 `mapping_rules` is the version of the rules of the record's protocol
 family (LangSmith and OTLP each count their own versions from 1). Version 2
 preserves payload number tokens; version 1 replay retains its original numeric
-conversion and overflow rejection. Raw archive bytes are never rewritten.
+conversion and overflow rejection. LangSmith version 5 treats an empty
+`extra` on a patch as not provided ([5.3](#53-the-rule)). Replay keeps each
+record's version, so a run stored under LangSmith version 4 keeps what its `{}`
+patch wiped; restoring it means replaying into fresh tables under version 5,
+which needs a replay mode that does not exist yet. Raw archive bytes are never
+rewritten.
 An OTLP
 record's `seq` block counts the spans its body decoded to; spans rejected
 while decoding (OTLP/JSON spans with a field of the wrong type) take no
@@ -855,7 +887,7 @@ boundary checks are engine conformance, not an independent matching oracle.
     modeled: the row's price applies to every token.
   - Without a matching row the costs stay NULL: unknown, never 0. The
     event that provides the token counts must also provide the model and
-    run type: both SDKs repeat `run_type` and `extra` (with
+    run type: both SDKs repeat `run_type` and a non-empty `extra` (with
     `ls_model_name`, `ls_provider`) in their end patch, and an OTLP span
     is one event; a run whose usage arrives in an event without them is
     not priced.

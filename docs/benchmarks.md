@@ -505,6 +505,41 @@ queries (stats 276 and 242 ms p50); the second is shown.
   an in-ClickHouse replay from `run_events`), are the next steps; both
   change the physical schema beyond an added column.
 
+## Run order
+
+Runs that tie sort by the bytes of their ids since the fix of RL-013
+([data model 6](contracts/data-model.md#6-dotted_order)): `UUIDToNum(run_id)`
+in the `ORDER BY`, cursor and `argMin` of those reads, not `run_id`. Those
+reads sort merged rows either way, and a page is still bounded by `start_time`
+through the primary key, so the key should cost next to nothing.
+
+### Results (2026-11-07)
+
+A 16-core arm64 AWS server shared with two other stacks and their builds:
+load average 11 to 25 throughout, so absolute numbers run about four times
+those above. Latencies of the query benchmark moved by up to 3 times between
+runs of one binary on queries this change does not touch (project stats:
+2,860, 2,767, 1,016 and 2,953 ms), so its before and after say nothing here.
+Measured instead on one database of the query benchmark's workload (500,000
+runs), the old and new SQL of each read interleaved 30 times, durations and
+rows from `system.query_log`:
+
+| Read | Old p50 ms | New p50 ms | Change | Rows read, both | Old MiB | New MiB |
+| --- | --- | --- | --- | --- | --- | --- |
+| Runs list, first page | 72.5 | 73.0 | +0.7 % | 86,816 | 20.7 | 20.7 |
+| Runs list, cursor page | 68.0 | 69.0 | +1.5 % | 78,994 | 20.3 | 20.3 |
+| Runs list by name | 140.0 | 130.0 | -7.1 % | 500,000 | 367.7 | 361.4 |
+| Threads, first and last turn | 86.5 | 87.0 | +0.6 % | 80,871 | 41.3 | 41.5 |
+| Trace tree | 24.0 | 18.0 | -25.0 % | 5,336 | 2.1 | 2.0 |
+| Changed runs, a page of 500 | 282.5 | 259.0 | -8.3 % | 1,000,000 | 150.6 | 150.7 |
+
+The same rows are read and the same memory is used, and no read got slower
+beyond the spread of its own samples. A comparison of the experiments
+benchmark, its `groupArraySorted` sorting by the key, went from 469.5 to
+298.6 ms at p50 in a single before and after: the load, not an improvement. A
+lookup of a trace of 50,000 runs took 215 ms in the old order and 210 ms in
+the new one in ClickHouse (p50 of 8 and 14 reads, 83 and 86 MiB).
+
 ## Cost computation at ingest
 
 ### How to run

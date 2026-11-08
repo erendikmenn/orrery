@@ -11,8 +11,9 @@ Both tools are MIT licensed:
 [zizmor](https://github.com/zizmorcore/zizmor/blob/v1.31.1/LICENSE).
 `python/tools/security_tools.json` records release URLs, archive members and
 SHA-256 digests from the upstream GitHub release metadata (reviewed 2026-10-29).
-Only macOS arm64 and Linux x86_64 have reviewed downloads, matching this machine
-and CI; unsupported platforms fail explicitly.
+Only macOS arm64, Linux x86_64 and Linux arm64 have reviewed downloads, matching
+the development machines and CI; the Linux arm64 pins came with `5ba61bf`
+(reviewed 2026-11-06). Unsupported platforms fail explicitly.
 
 Downloads and executables stay in ignored `target/security-tools/`. Every use
 checks the archive checksum and verifies the cached executable against the
@@ -111,8 +112,8 @@ an additional registry report. No audit command runs automatic fixes.
 `just audit` and the audit step of `just lint` run Google's external
 [OSV-Scanner 2.7.0](https://github.com/google/osv-scanner/releases/tag/v2.7.0),
 whose [Apache-2.0 license](https://github.com/google/osv-scanner/blob/v2.7.0/LICENSE)
-was verified at that tag. The committed binary SHA-256 pins for macOS arm64 and
-Linux x86_64 match both GitHub release metadata and the release's
+was verified at that tag. The committed binary SHA-256 pins for macOS arm64, Linux
+x86_64 and Linux arm64 match both GitHub release metadata and the release's
 `osv-scanner_SHA256SUMS`. The same downloader used for gitleaks verifies the
 binary on every use. Only one executable copy is cached, avoiding an extra
 53 MiB download copy. It is not a Python, Rust or Node project dependency.

@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::read_rows::parse_status;
 use super::runs::{IDENTITY_ORDER, unique};
+use super::sql::{RUN_ID_KEY, TRACE_ID_KEY};
 use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::{MAX_TRACE_LOOKUP, MAX_TRACE_RUNS};
@@ -87,7 +88,7 @@ impl ClickHouseStorage {
                  FROM (SELECT *, count() OVER (PARTITION BY run_id) > 1 AS identity_conflict \
                    FROM trace_runs(workspace_id = {{ws:UUID}}, trace_id = {{trace:UUID}}) \
                    ORDER BY {IDENTITY_ORDER} LIMIT 1 BY run_id) \
-                 ORDER BY start_time, run_id \
+                 ORDER BY start_time, {RUN_ID_KEY} \
                  LIMIT {{limit:UInt64}}"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())
@@ -168,7 +169,7 @@ impl ClickHouseStorage {
                  FROM (SELECT *, count() OVER (PARTITION BY trace_id, run_id) > 1 AS identity_conflict \
                    FROM traces_runs(workspace_id = {{ws:UUID}}, trace_ids = {{traces:Array(UUID)}}) \
                    ORDER BY {IDENTITY_ORDER} LIMIT 1 BY trace_id, run_id) \
-                 ORDER BY trace_id, start_time, run_id \
+                 ORDER BY {TRACE_ID_KEY}, start_time, {RUN_ID_KEY} \
                  LIMIT {{limit:UInt64}}"
             ))
             .param("ws", scope.workspace_id().as_uuid().to_string())

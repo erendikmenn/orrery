@@ -11,14 +11,18 @@ use orrery_core::usage::Usd;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::cursor::{IdOrder, RunCursors};
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
 use super::rollup::{rolled_cte, roots_cte};
-use super::sql::{Params, SearchScope, Value, compile_filter, search_runs};
-use super::{ClickHouseStorage, classify, cursor};
+use super::sql::{Params, RUN_ID_KEY, SearchScope, Value, compile_filter, search_runs};
+use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::RunLocation;
 
-const CURSOR_KIND: &str = "runs1";
+const CURSORS: RunCursors = RunCursors {
+    bytes: "runs2",
+    halves: "runs1",
+};
 
 /// The position after the last run of a page.
 #[derive(Serialize, Deserialize)]
@@ -99,22 +103,28 @@ fn sort_placeholder(
 
 /// `ORDER BY` of a sort: runs without a sort value last, ties by start
 /// time and id in the same direction.
-fn order_by(sort: RunSort) -> String {
+fn order_by(sort: RunSort, ids: IdOrder) -> String {
     let dir = match sort.direction {
         SortDirection::Asc => "ASC",
         SortDirection::Desc => "DESC",
     };
+    let id = ids.column();
     match sort.field {
-        SortField::StartTime => format!("start_time {dir}, run_id {dir}"),
+        SortField::StartTime => format!("start_time {dir}, {id} {dir}"),
         field => {
             let column = sort_column(field);
-            format!("isNull({column}) ASC, {column} {dir}, start_time {dir}, run_id {dir}")
+            format!("isNull({column}) ASC, {column} {dir}, start_time {dir}, {id} {dir}")
         }
     }
 }
 
 /// The condition selecting runs after `position` in `sort` order.
-fn after(params: &mut Params, sort: RunSort, position: &Position) -> Result<String, StorageError> {
+fn after(
+    params: &mut Params,
+    sort: RunSort,
+    ids: IdOrder,
+    position: &Position,
+) -> Result<String, StorageError> {
     if position.field != sort.field || position.direction != sort.direction {
         return Err(StorageError::InvalidCursor);
     }
@@ -124,7 +134,11 @@ fn after(params: &mut Params, sort: RunSort, position: &Position) -> Result<Stri
     };
     let start = params.time(Timestamp::from_micros(position.start_time));
     let run = params.bind("UUID", Value::Text(position.run_id.to_string()));
-    let tie = format!("(start_time, run_id) {cmp} ({start}, {run})");
+    let tie = format!(
+        "(start_time, {id}) {cmp} ({start}, {run})",
+        id = ids.column(),
+        run = ids.value(&run)
+    );
     if sort.field == SortField::StartTime {
         // The plain bound reaches the primary key through the merge; the
         // tuple comparison alone would be evaluated after it.
@@ -315,12 +329,14 @@ impl ClickHouseStorage {
         if let Some(text) = &query.search {
             conditions.push(search_runs(&mut params, &search_scope, text));
         }
+        let mut ids = IdOrder::Bytes;
         if let Some(cursor) = &query.cursor {
-            let position: Position = cursor::decode(CURSOR_KIND, cursor)?;
-            conditions.push(after(&mut params, query.sort, &position)?);
+            let (position, order): (Position, _) = CURSORS.decode(cursor)?;
+            ids = order;
+            conditions.push(after(&mut params, query.sort, ids, &position)?);
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit) + 1));
-        let order = order_by(query.sort);
+        let order = order_by(query.sort, ids);
         let mut items = if needs_rollups(query) {
             self.rolled_page(
                 scope,
@@ -365,8 +381,8 @@ impl ClickHouseStorage {
         let next_cursor = if items.len() > limit {
             items.truncate(limit);
             items.last().map(|last| {
-                cursor::encode(
-                    CURSOR_KIND,
+                CURSORS.encode(
+                    ids,
                     &Position {
                         field: query.sort.field,
                         direction: query.sort.direction,
@@ -419,14 +435,15 @@ impl ClickHouseStorage {
             let start = params.time(after.start_time);
             let run = params.bind("UUID", Value::Text(after.run_id.to_string()));
             conditions.push(format!(
-                "(last_received_at, start_time, run_id) > ({received}, {start}, {run})"
+                "(last_received_at, start_time, {RUN_ID_KEY}) > \
+                 ({received}, {start}, UUIDToNum({run}))"
             ));
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit)));
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM runs_changed_in(workspace_id = {{ws:UUID}}, \
                project_ids = {{projects:Array(UUID)}}, since = {{since:DateTime64(6, 'UTC')}}) \
-             WHERE {} ORDER BY last_received_at, start_time, run_id LIMIT {limit}",
+             WHERE {} ORDER BY last_received_at, start_time, {RUN_ID_KEY} LIMIT {limit}",
             conditions.join(" AND "),
         );
         let projects: Vec<String> = query.project_ids.iter().map(ToString::to_string).collect();
@@ -453,10 +470,39 @@ mod tests {
             direction: SortDirection::Asc,
         };
         assert_eq!(
-            order_by(sort),
-            "isNull(latency_ms) ASC, latency_ms ASC, start_time ASC, run_id ASC"
+            order_by(sort, IdOrder::Bytes),
+            "isNull(latency_ms) ASC, latency_ms ASC, start_time ASC, UUIDToNum(run_id) ASC"
         );
-        assert_eq!(order_by(RunSort::default()), "start_time DESC, run_id DESC");
+        assert_eq!(
+            order_by(RunSort::default(), IdOrder::Bytes),
+            "start_time DESC, UUIDToNum(run_id) DESC"
+        );
+        assert_eq!(
+            order_by(RunSort::default(), IdOrder::Halves),
+            "start_time DESC, run_id DESC"
+        );
+    }
+
+    #[test]
+    fn a_position_compares_as_its_walk_is_ordered() {
+        let position = Position {
+            field: SortField::StartTime,
+            direction: SortDirection::Desc,
+            value: serde_json::Value::Null,
+            start_time: 0,
+            run_id: Uuid::nil(),
+        };
+        let mut params = Params::default();
+        let bytes = after(&mut params, RunSort::default(), IdOrder::Bytes, &position).unwrap();
+        assert!(
+            bytes.contains("(start_time, UUIDToNum(run_id)) < ")
+                && bytes.contains(", UUIDToNum({p1:UUID}))"),
+            "{bytes}"
+        );
+        let mut params = Params::default();
+        let halves = after(&mut params, RunSort::default(), IdOrder::Halves, &position).unwrap();
+        assert!(halves.contains("(start_time, run_id) < "), "{halves}");
+        assert!(!halves.contains("UUIDToNum"), "{halves}");
     }
 
     #[test]
@@ -470,20 +516,20 @@ mod tests {
         };
         let mut params = Params::default();
         assert!(matches!(
-            after(&mut params, RunSort::default(), &position),
+            after(&mut params, RunSort::default(), IdOrder::Bytes, &position),
             Err(StorageError::InvalidCursor)
         ));
         let name_sort = RunSort {
             field: SortField::Name,
             direction: SortDirection::Desc,
         };
-        let condition = after(&mut params, name_sort, &position).unwrap();
+        let condition = after(&mut params, name_sort, IdOrder::Bytes, &position).unwrap();
         assert!(condition.contains("name < {p2:String}"), "{condition}");
         let bad_value = Position {
             value: serde_json::Value::from(3),
             ..position
         };
-        assert!(after(&mut params, name_sort, &bad_value).is_err());
+        assert!(after(&mut params, name_sort, IdOrder::Bytes, &bad_value).is_err());
     }
 
     #[test]

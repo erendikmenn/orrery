@@ -7,3 +7,8 @@ useDefault = true
 description = "Obviously fake local development password, never a deployed credential"
 regexTarget = "secret"
 regexes = ['''^orrery-dev$''']
+
+[[allowlists]]
+description = "The name of a mock twin next to a layer path such as L0.tokens.prompt, in a test"
+regexTarget = "secret"
+regexes = ['''^e2e-langsmith$''']

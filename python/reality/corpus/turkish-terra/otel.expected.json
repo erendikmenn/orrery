@@ -1,0 +1,58 @@
+{
+ "queries": {
+  "all": 4,
+  "failed": 0,
+  "model_runs": 2,
+  "roots": 1,
+  "search_scenario_word": 3
+ },
+ "runs": {
+  "100194b6-7d1f-7fd8-6663-26fb509c914e": {
+   "completion_tokens": 61,
+   "langsmith": "5980fc639d3b2412c9d2d4db01ba2c53bf231f82d9867910fef9d5ecdaadd35b",
+   "name": "chat gpt-6.1-terra",
+   "native": "d242ea1d7b4a5d7e6af9ce20bfebf73a601c7085ff9f5434fa31c75ec71f626d",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 18097,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0021076
+  },
+  "15776b93-9ed1-4ca9-6663-26fb509c914e": {
+   "completion_tokens": null,
+   "langsmith": "245d0981cc84e36397b93afb13f3935051843a943048b826168353a3d7075e12",
+   "name": "execute_tool shell",
+   "native": "da14ec1d4ae1c941694fa78499900b64a1c6d5275c991a92343dd5d1732cd380",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "success",
+   "total_cost": null
+  },
+  "27db90a5-110a-c6f2-6663-26fb509c914e": {
+   "completion_tokens": 75,
+   "langsmith": "443b567a5d4502a19b65d9d7ca867a1bca829dab85cbf94255f022f27c3127ad",
+   "name": "invoke_agent codex-exec",
+   "native": "4416202b08f0f09b10fa950e97970ad83feb298ab09be69cf260a91396ed1abb",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 36303,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": 0.0033596
+  },
+  "e03d5e04-1980-89af-6663-26fb509c914e": {
+   "completion_tokens": 14,
+   "langsmith": "81dc42193bcfb6b01c39a266ab61a6e48eb4e75bf989a673d29c33958f15486e",
+   "name": "chat gpt-6.1-terra",
+   "native": "0977b0536c5bdd9ed326749bb75c4360ad41623660f22972c734bf3ba27de88c",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 18206,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.001252
+  }
+ },
+ "stats": "900bf3ba4d3cbf55830479893721e9dbf7827e7af1b44728702fda5b19fe4f45",
+ "threads": "7f8f78ba38eb33aa9f2a43f627d6a172e7a5aeb611db460028d267f5b6d36581",
+ "trees": "9439c994a41e01d22996b3532cea91b13d24ca02b53af675ad59dc6dffb8e7f8"
+}

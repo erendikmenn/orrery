@@ -1,0 +1,80 @@
+{
+ "queries": {
+  "all": 6,
+  "failed": 2,
+  "model_runs": 3,
+  "roots": 1,
+  "search_scenario_word": 5
+ },
+ "runs": {
+  "01a1b137-056d-744d-b3df-db10f1c7ce03": {
+   "completion_tokens": 270,
+   "langsmith": "d4de4f5270053470f03f02ea3bae6324d710c45cde69b5f212ffcda9d7315a6d",
+   "name": "claude-code",
+   "native": "dc61f04d0e64d3fd337e7c99e2de9d114e70d6b503f3d56f2729f54fdb68295f",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 24598,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": 0.0158414
+  },
+  "01a1b137-07dd-7642-8dad-178a026c5bc5": {
+   "completion_tokens": 98,
+   "langsmith": "19024052125d9d5fe71fc9441f660cc62e4bd9a9c15dec4635dbf2caa14577de",
+   "name": "claude-haiku-5-5",
+   "native": "701bf8d07ceda23b0fd1c6d53f7556b3e3375583e743565fda07f01b826265d4",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 8019,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "01a1b137-0cc5-73cd-a6a3-2c5bcef0ea83": {
+   "completion_tokens": null,
+   "langsmith": "6bcfe344b3bd00b304619d29d9a461d4acdfd98bb1e37db3cb6e764ec95e8a69",
+   "name": "Bash",
+   "native": "f25b7702f316eb85ed36ff06ad4a8edddb904d87c55b10612c63bad56012e6f6",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "error",
+   "total_cost": null
+  },
+  "01a1b137-0cd4-7848-a3ba-e8a084cd668b": {
+   "completion_tokens": 153,
+   "langsmith": "7a1fb28b994f5876e56c178a4fe5cf141dd54add061c3391e286aa9ba069f684",
+   "name": "claude-haiku-5-5",
+   "native": "9bc6578c1f54e76debd496f30ad2cd62640d7a3c520c1179cc9abafbb52f37a3",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 8183,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "01a1b137-11f2-72c0-9b63-eb9a37a3e324": {
+   "completion_tokens": null,
+   "langsmith": "fc642a12c6e1eeba9b8a50fa80e2261dccc4d57496703448948da29d8029b101",
+   "name": "Bash",
+   "native": "2a283f1f87328f9a66a7e3ad59a34a87a4d994af869e68240af7b415d3aada9b",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "error",
+   "total_cost": null
+  },
+  "01a1b137-1451-7fa8-87ae-2794c885f96e": {
+   "completion_tokens": 19,
+   "langsmith": "0101154cbab22434bc085c1a8207224fa899f2f04d8e305d369c7a6f6cc4c935",
+   "name": "claude-haiku-5-5",
+   "native": "00659a7fe8dace43520ee658712f9aafd94ae72aa56439eac664d3f6aed014f7",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 8396,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0158414
+  }
+ },
+ "stats": "0c6418d0c66ecc0eaa45293d27d68d67fa39fea309f3ca0e4b0f7c7a2aaad1d9",
+ "threads": "fe2fb7804f7d45f9234ad2e05afe33ba95aca27b252554414509047b900903a0",
+ "trees": "57445349bd3f195ed263954db83f26018514098801452648fa2f7233157225e6"
+}

@@ -1,0 +1,424 @@
+{
+ "spans_seen": {
+  "get_model_info": 14,
+  "model_client.stream_responses_websocket": 6,
+  "handle_tool_call_with_source": 8,
+  "run_sampling_request": 5,
+  "handle_responses": 5
+ },
+ "samples": [
+  {
+   "traceId": "id-0001",
+   "spanId": "263e4d91bf3cb74d",
+   "parentSpanId": "b9904cbd84945fa2",
+   "name": "get_model_info",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793953817355489000",
+   "endTimeUnixNano": "1793953817355500000",
+   "attributes": [
+    {
+     "key": "code.file.path",
+     "value": {
+      "stringValue": "models-manager/src/manager.rs"
+     }
+    },
+    {
+     "key": "code.module.name",
+     "value": {
+      "stringValue": "codex_models_manager::manager"
+     }
+    },
+    {
+     "key": "code.line.number",
+     "value": {
+      "intValue": "533"
+     }
+    },
+    {
+     "key": "thread.id",
+     "value": {
+      "intValue": "15"
+     }
+    },
+    {
+     "key": "thread.name",
+     "value": {
+      "stringValue": "tokio-rt-worker"
+     }
+    },
+    {
+     "key": "target",
+     "value": {
+      "stringValue": "codex_models_manager::manager"
+     }
+    },
+    {
+     "key": "model",
+     "value": {
+      "stringValue": "gpt-6-luna"
+     }
+    },
+    {
+     "key": "busy_ns",
+     "value": {
+      "intValue": "10041"
+     }
+    },
+    {
+     "key": "idle_ns",
+     "value": {
+      "intValue": "500"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0001",
+   "spanId": "320454ffb64d0e99",
+   "parentSpanId": "aa392a5324919503",
+   "name": "model_client.stream_responses_websocket",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793953818630188000",
+   "endTimeUnixNano": "1793953818633611000",
+   "attributes": [
+    {
+     "key": "code.file.path",
+     "value": {
+      "stringValue": "core/src/client.rs"
+     }
+    },
+    {
+     "key": "code.module.name",
+     "value": {
+      "stringValue": "codex_core::client"
+     }
+    },
+    {
+     "key": "code.line.number",
+     "value": {
+      "intValue": "2102"
+     }
+    },
+    {
+     "key": "thread.id",
+     "value": {
+      "intValue": "9"
+     }
+    },
+    {
+     "key": "thread.name",
+     "value": {
+      "stringValue": "tokio-rt-worker"
+     }
+    },
+    {
+     "key": "target",
+     "value": {
+      "stringValue": "codex_core::client"
+     }
+    },
+    {
+     "key": "model",
+     "value": {
+      "stringValue": "gpt-6-luna"
+     }
+    },
+    {
+     "key": "wire_api",
+     "value": {
+      "stringValue": "responses"
+     }
+    },
+    {
+     "key": "transport",
+     "value": {
+      "stringValue": "responses_websocket"
+     }
+    },
+    {
+     "key": "turn.has_metadata_header",
+     "value": {
+      "boolValue": true
+     }
+    },
+    {
+     "key": "websocket.warmup",
+     "value": {
+      "boolValue": true
+     }
+    },
+    {
+     "key": "api.path",
+     "value": {
+      "stringValue": "/responses"
+     }
+    },
+    {
+     "key": "busy_ns",
+     "value": {
+      "intValue": "2732087"
+     }
+    },
+    {
+     "key": "idle_ns",
+     "value": {
+      "intValue": "691455"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0002",
+   "spanId": "3481c24e23025fd7",
+   "parentSpanId": "8b886dabb2e79d96",
+   "name": "handle_tool_call_with_source",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793953822512817000",
+   "endTimeUnixNano": "1793953822512829000",
+   "attributes": [
+    {
+     "key": "code.file.path",
+     "value": {
+      "stringValue": "core/src/tools/parallel.rs"
+     }
+    },
+    {
+     "key": "code.module.name",
+     "value": {
+      "stringValue": "codex_core::tools::parallel"
+     }
+    },
+    {
+     "key": "code.line.number",
+     "value": {
+      "intValue": "154"
+     }
+    },
+    {
+     "key": "thread.id",
+     "value": {
+      "intValue": "12"
+     }
+    },
+    {
+     "key": "thread.name",
+     "value": {
+      "stringValue": "tokio-rt-worker"
+     }
+    },
+    {
+     "key": "target",
+     "value": {
+      "stringValue": "codex_core::tools::parallel"
+     }
+    },
+    {
+     "key": "busy_ns",
+     "value": {
+      "intValue": "11834"
+     }
+    },
+    {
+     "key": "idle_ns",
+     "value": {
+      "intValue": "666"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0002",
+   "spanId": "b906d185634c9158",
+   "parentSpanId": "b054124663fe5336",
+   "name": "run_sampling_request",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793953819380330000",
+   "endTimeUnixNano": "1793953822567430000",
+   "attributes": [
+    {
+     "key": "code.file.path",
+     "value": {
+      "stringValue": "core/src/session/turn.rs"
+     }
+    },
+    {
+     "key": "code.module.name",
+     "value": {
+      "stringValue": "codex_core::session::turn"
+     }
+    },
+    {
+     "key": "code.line.number",
+     "value": {
+      "intValue": "1732"
+     }
+    },
+    {
+     "key": "thread.id",
+     "value": {
+      "intValue": "12"
+     }
+    },
+    {
+     "key": "thread.name",
+     "value": {
+      "stringValue": "tokio-rt-worker"
+     }
+    },
+    {
+     "key": "target",
+     "value": {
+      "stringValue": "codex_core::session::turn"
+     }
+    },
+    {
+     "key": "turn_id",
+     "value": {
+      "stringValue": "id-0003"
+     }
+    },
+    {
+     "key": "model",
+     "value": {
+      "stringValue": "gpt-6-luna"
+     }
+    },
+    {
+     "key": "cwd",
+     "value": {
+      "stringValue": "/sandbox"
+     }
+    },
+    {
+     "key": "busy_ns",
+     "value": {
+      "intValue": "5605164"
+     }
+    },
+    {
+     "key": "idle_ns",
+     "value": {
+      "intValue": "3181505252"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  },
+  {
+   "traceId": "id-0002",
+   "spanId": "16d37b7ff049f508",
+   "parentSpanId": "c196e90614b1d505",
+   "name": "handle_responses",
+   "kind": "SPAN_KIND_INTERNAL",
+   "startTimeUnixNano": "1793953822478557000",
+   "endTimeUnixNano": "1793953822485632000",
+   "attributes": [
+    {
+     "key": "code.file.path",
+     "value": {
+      "stringValue": "core/src/session/turn.rs"
+     }
+    },
+    {
+     "key": "code.module.name",
+     "value": {
+      "stringValue": "codex_core::session::turn"
+     }
+    },
+    {
+     "key": "code.line.number",
+     "value": {
+      "intValue": "2826"
+     }
+    },
+    {
+     "key": "thread.id",
+     "value": {
+      "intValue": "9"
+     }
+    },
+    {
+     "key": "thread.name",
+     "value": {
+      "stringValue": "tokio-rt-worker"
+     }
+    },
+    {
+     "key": "target",
+     "value": {
+      "stringValue": "codex_core::session::turn"
+     }
+    },
+    {
+     "key": "codex.request.reasoning_effort",
+     "value": {
+      "stringValue": "low"
+     }
+    },
+    {
+     "key": "codex.response.receive_wait_ms",
+     "value": {
+      "doubleValue": "5.827667"
+     }
+    },
+    {
+     "key": "gen_ai.usage.input_tokens",
+     "value": {
+      "intValue": "17843"
+     }
+    },
+    {
+     "key": "gen_ai.usage.cache_read.input_tokens",
+     "value": {
+      "intValue": "6912"
+     }
+    },
+    {
+     "key": "gen_ai.usage.cache_write.input_tokens",
+     "value": {
+      "intValue": "0"
+     }
+    },
+    {
+     "key": "gen_ai.usage.output_tokens",
+     "value": {
+      "intValue": "86"
+     }
+    },
+    {
+     "key": "codex.usage.reasoning_output_tokens",
+     "value": {
+      "intValue": "0"
+     }
+    },
+    {
+     "key": "codex.usage.total_tokens",
+     "value": {
+      "intValue": "17929"
+     }
+    },
+    {
+     "key": "busy_ns",
+     "value": {
+      "intValue": "0"
+     }
+    },
+    {
+     "key": "idle_ns",
+     "value": {
+      "intValue": "0"
+     }
+    }
+   ],
+   "status": {},
+   "flags": 257
+  }
+ ]
+}

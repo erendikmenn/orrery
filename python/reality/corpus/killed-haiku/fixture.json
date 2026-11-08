@@ -1,0 +1,42 @@
+{
+ "bytes": {
+  "langsmith": 6138,
+  "native": 2088,
+  "otel": 1221
+ },
+ "channels": [
+  "langsmith",
+  "otel",
+  "native"
+ ],
+ "first_us": {
+  "langsmith": 1793974752764553,
+  "native": 1793974753345000,
+  "otel": 1793974753347854
+ },
+ "last_us": {
+  "langsmith": 1793974754633520,
+  "native": 1793974754634000,
+  "otel": 1793974753347854
+ },
+ "model": "claude-haiku-5-5",
+ "name": "killed-haiku",
+ "requests": {
+  "langsmith": 1,
+  "native": 1,
+  "otel": 1
+ },
+ "scenario": "kill-in-tool",
+ "source_run": "compare-field-linux-kill-in-tool-claude-haiku-5-5-1",
+ "traces": {
+  "langsmith": [
+   "01a1b13a-55fc-7a4b-8dc1-f1594bfabace"
+  ],
+  "native": [
+   "ac2d34b8-9b10-fae7-c9e1-9527b0f77937"
+  ],
+  "otel": [
+   "386e4822-c588-159d-5533-88637bdce18e"
+  ]
+ }
+}

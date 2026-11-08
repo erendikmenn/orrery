@@ -1,0 +1,34 @@
+{
+ "bytes": {
+  "langsmith": 8808,
+  "otel": 3210
+ },
+ "channels": [
+  "langsmith",
+  "otel"
+ ],
+ "first_us": {
+  "langsmith": 1793974929896497,
+  "otel": 1793974929896497
+ },
+ "last_us": {
+  "langsmith": 1793974933833070,
+  "otel": 1793974933833070
+ },
+ "model": "gpt-6.1-terra",
+ "name": "turkish-terra",
+ "requests": {
+  "langsmith": 1,
+  "otel": 1
+ },
+ "scenario": "turkish",
+ "source_run": "compare-field-linux-turkish-gpt-6.1-terra-1",
+ "traces": {
+  "langsmith": [
+   "01a1b13d-09e8-79b2-8cf9-207e8bd0b992"
+  ],
+  "otel": [
+   "a22a2251-51ff-1de8-6663-26fb509c914e"
+  ]
+ }
+}

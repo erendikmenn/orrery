@@ -9,9 +9,6 @@ set +a
 for port in "$ORRERY_CLICKHOUSE_HTTP_PORT" "$ORRERY_CLICKHOUSE_NATIVE_PORT" "$ORRERY_POSTGRES_PORT" "$ORRERY_S3_PORT" "$ORRERY_E2E_PORT" "$ORRERY_E2E_GRPC_PORT" "${ORRERY_LAB_PROVIDER_PORT:-46600}"; do
   [[ "$port" =~ ^46[0-9]{3}$ ]] || { echo 'lab ports must be in 46000-46999' >&2; exit 1; }
 done
-if [[ -z "${OPENAI_API_KEY:-}" ]]; then
-  export OPENAI_API_KEY="$(zsh -ic 'printf %s "$OPENAI_API_KEY"' 2>/dev/null)"
-fi
 mkdir -p target/lab
 server_pid=''
 awake_pid=''

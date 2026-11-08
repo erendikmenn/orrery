@@ -5,6 +5,12 @@
 //! [`WorkspaceScope`], and every query is bounded (by time, ids or a
 //! watermark). No engine type appears here, so another engine can
 //! implement the trait and pass the same conformance tests.
+//!
+//! **Run order.** Every read that orders runs, or that keeps only the first
+//! of them, does so by `(start_time, run_id)` after whatever it sorts by, and
+//! compares ids as [`RunId`] does: by their bytes, whatever the engine's own
+//! UUID comparison is (`docs/contracts/data-model.md` section 6). A cursor
+//! continues the order it was issued in. `tests/run_order.rs` holds this.
 
 use std::collections::HashMap;
 
@@ -316,7 +322,7 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
     /// The tree of a trace, or `None` when no run of it is stored: every
     /// run as a payload-free skeleton in `dotted_order` order, with
     /// placeholders for parents that have not arrived. At most
-    /// [`MAX_TRACE_RUNS`] runs (the earliest) are returned.
+    /// [`MAX_TRACE_RUNS`] runs (the first in the run order) are returned.
     async fn get_trace(
         &self,
         scope: &WorkspaceScope,
@@ -326,9 +332,10 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
     /// The trees of several traces, as [`Storage::get_trace`] builds them,
     /// in no particular order; traces without a stored run are absent. At
     /// most [`MAX_TRACE_LOOKUP`] traces, and at most [`MAX_TRACE_RUNS`]
-    /// runs over all of them: when they hold more, the traces that do not
-    /// fit come back with their earliest runs only, or not at all (a tree's
-    /// `run_count` counts every stored run of its trace).
+    /// runs over all of them, taken trace by trace in the order of their
+    /// ids: when they hold more, the traces that do not fit come back with
+    /// their earliest runs only, or not at all (a tree's `run_count` counts
+    /// every stored run of its trace).
     async fn get_traces(
         &self,
         scope: &WorkspaceScope,

@@ -271,7 +271,7 @@ def test_active_chaos_needs_a_numeric_recovery_deadline() -> None:
 def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> None:
     data = storage.read_registry(REPO / "tests/registry")
     model.validate(data)
-    assert Counter(c["priority"] for c in data["criteria"]) == {"P0": 408, "P1": 289, "P2": 34}
+    assert Counter(c["priority"] for c in data["criteria"]) == {"P0": 409, "P1": 289, "P2": 34}
     sources = [s for row in data["rows"] for s in row["sources"]]
     assert Counter(s["id"].split(":")[0] for s in sources) == {
         "AC": 753,
@@ -279,6 +279,7 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
         "SC": 342,
         "SEC": 78,
         "RB": 169,
+        "RL": 2,
     }
     assert sum(s["id"].startswith("RB:C-") for s in sources) == 63
     assert sum(s["id"].startswith("SC:CX-") for s in sources) == 7
@@ -289,17 +290,17 @@ def test_checked_in_catalog_completeness_and_offline_report(tmp_path: Path) -> N
     assert cli.main(["report", "--output", str(tmp_path)]) == 0
     report = json.loads((tmp_path / "matrix.json").read_text())
     assert report["counts"] == {
-        "criteria": 731,
-        "source_rows": 1526,
-        "registry_rows": 1482,
-        "distinct_behaviours": 1318,
-        "conformance": 110,
+        "criteria": 732,
+        "source_rows": 1528,
+        "registry_rows": 1484,
+        "distinct_behaviours": 1319,
+        "conformance": 111,
         "volume": 40,
         "excluded": 14,
         "establishes": 23,
         "passing_behaviours": 0,
     }
-    assert len(report["uncovered"]["P0"]) == 408
+    assert len(report["uncovered"]["P0"]) == 409
     assert len(report["uncovered"]["P1"]) == 289
     assert report["counts"]["passing_behaviours"] == 0
     assert (tmp_path / "summary.md").is_file()

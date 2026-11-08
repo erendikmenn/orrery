@@ -50,9 +50,16 @@ thread_local! {
     /// The rules a decoder on this thread follows: the newest of any
     /// protocol, unless [`with_mapping_rules`] scopes a recorded version.
     static MAPPING: std::cell::Cell<u32> = const {
-        std::cell::Cell::new(crate::otlp::MAPPING_RULES)
+        std::cell::Cell::new(NEWEST_RULES)
     };
 }
+
+/// The newest rules of any protocol family: each counts its own versions.
+const NEWEST_RULES: u32 = if crate::otlp::MAPPING_RULES > crate::pipeline::MAPPING_RULES {
+    crate::otlp::MAPPING_RULES
+} else {
+    crate::pipeline::MAPPING_RULES
+};
 
 /// The mapping rules in force on this thread.
 pub(crate) fn mapping_rules() -> u32 {
@@ -199,6 +206,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_decoder_without_recorded_rules_follows_the_newest_of_any_family() {
+        let newest = crate::otlp::MAPPING_RULES.max(crate::pipeline::MAPPING_RULES);
+        assert_eq!(mapping_rules(), newest);
+    }
 
     #[test]
     fn lone_surrogates_become_replacement_characters() {

@@ -249,6 +249,96 @@ async fn dependencies_tombstoned_before_the_fences_disable_their_rules_on_upgrad
     db.drop().await;
 }
 
+/// The scan positions of a rule: each cursor's receive time, start time
+/// and run.
+type ScanPositions = (
+    String,
+    Option<String>,
+    Option<Uuid>,
+    String,
+    Option<String>,
+    Option<Uuid>,
+);
+
+async fn scan_positions(db: &TestDb, rule: Uuid) -> ScanPositions {
+    sqlx::query_as(
+        "SELECT watermark::text, watermark_start_time::text, watermark_run_id, \
+           settle_watermark::text, settle_start_time::text, settle_run_id \
+         FROM evaluator_rules WHERE id = $1",
+    )
+    .bind(rule)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn every_rule_cursor_that_names_a_run_scans_its_place_again_on_upgrade() {
+    let db = TestDb::migrated_to(24).await;
+    let workspace = db.workspace().await;
+    let project: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (workspace_id, name) VALUES ($1, 'p') RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let evaluator: Uuid = sqlx::query_scalar(
+        "INSERT INTO evaluators (workspace_id, name, kind, config, feedback_keys) \
+         VALUES ($1, 'e', 'code', '{}', ARRAY['score']) RETURNING id",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let insert = "INSERT INTO evaluator_rules (workspace_id, evaluator_id, name, target_kind, \
+         project_id, watermark, settle_watermark) \
+         VALUES ($1, $2, $3, 'project', $4, now(), now()) RETURNING id";
+    let mut rules = Vec::new();
+    for name in ["stopped", "between"] {
+        let rule: Uuid = sqlx::query_scalar(insert)
+            .bind(workspace)
+            .bind(evaluator)
+            .bind(name)
+            .bind(project)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        rules.push(rule);
+    }
+    let (stopped, between) = (rules[0], rules[1]);
+    sqlx::query(
+        "UPDATE evaluator_rules SET watermark_start_time = now(), watermark_run_id = $2, \
+           settle_start_time = now(), settle_run_id = $2 WHERE id = $1",
+    )
+    .bind(stopped)
+    .bind(Uuid::from_u128(5))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let before = scan_positions(&db, stopped).await;
+    let idle = scan_positions(&db, between).await;
+
+    MIGRATOR.run(&db.pool).await.unwrap();
+
+    // Postgres cannot tell a tie: every place that names a run moves before its runs.
+    assert_eq!(
+        scan_positions(&db, stopped).await,
+        (
+            before.0,
+            before.1,
+            Some(Uuid::nil()),
+            before.3,
+            before.4,
+            Some(Uuid::nil())
+        )
+    );
+    // A cursor between ties has no place in one to lose.
+    assert_eq!(scan_positions(&db, between).await, idle);
+    db.drop().await;
+}
+
 const NEXT_JOB: &str = "SELECT id FROM jobs \
      WHERE status = 'queued' AND run_after <= now() AND fairness_key = $1 \
      ORDER BY priority, run_after, id \

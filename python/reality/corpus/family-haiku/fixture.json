@@ -1,0 +1,42 @@
+{
+ "bytes": {
+  "langsmith": 3768,
+  "native": 6393,
+  "otel": 4199
+ },
+ "channels": [
+  "langsmith",
+  "otel",
+  "native"
+ ],
+ "first_us": {
+  "langsmith": 1793975363254553,
+  "native": 1793975363216387,
+  "otel": 1793975363254553
+ },
+ "last_us": {
+  "langsmith": 1793975365192968,
+  "native": 1793975365191000,
+  "otel": 1793975365192968
+ },
+ "model": "claude-haiku-5-5",
+ "name": "family-haiku",
+ "requests": {
+  "langsmith": 3,
+  "native": 3,
+  "otel": 2
+ },
+ "scenario": "parent-child",
+ "source_run": "compare-field-linux-parent-child-claude-haiku-5-5-1",
+ "traces": {
+  "langsmith": [
+   "01a1b143-a6b6-728a-b32c-3d3ba77362eb"
+  ],
+  "native": [
+   "d05efe2b-359c-0bed-eeb9-1a352cf376c1"
+  ],
+  "otel": [
+   "91e31496-06e1-857a-6e05-db12a656e151"
+  ]
+ }
+}

@@ -1,0 +1,102 @@
+{
+ "queries": {
+  "all": 8,
+  "failed": 0,
+  "model_runs": 5,
+  "roots": 1,
+  "search_scenario_word": 4
+ },
+ "runs": {
+  "1126688d-ee05-f740-6e20-244ebe4439a5": {
+   "completion_tokens": 230,
+   "langsmith": "92f9304e542705cdf25171094b9812521bb79856ba9791659aea088188e6615b",
+   "name": "chat claude-haiku-5-5",
+   "native": "27d408704965bf83176df18cd7f62c78b98ba88290b41556ad2d08112e9c25a3",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 5382,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "292aa126-6c62-bb36-6e20-244ebe4439a5": {
+   "completion_tokens": 154,
+   "langsmith": "2134b911d827519b9111812f26eec8e730dc59f8564f4c1f3873351f1b945ef4",
+   "name": "chat claude-haiku-5-5",
+   "native": "1c93a303f7966f3b7d917d0737127920fffacc65d430ebfe0baea88a34f0ac2e",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 6040,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "449f568c-b28b-f8ad-6e20-244ebe4439a5": {
+   "completion_tokens": 8,
+   "langsmith": "d2c8fd3e3c42835ef4dc906dee60ab89aa92277ab1c646b50354849ba95ab545",
+   "name": "chat claude-haiku-5-5",
+   "native": "65e8ddfd47db9aea8eb7b81ae6ce22a768bb13247fe380b56b116c95cdaa0c66",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 6394,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "6662241c-47f4-2ab0-6e20-244ebe4439a5": {
+   "completion_tokens": 514,
+   "langsmith": "02bc8115135b112ee49e85963faaa5be23d4ce7fde7cfeebc83268dcc9a737e3",
+   "name": "invoke_agent claude-code",
+   "native": "706aa9723d4bd335eef31336bbc67adfb9673b7c8e2c7978e059df276eb98f83",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 30194,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": 0.0683818
+  },
+  "6c20db6d-324f-0d47-6e20-244ebe4439a5": {
+   "completion_tokens": null,
+   "langsmith": "790bf9f3701a2295eeb855e4edacee42c1e7364efd47f4b648e5cb7c70266daf",
+   "name": "execute_tool Read",
+   "native": "5105d7e4355b3581197cf7ef174f02ae70bdba56e7b410cede622308ff133774",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "success",
+   "total_cost": null
+  },
+  "aa63f1aa-e953-8ae0-6e20-244ebe4439a5": {
+   "completion_tokens": 24,
+   "langsmith": "b40f136dfe16841ce1c32f766d8244bf96b412cfc73464d9041514fd4db6ca6a",
+   "name": "execute_tool Agent",
+   "native": "ed2bb9aa42ef3f9ba2d4d37259a31fabd5cca4a5531f261b49c5a3d772b4b831",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 11996,
+   "run_type": "tool",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "bda82bd2-8e09-7a45-6e20-244ebe4439a5": {
+   "completion_tokens": 16,
+   "langsmith": "e73d0c10f93f1f7fd64762c079370e523266e7ab0a800489a6a1f130a96885af",
+   "name": "chat claude-haiku-5-5",
+   "native": "9a647ddce91080f56b37cd7b970039ea7cd4efc38f23e7fd266c60a0ac62e494",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 5602,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "f958631d-c9f4-397a-6e20-244ebe4439a5": {
+   "completion_tokens": 106,
+   "langsmith": "971a56f4af3b0653bd6e6c05f3277532e254364ad64402dd0ff186aafa60bc1d",
+   "name": "chat claude-haiku-5-5",
+   "native": "08dc3125d54f8dbfbaa80f4e36487a8c9a57cf85aeab4751b9ed9c5a9f1b8ac5",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 6776,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0683818
+  }
+ },
+ "stats": "4453fd1b6b0c2b2962286022add5a18bd293f0d1353bb6b0d8f63331154ef60a",
+ "threads": "b6ee8d19f3daf7254a515bb3fe4a9e47aec6e4ce8735f7f3f91d882967d5f6be",
+ "trees": "2e51b816b1ba5b15d82d6af1c1c791b449c819b3a9fd97298e95e05ed453f439"
+}

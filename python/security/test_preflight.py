@@ -53,3 +53,15 @@ def test_a_worktree_project_owns_only_its_own_port_range() -> None:
         validate(
             {**moved, "COMPOSE_PROJECT_NAME": "orrery-w7", "ORRERY_SECURITY_ZAP_PORT": "44487"}
         )
+
+
+def test_the_reality_lane_owns_its_range_below_the_ephemeral_ports() -> None:
+    lane = {
+        name: value.replace("44", "25") if name != "COMPOSE_PROJECT_NAME" else "orrery-w8"
+        for name, value in ENV.items()
+    }
+    validate(lane)
+    with pytest.raises(ValueError, match="25000"):
+        validate({**lane, "ORRERY_E2E_PORT": "48484"})
+    with pytest.raises(ValueError, match="25000"):
+        validate({**lane, "ORRERY_SECURITY_ZAP_PORT": "48487"})

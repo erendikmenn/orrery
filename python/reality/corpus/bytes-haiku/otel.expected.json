@@ -1,0 +1,80 @@
+{
+ "queries": {
+  "all": 6,
+  "failed": 2,
+  "model_runs": 3,
+  "roots": 1,
+  "search_scenario_word": 5
+ },
+ "runs": {
+  "42642c40-0700-96ae-179f-9a8d85df70b0": {
+   "completion_tokens": 98,
+   "langsmith": "7c09f6c31d2afb92baa6995dbfaad8bc2fef965b19ffc33fa2dd83bca849704f",
+   "name": "chat claude-haiku-5-5",
+   "native": "81a32ff5ee87a45bf0b8b5c26e4ac107d683f0a6f33b0ef6c191032fcaeea552",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 8019,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "63d62332-0c80-1673-179f-9a8d85df70b0": {
+   "completion_tokens": 270,
+   "langsmith": "08b3170adb9b31a7c3a602f23dda5479776a3692518fcc8eb0afc8cdf56659d2",
+   "name": "invoke_agent claude-code",
+   "native": "25394dc1c56c111be74dcdd937e394fb223c9170587d341778c5845f19403560",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 24598,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": 0.0158414
+  },
+  "6aeabb07-89ef-347c-179f-9a8d85df70b0": {
+   "completion_tokens": 19,
+   "langsmith": "c839f81fe5c26aadc8c826893755d6e096455f6f9fb4034df8621c7d49e955f8",
+   "name": "chat claude-haiku-5-5",
+   "native": "514d37a3471f35ee65d2f2136e9ad0f2e65c5f5086c0b7aff239b65fc05fa3b3",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 8396,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0158414
+  },
+  "b2098e35-f341-5838-179f-9a8d85df70b0": {
+   "completion_tokens": null,
+   "langsmith": "78175352e0c581fd83aa69928b947e61cc5b6337f2ce6fae11c6f86c2d9baeac",
+   "name": "execute_tool Bash",
+   "native": "3b0d511846d48c26fc3e45e353c0e2779e9542fd156adcb7357dbe34566cfc85",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "error",
+   "total_cost": null
+  },
+  "bdeb2507-d78f-cf84-179f-9a8d85df70b0": {
+   "completion_tokens": 153,
+   "langsmith": "424a0c5b0e39c2564ba6b0ca208e6984845c1b6d302a3e2ff99a7b7a71648895",
+   "name": "chat claude-haiku-5-5",
+   "native": "f771515f9c970fee75dfca9539e3d31a3d5514ea7f7014d73ba2fac076baa118",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 8183,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0
+  },
+  "d4de6272-92e4-af5e-179f-9a8d85df70b0": {
+   "completion_tokens": null,
+   "langsmith": "7bc4a1ebdd113a124df8ac2509575420878b34d3c604421c7f0b64c6bf04d545",
+   "name": "execute_tool Bash",
+   "native": "d024712a9f83a950dcaa3ab273cda4f9d4d6ac78fcbd8f3ba90b023ffabfd56e",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "error",
+   "total_cost": null
+  }
+ },
+ "stats": "0c6418d0c66ecc0eaa45293d27d68d67fa39fea309f3ca0e4b0f7c7a2aaad1d9",
+ "threads": "59a9d7be4bb1a77dcc8998caa7b17010c56e8bb731c8ee7d2f5c33d70bffd31a",
+ "trees": "01b77c3fdbc3d775e7b52450a3dd088fc0251a56b24aba7fae23b63566e98b60"
+}

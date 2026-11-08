@@ -1,0 +1,26 @@
+{
+ "bytes": {
+  "langsmith": 2328
+ },
+ "channels": [
+  "langsmith"
+ ],
+ "first_us": {
+  "langsmith": 1793956021972068
+ },
+ "last_us": {
+  "langsmith": 1793956024797291
+ },
+ "model": "claude-haiku-5-5",
+ "name": "fix-calc-haiku-zstd",
+ "requests": {
+  "langsmith": 1
+ },
+ "scenario": "fix-calc",
+ "source_run": "pilot-final-fix-calc-claude-haiku-5-5",
+ "traces": {
+  "langsmith": [
+   "01a1b01c-86d4-767e-bf3a-e58cc4a4ba10"
+  ]
+ }
+}

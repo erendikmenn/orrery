@@ -87,8 +87,9 @@ pub enum SortDirection {
 }
 
 /// The order of a runs query. Ties are broken by `start_time` and then the
-/// run id, in the same direction; runs without a value of the sort field
-/// come last in both directions.
+/// run id (by its bytes, as [`crate::ids::RunId`] compares), in the same
+/// direction; runs without a value of the sort field come last in both
+/// directions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RunSort {
     /// The field.

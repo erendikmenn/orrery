@@ -879,8 +879,11 @@ stored field values are never altered
 ([data model 5.2](contracts/data-model.md#52-event-time)).
 
 **Open question:** whether `metadata` and `tags` merge per key (union / per-key
-last-writer-wins) instead of as whole fields. v1 merges them as whole fields;
-the LangSmith SDK sends the full value on every patch.
+last-writer-wins) instead of as whole fields. v1 merges them as whole fields:
+`RunTree` resends a non-empty `extra` whole, and both SDKs combine a post and
+its patch as whole values. A patch with an empty `extra` provides nothing, and
+some SDK paths send a partial `extra` that replaces the stored one
+([langsmith compat 4.2](contracts/langsmith-compat.md#42-the-run-operation-wire-fields)).
 
 ### 6.3 Derived fields
 
@@ -1822,7 +1825,8 @@ plus blob lifecycle rules).
     duplicate, deferred), `ingest_rejected_operations_total{reason}`,
     `ingest_feedback_total`, `ingest_deferred_updates`,
     `ingest_priced_events_total` (run events whose cost ingest computed
-    from model prices);
+    from model prices), `ingest_ignored_empty_extras_total` (patches whose
+    empty `extra` provided nothing);
   - memory budgets: `memory_budget_bytes{budget}`,
     `memory_budget_reserved_bytes{budget}`,
     `memory_budget_rejections_total{budget}` (`ingest`, `read`);

@@ -1,0 +1,80 @@
+{
+ "queries": {
+  "all": 6,
+  "failed": 1,
+  "model_runs": 3,
+  "roots": 1,
+  "search_scenario_word": 4
+ },
+ "runs": {
+  "01a1b07b-7ebb-7ece-9967-af274922a562": {
+   "completion_tokens": 80,
+   "langsmith": "cc54ce73077730aab7486584e5f5a63d643a5b5f15a4dffedda03c71fba2f64f",
+   "name": "codex-exec",
+   "native": "c35ba2788f7bf4126d22a8d630b8a9c77d65e742db8a091be5906bf781e763f0",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 55921,
+   "run_type": "chain",
+   "status": "success",
+   "total_cost": 0.00202634
+  },
+  "01a1b07b-80dc-7752-88f0-960c39bcbfd7": {
+   "completion_tokens": 28,
+   "langsmith": "ab416d3140f3cd64657e60b5367b2f256bf90a26ef7ae75916b4720b54017183",
+   "name": "gpt-6-luna",
+   "native": "c42906a2ada0ad884b4403e57f79bcd159de3a25bf701d8b7d7054f877197d66",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 17481,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.00073682
+  },
+  "01a1b07b-8f89-71d8-8ade-f018e7f0f023": {
+   "completion_tokens": null,
+   "langsmith": "beebdbd8592bf0e48f1c8e114b1bb126f1689cbae5a26adf6b8976ec50c2d837",
+   "name": "shell",
+   "native": "642a59a36d6a059fcbec37602c55f5507de3f58406edac54640965949728e89d",
+   "payloads": "b89c746c28ed971a701873d8967cf95256eca1646bc6a2a25f1dd4e6c774320b",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "success",
+   "total_cost": null
+  },
+  "01a1b07b-8f89-7c14-8ed4-4df34ddbcdfa": {
+   "completion_tokens": 28,
+   "langsmith": "5149ecbbd7f9c5d091b3cc9197eba8b5b08b16e3a7cb5b2a188c5233dc024031",
+   "name": "gpt-6-luna",
+   "native": "7f9cc252decb21e47b28752b6fb4ceeffd00195d42273b02d4afa290afef36d3",
+   "payloads": "8973b74620aba06d6ab5024fd4145d4d94d6a4aff928a3d7a6cc824648828482",
+   "prompt_tokens": 19189,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.00090762
+  },
+  "01a1b07b-9575-7019-ac23-952cfc23fcb1": {
+   "completion_tokens": null,
+   "langsmith": "4959900ba47f21afc26c31e299b250a02e2e5205afeccff88a4088dd0db0cd04",
+   "name": "shell",
+   "native": "81415589c6d061aa25cbf33898ff09fe053fc394db4004714e28871a2acd9a99",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": null,
+   "run_type": "tool",
+   "status": "error",
+   "total_cost": null
+  },
+  "01a1b07b-9577-7c07-9901-0be674d17a0f": {
+   "completion_tokens": 24,
+   "langsmith": "9acbde9a972d96c29301a17eea8ab9f0f9c8bd0cfc268a34b0344dda2716b46f",
+   "name": "gpt-6-luna",
+   "native": "8f6954eff0ab64f1b042dbeb5f3c699761d83123f775bba896948455ecfba78e",
+   "payloads": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "prompt_tokens": 19251,
+   "run_type": "llm",
+   "status": "success",
+   "total_cost": 0.0003819
+  }
+ },
+ "stats": "487d1bd4e45c420605f4707694cab4b2cdee14adb3bc7b96c47be909f829537c",
+ "threads": "c115a3f1c2ff8ede4f5312eb02d4f69b815fc56d1a384f89266e21efafc6ccae",
+ "trees": "636af0d613a819ee81535d95edfd8b44d98937296f06904b5edd25e89d877a4a"
+}

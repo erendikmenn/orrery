@@ -74,6 +74,20 @@ impl TestClickHouse {
         Self { name, storage }
     }
 
+    /// Every stored run event as `JSONEachRow` text, in event id order, for
+    /// comparing what two replays wrote byte for byte.
+    pub async fn run_event_rows(&self) -> String {
+        let bytes = crate::ch::admin_client(self.storage.config())
+            .with_database(&self.name)
+            .query("SELECT * FROM run_events ORDER BY event_id")
+            .fetch_bytes("JSONEachRow")
+            .expect("a run events query")
+            .collect()
+            .await
+            .expect("the run events");
+        String::from_utf8(bytes.to_vec()).expect("JSON text")
+    }
+
     /// Flushes the storage and drops the database.
     pub async fn drop(self) {
         self.storage.shutdown().await;

@@ -12,14 +12,18 @@ use orrery_core::usage::Usd;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::cursor::{self, IdOrder, RunCursors};
 use super::read_rows::{SUMMARY_COLUMNS, SummaryRow};
 use super::sql::{Params, SearchScope, Value, search_runs, token_sum};
-use super::{ClickHouseStorage, classify, cursor};
+use super::{ClickHouseStorage, classify};
 use crate::error::StorageError;
 use crate::storage::RunLocation;
 
 const THREADS_CURSOR: &str = "threads1";
-const TURNS_CURSOR: &str = "turns1";
+const TURNS_CURSORS: RunCursors = RunCursors {
+    bytes: "turns2",
+    halves: "turns1",
+};
 
 /// The aggregate of a thread's turns.
 /// The thread id is selected as `thread`: a `thread_id` alias would
@@ -32,8 +36,8 @@ const THREAD_AGGREGATES: &str = "assumeNotNull(thread_id) AS thread, \
     count() AS turn_count, countIf(status = 'error') AS error_count, \
     min(start_time) AS first_start_time, max(start_time) AS last_start_time, \
     max(end_time) AS last_end_time, \
-    argMin(run_id, (start_time, run_id)) AS first_run, \
-    argMax(run_id, (start_time, run_id)) AS last_run, \
+    argMin(run_id, (start_time, UUIDToNum(run_id))) AS first_run, \
+    argMax(run_id, (start_time, UUIDToNum(run_id))) AS last_run, \
     groupArray(toString(run_id)) AS turn_runs, groupArray(toString(trace_id)) AS turn_traces, \
     groupArray(toUnixTimestamp64Micro(start_time)) AS turn_starts";
 
@@ -441,17 +445,24 @@ impl ClickHouseStorage {
 
         let mut params = Params::default();
         let mut conditions = vec![turns.to_owned()];
+        let mut ids = IdOrder::Bytes;
         if let Some(cursor) = &query.cursor {
-            let position: TurnPosition = cursor::decode(TURNS_CURSOR, cursor)?;
+            let (position, order): (TurnPosition, _) = TURNS_CURSORS.decode(cursor)?;
+            ids = order;
             let start = params.time(Timestamp::from_micros(position.start_time));
             let run = params.bind("UUID", Value::Text(position.run_id.to_string()));
-            conditions.push(format!("(start_time, run_id) > ({start}, {run})"));
+            conditions.push(format!(
+                "(start_time, {id}) > ({start}, {run})",
+                id = ids.column(),
+                run = ids.value(&run)
+            ));
         }
         let limit = params.bind("UInt32", Value::UInt(u64::from(query.limit) + 1));
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM runs_merged(workspace_id = {{ws:UUID}}) \
-             WHERE {} ORDER BY start_time ASC, run_id ASC LIMIT {limit}",
-            conditions.join(" AND ")
+             WHERE {} ORDER BY start_time ASC, {id} ASC LIMIT {limit}",
+            conditions.join(" AND "),
+            id = ids.column(),
         );
         let rows = params
             .apply(self.client.query_raw(&sql))
@@ -469,8 +480,8 @@ impl ClickHouseStorage {
         let next_cursor = if turns.len() > limit {
             turns.truncate(limit);
             turns.last().map(|last| {
-                cursor::encode(
-                    TURNS_CURSOR,
+                TURNS_CURSORS.encode(
+                    ids,
                     &TurnPosition {
                         start_time: last.start_time.as_micros(),
                         run_id: last.id.as_uuid(),

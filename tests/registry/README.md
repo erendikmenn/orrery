@@ -42,7 +42,7 @@ and `existing_coverage.priorities`.
 | Measure | Result |
 | --- | --- |
 | Named scenarios | 180: 168 exercised, 11 partly, 1 not exercised |
-| P0 criteria with an assertion | 405 of 408: 339 both polarities, 49 positive only, 17 negative only |
+| P0 criteria with an assertion | 406 of 409: 340 both polarities, 49 positive only, 17 negative only |
 | P0 criteria with none | 3: AQ-001 and RUN-001 describe a 501 for features now built; GOV-008 is a process rule |
 
 ```sh
@@ -140,7 +140,7 @@ skipped/xfail results and `establishes` rows never satisfy acceptance coverage.
 No existing tests are tagged or edited. The separate existing-test inventory
 below measures reviewed assertion presence. JUnit/result adapters remain a
 later step. Without explicit passing campaign results, the stricter acceptance
-gate still lacks evidence for all 408 P0 and 289 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
+gate still lacks evidence for all 409 P0 and 289 P1 criteria. X16 dimension-pair coverage remains `null`, not zero
 or an invented percentage; imported prose cannot establish executed pairs.
 The report also lists criteria with exclusively `spec-as-implemented` oracles.
 
@@ -173,11 +173,12 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,600** runner-discovered cases in
-the root test suites: 1,056 Rust, 3,242 pytest (including 2,453 in
-`python/security`), 27 Node e2e and 275 UI tests. The body review maps 3,589 tests
-and retains 1,011 with empty mappings. The UI's browser test adds 13 of the Node cases
-(`just ui-e2e`), unmapped: no criterion of the catalog covers the UI. One connection-limit case is compiled on
+[existing-tests/](existing-tests/) records **5,472** runner-discovered cases in
+the root test suites: 1,075 Rust, 4,092 pytest (including 2,454 in
+`python/security` and 841 in `python/reality`), 30 Node e2e and 275 UI tests. The
+body review maps 3,606 tests and retains 1,866 with empty mappings. The UI's browser
+test adds 13 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
+covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -207,8 +208,8 @@ case lists derive from `api/openapi.yaml`, `docs/contracts/langsmith-compat.md`
 and `security/judge_injection/`, and assertions also live in `stack.py`,
 `contracts.py` and `conftest.py`. A contract edit therefore changes case IDs
 without changing a digest. `report` cannot see that; only `verify-discovery`
-below does, and it is not part of `just check` or CI. That gap is accepted for
-now: rerun discovery after a contract edit.
+below does. `scripts/merge-gate.sh` runs it on every merge result; it is not part
+of `just check` or CI, so between merges rerun discovery after a contract edit.
 The milestone 2b review fixes add 37 cases; 33 have assertion-level mappings,
 and two existing annotation tests gain mappings for their new assertions.
 Four new tests remain unmapped: credential snapshot consistency, zero core-dump
@@ -217,8 +218,10 @@ issuer. The current catalog has no exact criterion for these behaviors. The earl
 milestone 2b, harness tooling and oracle additions retain their prior discovery
 and mapping status. The independent Rust harness is checked separately by
 `just check` and is outside this root-workspace inventory. Nested package tests,
-including `oracle/tests/unit`, are included; the separately locked oracle live
-runner has its own test suite outside this inventory. Each link has its
+including `oracle/tests/unit` and `reality/tests`, are included; the separately
+locked oracle live runner has its own test suite outside this inventory. The
+real-traffic package's cases are recorded with empty mappings, and the counts
+above include them. Each link has its
 actual layer, polarity, source anchor and an explicit inferred-confidence
 note. Shared SDK assertion helpers were read; parameterized template cases
 retain their individual successful/error branches. Source-file hashes and a
@@ -226,7 +229,7 @@ runner identity audit make later changes require review.
 
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| P0 | 408 | 388 | 356 | 49 | 17 | 339 | 3 |
+| P0 | 409 | 389 | 357 | 49 | 17 | 340 | 3 |
 | P1 | 289 | 181 | 99 | 104 | 22 | 77 | 86 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
