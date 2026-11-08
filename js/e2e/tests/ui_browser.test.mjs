@@ -1162,6 +1162,19 @@ test("Enter held on a row's Test button does not send the call that costs money"
   await remove();
 });
 
+test("each button of a credential's row is a target of at least 44 px", { skip }, async () => {
+  const name = `target-${suffix}`;
+  const remove = await storedCredential(name);
+  const page = await openPage(endpoint);
+  await page.goto(credentialsPage());
+  for (const word of ["Test", "Edit", "Delete"]) {
+    const box = await page.getByRole("button", { name: `${word} ${name}` }).boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44, `${word} is ${box.width} by ${box.height} px`);
+  }
+  await closePage(page);
+  await remove();
+});
+
 test("without a master key, saving a credential says an operator must act", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
