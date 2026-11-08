@@ -21,6 +21,8 @@ import {
   WorkspaceShell,
 } from "./features/shell/shell.tsx";
 import { SignInPage } from "./features/shell/sign-in.tsx";
+import { parseThreadsSearch } from "./features/threads/search.ts";
+import { ThreadsPage } from "./features/threads/threads-page.tsx";
 import { TracePage } from "./features/trace/trace-page.tsx";
 import { parseTracesSearch } from "./features/traces/search.ts";
 import { TracesPage } from "./features/traces/traces-page.tsx";
@@ -87,6 +89,13 @@ const tracesRoute = createRoute({
   component: TracesPage,
 });
 
+const threadsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "threads",
+  validateSearch: parseThreadsSearch,
+  component: ThreadsPage,
+});
+
 const traceRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "traces/$traceId",
@@ -118,7 +127,7 @@ const routeTree = rootRoute.addChildren([
     projectsRoute,
     projectRoute.addChildren([
       tracesRoute,
-      notBuilt(projectRoute, "threads", "Threads"),
+      threadsRoute,
       notBuilt(projectRoute, "threads/$threadId", "Thread"),
       notBuilt(projectRoute, "stats", "Stats"),
       notBuilt(projectRoute, "feedback", "Feedback"),

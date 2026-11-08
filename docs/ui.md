@@ -17,6 +17,7 @@ screen is still to come exists, and says so.
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
 | Projects ([section 7.2](#72-projects)): the list, search, create, edit and delete | Built |
 | Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
+| Threads ([section 7.5](#75-threads)): the list, with search and range | Built; the thread's own page is still to come |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -799,6 +800,12 @@ section 8. Until then the head is the first non-placeholder run at the lowest de
 List columns: first input preview, turns, errors, last active, tokens, cost. The
 detail page shows the thread's summary and its turns in start order, each with input
 and output previews and a link to its trace. Thread feedback sits at the end.
+
+The list reads a window of the last 24 h by default, like Traces, and is not polled
+([section 4.6](#46-errors-retries-and-polling) has no entry for it), so a Refresh
+button is always there. A preview is JSON text and reads as sent. Last active is
+`last_start_time`, the field the list is ordered by. A missing `error_count` reads
+`-`, never 0.
 
 **States.**
 

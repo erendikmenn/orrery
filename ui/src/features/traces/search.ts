@@ -60,7 +60,7 @@ function number(value: unknown): number | undefined {
 const member = <Value>(list: readonly Value[], value: unknown): Value | undefined =>
   list.find((item) => item === value);
 
-export function withoutUndefined<Value extends object>(object: Value): Value {
+function withoutUndefined<Value extends object>(object: Value): Value {
   return Object.fromEntries(
     Object.entries(object).filter(([, value]) => value !== undefined),
   ) as Value;
