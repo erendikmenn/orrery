@@ -150,7 +150,7 @@ def test_acceptance_replay_cli_rebuilds_protocols_and_refuses_existing_workspace
             elif transport == "protobuf":
                 exporter = HttpExporter(endpoint=f"{original.endpoint}/v1/traces")
             else:
-                exporter = GrpcExporter(endpoint="http://127.0.0.1:42105", insecure=True)
+                exporter = GrpcExporter(endpoint=original.grpc_endpoint, insecure=True)
             provider, memory = otlp.provider(exporter, "replay-cli")
             with provider.get_tracer("acceptance").start_as_current_span(transport) as span:
                 span.set_attribute("gen_ai.operation.name", "chat")

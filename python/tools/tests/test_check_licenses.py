@@ -174,10 +174,70 @@ def test_main_checks_both_locked_rust_workspaces(
     monkeypatch.setattr(checker.subprocess, "run", cargo_metadata)
     monkeypatch.setattr(checker, "python_packages", lambda _lockfile: iter(()))
     monkeypatch.setattr(checker, "pnpm_packages", lambda *_args: iter(()))
+    monkeypatch.setattr(checker, "ISOLATED_PROJECTS", ())
 
     assert checker.main(["check_licenses.py", str(repo)]) == expected_status
     assert checked_workspaces == [repo, repo / "harness"]
     assert expected_message in capsys.readouterr().out
+
+
+def no_other_packages(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checker, "RUST_PROJECTS", ())
+    monkeypatch.setattr(checker, "PNPM_PROJECTS", ())
+    monkeypatch.setattr(checker, "python_packages", lambda _lockfile: iter(()))
+
+
+def test_main_checks_each_isolated_project_with_its_own_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path.resolve()
+    (repo / "lab").mkdir()
+    (repo / "live").mkdir()
+    commands: list[list[str]] = []
+
+    def uv(command: list[str], *, check: bool) -> subprocess.CompletedProcess[str]:
+        assert not check
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    no_other_packages(monkeypatch)
+    monkeypatch.setattr(checker, "ISOLATED_PROJECTS", (("lab", "test"), ("live", "dev")))
+    monkeypatch.setattr(checker.subprocess, "run", uv)
+
+    assert checker.main(["check_licenses.py", str(repo)]) == 0
+    assert [command[3:6] for command in commands] == [
+        [str(repo / "lab"), "--group", "test"],
+        [str(repo / "live"), "--group", "dev"],
+    ]
+    assert all("--locked" in command for command in commands)
+    assert [command[-1] for command in commands] == [
+        str(repo / "lab/uv.lock"),
+        str(repo / "live/uv.lock"),
+    ]
+
+
+def test_a_violation_in_an_isolated_project_fails_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path.resolve()
+    (repo / "lab").mkdir()
+    no_other_packages(monkeypatch)
+    monkeypatch.setattr(checker, "ISOLATED_PROJECTS", (("lab", "test"),))
+    monkeypatch.setattr(
+        checker.subprocess,
+        "run",
+        lambda command, check: subprocess.CompletedProcess(command, 1),
+    )
+    assert checker.main(["check_licenses.py", str(repo)]) == 1
+
+
+def test_a_missing_isolated_project_fails_instead_of_being_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    no_other_packages(monkeypatch)
+    monkeypatch.setattr(checker, "ISOLATED_PROJECTS", (("gone", "test"),))
+    assert checker.main(["check_licenses.py", str(tmp_path)]) == 2
+    assert "gone is missing" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("name", "license_id"), [("numpy", "0BSD"), ("Pillow", "MIT-CMU")])

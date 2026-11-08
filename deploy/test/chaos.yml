@@ -8,9 +8,9 @@ x-proxy: &proxy
   security_opt: [no-new-privileges:true]
   stop_grace_period: 5s
 x-links: &links
-  ORRERY_CLICKHOUSE_URL: http://clickhouse-proxy:39001
-  ORRERY_DATABASE_URL: postgres://orrery:orrery-dev@postgres-proxy:39001/${ORRERY_TEST_DATABASE}
-  AWS_ENDPOINT_URL: http://s3-proxy:39001
+  ORRERY_CLICKHOUSE_URL: http://clickhouse-proxy:29001
+  ORRERY_DATABASE_URL: postgres://orrery:orrery-dev@postgres-proxy:29001/${ORRERY_TEST_DATABASE}
+  AWS_ENDPOINT_URL: http://s3-proxy:29001
 services:
   clickhouse-proxy:
     <<: *proxy

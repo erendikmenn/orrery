@@ -1,21 +1,24 @@
 """Disposable stack ownership; never operate on the developer's compose project."""
 
+import errno
 import json
 import os
 import signal
 import socket
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 
 import httpx
 
 ROOT = Path(__file__).resolve().parents[5]
 STATE = ROOT / "python/oracle/.campaign"
-# A worktree's lane: orrery-wN owns 40000 + 1000 N, so stacks of two worktrees cannot meet.
+# A worktree's lane: deploy/ports.toml gives orrery-wN its own range, so stacks of two
+# worktrees cannot meet.
 LANE = int(os.environ.get("ORACLE_LANE", "3"))
-BASE = 40000 + 1000 * LANE
 PROJECT = f"orrery-w{LANE}"
+BASE, LAST = tomllib.loads((ROOT / "deploy/ports.toml").read_text())["lanes"][PROJECT]["ports"]
 CLICKHOUSE_PORT, POSTGRES_PORT, HTTP_PORT, GRPC_PORT = (
     BASE + 123,
     BASE + 532,
@@ -74,15 +77,27 @@ def compose(*args: str) -> None:
     subprocess.run(command, cwd=ROOT, env=environment(), check=True)
 
 
+def refuse_occupied(port: int) -> None:
+    """Raise OSError for a listener; pass over the TIME-WAIT a last run's server left."""
+    # As the server and a Docker publish bind.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+    # BSD stacks let that bind sit beside a wildcard listener, so ask for the listener too.
+    with socket.socket() as client:
+        client.settimeout(1)
+        if client.connect_ex(("127.0.0.1", port)) == 0:
+            raise OSError(errno.EADDRINUSE, f"port {port} has a listener")
+
+
 def start() -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     if (STATE / "server.pid").exists():
         raise RuntimeError("owned server PID exists; stop this stack first")
     for port in PORTS:
-        if not BASE <= port < BASE + 1000:
+        if not BASE <= port <= LAST:
             raise RuntimeError("campaign port outside this lane")
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", port))
+        refuse_occupied(port)
     compose("up", "-d", "--wait")
     try:
         with (STATE / "server.log").open("ab") as log:

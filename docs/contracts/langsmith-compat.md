@@ -1182,7 +1182,11 @@ Aggregates over a range (session statistics) have their own, longer one
 (default 36 seconds, `ORRERY_TRACE_HEAVY_READ_TIMEOUT_MS`), since their cost
 grows with the range. Expiry returns 503 with `Retry-After: 1`, including when
 ClickHouse accepts a connection but stops answering, which fails aggregates
-after about twice the shorter deadline. The same rule applies to native
+after about 30 seconds by default: the shorter deadline, then 27 seconds of
+silence. An answer or a refusal from ClickHouse inside that silence, however
+slow, lets the aggregate run on to its own deadline. A server that takes longer
+than that over a liveness check can fail an aggregate that needed the last
+seconds of its deadline. The same rule applies to native
 `/api/v1` trace-store reads. This is a per-storage-operation limit, not a total
 HTTP request budget for multiple dependencies. Ingest does not use these
 deadlines: looking up a run's identity for a write waits as long as the write.

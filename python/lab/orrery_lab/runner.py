@@ -11,6 +11,7 @@ import subprocess
 import time
 import urllib.request
 import uuid
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -24,10 +25,62 @@ from .applications import APPS
 from .audit_usage import audit
 from .gateway import Budget, Gateway
 from .observers import Drift, resweep, scan_secrets
+from .offline import offline_switches
 
 ROOT = Path(__file__).resolve().parents[3]
-# CrewAI's dependency graph needs its own lock; every other Python app shares one.
-PROJECTS = {"crewai": "python/lab/envs/crewai"}
+# CrewAI's and Pydantic AI's dependency graphs need their own locks; every other
+# Python app shares one.
+PROJECTS = {
+    "crewai": "python/lab/envs/crewai",
+    "pydantic-ai": "python/lab/envs/pydantic-ai",
+}
+
+
+def app_command(app: str) -> list[str]:
+    """How an app starts: Vercel's under Node, every other in its locked project."""
+    if app == "vercel":
+        return ["node", "js/lab/app.mjs"]
+    project = PROJECTS.get(app, "python/lab")
+    return [
+        "uv",
+        "run",
+        "--project",
+        project,
+        "--locked",
+        "--group",
+        "test",
+        "python",
+        "-m",
+        "orrery_lab.run_app",
+        app,
+    ]
+
+
+def app_environment(
+    source: Mapping[str, str],
+    *,
+    gateway: str,
+    model: str,
+    case: int,
+    result: Path,
+    crewai_storage: Path,
+) -> dict[str, str]:
+    """An app child's environment: no provider key and no inherited tracing settings."""
+    env = {
+        k: v
+        for k, v in source.items()
+        if not k.startswith(("LANGSMITH_", "LANGCHAIN_", "OTEL_"))
+        and k not in {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"}
+    }
+    env.update(
+        ORRERY_LAB_GATEWAY=gateway,
+        ORRERY_LAB_MODEL=model,
+        ORRERY_LAB_CASE=str(case % 3),
+        ORRERY_LAB_RESULT=str(result),
+        **offline_switches(crewai_storage),
+        PYTHONPATH=str(ROOT / "python/lab") + os.pathsep + str(ROOT / "python/e2e/src"),
+    )
+    return env
 
 
 def controls(endpoint: str) -> tuple[Any, dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -187,7 +240,7 @@ def main() -> int:
     endpoint = os.environ["ORRERY_E2E_ENDPOINT"]
     budget = Budget(args.budget)
     gateway = Gateway(
-        int(os.environ.get("ORRERY_LAB_PROVIDER_PORT", "46600")), budget, output / "usage.jsonl"
+        int(os.environ.get("ORRERY_LAB_PROVIDER_PORT", "24600")), budget, output / "usage.jsonl"
     )
     try:
         config = gateway.public_config()
@@ -217,47 +270,25 @@ def main() -> int:
 
     def run_app(cycle: int, app: str) -> None:
         path = output / f"{cycle}-{app}.json"
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith(("LANGSMITH_", "LANGCHAIN_", "OTEL_"))
-            and k not in {p for p in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY")}
-        }
-        env.update(
-            ORRERY_LAB_GATEWAY=f"http://127.0.0.1:{gateway.server_port}/v1",
-            ORRERY_LAB_MODEL=config["model"],
-            ORRERY_LAB_CASE=str(cycle % 3),
-            ORRERY_LAB_RESULT=str(path),
-            CREWAI_DISABLE_TELEMETRY="true",
-            CREWAI_DISABLE_VERSION_CHECK="true",
-            CREWAI_STORAGE_DIR=str(output / "crewai-storage"),
-            CREWAI_TRACING_ENABLED="false",
-            OTEL_SDK_DISABLED="false",
-            HF_HUB_OFFLINE="1",
-            PYTHONPATH=str(ROOT / "python/lab") + os.pathsep + str(ROOT / "python/e2e/src"),
-        )
-        command = (
-            ["node", "js/lab/app.mjs"]
-            if app == "vercel"
-            else [
-                "uv",
-                "run",
-                "--project",
-                PROJECTS.get(app, "python/lab"),
-                "--locked",
-                "--group",
-                "test",
-                "python",
-                "-m",
-                "orrery_lab.run_app",
-                app,
-            ]
+        env = app_environment(
+            os.environ,
+            gateway=f"http://127.0.0.1:{gateway.server_port}/v1",
+            model=config["model"],
+            case=cycle,
+            result=path,
+            crewai_storage=output / "crewai-storage",
         )
         budget.start_run()
         before = len(budget.calls)
         with (output / f"{cycle}-{app}.log").open("w") as log:
             process = subprocess.run(
-                command, env=env, cwd=ROOT, stdout=log, stderr=log, timeout=120, check=False
+                app_command(app),
+                env=env,
+                cwd=ROOT,
+                stdout=log,
+                stderr=log,
+                timeout=120,
+                check=False,
             )
         if process.returncode != 0:
             raise RuntimeError(f"{app} failed: inspect {output.name}/{cycle}-{app}.log")

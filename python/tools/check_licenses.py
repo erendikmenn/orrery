@@ -359,8 +359,14 @@ class NotInstalledError(RuntimeError):
 
 # The pnpm projects of the repository: (ecosystem label, directory).
 PNPM_PROJECTS = (("ui", "ui"), ("js-e2e", "js/e2e"), ("js-lab", "js/lab"))
-# The isolated framework environments, each checked in its own locked venv.
-LAB_PROJECTS = ("python/lab", "python/lab/envs/crewai")
+# Every Python project with a lock of its own, checked in its own locked venv:
+# (directory, dependency group that holds its test dependencies).
+ISOLATED_PROJECTS = (
+    ("python/lab", "test"),
+    ("python/lab/envs/crewai", "test"),
+    ("python/lab/envs/pydantic-ai", "test"),
+    ("python/oracle/live", "dev"),
+)
 
 
 def pnpm_packages(repo: Path, ecosystem: str, directory: str) -> Iterator[Package]:
@@ -419,23 +425,24 @@ def main(argv: list[str]) -> int:
     except (NotInstalledError, OSError, ValueError, KeyError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    for directory in LAB_PROJECTS:
-        lab = repo / directory
-        if not lab.is_dir():
-            continue
+    for directory, group in ISOLATED_PROJECTS:
+        project = repo / directory
+        if not project.is_dir():
+            print(f"error: {directory} is missing", file=sys.stderr)
+            return 2
         result = subprocess.run(
             [
                 "uv",
                 "run",
                 "--project",
-                str(lab),
+                str(project),
                 "--group",
-                "test",
+                group,
                 "--locked",
                 "python",
                 str(Path(__file__).resolve()),
                 "--python-lock",
-                str(lab / "uv.lock"),
+                str(project / "uv.lock"),
             ],
             check=False,
         )

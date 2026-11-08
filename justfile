@@ -95,6 +95,10 @@ lab *args:
 reality *args:
     scripts/reality.sh {{ args }}
 
+# Repeat the CrewAI exclusion gate and offline crew on the latest CrewAI (no model, no key)
+crewai-canary:
+    scripts/crewai-canary.sh
+
 # Start the UI dev server
 ui-dev:
     pnpm --dir ui dev

@@ -12,7 +12,11 @@ of the capture script in one stack trace. The tests in
 `src/otlp/fixtures.rs` decode and normalize them. `vercel-ai.json` was captured
 on 2026-11-06 the same way with its OTLP/JSON exporter unchanged, all exports of
 the run joined into one request, and a local stand-in answering like an
-OpenAI-compatible API instead of a provider.
+OpenAI-compatible API instead of a provider. `pydantic-ai-2.0.0.json` was captured
+on 2026-11-07 the same way, with all exports of the run joined into one request,
+from the unchanged lab app against a local stand-in that scripts a tool call, a
+refused `final_result` and a valid one. Its prompts, usage and answers are
+synthetic, and it keeps the older producer covered now that the lab has moved on.
 
 | File | Instrumentation (versions) | What the program did |
 | --- | --- | --- |
@@ -23,3 +27,4 @@ OpenAI-compatible API instead of a provider.
 | `traceloop-ollama.json` | `traceloop-sdk` 0.62.4 with `opentelemetry-instrumentation-ollama` 0.62.4, `ollama` 0.6.3 | a `@workflow` making an Ollama chat call: the indexed `gen_ai.prompt.N.*` / `gen_ai.completion.N.*` form, `llm.request.type` and `llm.usage.total_tokens` |
 | `langsmith.json` | `langsmith` 0.14.13 in OTel mode (`LANGSMITH_TRACING_MODE=otel`, the SDK's own tracer provider), sent to `/langsmith/otel/v1/traces` | `@traceable` pipeline with a tool and a `wrap_openai` call (tags, metadata), and a separate failing trace |
 | `vercel-ai.json` | `ai` 6.0.319 with `@ai-sdk/openai-compatible` 2.0.88, `experimental_telemetry` (inputs and outputs recorded, a `functionId` and metadata), OpenTelemetry JS SDK 2.12.0 | `generateText`, `streamText`, `generateText` with a tool and two steps, and `embed` |
+| `pydantic-ai-2.0.0.json` | `pydantic-ai-slim` 2.0.0 with `genai-prices` 0.0.62, `InstrumentationSettings` native telemetry, OpenTelemetry SDK 1.45.1 | an agent with a tool and a typed output: tool call, a validation retry, then the answer |

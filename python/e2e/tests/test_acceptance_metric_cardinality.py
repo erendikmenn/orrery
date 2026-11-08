@@ -12,6 +12,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from orrery_e2e.acceptance import free_ports
+
 pytestmark = pytest.mark.e2e
 
 
@@ -24,6 +26,7 @@ def metrics_server(orrery_endpoint: str) -> Iterator[str]:
     """An independent process registry with no supervised worker requests."""
     assert httpx.get(f"{orrery_endpoint}/healthz", timeout=5).text == "ok"
     root = Path(__file__).resolve().parents[3]
+    port, grpc_port = free_ports()
     process = subprocess.Popen(
         [
             str(root / "target/debug/orrery"),
@@ -32,9 +35,9 @@ def metrics_server(orrery_endpoint: str) -> Iterator[str]:
             "--migrate",
             "false",
             "--listen",
-            "127.0.0.1:42094",
+            f"127.0.0.1:{port}",
             "--otlp-grpc-listen",
-            "127.0.0.1:42095",
+            f"127.0.0.1:{grpc_port}",
             "--worker-command",
             "",
         ],
@@ -47,14 +50,14 @@ def metrics_server(orrery_endpoint: str) -> Iterator[str]:
         for _ in range(100):
             assert process.poll() is None, "metrics process exited before startup"
             try:
-                if httpx.get("http://127.0.0.1:42094/healthz", timeout=1).text == "ok":
+                if httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1).text == "ok":
                     break
             except httpx.TransportError:
                 pass
             time.sleep(0.1)
         else:
             pytest.fail("metrics process startup deadline exceeded")
-        yield "http://127.0.0.1:42094"
+        yield f"http://127.0.0.1:{port}"
     finally:
         process.terminate()
         try:

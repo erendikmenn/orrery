@@ -1,0 +1,18 @@
+# LlamaIndex's OpenAI integration needs SDK <3 and current Pydantic AI needs 3.x,
+# so Pydantic AI keeps its own lock instead of a release pinned by that conflict.
+[project]
+name = "orrery-lab-pydantic-ai"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+test = [
+  "pydantic-ai-slim[openai]==2.66.0",
+  "langsmith==0.14.13",
+  "opentelemetry-sdk==1.45.1",
+  "opentelemetry-exporter-otlp-proto-http==1.45.1",
+]

@@ -1,0 +1,168 @@
+"""Each expectation is written out from data-model 4.1, 4.2, 7 and 9, never from a run."""
+
+import pytest
+from orrery_oracle_live import span_mapping as mapping
+
+from orrery_oracle.model.usage import otel_usage
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ("ai.generateText.doGenerate", "llm"),
+        ("ai.streamText.doStream", "llm"),
+        ("ai.generateObject.doGenerate", "llm"),
+        ("ai.streamObject.doStream", "llm"),
+        ("ai.embed.doEmbed", "embedding"),
+        ("ai.embedMany.doEmbed", "embedding"),
+        ("ai.toolCall", "tool"),
+        ("ai.generateText", "chain"),
+        ("ai.streamText", "chain"),
+        ("ai.embed", "chain"),
+        ("ai.somethingNew", "chain"),
+    ],
+)
+def test_rule_six_names_a_run_type_for_each_operation(operation, expected):
+    assert mapping.run_type({"ai.operationId": operation}) == expected
+
+
+def test_earlier_run_type_rules_win_and_other_operations_fall_through():
+    call = {"ai.operationId": "ai.embed.doEmbed"}
+    assert mapping.run_type({**call, "langsmith.span.kind": "retriever"}) == "retriever"
+    assert mapping.run_type({**call, "gen_ai.operation.name": "chat"}) == "llm"
+    assert mapping.run_type({**call, "gen_ai.operation.name": "other"}) == "embedding"
+    assert mapping.run_type({}) == "chain"
+    model_call = {"ai.operationId": "ai.generateText.doGenerate"}
+    assert mapping.run_type({**model_call, "gen_ai.operation.name": "embeddings"}) == "embedding"
+    assert mapping.run_type({**model_call, "gen_ai.operation.name": "execute_tool"}) == "tool"
+
+
+def test_invoke_agent_is_refused_because_its_agent_marker_is_not_modelled():
+    with pytest.raises(ValueError, match="invoke_agent"):
+        mapping.run_type({"gen_ai.operation.name": "invoke_agent"})
+
+
+def test_model_sources_rank_and_read_ai_names_on_model_calls_only():
+    call = {"ai.operationId": "ai.generateText.doGenerate"}
+    ai = {"ai.response.model": "response", "ai.model.id": "id", "ai.model.provider": "vendor"}
+    assert mapping.model({**call, **ai}) == "response"
+    assert mapping.model({**call, **ai, "ai.response.model": ""}) == "id"
+    assert mapping.model({**call, **ai, "gen_ai.request.model": "request"}) == "request"
+    assert mapping.provider({**call, **ai}) == "vendor"
+    assert mapping.provider({**call, **ai, "gen_ai.system": "system"}) == "system"
+    for operation in ("ai.generateText", "ai.embed.doEmbed", "ai.toolCall"):
+        wrapper = {"ai.operationId": operation, **ai}
+        assert mapping.model(wrapper) is None
+        assert mapping.provider(wrapper) is None
+
+
+def test_metadata_takes_the_sdk_keys_and_adds_the_model_unless_sent():
+    assert mapping.metadata({"ai.telemetry.metadata.team": "lab", "ai.model.id": "x"}) == {
+        "team": "lab"
+    }
+    call = {"ai.operationId": "ai.streamText.doStream", "ai.model.id": "m"}
+    assert mapping.metadata(call) == {"ls_model_name": "m"}
+    assert mapping.metadata({**call, "ai.model.provider": "p"}) == {
+        "ls_model_name": "m",
+        "ls_provider": "p",
+    }
+    # A provider alone adds nothing: section 4.1 adds it with the model.
+    assert mapping.metadata({"gen_ai.system": "s"}) == {}
+    assert mapping.metadata({**call, "ai.model.id": "", "ai.model.provider": "p"}) == {}
+    sent = {**call, "ai.telemetry.metadata.ls_model_name": "sent"}
+    assert mapping.metadata(sent) == {"ls_model_name": "sent"}
+    assert mapping.model(sent) == "m"
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        ({"session.id": "s", "gen_ai.conversation.id": "c"}, "s"),
+        ({"gen_ai.conversation.id": "c", "ai.telemetry.metadata.thread_id": "t"}, "c"),
+        ({"ai.telemetry.metadata.conversation_id": "x"}, "x"),
+        ({"ai.telemetry.metadata.thread_id": 7}, "7"),
+        ({"ai.telemetry.metadata.thread_id": True}, None),
+        ({"ai.telemetry.metadata.thread_id": ["a"]}, None),
+        ({"ai.telemetry.metadata.thread_id": ""}, None),
+        ({"ai.telemetry.metadata.thread_id": "t" * 1025}, None),
+        ({"ai.telemetry.metadata.thread_id": "t" * 1024}, "t" * 1024),
+        ({"ai.telemetry.metadata.thread_id": "é" * 512}, "é" * 512),
+        ({"ai.telemetry.metadata.thread_id": "é" * 512 + "t"}, None),
+        ({"ai.telemetry.metadata.thread_id": "", "ai.telemetry.metadata.session_id": "s"}, "s"),
+    ],
+)
+def test_thread_ids_of_section_seven(attributes, expected):
+    assert mapping.thread_id(attributes, mapping.metadata(attributes)) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"a":1}', {"a": 1}),
+        ("{}", {}),
+        ('[{"role":"user"}]', {"messages": [{"role": "user"}]}),
+        ('[{"role":"user"},1]', {"input": [{"role": "user"}, 1]}),
+        ('[{"a":1}]', {"input": [{"a": 1}]}),
+        ("[]", {"input": []}),
+        ('"quoted"', {"input": "quoted"}),
+        ("7", {"input": 7}),
+        ("not json", {"input": "not json"}),
+    ],
+)
+def test_payload_shapes_of_a_json_text_source(text, expected):
+    assert mapping.inputs({"ai.prompt": text}) == expected
+
+
+def test_input_sources_rank_in_contract_order_and_skip_empty_text():
+    order = ("ai.prompt.messages", "ai.prompt", "ai.toolCall.args", "ai.values", "ai.value")
+    attributes = {name: '{"from":"' + name + '"}' for name in order}
+    for name in order:
+        assert mapping.inputs(attributes) == {"from": name}
+        attributes[name] = ""
+    assert mapping.inputs(attributes) is None
+
+
+def test_output_sources_rank_and_response_text_is_kept_as_text():
+    attributes = {
+        "ai.response.text": '{"kept":1}',
+        "ai.response.object": '{"object":1}',
+        "ai.response.toolCalls": '[{"toolName":"t"}]',
+        "ai.toolCall.result": '"done"',
+    }
+    assert mapping.outputs(attributes) == {"output": '{"kept":1}'}
+    del attributes["ai.response.text"]
+    assert mapping.outputs(attributes) == {"object": 1}
+    del attributes["ai.response.object"]
+    assert mapping.outputs(attributes) == {"output": [{"toolName": "t"}]}
+    del attributes["ai.response.toolCalls"]
+    assert mapping.outputs(attributes) == {"output": "done"}
+
+
+def test_an_array_attribute_is_a_value_not_json_text():
+    assert mapping.inputs({"ai.values": ["one two"]}) == {"input": ["one two"]}
+
+
+def test_first_token_time_prefers_seconds_and_keeps_zero():
+    assert mapping.first_token_time({"ai.response.msToFirstChunk": 12.5}, 1_000) == 13_500
+    assert mapping.first_token_time({"ai.response.msToFirstChunk": 0}, 1_000) == 1_000
+    both = {"ai.response.msToFirstChunk": 3, "gen_ai.response.time_to_first_chunk": 0.5}
+    assert mapping.first_token_time(both, 1_000) == 501_000
+    assert mapping.first_token_time({}, 1_000) is None
+
+
+def test_a_first_chunk_below_a_microsecond_is_refused_not_rounded():
+    with pytest.raises(ValueError, match="sub-microsecond"):
+        mapping.first_token_time({"ai.response.msToFirstChunk": 4.3777919999999995}, 1_000)
+
+
+def test_ai_usage_tokens_are_the_last_input_source_of_an_embedding_only():
+    attributes = {"ai.usage.tokens": 3.0, "ai.usage.inputTokens": 9}
+    assert otel_usage(attributes) == {}
+    assert otel_usage(attributes, embedding=True) == {
+        "prompt_tokens": 3,
+        "usage_details": {"input_tokens": 3},
+    }
+    ranked = otel_usage({**attributes, "llm.token_count.prompt": 8}, embedding=True)
+    assert ranked["prompt_tokens"] == 8
+    fallback = {**attributes, "langfuse.observation.usage_details": '{"input":7}'}
+    assert otel_usage(fallback, embedding=True)["prompt_tokens"] == 3

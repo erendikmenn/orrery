@@ -36,7 +36,7 @@ from orrery_oracle.ledger import (
 )
 from orrery_oracle.model.canonical import Json, loads
 
-from .stack import check_port
+from .stack import FIRST_PORT, LAST_PORT, check_port
 
 HOP_BY_HOP = {
     "connection",
@@ -55,7 +55,7 @@ BIND_TRIES = 8
 
 def free_port() -> int:
     """A loopback port inside the range this workflow was given."""
-    for port in range(25600, 26000):
+    for port in range(FIRST_PORT + 600, LAST_PORT + 1):
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -63,7 +63,7 @@ def free_port() -> int:
             except OSError:
                 continue
             return port
-    raise RuntimeError("no free port in 25600-25999")
+    raise RuntimeError(f"no free port in {FIRST_PORT + 600}-{LAST_PORT}")
 
 
 def protocol_of(method: str, target: str, content_type: str) -> str:

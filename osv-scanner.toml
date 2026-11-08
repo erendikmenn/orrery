@@ -1,4 +1,5 @@
 # Applied explicitly to every lockfile; directory-local overrides are ignored.
-# All vulnerability findings block. No package or advisory suppressions.
+# The scanner reports every finding: no package or advisory suppressions here.
+# The gate blocks them, apart from its reviewed exact entries (ADR 0030).
 IgnoredVulns = []
 PackageOverrides = []

@@ -1,8 +1,8 @@
 """One disposable orrery stack, owned by compose project orrery-w8.
 
-The campaign guard is not used here: it accepts only orrery-campaign-* names on
-ports 30000-39999, and this workflow was given orrery-w8 and 25000-25999. The
-same two rules are enforced below for those values.
+The campaign guard is not used here: it accepts only orrery-campaign-* names, and
+this workflow owns the orrery-w8 lane of deploy/ports.toml. The same two rules
+are enforced below for that lane.
 """
 
 import base64
@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import time
+import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,15 +25,19 @@ import httpx
 from .budget import ROOT, STATE
 
 PROJECT = "orrery-w8"
-CLICKHOUSE_PORT = 25123
-CLICKHOUSE_NATIVE_PORT = 25900
-POSTGRES_PORT = 25432
-S3_PORT = 25333
-HTTP_PORT = 25484
-GRPC_PORT = 25317
-BRIDGE_PORT = 25600
-REPLAY_HTTP_PORT = 25485
-REPLAY_GRPC_PORT = 25318
+# This workflow's lane in the one port table; every port below is an offset into it.
+FIRST_PORT, LAST_PORT = tomllib.loads((ROOT / "deploy/ports.toml").read_text())["lanes"][PROJECT][
+    "ports"
+]
+CLICKHOUSE_PORT = FIRST_PORT + 123
+CLICKHOUSE_NATIVE_PORT = FIRST_PORT + 900
+POSTGRES_PORT = FIRST_PORT + 432
+S3_PORT = FIRST_PORT + 333
+HTTP_PORT = FIRST_PORT + 484
+GRPC_PORT = FIRST_PORT + 317
+BRIDGE_PORT = FIRST_PORT + 600
+REPLAY_HTTP_PORT = FIRST_PORT + 485
+REPLAY_GRPC_PORT = FIRST_PORT + 318
 PORTS = (
     CLICKHOUSE_PORT,
     CLICKHOUSE_NATIVE_PORT,
@@ -56,14 +61,14 @@ BINARY = ROOT / (
 DIRECTORY = STATE / "stack"
 BLOBS = DIRECTORY / "blobs"
 PROBE_USER = "reality_probe"
-# The range lies below Linux's source ports (32768-60999), so no client takes one of ours.
+# The range lies below Linux's source ports, so no client takes one of ours.
 # What is left to wait for is a stack of ours that is still going away.
 BIND_WAIT_S = 90.0
 
 
 def check_port(port: int) -> None:
-    if not 25000 <= port <= 25999:
-        raise RuntimeError(f"port {port} is outside 25000-25999")
+    if not FIRST_PORT <= port <= LAST_PORT:
+        raise RuntimeError(f"port {port} is outside {FIRST_PORT}-{LAST_PORT}")
 
 
 def wait_free(port: int, deadline_s: float = BIND_WAIT_S) -> None:

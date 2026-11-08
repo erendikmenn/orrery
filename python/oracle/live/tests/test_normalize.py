@@ -67,12 +67,28 @@ def test_each_protocol_family_expects_its_own_reviewed_version(protocol, rules):
     assert reviewed_rules(protocol) == rules
 
 
-def test_rules_five_inputs_are_refused_not_ignored():
+def span(*attributes):
+    return Operation(
+        "span",
+        {
+            "traceId": "0" * 31 + "1",
+            "spanId": "0" * 15 + "2",
+            "startTimeUnixNano": "1000000000",
+            "attributes": [
+                {
+                    "key": "langsmith.trace.session_id",
+                    "value": {"stringValue": "00000000-0000-4000-8000-000000000001"},
+                },
+                *attributes,
+            ],
+        },
+    )
+
+
+def predict(*attributes):
     rid = UUID("00000000-0000-4000-8000-000000000001")
     env = Envelope(uuid7(1000, 1), 1_000_000, rid, 20, 1, mapping_rules=5)
-    fields = {"attributes": [{"key": "ai.model.id", "value": {"stringValue": "m"}}]}
-    with pytest.raises(ValueError, match="rules v5 read ai"):
-        normalize(Operation("span", fields), env, 0)
+    return normalize(span(*attributes), env, 0).row()
 
 
 def run_fields(**extra_fields):
@@ -118,3 +134,81 @@ def test_an_explicit_empty_metadata_clears_and_names_the_map():
     row = normalize(Operation("patch", fields), rules_five(), 0).row()
     assert row["extra"] == '{"metadata":{}}'
     assert (row["metadata"], row["metadata_set"]) == ({}, 1)
+
+
+def text(key, value):
+    return {"key": key, "value": {"stringValue": value}}
+
+
+def test_an_attribute_outside_the_declared_set_is_refused_not_ignored():
+    with pytest.raises(ValueError, match=r"traceloop\.span\.kind"):
+        predict(text("traceloop.span.kind", "tool"))
+
+
+def test_an_ai_name_the_contract_does_not_read_only_reaches_the_raw_attributes():
+    row = predict(
+        text("ai.operationId", "ai.generateText"),
+        {"key": "ai.usage.inputTokens", "value": {"intValue": "9"}},
+    )
+    assert row["run_type"] == "chain"
+    assert row["prompt_tokens"] is None
+    assert '"ai.usage.inputTokens":9' in str(row["attributes"])
+
+
+def test_rules_five_fills_the_columns_of_a_model_call():
+    row = predict(
+        text("ai.operationId", "ai.streamText.doStream"),
+        text("ai.model.id", "m"),
+        text("ai.model.provider", "p"),
+        text("ai.prompt.messages", '[{"role":"user","content":"hi"}]'),
+        text("ai.response.text", '{"kept":"as text"}'),
+        {"key": "ai.response.msToFirstChunk", "value": {"doubleValue": 12.5}},
+        text("ai.telemetry.metadata.team", "lab"),
+    )
+    assert (row["run_type"], row["model"], row["provider"]) == ("llm", "m", "p")
+    assert row["inputs"] == '{"messages":[{"content":"hi","role":"user"}]}'
+    assert row["outputs"] == '{"output":"{\\"kept\\":\\"as text\\"}"}'
+    assert row["first_token_time"] == 1_000_000 + 12_500
+    assert row["metadata"] == {"team": "lab", "ls_model_name": "m", "ls_provider": "p"}
+    assert row["extra"] == '{"metadata":{"ls_model_name":"m","ls_provider":"p","team":"lab"}}'
+
+
+def test_a_higher_source_keeps_an_ai_attribute_from_a_column():
+    row = predict(
+        text("ai.operationId", "ai.generateText.doGenerate"),
+        text("ai.model.id", "m"),
+        text("gen_ai.request.model", "request"),
+        text("input.value", "above"),
+        text("ai.prompt", "last"),
+    )
+    assert row["model"] == "request"
+    assert row["inputs"] == '{"input":"above"}'
+
+
+def test_ai_usage_tokens_count_on_an_embedding_only():
+    tokens = {"key": "ai.usage.tokens", "value": {"doubleValue": 3.0}}
+    assert predict(text("ai.operationId", "ai.embed.doEmbed"), tokens)["prompt_tokens"] == 3
+    assert predict(text("ai.operationId", "ai.embed"), tokens)["prompt_tokens"] is None
+
+
+def test_an_array_attribute_is_kept_in_the_raw_attributes_with_its_long_strings_cut():
+    long = "x" * 9000
+    array = {
+        "key": "ai.values",
+        "value": {"arrayValue": {"values": [{"stringValue": long}]}},
+    }
+    row = predict(array)
+    assert row["inputs"] == '{"input":["' + long + '"]}'
+    assert '"truncated":{"span":["ai.values"]}' in str(row["attributes"])
+    assert long not in str(row["attributes"])
+
+
+@pytest.mark.parametrize("field", ["input", "output"])
+def test_an_empty_value_attribute_counts_as_absent(field):
+    source = "ai.prompt" if field == "input" else "ai.response.object"
+    row = predict(
+        text(field + ".value", ""),
+        text(field + ".mime_type", "application/json"),
+        text(source, '{"from":"ai"}'),
+    )
+    assert row[field + "s"] == '{"from":"ai"}'

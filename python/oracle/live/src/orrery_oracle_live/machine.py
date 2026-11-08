@@ -18,6 +18,7 @@ from hypothesis.stateful import RuleBasedStateMachine, precondition, rule, run_s
 from orrery_oracle.model.canonical import Json, dumps, loads
 from orrery_oracle.model.ids import Segment, build_dotted_order
 
+from . import ai_traffic
 from .checker import Checker
 from .drivers import Driver, Operation, Request, Transport, langsmith, object_json, otlp, wire_json
 from .failures import write_exception
@@ -216,6 +217,14 @@ class TracingMachine(RuleBasedStateMachine):
                 span["endTimeUnixNano"] = str((self.anchor + slot + 100_000 + skew) * 1000)
             attrs = span["attributes"]
             assert isinstance(attrs, list)
+            plan = action.get("ai")
+            if plan is not None:
+                span["attributes"] = attrs[:1] + ai_traffic.attributes(
+                    plan, str(self.ids[0]), self.ids[0].int % 10**9
+                )
+                return otlp(
+                    [span], protobuf=transport == "otlp-protobuf"
+                ), self.campaign.workspaces[workspace]
             if action.get("thread", False):
                 attrs.append(
                     {"key": "session.id", "value": {"stringValue": "thread-" + str(self.ids[0])}}
@@ -255,6 +264,8 @@ class TracingMachine(RuleBasedStateMachine):
             self.campaign.coverage["variant-" + str(action["variant"])] += 1
             self.campaign.coverage["kind-" + str(action["kind"])] += 1
             self.campaign.coverage["workspace-" + str(action["workspace"])] += 1
+            if action.get("ai") is not None:
+                self.campaign.coverage.update(ai_traffic.coverage(action["ai"]))
         else:
             return set()
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -320,6 +331,32 @@ class TracingMachine(RuleBasedStateMachine):
                 "skew": skew,
                 "paired": paired,
                 "thread": threaded,
+            }
+        )
+
+    @rule(
+        slot=st.integers(0, 2),
+        workspace=st.integers(0, 2),
+        kind=st.sampled_from(("post", "update", "end")),
+        transport=st.sampled_from(("otlp-json", "otlp-protobuf")),
+        skew=st.sampled_from((-200_000, 0, 600_000_000)),
+        plan=ai_traffic.plans(),
+    )
+    def deliver_ai(
+        self, slot: int, workspace: int, kind: str, transport: str, skew: int, plan: dict[str, Json]
+    ) -> None:
+        self.perform(
+            {
+                "action": "deliver",
+                "slot": slot,
+                "workspace": workspace,
+                "kind": kind,
+                "transport": transport,
+                "variant": 0,
+                "skew": skew,
+                "paired": False,
+                "thread": False,
+                "ai": plan,
             }
         )
 
@@ -418,6 +455,16 @@ def minimize(campaign: Campaign, signature: str, plan: list[Json]) -> list[Json]
             candidate[index] = {**object_json(result[index]), key: replacement}
             if candidate != result and signature in replay(campaign, candidate):
                 result = candidate
+        if object_json(result[index]).get("ai") is not None:
+            for key, empty in ai_traffic.EMPTY_PLAN.items():
+                current = object_json(object_json(result[index])["ai"])
+                candidate = list(result)
+                candidate[index] = {
+                    **object_json(result[index]),
+                    "ai": {**current, key: empty},
+                }
+                if candidate != result and signature in replay(campaign, candidate):
+                    result = candidate
     return result
 
 

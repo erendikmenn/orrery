@@ -2,15 +2,16 @@
 
 This is a small local-mode B-5 lab, separate from the shipped Python worker.
 Dependencies are exact pins in the `test` group of `pyproject.toml`; CrewAI
-has its own lock in `envs/crewai`, and the JS lab has its own development-only
-manifest and lock. `just check` installs and checks all three dependency graphs. The repository's forbidden-dependency guard
-also scans these manifests and locks. No LiteLLM dependency or extra is used.
+and Pydantic AI have their own locks in `envs/crewai` and `envs/pydantic-ai`,
+and the JS lab has its own development-only manifest and lock. `just check`
+installs and checks all four dependency graphs. The repository's
+forbidden-dependency guard also scans these manifests and locks. No LiteLLM dependency or extra is used.
 
 ## Run
 
 Create `deploy/.env` from `deploy/.env.example`, set
 `COMPOSE_PROJECT_NAME=orrery-w6`, and assign **every** database, S3, HTTP and
-gRPC host port to 46000–46999. The lab reserves 46600 for its provider gateway
+gRPC host port to 24000–24999. The lab reserves 24600 for its provider gateway
 (`ORRERY_LAB_PROVIDER_PORT` overrides it). Never share this project with another
 running test stack. The script starts the databases, builds the server, runs
 `--role all` with its supervised evaluator worker, and removes its containers
@@ -19,6 +20,7 @@ and volumes on exit. On macOS it prevents idle sleep for the script's lifetime.
 ```sh
 uv sync --project python/lab --locked --group test
 uv sync --project python/lab/envs/crewai --locked --group test
+uv sync --project python/lab/envs/pydantic-ai --locked --group test
 pnpm --dir js/lab install --frozen-lockfile
 scripts/lab.sh --duration 1800 --interval 60 --budget 0.10
 ```
@@ -38,6 +40,26 @@ removed and use a dummy credential against the loopback gateway. Framework
 socket connections are guarded to permit loopback only; OpenAI Agents' default
 cloud trace processors are replaced. This is verification of well-behaved SDK
 exporters, not an OS sandbox for hostile programs or subprocesses.
+
+## Stub provider
+
+`just e2e` starts the unchanged `pydantic-ai` app as the lab does and reconciles
+it against the running orrery, with no provider key. Its provider is
+[`stub_provider.py`](orrery_lab/stub_provider.py), a loopback server scripted as
+a tool call, a `final_result` the output type refuses, then a valid one, with
+real-shaped usage. This proves the trace path and the validation retry. It says
+nothing about a real provider, so it never counts toward admission.
+
+Pydantic AI 2.66.0 has passed only against this stub. It is not re-admitted
+until one real-model cycle passes: `scripts/lab.sh --apps pydantic-ai --duration 1`
+with a tool-capable provider key. That cycle has not run.
+
+## Chroma in the CrewAI environment
+
+CrewAI imports `chromadb` at load time, and that package has advisories with no
+fix. No lab code uses it. At the end of a CrewAI run, `run_app.py` fails if a
+Chroma client started ([`tripwire.py`](orrery_lab/tripwire.py)). This runs only in
+key-free app children, never in `just check`, which imports neither package.
 
 ## Applications and independent checks
 
@@ -79,10 +101,10 @@ measured by this profile.
 
 ## Controls, observers and accounting
 
-Pydantic AI 2.0.0 requires `genai-prices==0.0.62` here: newer releases add
-usage fields that this SDK silently discards. The isolated compatibility gate
-in `checks/usage.py` verifies a full OpenAI usage object through the real SDK
-parser, including zero-valued detail fields.
+Pydantic AI reads provider usage through `genai-prices`, so a change on either
+side can lose fields. The isolated compatibility gate in `checks/usage.py` runs
+on the `envs/pydantic-ai` lock and verifies a full OpenAI usage object through
+the real SDK parser, including zero-valued detail fields.
 
 The runner creates one real code evaluator and online project rule, an
 annotation queue, and a two-example LangSmith SDK experiment with exact-answer
@@ -139,9 +161,10 @@ conservative unsettled reservations.
 
 CrewAI 1.15.33 runs on its native OpenAI route, so no LiteLLM is present. Its
 environment leaves out `pdfplumber`, which only its unused PDF knowledge source
-imports; that keeps pypdfium2 and its unapproved bundled notices out of the
-lock (ADR 0020). CrewAI's own telemetry, tracing and version check are off, and
-the egress guard would fail the app if any of them connected.
+imports; that keeps pypdfium2, an unused native PDF engine, out of the lock
+([ADR 0020](../../docs/adr/0020-test-only-license-and-fixture-exceptions.md#amendment-guarding-the-crewai-exclusion-2026-11-07)
+records the reason and the guards). CrewAI's own telemetry, tracing and version
+check are off, and the egress guard would fail the app if any of them connected.
 
 This small profile covers the requested framework families. It does not claim
 the entire scenario catalog's X17 gate: split roles, multiple tenants, all 17

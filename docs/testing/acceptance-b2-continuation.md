@@ -54,7 +54,7 @@ crypto cases run in the workspace unit suite. No product finding in this batch.
 
 ## Batch 2: provider transport and proxy separation
 
-Two real-store/router cases use owned local HTTP providers on 42090/42091.
+Two real-store/router cases use owned local HTTP providers on free ports.
 They verify exact 256-byte response acceptance and 257-byte refusal, a response
 body that stalls beyond the deadline, 307 redirects without a follow-up call,
 401/500 status mapping with provider-body canaries absent, and the unchanged
@@ -111,8 +111,8 @@ No product finding in this batch.
 ## Batch 4: CLI-provisioned deployment and public capabilities
 
 Three new live cases and extended checks in all four role cases verify a
-CLI-created workspace/key on an API-key deployment bound to `0.0.0.0:42082`
-(gRPC 42083), including a real Python SDK write/read, refusal of missing and
+CLI-created workspace/key on an API-key deployment bound to all interfaces on a
+free port of the stack's lane, including a real Python SDK write/read, refusal of missing and
 malformed credentials, and a foreign project 404. Provider credential owner
 CRUD/test controls are paired with every foreign-route refusal and unchanged
 owner readback. Public info stays byte-for-value equivalent with invalid API,
@@ -163,7 +163,7 @@ mypy and `just registry` passed. No new product finding in this batch.
 
 ## Batch 6: configured ingest admission boundaries
 
-Eleven live cases run a separate server on 42086/42087 with a one-MiB raw and
+Eleven live cases run a separate server on free lane ports with a one-MiB raw and
 decoded cap and two-operation cap. Single/batch/OTLP HTTP requests at exactly
 the byte cap succeed with immediate stored-run readback; one more byte fails
 with the correct surface error and no run, including chunked transfer. Gzip
@@ -913,7 +913,7 @@ worker's first lease request legitimately introduced the bounded
 finished with 122 passed, 1 failed, 1 benchmark skip and 4 expected failures.
 This was not a product cardinality finding.
 
-The cardinality case now starts its own process on HTTP 42094 / gRPC 42095,
+The cardinality case now starts its own process on free lane ports,
 with `--worker-command ''`, while using the same isolated real stores. The
 process is terminated and reaped in fixture cleanup. Its metric registry cannot
 be changed by the main test server's worker requests. Coverage is unchanged.
@@ -1048,7 +1048,7 @@ an unbound address on any subsequent call. The real LLM HTTP client receives
 the expected provider JSON with exactly one resolver invocation and one request.
 A separate client with no allowlist refuses a mixed public/private DNS answer
 and leaves the provider request counter unchanged. The server task is aborted
-and joined; its port is 42101. No external provider or new dependency is used.
+and joined; it binds a free port. No external provider or new dependency is used.
 
 Newly both-polarity P0 criterion (1; cumulative 168): LLM-010.
 P0: 57 positive-only, 22 negative-only, 280 both, 49 none.
@@ -1128,7 +1128,7 @@ its post. Both protocols preserve all four operations and final outputs.
 A repeated client x-request-id is echoed for correlation, while archive IDs
 remain distinct server UUIDv7s. Fake body request/event IDs and sequence values
 do not affect stored identity. The helper owns/reaps its process and uses
-HTTP 42104 / gRPC 42105; no new dependencies or product changes.
+free lane ports; no new dependencies or product changes.
 
 Newly both-polarity P0 criteria (2; cumulative 177): ING-010, ING-053.
 These are HTTP/real-store assertion mappings; the inventory records BB and

@@ -31,7 +31,7 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 #[derive(Parser)]
 #[command(about = "Independent synthetic ingestion traffic with a JSONL attempt ledger")]
 pub struct Options {
-    #[arg(long, default_value = "http://127.0.0.1:38484")]
+    #[arg(long, default_value = "http://127.0.0.1:18484")]
     pub endpoint: String,
     #[arg(long, value_enum, default_value = "mixed")]
     pub kind: Kind,

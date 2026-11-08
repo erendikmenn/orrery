@@ -63,12 +63,13 @@ also checks that diagnostic output contains no token. Scanner integrity and
 environment tests run in ordinary pytest. Initial tree/history scanning took
 3.16 seconds locally, including the gitleaks download.
 
-## Forbidden dependency
+## Forbidden dependencies
 
 `just lint` runs `python/tools/check_dependencies.py` over every tracked or
 untracked, non-ignored dependency declaration in the repository, not a fixed
-workspace list. It rejects case-insensitive `litellm` anywhere on a non-comment
-line, including transitive lock entries, aliases and dependency URLs. Whole
+workspace list. It rejects case-insensitive `litellm` and `pypdfium2` anywhere
+on a non-comment line, including transitive lock entries, entries behind a
+marker, aliases and dependency URLs, and names the match in its message. Whole
 lines beginning with `#` are policy comments, not declarations. Dependency-file
 symlinks fail rather than redirecting the scan outside the repository.
 
@@ -101,11 +102,12 @@ graphs, and duplication by itself does not establish a security defect.
 Cargo-deny has no advisory ignores. Tool/download/query failures, malformed reports,
 missing summaries and inconsistent exit statuses fail the gate.
 
-The existing MIT-licensed pnpm 12.15.0, pinned in both `packageManager` fields,
-audits `ui/` and `js/e2e/`, including development dependencies. Every advisory
-severity is reported without blocking; registry/query failures still block.
-OSV findings for those same lockfiles now block as described below; pnpm remains
-an additional registry report. No audit command runs automatic fixes.
+The existing MIT-licensed pnpm 12.15.0, pinned in all three `packageManager`
+fields, audits `ui/`, `js/e2e/` and `js/lab/`, including development
+dependencies. Every advisory severity is reported without blocking;
+registry/query failures still block. OSV findings for those same lockfiles block
+as described below; pnpm remains an additional registry report. No audit command
+runs automatic fixes.
 
 ### OSV lockfile gate
 
@@ -119,9 +121,14 @@ binary on every use. Only one executable copy is cached, avoiding an extra
 53 MiB download copy. It is not a Python, Rust or Node project dependency.
 pip-audit and its dependencies remain absent; no license exception was added.
 
-One invocation explicitly scans `python/uv.lock`, both pnpm lockfiles
-(`ui/` and `js/e2e/`), and both Cargo lockfiles (root and `harness/`). This
-includes locked development and transitive dependencies. No recursive source
+One invocation explicitly scans every tracked lockfile: `python/uv.lock`, the
+isolated Python locks (`python/lab/uv.lock`, `python/lab/envs/crewai/uv.lock`,
+`python/lab/envs/pydantic-ai/uv.lock`, `python/oracle/live/uv.lock`), the three
+pnpm lockfiles (`ui/`, `js/e2e/`, `js/lab/`) and both Cargo lockfiles (root and
+`harness/`). Test-only locks are gated like product locks: `just check` installs
+them and starts processes in their environments, and a malicious package needs
+no reachable call to run. A tracked lockfile missing from `OSV_LOCKFILES` fails
+the tests. This includes locked development and transitive dependencies. No recursive source
 walk, dependency installation/resolution, call analysis or build-script
 execution is requested. OSV queries the live public vulnerability database;
 dependency names and versions are sent to that service. No offline database
@@ -129,11 +136,15 @@ download is needed in CI. The fixed `osv-scanner.toml` overrides directory-local
 configs and contains no suppressions or package overrides.
 
 All OSV vulnerabilities block regardless of severity or fix availability,
-matching cargo-deny's vulnerability policy. Exit codes other than 0/1, malformed
+matching cargo-deny's vulnerability policy. The one exception is the exact
+accepted test-only advisories below, which
+[ADR 0030](adr/0030-gate-every-lockfile-and-accept-test-only-advisories.md)
+limits to isolated lab locks. Exit codes other than 0/1, malformed
 output, missing/duplicate/unexpected lockfile results, empty package sets and
 inconsistent result/exit statuses also block. `--all-packages` provides positive
 evidence that every required input was scanned; each report lists its package
-count. `--all-vulns` and disabled call analysis prevent reachability filtering.
+count. `--all-vulns` and disabled call analysis prevent automatic reachability
+filtering; the reviewed entries below are the only human exception.
 License checks remain exclusively with `check_licenses.py`.
 
 There is one exact false-positive classification, reviewed 2026-10-29:
@@ -148,18 +159,50 @@ the scanner still returns it, and no package or advisory is globally ignored.
 Other versions and other advisories still block, with regression tests for
 both cases. Remove this classification when OSV corrects its affected range.
 
+### Accepted test-only advisories
+
+An accepted advisory is not a false positive: the package is affected, and
+[ADR 0030](adr/0030-gate-every-lockfile-and-accept-test-only-advisories.md)
+records why the risk is tolerated in one test environment. An entry names one
+lab lockfile, ecosystem, package, exact version, the CVEs it covers, the packages
+that must stay absent from that lock, and a review date. OSV records match by ID
+or alias, so a second record for the same CVE stays accepted and is reported.
+
+The gate fails on another lockfile, version or CVE; on a `fixed` event on an
+accepted record; when a required-absent package enters the lock; when an entry,
+or one of its CVEs, matches nothing; and after the review date. Reports flag an
+entry 30 days before that date. Product locks cannot have entries, and there are
+no severity exceptions.
+
+The current entry was reviewed 2026-11-07, with review by 2027-02-07:
+`python/lab/envs/crewai/uv.lock / PyPI / chromadb / 1.5.9 / CVE-2026-45829,
+CVE-2026-45830, CVE-2026-45831, CVE-2026-45833`. Required absent: `fastapi`,
+`sentence-transformers`, `transformers`, `torch`, `fastembed`,
+`instructorembedding`, `text2vec`, `open-clip-torch`. Without `fastapi`, Chroma's
+Python HTTP server cannot be imported. Without the model loaders, a collection
+configuration cannot load remote model code. No lab code imports Chroma, and a
+CrewAI lab run fails if a Chroma client API was loaded. These are limits on this
+environment, not a claim that the code is safe: `chromadb` stays installed, and
+nothing in the repository starts its `chroma` command.
+
+### Gate tests and reports
+
 The execution regression test calls the real checksum-verified OSV binary on
-copies of all five lockfiles, using a tiny temporary offline database with a
+copies of every gated lockfile, using a tiny temporary offline database with a
 synthetic Python advisory. It requires the entire audit gate to fail, then
-removes that advisory and requires success with all five inputs represented.
+removes that advisory and requires success with every input represented.
+A second test runs the binary on an aliased advisory and requires it to be
+accepted with the scanner's own severity.
 Only the unrelated cargo-deny/pnpm commands are stubbed in that test. OSV
 queries require no network in the test after the initial binary download.
 
 Reduced machine-readable reports are rewritten under ignored
 `target/security-reports/` and printed in CI: check counts, advisory IDs,
 package names and severities, without raw source snippets or registry errors.
-OSV's `osv.json` also records scanned sources and the exact false-positive
-classification. Prior reports (including the retired blocked Python record)
+OSV's `osv.json` also records scanned sources, the exact false-positive
+classification, and each accepted test-only issue with its CVE, advisory IDs,
+highest severity and review date. A run that uses an accepted issue reports
+`passed_with_accepted`, never `passed`. Prior reports (including the retired blocked Python record)
 are deleted before each invocation. No additional CI artifact Action or
 container is needed. On macOS arm64, warm auditing measured 4.68 seconds,
 versus 2.88 seconds before OSV (about 1.8 seconds added). Warm tree/history

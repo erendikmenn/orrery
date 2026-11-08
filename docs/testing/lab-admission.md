@@ -5,6 +5,10 @@ the lab, and one 30-minute block passed on commit `9c7c10b`. This is the small
 local profile described in [`python/lab/README.md`](../../python/lab/README.md),
 not the X17 gate.
 
+Status (2026-11-07): Pydantic AI moved to 2.66.0 on its own lock. That release
+has run only against a stub provider, so it is not re-admitted yet; the other
+eight families are unchanged.
+
 ## Coverage
 
 | Family | App | Trace path |
@@ -53,21 +57,29 @@ OpenRouter. A block that switched to a fallback provider would report it.
 ## Dependency admission
 
 The shared lab environment and its pins are in
-[`pyproject.toml`](../../python/lab/pyproject.toml). OpenAI Agents 0.24.0 and
-Pydantic AI 2.63.0 need OpenAI SDK 3.x while LlamaIndex's integration needs
-SDK <3, so older Agents and Pydantic AI releases are pinned. The PSF-2.0 and
+[`pyproject.toml`](../../python/lab/pyproject.toml). OpenAI Agents 0.24.0 needs
+OpenAI SDK 3.x while LlamaIndex's integration needs SDK <3, so an older Agents
+release is pinned. Pydantic AI has its own lock in
+[`envs/pydantic-ai`](../../python/lab/envs/pydantic-ai/pyproject.toml) for the
+same conflict. It sits at 2.66.0, reconciled against a stub provider only, and
+is not re-admitted until one real-model cycle passes. The PSF-2.0 and
 CNRI-Python dependencies are admitted for test-only groups by
 [ADR 0020](../adr/0020-test-only-license-and-fixture-exceptions.md).
 
 CrewAI has its own lock in
 [`envs/crewai`](../../python/lab/envs/crewai/pyproject.toml), since its graph
-downgrades pydantic and mcp. It excludes `pdfplumber`, which keeps pypdfium2 and
-its unapproved bundled notices out. Nothing in CrewAI imports it at load time;
-only its PDF knowledge source does, and the lab does not use that. No license
-exception was added: the checker inspects the environment that results and
-finds 143 distributions and no violations. ADR 0020 records this.
+downgrades pydantic and mcp. It excludes `pdfplumber`, which keeps pypdfium2, an
+unused native PDF engine, out of the lock. Nothing in CrewAI imports it at load
+time; only its PDF knowledge source does, and the lab does not use that. No
+license exception was added: the checker inspects the environment that results
+and finds 143 distributions and no violations.
+[ADR 0020](../adr/0020-test-only-license-and-fixture-exceptions.md#amendment-guarding-the-crewai-exclusion-2026-11-07)
+records the reason and the guards.
 
 ## The 30-minute block
+
+These figures predate the Pydantic AI move: the `pydantic-ai` row is 2.0.0
+evidence.
 
 ```sh
 scripts/lab.sh --duration 1800 --interval 30 --budget 0.10 --continue-on-error \
@@ -120,6 +132,6 @@ not a new block.
 | --- | --- | --- | --- |
 | LAB-1 | Medium | Vercel AI SDK native telemetry was not normalized. All 96 Vercel runs of the block are `chain`, including model spans, with null tokens and cost and no normalized content, although the spans carry `gen_ai.usage.*`. Trace, project and stats totals therefore left out this traffic. | Fixed in `c4dde1d` (OTLP rules 5); one real Vercel cycle passes through the normalized fields, no new block ran |
 | LAB-2 | Low | The default test model has no seed price, so stored cost is null for all lab traffic unless a workspace row or `orrery admin sync-prices` provides one. This follows the contract, which seeds current models. | Not a defect: the contract seeds current models, and `orrery admin sync-prices` or a workspace row prices the rest. The lab audits tokens, not cost |
-| LAB-3 | Medium | `audit_dependencies.py` does not scan the lab locks. Adding them fails the audit with 24 advisories: 16 for pydantic-ai-slim 2.0.0 and 8 for chromadb 1.5.9. Both are test-only and run against loopback and synthetic data. | Open, a coordinator decision: not suppressed, and the locks stay outside the gate until decided |
+| LAB-3 | Medium | `audit_dependencies.py` did not scan the lab locks. Adding them found 24 OSV records, which are 12 distinct issues: 8 for pydantic-ai-slim 2.0.0 and 4 for chromadb 1.5.9. | Gate fixed under [ADR 0030](../adr/0030-gate-every-lockfile-and-accept-test-only-advisories.md): every tracked lock blocks. pydantic-ai-slim cleared by its own 2.66.0 lock. The 4 chromadb CVEs are accepted test-only, review by 2027-02-07. Pydantic AI 2.66.0 is reconciled against a stub only and is not re-admitted until one real-model cycle passes |
 | LAB-4 | Low | The contract's "first of" source order for `outputs` does not say that an empty value counts as absent, which the normalizer implements (`present` in `messages.rs`). | Fixed in `191116a` |
 | LAB-5 | Unknown | The aborted block of 2026-10-29 ended on a 500 from `GET /api/v1/runs/{id}`. Its server log was overwritten, so the cause is unknown; it may coincide with the stack stopping. No 5xx occurred across this block's 1,780 runs. | Closed unreproduced: nothing to act on without the log, and each block now keeps its server log |

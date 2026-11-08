@@ -1,0 +1,33 @@
+# Which lane owns which host ports. This is the one table: the guards read it
+# (scripts/lib/campaign_guard.py, python/security/preflight.py, the live oracle's and
+# the real-traffic stack.py, scripts/ui-e2e.sh) and scripts/lib/test_port_table.py
+# holds the rest of the tree to it.
+# docs/testing/port-lanes.md says why the ranges sit here and how to move a lane.
+#
+# Every range ends below `ephemeral_floor`, the start of Linux's default ephemeral
+# range (32768-60999; macOS uses 49152-65535). A key is the compose project that
+# owns the range; `orrery-campaign` stands for orrery-campaign-<suite>-<n>.
+
+ephemeral_floor = 32768
+
+[lanes]
+orrery = { ports = [14000, 19999], owner = "local development and the default just e2e" }
+orrery-w1 = { ports = [20000, 20999], owner = "unassigned worktree lane; test_free_ports binds here" }
+orrery-uiw = { ports = [21000, 21999], owner = "the browser UI test (scripts/ui-e2e.sh)" }
+orrery-w3 = { ports = [22000, 22999], owner = "live oracle" }
+orrery-w4 = { ports = [23000, 23999], owner = "security, with orrery-campaign-security-<n>" }
+orrery-w6 = { ports = [24000, 24999], owner = "framework lab" }
+orrery-w8 = { ports = [25000, 25999], owner = "real-LLM reality workflow" }
+orrery-w5 = { ports = [26000, 26999], owner = "robustness and repository tooling" }
+orrery-w7 = { ports = [27000, 27999], owner = "worktree lane for decision items" }
+orrery-w9 = { ports = [28000, 28999], owner = "mutation testing" }
+harness = { ports = [29000, 29999], owner = "harness binaries' own defaults" }
+orrery-campaign = { ports = [30000, 32767], owner = "chaos and other campaign stacks, chosen at run time" }
+
+# Ports fixed in code, so a process can reach them without being told. Each sits
+# in a lane above. What else a test starts binds port 0, takes a free port of its
+# lane, or sits at a fixed offset from its stack's ports: see port-lanes.md.
+[fixed]
+lab-provider-gateway = 24600
+faultproxy-listen = 29001
+faultproxy-control = 29002

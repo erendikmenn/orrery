@@ -27,6 +27,7 @@ install_deps() {
   step "lab: isolated test dependencies"
   uv sync --project python/lab --locked --group test
   uv sync --project python/lab/envs/crewai --locked --group test
+  uv sync --project python/lab/envs/pydantic-ai --locked --group test
   pnpm --dir js/lab install --frozen-lockfile
   step "ui: pnpm install"
   pnpm --dir ui install --frozen-lockfile
@@ -70,6 +71,8 @@ lint() {
   uv run --directory python --locked python -m tools.registry report
   step "deps: license policy (ADR 0009, ADR 0011, ADR 0020, ADR 0032)"
   uv run --directory python --locked python tools/check_licenses.py ..
+  step "deps: reviewed lab exclusions (ADR 0020)"
+  uv run --directory python --locked python tools/check_lab_exclusions.py ..
   step "deps: RustSec/bans and OSV lockfile gates; pnpm advisory reports"
   uv run --directory python --locked python tools/audit_dependencies.py
 }
@@ -86,8 +89,11 @@ unit_tests() {
   step "python: pytest"
   uv run --directory python --locked pytest
   step "lab: dependency interoperability and JS observer tests"
-  uv run --project python/lab --locked --group test python python/lab/checks/usage.py
+  uv run --project python/lab/envs/pydantic-ai --locked --group test \
+    python python/lab/checks/usage.py
   node --test js/lab/tests/*.test.mjs
+  step "oracle live: harness tests (a standalone uv project, outside python's testpaths)"
+  uv run --project python/oracle/live --locked pytest python/oracle/live/tests
   step "ui: vitest"
   pnpm --dir ui test --run
 }

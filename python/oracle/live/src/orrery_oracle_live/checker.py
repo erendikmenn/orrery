@@ -4,6 +4,7 @@ Immediate post-ack reads are intentionally not retried: IO 7 promises visibility
 at acknowledgement. A missing value is a boundary failure, not tolerated lag.
 """
 
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -37,6 +38,19 @@ from .probes import Probes
 
 def project(observed: dict[str, Json], expected: dict[str, Json]) -> dict[str, Json]:
     return {key: observed.get(key) for key in expected}
+
+
+def search_fold(text: str) -> str:
+    """Data-model 4.3: lowerUTF8 after replacing U+0130 with I and U+0131 with i.
+
+    ClickHouse's lowerUTF8 lowers a final sigma to ς, as `str.lower` does.
+    """
+    return text.replace("\u0130", "I").replace("\u0131", "i").lower()
+
+
+def search_tokens(text: str) -> set[str]:
+    """Data-model 4.3: ASCII letters and digits and every non-ASCII scalar form tokens."""
+    return set(re.findall(r"[0-9a-z\u0080-\U0010ffff]+", search_fold(text)))
 
 
 def signature(check: LayerCheck) -> str:
@@ -533,7 +547,7 @@ class Checker:
                             for p in self.predictions
                             if any(
                                 field in ("inputs", "outputs", "error")
-                                and '"plain"' in payload.text
+                                and "plain" in search_tokens(payload.text)
                                 for field, payload in p.payloads.items()
                             )
                         }

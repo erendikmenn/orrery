@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs the UI in a real browser against a real orrery: `just ui-e2e`.
 #
-# Starts its own compose project (ORRERY_UI_E2E_PROJECT, default orrery-uiw, on
-# ports of its own), builds the UI and the release binary, which embeds it, and
+# Starts its own compose project (ORRERY_UI_E2E_PROJECT, default orrery-uiw, on its
+# lane of deploy/ports.toml or ORRERY_UI_E2E_BASE_PORT), builds the UI and the release binary, which embeds it, and
 # starts two processes on the same stores: one in local mode and one with API keys
 # (--auth api-key), as scripts/e2e.sh does. The tests send runs through the LangSmith
 # SDK and drive headless Chromium: js/e2e/tests/ui_browser.test.mjs. Everything it
@@ -21,7 +21,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export COMPOSE_PROJECT_NAME="${ORRERY_UI_E2E_PROJECT:-orrery-uiw}"
-base="${ORRERY_UI_E2E_BASE_PORT:-23000}"
+# The project's lane in the one port table; ORRERY_UI_E2E_BASE_PORT overrides it.
+lane_base() {
+  python3 -c 'import sys, tomllib
+print(tomllib.load(open("deploy/ports.toml", "rb"))["lanes"][sys.argv[1]]["ports"][0])' "$1"
+}
+base="${ORRERY_UI_E2E_BASE_PORT:-$(lane_base "${COMPOSE_PROJECT_NAME}")}"
 export ORRERY_CLICKHOUSE_HTTP_PORT="$((base + 123))"
 export ORRERY_CLICKHOUSE_NATIVE_PORT="$((base + 900))"
 export ORRERY_POSTGRES_PORT="$((base + 432))"

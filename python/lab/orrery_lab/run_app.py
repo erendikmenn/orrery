@@ -14,6 +14,7 @@ from .common import (
     reconcile_otlp,
     telemetry,
 )
+from .tripwire import started_clients
 
 
 def main() -> None:
@@ -36,6 +37,9 @@ def main() -> None:
     assert not attempts, "unexpected third-party application egress"
     provider.shutdown()
     client.close()
+    if app == "crewai":
+        started = started_clients(sys.modules)
+        assert not started, ("the CrewAI run started a vector store client", started)
     with open(os.environ["ORRERY_LAB_RESULT"], "w") as out:
         json.dump(
             {

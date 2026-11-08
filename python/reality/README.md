@@ -31,15 +31,17 @@ uv run --directory python --locked orrery-reality budget-open --haiku-used N --c
 uv run --directory python --locked orrery-reality leak-scan   # real run ids in committed files
 ```
 
-`scripts/reality.sh` builds the server, starts compose project `orrery-w8` on ports
-25000-25999, and removes its containers and volumes on exit. The campaign guard is
-not used: it accepts only `orrery-campaign-*` names on ports 30000-39999. The stack
-module enforces the project name and port range itself. Needs Docker, and on PATH the
+`scripts/reality.sh` builds the server, starts compose project `orrery-w8` on its
+lane of [deploy/ports.toml](../../deploy/ports.toml) (25000-25999), and removes its
+containers and volumes on exit. The campaign guard is not used: it accepts only
+`orrery-campaign-*` names. The stack module reads the lane from the table and
+enforces the project name and port range itself. Needs Docker, and on PATH the
 `claude` CLI signed in to a subscription and the `codex` CLI signed in to a ChatGPT plan.
 Each run's record, and `capture.json` in a campaign, names the version it used.
 
-The range lies below Linux's ephemeral ports (32768-60999), so a client's source port
-cannot take one of them, which the former 49000-49999 allowed and `corpus prove` once met.
+The range lies below Linux's ephemeral ports (see [port-lanes.md](../../docs/testing/port-lanes.md)),
+so a client's source port cannot take one of them, which the former 49000-49999 allowed
+and `corpus prove` once met.
 `recorder.py` still binds the next port when one is taken, and `stack.wait_free` still
 waits up to 90 s for a port a stack of ours is giving up.
 

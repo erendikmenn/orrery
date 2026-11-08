@@ -44,6 +44,7 @@ current design as a whole is described in
 
 | [0028](0028-portable-search-tokenization.md) | Portable search tokenization | Accepted |
 | [0029](0029-attachment-url-origin-outside-local-mode.md) | Attachment URL origins outside local mode | Accepted |
+| [0030](0030-gate-every-lockfile-and-accept-test-only-advisories.md) | Gate every lockfile and accept test-only advisories narrowly | Accepted |
 | [0032](0032-inter-and-jetbrains-mono-under-the-ofl.md) | Inter and JetBrains Mono under the SIL Open Font License | Accepted; amends [0009](0009-dependency-license-policy-and-private-first-repo.md) |
 
 ## Writing a new ADR

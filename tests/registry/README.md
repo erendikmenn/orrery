@@ -173,10 +173,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **5,472** runner-discovered cases in
-the root test suites: 1,075 Rust, 4,092 pytest (including 2,454 in
+[existing-tests/](existing-tests/) records **5,731** runner-discovered cases in
+the root test suites: 1,087 Rust, 4,339 pytest (including 2,460 in
 `python/security` and 841 in `python/reality`), 30 Node e2e and 275 UI tests. The
-body review maps 3,606 tests and retains 1,866 with empty mappings. The UI's browser
+body review maps 3,606 tests and retains 2,125 with empty mappings. The UI's browser
 test adds 13 of the Node cases (`just ui-e2e`), unmapped: no criterion of the catalog
 covers the UI. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
@@ -186,8 +186,13 @@ always reports the current inventory.
 The fixes of the campaign's findings add 17 cases, retire one raw Vercel usage
 case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
+The fix of the aggregates' liveness check adds six unmapped cases, and its
+review five more.
 The accepted campaign decisions add 75 cases; those with no exact criterion
-stay unmapped with a review note naming their decision.
+stay unmapped with a review note naming their decision. The guards of the
+CrewAI exclusion add 104 more on the same terms, and their review adds 54.
+LAB-3 adds one Rust case and 74 pytest cases on the same terms, and its review
+adds five more.
 The robustness catalog, archive-audit, baseline-comparison and results-export
 harness adds 39 unmapped unit cases; these make no product acceptance coverage
 claim.

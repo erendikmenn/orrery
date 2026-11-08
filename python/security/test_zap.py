@@ -1,9 +1,10 @@
 import json
+from http.server import BaseHTTPRequestHandler
 
 import pytest
 
 from security.contracts import ROOT
-from security.zap import canonical_url, check_expected_findings, unexpected_alerts
+from security.zap import bridge_server, canonical_url, check_expected_findings, unexpected_alerts
 
 
 def test_scanner_allowlist_never_hides_html_high_risk_or_tenant_paths() -> None:
@@ -22,6 +23,14 @@ def test_scanner_allowlist_never_hides_html_high_risk_or_tenant_paths() -> None:
     alert["riskdesc"] = "Low (High)"
     alert["instances"] = [{"uri": "http://target/langsmith/runs/123"}]
     assert unexpected_alerts(report, allowlist, {"/langsmith/runs/123": "application/json"})
+
+
+def test_two_bridges_run_at_once_on_ports_of_their_own() -> None:
+    with (
+        bridge_server(BaseHTTPRequestHandler) as first,
+        bridge_server(BaseHTTPRequestHandler) as second,
+    ):
+        assert first.server_address[1] != second.server_address[1]
 
 
 def test_bridge_query_normalization_is_order_and_encoding_independent() -> None:

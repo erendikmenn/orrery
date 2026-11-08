@@ -8,7 +8,7 @@
 # Credentials are local-only development defaults, not secrets. Override them
 # (and the host ports) by copying deploy/.env.example to deploy/.env.
 # Ports are bound to 127.0.0.1 and offset from the defaults so they do not
-# clash with other local projects.
+# clash with other local projects. deploy/ports.toml says who owns which ports.
 
 name: orrery
 

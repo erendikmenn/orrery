@@ -130,8 +130,8 @@ def test_app_egress_guard_rejects_external_connections(monkeypatch: pytest.Monke
     monkeypatch.setattr(socket.socket, "connect", lambda sock, address: connected.append(address))
     attempts = module.protect_egress()
     with socket.socket() as sock:
-        sock.connect(("127.0.0.1", 46600))
+        sock.connect(("127.0.0.1", 24600))
         with pytest.raises(RuntimeError, match="non-loopback"):
             sock.connect(("203.0.113.1", 443))
-    assert connected == [("127.0.0.1", 46600)]
+    assert connected == [("127.0.0.1", 24600)]
     assert attempts == ["203.0.113.1"]
