@@ -18,7 +18,7 @@ export function ThemeControl() {
             type="button"
             aria-pressed={choice === value}
             onClick={() => chooseTheme(value)}
-            className="min-h-11 rounded-md px-3 text-muted hover:bg-hover aria-pressed:bg-sel aria-pressed:font-medium aria-pressed:text-ink"
+            className="min-h-11 rounded-md px-3 text-muted hover:bg-hover aria-pressed:bg-sel aria-pressed:font-medium aria-pressed:text-ink aria-pressed:underline"
           >
             {label}
           </button>
