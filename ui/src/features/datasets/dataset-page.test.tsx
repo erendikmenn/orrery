@@ -412,6 +412,105 @@ describe("adding examples", () => {
     expect(addedExamples(api, 2)[0]).toEqual(addedExamples(api, 1)[0]);
   });
 
+  const heldBatch = () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    return {
+      release: () => release(),
+      route: async () => {
+        calls += 1;
+        if (calls === 1) {
+          await held;
+        }
+        return { version: 3 + calls, as_of: "2026-11-01T10:00:00Z", example_ids: [] };
+      },
+    };
+  };
+  const lines = (count: number) =>
+    Array.from({ length: count }, (_, n) => `{"inputs":{"n":${n}}}`).join("\n");
+
+  it("stops between batches when asked, says what landed, and can go on", async () => {
+    const batch = heldBatch();
+    const { api } = renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "POST /datasets/{dataset_id}/examples": batch.route,
+      }),
+    );
+
+    const dialog = await open();
+    paste(dialog, lines(2001));
+    await within(dialog).findByText(/in 3 batches/);
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Stop after this batch" }));
+    expect(await within(dialog).findByRole("button", { name: "Stopping ..." })).toBeTruthy();
+    batch.release();
+
+    expect(await within(dialog).findByText(/1 of 3 batches were added \(version 4\)/)).toBeTruthy();
+    expect(api.requestsTo("POST /datasets/{dataset_id}/examples")).toHaveLength(1);
+    expect(screen.queryByText(/^Added /, { selector: "output" })).toBeNull();
+    expect((within(dialog).getByLabelText("Examples") as HTMLTextAreaElement).readOnly).toBe(true);
+
+    expect(within(dialog).getByRole("button", { name: "Add the rest" })).toBeTruthy();
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+    await screen.findByText("Added 2,001 examples as version 6.", { selector: "output" });
+    expect(api.requestsTo("POST /datasets/{dataset_id}/examples")).toHaveLength(3);
+    expect(addedExamples(api, 1)[0]).toEqual({ inputs: { n: 1000 } });
+  });
+
+  it("cannot be dismissed while a batch is on its way, and offers no stop for the last", async () => {
+    const batch = heldBatch();
+    renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "POST /datasets/{dataset_id}/examples": batch.route,
+      }),
+    );
+
+    const dialog = (await open()) as HTMLDialogElement;
+    paste(dialog, lines(1));
+    await within(dialog).findByText(/makes 1 new version/);
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+    await within(dialog).findByRole("button", { name: "Adding ..." });
+
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(cancel);
+    expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(false);
+    expect(dialog.open).toBe(true);
+
+    batch.release();
+    await screen.findByText("Added 1 example as version 4.", { selector: "output" });
+  });
+
+  it("sends no further batch once the page was left", async () => {
+    const batch = heldBatch();
+    const { api, router } = renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "POST /datasets/{dataset_id}/examples": batch.route,
+        "GET /datasets": () => ({ items: [], next_cursor: null }),
+      }),
+    );
+
+    const dialog = await open();
+    paste(dialog, lines(2001));
+    await within(dialog).findByText(/in 3 batches/);
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+    await within(dialog).findByRole("button", { name: "Stop after this batch" });
+    await act(() =>
+      router.navigate({ to: "/w/$workspaceId/datasets", params: { workspaceId: WORKSPACE_ID } }),
+    );
+    await screen.findByRole("heading", { name: "Datasets" });
+    batch.release();
+
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(api.requestsTo("POST /datasets/{dataset_id}/examples")).toHaveLength(1);
+  });
+
   it("keeps the text editable when nothing was added yet, and starts over", async () => {
     let calls = 0;
     const { api } = renderApp(
