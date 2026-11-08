@@ -313,6 +313,42 @@ describe("the test action", () => {
     expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
+  it("says when the current project cannot be read, instead of loading for ever, and retries", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /projects": () =>
+          failing
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [project()], next_cursor: null },
+      }),
+    );
+    const dialog = await openTest();
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("Request id");
+    expect(within(dialog).queryByText("Loading ...")).toBeNull();
+
+    failing = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByRole("radio", { name: /answer/ })).toBeTruthy();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("says when the list of projects cannot be read, and still lists the current project's runs", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /projects": ({ query }) =>
+          query.get("limit") === "200"
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [project()], next_cursor: null },
+      }),
+    );
+    const dialog = await openTest();
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("Request id");
+    expect(await within(dialog).findByRole("radio", { name: /answer/ })).toBeTruthy();
+  });
+
   it("from the form, tests the definition as typed and stores nothing", async () => {
     const { api } = renderApp(
       NEW_PAGE,

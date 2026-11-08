@@ -225,6 +225,13 @@ function RunPicker({
   const q = useDebounced(text.trim(), SEARCH_DELAY_MS);
   const { query, rows } = useRunChoices(workspaceId, projectId, range, q, everyRun);
   const [now] = useState(() => Date.now());
+  // Without a current project there is nothing to list; a failed list only costs the choice.
+  const projectFailure =
+    projectId === undefined && current.isError
+      ? current.error
+      : projects.isError
+        ? projects.error
+        : null;
 
   return (
     <fieldset className="flex min-w-0 flex-col gap-2">
@@ -270,6 +277,16 @@ function RunPicker({
           Every run
         </button>
       </div>
+      {projectFailure !== null ? (
+        <StateView
+          kind="error"
+          error={projectFailure}
+          onRetry={() => {
+            void current.refetch();
+            void projects.refetch();
+          }}
+        />
+      ) : null}
       {rows.length > 0 ? (
         <>
           {query.isError ? (
@@ -310,8 +327,10 @@ function RunPicker({
       ) : query.isError ? (
         <StateView kind="error" error={query.error} onRetry={() => void query.refetch()} />
       ) : query.isPending ? (
-        projectId === undefined && !current.isPending && !current.isError ? (
-          <StateView kind="empty" title="This workspace has no project to pick a run from" />
+        projectId === undefined && !current.isPending ? (
+          current.isError ? null : (
+            <StateView kind="empty" title="This workspace has no project to pick a run from" />
+          )
         ) : (
           <StateView kind="loading" />
         )
