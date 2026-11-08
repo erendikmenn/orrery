@@ -176,7 +176,13 @@ function FeedbackKeysScreen({ workspaceId }: { workspaceId: string }) {
     <SettingsFrame title="Feedback keys">
       <div className="flex flex-1 flex-col gap-4 pt-4">
         <div className="flex flex-wrap items-center gap-3 px-5">
-          <Button ref={newButton} strong onClick={() => setEditing({ key: null })}>
+          {/* The check against existing keys needs the list: a PUT would replace one silently. */}
+          <Button
+            ref={newButton}
+            strong
+            aria-disabled={items === undefined}
+            onClick={() => items !== undefined && setEditing({ key: null })}
+          >
             New feedback key
           </Button>
           <output className="min-w-0 wrap-anywhere text-muted">

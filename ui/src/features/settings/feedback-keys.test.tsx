@@ -34,7 +34,9 @@ const withKeys = (items: FeedbackConfig[], extra: FakeRoutes = {}) =>
   routes({ "GET /feedback-configs": () => ({ items }), ...extra });
 
 const openNew = async () => {
-  fireEvent.click(await screen.findByRole("button", { name: "New feedback key" }));
+  const button = await screen.findByRole("button", { name: "New feedback key" });
+  await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
+  fireEvent.click(button);
   return screen.findByRole("dialog", { name: "New feedback key" });
 };
 const type = (scope: HTMLElement, label: string, value: string) =>
@@ -395,6 +397,47 @@ describe("adding a key", () => {
       ),
     ).toBeDefined();
     expect(api.requestsTo("PUT /feedback-configs/{feedback_key}")).toEqual([]);
+  });
+
+  it("keeps New unavailable while the list is on its way, so a key cannot be replaced", async () => {
+    let answer = (_value: { items: FeedbackConfig[] }) => {};
+    const gate = new Promise<{ items: FeedbackConfig[] }>((resolve) => {
+      answer = resolve;
+    });
+    const { api } = renderApp(PAGE, routes({ "GET /feedback-configs": () => gate }));
+    const button = await screen.findByRole("button", { name: "New feedback key" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => answer({ items: [config()] }));
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: "New feedback key" });
+    type(dialog, "Key", "correctness");
+    submit(dialog);
+    expect(await within(dialog).findByText(/already has a config/)).toBeDefined();
+    expect(api.requestsTo("PUT /feedback-configs/{feedback_key}")).toEqual([]);
+  });
+
+  it("keeps New unavailable when the list failed, until a read has worked", async () => {
+    let calls = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /feedback-configs": () => {
+          calls += 1;
+          return calls === 1 ? new ApiFailure(500, "internal", "broke") : { items: [config()] };
+        },
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    const button = screen.getByRole("button", { name: "New feedback key" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.requestsTo("PUT /feedback-configs/{feedback_key}")).toEqual([]);
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
   });
 
   it("marks the field a 400 names, and keeps what was typed", async () => {
