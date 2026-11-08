@@ -15,7 +15,7 @@ screen is still to come exists, and says so.
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
-| Workspace settings ([section 7.8](#78-workspace-settings)) | General, API keys and Provider credentials built, with the tabs of every section; the other sections say so |
+| Workspace settings ([section 7.8](#78-workspace-settings)) | General, API keys, Provider credentials and Feedback keys built, with the tabs of every section; the other sections say so |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -901,6 +901,13 @@ Holds the theme choice, and Sign out when a key is in use. Create is local mode 
 
 **Feedback keys.** `listFeedbackConfigs`, `putFeedbackConfig`, `deleteFeedbackConfig`.
 A 409 on delete means a rubric uses the key.
+
+- A save replaces the whole config, and the form says that new feedback must fit it
+  while feedback stored before keeps its values. The key cannot change after it is
+  created. New refuses a key that already has a config, since a `PUT` would replace it.
+- Rows are value and optional label: the categories of a categorical key, or the
+  labelled points of a continuous one. A row left blank is no row.
+- The API has no read of one key, so an edit starts from the row of the list.
 
 **Model prices.** `listModelPrices`, `createModelPrice`. Rows are never changed or
 removed, and a new row applies only to events received from now on. The form says so.
