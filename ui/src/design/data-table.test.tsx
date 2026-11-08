@@ -195,6 +195,28 @@ describe("a row that opens something", () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a click on a button in the row to that button", () => {
+    const pressed = vi.fn<() => void>();
+    const withButton: DataColumn<Item>[] = [
+      ...LINKED,
+      {
+        id: "act",
+        header: "Act",
+        cell: () => (
+          <button type="button" onClick={pressed}>
+            Do
+          </button>
+        ),
+      },
+    ];
+    renderTable(items(1), { columns: withButton });
+
+    fireEvent.click(screen.getByRole("button", { name: "Do" }));
+
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it("does not open when the click ends a text selection", () => {
     vi.spyOn(window, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
     renderTable(items(1), { columns: LINKED });

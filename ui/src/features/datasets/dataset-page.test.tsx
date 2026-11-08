@@ -588,8 +588,8 @@ describe("the versions panel", () => {
     expect(api.requestsTo("PUT /datasets/{dataset_id}/tags/{tag}")).toHaveLength(0);
   });
 
-  it("removes a tag", async () => {
-    const { api } = renderApp(
+  it("removes a tag, and leaves the page on the version it was reading", async () => {
+    const { api, router } = renderApp(
       DATASET,
       routes(
         () => page([example()], 3),
@@ -608,6 +608,7 @@ describe("the versions panel", () => {
     expect(api.requestsTo("DELETE /datasets/{dataset_id}/tags/{tag}")[0]?.path).toContain(
       "/tags/prod",
     );
+    expect(router.state.location.searchStr).toBe("");
   });
 
   it("says why a tag could not be removed, above the table", async () => {
