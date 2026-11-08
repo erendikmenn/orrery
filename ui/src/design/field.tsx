@@ -1,4 +1,4 @@
-import { type ComponentProps, useId } from "react";
+import { type ComponentProps, type RefObject, useId } from "react";
 
 import { ApiError, describeError } from "../api/errors.ts";
 import { StateView } from "./state-view.tsx";
@@ -62,10 +62,13 @@ export function FormFailure({
   error,
   fields = [],
   onRetry,
+  focusOnRetry,
 }: {
   error: unknown;
   fields?: string[];
   onRetry?: () => void;
+  /** Try again goes away once pressed, so focus moves here first: section 2.6. */
+  focusOnRetry?: RefObject<HTMLElement | null>;
 }) {
   if (!error) {
     return null;
@@ -80,7 +83,17 @@ export function FormFailure({
   }
   return (
     <div className="-mx-5">
-      <StateView kind="error" error={error} onRetry={onRetry} />
+      <StateView
+        kind="error"
+        error={error}
+        onRetry={
+          onRetry &&
+          (() => {
+            focusOnRetry?.current?.focus();
+            onRetry();
+          })
+        }
+      />
     </div>
   );
 }

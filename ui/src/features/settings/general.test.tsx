@@ -168,9 +168,12 @@ describe("renaming the workspace", () => {
     fireEvent.submit(field.closest("form") as HTMLFormElement);
     const retry = await screen.findByRole("button", { name: "Try again" });
     expect(api.requestsTo("PATCH /workspaces/{workspace_id}")).toHaveLength(1);
+    retry.focus();
 
     fireEvent.click(retry);
 
+    // Try again goes away once pressed, and hands focus to the button that stays.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Sav/ }));
     await screen.findByText("Name saved.");
     expect(api.requestsTo("PATCH /workspaces/{workspace_id}")).toHaveLength(2);
   });
@@ -477,6 +480,22 @@ describe("creating a workspace", () => {
     expect(field.value).toBe("");
     const table = await screen.findByRole("table", { name: "Workspaces" });
     await within(table).findByRole("link", { name: "Second" });
+  });
+
+  it("hands focus to Create workspace when Try again goes away", async () => {
+    renderApp(
+      GENERAL,
+      routes({ "POST /workspaces": () => new ApiFailure(500, "internal", "storage failed") }),
+    );
+    const field = (await screen.findByLabelText("New workspace name")) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "Second" } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+
+    fireEvent.click(retry);
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Creat/ }));
   });
 
   it("breaks a long created name, so it cannot widen the page at 360 px", async () => {

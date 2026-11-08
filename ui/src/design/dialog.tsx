@@ -110,6 +110,7 @@ export function ConfirmDialog({
   children,
 }: ConfirmDialogProps) {
   const descriptionId = useId();
+  const confirmButton = useRef<HTMLButtonElement>(null);
   return (
     <Dialog
       title={title}
@@ -121,12 +122,17 @@ export function ConfirmDialog({
       <div id={descriptionId} className="flex flex-col gap-2">
         {children}
       </div>
-      <FormFailure error={error} onRetry={onConfirm} />
+      <FormFailure error={error} onRetry={onConfirm} focusOnRetry={confirmButton} />
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <Button aria-disabled={busy} onClick={() => !busy && onClose()}>
           Cancel
         </Button>
-        <Button strong aria-disabled={busy} onClick={() => !busy && onConfirm()}>
+        <Button
+          ref={confirmButton}
+          strong
+          aria-disabled={busy}
+          onClick={() => !busy && onConfirm()}
+        >
           {busy ? busyLabel : confirmLabel}
         </Button>
       </div>

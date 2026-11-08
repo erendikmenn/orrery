@@ -140,6 +140,7 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
   const addHeaderButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const formElement = useRef<HTMLFormElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
   const [refusals, setRefusals] = useState(0);
 
   // After a read, what held focus is gone. A new form gets this from the dialog.
@@ -334,12 +335,12 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
           </p>
         ) : null}
       </fieldset>
-      <FormFailure error={error} fields={FIELDS} onRetry={submit} />
+      <FormFailure error={error} fields={FIELDS} onRetry={submit} focusOnRetry={saveButton} />
       <div className="flex flex-wrap justify-end gap-2">
         <Button aria-disabled={busy} onClick={() => !busy && onCancel()}>
           Cancel
         </Button>
-        <Button type="submit" strong aria-disabled={busy}>
+        <Button ref={saveButton} type="submit" strong aria-disabled={busy}>
           {busy ? "Saving ..." : "Save credential"}
         </Button>
       </div>

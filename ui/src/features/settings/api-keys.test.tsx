@@ -249,9 +249,11 @@ describe("creating a key", () => {
     await submitForm();
     const retry = await screen.findByRole("button", { name: "Try again" });
     expect(api.requestsTo("POST /api-keys")).toHaveLength(1);
+    retry.focus();
 
     fireEvent.click(retry);
 
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Creat/ }));
     await screen.findByRole("dialog", { name: "Your new API key" });
     expect(api.requestsTo("POST /api-keys")).toHaveLength(2);
   });

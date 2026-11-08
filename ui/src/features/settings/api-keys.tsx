@@ -133,6 +133,7 @@ function CreateKeyForm({
   const [expires, setExpires] = useState("");
   const [today] = useState(() => new Date().toISOString().slice(0, 10));
 
+  const createButton = useRef<HTMLButtonElement>(null);
   const create = useMutation({
     // The response holds the secret, and what a mutation returns stays in its cache: so
     // the secret goes to the component and this returns nothing. docs/ui.md section 4.8.
@@ -177,7 +178,7 @@ function CreateKeyForm({
           error={fieldError(create.error, "expires_at")}
           className="min-w-0 flex-[0_1_200px]"
         />
-        <Button type="submit" strong aria-disabled={create.isPending}>
+        <Button ref={createButton} type="submit" strong aria-disabled={create.isPending}>
           {create.isPending ? "Creating ..." : "Create key"}
         </Button>
       </div>
@@ -185,6 +186,7 @@ function CreateKeyForm({
         error={create.error}
         fields={["name", "expires_at"]}
         onRetry={() => create.mutate({ name: name.trim(), expires_at: expiryTimestamp(expires) })}
+        focusOnRetry={createButton}
       />
     </form>
   );

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
@@ -161,6 +161,7 @@ export function TestCredentialDialog({ workspaceId, credential, onClose }: TestD
   const [throughWorker, setThroughWorker] = useState(false);
   const [direct, setDirect] = useState<TestResult | null>(null);
   const [started, setStarted] = useState<Job | null>(null);
+  const sendButton = useRef<HTMLButtonElement>(null);
 
   const send = useMutation({
     mutationFn: (request: TestRequest) =>
@@ -253,15 +254,26 @@ export function TestCredentialDialog({ workspaceId, credential, onClose }: TestD
         <OutcomeView outcome={outcome} sending={send.isPending} />
         {job.isError && polled !== undefined ? (
           <div className="-mx-5">
-            <StaleNote error={job.error} onRetry={() => void job.refetch()} />
+            <StaleNote
+              error={job.error}
+              onRetry={() => {
+                sendButton.current?.focus();
+                void job.refetch();
+              }}
+            />
           </div>
         ) : null}
-        <FormFailure error={send.error} fields={["model"]} onRetry={request} />
+        <FormFailure
+          error={send.error}
+          fields={["model"]}
+          onRetry={request}
+          focusOnRetry={sendButton}
+        />
         <div className="flex flex-wrap justify-end gap-2">
           <Button aria-disabled={send.isPending} onClick={() => !send.isPending && onClose()}>
             Close
           </Button>
-          <Button type="submit" strong aria-disabled={running}>
+          <Button ref={sendButton} type="submit" strong aria-disabled={running}>
             {running ? "Testing ..." : "Send test call (spends money)"}
           </Button>
         </div>

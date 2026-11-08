@@ -1499,8 +1499,11 @@ describe("testing a credential", () => {
       await act(() => vi.advanceTimersByTimeAsync(4100));
       expect(reads).toBe(1);
 
-      fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+      const retry = within(dialog).getByRole("button", { name: "Try again" });
+      retry.focus();
+      fireEvent.click(retry);
 
+      expect(document.activeElement).toBe(dialog.querySelector('button[type="submit"]'));
       await within(dialog).findByText("The test call worked, through a worker.");
     });
 
@@ -1609,6 +1612,51 @@ describe("deleting a credential", () => {
     const second = await screen.findByRole("dialog", { name: "Delete this credential?" });
 
     expect(within(second).queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("Try again, which goes away once it is pressed", () => {
+  const POST_TEST = "POST /provider-credentials/{credential_id}/test" as const;
+  const DELETE = "DELETE /provider-credentials/{credential_id}" as const;
+  const failed = () => new ApiFailure(500, "internal", "storage failed");
+
+  const pressTryAgain = async (dialog: HTMLElement) => {
+    const retry = await within(dialog).findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+  };
+
+  it("hands focus to Save in the form", async () => {
+    renderApp(PAGE, withItems([], { "POST /provider-credentials": failed }));
+    const dialog = await openNew();
+    fillRequired();
+    submitForm(dialog);
+
+    await pressTryAgain(dialog);
+
+    expect(document.activeElement).toBe(dialog.querySelector('button[type="submit"]'));
+  });
+
+  it("hands focus to the button that sends the test", async () => {
+    renderApp(PAGE, withItems([credential()], { [POST_TEST]: failed }));
+    const dialog = await openTestDialog();
+    fireEvent.click(within(dialog).getByRole("button", { name: /spends money/ }));
+
+    await pressTryAgain(dialog);
+
+    expect(document.activeElement).toBe(dialog.querySelector('button[type="submit"]'));
+  });
+
+  it("hands focus to the button that confirms the delete", async () => {
+    renderApp(PAGE, withItems([credential()], { [DELETE]: failed }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete openrouter" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this credential?" });
+    const confirm = within(dialog).getByRole("button", { name: "Delete credential" });
+    fireEvent.click(confirm);
+
+    await pressTryAgain(dialog);
+
+    expect(document.activeElement).toBe(confirm);
   });
 });
 

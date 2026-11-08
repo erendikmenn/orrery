@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useMemo, useRef, useState } from "react";
 
 import { clearApiKey, storedApiKey } from "../../api/auth.ts";
 import { unscoped } from "../../api/client.ts";
@@ -25,6 +25,7 @@ function RenameForm({ workspace }: { workspace: Workspace }) {
   const [name, setName] = useState(workspace.name);
   const [saved, setSaved] = useState(false);
 
+  const saveButton = useRef<HTMLButtonElement>(null);
   const rename = useMutation({
     mutationFn: (next: string) =>
       unscoped().patch("/workspaces/{workspace_id}", {
@@ -65,7 +66,7 @@ function RenameForm({ workspace }: { workspace: Workspace }) {
           error={fieldError(rename.error, "name")}
           className="min-w-0 flex-[1_1_240px]"
         />
-        <Button type="submit" strong aria-disabled={rename.isPending}>
+        <Button ref={saveButton} type="submit" strong aria-disabled={rename.isPending}>
           {rename.isPending ? "Saving ..." : "Save name"}
         </Button>
       </div>
@@ -73,6 +74,7 @@ function RenameForm({ workspace }: { workspace: Workspace }) {
         error={rename.error}
         fields={["name"]}
         onRetry={() => rename.mutate(name.trim())}
+        focusOnRetry={saveButton}
       />
       <output className="text-muted">{saved ? "Name saved." : null}</output>
     </form>
@@ -108,6 +110,7 @@ function CreateWorkspaceForm() {
   const [name, setName] = useState("");
   const [created, setCreated] = useState<string | null>(null);
 
+  const createButton = useRef<HTMLButtonElement>(null);
   const create = useMutation({
     mutationFn: (next: string) => unscoped().post("/workspaces", { body: { name: next } }),
     onSuccess: (workspace) => {
@@ -141,7 +144,7 @@ function CreateWorkspaceForm() {
           error={fieldError(create.error, "name")}
           className="min-w-0 flex-[1_1_240px]"
         />
-        <Button type="submit" strong aria-disabled={create.isPending}>
+        <Button ref={createButton} type="submit" strong aria-disabled={create.isPending}>
           {create.isPending ? "Creating ..." : "Create workspace"}
         </Button>
       </div>
@@ -149,6 +152,7 @@ function CreateWorkspaceForm() {
         error={create.error}
         fields={["name"]}
         onRetry={() => create.mutate(name.trim())}
+        focusOnRetry={createButton}
       />
       <output className="wrap-anywhere text-muted">
         {created === null ? null : `Workspace ${created} created.`}
