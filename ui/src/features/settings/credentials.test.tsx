@@ -307,6 +307,25 @@ describe("adding a credential", () => {
     expect(field("API key").value).toBe(SECRET);
   });
 
+  it("marks the key field with the server's refusal of the key", async () => {
+    renderApp(
+      PAGE,
+      withItems([], {
+        "POST /provider-credentials": () =>
+          new ApiFailure(400, "invalid_request", "must be 1 to 4096 bytes", {
+            details: { field: "api_key" },
+          }),
+      }),
+    );
+    const dialog = await openNew();
+    fillRequired();
+
+    submitForm(dialog);
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("must be 1 to 4096 bytes");
+    expect(field("API key").getAttribute("aria-invalid")).toBe("true");
+  });
+
   it("refuses a key of spaces without asking the server", async () => {
     const { api } = renderApp(PAGE, withItems([]));
     const dialog = await openNew();
@@ -778,6 +797,25 @@ describe("editing a credential", () => {
     });
   });
 
+  it("sends the headers when only a header's value changed", async () => {
+    const { api } = renderApp(
+      PAGE,
+      withItems([stored], {
+        "GET /provider-credentials/{credential_id}": () => stored,
+        "PATCH /provider-credentials/{credential_id}": () => stored,
+      }),
+    );
+    const dialog = await openEdit();
+    type("Header 1 value", "changed");
+
+    submitForm(dialog);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.requestsTo("PATCH /provider-credentials/{credential_id}")[0]?.body).toEqual({
+      extra_headers: { "X-Title": "changed" },
+    });
+  });
+
   it("saves nothing when nothing changed, and says so", async () => {
     const { api } = renderApp(
       PAGE,
@@ -1027,11 +1065,59 @@ describe("testing a credential", () => {
     await within(dialog).findByText("Sending the test call ...");
     submitForm(dialog);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    const notPrevented = fireEvent(dialog, new Event("cancel", { cancelable: true }));
 
+    expect(notPrevented).toBe(false);
     expect(screen.getByRole("dialog")).toBe(dialog);
     release();
     await within(dialog).findByText("The test call worked.");
     expect(api.requestsTo(POST_TEST)).toHaveLength(1);
+  });
+
+  it("leaves the model out when the default's field is cleared, so the default is used", async () => {
+    const { api } = renderApp(
+      PAGE,
+      withItems([stored], {
+        [POST_TEST]: () => ({ ok: true, model: "gpt-4o-mini", latency_ms: 1 }),
+      }),
+    );
+    const dialog = await openTestDialog();
+    type("Model", "");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /spends money/ }));
+
+    await within(dialog).findByText("The test call worked.");
+    expect(api.requestsTo(POST_TEST)[0]?.body).toEqual({ through_worker: false, max_tokens: 16 });
+  });
+
+  it("takes the earlier result off the screen while a second test is on its way", async () => {
+    type Result = components["schemas"]["CredentialTestResult"];
+    let release: (result: Result) => void = () => {};
+    let posts = 0;
+    renderApp(
+      PAGE,
+      withItems([stored], {
+        [POST_TEST]: () => {
+          posts += 1;
+          return posts === 1
+            ? { ok: true, model: "gpt-4o-mini", latency_ms: 1 }
+            : new Promise<Result>((resolve) => {
+                release = resolve;
+              });
+        },
+      }),
+    );
+    const dialog = await openTestDialog();
+    const send = () => within(dialog).getByRole("button", { name: /spends money/ });
+    fireEvent.click(send());
+    await within(dialog).findByText("The test call worked.");
+
+    fireEvent.click(send());
+
+    await within(dialog).findByText("Sending the test call ...");
+    expect(within(dialog).queryByText("The test call worked.")).toBeNull();
+    release({ ok: true, model: "gpt-4o-mini", latency_ms: 1 });
+    await within(dialog).findByText("The test call worked.");
   });
 
   const sendRefused = async (status: number, code: string, message: string) => {
@@ -1218,6 +1304,61 @@ describe("testing a credential", () => {
       expect(within(alert).getByText("the provider answered 401").className).toContain(
         "text-accent",
       );
+    });
+
+    it("takes an earlier job's result off the screen while another test is on its way", async () => {
+      fakeTimers();
+      let release: (started: Job) => void = () => {};
+      let posts = 0;
+      renderApp(
+        PAGE,
+        withItems([stored], {
+          [POST_TEST]: () => {
+            posts += 1;
+            return posts === 1
+              ? job()
+              : new Promise<Job>((resolve) => {
+                  release = resolve;
+                });
+          },
+          "GET /jobs/{job_id}": () =>
+            job({ status: "succeeded", attempts: 1, result: { ok: true } }),
+        }),
+      );
+      const dialog = await openThroughWorker();
+      const send = () => within(dialog).getByRole("button", { name: /spends money/ });
+      fireEvent.click(send());
+      await within(dialog).findByText(/Queued. A worker must be running/);
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      await within(dialog).findByText("The test call worked, through a worker.");
+
+      fireEvent.click(send());
+
+      await within(dialog).findByText("Sending the test call ...");
+      expect(within(dialog).queryByText("The test call worked, through a worker.")).toBeNull();
+      release(job({ id: OTHER_ID }));
+      await within(dialog).findByText(/Queued. A worker must be running/);
+    });
+
+    it("says the test failed when a job succeeded with a check that did not", async () => {
+      fakeTimers();
+      renderApp(
+        PAGE,
+        withItems([stored], {
+          [POST_TEST]: () => job(),
+          "GET /jobs/{job_id}": () =>
+            job({ status: "succeeded", attempts: 1, result: { ok: false } }),
+        }),
+      );
+      const dialog = await openThroughWorker();
+      fireEvent.click(within(dialog).getByRole("button", { name: /spends money/ }));
+      await within(dialog).findByText(/Queued. A worker must be running/);
+
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert.textContent).toContain("The test failed.");
+      expect(within(dialog).queryByText(/The test call worked/)).toBeNull();
     });
 
     it("says a cancelled job was cancelled, as a fact", async () => {
