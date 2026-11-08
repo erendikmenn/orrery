@@ -552,6 +552,102 @@ test(
   },
 );
 
+test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const wide = async (page) => {
+    const widths = await page.evaluate(() => ({
+      page: document.documentElement.scrollWidth,
+      window: window.innerWidth,
+    }));
+    assert.equal(widths.page, widths.window, "the page must not scroll sideways");
+  };
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const focused = (page) => page.evaluate(() => document.activeElement?.textContent?.trim());
+  const focusedName = (page) => page.evaluate(() => document.activeElement?.getAttribute("name"));
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const name = `kb-${theme}-${suffix}`;
+    const renamed = `${name}-renamed`;
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    await page.goto(`${endpoint}/w/${first.id}/projects`);
+    const table = page.getByRole("table", { name: "Projects" });
+    await table.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await wide(page);
+
+    // Tab to New project, with a ring on what the keyboard reached.
+    for (let presses = 0; presses < 40 && (await focused(page)) !== "New project"; presses += 1) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await focused(page), "New project");
+    assert.equal(await focusRing(page), "solid 2px");
+
+    // Create.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focusedName(page)) === "name", "New project focuses Name");
+    await page.keyboard.type(name);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("made by keyboard");
+    await page.keyboard.press("Tab");
+    assert.equal(await focused(page), "Create project");
+    await page.keyboard.press("Enter");
+    await table.getByRole("link", { name, exact: true }).waitFor();
+    await until(async () => (await focused(page)) === "New project", "focus returns");
+    await wide(page);
+
+    // A taken name is marked on the field.
+    await page.keyboard.press("Enter");
+    await until(async () => (await focusedName(page)) === "name", "the form opens again");
+    await page.keyboard.type(mainProject);
+    await page.keyboard.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "has this name" }).waitFor();
+    assert.equal(await page.locator('input[name="name"]').getAttribute("aria-invalid"), "true");
+    await shot(page, `projects-${theme}-name-taken`);
+    await page.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Enter");
+
+    // Rename, from the row's own button, which scrolls into view inside the table.
+    const edit = page.getByRole("button", { name: `Edit ${name}`, exact: true });
+    await edit.focus();
+    assert.equal(await focusRing(page), "solid 2px");
+    await wide(page);
+    await page.keyboard.press("Enter");
+    await until(async () => (await focusedName(page)) === "name", "Edit focuses Name");
+    await page.keyboard.press("Control+A");
+    await page.keyboard.type(renamed);
+    await page.keyboard.press("Enter");
+    await table.getByRole("link", { name: renamed, exact: true }).waitFor();
+    await shot(page, `projects-${theme}`);
+
+    // Delete: the words of the contract, and the safe default.
+    const remove = page.getByRole("button", { name: `Delete ${renamed}`, exact: true });
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    const panel = page.getByRole("region", { name: `Delete ${renamed}?` });
+    await panel.waitFor();
+    assert.match(await panel.textContent(), /stay readable by run and trace id/);
+    assert.equal(await focused(page), "Cancel");
+    await wide(page);
+    await shot(page, `projects-${theme}-delete`);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(page), "Delete project");
+    await page.keyboard.press("Enter");
+    await until(
+      async () => (await table.getByRole("link", { name: renamed, exact: true }).count()) === 0,
+      "the project leaves the list at once",
+    );
+    await until(async () => (await focused(page)) === "New project", "focus moves away");
+    await closePage(page);
+  }
+});
+
 test("signing in takes a good key and refuses a bad one", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
