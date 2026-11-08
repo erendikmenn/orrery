@@ -68,7 +68,10 @@ function PayloadBlock({
   source: PayloadSource | undefined;
   empty: ReactNode;
 }) {
-  const [asked, setAsked] = useState(false);
+  // The size of the value when it was asked for; null until it is. The stored value of a
+  // running step can grow, and only the reader decides to fetch it again.
+  const [askedSize, setAskedSize] = useState<number | null>(null);
+  const asked = askedSize !== null;
   const block = useRef<HTMLDivElement>(null);
   const full = useFullPayload(workspaceId, traceId, runId, field, asked);
   if (source === undefined) {
@@ -81,7 +84,26 @@ function PayloadBlock({
     // Load goes away once pressed: the keyboard waits here, whatever replaces it.
     <div ref={block} tabIndex={-1} className="flex flex-col gap-2">
       {full.isSuccess ? (
-        <JsonView lines={full.data} label={title} />
+        <>
+          <JsonView lines={full.data} label={title} />
+          {source.sizeBytes !== askedSize ? (
+            <>
+              <p className="text-muted">This value has changed since it was loaded.</p>
+              <div>
+                <Button
+                  className="-ml-2.5"
+                  onClick={() => {
+                    block.current?.focus();
+                    setAskedSize(source.sizeBytes);
+                    void full.refetch();
+                  }}
+                >
+                  Load the current value, {formatBytes(source.sizeBytes)}
+                </Button>
+              </div>
+            </>
+          ) : null}
+        </>
       ) : (
         <>
           {source.preview ? <PlainPreview text={source.preview} /> : null}
@@ -99,7 +121,7 @@ function PayloadBlock({
                 className="-ml-2.5"
                 onClick={() => {
                   block.current?.focus();
-                  setAsked(true);
+                  setAskedSize(source.sizeBytes);
                 }}
               >
                 Load the full value, {formatBytes(source.sizeBytes)}

@@ -367,6 +367,44 @@ describe("a running step", () => {
     expect(api.requestsTo("GET /runs/{run_id}")).toHaveLength(3);
   });
 
+  it("says a loaded value has grown, and fetches it again only when asked", async () => {
+    useTheClock();
+    let size = 90_000;
+    let body = "first";
+    const { api } = renderApp(
+      TRACE,
+      routes(
+        () =>
+          detail({
+            status: "pending",
+            end_time: null,
+            latency_ms: null,
+            outputs: { offloaded: true, preview: "start", size_bytes: size },
+          }),
+        { "GET /runs/{run_id}/payloads/{field}": () => new RawBody(JSON.stringify(body)) },
+      ),
+    );
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: /Load the full value/ }));
+    await within(aside).findByText(/first/);
+    expect(within(aside).queryByText(/has changed/)).toBeNull();
+
+    size = 120_000;
+    body = "second";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    await within(aside).findByText("This value has changed since it was loaded.");
+    expect(within(aside).getByText(/first/)).toBeTruthy();
+    expect(api.requestsTo("GET /runs/{run_id}/payloads/{field}")).toHaveLength(1);
+
+    fireEvent.click(within(aside).getByRole("button", { name: /Load the current value/ }));
+
+    await within(aside).findByText(/second/);
+    expect(api.requestsTo("GET /runs/{run_id}/payloads/{field}")).toHaveLength(2);
+    expect(within(aside).queryByText(/has changed/)).toBeNull();
+  });
+
   it("keeps what it had when a poll of the step fails", async () => {
     useTheClock();
     let calls = 0;
