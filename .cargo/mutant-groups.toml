@@ -19,6 +19,11 @@
 cargo_mutants = "27.1.0"
 cargo_nextest = "0.9.148"
 
+# One mutant of this group stays a timeout, not a kill: "replace -= with /= in
+# truncate_utf8" (payload.rs) never moves the walk back to a character boundary,
+# so every test that cuts inside a character spins until cargo-mutants stops it.
+# It is a real hang, not an equivalent mutant, so it is kept out of exclude_re
+# and counted in the denominator.
 [[group]]
 id = "merge"
 name = "Merge"
