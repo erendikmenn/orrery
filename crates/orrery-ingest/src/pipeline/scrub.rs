@@ -251,7 +251,9 @@ fn scrub_decoded(
     };
     verify(&original, &scrubbed, format, rules, keys, &removed)?;
     envelope.content_encoding = None;
-    envelope.scrubbed = true;
+    // Set once its redacted values are gone: a rewrite that only strips a
+    // tombstoned span inside the delay still leaves those to do.
+    envelope.scrubbed |= !keys.is_empty() || envelope.redacted_keys.is_empty();
     envelope.scrubbed_ops = removed.iter().copied().collect();
     Ok(Scrubbed::Replaced(Box::new(ArchiveRecord {
         envelope,
@@ -802,6 +804,58 @@ mod tests {
             &BTreeSet::new(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_tombstone_rewrite_leaves_the_keys_to_be_scrubbed_later() {
+        let original = request();
+        let body = original.encode_to_vec();
+        let envelope = |redacted: Vec<String>| ArchiveEnvelope {
+            request_id: orrery_core::ids::RequestId::new_v7(),
+            received_at: orrery_core::time::Timestamp::now(),
+            workspace_id: orrery_core::ids::WorkspaceId::new_v7(),
+            protocol: ArchiveProtocol::OtlpHttpProtobuf,
+            path: "/v1/traces".to_owned(),
+            content_type: None,
+            content_encoding: None,
+            project_hint: None,
+            seq_base: 1,
+            seq_count: 2,
+            mapping_rules: 6,
+            rejected_feedback: Vec::new(),
+            feedback_materialized: false,
+            redacted_keys: redacted,
+            scrubbed_ops: Vec::new(),
+            scrubbed: false,
+        };
+        let doomed = HashSet::from([TraceId::from_bytes([1; 16])]);
+        let inner = |outcome: Result<Scrubbed, ScrubError>| match outcome.unwrap() {
+            Scrubbed::Replaced(record) => record,
+            other => panic!("{other:?}"),
+        };
+        // A tombstone inside the delay: the span goes, the keys stay.
+        let early = inner(scrub_decoded(
+            &body,
+            OtlpFormat::Protobuf,
+            6,
+            &HashSet::new(),
+            &doomed,
+            envelope(vec!["user.email".to_owned()]),
+        ));
+        assert_eq!(early.envelope.scrubbed_ops, vec![0]);
+        assert!(!early.envelope.scrubbed);
+        assert!(contains(&early.body, "res@example.invalid"));
+        // Past the delay the keys go too, and the record is marked done.
+        let late = inner(scrub_decoded(
+            &early.body,
+            OtlpFormat::Protobuf,
+            6,
+            &keys(&["user.email"]),
+            &HashSet::new(),
+            early.envelope.clone(),
+        ));
+        assert!(late.envelope.scrubbed);
+        assert!(!contains(&late.body, "res@example.invalid"));
     }
 
     #[test]

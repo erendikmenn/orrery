@@ -230,6 +230,64 @@ async fn the_scrub_removes_a_redacted_value_after_its_delay_only() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_tombstone_rewrite_inside_the_delay_still_scrubs_the_key_later() {
+    let s = stack().await;
+    let at = Timestamp::now().saturating_add_micros(-1_000_000);
+    let (doomed, kept, kept_span) = (trace_id(), trace_id(), span_id());
+    // A request mixing a deleted trace and a kept one, as an exporter sends
+    // them: the email is on every span.
+    s.send(vec![
+        span(
+            doomed,
+            span_id(),
+            None,
+            "doomed",
+            at,
+            Some(at),
+            attributes(&[]),
+        ),
+        span(kept, kept_span, None, "kept", at, Some(at), attributes(&[])),
+    ])
+    .await;
+    s.archive.shutdown().await;
+    let hour = s.records().await[0].envelope.received_at.as_micros() / 3_600_000_000;
+    s.blob
+        .put_tombstone(
+            s.scope.workspace_id(),
+            &Tombstone {
+                kind: TombstoneKind::Traces,
+                project_id: None,
+                trace_ids: vec![TraceId::from_bytes(doomed)],
+                run_ids: Vec::new(),
+                deleted_at: Timestamp::now(),
+                hours: vec![hour],
+                created_before: None,
+            },
+        )
+        .await
+        .unwrap();
+    let delay = Duration::from_secs(7 * 86400);
+    scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    let records = s.records().await;
+    assert_eq!(records[0].envelope.scrubbed_ops, vec![0]);
+    assert!(!records[0].envelope.scrubbed, "the keys are still to do");
+    assert!(
+        in_bytes(&records[0].body, CANARY),
+        "the email is not due yet"
+    );
+
+    s.age_archive(10).await;
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    assert_eq!((report.rewritten, report.failed), (1, 0), "{report:?}");
+    let records = s.records().await;
+    assert!(records[0].envelope.scrubbed);
+    assert!(!in_bytes(&records[0].body, CANARY));
+    let _ = run_id(kept, kept_span);
+    s.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
     let s = stack().await;
     // Inside the delay on purpose: a tombstone does not wait for it.

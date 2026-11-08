@@ -126,7 +126,8 @@ pub struct ArchiveEnvelope {
     /// The positions, among the operations the body decodes to, that the
     /// scrub removed: a replay skips them, keeping the others' `seq`.
     pub scrubbed_ops: Vec<u32>,
-    /// The scrub rewrote this record's body (it is stored decoded).
+    /// The scrub is done with this record's redacted values; a tombstone
+    /// rewrite inside the delay leaves it unset.
     pub scrubbed: bool,
 }
 

@@ -442,8 +442,8 @@ in place of a covered operation, and a multipart body keeps every part with
 empty bytes, because attachment keys use the part index and operation indexes
 follow main parts. Every other byte stays, so `seq`, `event_id`, attachment keys
 and unknown fields survive; a scrubbed body is stored decoded, with
-`content_encoding` left out, `scrubbed: true` and the removed positions in
-`scrubbed_ops` (replay skips them). Single-operation records of a covered run
+`content_encoding` left out, `scrubbed: true` once its redacted values are
+gone, and the removed positions in `scrubbed_ops` (replay skips them). Single-operation records of a covered run
 and `orrery-feedback` records of a covered trace are removed. A segment is replaced, by one put, only after both versions were decoded
 and compared. A record that fails the comparison stays as it was and is counted
 in `orrery_archive_scrub_failed_total`; the bound does not hold for it until
@@ -916,9 +916,10 @@ the others get the same versions.
 `redacted_keys` (left out when empty) lists, sorted, the attribute keys removed
 from the request before mapping ([4.4](#44-personal-data)). `scrubbed_ops`
 (a bitmap like `rejected_feedback`, left out when empty) names the operation
-positions the scrub removed, which a replay skips; `scrubbed` (optional, default
-false) marks a record the scrub rewrote: its body is stored decoded, with
-`content_encoding` left out.
+positions the scrub removed, which a replay skips; a rewritten body is stored
+decoded, with `content_encoding` left out. `scrubbed` (optional, default false)
+marks a record the scrub has finished with: its redacted values are gone (a
+rewrite that only removed tombstoned spans leaves it false).
 `feedback_materialized` (optional, default false) marks an original request
 whose feedback is preserved in companion `orrery-feedback` records (§10).
 Companions retain the complete resolved rows, including their original versions;
