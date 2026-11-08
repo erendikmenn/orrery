@@ -1,14 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError, isNotFound } from "../../api/errors.ts";
@@ -16,10 +8,10 @@ import { Button } from "../../design/button.tsx";
 import { DataTable, type DataColumn, ROW_LINK } from "../../design/data-table.tsx";
 import { formatCost, formatDuration, formatTokens } from "../../design/format.ts";
 import { PageHeader } from "../../design/page-header.tsx";
+import { SearchBox } from "../../design/search-box.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { StatusText } from "../../design/status-text.tsx";
 import { TimeRange, type TimeRangeValue } from "../../design/time-range.tsx";
-import { useDebounced } from "../../design/use-debounced.ts";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { FiltersPanel } from "./filters-panel.tsx";
 import {
@@ -36,7 +28,6 @@ import { projectKey, useRuns } from "./use-runs.ts";
 
 const GRID = "minmax(180px, 2fr) 90px 100px 90px 80px 80px";
 const MIN_WIDTH = 640;
-const SEARCH_DELAY_MS = 300;
 
 const FROM = "/w/$workspaceId/p/$projectId/traces";
 
@@ -105,46 +96,6 @@ function columnsFor(workspaceId: string, runsView: boolean): DataColumn<TraceRow
 }
 
 const getRowId = (row: TraceRow) => row.id;
-
-function SearchBox({
-  value,
-  onSearch,
-}: {
-  value: string | undefined;
-  onSearch: (text: string | undefined) => void;
-}) {
-  const [text, setText] = useState(value ?? "");
-  const settled = useDebounced(text.trim(), SEARCH_DELAY_MS);
-  const sent = useRef(value ?? "");
-
-  useEffect(() => {
-    if (settled !== sent.current) {
-      sent.current = settled;
-      onSearch(settled || undefined);
-    }
-  }, [settled, onSearch]);
-
-  // The URL can change from elsewhere: Clear filters, or the back button.
-  useEffect(() => {
-    if ((value ?? "") !== sent.current) {
-      sent.current = value ?? "";
-      setText(value ?? "");
-    }
-  }, [value]);
-
-  return (
-    <label className="ml-auto flex min-w-45 flex-[0_1_280px] items-center">
-      <span className="sr-only">Search traces</span>
-      <input
-        type="search"
-        placeholder="Search traces"
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        className="h-11 w-full rounded-md border border-muted bg-panel px-3 text-ink"
-      />
-    </label>
-  );
-}
 
 function SendTraces({ projectName }: { projectName: string }) {
   const { origin } = window.location;
@@ -324,7 +275,7 @@ export function TracesPage() {
   return (
     <>
       <PageHeader title={runsView ? "Runs" : "Traces"}>
-        <SearchBox value={search.q} onSearch={onSearch} />
+        <SearchBox label="Search traces" value={search.q} onSearch={onSearch} />
       </PageHeader>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-3 text-muted">
         {/* Always there: a live region only speaks when text changes inside it. */}

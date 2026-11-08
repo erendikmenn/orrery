@@ -1,18 +1,8 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { type FormEvent, useEffect, useRef } from "react";
 
 import { Button } from "../../design/button.tsx";
+import { FIELD, Field } from "../../design/field.tsx";
 import { type FilterFields, parseFilterFields } from "./search.ts";
-
-const FIELD = "h-11 w-full rounded-md border border-muted bg-panel px-3 text-body text-ink";
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1 text-label text-muted">
-      {label}
-      {children}
-    </label>
-  );
-}
 
 function TextField({ label, name, value }: { label: string; name: string; value?: string }) {
   return (
