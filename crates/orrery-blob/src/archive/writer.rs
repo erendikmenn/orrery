@@ -932,4 +932,38 @@ mod tests {
             writer.shutdown().await;
         }
     }
+
+    #[tokio::test]
+    async fn an_urgent_record_closes_a_group_a_plain_record_opened() {
+        let store = BlobStore::in_memory();
+        let writer = Arc::new(ArchiveWriter::start(
+            store.clone(),
+            ArchiveConfig {
+                // Far beyond the test's run time: only urgency triggers.
+                flush_interval: Duration::from_secs(3_600),
+                ..config("n")
+            },
+        ));
+        let workspace = WorkspaceId::new_v7();
+        let plain = {
+            let writer = Arc::clone(&writer);
+            let record = record(workspace, Timestamp::now(), b"plain");
+            tokio::spawn(async move { writer.append(record).await.unwrap() })
+        };
+        // The plain record reaches the collector first and opens the group.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let urgent = tokio::time::timeout(
+            Duration::from_secs(10),
+            writer.append_urgent(record(workspace, Timestamp::now(), b"urgent")),
+        )
+        .await
+        .expect("an urgent record closes the group it joins")
+        .unwrap();
+        let plain = tokio::time::timeout(Duration::from_secs(10), plain)
+            .await
+            .expect("the plain record is written with the group")
+            .unwrap();
+        assert_eq!(plain.segment_key, urgent.segment_key);
+        writer.shutdown().await;
+    }
 }
