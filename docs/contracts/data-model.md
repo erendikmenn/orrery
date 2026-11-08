@@ -578,9 +578,11 @@ See [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
   Cursors of the kinds `runs1` and `turns1` were issued in ClickHouse's own
   order, and are honored in it to the end of their walk: a backfill keeps its
   cursor in Postgres across a restart. New walks use `runs2` and `turns2`. A
-  rule's cursors hold no kind: migration 0025 moved each one stopped in a tie
-  to the nil id, so it scans that tie again, and job idempotency keys keep the
-  scan from enqueuing a run twice (tested).
+  rule's cursors hold no kind, and Postgres cannot tell which of them stopped
+  in a ClickHouse tie: migration 0025 moved every rule cursor that names a run
+  to the nil id. A cursor in a tie scans that tie again, one whose receive and
+  start time no other run shares scans only its own run again, and job
+  idempotency keys keep either from enqueuing a run twice (tested).
 
 ## 7. Threads
 
