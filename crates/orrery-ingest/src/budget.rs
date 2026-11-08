@@ -265,4 +265,24 @@ mod tests {
         a.ensure(MIB).await.unwrap();
         assert_eq!(a.reserved(), MIB);
     }
+
+    #[tokio::test]
+    async fn gauges_show_the_size_and_the_bytes_reserved() {
+        // A label of its own: no other test moves these gauges.
+        let budget = MemoryBudget::new(4 * MIB, Duration::from_millis(5)).named("gauge-test");
+        let labels = BudgetLabels {
+            budget: "gauge-test",
+        };
+        let size = || metrics().budget_bytes.get_or_create(&labels).get();
+        let reserved = || metrics().budget_reserved_bytes.get_or_create(&labels).get();
+        budget.record_gauges();
+        assert_eq!((size(), reserved()), (4 << 20, 0));
+        let mut a = budget.reservation();
+        a.ensure(1).await.unwrap();
+        budget.record_gauges();
+        assert_eq!((size(), reserved()), (4 << 20, 1 << 20));
+        drop(a);
+        budget.record_gauges();
+        assert_eq!(reserved(), 0);
+    }
 }
