@@ -246,6 +246,24 @@ async function closePage(page) {
   assert.deepEqual(problems, []);
 }
 
+/**
+ * The window cannot scroll sideways by itself: the frame is overflow-hidden and `main`
+ * is what scrolls, so a page wider than the screen shows up there.
+ */
+async function assertNoSidewaysScroll(page) {
+  const widths = await page.evaluate(() => {
+    const main = document.querySelector("main");
+    return {
+      document: document.documentElement.scrollWidth,
+      window: window.innerWidth,
+      mainContent: main.scrollWidth,
+      main: main.clientWidth,
+    };
+  });
+  assert.equal(widths.document, widths.window, "the document must not scroll sideways");
+  assert.equal(widths.mainContent, widths.main, "main must not scroll sideways");
+}
+
 const traces = (page) => page.getByRole("table", { name: "Traces" });
 const rowNamed = (page, name) => traces(page).getByRole("row").filter({ hasText: name });
 const header = (page, name) => traces(page).getByRole("button", { name, exact: true });
@@ -542,11 +560,7 @@ test(
     await page.getByRole("link", { name: "Settings" }).waitFor();
     await shot(page, "phone-menu");
     await page.getByRole("button", { name: "Menu" }).click();
-    const widths = await page.evaluate(() => ({
-      page: document.documentElement.scrollWidth,
-      window: window.innerWidth,
-    }));
-    assert.equal(widths.page, widths.window);
+    await assertNoSidewaysScroll(page);
     await shot(page, "phone-traces");
     await closePage(page);
   },
@@ -554,13 +568,7 @@ test(
 
 test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async () => {
   const first = workspaces.find((item) => item.name !== "ui-e2e-second");
-  const wide = async (page) => {
-    const widths = await page.evaluate(() => ({
-      page: document.documentElement.scrollWidth,
-      window: window.innerWidth,
-    }));
-    assert.equal(widths.page, widths.window, "the page must not scroll sideways");
-  };
+  const wide = assertNoSidewaysScroll;
   const focusRing = (page) =>
     page.evaluate(() => {
       const style = getComputedStyle(document.activeElement);
@@ -581,6 +589,17 @@ test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async
     await table.waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
     await wide(page);
+
+    // The check can fail: something wider than the screen inside main is caught.
+    await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.id = "too-wide";
+      probe.style.width = "2000px";
+      probe.style.height = "1px";
+      document.querySelector("main").append(probe);
+    });
+    await assert.rejects(wide(page), /main must not scroll sideways/);
+    await page.evaluate(() => document.getElementById("too-wide").remove());
 
     // A touch target, at the shortest label a row has.
     const rowEdit = await page.getByRole("button", { name: /^Edit / }).first().boundingBox();
@@ -658,6 +677,76 @@ test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async
     await until(async () => (await focused(page)) === "New project", "focus moves away");
     await closePage(page);
   }
+});
+
+test("a project write that fails keeps the keyboard where it was", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+  const failure = {
+    status: 500,
+    contentType: "application/json",
+    headers: { "x-request-id": "req-e2e" },
+    body: JSON.stringify({ error: { code: "internal", message: "injected" } }),
+  };
+  // It takes a moment, as a real write does: Chromium drops the focus of a disabled
+  // control at the next frame, so an instant answer would hide that.
+  const writesFail = async (route) => {
+    if (route.request().method() !== "POST" && route.request().method() !== "DELETE") {
+      return route.continue();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return route.fulfill(failure);
+  };
+  await page.route("**/api/v1/projects", writesFail);
+  await page.route("**/api/v1/projects/*", writesFail);
+  const focused = () => page.evaluate(() => document.activeElement?.textContent?.trim());
+  const focusRing = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const alert = page.getByRole("alert").filter({ hasText: "Something went wrong in orrery" });
+  const sending = page.getByText("Sending ...");
+  const whileSending = async (label) => {
+    await sending.waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await focused(), label);
+  };
+  const failsWithFocusOn = async (label) => {
+    await page.keyboard.press("Enter");
+    await whileSending(label);
+    await alert.waitFor();
+    assert.equal(await focused(), label);
+    assert.equal(await focusRing(), "solid 2px");
+    await page.getByRole("button", { name: "Try again" }).focus();
+    await page.keyboard.press("Enter");
+    await whileSending(label);
+    await alert.waitFor();
+    assert.equal(await focused(), label);
+    assert.equal(await focusRing(), "solid 2px");
+  };
+
+  await page.goto(`${endpoint}/w/${first.id}/projects`);
+  const table = page.getByRole("table", { name: "Projects" });
+  await table.waitFor();
+
+  await page.getByRole("button", { name: "New project" }).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type(`will-fail-${suffix}`);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await focused(), "Create project");
+  await failsWithFocusOn("Create project");
+  await page.getByRole("button", { name: "Cancel" }).focus();
+  await page.keyboard.press("Enter");
+
+  await page.getByRole("button", { name: /^Delete / }).first().focus();
+  await page.keyboard.press("Enter");
+  await until(async () => (await focused()) === "Cancel", "Delete focuses Cancel");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await focused(), "Delete project");
+  await failsWithFocusOn("Delete project");
+  await closePage(page);
 });
 
 test("signing in takes a good key and refuses a bad one", { skip }, async () => {
