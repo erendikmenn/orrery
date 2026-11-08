@@ -140,7 +140,6 @@ export function DataTable<Row extends RowData>({
         helper.display({
           id: column.id,
           header: column.header,
-          cell: ({ row }) => column.cell(row.original),
         }),
       ),
     );
@@ -239,12 +238,11 @@ export function DataTable<Row extends RowData>({
                     role="cell"
                     className={`min-w-0 truncate ${columns[index]?.align === "right" ? "text-right" : ""}`}
                   >
+                    {/* Called, not mounted: with new columns a cell's controls stay and keep focus. */}
                     {columns[index]?.opensRow ? (
-                      <table.FlexRender cell={cell} />
+                      columns[index].cell(row.original)
                     ) : (
-                      <span className="relative z-1">
-                        <table.FlexRender cell={cell} />
-                      </span>
+                      <span className="relative z-1">{columns[index]?.cell(row.original)}</span>
                     )}
                   </div>
                 ))}

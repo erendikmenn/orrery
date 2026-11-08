@@ -133,6 +133,32 @@ describe("DataTable", () => {
   });
 });
 
+describe("new columns", () => {
+  it("keeps a cell's controls, so what has focus stays focused", () => {
+    const columns = (): DataColumn<Item>[] => [
+      { id: "name", header: "Name", cell: (item) => <button>Open {item.name}</button> },
+    ];
+    const table = (next: DataColumn<Item>[]) => (
+      <DataTable
+        label="Items"
+        columns={next}
+        data={items(1)}
+        getRowId={(item) => item.id}
+        template="1fr"
+        minWidth={320}
+      />
+    );
+    const { rerender } = render(table(columns()));
+    const button = screen.getByRole("button", { name: "Open Item 0" });
+    button.focus();
+
+    rerender(table(columns()));
+
+    expect(screen.getByRole("button", { name: "Open Item 0" })).toBe(button);
+    expect(document.activeElement).toBe(button);
+  });
+});
+
 describe("in a short window", () => {
   it("keeps a height of its own, so rows stay on screen and the page scrolls instead", () => {
     renderTable(items(3));

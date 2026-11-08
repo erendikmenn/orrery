@@ -355,6 +355,20 @@ describe("revoking a key", () => {
     expect(api.requestsTo("DELETE /api-keys/{api_key_id}")).toHaveLength(0);
   });
 
+  it("leaves the Revoke button in place while it asks, for focus to come back to", async () => {
+    renderApp(KEYS, withKeys(items));
+    const opener = await screen.findByRole("button", { name: "Revoke ci" });
+    opener.focus();
+
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog", { name: "Revoke this key?" });
+
+    expect(opener.isConnected).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  });
+
   it("revokes after confirming, moves the key apart and keeps the focus on the page", async () => {
     let revoked = false;
     const { api } = renderApp(
