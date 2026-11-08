@@ -41,6 +41,20 @@ describe("planImport", () => {
     }
   });
 
+  it("counts the comma between two examples when it decides they fit", () => {
+    const shell = JSON.stringify({ inputs: { t: "" } }).length;
+    const wrapper = '{"examples":[]}'.length;
+    const aLength = 500 * 1024;
+    // Together with the comma the body is exactly the limit, which is not under it.
+    const bLength = MAX_BATCH_BYTES - wrapper - 1 - aLength;
+    const example = (length: number) =>
+      JSON.stringify({ inputs: { t: "x".repeat(length - shell) } });
+
+    const plan = planImport(`${example(aLength)}\n${example(bLength)}`);
+
+    expect(plan.ok && plan.batches.length).toBe(2);
+  });
+
   it("counts bytes, not characters", () => {
     const multibyte = "é".repeat(300 * 1024);
     const text = [multibyte, multibyte]

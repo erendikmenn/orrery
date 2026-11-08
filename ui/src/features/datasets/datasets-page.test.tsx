@@ -1,10 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
 import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
 import { DATASET_ID, dataset } from "../../test/dataset-fixtures.ts";
-import { WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
+import { OTHER_WORKSPACE_ID, WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
@@ -93,6 +93,43 @@ describe("the datasets list", () => {
     );
   });
 
+  it("leaves nothing in the URL when the search is emptied", async () => {
+    const { router } = renderApp(
+      `${DATASETS}?q=gold`,
+      routes({ "GET /datasets": () => ({ items: [dataset()], next_cursor: null }) }),
+    );
+
+    const search = await screen.findByRole("searchbox");
+    fireEvent.change(search, { target: { value: "" } });
+
+    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
+  });
+
+  it("drops the rows of another workspace while the next one loads", async () => {
+    let calls = 0;
+    const { api, router } = renderApp(
+      DATASETS,
+      routes({
+        "GET /workspaces": () => ({ items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")] }),
+        "GET /datasets": () => {
+          calls += 1;
+          return calls === 1 ? { items: [dataset()], next_cursor: null } : new Promise(() => {});
+        },
+      }),
+    );
+    await screen.findByRole("row", { name: /golden answers/ });
+
+    await act(() =>
+      router.navigate({
+        to: "/w/$workspaceId/datasets",
+        params: { workspaceId: OTHER_WORKSPACE_ID },
+      }),
+    );
+    await waitFor(() => expect(api.requestsTo("GET /datasets")).toHaveLength(2));
+
+    expect(screen.queryByRole("row", { name: /golden answers/ })).toBeNull();
+  });
+
   it("shows an error with its request id, and retries", async () => {
     let failing = true;
     renderApp(
@@ -165,6 +202,32 @@ describe("creating a dataset", () => {
       '"inputs_schema":{"maximum": 12345678901234567890}',
     );
     await waitFor(() => expect(router.state.location.pathname).toBe(`${DATASETS}/${DATASET_ID}`));
+  });
+
+  it("reads every other search of the list again after creating", async () => {
+    const { api, queryClient } = renderApp(
+      DATASETS,
+      routes({
+        "GET /datasets": () => ({ items: [dataset()], next_cursor: null }),
+        "POST /datasets": () => dataset(),
+        "GET /datasets/{dataset_id}": () => dataset(),
+        "GET /datasets/{dataset_id}/examples": () => ({
+          items: [],
+          version: 3,
+          next_cursor: null,
+        }),
+      }),
+    );
+    const anotherSearch = [WORKSPACE_ID, "datasets", { q: "other" }];
+    queryClient.setQueryData(anotherSearch, { pages: [], pageParams: [] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Create dataset" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create dataset" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "new" } });
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Create dataset" }));
+
+    await waitFor(() => expect(api.requestsTo("POST /datasets")).toHaveLength(1));
+    await waitFor(() => expect(queryClient.getQueryState(anotherSearch)?.isInvalidated).toBe(true));
   });
 
   it("marks the name when it is taken, and keeps what was typed", async () => {

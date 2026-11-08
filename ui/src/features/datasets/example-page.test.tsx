@@ -132,6 +132,24 @@ describe("the example page", () => {
     expect(document.activeElement).toBe(screen.getByRole("link", { name: "Back to the dataset" }));
   });
 
+  it("reads again when the pin goes away, and does not show the pinned read's text", async () => {
+    const { api } = renderApp(
+      `${EXAMPLE}?version=1`,
+      routes(({ query }) =>
+        query.has("version") ? stored({ version: 1 }) : stored({ version: 5 }),
+      ),
+    );
+
+    fireEvent.click(await screen.findByRole("link", { name: "Read the latest version" }));
+
+    await waitFor(() =>
+      expect(api.requestsTo("GET /datasets/{dataset_id}/examples/{example_id}")).toHaveLength(2),
+    );
+    expect(
+      api.requestsTo("GET /datasets/{dataset_id}/examples/{example_id}")[1]?.query.has("version"),
+    ).toBe(false);
+  });
+
   it("keeps the split filter of the list it was opened from", async () => {
     const { router } = renderApp(
       `${EXAMPLE}?version=1&split=hard`,
@@ -302,6 +320,11 @@ describe("editing", () => {
     expect(request?.rawBody).toBe('{"inputs":{"id":12345678901234567890,"t":"bye"}}');
     const saved = await screen.findByText("Saved as version 6.", { selector: "output" });
     expect(regions.has(saved as HTMLOutputElement)).toBe(true);
+    await waitFor(() =>
+      expect(
+        api.requestsTo("GET /datasets/{dataset_id}/examples/{example_id}").length,
+      ).toBeGreaterThan(1),
+    );
   });
 
   it("clears outputs with an explicit null", async () => {
@@ -322,6 +345,26 @@ describe("editing", () => {
     expect(api.requestsTo("PATCH /datasets/{dataset_id}/examples/{example_id}")[0]?.body).toEqual({
       outputs: null,
     });
+  });
+
+  it("sends empty metadata as an empty object", async () => {
+    const { api } = renderApp(
+      EXAMPLE,
+      routes(() => stored(), {
+        "PATCH /datasets/{dataset_id}/examples/{example_id}": () => updated(),
+      }),
+    );
+    const dialog = await open();
+
+    fireEvent.change(within(dialog).getByLabelText("Metadata"), { target: { value: "" } });
+    submit(dialog);
+
+    await waitFor(() =>
+      expect(api.requestsTo("PATCH /datasets/{dataset_id}/examples/{example_id}")).toHaveLength(1),
+    );
+    expect(api.requestsTo("PATCH /datasets/{dataset_id}/examples/{example_id}")[0]?.rawBody).toBe(
+      '{"metadata":{}}',
+    );
   });
 
   it("changes splits from a comma separated list", async () => {
@@ -456,7 +499,7 @@ describe("editing", () => {
 
 describe("deleting", () => {
   it("asks first, says what stays, then returns to the dataset and its filter", async () => {
-    const { api, router } = renderApp(
+    const { api, router, queryClient } = renderApp(
       `${EXAMPLE}?split=hard`,
       routes(() => stored(), {
         "DELETE /datasets/{dataset_id}/examples/{example_id}": () => undefined,
@@ -464,6 +507,8 @@ describe("deleting", () => {
         "GET /datasets/{dataset_id}/examples": () => page([], 4),
       }),
     );
+    const versionsRead = [WORKSPACE_ID, "versions", DATASET_ID];
+    queryClient.setQueryData(versionsRead, { pages: [], pageParams: [] });
 
     fireEvent.click(await screen.findByRole("button", { name: "Delete example" }));
     const dialog = await screen.findByRole("dialog", { name: "Delete example" });
@@ -475,5 +520,6 @@ describe("deleting", () => {
       expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/datasets/${DATASET_ID}`),
     );
     expect(router.state.location.search).toEqual({ split: ["hard"] });
+    expect(queryClient.getQueryState(versionsRead)?.isInvalidated).toBe(true);
   });
 });

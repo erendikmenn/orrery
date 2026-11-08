@@ -185,6 +185,38 @@ describe("which version the page reads", () => {
     expect(await reading(/Reading version 2/)).toBeTruthy();
   });
 
+  it("keeps the split when going to the latest", async () => {
+    const { router } = renderApp(
+      `${DATASET}?version=2&split=hard`,
+      routes(() => page([example()], 2)),
+    );
+
+    fireEvent.click(await screen.findByRole("link", { name: "Read the latest (version 3)" }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ split: ["hard"] }));
+  });
+
+  it("drops the rows of another dataset while the next one loads", async () => {
+    const other = "00000000-0000-4000-8000-0000000000d2";
+    const { router } = renderApp(
+      DATASET,
+      routes(({ path }) => (path.includes(other) ? new Promise(() => {}) : page([example()], 3)), {
+        "GET /datasets/{dataset_id}": () => dataset(),
+      }),
+    );
+    await screen.findByRole("row", { name: /question/ });
+
+    await act(() =>
+      router.navigate({
+        to: "/w/$workspaceId/datasets/$datasetId",
+        params: { workspaceId: WORKSPACE_ID, datasetId: other },
+      }),
+    );
+
+    expect(screen.queryByRole("row", { name: /question/ })).toBeNull();
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+  });
+
   it("hands focus to a control that stays when Read the latest goes away", async () => {
     renderApp(
       `${DATASET}?version=2`,
@@ -477,6 +509,52 @@ describe("the examples table", () => {
     expect(regions.has(note.closest("output") as HTMLOutputElement)).toBe(true);
   });
 
+  it("repeats no row when an example shows up on two pages", async () => {
+    const twice = example({ inputs: { n: "twice" } });
+    const { api } = renderApp(
+      DATASET,
+      routes(({ query }) =>
+        query.get("cursor") === "more" ? page([twice], 3) : page([twice], 3, "more"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(api.requestsTo("GET /datasets/{dataset_id}/examples")).toHaveLength(2),
+    );
+    await waitFor(() => expect(screen.queryByText(/more to load/)).toBeNull());
+    expect(screen.getAllByRole("row", { name: /twice/ })).toHaveLength(1);
+  });
+
+  it("does not ask again for a page that failed, until told to", async () => {
+    let failing = true;
+    const { api } = renderApp(
+      DATASET,
+      routes(({ query }) => {
+        if (query.get("cursor") === "more") {
+          return failing
+            ? new ApiFailure(500, "internal", "broken")
+            : page([example({ inputs: { n: "second" } })], 3);
+        }
+        return page([example({ inputs: { n: "first" } })], 3, "more");
+      }),
+    );
+    const nextPages = () =>
+      api
+        .requestsTo("GET /datasets/{dataset_id}/examples")
+        .filter(({ query }) => query.get("cursor") === "more");
+
+    expect(await screen.findByText(/may be out of date/)).toBeTruthy();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+    expect(nextPages()).toHaveLength(1);
+
+    const firstPages = api.requestsTo("GET /datasets/{dataset_id}/examples").length - 1;
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("row", { name: /second/ })).toBeTruthy();
+    expect(nextPages()).toHaveLength(2);
+    expect(api.requestsTo("GET /datasets/{dataset_id}/examples")).toHaveLength(firstPages + 2);
+  });
+
   it("says so when a write landed between two loaded pages, and offers Refresh", async () => {
     renderApp(
       DATASET,
@@ -559,6 +637,9 @@ describe("adding examples", () => {
       selector: "output",
     });
     expect(regions.has(added as HTMLOutputElement)).toBe(true);
+    await waitFor(() =>
+      expect(api.requestsTo("GET /datasets/{dataset_id}/examples").length).toBeGreaterThan(1),
+    );
   });
 
   it("sends a batch at a time, and each makes one version", async () => {
@@ -719,6 +800,33 @@ describe("adding examples", () => {
     expect(api.requestsTo("POST /datasets/{dataset_id}/examples")).toHaveLength(1);
   });
 
+  it("counts the versions of every try when a later batch fails again", async () => {
+    let calls = 0;
+    renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "POST /datasets/{dataset_id}/examples": () => {
+          calls += 1;
+          if (calls === 2 || calls === 4) {
+            return new ApiFailure(500, "internal", "broken");
+          }
+          return { version: calls === 1 ? 4 : 5, as_of: "2026-11-01T10:00:00Z", example_ids: [] };
+        },
+      }),
+    );
+
+    const dialog = await open();
+    paste(dialog, lines(2001));
+    await within(dialog).findByText(/in 3 batches/);
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+    await within(dialog).findByText(/1 of 3 batches were added/);
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+
+    expect(
+      await within(dialog).findByText(/2 of 3 batches were added \(versions 4 to 5\)/),
+    ).toBeTruthy();
+  });
+
   it("keeps the text editable when nothing was added yet, and starts over", async () => {
     let calls = 0;
     const { api } = renderApp(
@@ -846,6 +954,39 @@ describe("the versions panel", () => {
     return screen.findByRole("region", { name: "Versions" });
   };
 
+  it("pages the versions by the cursor of the response", async () => {
+    const { api } = renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "GET /datasets/{dataset_id}/versions": ({ query }) =>
+          query.get("cursor") === "more"
+            ? { items: [version(1)], next_cursor: null }
+            : { items: [version(3)], next_cursor: "more" },
+      }),
+    );
+
+    const panel = await open();
+
+    expect(await within(panel).findByRole("row", { name: /Version 1/ })).toBeTruthy();
+    expect(api.requestsTo("GET /datasets/{dataset_id}/versions").at(-1)?.query.get("cursor")).toBe(
+      "more",
+    );
+  });
+
+  it("keeps the split in the link of a version", async () => {
+    const { router } = renderApp(
+      `${DATASET}?split=hard`,
+      routes(() => page([example()], 3), versionsRoutes()),
+    );
+
+    const panel = await open();
+    fireEvent.click(await within(panel).findByRole("link", { name: "Version 2" }));
+
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ version: 2, split: ["hard"] }),
+    );
+  });
+
   it("lists versions with their tags and links to read each one", async () => {
     renderApp(
       DATASET,
@@ -955,6 +1096,31 @@ describe("the versions panel", () => {
     const request = api.requestsTo("PUT /datasets/{dataset_id}/tags/{tag}")[0];
     expect(request?.path).toContain("release%2F1");
     expect(request?.body).toEqual({ version: 3 });
+    await waitFor(() =>
+      expect(api.requestsTo("GET /datasets/{dataset_id}/versions").length).toBeGreaterThan(1),
+    );
+  });
+
+  it("sends a tag trimmed, and clears the field once it is added", async () => {
+    const { api } = renderApp(
+      DATASET,
+      routes(
+        () => page([example()], 3),
+        versionsRoutes({
+          "PUT /datasets/{dataset_id}/tags/{tag}": () => version(3, ["rc1"]),
+        }),
+      ),
+    );
+
+    const panel = await open();
+    const tag = (await within(panel).findByLabelText("Tag")) as HTMLInputElement;
+    fireEvent.change(tag, { target: { value: "  rc1  " } });
+    fireEvent.submit(within(panel).getByRole("form", { name: "Add tag" }));
+
+    await waitFor(() => expect(tag.value).toBe(""));
+    expect(api.requestsTo("PUT /datasets/{dataset_id}/tags/{tag}")[0]?.path).toMatch(
+      /\/tags\/rc1$/,
+    );
   });
 
   it("follows the version being read in the tag form, keeping a tag being typed", async () => {
@@ -1036,6 +1202,9 @@ describe("the versions panel", () => {
       "/tags/prod",
     );
     expect(router.state.location.searchStr).toBe("");
+    await waitFor(() =>
+      expect(api.requestsTo("GET /datasets/{dataset_id}/versions").length).toBeGreaterThan(1),
+    );
   });
 
   it("says why a tag could not be removed, above the table", async () => {
@@ -1226,13 +1395,15 @@ describe("the details panel", () => {
   });
 
   it("asks before deleting, then goes to the list", async () => {
-    const { api, router } = renderApp(
+    const { api, router, queryClient } = renderApp(
       DATASET,
       routes(() => page([example()], 3), {
         "DELETE /datasets/{dataset_id}": () => undefined,
         "GET /datasets": () => ({ items: [], next_cursor: null }),
       }),
     );
+    const anotherSearch = [WORKSPACE_ID, "datasets", { q: "other" }];
+    queryClient.setQueryData(anotherSearch, { pages: [], pageParams: [] });
 
     const panel = await open();
     fireEvent.click(await within(panel).findByRole("button", { name: "Delete dataset" }));
@@ -1241,5 +1412,6 @@ describe("the details panel", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete dataset" }));
 
     await waitFor(() => expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/datasets`));
+    expect(queryClient.getQueryState(anotherSearch)?.isInvalidated).toBe(true);
   });
 });
