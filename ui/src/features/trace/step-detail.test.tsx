@@ -405,6 +405,35 @@ describe("a running step", () => {
     expect(within(aside).queryByText(/has changed/)).toBeNull();
   });
 
+  it("waits out Retry-After before polling the step again", async () => {
+    useTheClock();
+    let calls = 0;
+    const { api } = renderApp(
+      TRACE,
+      routes(() => {
+        calls += 1;
+        return calls === 1
+          ? running()
+          : new ApiFailure(503, "busy", "busy", { headers: { "retry-after": "20" } });
+      }),
+    );
+    await panel();
+    await screen.findByText("No output yet");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    // The read and its three retries, each after 20 s.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(62_000);
+    });
+    expect(api.requestsTo("GET /runs/{run_id}")).toHaveLength(5);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    // Polling comes back only after the same wait, never at its 3 s.
+    expect(api.requestsTo("GET /runs/{run_id}")).toHaveLength(5);
+  });
+
   it("keeps what it had when a poll of the step fails", async () => {
     useTheClock();
     let calls = 0;

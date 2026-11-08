@@ -100,6 +100,17 @@ describe("prepareTrace", () => {
     expect(model.rows[1]?.note).toBe("Identity conflict: displayed edge repaired");
   });
 
+  it("finds the head at the lowest depth when a deeper run comes first", () => {
+    const model = prepareTrace(
+      trace([
+        skeleton({ id: "deep", name: "deep", depth: 2 }),
+        skeleton({ id: "top", name: "top", depth: 1 }),
+      ]),
+    );
+    expect(model.headName).toBe("top");
+    expect(model.headId).toBe("top");
+  });
+
   it("keeps the stored count when the trace is capped", () => {
     expect(prepareTrace(trace([root, childOne], 61_200)).runCount).toBe(61_200);
   });
