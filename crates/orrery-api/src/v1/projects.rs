@@ -274,6 +274,32 @@ pub async fn delete(
     Path(project_id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id: ProjectId = path_id(&project_id, "project")?;
+    if state
+        .meta()
+        .projects()
+        .get(tenant.scope(), id)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found("project"));
+    }
+    // Durable before the delete is acknowledged: a restored deployment
+    // applies it again (ADR 0034).
+    state
+        .blob()
+        .put_tombstone(
+            tenant.scope().workspace_id(),
+            &orrery_blob::Tombstone {
+                kind: orrery_blob::TombstoneKind::Project,
+                project_id: Some(id),
+                trace_ids: Vec::new(),
+                deleted_at: Timestamp::now(),
+                hours: Vec::new(),
+                created_before: None,
+            },
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "the blob store is unavailable"))?;
     if state.meta().projects().delete(tenant.scope(), id).await? {
         forget_project(&state, tenant.scope(), id);
         Ok(StatusCode::NO_CONTENT.into_response())

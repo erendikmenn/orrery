@@ -56,6 +56,7 @@ pub async fn get(
             .is_ok_and(|id| job.grants.allows_trace(id))
     })?;
     let id: TraceId = path_id(&trace_id, "trace")?;
+    crate::v1::runs::refuse_fenced_job(&state, &actor, id).await?;
     let storage = state.storage();
     let tree = storage
         .get_trace(actor.scope(), id)

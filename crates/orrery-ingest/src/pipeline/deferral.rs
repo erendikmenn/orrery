@@ -66,6 +66,7 @@ impl Inner {
         if queued.is_empty() {
             return;
         }
+        let queued = self.without_fenced(queued, final_pass).await;
         let now = Timestamp::now();
         let mut pass = Pass::default();
         for (scope, events) in by_workspace(queued) {
@@ -93,6 +94,63 @@ impl Inner {
                 self.write_to_default(overflow).await;
             }
         }
+    }
+
+    /// Drops the updates of deleted traces (ADR 0034), counted, so a late
+    /// update can neither create a deleted trace nor reach `default`. When
+    /// the fence cannot be read they wait; at the final pass they are left
+    /// to the archive.
+    async fn without_fenced(
+        &self,
+        queued: Vec<DeferredEvent>,
+        final_pass: bool,
+    ) -> Vec<DeferredEvent> {
+        let mut kept = Vec::with_capacity(queued.len());
+        let mut dropped = 0_usize;
+        for (scope, events) in by_workspace(queued) {
+            let traces: Vec<_> = events.iter().map(|e| e.event.identity.trace_id).collect();
+            match self.fence.fenced(&scope, &traces).await {
+                Ok(fenced) => {
+                    for event in events {
+                        if fenced.contains(&event.event.identity.trace_id) {
+                            dropped += 1;
+                        } else {
+                            kept.push(event);
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "reading the trace fence for deferred updates failed");
+                    if final_pass {
+                        tracing::error!(
+                            count = events.len(),
+                            "deferred updates could not be fenced at shutdown (they are in the archive)"
+                        );
+                    } else {
+                        let overflow = self.deferred.push(events);
+                        if !overflow.is_empty() {
+                            tracing::error!(
+                                count = overflow.len(),
+                                "deferred updates waiting for the fence did not fit"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if dropped > 0 {
+            tracing::info!(
+                count = dropped,
+                "dropped deferred updates of deleted traces"
+            );
+            orrery_core::metrics::metrics()
+                .ingest_rejected_operations
+                .get_or_create(&orrery_core::metrics::ReasonLabels {
+                    reason: crate::error::RejectReason::TraceDeleted.as_str(),
+                })
+                .inc_by(u64::try_from(dropped).unwrap_or(u64::MAX));
+        }
+        kept
     }
 
     /// The runs of `events` the identity cache does not know, from storage.
@@ -146,9 +204,10 @@ impl Inner {
         let mut unwritten = 0;
         for (scope, events) in by_workspace(events) {
             let workspace = scope.workspace_id();
-            let (refused, events): (Vec<_>, Vec<_>) = events
-                .into_iter()
-                .partition(|e| state.is_refused(e.event.identity.run_id));
+            let (refused, events): (Vec<_>, Vec<_>) = events.into_iter().partition(|e| {
+                state.is_refused(e.event.identity.run_id)
+                    || state.is_fenced(e.event.identity.trace_id)
+            });
             state.count_dropped(refused.len());
             let stored = match self.stored_of(&scope, &events).await {
                 Ok(stored) => stored,

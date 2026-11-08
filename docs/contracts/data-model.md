@@ -778,6 +778,7 @@ archive.
 | Example attachment | `examples/{workspace_id}/{dataset_id}/{example_id}/{upload_id}/attachments/{part_index}` (also a run attachment copied to the example, inside the store) |
 | Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time; `{node}` is the writing process's node id, `[a-z0-9-]{1,63}`, and `{segment_uuid}` a fresh UUIDv7, so keys sort by hour, then node, then time) |
 | Replay payload field | `replays/{replay_id}/payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst` (a replay into fresh tables writes its offloaded payloads here, never over a key the live tables point to) |
+| Tombstone | `tombstones/v1/{workspace_id}/{kind}-{uuid}.json` ([8.4](#84-raw-event-archive)) |
 | Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store |
 
 ### 8.4 Raw event archive
@@ -785,7 +786,7 @@ archive.
 Every accepted ingest request, and **every other write that reaches
 ClickHouse** (feedback created, updated or deleted through either API,
 annotation-queue submissions, feedback written by evaluator jobs, run and
-project deletions (not built yet: `orrery-delete` records are skipped)), is
+project deletions (as tombstones outside the archive, below)), is
 archived **before** it is acknowledged
 ([ADR 0006](../adr/0006-payload-offload-and-raw-event-archive.md)), so that
 replay can rebuild ClickHouse completely: human labels survive, and deleted
@@ -804,7 +805,7 @@ none):
   "request_id": "<uuid>",
   "received_at": "<RFC 3339, microseconds>",
   "workspace_id": "<uuid>",
-  "protocol": "langsmith-multipart | langsmith-batch | langsmith-run | langsmith-patch | otlp-http-protobuf | otlp-http-json | otlp-grpc | langsmith-feedback | langsmith-feedback-update | langsmith-feedback-delete | orrery-feedback | orrery-delete",
+  "protocol": "langsmith-multipart | langsmith-batch | langsmith-run | langsmith-patch | otlp-http-protobuf | otlp-http-json | otlp-grpc | langsmith-feedback | langsmith-feedback-update | langsmith-feedback-delete | orrery-feedback",
   "path": "/langsmith/runs/multipart",
   "content_type": "multipart/form-data; boundary=…",
   "content_encoding": "zstd",
@@ -823,7 +824,6 @@ none):
 | `otlp-grpc` | the `ExportTraceServiceRequest` message as received, without its 5-byte gRPC frame header; when the frame was compressed, still compressed, with the `grpc-encoding` as `content_encoding` (`content_type` is `application/grpc`) |
 | `langsmith-feedback-update`, `langsmith-feedback-delete` | the `PATCH` body as received (empty for a delete); the feedback id is in `path` |
 | `orrery-feedback` | the normalized write as JSON: `{"op": "create" \| "update" \| "delete", "feedback": <the complete row written, including id and version>}`, from orrery's API, annotation-queue submissions and evaluator jobs |
-| `orrery-delete` | a tombstone: `{"kind": "project" \| "runs", "project_id", "run_ids"?}` |
 
 Credentials (`x-api-key`, `Authorization`, cookies) are never archived.
 Replay feeds records through the same decoding with `request_id` and `seq`
@@ -862,8 +862,19 @@ took it, and the SDK takes the 409 as success. Replay therefore drops a
 second create of a run, as ingest does (batches archive their duplicate
 creates as well).
 
-**Deletes on replay.** Project tombstones live in the metadata store, which
-replay requires. Replay refuses a record naming a deleted project, whether the
+**Tombstones.** Deletions are recorded outside the archive, as small objects
+written to the blob store before the delete is acknowledged (ADR 0034):
+`tombstones/v1/{workspace_id}/{kind}-{uuid}.json` holding
+`{"kind": "project" | "traces" | "shred", "project_id", "trace_ids"?,
+"deleted_at", "hours"?, "created_before"?}`. Their prefix is read before a
+replay, and an older binary never lists it. The `orrery-delete` archive protocol
+is reserved and never written.
+
+**Deletes on replay.** Project deletions are read from the metadata store, which
+replay requires, and trace deletions from the tombstones: replay drops the
+operations and feedback of a tombstoned trace whatever the receive order, one
+operation at a time, so the rest of a record keeps its positions (and `seq`),
+and `orrery-feedback` rows of a tombstoned trace are skipped too. Replay refuses a record naming a deleted project, whether the
 deletion came before or after its `received_at`, and drops every update of a run
 whose create it refused. The record's segment does not matter (segments are per
 workspace and hour, so they mix projects and cannot be dropped whole). Feedback
@@ -1096,7 +1107,7 @@ validated hints apply, then unfiled defaults. Later identities never refile an
 existing feedback ID. Its target, run/trace/thread identity, filing and
 `created_at` remain immutable across updates, tombstones and recreation;
 recreating a deleted ID replaces its content and makes it visible again.
-Tombstones retain this identity until workspace erasure. See
+Tombstones retain this identity until the trace is deleted or the workspace erased. See
 [ADR 0025](../adr/0025-run-identity-and-trace-forest.md).
 
 The filing of an id never changes (it is the sort key): rewrites keep it.
@@ -1438,6 +1449,10 @@ defines the transaction boundary; no atomic Postgres/ClickHouse commit is assume
 | 16 Worker token → lease | Revocation rejects subsequent worker requests (401); abandoned leases expire and are reaped normally. |
 | 17 Project → run feedback | Feedback targeting a run of a deleted project is accepted while the run is readable by id; it appears in no project read and survives a replay that omits the run. Project-level feedback on a deleted project is refused. The orrery API refuses a tenant caller naming a deleted project (404); LangSmith and leased job keys drop that hint on run feedback. |
 | 18 Experiment → dataset rule | Deleting one experiment of a live dataset leaves the dataset's rules enabled. Their scans and backfills skip it and no job is enqueued for it. |
+| 19 Trace → late events | A span, create or update of a fenced trace ([4.4](#44-personal-data)) is dropped on every path, counted as `trace_deleted`; replay honours the tombstone whatever the receive order. |
+| 20 Trace → deferred update | A deferred update of a fenced trace is dropped before it can resolve or reach `default`. |
+| 21 Trace → feedback | Feedback naming a fenced trace, or a run of one, is refused (404) or dropped and counted. |
+| 22 Trace → job read | A leased job's read of a fenced trace or of a run of one answers 404. |
 
 A database deadlock or serialization conflict is retryable service unavailability
 (503), with no partially committed metadata operation. Clients retry the same

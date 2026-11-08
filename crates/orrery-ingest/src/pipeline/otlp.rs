@@ -322,7 +322,8 @@ impl Inner {
         let seq = self.seq_for(&request, operations)?;
         request.urgent |= total == 1;
 
-        let placed = self.place_spans(&request, seq, decoded.spans).await?;
+        let mut placed = self.place_spans(&request, seq, decoded.spans).await?;
+        self.fence_placed(&request, &mut placed).await?;
         let mut rejected: Vec<(RejectReason, &'static str, usize)> = placed
             .iter()
             .filter_map(|placed| match placed {

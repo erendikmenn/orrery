@@ -9,6 +9,7 @@ use crate::annotations::AnnotationQueues;
 use crate::api_keys::ApiKeys;
 use crate::credentials::ProviderCredentials;
 use crate::datasets::Datasets;
+use crate::deletions::TraceDeletions;
 use crate::error::MetaError;
 use crate::evaluators::Evaluators;
 use crate::examples::Examples;
@@ -103,6 +104,11 @@ impl MetaStore {
     pub async fn close(&self) {
         self.feedback_locks.close().await;
         self.pool.close().await;
+    }
+
+    /// Deleted traces.
+    pub const fn trace_deletions(&self) -> TraceDeletions<'_> {
+        TraceDeletions::new(&self.pool)
     }
 
     /// Workspace redaction policies.

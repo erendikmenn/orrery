@@ -83,6 +83,9 @@ pub enum IngestError {
     /// `PATCH /runs/{id}` without identity for a run that is not stored.
     #[error("run not found")]
     RunNotFound,
+    /// The operation names a deleted trace (ADR 0034).
+    #[error("the trace was deleted")]
+    TraceDeleted,
     /// The ingest buffers are full; retry later.
     #[error("orrery is overloaded; retry later")]
     Overloaded,
@@ -117,6 +120,7 @@ impl IngestError {
             Self::OutOfWindow => "out_of_window",
             Self::Conflict => "conflict",
             Self::RunNotFound => "run_not_found",
+            Self::TraceDeleted => "trace_deleted",
             Self::Overloaded => "overloaded",
             Self::Unavailable(_) => "unavailable",
             Self::Forbidden(_) => "forbidden",
@@ -140,7 +144,7 @@ impl HasErrorCode for IngestError {
             | Self::UnknownProject
             | Self::OutOfWindow => ErrorCode::Unprocessable,
             Self::Conflict => ErrorCode::Conflict,
-            Self::RunNotFound => ErrorCode::NotFound,
+            Self::RunNotFound | Self::TraceDeleted => ErrorCode::NotFound,
             Self::Overloaded => ErrorCode::Overloaded,
             Self::Unavailable(_) => ErrorCode::Unavailable,
             Self::Forbidden(_) => ErrorCode::Forbidden,
@@ -218,6 +222,8 @@ pub enum RejectReason {
     InvalidFeedback,
     /// An OTLP span whose trace, span or parent span id is invalid.
     InvalidId,
+    /// An operation or feedback entry of a deleted trace.
+    TraceDeleted,
     /// A part or operation whose JSON nests deeper than
     /// [`orrery_core::json::MAX_DEPTH`] levels.
     TooDeep,
@@ -225,7 +231,7 @@ pub enum RejectReason {
 
 impl RejectReason {
     /// Every reason.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::InvalidJson,
         Self::InvalidField,
         Self::InvalidDottedOrder,
@@ -236,6 +242,7 @@ impl RejectReason {
         Self::InvalidPart,
         Self::InvalidFeedback,
         Self::InvalidId,
+        Self::TraceDeleted,
         Self::TooDeep,
     ];
 
@@ -252,6 +259,7 @@ impl RejectReason {
             Self::InvalidPart => "invalid_part",
             Self::InvalidFeedback => "invalid_feedback",
             Self::InvalidId => "invalid_id",
+            Self::TraceDeleted => "trace_deleted",
             Self::TooDeep => "json_too_deep",
         }
     }
@@ -304,6 +312,7 @@ mod tests {
             (IngestError::OutOfWindow, 422),
             (IngestError::Conflict, 409),
             (IngestError::RunNotFound, 404),
+            (IngestError::TraceDeleted, 404),
             (IngestError::Overloaded, 429),
             (IngestError::Unavailable("x"), 503),
             (IngestError::Internal("x"), 500),

@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
-use orrery_core::ids::{RunId, WorkspaceId, WorkspaceScope};
+use orrery_core::ids::{RunId, TraceId, WorkspaceId, WorkspaceScope};
 use orrery_core::redaction::KeySet;
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
@@ -83,6 +83,8 @@ pub struct ReplayReport {
 
 /// Why an operation whose project is gone is skipped.
 const PROJECT_DELETED_REASON: &str = "project deleted since";
+/// A single operation of a tombstoned trace.
+const TRACE_DELETED: Replayed = Replayed::Skipped("trace deleted since");
 /// A single operation whose project is gone, like a feedback change's.
 const PROJECT_DELETED: Replayed = Replayed::Skipped(PROJECT_DELETED_REASON);
 /// Why updates that could not be written are counted as failed.
@@ -107,6 +109,8 @@ pub(super) struct ReplayState {
 
 #[derive(Debug, Default)]
 struct ReplayMemory {
+    /// Traces deleted, from the workspace's tombstones.
+    fenced: HashSet<TraceId>,
     /// The runs whose create was refused.
     refused: HashSet<RunId>,
     /// Updates whose run is not known yet.
@@ -128,6 +132,28 @@ impl ReplayState {
     /// The id a fresh replay offloads its payloads under.
     pub(super) fn replay_id(&self) -> Option<Uuid> {
         self.fresh.as_ref().map(|(_, id)| *id)
+    }
+
+    /// Whether trace `trace` was deleted, by the tombstones.
+    pub(super) fn is_fenced(&self, trace: TraceId) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|memory| memory.fenced.contains(&trace))
+    }
+
+    /// Sets the deleted traces.
+    fn fence(&self, traces: HashSet<TraceId>) {
+        if let Ok(mut memory) = self.inner.lock() {
+            memory.fenced = traces;
+        }
+    }
+
+    /// The deleted traces.
+    fn fenced_traces(&self) -> HashSet<TraceId> {
+        self.inner
+            .lock()
+            .map(|memory| memory.fenced.clone())
+            .unwrap_or_default()
     }
 
     /// Records that the create of `run` was refused.
@@ -268,6 +294,7 @@ impl Ingest {
             ArchiveProtocol::LangsmithRun => match inner.process_create(request).await {
                 Err(IngestError::Conflict) => return Ok(Replayed::Duplicate),
                 Err(IngestError::UnknownProject) => return Ok(PROJECT_DELETED),
+                Err(IngestError::TraceDeleted) => return Ok(TRACE_DELETED),
                 result => result?,
             },
             ArchiveProtocol::LangsmithPatch => {
@@ -275,6 +302,7 @@ impl Ingest {
                     .ok_or(IngestError::Invalid("the archived path names no run"))?;
                 match inner.process_update(request, run_id).await {
                     Err(IngestError::UnknownProject) => return Ok(PROJECT_DELETED),
+                    Err(IngestError::TraceDeleted) => return Ok(TRACE_DELETED),
                     result => result?,
                 }
             }
@@ -322,7 +350,8 @@ impl Ingest {
                 max_age: inner.config.max_start_age,
                 max_ahead: inner.config.max_start_ahead,
             },
-        );
+        )
+        .with_replay_fence(request.replay_state.as_ref().map(|s| s.fenced_traces()));
         let replayed = writer
             .replay(&envelope, &request.raw)
             .instrument(request.span.clone())
@@ -366,6 +395,9 @@ impl Ingest {
             fresh,
             ..ReplayState::default()
         });
+        // Tombstones first: a record names a deleted trace whatever the
+        // order, and the listing is one read.
+        state.fence(blob.tombstoned_traces(workspace).await?);
         for key in blob.list_archive_segments(workspace).await? {
             let records = blob.read_archive_segment(&key).await?;
             report.segments += 1;

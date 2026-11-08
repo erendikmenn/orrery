@@ -56,6 +56,9 @@ pub enum FeedbackError {
     /// The feedback entry does not exist.
     #[error("feedback not found")]
     NotFound,
+    /// The feedback is about a deleted trace (ADR 0034).
+    #[error("the trace was deleted")]
+    TraceDeleted,
     /// The body could not be read, or a store failed.
     #[error(transparent)]
     Ingest(#[from] IngestError),
@@ -65,7 +68,7 @@ impl HasErrorCode for FeedbackError {
     fn error_code(&self) -> ErrorCode {
         match self {
             Self::Invalid(_) | Self::Unfit(_) | Self::UnknownProject => ErrorCode::Unprocessable,
-            Self::NotFound => ErrorCode::NotFound,
+            Self::NotFound | Self::TraceDeleted => ErrorCode::NotFound,
             Self::Ingest(err) => err.error_code(),
         }
     }
@@ -203,6 +206,8 @@ pub struct FeedbackWriter {
     meta: MetaStore,
     archive: Arc<ArchiveWriter>,
     window: StartWindow,
+    /// For a replay, the traces its tombstones deleted.
+    replay_fence: Option<std::collections::HashSet<orrery_core::ids::TraceId>>,
 }
 
 impl std::fmt::Debug for FeedbackWriter {
@@ -227,7 +232,38 @@ impl FeedbackWriter {
             meta,
             archive,
             window,
+            replay_fence: None,
         }
+    }
+
+    /// For a replay: skip changes of `fence`'s traces, whatever the
+    /// metadata store says.
+    #[must_use]
+    pub fn with_replay_fence(
+        mut self,
+        fence: Option<std::collections::HashSet<orrery_core::ids::TraceId>>,
+    ) -> Self {
+        self.replay_fence = fence;
+        self
+    }
+
+    /// Refuses a write about a deleted trace (ADR 0034).
+    async fn check_fence(
+        &self,
+        scope: &WorkspaceScope,
+        writes: &[FeedbackWrite],
+    ) -> Result<(), FeedbackError> {
+        let traces: Vec<_> = writes.iter().filter_map(|w| w.feedback.trace_id).collect();
+        if !self
+            .meta
+            .trace_deletions()
+            .fenced_among(scope, &traces)
+            .await?
+            .is_empty()
+        {
+            return Err(FeedbackError::TraceDeleted);
+        }
+        Ok(())
     }
 
     /// Whether the live project `project` exists.
@@ -369,6 +405,7 @@ impl FeedbackWriter {
         mut record: ArchiveRecord,
         writes: Vec<FeedbackWrite>,
     ) -> Result<(), FeedbackError> {
+        self.check_fence(scope, &writes).await?;
         let companion = record.envelope.protocol != ArchiveProtocol::OrreryFeedback;
         record.envelope.feedback_materialized = companion;
         let archived = async {
@@ -794,6 +831,14 @@ impl FeedbackWriter {
             }
             _ => return Ok(FeedbackReplay::Skipped("not a feedback change")),
         };
+        if let Some(fence) = &self.replay_fence
+            && write
+                .iter()
+                .filter_map(|w| w.feedback.trace_id)
+                .any(|trace| fence.contains(&trace))
+        {
+            return Ok(FeedbackReplay::Skipped("trace deleted since"));
+        }
         let mut batch = WriteBatch::new(scope);
         batch.feedback = write;
         batch.urgent = true;

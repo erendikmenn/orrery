@@ -65,6 +65,7 @@ use crate::counters::{CountersSnapshot, IngestCounters};
 use crate::deferred::DeferredQueue;
 use crate::error::{IngestError, RejectReason};
 use crate::prices::PriceCache;
+use crate::resolve::fence::TraceFence;
 use crate::resolve::identities::IdentityCache;
 use crate::resolve::projects::ProjectResolver;
 use crate::resolve::redaction::RedactionCache;
@@ -250,6 +251,7 @@ struct Inner {
     deferred: DeferredQueue,
     prices: Arc<PriceCache>,
     redaction: RedactionCache,
+    fence: TraceFence,
     stop: Notify,
 }
 
@@ -300,6 +302,7 @@ impl Ingest {
             deferred: DeferredQueue::new(config.deferred_bytes),
             prices: Arc::new(PriceCache::new(stores.meta.clone())),
             redaction: RedactionCache::new(stores.meta.clone()),
+            fence: TraceFence::new(stores.meta.clone()),
             stop: Notify::new(),
             stores,
             config,
@@ -370,6 +373,12 @@ impl Ingest {
     /// missed); the last ones read stay as the fallback.
     pub fn forget_all_redaction_policies(&self) {
         self.inner.redaction.forget_all();
+    }
+
+    /// Records that `traces` of `scope` were just fenced, so this process
+    /// stops writing them at once (others within the fence's lifetime).
+    pub fn fence_traces(&self, scope: &WorkspaceScope, traces: &[TraceId]) {
+        self.inner.fence.add(scope.workspace_id(), traces);
     }
 
     /// Number of updates waiting for their run's project.
@@ -613,7 +622,8 @@ impl Inner {
             let feedback = u32::try_from(decoded.feedback.len())
                 .map_err(|_| IngestError::Invalid("too much feedback"))?;
             let seq = self.seq_for(&request, decoded.operations.saturating_add(feedback))?;
-            let placed = self.place(&request, seq, decoded.candidates).await?;
+            let mut placed = self.place(&request, seq, decoded.candidates).await?;
+            self.fence_placed(&request, &mut placed).await?;
             let outcome = self
                 .commit(request, seq, placed, decoded.feedback, decoded.drops)
                 .await?;
@@ -653,13 +663,15 @@ impl Inner {
             check_job_trace(grant, &candidate)?;
         }
         let seq = self.seq_for(&request, 1)?;
-        let placed = self.place(&request, seq, vec![candidate]).await?;
+        let mut placed = self.place(&request, seq, vec![candidate]).await?;
+        self.fence_placed(&request, &mut placed).await?;
         match placed.first() {
             Some(Placed::Dropped(dropped)) => {
                 return Err(match (dropped.reason, dropped.detail) {
                     (RejectReason::UnknownProject, _) => IngestError::UnknownProject,
                     (RejectReason::OutOfWindow, _) => IngestError::OutOfWindow,
                     (RejectReason::UnknownRun, _) => IngestError::RunNotFound,
+                    (RejectReason::TraceDeleted, _) => IngestError::TraceDeleted,
                     (_, Some(detail)) => IngestError::InvalidOperation(detail),
                     (_, None) => IngestError::Internal("an operation was dropped"),
                 });

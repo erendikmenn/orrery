@@ -188,6 +188,9 @@ impl Inner {
         )
         .await?;
         let mut refused: BTreeSet<usize> = unknown.into_iter().collect();
+        let fenced = self
+            .fenced_feedback(request, events, feedback, &refused)
+            .await?;
         if request.replay {
             refused.extend(
                 request
@@ -214,6 +217,7 @@ impl Inner {
                 }
             }
         }
+        refused.extend(&fenced);
         if refused.is_empty() {
             return Ok(Vec::new());
         }
@@ -221,7 +225,12 @@ impl Inner {
         feedback.retain(|entry| {
             let keep = !refused.contains(&index);
             if !keep {
-                drops.add(&Dropped::new(RejectReason::InvalidFeedback, entry.run_id));
+                let reason = if fenced.contains(&index) {
+                    RejectReason::TraceDeleted
+                } else {
+                    RejectReason::InvalidFeedback
+                };
+                drops.add(&Dropped::new(reason, entry.run_id));
             }
             index += 1;
             keep
@@ -229,6 +238,51 @@ impl Inner {
         Ok(refused
             .into_iter()
             .filter_map(|p| u32::try_from(p).ok())
+            .collect())
+    }
+
+    /// The positions of the feedback entries about a deleted trace: those
+    /// naming a trace, or a run whose trace this request or the trace
+    /// store knows.
+    async fn fenced_feedback(
+        &self,
+        request: &InFlight,
+        events: &[RunEvent],
+        feedback: &[NewFeedback],
+        refused: &BTreeSet<usize>,
+    ) -> Result<BTreeSet<usize>, IngestError> {
+        let scope = request.scope;
+        let mut run_traces: HashMap<RunId, orrery_core::ids::TraceId> = events
+            .iter()
+            .map(|e| (e.identity.run_id, e.identity.trace_id))
+            .collect();
+        let mut unknown = Vec::new();
+        for (index, entry) in feedback.iter().enumerate() {
+            let (Some(run), None, false) = (entry.run_id, entry.trace_id, refused.contains(&index))
+            else {
+                continue;
+            };
+            if let Some(cached) = self.identities.get(scope.workspace_id(), run) {
+                run_traces.insert(run, cached.trace_id);
+            } else if !run_traces.contains_key(&run) {
+                unknown.push(run);
+            }
+        }
+        for (run, stored) in self.stored_identities(&scope, unknown).await? {
+            run_traces.insert(run, stored.identity.trace_id);
+        }
+        let of = |entry: &NewFeedback| {
+            entry
+                .trace_id
+                .or_else(|| entry.run_id.and_then(|run| run_traces.get(&run).copied()))
+        };
+        let traces: Vec<_> = feedback.iter().filter_map(of).collect();
+        let deleted = self.fence_for(request, &traces).await?;
+        Ok(feedback
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| of(entry).is_some_and(|t| deleted.contains(&t)))
+            .map(|(index, _)| index)
             .collect())
     }
 

@@ -1016,8 +1016,7 @@ tracking), and no reviewed vendor documents doing it.
 
 Every raw ingested request (LangSmith JSON or multipart body, OTLP protobuf or
 JSON), and every other write that reaches ClickHouse (feedback writes and
-deletes through either API, annotation-queue submissions; run and project
-deletions as tombstones are not built yet), is archived append-only in the blob
+deletes through either API, annotation-queue submissions), is archived append-only in the blob
 store **before**
 it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archive)).
 
@@ -1053,8 +1052,9 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   different engine all use this path. Tested end to end: requests of both
   protocols ingested over HTTP, replayed into a fresh database, read back
   equal field for field. Feedback changes of either API replay to the
-  same rows; records of protocols not built yet (deletion tombstones)
-  are skipped and counted. Projects are resolved through the metadata store
+  same rows; deletions are tombstones outside the archive
+  (`tombstones/v1/`), read before a replay (ADR 0034): a replay drops the
+  operations of tombstoned traces. Projects are resolved through the metadata store
   as it is at replay time, read-only: a record naming a project deleted since
   is refused, with every update of a run whose create was refused, and a
   name no project held by then drops its operation

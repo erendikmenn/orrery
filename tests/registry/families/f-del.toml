@@ -233,3 +233,36 @@ tests = [
 orders = [
   "rust:orrery-meta:deletion_fences::row_18_a_dataset_rule_job_of_a_deleted_experiment_races_in_both_orders",
 ]
+
+[[row]]
+row = 19
+name = "Trace → late events"
+tests = [
+  "rust:orrery-ingest:trace_fence::fenced_traces_take_no_more_spans_or_runs",
+  "rust:orrery-ingest:trace_fence::replay_skips_tombstoned_traces_per_operation_in_any_order",
+]
+orders = []
+
+[[row]]
+row = 20
+name = "Trace → deferred update"
+tests = [
+  "rust:orrery-ingest:trace_fence::a_deferred_update_of_a_fenced_trace_never_reaches_default",
+]
+orders = []
+
+[[row]]
+row = 21
+name = "Trace → feedback"
+tests = [
+  "rust:orrery-ingest:trace_fence::feedback_on_a_fenced_trace_is_refused",
+]
+orders = []
+
+[[row]]
+row = 22
+name = "Trace → job read"
+tests = [
+  "rust:orrery-api:trace_fence::a_leased_job_reads_nothing_of_a_fenced_trace",
+]
+orders = []

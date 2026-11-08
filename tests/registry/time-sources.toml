@@ -225,7 +225,7 @@ criterion_ids = ["FBK-022"]
 controls = "UUIDv7 fallback for a feedback ID."
 test_control = "UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "into_entry", line = 183, code = "let mut entry = NewFeedback::new(self.id.unwrap_or_else(FeedbackId::new_v7), self.key);" },
+  { function = "into_entry", line = 184, code = "let mut entry = NewFeedback::new(self.id.unwrap_or_else(FeedbackId::new_v7), self.key);" },
 ]
 
 [[source]]
@@ -555,14 +555,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 422, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 423, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 464, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 479, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 496, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 508, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 540, code = "RequestId::new_v7()," },
-  { function = "create_filed", line = 576, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 459, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 460, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 501, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 516, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 533, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 545, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 577, code = "RequestId::new_v7()," },
+  { function = "create_filed", line = 613, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
@@ -594,8 +594,8 @@ controls = "Periodic deferred resolution and wall-time comparison against each u
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. deferred_interval is configurable; received_at can be backdated in component tests; resolve_workspace receives now internally and final_pass bypasses delay."
 sites = [
   { function = "resolve_loop", line = 28, code = "let mut ticks = tokio::time::interval(inner.config.deferred_interval);" },
-  { function = "resolve_deferred", line = 69, code = "let now = Timestamp::now();" },
-  { function = "resolve_workspace", line = 233, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
+  { function = "resolve_deferred", line = 70, code = "let now = Timestamp::now();" },
+  { function = "resolve_workspace", line = 292, code = "} else if final_pass || now.micros_since(deferred.event.received_at) >= window {" },
 ]
 
 [[source]]
@@ -605,14 +605,14 @@ criterion_ids = ["ING-055", "ING-040", "CST-010"]
 controls = "Ingest defaults: budget wait5s, age400d/lead24h, project TTL60s, deferred tick250ms, price poll30s; receive stamps wall time and UUIDv7."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. IngestConfig exposes durations. Replay supplies archived received_at/seq/request_id; it does not advance receive clock."
 sites = [
-  { function = "default", line = 135, code = "buffer_wait: Duration::from_secs(5)," },
-  { function = "default", line = 137, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
-  { function = "default", line = 138, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
-  { function = "default", line = 140, code = "project_cache_ttl: Duration::from_secs(60)," },
-  { function = "default", line = 142, code = "deferred_interval: Duration::from_millis(250)," },
-  { function = "default", line = 143, code = "price_refresh_interval: Duration::from_secs(30)," },
-  { function = "receive", line = 473, code = "let request_id = RequestId::new_v7();" },
-  { function = "receive", line = 485, code = "received_at: Timestamp::now()," },
+  { function = "default", line = 136, code = "buffer_wait: Duration::from_secs(5)," },
+  { function = "default", line = 138, code = "max_start_age: Duration::from_secs(400 * 24 * 3600)," },
+  { function = "default", line = 139, code = "max_start_ahead: Duration::from_secs(24 * 3600)," },
+  { function = "default", line = 141, code = "project_cache_ttl: Duration::from_secs(60)," },
+  { function = "default", line = 143, code = "deferred_interval: Duration::from_millis(250)," },
+  { function = "default", line = 144, code = "price_refresh_interval: Duration::from_secs(30)," },
+  { function = "receive", line = 482, code = "let request_id = RequestId::new_v7();" },
+  { function = "receive", line = 494, code = "received_at: Timestamp::now()," },
 ]
 
 [[source]]
@@ -622,8 +622,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place_spans", line = 430, code = ".saturating_sub(self.config.max_start_age);" },
-  { function = "place_spans", line = 433, code = ".saturating_add(self.config.max_start_ahead);" },
+  { function = "place_spans", line = 431, code = ".saturating_sub(self.config.max_start_age);" },
+  { function = "place_spans", line = 434, code = ".saturating_add(self.config.max_start_ahead);" },
 ]
 
 [[source]]
@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 370, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 373, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 430, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 433, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -644,8 +644,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 322, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 323, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 350, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 351, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]
@@ -897,8 +897,8 @@ criterion_ids = ["CFG-009"]
 controls = "Postgres pool acquisition deadline."
 test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer."
 sites = [
-  { function = "<module>", line = 141, code = "pub acquire_timeout: Duration," },
-  { function = "connect", line = 153, code = ".acquire_timeout(config.acquire_timeout)" },
+  { function = "<module>", line = 143, code = "pub acquire_timeout: Duration," },
+  { function = "connect", line = 155, code = ".acquire_timeout(config.acquire_timeout)" },
 ]
 
 [[source]]

@@ -24,6 +24,10 @@ pub const EXAMPLES: &str = "examples";
 pub const ARCHIVE: &str = "archive";
 /// The archive format version in archive keys.
 pub const ARCHIVE_VERSION: &str = "v1";
+/// The kind segment of tombstones (followed by the format version).
+pub const TOMBSTONES: &str = "tombstones";
+/// The tombstone format version in tombstone keys.
+pub const TOMBSTONE_VERSION: &str = "v1";
 /// The kind segment of payloads a replay into fresh tables wrote (never a
 /// key the live tables point to).
 pub const REPLAYS: &str = "replays";
@@ -139,6 +143,14 @@ pub fn archive_segment_key(
     )
 }
 
+/// `tombstones/v1/{workspace}/{kind}-{uuid}.json`
+pub fn tombstone_key(workspace_id: WorkspaceId, kind: &str, id: Uuid) -> String {
+    format!(
+        "{TOMBSTONES}/{TOMBSTONE_VERSION}/{workspace_id}/{kind}-{}.json",
+        id.as_hyphenated()
+    )
+}
+
 /// The workspace a key belongs to, if it is a key of a known kind.
 pub fn workspace_of(key: &str) -> Option<WorkspaceId> {
     let mut segments = key.split('/');
@@ -146,6 +158,12 @@ pub fn workspace_of(key: &str) -> Option<WorkspaceId> {
         PAYLOADS | ATTACHMENTS | EXAMPLES => segments.next()?,
         ARCHIVE => {
             if segments.next()? != ARCHIVE_VERSION {
+                return None;
+            }
+            segments.next()?
+        }
+        TOMBSTONES => {
+            if segments.next()? != TOMBSTONE_VERSION {
                 return None;
             }
             segments.next()?

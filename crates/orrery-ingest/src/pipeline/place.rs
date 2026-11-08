@@ -37,6 +37,18 @@ use crate::langsmith::identity::{self, Draft, Placement};
 use crate::langsmith::op::OpKind;
 use crate::resolve::identities::CachedIdentity;
 
+/// The trace of a placed operation that writes one.
+fn placed_trace(placed: &Placed) -> Option<(orrery_core::ids::RunId, orrery_core::ids::TraceId)> {
+    match placed {
+        Placed::Event(event, _) => Some((event.identity.run_id, event.identity.trace_id)),
+        Placed::Deferred(deferred) => Some((
+            deferred.event.identity.run_id,
+            deferred.event.identity.trace_id,
+        )),
+        Placed::Duplicate(_) | Placed::Dropped(_) => None,
+    }
+}
+
 /// Run ids per stored-identity lookup.
 const LOOKUP_CHUNK: usize = 10_000;
 
@@ -128,6 +140,54 @@ struct Known<'a> {
 }
 
 impl Inner {
+    /// Drops the operations of traces deleted since (ADR 0034): the fence
+    /// on a live request, the tombstones on a replay. Positions are kept.
+    pub(super) async fn fence_placed(
+        &self,
+        request: &InFlight,
+        placed: &mut [Placed],
+    ) -> Result<(), IngestError> {
+        let traces: Vec<orrery_core::ids::TraceId> = placed
+            .iter()
+            .filter_map(placed_trace)
+            .map(|(_, t)| t)
+            .collect();
+        let fenced = self.fence_for(request, &traces).await?;
+        if fenced.is_empty() {
+            return Ok(());
+        }
+        for slot in placed.iter_mut() {
+            if let Some((run_id, trace_id)) = placed_trace(slot)
+                && fenced.contains(&trace_id)
+            {
+                *slot = Placed::Dropped(Dropped::new(RejectReason::TraceDeleted, Some(run_id)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Which of `traces` are deleted, as `request` sees it.
+    pub(super) async fn fence_for(
+        &self,
+        request: &InFlight,
+        traces: &[orrery_core::ids::TraceId],
+    ) -> Result<HashSet<orrery_core::ids::TraceId>, IngestError> {
+        if request.replay {
+            Ok(traces
+                .iter()
+                .copied()
+                .filter(|t| {
+                    request
+                        .replay_state
+                        .as_ref()
+                        .is_some_and(|state| state.is_fenced(*t))
+                })
+                .collect())
+        } else {
+            self.fence.fenced(&request.scope, traces).await
+        }
+    }
+
     /// The project `name` means in `request`: live ingest creates it on
     /// first use. A replay only reads, as of the request's receive time, so
     /// it never adds to the live metadata, and a project that was deleted

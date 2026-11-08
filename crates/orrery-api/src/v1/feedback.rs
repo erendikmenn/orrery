@@ -99,6 +99,7 @@ pub(crate) fn failed(err: FeedbackError) -> ApiError {
         }
         FeedbackError::UnknownProject => ApiError::not_found("project"),
         FeedbackError::NotFound => ApiError::not_found("feedback"),
+        FeedbackError::TraceDeleted => ApiError::not_found("trace"),
         FeedbackError::Ingest(err) => {
             let code = err.error_code();
             let message = match code {
