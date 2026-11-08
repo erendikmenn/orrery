@@ -96,10 +96,8 @@ describe("prepareTrace", () => {
     const model = prepareTrace(
       trace([skeleton({ id: "x", cycle: true }), skeleton({ id: "y", identity_conflict: true })]),
     );
-    expect(model.rows[0]?.note).toContain("cycle");
-    expect(model.rows[0]?.note).toContain("repaired");
-    expect(model.rows[1]?.note).toContain("identities");
-    expect(model.rows[1]?.note).toContain("repaired");
+    expect(model.rows[0]?.note).toBe("Cycle: displayed edge repaired");
+    expect(model.rows[1]?.note).toBe("Identity conflict: displayed edge repaired");
   });
 
   it("keeps the stored count when the trace is capped", () => {

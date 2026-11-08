@@ -21,6 +21,7 @@ import {
   WorkspaceShell,
 } from "./features/shell/shell.tsx";
 import { SignInPage } from "./features/shell/sign-in.tsx";
+import { TracePage } from "./features/trace/trace-page.tsx";
 import { parseTracesSearch } from "./features/traces/search.ts";
 import { TracesPage } from "./features/traces/traces-page.tsx";
 
@@ -91,7 +92,7 @@ const traceRoute = createRoute({
   path: "traces/$traceId",
   validateSearch: (search: Record<string, unknown>): { step?: string } =>
     typeof search.step === "string" ? { step: search.step } : {},
-  component: () => <NotBuiltPage title="Trace" />,
+  component: TracePage,
 });
 
 const settingsIndexRoute = createRoute({

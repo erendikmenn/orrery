@@ -55,21 +55,22 @@ export function timeMs(timestamp: string): number {
   return whole + Number(`0.${timestamp.slice(dot + 1, end)}`) * 1000;
 }
 
+/** The note on a row whose stored data is what is wrong (ADR 0025). */
 function noteOf(run: TraceTree["runs"][number]): string | null {
   const problems: string[] = [];
   if (run.cycle) {
-    problems.push("Its stored parents form a cycle");
+    problems.push("Cycle");
   }
   if (run.identity_conflict) {
-    problems.push("Conflicting identities were stored");
+    problems.push("Identity conflict");
   }
-  return problems.length > 0 ? `${problems.join("; ")}. The displayed edge was repaired.` : null;
+  return problems.length > 0 ? `${problems.join(" and ")}: displayed edge repaired` : null;
 }
 
 /** The rows of a tree, flattened in one pass: `runs` arrive depth first with their depth. */
 export function prepareTrace(tree: TraceTree): TraceModel {
   const rows: StepRow[] = [];
-  const open_ancestors: number[] = [];
+  const openAncestors: number[] = [];
   let earliestMs = Infinity;
   let latestMs = -Infinity;
   let open = false;
@@ -79,19 +80,19 @@ export function prepareTrace(tree: TraceTree): TraceModel {
   let head: { id: string; name: string | null; projectId: string; depth: number } | null = null;
 
   const closeUntil = (index: number, depth: number) => {
-    while (open_ancestors.length > 0) {
-      const top = rows[open_ancestors.at(-1) as number] as StepRow;
+    while (openAncestors.length > 0) {
+      const top = rows[openAncestors.at(-1) as number] as StepRow;
       if (top.depth < depth) {
         return;
       }
       top.subtreeEnd = index;
-      open_ancestors.pop();
+      openAncestors.pop();
     }
   };
 
   tree.runs.forEach((run, index) => {
     closeUntil(index, run.depth);
-    const parent = open_ancestors.at(-1);
+    const parent = openAncestors.at(-1);
     if (parent !== undefined) {
       (rows[parent] as StepRow).hasChildren = true;
     }
@@ -129,7 +130,7 @@ export function prepareTrace(tree: TraceTree): TraceModel {
       subtreeEnd: index + 1,
       note: noteOf(run),
     });
-    open_ancestors.push(index);
+    openAncestors.push(index);
   });
   closeUntil(rows.length, 0);
 

@@ -1,0 +1,149 @@
+import { Link, useParams, useSearch } from "@tanstack/react-router";
+
+import { isNotFound } from "../../api/errors.ts";
+import { Button } from "../../design/button.tsx";
+import { formatCost, formatTokens } from "../../design/format.ts";
+import { PageHeader } from "../../design/page-header.tsx";
+import { StaleNote, StateView } from "../../design/state-view.tsx";
+import { MonoValue } from "../../design/values.tsx";
+import { focusPage } from "../shell/route-focus.ts";
+import { StepTree } from "./step-tree.tsx";
+import type { LoadedTrace } from "./use-trace.ts";
+import { useTrace, useTraceProject } from "./use-trace.ts";
+
+const ROUTE = "/w/$workspaceId/traces/$traceId";
+const API_RUN_CAP = 50_000;
+
+export function failedWord(model: { failedCount: number; runCount: number; rows: unknown[] }) {
+  if (model.failedCount === 0) {
+    return undefined;
+  }
+  const count = model.failedCount.toLocaleString("en-US");
+  const noun = model.failedCount === 1 ? "step" : "steps";
+  return `${model.runCount > model.rows.length ? "at least " : ""}${count} ${noun} failed`;
+}
+
+function BackLink({ trace, workspaceId }: { trace: LoadedTrace | undefined; workspaceId: string }) {
+  const projectId = trace?.headProjectId;
+  const project = useTraceProject(workspaceId, projectId);
+  const name = isNotFound(project.error) ? null : project.data?.name;
+  const label = "All traces";
+  const className =
+    "flex min-h-11 min-w-11 items-center rounded-md px-2.5 font-medium text-muted hover:bg-hover hover:text-ink";
+  return (
+    <>
+      {projectId && !isNotFound(project.error) ? (
+        <Link
+          to="/w/$workspaceId/p/$projectId/traces"
+          params={{ workspaceId, projectId }}
+          className={className}
+        >
+          {label}
+        </Link>
+      ) : (
+        <Link to="/w/$workspaceId" params={{ workspaceId }} className={className}>
+          {label}
+        </Link>
+      )}
+      {name ? <span className="text-muted">in {name}</span> : null}
+      <span aria-hidden="true" className="text-muted">
+        /
+      </span>
+    </>
+  );
+}
+
+function Totals({ trace }: { trace: LoadedTrace }) {
+  return (
+    <span className="ml-auto flex flex-wrap gap-3 text-muted">
+      <span>
+        <MonoValue>{formatTokens(trace.totalTokens)}</MonoValue> tokens
+      </span>
+      <MonoValue>{formatCost(trace.totalCost)}</MonoValue>
+    </span>
+  );
+}
+
+function CappedNote({ trace }: { trace: LoadedTrace }) {
+  if (trace.runCount <= trace.rows.length) {
+    return null;
+  }
+  return (
+    <p className="px-5 pt-2 text-muted">
+      First {API_RUN_CAP.toLocaleString("en-US")} of {trace.runCount.toLocaleString("en-US")} steps.
+      The rest cannot be read as a tree, though a step can still be opened by its id.
+    </p>
+  );
+}
+
+export function TracePage() {
+  const { workspaceId, traceId } = useParams({ from: ROUTE });
+  const search = useSearch({ from: ROUTE });
+  const tree = useTrace(workspaceId, traceId);
+
+  const trace = tree.data;
+  const selectedId = search.step ?? trace?.defaultStepId ?? null;
+  const title = trace ? (trace.headName ?? "unnamed") : "Trace";
+
+  return (
+    <>
+      <PageHeader
+        before={<BackLink trace={trace} workspaceId={workspaceId} />}
+        title={title}
+        attention={trace ? failedWord(trace) : undefined}
+      >
+        {trace ? <Totals trace={trace} /> : null}
+      </PageHeader>
+      {tree.isError && trace ? (
+        <div className="pt-2">
+          <StaleNote error={tree.error} onRetry={() => void tree.refetch()} />
+        </div>
+      ) : null}
+      {trace ? <CappedNote trace={trace} /> : null}
+      <div className="@container flex min-h-64 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1 flex-col @min-[860px]:flex-row">
+          <section
+            aria-label="Steps"
+            className="flex h-[55dvh] min-h-64 min-w-0 flex-col @min-[860px]:h-auto @min-[860px]:flex-[999_1_520px]"
+          >
+            {tree.isPending ? (
+              <StateView kind="loading" />
+            ) : !trace ? (
+              <div>
+                <StateView kind="error" error={tree.error} onRetry={() => void tree.refetch()} />
+                {isNotFound(tree.error) ? (
+                  <div className="px-5">
+                    <Button
+                      strong
+                      className="-ml-2.5"
+                      onClick={() => {
+                        // This goes away with the error, so the keyboard waits at the heading.
+                        focusPage();
+                        void tree.refetch();
+                      }}
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : trace.rows.length === 0 ? (
+              <StateView kind="empty" title="This trace has no steps yet">
+                Runs appear here as soon as they are received.
+              </StateView>
+            ) : (
+              <StepTree
+                key={traceId}
+                trace={trace}
+                workspaceId={workspaceId}
+                traceId={traceId}
+                selectedId={selectedId}
+                initialStepId={selectedId}
+              />
+            )}
+          </section>
+        </div>
+      </div>
+    </>
+  );
+}
