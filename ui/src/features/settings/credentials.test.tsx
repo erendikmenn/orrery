@@ -657,6 +657,41 @@ describe("editing a credential", () => {
     expect(request?.headers.get("content-type")).toBe("application/merge-patch+json");
   });
 
+  it("does not write back a field that someone else changed while the dialog was open", async () => {
+    let reads = 0;
+    let answers = 0;
+    const { api } = renderApp(
+      PAGE,
+      withItems([stored], {
+        "GET /provider-credentials/{credential_id}": () => {
+          reads += 1;
+          return credential({ requests_per_minute: reads === 1 ? 60 : 120 });
+        },
+        "PATCH /provider-credentials/{credential_id}": () => {
+          answers += 1;
+          return answers === 1
+            ? new ApiFailure(409, "conflict", "that name is taken")
+            : credential({ name: "free" });
+        },
+      }),
+    );
+    const dialog = await openEdit();
+    type("Name", "taken");
+    submitForm(dialog);
+    await within(dialog).findByText(/that name is taken/);
+    await waitFor(() => expect(reads).toBe(2));
+    // The form keeps what it was filled in with, whatever the later read said.
+    expect(field("Requests per minute (optional)").value).toBe("60");
+
+    type("Name", "free");
+    submitForm(dialog);
+
+    await screen.findByText("Credential free saved.");
+    expect(api.requestsTo("PATCH /provider-credentials/{credential_id}")[1]?.body).toEqual({
+      name: "free",
+    });
+  });
+
   it("rotates when the key is filled in, and says the key was replaced", async () => {
     const app = renderApp(
       PAGE,

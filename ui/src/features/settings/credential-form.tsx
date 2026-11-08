@@ -22,6 +22,9 @@ export type SaveOutcome = "created" | "saved" | "rotated" | "unchanged";
 
 type HeaderRow = { rowId: number; name: string; value: string };
 
+/** What the form holds, and the read it was filled in from: null for a new credential. */
+type SaveRequest = { settings: Settings; baseline: Credential | null };
+
 const FIELDS = [
   "name",
   "base_url",
@@ -78,7 +81,10 @@ function sameHeaders(before: Record<string, string>, after: Record<string, strin
   );
 }
 
-/** Only what changed, so a save does not write back what someone else has changed since. */
+/**
+ * Only what changed since the form was filled in, so a save does not write back what
+ * someone else has changed since. `before` is the read the form started from, not a later one.
+ */
 function changesFrom(before: Credential, after: Settings): CredentialUpdate {
   const changes: CredentialUpdate = {};
   if (after.name !== before.name) {
@@ -115,11 +121,13 @@ type FormProps = {
   keyInput: RefObject<HTMLInputElement | null>;
   busy: boolean;
   error: unknown;
-  onSubmit: (settings: Settings) => void;
+  onSubmit: (save: SaveRequest) => void;
   onCancel: () => void;
 };
 
 function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel }: FormProps) {
+  // Later reads move the dialog's copy, but what is typed here started from this one.
+  const [baseline] = useState(credential);
   const [name, setName] = useState(credential?.name ?? "");
   const [baseUrl, setBaseUrl] = useState(credential?.base_url ?? "");
   const [defaultModel, setDefaultModel] = useState(asText(credential?.default_model));
@@ -155,12 +163,15 @@ function CredentialForm({ credential, keyInput, busy, error, onSubmit, onCancel 
     }
     const headers = Object.fromEntries(read.headers);
     onSubmit({
-      name: name.trim(),
-      base_url: baseUrl.trim(),
-      default_model: optionalText(defaultModel),
-      extra_headers: read.headers.length > 0 || credential !== null ? headers : undefined,
-      requests_per_minute: optionalNumber(requests),
-      tokens_per_minute: optionalNumber(tokens),
+      settings: {
+        name: name.trim(),
+        base_url: baseUrl.trim(),
+        default_model: optionalText(defaultModel),
+        extra_headers: read.headers.length > 0 || credential !== null ? headers : undefined,
+        requests_per_minute: optionalNumber(requests),
+        tokens_per_minute: optionalNumber(tokens),
+      },
+      baseline,
     });
   };
 
@@ -342,7 +353,7 @@ export function CredentialDialog({ workspaceId, credentialId, onClose, onSaved }
   const save = useMutation({
     // The secret is read here and not passed in: what a mutation is called with, and what
     // it returns, stays in its cache. docs/ui.md section 4.8.
-    mutationFn: async (settings: Settings): Promise<SaveOutcome> => {
+    mutationFn: async ({ settings, baseline }: SaveRequest): Promise<SaveOutcome> => {
       const client = inWorkspace(workspaceId);
       const secret = keyInput.current?.value ?? "";
       if (credentialId === null) {
@@ -351,10 +362,10 @@ export function CredentialDialog({ workspaceId, credentialId, onClose, onSaved }
         });
         return "created";
       }
-      if (credential === null) {
+      if (baseline === null) {
         return "unchanged";
       }
-      const changes = changesFrom(credential, settings);
+      const changes = changesFrom(baseline, settings);
       const rotating = secret !== "";
       if (Object.keys(changes).length === 0 && !rotating) {
         return "unchanged";
@@ -366,7 +377,7 @@ export function CredentialDialog({ workspaceId, credentialId, onClose, onSaved }
       });
       return rotating ? "rotated" : "saved";
     },
-    onSuccess: (outcome, settings) => {
+    onSuccess: (outcome, { settings }) => {
       void queryClient.invalidateQueries({ queryKey: credentialsKey(workspaceId) });
       onSaved(outcome, settings.name);
     },
@@ -401,7 +412,7 @@ export function CredentialDialog({ workspaceId, credentialId, onClose, onSaved }
           keyInput={keyInput}
           busy={save.isPending}
           error={save.error}
-          onSubmit={(settings) => save.mutate(settings)}
+          onSubmit={(request) => save.mutate(request)}
           onCancel={onClose}
         />
       ) : null}
