@@ -869,3 +869,175 @@ test("the datasets screens hold at phone width, by keyboard, in both themes", { 
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "night");
   await closePage(page);
 });
+
+async function createCodeEvaluator(first, name) {
+  const created = await fetch(`${endpoint}/api/v1/evaluators`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-workspace-id": first.id },
+    body: JSON.stringify({
+      name,
+      kind: "code",
+      config: { source: "def evaluate(run, example):\n    return {'score': 1}\n" },
+      feedback_keys: ["words"],
+    }),
+  });
+  assert.equal(created.status, 201);
+  return created.json();
+}
+
+test(
+  "an evaluator is made through the form, saved as a revision, tested by a worker and deleted",
+  { skip },
+  async () => {
+    const page = await openPage(endpoint);
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const name = `words-${suffix}`;
+    await page.goto(`${endpoint}/w/${first.id}/evaluators/new`);
+
+    // The form is the judge's by default; code says what it is not.
+    const form = page.getByRole("form", { name: "Create evaluator" });
+    await form.getByLabel("Output schema").waitFor();
+    await form.getByLabel("Kind").selectOption("code");
+    await page.getByText("This is not a security boundary").waitFor();
+    await form.getByLabel("Name", { exact: true }).fill(name);
+    await form.getByLabel("Feedback keys").fill("words");
+
+    // A definition the server refuses is marked where it was typed.
+    await form.getByLabel("Source").fill("print('no evaluate')\n");
+    await form.getByRole("button", { name: "Create evaluator" }).click();
+    await page.getByRole("alert").filter({ hasText: "evaluate" }).first().waitFor();
+    assert.equal(await form.getByLabel("Source").getAttribute("aria-invalid"), "true");
+
+    await form
+      .getByLabel("Source")
+      .fill("def evaluate(run, example):\n    return {'key': 'words', 'score': 3}\n");
+    await form.getByRole("button", { name: /Create evaluator|Try again/ }).click();
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+
+    // A taken name is refused where it was typed.
+    await page.goto(`${endpoint}/w/${first.id}/evaluators/new`);
+    const again = page.getByRole("form", { name: "Create evaluator" });
+    await again.getByLabel("Output schema").waitFor();
+    await again.getByLabel("Kind").selectOption("code");
+    await again.getByLabel("Name", { exact: true }).fill(name);
+    await again.getByLabel("Feedback keys").fill("words");
+    await again.getByLabel("Source").fill("def evaluate(run, example):\n    return {}\n");
+    await again.getByRole("button", { name: "Create evaluator" }).click();
+    await again.getByText("an evaluator of the workspace has this name").waitFor();
+    assert.equal(await again.getByLabel("Name", { exact: true }).getAttribute("aria-invalid"), "true");
+
+    // The list reaches it, and it opens at revision 1.
+    await page.goto(`${endpoint}/w/${first.id}/evaluators`);
+    await page.getByRole("table", { name: "Evaluators" }).waitFor();
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+    await page.getByText("Reading revision").waitFor();
+
+    // Saving writes the next revision; the earlier one stays, read-only.
+    await page.getByRole("button", { name: "Edit" }).click();
+    const edit = page.getByRole("form", { name: "Save" });
+    await edit
+      .getByLabel("Source")
+      .fill("def evaluate(run, example):\n    return {'key': 'words', 'score': 4}\n");
+    await edit.getByRole("button", { name: "Save" }).click();
+    await page.getByText("Saved as revision 2.").waitFor();
+    await page.getByRole("region", { name: "Source" }).getByText("'score': 4").waitFor();
+    assert.equal(await page.getByLabel("Revision", { exact: true }).inputValue(), "2");
+
+    await page.getByRole("link", { name: "Older" }).click();
+    await page.getByRole("region", { name: "Source" }).getByText("'score': 3").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Edit" }).count(), 0);
+    await page.getByRole("link", { name: "Current" }).click();
+    await page.getByRole("region", { name: "Source" }).getByText("'score': 4").waitFor();
+
+    // The test runs through the worker, on a run picked here, and stores nothing.
+    await page.getByRole("button", { name: "Test", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Test evaluator" });
+    await dialog.getByLabel("Project").selectOption({ label: mainProject });
+    await dialog.getByRole("radio").first().check();
+    await dialog.getByRole("button", { name: "Run test", exact: true }).click();
+    await dialog.getByText("Nothing was stored as feedback.").waitFor({ timeout: 60_000 });
+    assert.ok((await dialog.locator("ul").textContent()).includes("words"));
+    assert.ok((await dialog.locator("ul").textContent()).includes("4"));
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await until(
+      () => page.evaluate(() => !document.querySelector("dialog[open]")),
+      "the dialog closes",
+    );
+
+    // Delete says what else goes.
+    await page.getByRole("button", { name: "Delete" }).click();
+    const remove = page.getByRole("dialog", { name: "Delete evaluator" });
+    await remove.getByText("Its rules are deleted too").waitFor();
+    await remove.getByRole("button", { name: "Delete evaluator" }).click();
+    await page.getByRole("heading", { name: "Evaluators", exact: true }).waitFor();
+    await until(
+      async () => (await page.getByRole("link", { name, exact: true }).count()) === 0,
+      "the evaluator is gone",
+    );
+    await closePage(page);
+  },
+);
+
+test(
+  "the evaluator screens hold at phone width, by keyboard, in both themes, and a judge's test says it is charged",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const stored = await createCodeEvaluator(first, `phone_${suffix}_${"long_name_".repeat(10)}`);
+
+    for (const [theme, colorScheme] of [
+      ["paper", "light"],
+      ["night", "dark"],
+    ]) {
+      const page = await openPage(endpoint, { viewport: { width: 360, height: 780 }, colorScheme });
+      await page.goto(`${endpoint}/w/${first.id}/evaluators`);
+      await page.getByRole("table", { name: "Evaluators" }).waitFor();
+      assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the list`);
+      await shot(page, `evaluators-${theme}-360`);
+
+      await page.goto(`${endpoint}/w/${first.id}/evaluators/${stored.id}`);
+      await page.getByRole("region", { name: "Source" }).waitFor();
+      assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the evaluator`);
+      await shot(page, `evaluator-${theme}-360`);
+
+      // Worked by keyboard, the focus ring shows.
+      await page.getByRole("button", { name: "Edit" }).focus();
+      const ring = await page.evaluate(
+        () => getComputedStyle(document.activeElement).outlineStyle,
+      );
+      assert.equal(ring, "solid", `${theme}: the focus ring shows`);
+      await page.keyboard.press("Enter");
+      await page.getByRole("form", { name: "Save" }).waitFor();
+      assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the edit form`);
+      await shot(page, `evaluator-edit-${theme}-360`);
+      await page.goto(`${endpoint}/w/${first.id}/evaluators/${stored.id}`);
+
+      // The test dialog fits the phone.
+      await page.getByRole("button", { name: "Test", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Test evaluator" });
+      await dialog.getByLabel("Project").waitFor();
+      assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the test dialog`);
+      await shot(page, `evaluator-test-${theme}-360`);
+      await page.keyboard.press("Escape");
+      await until(
+        () => page.evaluate(() => !document.querySelector("dialog[open]")),
+        "the dialog closes",
+      );
+
+      // The judge form, and that a judge's test says it is charged. No model is called:
+      // the test is not run, and this page has no credential to run it with.
+      await page.goto(`${endpoint}/w/${first.id}/evaluators/new`);
+      const form = page.getByRole("form", { name: "Create evaluator" });
+      await form.getByLabel("Output schema").waitFor();
+      assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the judge form`);
+      await shot(page, `evaluator-new-${theme}-360`);
+      await form.getByRole("button", { name: "Test this definition" }).click();
+      const judgeDialog = page.getByRole("dialog", { name: "Test evaluator" });
+      await judgeDialog.getByRole("button", { name: "Run test (spends money)" }).waitFor();
+      assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the judge test`);
+      await closePage(page);
+    }
+  },
+);
