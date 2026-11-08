@@ -4,7 +4,13 @@ import { type FormEvent, type Ref, useState } from "react";
 
 import { ApiError, describeError } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
-import { FIELD_CONTROL, FormFailure, TextField, fieldError } from "../../design/field.tsx";
+import {
+  FIELD_CONTROL,
+  FormFailure,
+  SelectField,
+  TextField,
+  fieldError,
+} from "../../design/field.tsx";
 import { JsonField } from "../../design/json-field.tsx";
 import { StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
@@ -139,34 +145,24 @@ function CredentialField({
 
   const missing = value !== "" && !items.some((item) => item.id === value);
   return (
-    <div className="flex flex-col gap-1">
-      <label className="flex flex-col gap-1 text-label text-muted">
-        Credential
-        <select
-          value={value}
-          aria-invalid={error ? true : undefined}
-          onChange={(event) => onChange(event.target.value)}
-          className={FIELD_CONTROL}
-        >
-          {value === "" ? (
-            <option value="" disabled>
-              Choose a credential
-            </option>
-          ) : null}
-          {missing ? <option value={value}>{value}</option> : null}
-          {items.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {error ? (
-        <p role="alert" className="font-medium text-accent">
-          {error}
-        </p>
+    <SelectField
+      label="Credential"
+      value={value}
+      error={error}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      {value === "" ? (
+        <option value="" disabled>
+          Choose a credential
+        </option>
       ) : null}
-    </div>
+      {missing ? <option value={value}>{value}</option> : null}
+      {items.map((item) => (
+        <option key={item.id} value={item.id}>
+          {item.name}
+        </option>
+      ))}
+    </SelectField>
   );
 }
 
@@ -312,19 +308,17 @@ function JudgeFields({
         />
       </div>
       <p className="text-muted">Temperature takes 0 to 2. Max tokens defaults to 1,024.</p>
-      <label className="flex flex-col gap-1 text-label text-muted">
-        Response format
-        <select
-          value={judge.response_format}
-          onChange={(event) =>
-            set("response_format", event.target.value as JudgeDraft["response_format"])
-          }
-          className={FIELD_CONTROL}
-        >
-          <option value="json_schema">json_schema</option>
-          <option value="json_object">json_object</option>
-        </select>
-      </label>
+      <SelectField
+        label="Response format"
+        value={judge.response_format}
+        error={fieldError(error, "config.response_format")}
+        onChange={(event) =>
+          set("response_format", event.target.value as JudgeDraft["response_format"])
+        }
+      >
+        <option value="json_schema">json_schema</option>
+        <option value="json_object">json_object</option>
+      </SelectField>
       <CredentialField
         workspaceId={workspaceId}
         value={judge.provider_credential_id}

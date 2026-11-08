@@ -84,3 +84,35 @@ export function FormFailure({
     </div>
   );
 }
+
+type SelectFieldProps = Omit<ComponentProps<"select">, "className"> & {
+  label: string;
+  error?: string | null;
+  /** Extra text for the wrapper, such as its share of a row. */
+  className?: string;
+};
+
+/** A native select with its label and, when the server refused it, why. */
+export function SelectField({ label, error, className, children, ...props }: SelectFieldProps) {
+  const errorId = useId();
+  return (
+    <div className={`flex flex-col gap-1 ${className ?? ""}`}>
+      <label className="flex flex-col gap-1 text-label text-muted">
+        {label}
+        <select
+          {...props}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          className={FIELD_CONTROL}
+        >
+          {children}
+        </select>
+      </label>
+      {error ? (
+        <p id={errorId} role="alert" className="font-medium text-accent">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}

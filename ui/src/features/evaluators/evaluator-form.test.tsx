@@ -211,6 +211,27 @@ describe("the new evaluator form", () => {
     expect(screen.getByLabelText("Output schema").getAttribute("aria-invalid")).toBe("true");
   });
 
+  it.each([
+    ["Credential", "provider_credential_id"],
+    ["Response format", "config.response_format"],
+  ])("marks the %s select for a refusal of it, and ties the reason to it", async (label, field) => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /evaluators": () =>
+          new ApiFailure(400, "invalid_request", "no good", { details: { field } }),
+      }),
+    );
+    await fillJudge();
+    submit();
+
+    const message = await screen.findByText("no good");
+    const select = screen.getByLabelText(label);
+    expect(select.getAttribute("aria-invalid")).toBe("true");
+    expect(select.getAttribute("aria-describedby")).toBe(message.id);
+    expect(message.id).not.toBe("");
+  });
+
   it("marks the name on a 409, where it was typed", async () => {
     renderApp(
       PAGE,
