@@ -527,7 +527,9 @@ export function EvaluatorForm({
         {pointedAt ? <RequestLine error={error} /> : <FormFailure error={error} />}
         {saveNote ? <p className="text-muted">{saveNote}</p> : null}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button onClick={onCancel}>Cancel</Button>
+          <Button aria-disabled={save.isPending} onClick={() => !save.isPending && onCancel()}>
+            Cancel
+          </Button>
           <Button onClick={openTest}>Test this definition</Button>
           <Button strong type="submit" aria-disabled={save.isPending}>
             {save.isPending ? savingLabel : canRetry ? "Try again" : saveLabel}

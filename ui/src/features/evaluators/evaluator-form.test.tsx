@@ -303,6 +303,30 @@ describe("the new evaluator form", () => {
     expect(screen.queryByLabelText("Credential")).toBeNull();
   });
 
+  it("does not leave while a save is on its way", async () => {
+    let answer: (reply: ReturnType<typeof judge>) => void = () => {};
+    const { router } = renderApp(
+      PAGE,
+      routes({
+        "POST /evaluators": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    await fillJudge();
+    submit();
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(cancel.getAttribute("aria-disabled")).toBe("true"));
+
+    fireEvent.click(cancel);
+    expect(router.state.location.pathname).toBe(PAGE);
+    answer(judge());
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/evaluators/${EVALUATOR_ID}`),
+    );
+  });
+
   it("states what Cancel returns to, and keeps everything else reachable by label", async () => {
     const { router } = renderApp(
       PAGE,
