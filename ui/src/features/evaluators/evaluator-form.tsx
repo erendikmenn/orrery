@@ -172,12 +172,15 @@ function JudgeFields({
   onChange,
   clientErrors,
   error,
+  sentRows,
 }: {
   workspaceId: string;
   judge: JudgeDraft;
   onChange: (judge: JudgeDraft) => void;
   clientErrors: DraftErrors;
   error: unknown;
+  /** The messages of the last save, in order: a refusal names a message by its place then. */
+  sentRows: readonly number[];
 }) {
   const set = <Key extends keyof JudgeDraft>(key: Key, value: JudgeDraft[Key]) =>
     onChange({ ...judge, [key]: value });
@@ -236,7 +239,7 @@ function JudgeFields({
               label={`Content of message ${index + 1}`}
               value={row.content}
               rows={4}
-              error={fieldError(error, `config.messages[${index}].content`)}
+              error={fieldError(error, `config.messages[${sentRows.indexOf(row.rowId)}].content`)}
               onChange={(event) => setMessage(row.rowId, { content: event.target.value })}
             />
           </div>
@@ -433,6 +436,7 @@ export function EvaluatorForm({
   const [draft, setDraft] = useState(initial);
   const [clientErrors, setClientErrors] = useState<DraftErrors>({});
   const [testing, setTesting] = useState<TestTarget | null>(null);
+  const [sentRows, setSentRows] = useState<readonly number[]>([]);
   const error = save.error;
   const set = <Key extends keyof Draft>(key: Key, value: Draft[Key]) =>
     setDraft((current) => ({ ...current, [key]: value }));
@@ -450,6 +454,7 @@ export function EvaluatorForm({
     const result = writeFromDraft(draft);
     if (result.ok) {
       setClientErrors({});
+      setSentRows(draft.judge.messages.map((row) => row.rowId));
       save.mutate(result.write);
     } else {
       setClientErrors(result.errors);
@@ -515,6 +520,7 @@ export function EvaluatorForm({
             onChange={(judge) => set("judge", judge)}
             clientErrors={clientErrors}
             error={error}
+            sentRows={sentRows}
           />
         ) : (
           <CodeFields

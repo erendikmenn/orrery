@@ -172,6 +172,33 @@ describe("the new evaluator form", () => {
     expect(screen.getByText(/req-test/)).toBeTruthy();
   });
 
+  it("keeps a refused message's mark on that message when another is removed", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /evaluators": () =>
+          new ApiFailure(400, "invalid_request", "unknown variable", {
+            details: { field: "config.messages[1].content" },
+          }),
+      }),
+    );
+    await fillJudge();
+    fireEvent.click(screen.getByRole("button", { name: "Add message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add message" }));
+    type("Content of message 2", "the refused one");
+    type("Content of message 3", "another");
+    submit();
+    await screen.findByText("unknown variable");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove message 1" }));
+
+    const first = screen.getByLabelText("Content of message 1") as HTMLTextAreaElement;
+    const second = screen.getByLabelText("Content of message 2") as HTMLTextAreaElement;
+    expect(first.value).toBe("the refused one");
+    expect(first.getAttribute("aria-invalid")).toBe("true");
+    expect(second.getAttribute("aria-invalid")).toBeNull();
+  });
+
   it("marks the keys field for a refusal of one key, and only there", async () => {
     renderApp(
       PAGE,
