@@ -370,12 +370,19 @@ function Entry({
   const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
   const editButton = useRef<HTMLButtonElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
+  const keepButton = useRef<HTMLButtonElement>(null);
+  const consequence = useId();
   /** Which button takes the focus back once the row has returned to its resting state. */
   const handBack = useRef<"edit" | "delete" | null>(null);
   useEffect(() => {
     if (mode === "view" && handBack.current !== null) {
       (handBack.current === "edit" ? editButton : deleteButton).current?.focus();
       handBack.current = null;
+    }
+    // Deleting asks first: the keyboard lands on the safe answer, so a repeated Enter
+    // on the first Delete cannot confirm it.
+    if (mode === "confirm") {
+      keepButton.current?.focus();
     }
   }, [mode]);
   const leave = (button: "edit" | "delete") => {
@@ -423,16 +430,22 @@ function Entry({
       {remove.isError ? <Refusal error={remove.error} onRetry={() => remove.mutate()} /> : null}
       {mode === "confirm" ? (
         <div className="flex flex-wrap items-center gap-2">
-          <span>Delete this feedback? It cannot be undone.</span>
+          <span id={consequence}>Delete this feedback? It cannot be undone.</span>
           <Button
             strong
+            aria-describedby={consequence}
             waiting={remove.isPending}
             className="-ml-2.5"
             onClick={() => remove.mutate()}
           >
             Delete
           </Button>
-          <Button waiting={remove.isPending} onClick={() => leave("delete")}>
+          <Button
+            ref={keepButton}
+            aria-describedby={consequence}
+            waiting={remove.isPending}
+            onClick={() => leave("delete")}
+          >
             Keep it
           </Button>
           <Sending pending={remove.isPending} />

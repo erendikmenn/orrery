@@ -428,6 +428,29 @@ describe("feedback on a step", () => {
     await waitFor(() => expect(api.requestsTo("GET /feedback").length).toBeGreaterThan(1));
   });
 
+  it("puts the delete question on the focus path, on the safe answer", async () => {
+    const { api } = renderApp(TRACE, routes({ "DELETE /feedback/{feedback_id}": () => undefined }));
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+
+    const keep = within(aside).getByRole("button", { name: "Keep it" });
+    expect(document.activeElement).toBe(keep);
+    const question = within(aside).getByText("Delete this feedback? It cannot be undone.");
+    expect(keep.getAttribute("aria-describedby")).toBe(question.id);
+    expect(
+      within(aside).getByRole("button", { name: "Delete" }).getAttribute("aria-describedby"),
+    ).toBe(question.id);
+
+    // The same Enter pressed again lands on Keep it, and nothing is deleted.
+    fireEvent.click(document.activeElement as HTMLElement);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(aside).getByRole("button", { name: "Delete" })),
+    );
+    expect(api.requestsTo("DELETE /feedback/{feedback_id}")).toHaveLength(0);
+  });
+
   it("keeps the entry and says so when a delete fails", async () => {
     renderApp(
       TRACE,
