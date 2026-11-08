@@ -9,7 +9,8 @@
 //! (`ORRERY_DATABASE_URL`) for projects and model prices. By default a
 //! workspace is replayed only into a database that holds none of its
 //! events, since replaying into the original tables would count every
-//! event twice; the database to rebuild into is a fresh one.
+//! event twice; the database to rebuild into is a fresh one (replay mode
+//! fresh); `--allow-existing` replays in place.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, bail};
 use orrery_blob::{ArchiveConfig, ArchiveWriter, BlobStore};
 use orrery_core::ids::{WorkspaceId, WorkspaceScope};
-use orrery_ingest::{Ingest, IngestStores};
+use orrery_ingest::{Ingest, IngestStores, ReplayMode};
 use orrery_meta::MetaStore;
 use orrery_storage::{ClickHouseStorage, Storage as _};
 use serde_json::json;
@@ -29,7 +30,9 @@ use crate::config::Config;
 pub struct ReplayOptions {
     /// The workspaces to replay; every workspace of the archive when empty.
     pub workspaces: Vec<WorkspaceId>,
-    /// Replay into a database that already holds events of a workspace.
+    /// Replay into a database that already holds events of a workspace, in
+    /// place: each record removes exactly its recorded keys. Without it the
+    /// replay is into fresh tables: it also removes the current set.
     pub allow_existing: bool,
 }
 
@@ -89,7 +92,14 @@ pub async fn replay(config: &Config, options: &ReplayOptions) -> anyhow::Result<
         let mut reports = BTreeMap::new();
         for workspace in &workspaces {
             let report = ingest
-                .replay_workspace(*workspace)
+                .replay_workspace(
+                    *workspace,
+                    if options.allow_existing {
+                        ReplayMode::InPlace
+                    } else {
+                        ReplayMode::Fresh
+                    },
+                )
                 .await
                 .with_context(|| format!("cannot replay workspace {workspace}"))?;
             reports.insert(

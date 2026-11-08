@@ -234,7 +234,7 @@ async fn replayed_deferrals_follow_receive_time_not_the_wall_clock() {
         },
     );
     let report = replay
-        .replay_workspace(h.scope.workspace_id())
+        .replay_workspace(h.scope.workspace_id(), orrery_ingest::ReplayMode::InPlace)
         .await
         .unwrap();
     replay.shutdown().await;

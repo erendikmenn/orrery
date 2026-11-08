@@ -140,7 +140,7 @@ async fn replayed_with_failures(h: &Harness) -> (TestClickHouse, ReplayReport) {
         IngestConfig::default(),
     );
     let report = replay
-        .replay_workspace(h.scope.workspace_id())
+        .replay_workspace(h.scope.workspace_id(), orrery_ingest::ReplayMode::InPlace)
         .await
         .unwrap();
     replay.shutdown().await;

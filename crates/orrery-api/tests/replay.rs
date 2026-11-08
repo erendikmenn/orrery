@@ -352,7 +352,7 @@ async fn a_replayed_archive_rebuilds_the_same_runs_and_feedback() {
     );
     replayer.reload_prices().await.unwrap();
     let report = replayer
-        .replay_workspace(f.scope.workspace_id())
+        .replay_workspace(f.scope.workspace_id(), orrery_ingest::ReplayMode::InPlace)
         .await
         .unwrap();
     replayer.shutdown().await;
@@ -511,7 +511,7 @@ async fn replay_leaves_deleted_projects_deleted_and_creates_none() {
         IngestConfig::default(),
     );
     let report = replayer
-        .replay_workspace(f.scope.workspace_id())
+        .replay_workspace(f.scope.workspace_id(), orrery_ingest::ReplayMode::InPlace)
         .await
         .unwrap();
     replayer.shutdown().await;
@@ -552,7 +552,7 @@ async fn replay(f: &Fixture) -> (TestClickHouse, orrery_ingest::ReplayReport) {
         IngestConfig::default(),
     );
     let report = replayer
-        .replay_workspace(f.scope.workspace_id())
+        .replay_workspace(f.scope.workspace_id(), orrery_ingest::ReplayMode::InPlace)
         .await
         .unwrap();
     replayer.shutdown().await;

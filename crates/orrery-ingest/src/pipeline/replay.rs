@@ -21,10 +21,12 @@ use std::sync::{Arc, Mutex};
 
 use orrery_blob::{ArchiveEnvelope, ArchiveProtocol, ArchiveRecord};
 use orrery_core::ids::{RunId, WorkspaceId, WorkspaceScope};
+use orrery_core::redaction::KeySet;
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
 
 use tracing::Instrument as _;
+use uuid::Uuid;
 
 use super::langsmith::boundary_of;
 use super::{InFlight, Ingest, MAPPING_RULES};
@@ -34,6 +36,21 @@ use crate::error::IngestError;
 use crate::feedback::StartWindow;
 use crate::feedback::writer::{FeedbackError, FeedbackReplay, FeedbackWriter};
 use crate::otlp::{self, OtlpFormat};
+
+/// How a replay treats what it writes (`docs/contracts/data-model.md`
+/// section 8.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayMode {
+    /// Into the tables that already hold the original events: each record
+    /// removes exactly its recorded `redacted_keys` and writes the same
+    /// bytes, so the merged rows do not change.
+    InPlace,
+    /// Into fresh tables that replace the live ones: each record also
+    /// removes the workspace's current effective set, and offloaded
+    /// payloads go under `replays/{replay_id}/`, never over a key the live
+    /// tables point to.
+    Fresh,
+}
 
 /// What replaying one record did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +100,9 @@ fn receive_hour(at: Timestamp) -> i64 {
 #[derive(Debug, Default)]
 pub(super) struct ReplayState {
     inner: Mutex<ReplayMemory>,
+    /// For a [`ReplayMode::Fresh`] replay, the workspace's current effective
+    /// set and this replay's id.
+    fresh: Option<(KeySet, Uuid)>,
 }
 
 #[derive(Debug, Default)]
@@ -96,6 +116,20 @@ struct ReplayMemory {
 }
 
 impl ReplayState {
+    /// The keys to remove from a record whose envelope lists `recorded`.
+    fn keys_for(&self, recorded: Vec<String>) -> KeySet {
+        let mut keys: std::collections::HashSet<String> = recorded.into_iter().collect();
+        if let Some((current, _)) = &self.fresh {
+            keys.extend(current.iter().cloned());
+        }
+        Arc::new(keys)
+    }
+
+    /// The id a fresh replay offloads its payloads under.
+    pub(super) fn replay_id(&self) -> Option<Uuid> {
+        self.fresh.as_ref().map(|(_, id)| *id)
+    }
+
     /// Records that the create of `run` was refused.
     pub(super) fn refuse(&self, run: RunId) {
         if let Ok(mut memory) = self.inner.lock() {
@@ -220,7 +254,7 @@ impl Ingest {
             replay_state: Some(Arc::clone(state)),
             rejected_feedback: envelope.rejected_feedback,
             feedback_materialized: envelope.feedback_materialized,
-            redaction: Some(Arc::new(envelope.redacted_keys.into_iter().collect())),
+            redaction: Some(state.keys_for(envelope.redacted_keys)),
             removed_keys: Vec::new(),
         };
         match protocol {
@@ -308,13 +342,30 @@ impl Ingest {
     /// passed the receive hour their window ends in, and the rest at the
     /// end. A record that fails is counted and the replay goes on; a segment
     /// that cannot be read fails the replay.
+    ///
+    /// In [`ReplayMode::Fresh`] the workspace's redaction policy is read
+    /// once, and a replay fails when it cannot be.
     pub async fn replay_workspace(
         &self,
         workspace: WorkspaceId,
+        mode: ReplayMode,
     ) -> Result<ReplayReport, IngestError> {
         let blob = &self.inner.stores.blob;
         let mut report = ReplayReport::default();
-        let state = Arc::new(ReplayState::default());
+        let fresh = match mode {
+            ReplayMode::InPlace => None,
+            ReplayMode::Fresh => {
+                let scope = WorkspaceScope::new(workspace);
+                Some((
+                    self.inner.redaction.effective(&scope).await?,
+                    Uuid::now_v7(),
+                ))
+            }
+        };
+        let state = Arc::new(ReplayState {
+            fresh,
+            ..ReplayState::default()
+        });
         for key in blob.list_archive_segments(workspace).await? {
             let records = blob.read_archive_segment(&key).await?;
             report.segments += 1;

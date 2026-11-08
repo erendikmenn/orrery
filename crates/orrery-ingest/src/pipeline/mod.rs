@@ -58,7 +58,7 @@ use self::drops::DropSummary;
 pub use self::otlp::{OtlpOutcome, OtlpRequest, OtlpTransport};
 use self::place::Placed;
 use self::replay::ReplayState;
-pub use self::replay::{ReplayReport, Replayed};
+pub use self::replay::{ReplayMode, ReplayReport, Replayed};
 use crate::body::{self, BodyLimits, ContentEncoding};
 use crate::budget::{MemoryBudget, Reservation};
 use crate::counters::{CountersSnapshot, IngestCounters};

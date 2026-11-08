@@ -1058,7 +1058,11 @@ it is acknowledged ([data model 8.4](contracts/data-model.md#84-raw-event-archiv
   as it is at replay time, read-only: a record naming a project deleted since
   is refused, with every update of a run whose create was refused, and a
   name no project held by then drops its operation
-  ([data model 8.4](contracts/data-model.md#84-raw-event-archive)). Replay runs sequentially (about 70
+  ([data model 8.4](contracts/data-model.md#84-raw-event-archive)). A replay is in
+  place (`--allow-existing`: each record removes exactly its recorded
+  `redacted_keys`, so rows do not change) or into fresh tables (the default:
+  each record also loses the current effective redaction set, and payloads
+  go under `replays/{replay_id}/`). Replay runs sequentially (about 70
   records a second on the dev archive, each record its own insert);
   parallel replay per workspace is a later optimization.
 - Retried requests are archived again under a new `request_id`; their events

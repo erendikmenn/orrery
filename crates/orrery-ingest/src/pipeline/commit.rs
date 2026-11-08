@@ -258,7 +258,11 @@ impl Inner {
     }
 
     /// Writes payloads over the offload threshold to the blob store.
-    async fn offload(&self, events: &mut [&mut RunEvent]) -> Result<(), IngestError> {
+    async fn offload(
+        &self,
+        events: &mut [&mut RunEvent],
+        replay: Option<uuid::Uuid>,
+    ) -> Result<(), IngestError> {
         let mut jobs = Vec::new();
         for (position, event) in events.iter_mut().enumerate() {
             for field in offload_fields(&event.fields) {
@@ -274,9 +278,17 @@ impl Inner {
         let blob = &self.stores.blob;
         let mut stored = futures_util::stream::iter(jobs.into_iter().map(
             |(position, identity, event_id, field, text)| async move {
-                blob.store_run_payload(&identity, event_id, field, text)
-                    .await
-                    .map(|payload| (position, field, payload))
+                let stored = match replay {
+                    Some(replay) => {
+                        blob.store_replayed_run_payload(replay, &identity, event_id, field, text)
+                            .await
+                    }
+                    None => {
+                        blob.store_run_payload(&identity, event_id, field, text)
+                            .await
+                    }
+                };
+                stored.map(|payload| (position, field, payload))
             },
         ))
         .buffer_unordered(OFFLOAD_CONCURRENCY);
@@ -446,7 +458,8 @@ impl Inner {
             .chain(deferred.iter_mut().map(|d| &mut d.event))
             .collect();
         self.price(&mut events, request.mapping_rules);
-        self.offload(&mut events).await?;
+        let replay_id = replay_state.as_ref().and_then(|state| state.replay_id());
+        self.offload(&mut events, replay_id).await?;
         let cached: Vec<(RunId, CachedIdentity)> = batch.events.iter().map(cache_entry).collect();
         outcome.accepted = batch.events.len();
         outcome.deferred = deferred.len();

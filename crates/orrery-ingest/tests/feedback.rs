@@ -284,7 +284,10 @@ async fn single_changes_are_checked_archived_stored_and_replayed() {
         },
         IngestConfig::default(),
     );
-    let report = second.replay_workspace(scope.workspace_id()).await.unwrap();
+    let report = second
+        .replay_workspace(scope.workspace_id(), orrery_ingest::ReplayMode::InPlace)
+        .await
+        .unwrap();
     assert_eq!(report.written, 11, "{report:?}");
     assert_eq!(
         report

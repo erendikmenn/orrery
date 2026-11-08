@@ -385,8 +385,10 @@ it to `drop_keys`.
 **Archive.** A record keeps its request as received, redacted keys included. No
 API serves the archive; only `orrery replay` and operators of the blob store
 read it. `redacted_keys` in the envelope lists the keys actually removed from
-that request, and replay removes exactly those. Replay never restores a
-redacted value.
+that request. Replay removes exactly those; replay into fresh tables removes
+those plus the current effective set ([8.4](#84-raw-event-archive)). Replay
+never restores a redacted value. Tightening a policy does not touch stored
+rows; they change only through a replay into fresh tables.
 
 ## 5. Merge semantics
 
@@ -765,7 +767,8 @@ roles: every hour, run attachments and example blobs written more than
 24 hours ago that no `run_attachments` row (in any version) or example
 revision points to (tested). A deleted run attachment whose request
 reached the raw archive is written again by a replay, which decodes the
-archived body; run payload blobs and the archive are never swept.
+archived body; the orphaned-blob sweep never touches run payload blobs or the
+archive.
 
 | Kind | Key |
 | --- | --- |
@@ -774,6 +777,7 @@ archived body; run payload blobs and the archive are never swept.
 | Example payload field | `examples/{workspace_id}/{dataset_id}/{example_id}/{upload_id}/{field}.json.zst` |
 | Example attachment | `examples/{workspace_id}/{dataset_id}/{example_id}/{upload_id}/attachments/{part_index}` (also a run attachment copied to the example, inside the store) |
 | Raw request archive | `archive/v1/{workspace_id}/{yyyy}/{mm}/{dd}/{hh}/{node}-{segment_uuid}.seg.zst` (receive time; `{node}` is the writing process's node id, `[a-z0-9-]{1,63}`, and `{segment_uuid}` a fresh UUIDv7, so keys sort by hour, then node, then time) |
+| Replay payload field | `replays/{replay_id}/payloads/{workspace_id}/{yyyy}/{mm}/{dd}/{run_id}/{event_id}/{field}.json.zst` (a replay into fresh tables writes its offloaded payloads here, never over a key the live tables point to) |
 | Readiness probe | `health/probe`: one small object, not tenant data, that `/readyz` reads (and writes when it is missing) to check the store |
 
 ### 8.4 Raw event archive
@@ -886,13 +890,17 @@ id, however the name was reused later. A name no project ever held at that time
 (a project renamed since: renames keep no history) drops the operation as well,
 counted in the `unknown_project` drops and logged.
 
-**Replay rule.** Because a replayed event keeps its merge key
-([5.3](#53-the-rule)), replay may write into tables that already hold the
-original events only if it reproduces them byte for byte: with each record's
-recorded `mapping_rules` version and the model prices as of its
-`received_at` ([section 9](#9-tokens-and-cost)). A replay that changes values (a mapping fix, new rules, repricing, a
-schema change) writes into fresh tables, which replace the live ones once
-the replay has caught up (dual-writing new ingest meanwhile); it never
+**Replay rule.** Replay has two modes. Replaying **in place** (`--allow-existing`)
+writes into tables that already hold the original events: because a replayed
+event keeps its merge key ([5.3](#53-the-rule)), it must reproduce them byte
+for byte, so each record uses its recorded `mapping_rules` version, the model
+prices as of its `received_at` ([section 9](#9-tokens-and-cost)) and exactly its
+`redacted_keys`. Replaying **into fresh tables** (the default) may change values
+(a mapping fix, new rules, repricing, a tightened redaction policy: each record
+also loses the workspace's current effective set), and its payloads go under
+`replays/{replay_id}/`; the fresh tables replace the live ones once the replay
+has caught up. Online cutover is not built: V1 stops ingest, replays and switches
+the database (dual-writing new ingest is left for later). A replay never
 appends changed events next to the originals. A fresh target counts only the
 physical rows delivered to that target; replaying into an existing target may
 increase `event_count` without changing merged values, identity or time extrema.

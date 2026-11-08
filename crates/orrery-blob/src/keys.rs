@@ -24,6 +24,9 @@ pub const EXAMPLES: &str = "examples";
 pub const ARCHIVE: &str = "archive";
 /// The archive format version in archive keys.
 pub const ARCHIVE_VERSION: &str = "v1";
+/// The kind segment of payloads a replay into fresh tables wrote (never a
+/// key the live tables point to).
+pub const REPLAYS: &str = "replays";
 
 /// A payload field of a dataset example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,6 +61,20 @@ pub fn payload_key(identity: &RunIdentity, event_id: EventId, field: PayloadFiel
         identity.run_id,
         event_id,
         field.as_str()
+    )
+}
+
+/// `replays/{replay}/payloads/{workspace}/{yyyy}/{mm}/{dd}/{run}/{event}/{field}.json.zst`
+pub fn replay_payload_key(
+    replay: Uuid,
+    identity: &RunIdentity,
+    event_id: EventId,
+    field: PayloadField,
+) -> String {
+    format!(
+        "{REPLAYS}/{}/{}",
+        replay.as_hyphenated(),
+        payload_key(identity, event_id, field)
     )
 }
 
@@ -133,6 +150,13 @@ pub fn workspace_of(key: &str) -> Option<WorkspaceId> {
             }
             segments.next()?
         }
+        REPLAYS => {
+            segments.next()?;
+            if segments.next()? != PAYLOADS {
+                return None;
+            }
+            segments.next()?
+        }
         _ => return None,
     };
     // Only the canonical hyphenated form, so one workspace has one prefix.
@@ -175,6 +199,23 @@ mod tests {
             run_id: "01a17e76-0000-7000-8000-000000000001".parse().unwrap(),
             start_time: Timestamp::parse("2026-03-04T05:06:07.123456Z").unwrap(),
         }
+    }
+
+    #[test]
+    fn replayed_payload_keys_belong_to_their_workspace() {
+        let id = RunIdentity {
+            workspace_id: WorkspaceId::new_v7(),
+            project_id: orrery_core::ids::ProjectId::new_v7(),
+            trace_id: orrery_core::ids::TraceId::new_v7(),
+            run_id: orrery_core::ids::RunId::new_v7(),
+            start_time: Timestamp::from_micros(1_700_000_000_000_000),
+        };
+        let event = EventId::derive(orrery_core::ids::RequestId::new_v7(), 0);
+        let replay = Uuid::now_v7();
+        let key = replay_payload_key(replay, &id, event, PayloadField::Inputs);
+        assert!(key.starts_with(&format!("replays/{replay}/payloads/{}", id.workspace_id)));
+        assert_eq!(workspace_of(&key), Some(id.workspace_id));
+        assert_eq!(workspace_of("replays/x/other/y"), None);
     }
 
     #[test]
