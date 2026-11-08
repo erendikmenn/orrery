@@ -186,6 +186,22 @@ impl BlobStore {
         Ok(removed)
     }
 
+    /// The fresh replays that have written payloads (the first path
+    /// segment under `replays/`).
+    pub async fn list_replays(&self) -> Result<Vec<String>, BlobError> {
+        let prefix = Path::from(keys::REPLAYS);
+        let listing = self
+            .backend()
+            .list_with_delimiter(Some(&prefix))
+            .await
+            .map_err(|err| BlobError::store("replay list", err))?;
+        Ok(listing
+            .common_prefixes
+            .iter()
+            .filter_map(|path| path.filename().map(str::to_owned))
+            .collect())
+    }
+
     /// Deletes every object under `prefix` (those containing `needle`
     /// when given); how many.
     async fn delete_listed(&self, prefix: &Path, needle: Option<&str>) -> Result<u64, BlobError> {

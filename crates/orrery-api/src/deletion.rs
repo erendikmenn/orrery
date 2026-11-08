@@ -352,16 +352,28 @@ async fn trace_footprints(
     Ok(all)
 }
 
+/// Deletes a trace's payload and attachment blobs. A fresh replay writes
+/// its own copy of each payload under `replays/{replay}/`, and after a
+/// cutover the rows name that copy, so both the live key and every replay
+/// copy are deleted, whichever the rows name.
 async fn delete_blobs(
     stores: &DeletionStores,
     scope: &WorkspaceScope,
     footprint: &TraceFootprint,
 ) -> Result<(), PassError> {
-    for key in footprint
-        .payload_keys
-        .iter()
-        .chain(&footprint.attachment_keys)
-    {
+    let replays = stores.blob.list_replays().await?;
+    for key in &footprint.payload_keys {
+        let live = orrery_blob::keys::live_payload_key(key);
+        stores.blob.delete_owned(scope, key).await?;
+        if live != key {
+            stores.blob.delete_owned(scope, live).await?;
+        }
+        for replay in &replays {
+            let copy = format!("{}/{replay}/{live}", orrery_blob::keys::REPLAYS);
+            stores.blob.delete_owned(scope, &copy).await?;
+        }
+    }
+    for key in &footprint.attachment_keys {
         stores.blob.delete_owned(scope, key).await?;
     }
     Ok(())

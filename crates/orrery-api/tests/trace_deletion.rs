@@ -590,6 +590,62 @@ async fn the_traces_of_a_deleted_project_can_still_be_deleted() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_delete_removes_every_fresh_replay_copy_of_a_payload() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (run, post) = traced("gone");
+    f.ingest_batch(&router, &json!({"post": [post]})).await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    let live =
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .outputs
+            .and_then(|p| p.pointer)
+            .expect("the outputs are offloaded");
+    // Two fresh replays each wrote a copy; after a cutover the rows would
+    // name one of them, either way all of them go.
+    let copies: Vec<_> = (0..2)
+        .map(|_| {
+            let path =
+                f.blob_dir()
+                    .join(format!("replays/{}/{}", uuid::Uuid::now_v7(), live.key()));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"copy").unwrap();
+            path
+        })
+        .collect();
+
+    send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [run.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(run_passes(&f).await, 1);
+    assert!(f.blob.fetch_payload(&f.scope, &live).await.is_err());
+    for path in copies {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_delete_at_the_cap_with_a_cascade_finishes() {
     let f = Fixture::new().await;
     let router = f.router();

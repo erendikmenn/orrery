@@ -85,6 +85,16 @@ pub fn replay_payload_key(
     )
 }
 
+/// The live payload key of a key under a fresh replay
+/// (`replays/{replay}/payloads/...`); `key` itself when it is not one.
+pub fn live_payload_key(key: &str) -> &str {
+    key.strip_prefix(REPLAYS)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(_, tail)| tail.starts_with(PAYLOADS))
+        .map_or(key, |(_, tail)| tail)
+}
+
 /// `attachments/{workspace}/{yyyy}/{mm}/{dd}/{run}/{event}/{part_index}`
 pub fn attachment_key(identity: &RunIdentity, event_id: EventId, part_index: u32) -> String {
     format!(
@@ -225,6 +235,21 @@ mod tests {
             run_id: "01a17e76-0000-7000-8000-000000000001".parse().unwrap(),
             start_time: Timestamp::parse("2026-03-04T05:06:07.123456Z").unwrap(),
         }
+    }
+
+    #[test]
+    fn a_replay_key_names_its_live_payload_key() {
+        let live = "payloads/ws/2026/01/01/r/e/inputs.json.zst";
+        assert_eq!(live_payload_key(live), live);
+        assert_eq!(
+            live_payload_key(&format!(
+                "replays/11111111-1111-1111-1111-111111111111/{live}"
+            )),
+            live
+        );
+        // Only payloads have replay copies.
+        let other = "replays/x/attachments/ws/y";
+        assert_eq!(live_payload_key(other), other);
     }
 
     #[test]
