@@ -74,7 +74,9 @@ done
 "${compose[@]}" up -d --wait
 
 orrery="${PWD}/target/release/orrery"
-"${orrery}" --role all --listen "127.0.0.1:${port}" \
+# A code evaluator's test needs a worker; the supervised one is what `just run` starts.
+ORRERY_WORKER_COMMAND="exec uv run --directory python --locked --quiet orrery-worker" \
+  "${orrery}" --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "127.0.0.1:${grpc_port}" >"${work}/orrery.log" 2>&1 &
 local_pid=$!
 
