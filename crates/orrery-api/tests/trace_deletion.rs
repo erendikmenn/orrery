@@ -357,6 +357,99 @@ async fn run_only_feedback_after_the_delete_is_refused_for_every_run_of_the_trac
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_source_run_set_by_a_client_does_not_cascade() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (doomed, doomed_post) = traced("doomed");
+    let (victim, victim_post) = traced("victim");
+    let (judge, judge_post) = traced("judge");
+    f.ingest_batch(
+        &router,
+        &json!({"post": [doomed_post, victim_post, judge_post]}),
+    )
+    .await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+
+    // A real judge trace, from a job whose row is compacted away.
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), "src:judge");
+    job.grants.trace = Some(orrery_core::job::TraceGrant {
+        trace_id: TraceId::from_uuid(judge.as_uuid()),
+        project: orrery_core::job::ProjectGrant::Name("evaluators".to_owned()),
+        reference_example_id: None,
+    });
+    JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default())
+        .enqueue(&f.scope, &[job])
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM jobs")
+        .execute(f.pg.meta.pool())
+        .await
+        .unwrap();
+
+    // A member key names an unrelated trace as a source run; the job's
+    // trace is named too.
+    for (source, key) in [(victim, "score"), (judge, "judged")] {
+        let feedback = send(
+            &router,
+            request(
+                Method::POST,
+                "/api/v1/feedback",
+                Some(&f.key),
+                Some(&json!({"run_id": doomed.to_string(), "key": key, "score": 1, "source_run_id": source.to_string()})),
+            ),
+        )
+        .await;
+        assert_eq!(feedback.status, StatusCode::CREATED, "{}", feedback.body);
+    }
+    send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [doomed.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(run_passes(&f).await, 1);
+
+    let meta = f.pg.meta.trace_deletions();
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, victim, None)
+            .await
+            .unwrap()
+            .is_some(),
+        "the unrelated trace stays"
+    );
+    assert!(
+        !meta
+            .is_fenced(&f.scope, TraceId::from_uuid(victim.as_uuid()))
+            .await
+            .unwrap(),
+        "and is not fenced"
+    );
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, judge, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "a real job's trace still goes, however old the job"
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_delete_at_the_cap_with_a_cascade_finishes() {
     let f = Fixture::new().await;
     let router = f.router();
@@ -470,6 +563,7 @@ async fn the_background_pass_removes_rows_blobs_and_cascades() {
 
     // The run has feedback from an evaluator job, and a queued job names it.
     let judge = RunId::new_v7();
+    let judge_trace = TraceId::from_uuid(judge.as_uuid());
     let (_, judge_post) = {
         let mut body = root_run(judge, ago(20), "evaluators", "judge", "chain");
         body["trace_id"] = json!(judge.to_string());
@@ -493,6 +587,11 @@ async fn the_background_pass_removes_rows_blobs_and_cascades() {
     job.grants = JobGrants {
         runs: vec![run],
         traces: vec![trace],
+        trace: Some(orrery_core::job::TraceGrant {
+            trace_id: judge_trace,
+            project: orrery_core::job::ProjectGrant::Name("evaluators".to_owned()),
+            reference_example_id: None,
+        }),
         ..JobGrants::default()
     };
     let queue = JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default());

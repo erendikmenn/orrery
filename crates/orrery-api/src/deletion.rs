@@ -201,14 +201,22 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
         .flat_map(|f| f.run_ids.iter().copied())
         .collect();
 
-    // Cascades: judge traces (the feedback's source runs root their
-    // traces), then the jobs that named these traces and their own traces.
-    let mut extra: BTreeSet<TraceId> = stores
+    // Cascades: judge traces, then the jobs that named these traces and
+    // their own traces. A feedback's `source_run_id` is anything a key
+    // chose to send, so only a run that is the trace of a real job counts
+    // as a judge trace; a client-set source run is left alone.
+    let source_traces: Vec<TraceId> = stores
         .storage
         .feedback_source_runs(&scope, &runs)
         .await?
         .into_iter()
         .map(|run| TraceId::from_uuid(run.as_uuid()))
+        .collect();
+    let mut extra: BTreeSet<TraceId> = stores
+        .queue
+        .job_traces_among(&scope, &source_traces)
+        .await?
+        .into_iter()
         .collect();
     let (cancelled, job_traces) = stores
         .queue

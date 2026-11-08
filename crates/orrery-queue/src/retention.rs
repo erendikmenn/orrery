@@ -340,10 +340,11 @@ impl JobQueue {
         let written = sqlx::query(
             "INSERT INTO job_receipts (workspace_id, idempotency_key, job_id, compacted, kind, \
                  status, priority, runner_owned, origin_rule_id, origin_experiment_id, \
-                 prompt_tokens, completion_tokens, llm_calls, created_at, finished_at) \
+                 prompt_tokens, completion_tokens, llm_calls, created_at, finished_at, trace_id) \
              SELECT workspace_id, idempotency_key, id, true, kind, status, priority, runner_owned, \
                  origin_rule_id, origin_experiment_id, prompt_tokens, completion_tokens, llm_calls, \
-                 created_at, finished_at FROM jobs WHERE id = $1 \
+                 created_at, finished_at, (grants #>> '{trace,trace_id}')::uuid \
+             FROM jobs WHERE id = $1 \
              ON CONFLICT (workspace_id, idempotency_key) DO UPDATE SET job_id = EXCLUDED.job_id, \
                  compacted = true, kind = EXCLUDED.kind, status = EXCLUDED.status, \
                  priority = EXCLUDED.priority, runner_owned = EXCLUDED.runner_owned, \

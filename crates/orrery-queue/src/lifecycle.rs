@@ -391,6 +391,30 @@ impl JobQueue {
         Ok((cancelled.rows_affected(), job_traces))
     }
 
+    /// Which of `traces` are the trace of a job of this workspace, whatever
+    /// the job's age: its receipt keeps the trace after compaction.
+    pub async fn job_traces_among(
+        &self,
+        scope: &WorkspaceScope,
+        traces: &[TraceId],
+    ) -> Result<std::collections::HashSet<TraceId>, QueueError> {
+        if traces.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let ids: Vec<uuid::Uuid> = traces.iter().map(TraceId::as_uuid).collect();
+        let rows: Vec<(uuid::Uuid,)> = sqlx::query_as(
+            "SELECT trace_id FROM job_receipts WHERE workspace_id = $1 AND trace_id = ANY($2)",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&ids)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id,)| TraceId::from_uuid(id))
+            .collect())
+    }
+
     /// The transactional form of [`Self::cancel`]. The caller commits and
     /// records the outcome only after its surrounding operation succeeds.
     pub async fn cancel_with(

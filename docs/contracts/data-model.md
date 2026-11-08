@@ -408,8 +408,9 @@ worker pass removes the trace from `run_events`, `runs`, `run_attachments` and
 attachment blobs, and repeats once an hour later. Within 15 minutes of the
 answer while ClickHouse is healthy the rows are gone (measured: a 1,000-trace
 mutation on 2,000,000 rows and 14 parts took 3 s; the first pass waits a 2 minute
-settle). Also removed: its annotation queue items, the judge traces its
-feedback names through `source_run_id`, and the traces of jobs that named it.
+settle). Also removed: its annotation queue items, the judge traces of its
+feedback (a `source_run_id` that is the trace of an orrery job; a source run a
+client set is left alone), and the traces of jobs that named it.
 Queued jobs naming it are cancelled. Dataset examples made from it are
 retained, as a separate customer copy; `source_run_id` stays as a bare id.
 Deleting a project alone stays a fence, not erasure
