@@ -111,7 +111,7 @@ function ReadingNote({
   return (
     <div className="flex flex-wrap items-center gap-x-2 px-5 pt-3">
       {/* Always there: a live region only speaks when text changes inside it. */}
-      <output>
+      <output className="min-w-0 wrap-anywhere">
         {version !== undefined ? (
           <>
             Reading version <MonoValue>{version.toLocaleString("en-US")}</MonoValue>
@@ -140,14 +140,14 @@ function SplitFilter({
     return null;
   }
   return (
-    <fieldset aria-label="Split" className="flex flex-wrap items-center gap-x-1">
+    <fieldset aria-label="Split" className="flex min-w-0 flex-wrap items-center gap-x-1">
       <span className="text-muted">Split</span>
       {shown.map((split) => (
         <Button
           key={split}
           aria-pressed={chosen.includes(split)}
           onClick={() => onToggle(split)}
-          className="aria-pressed:bg-sel aria-pressed:text-ink aria-pressed:underline"
+          className="wrap-anywhere aria-pressed:bg-sel aria-pressed:text-ink aria-pressed:underline"
         >
           {split}
         </Button>
