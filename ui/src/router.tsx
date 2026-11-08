@@ -9,6 +9,8 @@ import {
   useParams,
 } from "@tanstack/react-router";
 
+import { ProjectsPage } from "./features/projects/projects-page.tsx";
+import { parseProjectsSearch } from "./features/projects/use-projects.ts";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
@@ -49,6 +51,13 @@ const workspaceIndexRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/",
   component: WorkspaceIndex,
+});
+
+const projectsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "projects",
+  validateSearch: parseProjectsSearch,
+  component: ProjectsPage,
 });
 
 const projectRoute = createRoute({
@@ -105,7 +114,7 @@ const routeTree = rootRoute.addChildren([
   signInRoute,
   workspaceRoute.addChildren([
     workspaceIndexRoute,
-    notBuilt(workspaceRoute, "projects", "Projects"),
+    projectsRoute,
     projectRoute.addChildren([
       tracesRoute,
       notBuilt(projectRoute, "threads", "Threads"),
