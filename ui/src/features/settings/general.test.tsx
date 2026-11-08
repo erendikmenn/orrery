@@ -123,6 +123,7 @@ describe("renaming the workspace", () => {
     expect(alert.textContent).toContain("name is too long");
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+    expect(screen.getByText("req-test")).toBeTruthy();
     expect(field.value).toBe("x".repeat(300));
   });
 

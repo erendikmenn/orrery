@@ -195,6 +195,7 @@ describe("creating a key", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("must be in the future");
     expect((await field).getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByText("req-test")).toBeTruthy();
     expect(((await nameField()) as HTMLInputElement).value).toBe("ci");
   });
 
