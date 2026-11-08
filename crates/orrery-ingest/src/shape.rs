@@ -377,4 +377,22 @@ mod tests {
             2 * OPERATION_BYTES + 30
         );
     }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_along_a_path_is_skipped_whole() {
+        // An object where the array of a counted key belongs: skipped, and
+        // the next key is still counted.
+        assert_eq!(
+            json_array_elements(
+                r#"{"post":{"a":[1],"b":2},"patch":[1,2]}"#,
+                &[&["post", "patch"]]
+            ),
+            2
+        );
+        // An array where an object of a middle level belongs: likewise.
+        assert_eq!(
+            json_array_elements(r#"{"a":[[1,2],{"b":[1,2,3]}],"c":0}"#, &[&["a"], &["b"]]),
+            3
+        );
+    }
 }
