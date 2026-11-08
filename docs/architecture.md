@@ -1428,7 +1428,9 @@ full retention period after it ends. The horizon bounds job detail only. See
 rollout rules.
 `ORRERY_JOB_RETENTION_DAYS` extends retention (1–36500, default 30).
 `ORRERY_JOB_COMPACTION_ENABLED` defaults to false until the gates of ADR 0033
-pass ([benchmarks](benchmarks.md#seeded-retention-horizon-2026-11-07)). Setting
+pass and S-06 has run; neither the 30M-row runs, the remedies a failed gate
+calls for, nor the S-06 driver exist yet
+([benchmarks](benchmarks.md#seeded-retention-horizon-2026-11-07)). Setting
 it true compacts at boot and removes detail past the horizon for good; false
 holds compaction per process, so a hold is set on every `worker` and `all`
 process before boot. One process

@@ -1146,6 +1146,15 @@ What this shows, without deciding a gate:
   and 15 GiB of receipts on a volume with 67 GiB free that must keep 50 GiB
   free, and seeding runs at about 4,300 rows/s here (two hours for 30M). The
   default stays off ([ADR 0033](adr/0033-compact-terminal-jobs-by-default.md)).
+- **Not built: the remedies and S-06.** ADR 0033 replaces the per-row
+  transactions with a set-based pass if G3 fails, and adds a per-rule and
+  per-experiment rollup if G4 fails. Neither is built: the gates are defined
+  at 30M rows and none was run there, although G3 as worded names no row count
+  and fails here when read literally. The S-06 soak driver (one day of
+  retention, online rules, retries and cancels), which QUE-026 also closes on,
+  is not in `python/tools/soak` either. The default's flip waits on the 30M
+  runs of G2 and G4, on G3 passing or the set-based pass, on G4 passing or the
+  rollup, and on an S-06 run.
 
 ## Experiment runner (2026-10-29)
 
