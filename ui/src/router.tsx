@@ -9,6 +9,10 @@ import {
   useParams,
 } from "@tanstack/react-router";
 
+import { DatasetPage } from "./features/datasets/dataset-page.tsx";
+import { DatasetsPage } from "./features/datasets/datasets-page.tsx";
+import { ExamplePage } from "./features/datasets/example-page.tsx";
+import { parseDatasetSearch, parseDatasetsSearch, parsePin } from "./features/datasets/search.ts";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
@@ -85,6 +89,27 @@ const traceRoute = createRoute({
   component: () => <NotBuiltPage title="Trace" />,
 });
 
+const datasetsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "datasets",
+  validateSearch: parseDatasetsSearch,
+  component: DatasetsPage,
+});
+
+const datasetRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "datasets/$datasetId",
+  validateSearch: parseDatasetSearch,
+  component: DatasetPage,
+});
+
+const exampleRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "datasets/$datasetId/examples/$exampleId",
+  validateSearch: parsePin,
+  component: ExamplePage,
+});
+
 const settingsIndexRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "settings",
@@ -114,9 +139,9 @@ const routeTree = rootRoute.addChildren([
       notBuilt(projectRoute, "feedback", "Feedback"),
     ]),
     traceRoute,
-    notBuilt(workspaceRoute, "datasets", "Datasets"),
-    notBuilt(workspaceRoute, "datasets/$datasetId", "Dataset"),
-    notBuilt(workspaceRoute, "datasets/$datasetId/examples/$exampleId", "Example"),
+    datasetsRoute,
+    datasetRoute,
+    exampleRoute,
     notBuilt(workspaceRoute, "evaluators", "Evaluators"),
     notBuilt(workspaceRoute, "evaluators/new", "New evaluator"),
     notBuilt(workspaceRoute, "evaluators/$evaluatorId", "Evaluator"),

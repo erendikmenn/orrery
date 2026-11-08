@@ -1,0 +1,178 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, type RefObject, useMemo, useState } from "react";
+
+import { inWorkspace } from "../../api/client.ts";
+import { ApiError, describeError } from "../../api/errors.ts";
+import { exactJson } from "../../api/json-text.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { Button } from "../../design/button.tsx";
+import { Dialog } from "../../design/dialog.tsx";
+import { FormFailure } from "../../design/field.tsx";
+import { JsonField } from "../../design/json-field.tsx";
+import { useDebounced } from "../../design/use-debounced.ts";
+import { type ImportPlan, planImport, planSummary } from "./import.ts";
+import { afterDatasetWrite } from "./queries.ts";
+
+type ExampleCreate = components["schemas"]["ExampleCreate"];
+
+const HINT =
+  'One JSON object, a JSON array of them, or one object per line (JSONL). Each needs "inputs", and may have "outputs", "metadata" and "splits".';
+
+type Progress = { done: number; total: number; versions: number[]; error: unknown };
+
+/** The result of a whole import. */
+export type AddResult = { examples: number; versions: number[] };
+
+function versionText(versions: number[]): string {
+  if (versions.length === 1) {
+    return `version ${versions[0]}`;
+  }
+  return `versions ${versions[0]} to ${versions[versions.length - 1]}`;
+}
+
+export function AddExamplesDialog({
+  workspaceId,
+  datasetId,
+  focusAfterClose,
+  onClose,
+  onAdded,
+}: {
+  workspaceId: string;
+  datasetId: string;
+  /** Where focus goes if the opener went away with the empty state. */
+  focusAfterClose: RefObject<HTMLElement | null>;
+  onClose: () => void;
+  onAdded: (result: AddResult) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [text, setText] = useState("");
+  const settled = useDebounced(text, 200);
+  const preview = useMemo<ImportPlan | null>(
+    () => (settled.trim() === "" ? null : planImport(settled)),
+    [settled],
+  );
+  const [formError, setFormError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [plan, setPlan] = useState<ImportPlan | null>(null);
+
+  const add = useMutation({
+    mutationFn: async ({
+      batches,
+      from,
+      versions,
+    }: {
+      batches: string[][];
+      from: number;
+      versions: number[];
+    }) => {
+      const written = [...versions];
+      for (let index = from; index < batches.length; index += 1) {
+        setProgress({ done: index, total: batches.length, versions: written, error: null });
+        const examples = (batches[index] ?? []).map((item) => exactJson<ExampleCreate>(item));
+        try {
+          const result = await inWorkspace(workspaceId).post("/datasets/{dataset_id}/examples", {
+            path: { dataset_id: datasetId },
+            body: { examples },
+          });
+          written.push(result.version);
+        } catch (error) {
+          setProgress({ done: index, total: batches.length, versions: written, error });
+          throw error;
+        }
+      }
+      return { versions: written };
+    },
+    // Here and not in `mutate`, so a dialog dismissed mid-way still leaves the list true.
+    onSettled: () => afterDatasetWrite(queryClient, workspaceId, datasetId),
+  });
+
+  const batchCount = plan?.ok ? plan.batches.length : 0;
+  const added = progress?.versions.length ?? 0;
+  const failed = progress?.error ? progress : null;
+  const resuming = failed !== null && failed.done > 0;
+
+  const start = () => {
+    // Once a batch is in, the plan stays: Try again goes on from the batch that failed.
+    const next = resuming && plan?.ok ? plan : planImport(text);
+    setFormError(next.ok ? null : next.error);
+    if (!next.ok) {
+      return;
+    }
+    setPlan(next);
+    add.mutate(
+      {
+        batches: next.batches,
+        from: resuming ? failed.done : 0,
+        versions: resuming ? failed.versions : [],
+      },
+      {
+        onSuccess: ({ versions }) => {
+          onAdded({ examples: next.examples, versions });
+        },
+      },
+    );
+  };
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!add.isPending) {
+      start();
+    }
+  };
+
+  const shownError = formError ?? (preview && !preview.ok ? preview.error : null);
+  const canRetry = failed !== null && describeError(failed.error).canRetry;
+
+  return (
+    <Dialog title="Add examples" onClose={onClose} focusAfterClose={focusAfterClose}>
+      <form aria-label="Add examples" onSubmit={submit} className="flex flex-col gap-3" noValidate>
+        <JsonField
+          label="Examples"
+          name="examples"
+          rows={12}
+          hint={HINT}
+          value={text}
+          onChange={(event) => {
+            setText(event.target.value);
+            setFormError(null);
+          }}
+          readOnly={resuming}
+          error={shownError}
+        />
+        <p className="text-muted">
+          Each batch of up to 1,000 examples and under 1 MiB makes one new version.
+        </p>
+        {preview?.ok ? (
+          <output>{planSummary(preview.examples, preview.batches.length)}</output>
+        ) : null}
+        {add.isPending && batchCount > 1 ? (
+          <output className="text-muted">
+            Adding batch {(progress?.done ?? 0) + 1} of {batchCount} ...
+          </output>
+        ) : null}
+        {failed ? (
+          <div className="flex flex-col gap-1">
+            <p role="alert" className="font-medium text-accent">
+              {resuming
+                ? `${added} of ${failed.total} batches were added (${versionText(failed.versions)}). The next batch failed, and Try again goes on from there.`
+                : "Nothing was added."}
+            </p>
+            {failed.error instanceof ApiError && failed.error.status === 0 ? (
+              <p className="text-muted">
+                The server did not answer, so this batch may have been added: check the versions
+                first.
+              </p>
+            ) : null}
+            <FormFailure error={failed.error} />
+          </div>
+        ) : null}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={onClose}>{resuming ? "Stop here" : "Cancel"}</Button>
+          <Button strong type="submit" aria-disabled={add.isPending}>
+            {add.isPending ? "Adding ..." : failed && canRetry ? "Try again" : "Add examples"}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

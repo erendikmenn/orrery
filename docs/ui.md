@@ -10,11 +10,12 @@ screen is still to come exists, and says so.
 | Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
 | Colour, type and breakpoint tokens with the contrast test ([sections 2.2 to 2.4](#22-colour-tokens)) | Built |
 | Theme rule, the script that applies it before first paint, and the Settings control ([section 2.8](#28-theme-selection)) | Built |
-| Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built, with polling; the JSON tokenizer of section 4.7 is not |
+| Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built, with polling. The JSON tokenizer of [section 4.7](#47-payloads-numbers-and-text) is built, on the main thread so far |
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
+| Datasets ([section 7.9](#79-datasets)): datasets, examples, versions, tags, import, the example editor | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -333,7 +334,7 @@ file is committed. `pnpm --dir ui api:types` regenerates it, and `just lint` run
 
 ```
 ui/src/
-  api/         schema.gen.ts, client, errors, auth; the JSON tokenizer to come
+  api/         schema.gen.ts, client, errors, auth, json-text (the JSON tokenizer)
   design/      tokens.css, primitives (DataTable, StateView, TimeRange)
   features/    one folder per screen in section 7, with its typed search params
   router.tsx   the route tree
@@ -463,7 +464,8 @@ Stats do not poll, because they are a heavy read. They have a Refresh button.
   them. So run detail and payload responses are read as text and handled by a small
   tokenizer that keeps each number's source text. JSON the user edits is sent as
   typed after that tokenizer validates it, never re-serialized through `JSON.parse`.
-- **Off the main thread.** Tokenizing and pretty-printing run in a Web Worker. The
+- **Off the main thread.** Tokenizing and pretty-printing run in a Web Worker, which is
+  still to come: the datasets screens tokenize an example on the main thread for now. The
   viewer virtualizes its lines and expands lazily.
 - **Text only.** Payload strings are rendered as text. Markdown or HTML in a
   payload is never interpreted: a trace holds whatever an agent or a user wrote.
