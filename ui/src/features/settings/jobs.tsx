@@ -1,11 +1,12 @@
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useMemo, useRef } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button } from "../../design/button.tsx";
 import { DataTable, type DataColumn, ROW_LINK } from "../../design/data-table.tsx";
+import { FocusFallback } from "../../design/focus-fallback.tsx";
 import { FormFailure, SelectField, TextField, fieldError } from "../../design/field.tsx";
 import { MISSING } from "../../design/format.ts";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
@@ -37,22 +38,13 @@ function lastErrorCell(job: Job) {
   );
 }
 
-function jobColumns(workspaceId: string, search: JobsSearch, now: number): DataColumn<Job>[] {
+function jobColumns(rowLink: (job: Job) => ReactNode, now: number): DataColumn<Job>[] {
   return [
     {
       id: "job",
       header: "Job",
       opensRow: true,
-      cell: (job) => (
-        <Link
-          to="/w/$workspaceId/settings/jobs/$jobId"
-          params={{ workspaceId, jobId: job.id }}
-          search={search}
-          className={`${ROW_LINK} font-mono text-label`}
-        >
-          {job.id}
-        </Link>
-      ),
+      cell: rowLink,
     },
     {
       id: "kind",
@@ -224,10 +216,24 @@ function JobsScreen({ workspaceId }: { workspaceId: string }) {
     pollMs: (loaded) => (loaded.some((job) => isLive(job.status)) ? JOB_POLL_MS : false),
   });
 
-  const columns = useMemo(
-    () => jobColumns(workspaceId, search, readAt),
-    [workspaceId, search, readAt],
+  const rowLink = useCallback(
+    (job: Job) => (
+      // A filtered list drops a row under a poll, and with it the link in focus.
+      <FocusFallback to={refreshButton}>
+        <Link
+          to="/w/$workspaceId/settings/jobs/$jobId"
+          params={{ workspaceId, jobId: job.id }}
+          search={search}
+          className={`${ROW_LINK} font-mono text-label`}
+        >
+          {job.id}
+        </Link>
+      </FocusFallback>
+    ),
+    [workspaceId, search],
   );
+
+  const columns = useMemo(() => jobColumns(rowLink, readAt), [rowLink, readAt]);
 
   const hasRows = rows.length > 0;
   const count = list.data ? loadedCount(rows.length, "job", list.hasNextPage) : null;

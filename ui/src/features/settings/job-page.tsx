@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -9,6 +9,7 @@ import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button, STANDALONE_LINK } from "../../design/button.tsx";
 import { ConfirmDialog } from "../../design/dialog.tsx";
+import { FocusFallback } from "../../design/focus-fallback.tsx";
 import { MISSING, formatTokens } from "../../design/format.ts";
 import { JsonView } from "../../design/json-view.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
@@ -23,6 +24,9 @@ type Job = components["schemas"]["Job"];
 type JobRead = { job: Job; payload: JsonLine[]; result: JsonLine[] | null };
 
 type Action = "retry" | "cancel";
+
+const offers = (action: Action, status: Job["status"]): boolean =>
+  action === "retry" ? status === "failed" || status === "cancelled" : isLive(status);
 
 const FROM = "/w/$workspaceId/settings/jobs/$jobId";
 
@@ -278,6 +282,18 @@ function JobDetail({
     },
   });
 
+  const status = read.data?.job.status;
+  const askedGone = asking !== null && status !== undefined && !offers(asking, status);
+
+  // A poll found the job past what the dialog asks. A 409 stays: it is the action's own answer.
+  useEffect(() => {
+    if (askedGone && !act.isPending && !act.isError) {
+      afterAction.current = backLink.current;
+      // oxlint-disable-next-line react/set-state-in-effect -- server state ends the question
+      setAsking(null);
+    }
+  }, [askedGone, act.isPending, act.isError, backLink]);
+
   const ask = (action: Action) => {
     act.reset();
     setNote(null);
@@ -304,8 +320,8 @@ function JobDetail({
 
   const { job, payload, result } = read.data;
   const now = read.dataUpdatedAt;
-  const retryable = job.status === "failed" || job.status === "cancelled";
-  const cancellable = isLive(job.status);
+  const retryable = offers("retry", job.status);
+  const cancellable = offers("cancel", job.status);
   const action = asking ? ACTIONS[asking] : null;
 
   return (
@@ -321,14 +337,18 @@ function JobDetail({
       <LastError job={job} />
       <div className="flex flex-wrap items-center gap-3 px-5">
         {retryable ? (
-          <Button strong onClick={() => ask("retry")}>
-            Retry job
-          </Button>
+          <FocusFallback to={backLink}>
+            <Button strong onClick={() => ask("retry")}>
+              Retry job
+            </Button>
+          </FocusFallback>
         ) : null}
         {cancellable ? (
-          <Button strong onClick={() => ask("cancel")}>
-            Cancel job
-          </Button>
+          <FocusFallback to={backLink}>
+            <Button strong onClick={() => ask("cancel")}>
+              Cancel job
+            </Button>
+          </FocusFallback>
         ) : null}
         <output className="min-w-0 text-muted">
           {note?.status === job.status ? note.text : null}
@@ -344,7 +364,13 @@ function JobDetail({
           busy={act.isPending}
           error={act.error}
           onConfirm={() => act.mutate(asking)}
-          onClose={() => setAsking(null)}
+          onClose={() => {
+            // The button that opened the dialog went with the state it acted on.
+            if (askedGone) {
+              afterAction.current = backLink.current;
+            }
+            setAsking(null);
+          }}
           focusAfterClose={afterAction}
         >
           <p>{action.body}</p>

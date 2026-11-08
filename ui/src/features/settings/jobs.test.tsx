@@ -371,6 +371,21 @@ describe("the list of jobs", () => {
     expect(api.requestsTo("GET /jobs")).toHaveLength(3);
   });
 
+  it("moves focus to Refresh when a poll takes the focused row off the list", async () => {
+    fakeTimers();
+    let rows = [job({ status: "queued" })];
+    renderApp(
+      `${JOBS}?status=queued`,
+      routes({ "GET /jobs": () => ({ items: rows, next_cursor: null }) }),
+    );
+    const table = await screen.findByRole("table", { name: "Jobs" });
+    within(table).getByRole("link", { name: JOB_ID }).focus();
+    rows = [job({ id: "00000000-0000-4000-8000-000000000a99", status: "queued" })];
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await waitFor(() => expect(within(table).queryByRole("link", { name: JOB_ID })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh" }));
+  });
+
   it("does not poll when every job on the page is finished", async () => {
     fakeTimers();
     const { api } = renderApp(JOBS, withJobs([job()]));
@@ -761,6 +776,56 @@ describe("the page of one job", () => {
     expect(screen.getByRole("link", { name: "All jobs" }).getAttribute("href")).toBe(
       `${JOBS}?status=failed`,
     );
+  });
+
+  it("moves focus to All jobs when a poll takes away the focused action", async () => {
+    fakeTimers();
+    let current = job({ status: "queued", finished_at: null });
+    renderApp(JOB_PAGE, routes({ "GET /jobs/{job_id}": () => current }));
+    (await screen.findByRole("button", { name: "Cancel job" })).focus();
+    current = job({ status: "succeeded" });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel job" })).toBeNull());
+    expect(document.activeElement?.textContent).toBe("All jobs");
+  });
+
+  it("closes the question when a poll finds the job past it, and hands focus on", async () => {
+    fakeTimers();
+    let current = job({ status: "queued", finished_at: null });
+    renderApp(JOB_PAGE, routes({ "GET /jobs/{job_id}": () => current }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel job" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this job?" });
+    // A browser's showModal() does this: focus is inside the dialog when it goes away.
+    within(dialog).getByRole("button", { name: "Cancel" }).focus();
+    current = job({ status: "succeeded" });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    await screen.findByText("This job succeeded.");
+    expect(document.activeElement?.textContent).toBe("All jobs");
+  });
+
+  it("keeps a 409 on screen though the job has moved on, and hands focus on", async () => {
+    let current = job({ status: "queued", finished_at: null });
+    renderApp(
+      JOB_PAGE,
+      routes({
+        "GET /jobs/{job_id}": () => current,
+        "POST /jobs/{job_id}/cancel": () => {
+          current = job({ status: "succeeded" });
+          return new ApiFailure(409, "conflict", "the job is finished");
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel job" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this job?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel job" }));
+    await within(dialog).findByText("the job is finished");
+    await screen.findByText("This job succeeded.");
+    expect(screen.getByRole("dialog", { name: "Cancel this job?" })).toBeDefined();
+    within(dialog).getByRole("button", { name: "Cancel" }).focus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement?.textContent).toBe("All jobs");
   });
 
   describe("retrying", () => {
