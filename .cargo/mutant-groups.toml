@@ -136,6 +136,12 @@ files = [
   "crates/orrery-queue/src/rules.rs",
 ]
 
+# Three mutants of this group stay timeouts, not kills: "replace Part<'_>::chunk ->
+# ... with Ok(Some(Default::default()))" (parts.rs) gives every reader an endless
+# run of empty chunks, and the two "replace varint -> ... with Some((0,
+# Vec::leak(vec![...])))" mutants (otlp/shape.rs) never consume the input, so the
+# count loop spins. They are real hangs, not equivalent mutants, so they are kept
+# out of exclude_re and counted in the denominator.
 [[group]]
 id = "decoders"
 name = "Decoders and budgets"

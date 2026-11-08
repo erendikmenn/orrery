@@ -48,4 +48,36 @@ exclude_re = [
   'crates/orrery-queue/src/calls\.rs:93:72: replace \* with [+/] in JobQueue::finish_call',
   # equivalent: locked_until and the time it is compared with are microseconds of the database clock read after the row lock, so the two can only be equal in the single microsecond a lease ends; nothing can set the database clock, and a test cannot arrange a check to land on exactly that microsecond, so > and >= cannot be told apart.
   'crates/orrery-queue/src/lifecycle\.rs:49:44: replace > with >= in JobLock::holds',
+  # equivalent: BodyLimits::default() sets max_body_bytes to 64 MiB, the same value as MAX_BODY_BYTES, so the limits decoded() builds are equal with the field or without it.
+  'crates/orrery-api/src/datasets/multipart\.rs:131:9: delete field max_body_bytes from struct BodyLimits expression in decoded',
+  # equivalent: BodyLimits::default() sets max_decoded_bytes to 256 MiB, the same value as MAX_DECODED_BYTES, so the limits decoded() builds are equal with the field or without it.
+  'crates/orrery-api/src/datasets/multipart\.rs:132:9: delete field max_decoded_bytes from struct BodyLimits expression in decoded',
+  # equivalent: An accepted part fills a main, inputs, outputs, operations or attachment slot of at most 20,000 examples and 1,000 attachments, at most 81,000 parts in all, and the first other part ends the request, so count never reaches MAX_PARTS (200,000) and the check is never taken whether count grows or not.
+  'crates/orrery-api/src/datasets/multipart\.rs:409:15: replace \+= with \*= in read_parts',
+  # equivalent: An accepted part fills a main, inputs, outputs, operations or attachment slot of at most 20,000 examples and 1,000 attachments, at most 81,000 parts in all, so count never reaches MAX_PARTS (200,000) and neither form of the check is taken.
+  'crates/orrery-api/src/datasets/multipart\.rs:410:18: replace > with == in read_parts',
+  # equivalent: An accepted part fills a main, inputs, outputs, operations or attachment slot of at most 20,000 examples and 1,000 attachments, at most 81,000 parts in all, so count never reaches MAX_PARTS (200,000) and neither form of the check is taken.
+  'crates/orrery-api/src/datasets/multipart\.rs:410:18: replace > with >= in read_parts',
+  # equivalent: raw is only the capacity hint of the encoder buffer (Vec::with_capacity(raw / 4 + 64)); a different starting capacity changes no byte written to the segment.
+  'crates/orrery-blob/src/archive/segment\.rs:255:53: replace \+ with \* in encode',
+  # equivalent: multer reads the rest of an unfinished field itself on the next next_part, with the same field size limit and the same read errors, which read_multipart maps through the same multipart_error, so a part left undrained ends the same way as one drained.
+  'crates/orrery-ingest/src/langsmith/multipart\.rs:213:5: replace drain -> Result<\(\), IngestError> with Ok\(\(\)\)',
+  # equivalent: Every value this guard refuses is outside the years 1900 to 2299 (at most about 1e16 microseconds, far inside 4e18), so with the guard weakened the value reaches Timestamp::from_micros, whose cast saturates a non-finite value, and is_storable then refuses it: the result is None either way.
+  'crates/orrery-ingest/src/langsmith/op\.rs:200:40: replace \|\| with && in timestamp',
+  # equivalent: Every value this guard refuses is outside the years 1900 to 2299 (at most about 1e16 microseconds, far inside 4e18), so with the guard weakened the value reaches Timestamp::from_micros, whose cast saturates a non-finite value, and is_storable then refuses it: the result is None either way.
+  'crates/orrery-ingest/src/langsmith/op\.rs:200:56: replace > with == in timestamp',
+  # equivalent: Every value this guard refuses is outside the years 1900 to 2299 (at most about 1e16 microseconds, far inside 4e18), so with the guard weakened the value reaches Timestamp::from_micros, whose cast saturates a non-finite value, and is_storable then refuses it: the result is None either way.
+  'crates/orrery-ingest/src/langsmith/op\.rs:200:56: replace > with >= in timestamp',
+  # equivalent: finish only sees branches built by insert, which adds a child whenever it receives a path of at least one segment, and indexed skips empty segments, so a branch is never empty and the guard is always true.
+  'crates/orrery-ingest/src/otlp/messages\.rs:309:26: replace match guard !branch\.is_empty\(\) with true in finish',
+  # equivalent: Only values Number::from_f64 refuses reach this expression, and NaN is taken first, so double is an infinity here; 0.0 cannot occur and > and >= agree.
+  'crates/orrery-ingest/src/otlp/value\.rs:43:34: replace > with >= in double_json',
+  # equivalent: expecting only writes the text of a serde error, and json_array_elements discards the error (let _ =) and returns only the count, so what it writes cannot be seen.
+  'crates/orrery-ingest/src/shape\.rs:163:9: replace <impl Visitor<.de> for Level<._, ._>>::expecting -> fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: expecting only writes the text of a serde error, and json_array_elements discards the error (let _ =) and returns only the count, so what it writes cannot be seen.
+  'crates/orrery-ingest/src/shape\.rs:211:9: replace <impl Visitor<.de> for Elements<._, ._>>::expecting -> fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: expecting only writes the text of a serde error, and json_array_elements discards the error (let _ =) and returns only the count, so what it writes cannot be seen.
+  'crates/orrery-ingest/src/shape\.rs:267:9: replace <impl Visitor<.de> for ObjectLevel<._, ._, ._>>::expecting -> fmt::Result with Ok\(Default::default\(\)\)',
+  # equivalent: Level sees only the top-level value, which a counted path never names when it is an array: consuming it or not only decides whether serde reports a trailing-characters error, which json_array_elements ignores, and nothing is counted either way.
+  'crates/orrery-ingest/src/shape\.rs:169:9: replace <impl Visitor<.de> for Level<._, ._>>::visit_seq -> Result<\(\), A::Error> with Ok\(\(\)\)',
 ]
