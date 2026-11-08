@@ -148,6 +148,19 @@ describe("the tree of a trace", () => {
     expect(router.state.location.search).toMatchObject({ step: STEP_A });
   });
 
+  it("lets a long trace or project name break, so it cannot widen the page", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree([skeleton({ name: "a.very.long.dotted.identifier" })])),
+    );
+    await grid();
+    const title = screen.getByRole("heading", { level: 1 });
+    expect(title.className).toContain("wrap-anywhere");
+    expect(title.className).toContain("min-w-0");
+    const projectName = await screen.findByText(/^in /);
+    expect(projectName.className).toContain("wrap-anywhere");
+  });
+
   it("keeps an unknown status from breaking a row", async () => {
     renderApp(
       TRACE,

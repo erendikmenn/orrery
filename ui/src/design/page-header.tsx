@@ -21,7 +21,10 @@ export function PageHeader({ before, title, attention, children }: PageHeaderPro
   return (
     <header className="flex flex-wrap items-center gap-2.5 border-b border-line px-5 py-3">
       {before}
-      <h1 tabIndex={-1} className="min-h-11 content-center text-title font-semibold">
+      <h1
+        tabIndex={-1}
+        className="min-h-11 min-w-0 content-center text-title font-semibold wrap-anywhere"
+      >
         {title}
       </h1>
       {attention ? <span className="font-medium text-accent">{attention}</span> : null}

@@ -48,7 +48,7 @@ function BackLink({ trace, workspaceId }: { trace: LoadedTrace | undefined; work
           {label}
         </Link>
       )}
-      {name ? <span className="text-muted">in {name}</span> : null}
+      {name ? <span className="min-w-0 text-muted wrap-anywhere">in {name}</span> : null}
       <span aria-hidden="true" className="text-muted">
         /
       </span>
