@@ -1,7 +1,7 @@
 // The lines of a value are a labelled group, and no HTML element is that without being a form.
 // oxlint-disable jsx-a11y/prefer-tag-over-role
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, useMemo, useState } from "react";
+import { type CSSProperties, useCallback, useMemo, useState } from "react";
 
 import { type JsonLine, initialFolds, visibleLines } from "../api/json-lossless.ts";
 
@@ -116,9 +116,12 @@ function VirtualLines({
   label,
 }: { shown: number[]; lines: JsonLine[]; label: string } & Folding) {
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
+  // Folding moves lines to new positions, and a line's measured height goes with the line.
+  const lineAt = useCallback((position: number) => shown[position] as number, [shown]);
   // oxlint-disable-next-line react/incompatible-library -- no React Compiler in this build
   const virtualizer = useVirtualizer({
     count: shown.length,
+    getItemKey: lineAt,
     getScrollElement: () => scrollElement,
     estimateSize: () => ESTIMATED_LINE_PX,
     overscan: OVERSCAN,

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { parseJson, prettyLines } from "../api/json-lossless.ts";
 import { giveElementsASize } from "../test/layout.ts";
@@ -83,6 +83,30 @@ describe("a large value", () => {
     expect(buttons.length).toBeGreaterThan(1);
     // 2,000 folded objects would be 2,000 buttons; only those in view exist.
     expect(buttons.length).toBeLessThan(100);
+  });
+
+  it("keeps a line's height with the line when folding moves it", () => {
+    const height = (element: HTMLElement) => (element.querySelector("button") ? 44 : 20);
+    const measured = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function measure(this: HTMLElement) {
+        return { height: height(this) } as DOMRect;
+      });
+    const wide = Array.from({ length: 400 }, (_, i) => `"k${i}":{"a":${i},"b":[1,2]}`).join(",");
+    view(`{${wide}}`);
+    const group = screen.getByRole("group", { name: "Input" });
+
+    fireEvent.click(screen.getByRole("button", { name: "k0, 2 keys" }));
+    fireEvent.click(screen.getByRole("button", { name: "k0, 2 keys" }));
+
+    const placed = [...group.querySelectorAll<HTMLElement>("[data-index]")].map((element) => ({
+      element,
+      top: Number(/translateY\(([\d.]+)px\)/.exec(element.style.transform)?.[1]),
+    }));
+    for (const [position, { element, top }] of placed.slice(0, -1).entries()) {
+      expect((placed[position + 1] as (typeof placed)[number]).top - top).toBe(height(element));
+    }
+    measured.mockRestore();
   });
 
   it("keeps the folds of a value that refreshes as the same document", () => {
