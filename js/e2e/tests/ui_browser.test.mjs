@@ -586,6 +586,14 @@ test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async
     const rowEdit = await page.getByRole("button", { name: /^Edit / }).first().boundingBox();
     assert.ok(rowEdit.width >= 44 && rowEdit.height >= 44, JSON.stringify(rowEdit));
 
+    // In a hovered row the fill of the button is the row's own, so its text has to change.
+    const hovered = page.getByRole("button", { name: /^Edit / }).first();
+    const colour = () => hovered.evaluate((element) => getComputedStyle(element).color);
+    const resting = await colour();
+    await hovered.hover();
+    assert.notEqual(await colour(), resting, "the button under the pointer shows it");
+    await page.mouse.move(0, 0);
+
     // Tab to New project, with a ring on what the keyboard reached.
     for (let presses = 0; presses < 40 && (await focused(page)) !== "New project"; presses += 1) {
       await page.keyboard.press("Tab");

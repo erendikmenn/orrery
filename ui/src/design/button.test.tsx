@@ -11,4 +11,11 @@ describe("Button", () => {
     expect(classes).toContain("min-h-11");
     expect(classes).toContain("min-w-11");
   });
+
+  it("changes its text on hover, since a hovered row has the same fill", () => {
+    render(<Button>Edit</Button>);
+
+    const classes = screen.getByRole("button", { name: "Edit" }).className.split(" ");
+    expect(classes).toContain("not-aria-disabled:hover:text-ink");
+  });
 });
