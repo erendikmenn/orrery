@@ -478,11 +478,8 @@ describe("the test action", () => {
     fireEvent.click(more);
 
     await within(dialog).findByRole("radio", { name: /next page/ });
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        within(dialog).getByRole("button", { name: "Load more" }),
-      ),
-    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Load more" }));
   });
 
   it("says how many runs are loaded, in a region already on the page", async () => {
