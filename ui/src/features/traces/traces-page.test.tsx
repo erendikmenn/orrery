@@ -713,6 +713,17 @@ describe("the view, sort and range", () => {
       expect(fields()).toEqual({ from: "2026-11-06T15:00", to: "2026-11-07T15:00" });
     });
 
+    it("fills them from the list's own window once the list has stopped polling", async () => {
+      renderApp(TRACES, routes(paged(2)));
+      await scrollToEnd();
+      await screen.findByRole("button", { name: "Refresh" });
+
+      await act(() => vi.advanceTimersByTimeAsync(2 * 3_600_000));
+      fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+
+      expect(fields()).toEqual({ from: "2026-11-06T15:00", to: "2026-11-07T15:00" });
+    });
+
     it("does not move the fields while the list polls behind them", async () => {
       const { api } = renderApp(
         TRACES,

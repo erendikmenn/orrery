@@ -53,15 +53,16 @@ const FIELD = "h-11 rounded-md border border-muted bg-panel px-2 text-body text-
 
 function CustomRange({
   value,
+  showing,
   onChange,
 }: {
   value: TimeRangeValue;
+  showing: TimeWindow | undefined;
   onChange: (value: TimeRangeValue) => void;
 }) {
   const [refused, setRefused] = useState(false);
-  // Held from opening: a preset's window moves with the clock, and fields being read must not.
-  const [openedAt] = useState(Date.now);
-  const shown = windowOf(value, openedAt);
+  // The fields' default values are only read when they open.
+  const [shown] = useState(() => showing ?? windowOf(value, Date.now()));
   const refusalId = useId();
   const invalid = refused
     ? ({ "aria-invalid": true, "aria-describedby": refusalId } as const)
@@ -118,9 +119,12 @@ function CustomRange({
 /** The range control every time-bound read shares. docs/ui.md section 4.5. */
 export function TimeRange({
   value,
+  showing,
   onChange,
 }: {
   value: TimeRangeValue;
+  /** The window the list has actually read, once it has answered: Custom opens on it. */
+  showing?: TimeWindow;
   onChange: (value: TimeRangeValue) => void;
 }) {
   // Custom shows before it applies, so it is local, but only for the range it was picked
@@ -154,7 +158,7 @@ export function TimeRange({
           ))}
         </select>
       </label>
-      {custom ? <CustomRange value={value} onChange={onChange} /> : null}
+      {custom ? <CustomRange value={value} showing={showing} onChange={onChange} /> : null}
     </>
   );
 }

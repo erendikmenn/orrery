@@ -367,6 +367,7 @@ export function TracesPage() {
         </Button>
         <TimeRange
           value={{ range: search.range ?? "24h", from: search.from, to: search.to }}
+          showing={runs.data?.pages[0]?.window}
           onChange={applyRange}
         />
         {pagesLoaded > 1 || runs.isFetchNextPageError ? (
