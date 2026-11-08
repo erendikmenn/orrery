@@ -275,6 +275,28 @@ impl BlobStore {
             .collect())
     }
 
+    /// The traces and runs deleted in `workspace`, from its tombstones.
+    pub async fn tombstoned_ids(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<
+        (
+            std::collections::HashSet<TraceId>,
+            std::collections::HashSet<orrery_core::ids::RunId>,
+        ),
+        BlobError,
+    > {
+        let mut traces = std::collections::HashSet::new();
+        let mut runs = std::collections::HashSet::new();
+        for tombstone in self.list_tombstones(workspace).await? {
+            if tombstone.kind == TombstoneKind::Traces {
+                traces.extend(tombstone.trace_ids);
+                runs.extend(tombstone.run_ids);
+            }
+        }
+        Ok((traces, runs))
+    }
+
     /// The traces deleted in `workspace`, from its tombstones.
     pub async fn tombstoned_traces(
         &self,

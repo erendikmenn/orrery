@@ -555,14 +555,14 @@ criterion_ids = ["FBK-001", "FBK-004", "FBK-013"]
 controls = "Stamp receipt/update/delete times and fresh request UUIDs for feedback archive and versioning."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Replay uses the recorded envelope and normalized values. UUIDv7 generation reads system time inside uuid. Tests can provide fixed IDs where the caller accepts one; server-generated UUID time has no injection hook."
 sites = [
-  { function = "create_langsmith", line = 461, code = "let received_at = Timestamp::now();" },
-  { function = "create_langsmith", line = 462, code = "let request_id = RequestId::new_v7();" },
-  { function = "update_langsmith", line = 503, code = "at: Timestamp::now()," },
-  { function = "update_langsmith", line = 518, code = "RequestId::new_v7()," },
-  { function = "delete_langsmith", line = 535, code = "at: Timestamp::now()," },
-  { function = "delete_langsmith", line = 547, code = "RequestId::new_v7()," },
-  { function = "normalized", line = 579, code = "RequestId::new_v7()," },
-  { function = "create_filed", line = 615, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 485, code = "let received_at = Timestamp::now();" },
+  { function = "create_langsmith", line = 486, code = "let request_id = RequestId::new_v7();" },
+  { function = "update_langsmith", line = 527, code = "at: Timestamp::now()," },
+  { function = "update_langsmith", line = 542, code = "RequestId::new_v7()," },
+  { function = "delete_langsmith", line = 559, code = "at: Timestamp::now()," },
+  { function = "delete_langsmith", line = 571, code = "RequestId::new_v7()," },
+  { function = "normalized", line = 603, code = "RequestId::new_v7()," },
+  { function = "create_filed", line = 639, code = "let received_at = Timestamp::now();" },
 ]
 
 [[source]]
@@ -633,8 +633,8 @@ criterion_ids = ["ING-055"]
 controls = "Validate run starts against request receipt minus max age and plus max ahead."
 test_control = "Request receipt time and IngestConfig windows are inputs at this layer; HTTP receipt itself reads the process wall clock."
 sites = [
-  { function = "place", line = 430, code = ".saturating_sub(self.config.max_start_age)," },
-  { function = "place", line = 433, code = ".saturating_add(self.config.max_start_ahead)," },
+  { function = "place", line = 457, code = ".saturating_sub(self.config.max_start_age)," },
+  { function = "place", line = 460, code = ".saturating_add(self.config.max_start_ahead)," },
 ]
 
 [[source]]
@@ -644,8 +644,8 @@ criterion_ids = ["ING-055", "FBK-002"]
 controls = "Bound feedback/run start time relative to received_at using configured age and lead."
 test_control = "Checks receive explicit timestamps and StartWindow; replay uses archived receipt time. Tests set these values directly."
 sites = [
-  { function = "replay_feedback", line = 353, code = "max_age: inner.config.max_start_age," },
-  { function = "replay_feedback", line = 354, code = "max_ahead: inner.config.max_start_ahead," },
+  { function = "replay_feedback", line = 366, code = "max_age: inner.config.max_start_age," },
+  { function = "replay_feedback", line = 367, code = "max_ahead: inner.config.max_start_ahead," },
 ]
 
 [[source]]

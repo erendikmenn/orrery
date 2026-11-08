@@ -278,12 +278,34 @@ impl Inner {
                 .trace_id
                 .or_else(|| entry.run_id.and_then(|run| run_traces.get(&run).copied()))
         };
-        let traces: Vec<_> = feedback.iter().filter_map(of).collect();
+        // A run the store no longer knows may be a root (its id is its
+        // trace's) or a run of a deleted trace.
+        let root_of = |entry: &NewFeedback| {
+            entry
+                .run_id
+                .filter(|_| of(entry).is_none())
+                .map(|run| orrery_core::ids::TraceId::from_uuid(run.as_uuid()))
+        };
+        let traces: Vec<_> = feedback
+            .iter()
+            .filter_map(|entry| of(entry).or_else(|| root_of(entry)))
+            .collect();
         let deleted = self.fence_for(request, &traces).await?;
+        let unresolved: Vec<RunId> = feedback
+            .iter()
+            .filter(|entry| of(entry).is_none())
+            .filter_map(|entry| entry.run_id)
+            .collect();
+        let deleted_runs = self.fenced_runs(request, &unresolved).await?;
         Ok(feedback
             .iter()
             .enumerate()
-            .filter(|(_, entry)| of(entry).is_some_and(|t| deleted.contains(&t)))
+            .filter(|(_, entry)| {
+                of(entry)
+                    .or_else(|| root_of(entry))
+                    .is_some_and(|t| deleted.contains(&t))
+                    || entry.run_id.is_some_and(|run| deleted_runs.contains(&run))
+            })
             .map(|(index, _)| index)
             .collect())
     }

@@ -400,6 +400,9 @@ answer, orrery records a fence in Postgres and writes a tombstone. From then
 on, in every project of the workspace, every event, feedback write and job read
 or write for a fenced trace is dropped or refused, and drops are counted as
 `trace_deleted`; replay honours the tombstone whatever the receive order. A
+feedback write that names only a run is refused the same way, by the run's own
+id once the pass has recorded the runs of the trace (`deleted_runs`, re-applied
+from the tombstone after a restore), and by the trace id for a root run. A
 worker pass removes the trace from `run_events`, `runs`, `run_attachments` and
 `feedback_v2` with synchronous ClickHouse mutations and deletes its payload and
 attachment blobs, and repeats once an hour later. Within 15 minutes of the

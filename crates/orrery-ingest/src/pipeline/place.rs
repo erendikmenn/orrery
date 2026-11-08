@@ -188,6 +188,33 @@ impl Inner {
         }
     }
 
+    /// Which of `runs` belong to deleted traces, as `request` sees it.
+    pub(super) async fn fenced_runs(
+        &self,
+        request: &InFlight,
+        runs: &[RunId],
+    ) -> Result<HashSet<RunId>, IngestError> {
+        if request.replay {
+            Ok(runs
+                .iter()
+                .copied()
+                .filter(|run| {
+                    request
+                        .replay_state
+                        .as_ref()
+                        .is_some_and(|state| state.is_run_fenced(*run))
+                })
+                .collect())
+        } else {
+            self.stores
+                .meta
+                .trace_deletions()
+                .fenced_runs_among(&request.scope, runs)
+                .await
+                .map_err(IngestError::from)
+        }
+    }
+
     /// The project `name` means in `request`: live ingest creates it on
     /// first use. A replay only reads, as of the request's receive time, so
     /// it never adds to the live metadata, and a project that was deleted

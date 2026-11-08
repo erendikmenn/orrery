@@ -234,6 +234,14 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
         .flat_map(|f| f.run_ids.iter().copied())
         .collect();
 
+    // Late feedback may name a run alone, and these rows are about to stop
+    // resolving it.
+    stores
+        .meta
+        .trace_deletions()
+        .fence_runs(&scope, &all_runs)
+        .await?;
+
     // The hours are what the archive scrub visits; record them while the
     // rows that hold them are still there.
     let hours: BTreeSet<i64> = footprints

@@ -82,6 +82,7 @@ async fn reconcile_workspace(
     for tombstone in blob.list_tombstones(workspace).await? {
         match tombstone.kind {
             TombstoneKind::Traces => {
+                deletions.fence_runs(&scope, &tombstone.run_ids).await?;
                 let fenced = deletions.fenced_among(&scope, &tombstone.trace_ids).await?;
                 let missing: Vec<_> = tombstone
                     .trace_ids

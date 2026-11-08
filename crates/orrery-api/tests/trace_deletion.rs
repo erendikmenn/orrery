@@ -278,6 +278,85 @@ async fn langsmith_deletes_ignore_runs_of_other_projects_and_fence_unknown_ids()
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn run_only_feedback_after_the_delete_is_refused_for_every_run_of_the_trace() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let root = RunId::new_v7();
+    let start = ago(30);
+    let order = orrery_ingest::testing::dotted_order(None, start, root);
+    let child = RunId::new_v7();
+    let child_post = support::child_run(
+        &support::Child {
+            id: child,
+            trace: root,
+            parent: root,
+            parent_order: &order,
+            start: ago(29),
+        },
+        "app",
+        "child",
+        "llm",
+    );
+    f.ingest_batch(
+        &router,
+        &json!({"post": [root_run(root, start, "app", "agent", "chain"), child_post]}),
+    )
+    .await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": [root.to_string()]})),
+        ),
+    )
+    .await;
+    assert_eq!(run_passes(&f).await, 1);
+
+    for (run, comment) in [(root, "late-root"), (child, "late-child")] {
+        let late = send(
+            &router,
+            request(
+                Method::POST,
+                "/langsmith/feedback",
+                Some(&f.key),
+                Some(&json!({"run_id": run.to_string(), "key": "score", "comment": comment})),
+            ),
+        )
+        .await;
+        assert_eq!(
+            late.status,
+            StatusCode::NOT_FOUND,
+            "{comment}: {}",
+            late.body
+        );
+        let listed = send(
+            &router,
+            request(
+                Method::GET,
+                &format!("/api/v1/feedback?run_id={run}"),
+                Some(&f.key),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(listed.body["items"], json!([]), "{}", listed.body);
+    }
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_delete_at_the_cap_with_a_cascade_finishes() {
     let f = Fixture::new().await;
     let router = f.router();

@@ -196,6 +196,117 @@ async fn feedback_on_a_fenced_trace_is_refused() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn feedback_naming_only_a_deleted_run_is_refused_after_its_rows_are_gone() {
+    let h = Harness::new().await;
+    // Nothing is stored any more: the pass removed the rows. A child run is
+    // in the run fence; a root run's id is its trace's.
+    let root = RunId::new_v7();
+    let child = RunId::new_v7();
+    let unrelated = RunId::new_v7();
+    fence(&h, &[TraceId::from_uuid(root.as_uuid())]).await;
+    h.pg.meta
+        .trace_deletions()
+        .fence_runs(&h.scope, &[child])
+        .await
+        .unwrap();
+    let body = orrery_ingest::testing::Multipart::new();
+    let content_type = body.content_type();
+    let entry = |run: RunId, key: &str| {
+        (
+            format!("feedback.{}", FeedbackId::new_v7()),
+            json!({"run_id": run.to_string(), "key": key, "score": 1}),
+        )
+    };
+    let (a, b, c) = (entry(root, "a"), entry(child, "b"), entry(unrelated, "c"));
+    let payload = body
+        .json(&a.0, &a.1)
+        .json(&b.0, &b.1)
+        .json(&c.0, &c.1)
+        .finish();
+    let outcome = h
+        .ingest
+        .multipart(
+            h.info("/langsmith/runs/multipart", Some(&content_type), None),
+            chunked(&payload),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        h.ingest.counters().rejected(RejectReason::TraceDeleted),
+        2,
+        "{:?}",
+        h.ingest.counters()
+    );
+    assert_eq!(outcome.feedback, 1, "the feedback of another run is kept");
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn replay_skips_feedback_of_tombstoned_runs() {
+    let h = Harness::new().await;
+    let (doomed, kept) = (RunId::new_v7(), RunId::new_v7());
+    let body = orrery_ingest::testing::Multipart::new();
+    let content_type = body.content_type();
+    let payload = body
+        .json(
+            &format!("feedback.{}", FeedbackId::new_v7()),
+            &json!({"run_id": doomed.to_string(), "key": "gone", "score": 1}),
+        )
+        .json(
+            &format!("feedback.{}", FeedbackId::new_v7()),
+            &json!({"run_id": kept.to_string(), "key": "kept", "score": 1}),
+        )
+        .finish();
+    h.ingest
+        .multipart(
+            h.info("/langsmith/runs/multipart", Some(&content_type), None),
+            chunked(&payload),
+        )
+        .await
+        .unwrap();
+    h.archive.shutdown().await;
+    h.blob
+        .put_tombstone(
+            h.scope.workspace_id(),
+            &Tombstone {
+                kind: TombstoneKind::Traces,
+                project_id: None,
+                trace_ids: vec![TraceId::new_v7()],
+                run_ids: vec![doomed],
+                deleted_at: Timestamp::now(),
+                hours: Vec::new(),
+                created_before: None,
+            },
+        )
+        .await
+        .unwrap();
+    let fresh = TestClickHouse::create().await;
+    let replay = Ingest::start(
+        IngestStores {
+            storage: Arc::new(fresh.storage.clone()),
+            meta: h.pg.meta.clone(),
+            blob: h.blob.clone(),
+            archive: Arc::clone(&h.archive),
+        },
+        IngestConfig::default(),
+    );
+    let report = replay
+        .replay_workspace(h.scope.workspace_id(), ReplayMode::Fresh)
+        .await
+        .unwrap();
+    assert_eq!(
+        report.skipped.get("trace deleted since"),
+        Some(&1),
+        "{report:?}"
+    );
+    replay.shutdown().await;
+    fresh.drop().await;
+    h.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn replay_skips_tombstoned_traces_per_operation_in_any_order() {
     let h = Harness::new().await;
     let start = at();

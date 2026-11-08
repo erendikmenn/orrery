@@ -203,13 +203,14 @@ async fn a_tombstone_over_the_read_cap_is_reconciled() {
     let scope = tenant.workspace.scope();
     let storage: Arc<dyn Storage> = Arc::new(ch.storage.clone());
     let trace_ids: Vec<TraceId> = (0..1_100).map(|_| TraceId::new_v7()).collect();
+    let tombstoned_runs = vec![RunId::new_v7(), RunId::new_v7()];
     blob.put_tombstone(
         scope.workspace_id(),
         &Tombstone {
             kind: TombstoneKind::Traces,
             project_id: None,
             trace_ids: trace_ids.clone(),
-            run_ids: Vec::new(),
+            run_ids: tombstoned_runs.clone(),
             deleted_at: Timestamp::now(),
             hours: Vec::new(),
             created_before: None,
@@ -225,6 +226,17 @@ async fn a_tombstone_over_the_read_cap_is_reconciled() {
             .is_fenced(&scope, trace_ids[1_099])
             .await
             .unwrap()
+    );
+    let run_fence = db
+        .meta
+        .trace_deletions()
+        .fenced_runs_among(&scope, &tombstoned_runs)
+        .await
+        .unwrap();
+    assert_eq!(
+        run_fence.len(),
+        tombstoned_runs.len(),
+        "the run fence comes back too"
     );
     db.drop().await;
     ch.drop().await;

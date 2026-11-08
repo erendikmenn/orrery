@@ -206,8 +206,30 @@ pub struct FeedbackWriter {
     meta: MetaStore,
     archive: Arc<ArchiveWriter>,
     window: StartWindow,
-    /// For a replay, the traces its tombstones deleted.
-    replay_fence: Option<std::collections::HashSet<orrery_core::ids::TraceId>>,
+    /// For a replay, what its tombstones deleted.
+    replay_fence: Option<ReplayFence>,
+}
+
+/// What a replay's tombstones deleted: the traces, and the runs that were
+/// stored when they were deleted.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReplayFence {
+    /// The deleted traces.
+    pub(crate) traces: std::collections::HashSet<orrery_core::ids::TraceId>,
+    /// Their runs.
+    pub(crate) runs: std::collections::HashSet<orrery_core::ids::RunId>,
+}
+
+impl ReplayFence {
+    fn covers(&self, feedback: &Feedback) -> bool {
+        feedback.trace_id.is_some_and(|t| self.traces.contains(&t))
+            || feedback.run_id.is_some_and(|run| {
+                self.runs.contains(&run)
+                    || self
+                        .traces
+                        .contains(&orrery_core::ids::TraceId::from_uuid(run.as_uuid()))
+            })
+    }
 }
 
 impl std::fmt::Debug for FeedbackWriter {
@@ -236,13 +258,10 @@ impl FeedbackWriter {
         }
     }
 
-    /// For a replay: skip changes of `fence`'s traces, whatever the
-    /// metadata store says.
+    /// For a replay: skip changes of `fence`'s traces and runs, whatever
+    /// the metadata store says.
     #[must_use]
-    pub fn with_replay_fence(
-        mut self,
-        fence: Option<std::collections::HashSet<orrery_core::ids::TraceId>>,
-    ) -> Self {
+    pub(crate) fn with_replay_fence(mut self, fence: Option<ReplayFence>) -> Self {
         self.replay_fence = fence;
         self
     }
@@ -253,13 +272,18 @@ impl FeedbackWriter {
         scope: &WorkspaceScope,
         writes: &[FeedbackWrite],
     ) -> Result<(), FeedbackError> {
-        let traces: Vec<_> = writes.iter().filter_map(|w| w.feedback.trace_id).collect();
-        if !self
-            .meta
-            .trace_deletions_for_feedback()
-            .fenced_among(scope, &traces)
-            .await?
-            .is_empty()
+        // The id of a root run is its trace's: a run-only write can name a
+        // deleted root even when its rows are gone. Other runs are in the
+        // run fence once their rows have been removed.
+        let mut traces: Vec<_> = writes.iter().filter_map(|w| w.feedback.trace_id).collect();
+        let runs: Vec<_> = writes.iter().filter_map(|w| w.feedback.run_id).collect();
+        traces.extend(
+            runs.iter()
+                .map(|run| orrery_core::ids::TraceId::from_uuid(run.as_uuid())),
+        );
+        let deletions = self.meta.trace_deletions_for_feedback();
+        if !deletions.fenced_among(scope, &traces).await?.is_empty()
+            || !deletions.fenced_runs_among(scope, &runs).await?.is_empty()
         {
             return Err(FeedbackError::TraceDeleted);
         }
@@ -834,10 +858,7 @@ impl FeedbackWriter {
             _ => return Ok(FeedbackReplay::Skipped("not a feedback change")),
         };
         if let Some(fence) = &self.replay_fence
-            && write
-                .iter()
-                .filter_map(|w| w.feedback.trace_id)
-                .any(|trace| fence.contains(&trace))
+            && write.iter().any(|w| fence.covers(&w.feedback))
         {
             return Ok(FeedbackReplay::Skipped("trace deleted since"));
         }

@@ -34,7 +34,7 @@ use crate::body::ContentEncoding;
 use crate::deferred::{DEFER_WINDOW, DeferredEvent};
 use crate::error::IngestError;
 use crate::feedback::StartWindow;
-use crate::feedback::writer::{FeedbackError, FeedbackReplay, FeedbackWriter};
+use crate::feedback::writer::{FeedbackError, FeedbackReplay, FeedbackWriter, ReplayFence};
 use crate::otlp::{self, OtlpFormat};
 
 /// How a replay treats what it writes (`docs/contracts/data-model.md`
@@ -111,6 +111,8 @@ pub(super) struct ReplayState {
 struct ReplayMemory {
     /// Traces deleted, from the workspace's tombstones.
     fenced: HashSet<TraceId>,
+    /// Their runs, as far as they were stored when deleted.
+    fenced_runs: HashSet<RunId>,
     /// The runs whose create was refused.
     refused: HashSet<RunId>,
     /// Updates whose run is not known yet.
@@ -141,18 +143,29 @@ impl ReplayState {
             .is_ok_and(|memory| memory.fenced.contains(&trace))
     }
 
-    /// Sets the deleted traces.
-    fn fence(&self, traces: HashSet<TraceId>) {
+    /// Whether run `run` belongs to a deleted trace, by the tombstones.
+    pub(super) fn is_run_fenced(&self, run: RunId) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|memory| memory.fenced_runs.contains(&run))
+    }
+
+    /// Sets the deleted traces and runs.
+    fn fence(&self, traces: HashSet<TraceId>, runs: HashSet<RunId>) {
         if let Ok(mut memory) = self.inner.lock() {
             memory.fenced = traces;
+            memory.fenced_runs = runs;
         }
     }
 
-    /// The deleted traces.
-    fn fenced_traces(&self) -> HashSet<TraceId> {
+    /// What the tombstones deleted.
+    fn replay_fence(&self) -> ReplayFence {
         self.inner
             .lock()
-            .map(|memory| memory.fenced.clone())
+            .map(|memory| ReplayFence {
+                traces: memory.fenced.clone(),
+                runs: memory.fenced_runs.clone(),
+            })
             .unwrap_or_default()
     }
 
@@ -354,7 +367,7 @@ impl Ingest {
                 max_ahead: inner.config.max_start_ahead,
             },
         )
-        .with_replay_fence(request.replay_state.as_ref().map(|s| s.fenced_traces()));
+        .with_replay_fence(request.replay_state.as_ref().map(|s| s.replay_fence()));
         let replayed = writer
             .replay(&envelope, &request.raw)
             .instrument(request.span.clone())
@@ -400,7 +413,8 @@ impl Ingest {
         });
         // Tombstones first: a record names a deleted trace whatever the
         // order, and the listing is one read.
-        state.fence(blob.tombstoned_traces(workspace).await?);
+        let (traces, runs) = blob.tombstoned_ids(workspace).await?;
+        state.fence(traces, runs);
         for key in blob.list_archive_segments(workspace).await? {
             let records = blob.read_archive_segment(&key).await?;
             report.segments += 1;

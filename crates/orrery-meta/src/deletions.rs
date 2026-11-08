@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use orrery_core::ids::{ProjectId, TraceId, WorkspaceScope};
+use orrery_core::ids::{ProjectId, RunId, TraceId, WorkspaceScope};
 use orrery_core::time::Timestamp;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -147,6 +147,49 @@ impl<'a> TraceDeletions<'a> {
         .execute(self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Records the runs of deleted traces, so that a write naming only
+    /// the run is refused after its rows are gone. Idempotent.
+    pub async fn fence_runs(
+        &self,
+        scope: &WorkspaceScope,
+        runs: &[RunId],
+    ) -> Result<(), MetaError> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<Uuid> = runs.iter().map(RunId::as_uuid).collect();
+        sqlx::query(
+            "INSERT INTO deleted_runs (workspace_id, run_id) \
+             SELECT $1, r FROM unnest($2::uuid[]) AS r \
+             ON CONFLICT (workspace_id, run_id) DO NOTHING",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&ids)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Which of `runs` belong to deleted traces.
+    pub async fn fenced_runs_among(
+        &self,
+        scope: &WorkspaceScope,
+        runs: &[RunId],
+    ) -> Result<HashSet<RunId>, MetaError> {
+        if runs.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let ids: Vec<Uuid> = runs.iter().map(RunId::as_uuid).collect();
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT run_id FROM deleted_runs WHERE workspace_id = $1 AND run_id = ANY($2)",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(&ids)
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| RunId::from_uuid(id)).collect())
     }
 
     /// The deletion `id` of the workspace.
