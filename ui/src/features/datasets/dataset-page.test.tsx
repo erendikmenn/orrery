@@ -260,6 +260,24 @@ describe("the examples table", () => {
     expect(screen.getByText('{"n":1.10}')).toBeTruthy();
   });
 
+  it("lists an example nested as deep as the server stores beside the others", async () => {
+    const deep = `${'{"k":['.repeat(500)}1${"]}".repeat(500)}`;
+    const stored = (id: string, inputs: string) =>
+      `{"id":"00000000-0000-4000-8000-0000000000${id}","dataset_id":"${DATASET_ID}","inputs":${inputs},"outputs":null,"metadata":{},"splits":["base"],"source_run_id":null,"attachments":[],"version":3,"created_at":"2026-11-01T10:00:00Z","modified_at":"2026-11-01T10:00:00Z"}`;
+    renderApp(
+      DATASET,
+      routes(
+        () =>
+          new RawReply(
+            `{"items":[${stored("e4", deep)},${stored("e5", '{"plain":"row"}')}],"version":3,"next_cursor":null}`,
+          ),
+      ),
+    );
+
+    expect(await screen.findByRole("row", { name: /plain/ })).toBeTruthy();
+    expect(screen.getByRole("row", { name: /"k"/ })).toBeTruthy();
+  });
+
   it("reads 50 at a time, and pages by the cursor of the response", async () => {
     const { api } = renderApp(
       DATASET,

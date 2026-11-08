@@ -5,7 +5,10 @@
  * number, or a string, keeps the source text it came with.
  */
 
-const MAX_DEPTH = 500;
+/** The deepest the server stores a value: MAX_DEPTH in crates/orrery-core/src/json.rs. */
+const MAX_DEPTH = 1_000;
+/** A response holds a stored value inside its own objects and arrays. */
+const RESPONSE_MAX_DEPTH = MAX_DEPTH + 8;
 
 export class JsonTextError extends Error {
   override readonly name = "JsonTextError";
@@ -29,11 +32,19 @@ export type JsonNode =
   | { kind: "array"; start: number; end: number; items: JsonNode[] }
   | { kind: "string" | "number" | "true" | "false" | "null"; start: number; end: number };
 
-const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-// oxlint-disable-next-line no-control-regex -- control characters are what JSON forbids in a string
-const STRING = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+const QUOTE = 34;
+const BACKSLASH = 92;
+const SIMPLE_ESCAPES = '"\\/bfnrt';
 
-function parser(text: string) {
+const isDigit = (code: number): boolean => code >= 48 && code <= 57;
+const isHex = (code: number): boolean =>
+  isDigit(code) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+
+/**
+ * Loops over the text and no regular expression: a backtracking one runs out of stack on
+ * one long string, and the server stores strings of many megabytes.
+ */
+function parser(text: string, maxDepth: number) {
   let index = 0;
 
   const fail = (message: string): never => {
@@ -51,28 +62,78 @@ function parser(text: string) {
     }
   };
 
-  const match = (pattern: RegExp): string | null => {
-    pattern.lastIndex = index;
-    const found = pattern.exec(text);
-    return found === null ? null : found[0];
+  /** The end of the escape at `at`, or -1 when it is not one. */
+  const escapeEnd = (at: number): number => {
+    const next = text.charAt(at + 1);
+    if (next === "u") {
+      for (let hex = at + 2; hex < at + 6; hex += 1) {
+        if (!isHex(text.charCodeAt(hex))) {
+          return -1;
+        }
+      }
+      return at + 6;
+    }
+    return next !== "" && SIMPLE_ESCAPES.includes(next) ? at + 2 : -1;
   };
 
-  const parseString = (): number => {
-    const found = match(STRING);
-    if (found === null) {
-      fail("this string is not closed or has an invalid character or escape");
+  const parseString = (): void => {
+    let at = index + 1;
+    for (;;) {
+      const code = text.charCodeAt(at);
+      if (code === QUOTE) {
+        index = at + 1;
+        return;
+      }
+      // Past the end of the text the code is NaN, and the comparison below refuses it.
+      if (code === BACKSLASH) {
+        at = escapeEnd(at);
+      } else {
+        at = code >= 32 ? at + 1 : -1;
+      }
+      if (at === -1) {
+        fail("this string is not closed or has an invalid character or escape");
+      }
     }
-    index += (found as string).length;
-    return index;
+  };
+
+  const skipDigits = (from: number): number => {
+    let at = from;
+    while (isDigit(text.charCodeAt(at))) {
+      at += 1;
+    }
+    return at;
+  };
+
+  /** Moves past a number. False when there is none here. */
+  const parseNumber = (): boolean => {
+    let at = text[index] === "-" ? index + 1 : index;
+    if (text[at] === "0") {
+      at += 1;
+    } else if (isDigit(text.charCodeAt(at))) {
+      at = skipDigits(at);
+    } else {
+      return false;
+    }
+    if (text[at] === "." && isDigit(text.charCodeAt(at + 1))) {
+      at = skipDigits(at + 1);
+    }
+    if (text[at] === "e" || text[at] === "E") {
+      const digits = text[at + 1] === "+" || text[at + 1] === "-" ? at + 2 : at + 1;
+      if (isDigit(text.charCodeAt(digits))) {
+        at = skipDigits(digits);
+      }
+    }
+    index = at;
+    return true;
   };
 
   const parseValue = (depth: number): JsonNode => {
-    if (depth > MAX_DEPTH) {
-      fail(`nested more than ${MAX_DEPTH} levels deep`);
-    }
     skipSpace();
     const start = index;
     const first = text[index];
+    if ((first === "{" || first === "[") && depth >= maxDepth) {
+      fail(`nested more than ${maxDepth} levels deep`);
+    }
     if (first === "{") {
       return parseObject(start, depth);
     }
@@ -93,9 +154,7 @@ function parser(text: string) {
         return { kind, start, end: index };
       }
     }
-    const number = match(NUMBER);
-    if (number !== null) {
-      index += number.length;
+    if (parseNumber()) {
       return { kind: "number", start, end: index };
     }
     return fail(index >= text.length ? "the text ends too early" : "expected a value here");
@@ -172,8 +231,8 @@ function parser(text: string) {
 }
 
 /** The structure of `text`. Throws a `JsonTextError` that names the line and column. */
-export function parseJsonText(text: string): JsonNode {
-  return parser(text).parseDocument();
+export function parseJsonText(text: string, maxDepth: number = MAX_DEPTH): JsonNode {
+  return parser(text, maxDepth).parseDocument();
 }
 
 /** The value of `key`: the last one, the rule of orrery's canonical JSON. */
@@ -199,7 +258,11 @@ export type ExactJson<Value> = {
 };
 
 export function parseExact<Value>(text: string): ExactJson<Value> {
-  return { value: JSON.parse(text) as Value, text, root: parseJsonText(text) };
+  return {
+    value: JSON.parse(text) as Value,
+    text,
+    root: parseJsonText(text, RESPONSE_MAX_DEPTH),
+  };
 }
 
 /** The source text of a node. */

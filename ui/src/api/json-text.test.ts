@@ -26,6 +26,14 @@ describe("parseJsonText", () => {
     ["nul", "expected a value"],
     ['"unclosed', "not closed"],
     ['{"a": 1} x', "unexpected text"],
+    ['"bad \\x escape"', "invalid character or escape"],
+    ['"bad \\u12G4 escape"', "invalid character or escape"],
+    ['"cut \\u12', "invalid character or escape"],
+    ['"ends on a backslash\\', "invalid character or escape"],
+    ["-", "expected a value"],
+    ["1.", "unexpected text"],
+    ["1e", "unexpected text"],
+    ["1e+", "unexpected text"],
   ])("refuses %s and says why", (text, reason) => {
     expect(() => parseJsonText(text)).toThrow(reason);
   });
@@ -42,9 +50,38 @@ describe("parseJsonText", () => {
     expect((thrown as Error).message).toContain("Line 3, column 3");
   });
 
-  it("refuses nesting past its limit instead of overflowing the stack", () => {
-    const deep = "[".repeat(600) + "]".repeat(600);
-    expect(() => parseJsonText(deep)).toThrow("nested more than");
+  const nested = (levels: number) => "[".repeat(levels) + "]".repeat(levels);
+
+  it("reads as deep as the server stores, and pretty-prints it", () => {
+    expect(parseJsonText(nested(1000)).kind).toBe("array");
+    expect(prettyJson(nested(1000))).toContain("[]");
+  });
+
+  it("refuses nesting past the server's limit instead of overflowing the stack", () => {
+    expect(() => parseJsonText(nested(1001))).toThrow("nested more than 1000");
+    expect(() => parseJsonText(`[${nested(1000)}]`)).toThrow("nested more than 1000");
+  });
+
+  it("reads a response holding a value as deep as the server stores", () => {
+    const text = `{"items":[{"inputs":${nested(1000)}}]}`;
+    expect(parseExact<unknown>(text).root.kind).toBe("object");
+  });
+
+  it("reads a string a backtracking pattern would run out of stack on", () => {
+    const text = `{"a":"${"x".repeat(9 * 1024 * 1024)}"}`;
+    expect(parseJsonText(text).kind).toBe("object");
+  });
+
+  it.each(['"\\"\\\\\\/\\b\\f\\n\\r\\t"', '"\\u00e9\\uABCD"', "-0", "0.5", "1E+2", "2e-3", "10"])(
+    "accepts %s",
+    (text) => {
+      expect(() => parseJsonText(text)).not.toThrow();
+    },
+  );
+
+  it("keeps a long number's every digit", () => {
+    const digits = "1".repeat(100_000);
+    expect(prettyJson(`[${digits}]`)).toContain(digits);
   });
 
   it("refuses a control character inside a string", () => {
