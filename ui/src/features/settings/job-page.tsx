@@ -143,7 +143,8 @@ function JobFacts({ job, now, workspaceId }: { job: Job; now: number; workspaceI
   );
 }
 
-function liveNote(job: Job): string | null {
+/** Read out when the job's state changes under a poll, so every state has its words. */
+function liveNote(job: Job): string {
   switch (job.status) {
     case "queued":
       return "Queued. A worker must be running to take this job.";
@@ -151,8 +152,10 @@ function liveNote(job: Job): string | null {
       return "A worker has this job.";
     case "cancelled":
       return "This job was cancelled.";
-    default:
-      return null;
+    case "failed":
+      return "This job failed.";
+    case "succeeded":
+      return "This job succeeded.";
   }
 }
 
@@ -165,6 +168,7 @@ function LastError({ job }: { job: Job }) {
     <section aria-label="Last error" className="flex flex-col gap-1 px-5">
       <h2 className="text-label font-medium text-muted">Last error</h2>
       <p
+        role={failed ? "alert" : undefined}
         className={`rounded-md px-3 py-2.5 font-mono text-label wrap-anywhere whitespace-pre-wrap ${failed ? "bg-soft text-accent" : "bg-panel"}`}
       >
         {job.last_error}

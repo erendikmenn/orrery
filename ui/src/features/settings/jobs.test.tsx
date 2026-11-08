@@ -585,6 +585,24 @@ describe("the page of one job", () => {
     expect(error.className).toContain("bg-soft");
   });
 
+  it("announces a job that finishes while its page is open", async () => {
+    fakeTimers();
+    let current = job({ status: "queued", finished_at: null });
+    renderApp(JOB_PAGE, routes({ "GET /jobs/{job_id}": () => current }));
+    await screen.findByText("Queued. A worker must be running to take this job.");
+    expect(screen.queryByRole("alert")).toBeNull();
+    current = job({ status: "failed", last_error: "exploded" });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await screen.findByText("exploded");
+    expect(screen.getByText("This job failed.").tagName).toBe("OUTPUT");
+    expect(within(screen.getByRole("alert")).getByText("exploded")).toBeDefined();
+  });
+
+  it("says a job succeeded in the live line too", async () => {
+    renderApp(JOB_PAGE, withJob(job()));
+    expect((await screen.findByText("This job succeeded.")).tagName).toBe("OUTPUT");
+  });
+
   it("does not call a queued job's last error a failure", async () => {
     renderApp(JOB_PAGE, withJob(job({ status: "queued", last_error: "lease expired" })));
     const error = await screen.findByText("lease expired");
