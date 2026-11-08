@@ -447,6 +447,49 @@ describe("the test action", () => {
     );
   });
 
+  it("says how many runs are loaded, in a region already on the page", async () => {
+    let answer: (reply: { items: (typeof aRun)[]; next_cursor: string | null }) => void = () => {};
+    renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    const dialog = await openTest();
+    await within(dialog).findByText("Loading ...");
+    const regions = Array.from(dialog.querySelectorAll("output"));
+
+    answer({ items: [aRun], next_cursor: "page-2" });
+
+    const count = await within(dialog).findByText(/loaded/);
+    expect(count.textContent).toBe("1 loaded, more to load");
+    expect(regions).toContain(count.closest("output"));
+  });
+
+  it("announces that no run matches, from a region already on the page", async () => {
+    let answer: (reply: { items: never[]; next_cursor: null }) => void = () => {};
+    renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    const dialog = await openTest();
+    await within(dialog).findByText("Loading ...");
+    const regions = Array.from(dialog.querySelectorAll("output"));
+
+    answer({ items: [], next_cursor: null });
+
+    const message = await within(dialog).findByText("No run matches");
+    expect(regions).toContain(message.closest("output"));
+  });
+
   it("says when the runs could not be read", async () => {
     renderApp(
       PAGE,

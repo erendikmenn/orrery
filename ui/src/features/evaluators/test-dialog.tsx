@@ -14,6 +14,7 @@ import { StatusText } from "../../design/status-text.tsx";
 import { DEFAULT_RANGE, TimeRange, type TimeRangeValue } from "../../design/time-range.tsx";
 import { useDebounced } from "../../design/use-debounced.ts";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
+import { LiveNote } from "../datasets/live-note.tsx";
 import { useCurrentProject } from "../shell/session.ts";
 import { timeWindow, type TimeWindow } from "../traces/search.ts";
 import type { EvaluatorWrite, Job } from "./queries.ts";
@@ -242,6 +243,8 @@ function RunPicker({
     // The button goes away with the empty state: section 2.6 of docs/ui.md.
     searchField.current?.focus();
   };
+  const waitingForAnswer = query.isPending || query.isPlaceholderData;
+  const noMatch = rows.length === 0 && !query.isError && !waitingForAnswer;
   const listElement = useRef<HTMLDivElement>(null);
   const loadingFrom = useRef<number | null>(null);
 
@@ -311,6 +314,14 @@ function RunPicker({
           Every run
         </button>
       </div>
+      <LiveNote className="text-muted">
+        {rows.length > 0 || noMatch ? (
+          <>
+            <MonoValue>{rows.length.toLocaleString("en-US")}</MonoValue> loaded
+            {query.hasNextPage && !query.isPlaceholderData ? ", more to load" : ""}
+          </>
+        ) : null}
+      </LiveNote>
       {projectFailure !== null ? (
         <StateView
           kind="error"
@@ -366,7 +377,7 @@ function RunPicker({
         </>
       ) : query.isError ? (
         <StateView kind="error" error={query.error} onRetry={() => void query.refetch()} />
-      ) : query.isPending || query.isPlaceholderData ? (
+      ) : waitingForAnswer ? (
         projectId === undefined && !current.isPending ? (
           current.isError ? null : (
             <StateView kind="empty" title="This workspace has no project to pick a run from" />
@@ -374,18 +385,21 @@ function RunPicker({
         ) : (
           <StateView kind="loading" />
         )
-      ) : (
-        <StateView kind="empty" title="No run matches">
-          Try a longer range, or Every run for runs inside a trace.
-          {filtered ? (
-            <div>
-              <Button className="-ml-2.5" onClick={clearFilters}>
-                Clear filters
-              </Button>
-            </div>
-          ) : null}
-        </StateView>
-      )}
+      ) : null}
+      <LiveNote>
+        {noMatch ? (
+          <StateView kind="empty" title="No run matches">
+            Try a longer range, or Every run for runs inside a trace.
+            {filtered ? (
+              <div>
+                <Button className="-ml-2.5" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              </div>
+            ) : null}
+          </StateView>
+        ) : null}
+      </LiveNote>
     </fieldset>
   );
 }
