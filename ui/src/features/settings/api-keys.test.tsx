@@ -268,11 +268,20 @@ describe("the key shown once", () => {
   it("shows the key once, read-only, with a plain warning", async () => {
     await opened();
 
-    const box = screen.getByLabelText("ci") as HTMLTextAreaElement;
+    const box = screen.getByLabelText("API key ci") as HTMLTextAreaElement;
     expect(box.value).toBe(SECRET);
     expect(box.readOnly).toBe(true);
     expect(box.getAttribute("autocomplete")).toBe("off");
     expect(screen.getByText(/only time this key is shown/)).toBeTruthy();
+  });
+
+  it("describes the dialog with the warning, for a screen reader", async () => {
+    await opened();
+
+    const describedBy = screen.getByRole("dialog").getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy as string)?.textContent).toMatch(
+      /only time this key is shown/,
+    );
   });
 
   it("copies the key and says so", async () => {
@@ -293,7 +302,7 @@ describe("the key shown once", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
     await screen.findByText(/Copying is not available here/);
-    expect((screen.getByLabelText("ci") as HTMLTextAreaElement).value).toBe(SECRET);
+    expect((screen.getByLabelText("API key ci") as HTMLTextAreaElement).value).toBe(SECRET);
   });
 
   it("keeps the secret out of both query caches, the URL and storage", async () => {
@@ -491,6 +500,10 @@ describe("revoking a key", () => {
 
       expect(dialog.textContent).toContain("the key this browser is signed in with");
       expect(dialog.textContent).toContain("signs you out");
+      const describedBy = dialog.getAttribute("aria-describedby");
+      expect(document.getElementById(describedBy as string)?.textContent).toContain(
+        "the key this browser is signed in with",
+      );
     });
 
     it("sends the next request to sign-in, which forgets the key", async () => {

@@ -14,6 +14,8 @@ type DialogProps = {
   focusAfterClose?: RefObject<HTMLElement | null>;
   /** What the dialog started is still running: it cannot be dismissed. */
   busy?: boolean;
+  /** The id of the text a screen reader should read with the title, such as a warning. */
+  describedBy?: string;
   children: ReactNode;
 };
 
@@ -21,7 +23,14 @@ type DialogProps = {
  * A modal dialog on the native element: the browser keeps focus inside it, answers Escape
  * and puts focus back when it closes. The caller mounts it to open and unmounts it to close.
  */
-export function Dialog({ title, onClose, focusAfterClose, busy = false, children }: DialogProps) {
+export function Dialog({
+  title,
+  onClose,
+  focusAfterClose,
+  busy = false,
+  describedBy,
+  children,
+}: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -43,6 +52,7 @@ export function Dialog({ title, onClose, focusAfterClose, busy = false, children
     <dialog
       ref={ref}
       aria-labelledby={titleId}
+      aria-describedby={describedBy}
       onCancel={(event) => {
         if (busy) {
           event.preventDefault();
@@ -99,9 +109,18 @@ export function ConfirmDialog({
   focusAfterClose,
   children,
 }: ConfirmDialogProps) {
+  const descriptionId = useId();
   return (
-    <Dialog title={title} onClose={onClose} focusAfterClose={focusAfterClose} busy={busy}>
-      <div className="flex flex-col gap-2">{children}</div>
+    <Dialog
+      title={title}
+      onClose={onClose}
+      focusAfterClose={focusAfterClose}
+      busy={busy}
+      describedBy={descriptionId}
+    >
+      <div id={descriptionId} className="flex flex-col gap-2">
+        {children}
+      </div>
       <FormFailure error={error} onRetry={onConfirm} />
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <Button aria-disabled={busy} onClick={() => !busy && onClose()}>

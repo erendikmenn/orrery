@@ -105,6 +105,19 @@ describe("ConfirmDialog", () => {
     onClose: () => {},
   };
 
+  it("is described by what it says, so a screen reader reads that with the title", () => {
+    render(
+      <ConfirmDialog {...props}>
+        <p>This cannot be undone.</p>
+      </ConfirmDialog>,
+    );
+
+    const describedBy = screen.getByRole("dialog").getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy as string)?.textContent).toBe(
+      "This cannot be undone.",
+    );
+  });
+
   it("does nothing until confirmed, and offers Cancel first", () => {
     const onConfirm = vi.fn<() => void>();
     const onClose = vi.fn<() => void>();

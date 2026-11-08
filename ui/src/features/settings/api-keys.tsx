@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { type FormEvent, type RefObject, useMemo, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useId, useMemo, useRef, useState } from "react";
 
 import { storedApiKey } from "../../api/auth.ts";
 import { inWorkspace } from "../../api/client.ts";
@@ -84,14 +84,20 @@ function RevealDialog({
   onClose: () => void;
   focusAfterClose: RefObject<HTMLElement | null>;
 }) {
+  const warningId = useId();
   return (
-    <Dialog title="Your new API key" onClose={onClose} focusAfterClose={focusAfterClose}>
+    <Dialog
+      title="Your new API key"
+      onClose={onClose}
+      focusAfterClose={focusAfterClose}
+      describedBy={warningId}
+    >
       <div className="flex flex-col gap-3">
-        <p className="font-medium text-accent">
+        <p id={warningId} className="font-medium text-accent">
           This is the only time this key is shown. Copy it now and keep it somewhere safe.
         </p>
         <label className="flex flex-col gap-1 text-label text-muted">
-          {revealed.name}
+          API key {revealed.name}
           <textarea
             readOnly
             autoComplete="off"
