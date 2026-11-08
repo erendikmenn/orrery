@@ -1108,6 +1108,60 @@ test("a field the server refuses comes into view with focus, at a phone's height
   await closePage(page);
 });
 
+/** Stores a credential through the API; what it returns takes it away again. */
+async function storedCredential(name, fields = {}) {
+  const headers = { "content-type": "application/json", "x-workspace-id": credentialsWorkspace() };
+  const created = await fetch(`${endpoint}/api/v1/provider-credentials`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      name,
+      provider: "openai_compatible",
+      base_url: "https://api.openai.invalid/v1",
+      api_key: `sk-fake-${suffix}`,
+      ...fields,
+    }),
+  });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  return async () => {
+    const removed = await fetch(`${endpoint}/api/v1/provider-credentials/${id}`, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(removed.status, 204);
+  };
+}
+
+test("Enter held on a row's Test button does not send the call that costs money", { skip }, async () => {
+  const name = `held-${suffix}`;
+  const remove = await storedCredential(name, { default_model: "test-model" });
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+  const sent = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/test")) {
+      sent.push(request.url());
+    }
+  });
+  await page.goto(credentialsPage());
+  await page.getByRole("button", { name: `Test ${name}` }).focus();
+
+  await page.keyboard.down("Enter");
+  const tester = page.getByRole("dialog", { name: `Test ${name}` });
+  await tester.waitFor();
+  const model = tester.getByLabel("Model");
+  await until(() => model.evaluate((input) => input === document.activeElement), "focus in Model");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
+  assert.deepEqual(sent, []);
+  await tester.getByRole("button", { name: "Close" }).click();
+  await tester.waitFor({ state: "detached" });
+  await closePage(page);
+  await remove();
+});
+
 test("without a master key, saving a credential says an operator must act", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);

@@ -1048,6 +1048,16 @@ describe("testing a credential", () => {
     expect(api.requestsTo(POST_TEST)).toHaveLength(0);
   });
 
+  it("sends nothing on Enter in the Model field: only the button spends money", async () => {
+    const { api } = renderApp(PAGE, withItems([stored]));
+    await openTestDialog();
+
+    const notPrevented = fireEvent.keyDown(field("Model"), { key: "Enter" });
+
+    expect(notPrevented).toBe(false);
+    expect(api.requestsTo(POST_TEST)).toHaveLength(0);
+  });
+
   it("tests the default model and shows what happened", async () => {
     const { api } = renderApp(
       PAGE,

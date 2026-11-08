@@ -233,6 +233,13 @@ export function TestCredentialDialog({ workspaceId, credential, onClose }: TestD
           spellCheck={false}
           value={model}
           onChange={(event) => setModel(event.target.value)}
+          // Only the button that says it spends money sends: an Enter held on a row's Test
+          // button repeats into this field, which would otherwise submit the form.
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+            }
+          }}
           error={fieldError(send.error, "model")}
         />
         <div className="flex flex-col gap-1">
