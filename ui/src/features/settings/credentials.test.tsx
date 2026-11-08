@@ -1172,6 +1172,8 @@ describe("testing a credential", () => {
       await within(dialog).findByText(/Queued. A worker must be running/);
 
       submitForm(dialog);
+      // A second call would only reach the fake fetch on a later tick.
+      await act(() => vi.advanceTimersByTimeAsync(0));
 
       expect(api.requestsTo(POST_TEST)).toHaveLength(1);
     });
@@ -1256,6 +1258,8 @@ describe("testing a credential", () => {
 
       await within(dialog).findByText("What is shown may be out of date.");
       expect(within(dialog).getByText(/Queued. A worker must be running/)).toBeTruthy();
+      // A read that gave up stops the polling until Try again: section 4.6.
+      await act(() => vi.advanceTimersByTimeAsync(4100));
       expect(reads).toBe(1);
 
       fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
