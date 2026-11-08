@@ -29,11 +29,19 @@ const CHOICES = Object.keys(LABELS) as RangeChoice[];
 export const isRangeChoice = (value: unknown): value is RangeChoice =>
   CHOICES.some((choice) => choice === value);
 
-/** What a datetime-local input shows for a timestamp, in the browser's time zone. */
-function toLocalInput(timestamp: string | undefined): string {
-  if (timestamp === undefined) {
-    return "";
+export type TimeWindow = { from: string; to: string };
+
+/** The window a range stands for. A custom range without both ends reads as the default. */
+export function windowOf(value: TimeRangeValue, now: number): TimeWindow {
+  if (value.range === "custom" && value.from && value.to) {
+    return { from: value.from, to: value.to };
   }
+  const span = RANGE_MS[value.range === "custom" ? DEFAULT_RANGE : value.range];
+  return { from: new Date(now - span).toISOString(), to: new Date(now).toISOString() };
+}
+
+/** What a datetime-local input shows for a timestamp, in the browser's time zone. */
+function toLocalInput(timestamp: string): string {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) {
     return "";
@@ -51,6 +59,9 @@ function CustomRange({
   onChange: (value: TimeRangeValue) => void;
 }) {
   const [refused, setRefused] = useState(false);
+  // Held from opening: a preset's window moves with the clock, and fields being read must not.
+  const [openedAt] = useState(Date.now);
+  const shown = windowOf(value, openedAt);
   const refusalId = useId();
   const invalid = refused
     ? ({ "aria-invalid": true, "aria-describedby": refusalId } as const)
@@ -76,7 +87,7 @@ function CustomRange({
           type="datetime-local"
           name="from"
           required
-          defaultValue={toLocalInput(value.from)}
+          defaultValue={toLocalInput(shown.from)}
           className={FIELD}
           {...invalid}
         />
@@ -87,7 +98,7 @@ function CustomRange({
           type="datetime-local"
           name="to"
           required
-          defaultValue={toLocalInput(value.to)}
+          defaultValue={toLocalInput(shown.to)}
           className={FIELD}
           {...invalid}
         />

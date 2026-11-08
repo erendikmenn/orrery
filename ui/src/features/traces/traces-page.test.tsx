@@ -622,6 +622,58 @@ describe("the view, sort and range", () => {
     expect(screen.getByLabelText<HTMLInputElement>("To").value).toBe("2026-11-02T13:00");
   });
 
+  describe("opening Custom", () => {
+    beforeEach(() => {
+      useTheClock();
+      vi.setSystemTime(new Date("2026-11-07T12:00:30.000Z"));
+      vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-180);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    const fields = () => ({
+      from: screen.getByLabelText<HTMLInputElement>("From").value,
+      to: screen.getByLabelText<HTMLInputElement>("To").value,
+    });
+
+    it("fills From and To with the window the list is showing", async () => {
+      renderApp(
+        `${TRACES}?range=7d`,
+        routes(() => page([run()])),
+      );
+
+      fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "custom" } });
+
+      expect(fields()).toEqual({ from: "2026-10-31T15:00", to: "2026-11-07T15:00" });
+    });
+
+    it("fills them with the default window for a custom link without both ends", async () => {
+      renderApp(
+        `${TRACES}?range=custom&from=2026-11-01T10:00:00.000Z`,
+        routes(() => page([run()])),
+      );
+
+      await screen.findByLabelText("From");
+
+      expect(fields()).toEqual({ from: "2026-11-06T15:00", to: "2026-11-07T15:00" });
+    });
+
+    it("does not move the fields while the list polls behind them", async () => {
+      const { api } = renderApp(
+        TRACES,
+        routes(() => page([run()])),
+      );
+      await table();
+      fireEvent.change(screen.getByLabelText("Range"), { target: { value: "custom" } });
+      const opened = fields();
+      const read = queries(api).length;
+
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+
+      expect(queries(api).length).toBeGreaterThan(read);
+      expect(fields()).toEqual(opened);
+    });
+  });
+
   it("refuses a custom range that ends before it starts", async () => {
     const { api } = renderApp(
       TRACES,

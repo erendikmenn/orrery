@@ -409,7 +409,9 @@ it may select any workspace of the default organization.
 
 Run, trace, thread and stats reads need a time range, and `from` must be before
 `to`. The range control offers 1 h, 24 h (default), 7 d, 30 d and custom. A preset's
-`to` is fixed when the query runs, so pages of one query stay consistent.
+`to` is fixed when the query runs, so pages of one query stay consistent. Choosing
+custom opens From and To filled with the window the list is showing, as of that
+moment and to the minute, in the browser's time zone; they do not move while open.
 
 Cursors are opaque and belong to one query and sort. Changing a filter, sort or
 range starts again from the first page. Server order is kept. Timestamps have

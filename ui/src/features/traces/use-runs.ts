@@ -4,13 +4,8 @@ import { useCallback, useMemo, useState } from "react";
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
-import {
-  type TimeWindow,
-  type TracesSearch,
-  buildFilter,
-  endsAtNow,
-  timeWindow,
-} from "./search.ts";
+import type { TimeWindow } from "../../design/time-range.tsx";
+import { type TracesSearch, buildFilter, endsAtNow, timeWindow } from "./search.ts";
 import { uniqueRows } from "./trace-row.ts";
 
 type RunPage = components["schemas"]["RunPage"];

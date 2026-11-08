@@ -1,9 +1,10 @@
 import type { components } from "../../api/schema.gen.ts";
 import {
   DEFAULT_RANGE,
-  RANGE_MS,
   type RangeChoice,
+  type TimeWindow,
   isRangeChoice,
+  windowOf,
 } from "../../design/time-range.tsx";
 
 export type RunFilter = components["schemas"]["RunFilter"];
@@ -178,20 +179,9 @@ export function withoutFilters(search: TracesSearch): TracesSearch {
   return withoutUndefined({ view, range, from, to, sort, dir });
 }
 
-export type TimeWindow = { from: string; to: string };
-
 /** A preset ends at `now`, which is fixed when the query runs: pages of one query agree. */
-export function timeWindow(search: TracesSearch, now: number): TimeWindow {
-  if (search.range === "custom" && search.from && search.to) {
-    return { from: search.from, to: search.to };
-  }
-  const range =
-    search.range === undefined || search.range === "custom" ? DEFAULT_RANGE : search.range;
-  return {
-    from: new Date(now - RANGE_MS[range]).toISOString(),
-    to: new Date(now).toISOString(),
-  };
-}
+export const timeWindow = (search: TracesSearch, now: number): TimeWindow =>
+  windowOf({ range: search.range ?? DEFAULT_RANGE, from: search.from, to: search.to }, now);
 
 /** Whether new traces can still appear in this range. */
 export const endsAtNow = (search: TracesSearch): boolean => search.range !== "custom";
