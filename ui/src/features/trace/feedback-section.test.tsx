@@ -1,0 +1,334 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
+import {
+  PROJECT_ID,
+  TRACE_ID,
+  WORKSPACE_ID,
+  project,
+  run,
+  skeleton,
+  workspace,
+} from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+type Feedback = components["schemas"]["Feedback"];
+
+const TRACE = `/w/${WORKSPACE_ID}/traces/${TRACE_ID}`;
+const STEP = "00000000-0000-4000-8000-0000000000e1";
+const OTHER_STEP = "00000000-0000-4000-8000-0000000000e2";
+const FEEDBACK_ID = "00000000-0000-4000-8000-0000000000f1";
+
+const entry = (fields: Partial<Feedback> = {}): Feedback => ({
+  id: FEEDBACK_ID,
+  target: "run",
+  run_id: STEP,
+  trace_id: TRACE_ID,
+  key: "correctness",
+  score: 0,
+  comment: "the reply states a policy the agent never received",
+  source_type: "app",
+  created_at: "2026-11-07T11:59:00.000000Z",
+  modified_at: "2026-11-07T11:59:00.000000Z",
+  ...fields,
+});
+
+const routes = (extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /projects": () => ({ items: [project()], next_cursor: null }),
+    "GET /projects/{project_id}": () => project(PROJECT_ID, "support-agent"),
+    "GET /traces/{trace_id}": () => ({
+      trace_id: TRACE_ID,
+      runs: [skeleton({ id: STEP, name: "draft_reply" })],
+      run_count: 1,
+      start_time: "2026-11-07T11:58:00.000000Z",
+      end_time: "2026-11-07T11:58:08.000000Z",
+    }),
+    "GET /runs/{run_id}": () => ({
+      ...run({ id: STEP, trace_id: TRACE_ID, name: "draft_reply" }),
+      inputs: { offloaded: false, value: 1 },
+    }),
+    "GET /feedback": () => ({ items: [entry()], next_cursor: null }),
+    "GET /feedback-configs": () => ({ items: [] }),
+    ...extra,
+  }) satisfies FakeRoutes;
+
+const panel = async () => {
+  const aside = await screen.findByRole("complementary", { name: "Step detail" });
+  await within(aside).findByText("Feedback");
+  return aside;
+};
+
+let restoreSize: () => void;
+
+beforeEach(() => {
+  clearApiKey();
+  window.sessionStorage.clear();
+  window.localStorage.clear();
+  restoreSize = giveElementsASize(1360, 860);
+});
+
+afterEach(() => {
+  restoreSize();
+  vi.unstubAllGlobals();
+});
+
+describe("feedback on a step", () => {
+  it("lists the step's feedback, read once for the trace", async () => {
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "GET /feedback": () => ({
+          items: [
+            entry(),
+            entry({
+              id: "00000000-0000-4000-8000-0000000000f2",
+              run_id: OTHER_STEP,
+              key: "other-step",
+            }),
+          ],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    expect(within(aside).queryByText("other-step")).toBeNull();
+    expect(
+      within(aside).getByText("the reply states a policy the agent never received"),
+    ).toBeTruthy();
+    expect(api.requestsTo("GET /feedback")).toHaveLength(1);
+    expect(api.requestsTo("GET /feedback")[0]?.query.get("trace_id")).toBe(TRACE_ID);
+  });
+
+  it("says when a step has none", async () => {
+    renderApp(TRACE, routes({ "GET /feedback": () => ({ items: [], next_cursor: null }) }));
+    const aside = await panel();
+    expect(await within(aside).findByText("No feedback on this step.")).toBeTruthy();
+  });
+
+  it("keeps the panel when feedback cannot be read, and offers a retry", async () => {
+    let calls = 0;
+    renderApp(
+      TRACE,
+      routes({
+        "GET /feedback": () => {
+          calls += 1;
+          return calls === 1
+            ? new ApiFailure(500, "internal", "feedback down")
+            : { items: [entry()], next_cursor: null };
+        },
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByText("feedback down");
+    expect(within(aside).getByRole("heading", { level: 2 })).toBeTruthy();
+    fireEvent.click(within(aside).getByRole("button", { name: "Try again" }));
+    expect(await within(aside).findByText("correctness")).toBeTruthy();
+  });
+
+  it("loads more feedback on request", async () => {
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "GET /feedback": (request) =>
+          request.query.get("cursor")
+            ? {
+                items: [entry({ id: "00000000-0000-4000-8000-0000000000f3", key: "second-page" })],
+                next_cursor: null,
+              }
+            : { items: [], next_cursor: "c1" },
+      }),
+    );
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Load more feedback" }));
+    await within(aside).findByText("second-page");
+    expect(api.requestsTo("GET /feedback")).toHaveLength(2);
+  });
+
+  it("adds feedback with the app source, the run and the trace", async () => {
+    let created: Feedback | undefined;
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "POST /feedback": (request) => {
+          created = entry({ ...(request.body as Partial<Feedback>) });
+          return created;
+        },
+      }),
+    );
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
+    fireEvent.change(within(aside).getByLabelText(/^Score/), { target: { value: "0.5" } });
+    fireEvent.change(within(aside).getByLabelText("Comment"), { target: { value: "ok tone" } });
+    fireEvent.click(
+      within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
+    );
+
+    await waitFor(() => expect(api.requestsTo("POST /feedback")).toHaveLength(1));
+    const body = api.requestsTo("POST /feedback")[0]?.body as Record<string, unknown>;
+    expect(body).toMatchObject({
+      run_id: STEP,
+      trace_id: TRACE_ID,
+      key: "tone",
+      score: 0.5,
+      comment: "ok tone",
+      source_type: "app",
+    });
+    expect(typeof body.id).toBe("string");
+    await waitFor(() => expect(api.requestsTo("GET /feedback").length).toBeGreaterThan(1));
+  });
+
+  it("needs a key", async () => {
+    const { api } = renderApp(TRACE, routes({ "POST /feedback": () => entry() }));
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.click(
+      within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
+    );
+    expect(await within(aside).findByText("Feedback needs a key.")).toBeTruthy();
+    expect(api.requestsTo("POST /feedback")).toHaveLength(0);
+  });
+
+  it("keeps the form and the same id when a write is refused, for Try again", async () => {
+    let calls = 0;
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "POST /feedback": () => {
+          calls += 1;
+          return calls === 1
+            ? new ApiFailure(503, "busy", "try later", { headers: { "retry-after": "1" } })
+            : entry();
+        },
+      }),
+    );
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
+    fireEvent.click(
+      within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
+    );
+    await within(aside).findByText("try later");
+    expect(within(aside).getByLabelText<HTMLInputElement>(/^Key/).value).toBe("tone");
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(api.requestsTo("POST /feedback")).toHaveLength(2));
+    const [first, second] = api
+      .requestsTo("POST /feedback")
+      .map((request) => (request.body as { id: string }).id);
+    expect(second).toBe(first);
+    await waitFor(() => expect(within(aside).queryByText("try later")).toBeNull());
+  });
+
+  it("offers the categories of a key's config as the score", async () => {
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "GET /feedback-configs": () => ({
+          items: [
+            {
+              feedback_key: "tone",
+              is_lower_score_better: false,
+              config: {
+                type: "categorical",
+                categories: [
+                  { value: 0, label: "rude" },
+                  { value: 1, label: "polite" },
+                ],
+              },
+              created_at: "2026-11-07T11:59:00.000000Z",
+              modified_at: "2026-11-07T11:59:00.000000Z",
+            },
+          ],
+        }),
+        "POST /feedback": () => entry(),
+      }),
+    );
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
+    await waitFor(() => expect(within(aside).getByRole("option", { name: "polite" })).toBeTruthy());
+    fireEvent.change(within(aside).getByLabelText(/^Score/), { target: { value: "1" } });
+    fireEvent.click(
+      within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
+    );
+    await waitFor(() => expect(api.requestsTo("POST /feedback")).toHaveLength(1));
+    expect(api.requestsTo("POST /feedback")[0]?.body).toMatchObject({ score: 1 });
+  });
+
+  it("edits a score and a comment with a merge-patch of what changed", async () => {
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "PATCH /feedback/{feedback_id}": (request) => entry(request.body as Partial<Feedback>),
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(aside).getByLabelText(/^Score/), { target: { value: "1" } });
+    fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.requestsTo("PATCH /feedback/{feedback_id}")).toHaveLength(1));
+    const request = api.requestsTo("PATCH /feedback/{feedback_id}")[0];
+    expect(request?.headers.get("content-type")).toBe("application/merge-patch+json");
+    expect(request?.body).toEqual({ score: 1 });
+  });
+
+  it("saves nothing when nothing changed, and clears a comment with null", async () => {
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "PATCH /feedback/{feedback_id}": () => entry(),
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
+    fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
+    await within(aside).findByRole("button", { name: "Edit" });
+    expect(api.requestsTo("PATCH /feedback/{feedback_id}")).toHaveLength(0);
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(aside).getByLabelText("Comment"), { target: { value: "" } });
+    fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.requestsTo("PATCH /feedback/{feedback_id}")).toHaveLength(1));
+    expect(api.requestsTo("PATCH /feedback/{feedback_id}")[0]?.body).toEqual({ comment: null });
+  });
+
+  it("deletes after a confirmation", async () => {
+    const { api } = renderApp(TRACE, routes({ "DELETE /feedback/{feedback_id}": () => undefined }));
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+    expect(api.requestsTo("DELETE /feedback/{feedback_id}")).toHaveLength(0);
+    expect(within(aside).getByText(/cannot be undone/)).toBeTruthy();
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.requestsTo("DELETE /feedback/{feedback_id}")).toHaveLength(1));
+    await waitFor(() => expect(api.requestsTo("GET /feedback").length).toBeGreaterThan(1));
+  });
+
+  it("keeps the entry and says so when a delete fails", async () => {
+    renderApp(
+      TRACE,
+      routes({
+        "DELETE /feedback/{feedback_id}": () => new ApiFailure(403, "forbidden", "not yours"),
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(aside).getByRole("button", { name: "Delete" }));
+    expect(await within(aside).findByText("Not allowed")).toBeTruthy();
+    expect(within(aside).getByText("correctness")).toBeTruthy();
+  });
+});

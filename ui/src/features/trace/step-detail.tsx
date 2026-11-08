@@ -12,6 +12,7 @@ import { statusOf } from "../../design/status-text.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import type { DecodedRun, PayloadField, PayloadSource } from "../../workers/decoders.ts";
 import { errorText } from "../../workers/decoders.ts";
+import { FeedbackSection } from "./feedback-section.tsx";
 import type { StepRow } from "./trace-model.ts";
 import { useFullPayload, useRun } from "./use-trace.ts";
 
@@ -357,6 +358,7 @@ function PanelBody({
           {...owner}
         />
       </Section>
+      <FeedbackSection workspaceId={workspaceId} traceId={traceId} runId={run.id} />
       <More run={run} readAt={readAt} workspaceId={workspaceId} traceId={traceId} />
     </>
   );

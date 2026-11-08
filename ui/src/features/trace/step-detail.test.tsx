@@ -219,7 +219,9 @@ describe("loading and failures", () => {
     );
     const aside = await panel();
     await within(aside).findByRole("heading", { level: 2, name: "draft_reply" });
-    expect(screen.getAllByText("Loading ...").length).toBe(1);
+    expect(
+      within(screen.getByRole("region", { name: "Steps" })).getByText("Loading ..."),
+    ).toBeTruthy();
   });
 
   it("loads the tree by itself while the panel is on its way", async () => {

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -113,5 +113,35 @@ export function useFullPayload(
     enabled: asked,
     structuralSharing: false,
     staleTime: Infinity,
+  });
+}
+
+const FEEDBACK_PAGE = 200;
+
+export const feedbackKey = (workspaceId: string, traceId: string) =>
+  workspaceKey(workspaceId, "feedback", "trace", traceId);
+
+/** Feedback on every run of the trace, read once for the trace. docs/ui.md section 7.4. */
+export function useTraceFeedback(workspaceId: string, traceId: string) {
+  return useInfiniteQuery({
+    queryKey: feedbackKey(workspaceId, traceId),
+    queryFn: ({ pageParam, signal }) =>
+      inWorkspace(workspaceId).get("/feedback", {
+        query: { trace_id: traceId, cursor: pageParam ?? undefined, limit: FEEDBACK_PAGE },
+        signal,
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor,
+  });
+}
+
+export const feedbackConfigsKey = (workspaceId: string) =>
+  workspaceKey(workspaceId, "feedback-configs");
+
+export function useFeedbackConfigs(workspaceId: string) {
+  return useQuery({
+    queryKey: feedbackConfigsKey(workspaceId),
+    queryFn: ({ signal }) => inWorkspace(workspaceId).get("/feedback-configs", { signal }),
+    staleTime: 30_000,
   });
 }
