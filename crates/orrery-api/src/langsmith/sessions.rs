@@ -440,6 +440,19 @@ pub async fn delete(
     if state
         .meta()
         .projects()
+        .get(tenant.scope(), id)
+        .await
+        .map_err(|e| meta_error(&e))?
+        .is_none()
+    {
+        return Err(not_found());
+    }
+    crate::deletion::put_project_tombstone(&state, tenant.scope(), id)
+        .await
+        .map_err(|err| LangSmithError::new(err.code, err.message))?;
+    if state
+        .meta()
+        .projects()
         .delete(tenant.scope(), id)
         .await
         .map_err(|e| meta_error(&e))?

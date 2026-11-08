@@ -114,3 +114,41 @@ async fn deleting_a_project_writes_its_tombstone_first() {
     assert_eq!(tombstones[0].project_id.unwrap().to_string(), id);
     f.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_langsmith_session_delete_writes_its_tombstone_first() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let project = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/projects",
+            Some(&f.key),
+            Some(&json!({"name": "doomed-session"})),
+        ),
+    )
+    .await;
+    let id = project.body["id"].as_str().unwrap().to_owned();
+    let answer = send(
+        &router,
+        request(
+            Method::DELETE,
+            &format!("/langsmith/sessions/{id}"),
+            Some(&f.key),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    let tombstones = f
+        .blob
+        .list_tombstones(f.scope.workspace_id())
+        .await
+        .unwrap();
+    assert_eq!(tombstones.len(), 1, "{tombstones:?}");
+    assert_eq!(tombstones[0].kind, orrery_blob::TombstoneKind::Project);
+    assert_eq!(tombstones[0].project_id.unwrap().to_string(), id);
+    f.drop().await;
+}

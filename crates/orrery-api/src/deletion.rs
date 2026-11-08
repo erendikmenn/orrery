@@ -111,6 +111,33 @@ pub async fn delete_traces(
     Ok(DeletedTraces { deletion })
 }
 
+/// Writes the tombstone of a deleted project, durable before the delete
+/// is acknowledged, so that a restored deployment applies it again.
+pub(crate) async fn put_project_tombstone(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    project: ProjectId,
+) -> Result<(), ApiError> {
+    state
+        .blob()
+        .put_tombstone(
+            scope.workspace_id(),
+            &Tombstone {
+                kind: TombstoneKind::Project,
+                project_id: Some(project),
+                trace_ids: Vec::new(),
+                run_ids: Vec::new(),
+                feedback_ids: Vec::new(),
+                deleted_at: Timestamp::now(),
+                hours: Vec::new(),
+                created_before: None,
+            },
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "the blob store is unavailable"))?;
+    Ok(())
+}
+
 /// Why a pass failed.
 type PassError = Box<dyn std::error::Error + Send + Sync>;
 
