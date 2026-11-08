@@ -352,6 +352,11 @@ export function DatasetPage() {
           </Button>
         </div>
       ) : null}
+      {dataset.isError ? (
+        <div className="pt-2">
+          <StaleNote error={dataset.error} onRetry={() => dataset.refetch()} />
+        </div>
+      ) : null}
       {examples.isError && hasRows ? (
         <div className="pt-2">
           <StaleNote

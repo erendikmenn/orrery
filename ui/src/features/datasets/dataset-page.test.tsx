@@ -299,6 +299,29 @@ describe("the states of the examples", () => {
     expect(screen.getByRole("row", { name: /question/ })).toBeTruthy();
   });
 
+  it("keeps the dataset of a failed refresh on screen, says so, and can read it again", async () => {
+    let failing = false;
+    const { queryClient } = renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "GET /datasets/{dataset_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broken") : dataset(),
+      }),
+    );
+
+    await reading(/Reading version 3/);
+    await screen.findByRole("heading", { name: "golden answers" });
+    failing = true;
+    await act(() => queryClient.refetchQueries({ queryKey: [WORKSPACE_ID, "dataset"] }));
+
+    expect(await screen.findByText(/may be out of date/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "golden answers" })).toBeTruthy();
+
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/may be out of date/)).toBeNull());
+  });
+
   it("names a dataset that is not in this workspace", async () => {
     renderApp(
       DATASET,
