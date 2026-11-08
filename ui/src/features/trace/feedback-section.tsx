@@ -10,7 +10,7 @@ import { MISSING } from "../../design/format.ts";
 import { StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { feedbackKey, useFeedbackConfigs, useTraceFeedback } from "./use-trace.ts";
-import { Refusal, Sending } from "./write-state.tsx";
+import { Refusal, Sending, useFirstFieldFocus } from "./write-state.tsx";
 
 type Feedback = components["schemas"]["Feedback"];
 type FeedbackConfig = components["schemas"]["FeedbackConfig"];
@@ -138,6 +138,7 @@ function FeedbackForm({
   const [entryId] = useState(newEntryId);
   const keysId = useId();
   const submitButton = useRef<HTMLButtonElement>(null);
+  const form = useFirstFieldFocus();
 
   const create = useMutation({
     mutationFn: (body: FeedbackBody) => inWorkspace(workspaceId).post("/feedback", { body }),
@@ -169,6 +170,7 @@ function FeedbackForm({
 
   return (
     <form
+      ref={form}
       onSubmit={(event) => {
         event.preventDefault();
         if (!create.isPending) {
@@ -263,6 +265,7 @@ function EditForm({
   const [comment, setComment] = useState(entry.comment ?? "");
   const config = configs.find((item) => item.feedback_key === entry.key);
   const submitButton = useRef<HTMLButtonElement>(null);
+  const form = useFirstFieldFocus();
 
   const update = useMutation({
     mutationFn: (body: FeedbackUpdate) =>
@@ -292,6 +295,7 @@ function EditForm({
 
   return (
     <form
+      ref={form}
       onSubmit={(event) => {
         event.preventDefault();
         if (!update.isPending) {

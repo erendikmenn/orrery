@@ -443,6 +443,19 @@ describe("feedback on a step", () => {
     expect(within(aside).getByText("correctness")).toBeTruthy();
   });
 
+  it("takes the keyboard into a form that opens in place of its button", async () => {
+    renderApp(TRACE, routes());
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Add feedback" }));
+    expect(document.activeElement).toBe(within(aside).getByLabelText(/^Key/));
+    fireEvent.click(within(aside).getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
+    expect(document.activeElement).toBe(within(aside).getByLabelText(/^Score/));
+  });
+
   it("hands the keyboard to Add feedback when the form goes away", async () => {
     renderApp(TRACE, routes({ "POST /feedback": () => entry() }));
     const aside = await panel();

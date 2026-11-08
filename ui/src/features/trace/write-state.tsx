@@ -1,6 +1,17 @@
+import { useEffect, useRef } from "react";
+
 import { describeError } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
 import { MonoValue } from "../../design/values.tsx";
+
+/** A form opened by a button that goes away: the keyboard moves on to its first field. */
+export function useFirstFieldFocus() {
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    form.current?.querySelector<HTMLElement>("input, select")?.focus();
+  }, []);
+  return form;
+}
 
 /** Says a write is on its way. Always there: a live region only speaks when its text changes. */
 export function Sending({ pending }: { pending: boolean }) {
