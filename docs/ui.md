@@ -16,6 +16,7 @@ screen is still to come exists, and says so.
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
 | Datasets ([section 7.9](#79-datasets)): datasets, examples, versions, tags, import, the example editor | Built |
+| Evaluators ([section 7.10](#710-evaluators)): the list, the judge and code form, saving as a revision, reading earlier revisions, the rules of an evaluator, delete, and the test action | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -555,7 +556,11 @@ runs view, a filter the server refuses, the theme choice across a reload with th
 loaded from this origin, phone width with Menu and no sideways scroll, sign-in with a
 good and a bad key, a key refused later, and the datasets screens: a dataset made
 through the UI, examples added and edited with their digits kept, versions and tags, an
-older version read-only, and phone width by keyboard in both themes. It also reads the headers, the caching
+older version read-only, and phone width by keyboard in both themes, and the evaluator
+screens: a code evaluator made through the form with refused definitions and a taken
+name marked where they were typed, saved as a revision with the earlier one read-only,
+tested on a real run by the worker that process supervises, and deleted; and phone width
+by keyboard in both themes. It also reads the headers, the caching
 and the font and licence files from the binary. Every page fails on a request to
 another origin, a content security policy report or a script error. Screenshots of
 both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
@@ -988,7 +993,11 @@ link that reads it, with Remove beside it, in a list above the table, which also
   the template grammar.
 - **Test** picks a run and calls `testEvaluator` with `wait_seconds: 30`. A 200 shows
   `result.feedback`. A 202 polls `getJob`. A judge's test is a real, charged model
-  call, and the button says so. Nothing is stored as feedback.
+  call, and the button says so. Nothing is stored as feedback. The picker lists root
+  runs of a tracing project (Every run also lists the ones inside a trace), by project,
+  range and search. The evaluator's page tests the stored definition by `evaluator_id`,
+  and is offered only on the current revision, since that is the one it runs. The form
+  tests what is typed, before it is saved, with `evaluator`.
 - Delete states that the evaluator's rules are deleted too.
 
 **States.**
