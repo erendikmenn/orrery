@@ -6,13 +6,13 @@
 //! removed from its archived bytes, and at the same pass the bytes of
 //! tombstoned traces whatever their age, through the hours their tombstones
 //! list. A rewritten segment replaces the old one in one put; a record that
-//! fails the gate stays as it was and is counted in
-//! `orrery_archive_scrub_failed_total`.
+//! fails the gate, or a segment that cannot be read, stays as it was, is
+//! counted in `orrery_archive_scrub_failed_total` and is visited again on
+//! every pass until one finishes its hour.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-use anyhow::Context as _;
 use orrery_blob::{ArchiveRecord, BlobStore, TombstoneKind};
 use orrery_core::ids::{WorkspaceId, WorkspaceScope};
 use orrery_core::metrics::metrics;
@@ -34,10 +34,13 @@ pub struct ScrubReport {
     pub rewritten: usize,
     /// Records removed whole.
     pub removed: usize,
-    /// Records that failed the gate and stayed.
+    /// Records that failed the gate and stayed, and segments that could
+    /// not be read or replaced.
     pub failed: usize,
     /// Segments visited.
     pub segments: usize,
+    /// Workspaces the pass could not process.
+    pub workspaces_failed: usize,
 }
 
 /// The unix hour a segment key names, `archive/v1/{ws}/{y}/{m}/{d}/{h}/...`.
@@ -55,7 +58,9 @@ fn keys_are_due(record: &ArchiveRecord, cutoff: Timestamp) -> bool {
         && record.envelope.received_at <= cutoff
 }
 
-/// Processes one segment: replaces it when anything changed.
+/// Processes one segment: replaces it when anything changed. A segment
+/// that cannot be read or replaced is counted, never fatal: one bad object
+/// stops nothing else.
 async fn scrub_segment(
     blob: &BlobStore,
     scrubber: &Scrubber,
@@ -63,11 +68,16 @@ async fn scrub_segment(
     cutoff: Timestamp,
     tombstoned: &Tombstoned,
     report: &mut ScrubReport,
-) -> anyhow::Result<()> {
-    let records = blob
-        .read_archive_segment(key)
-        .await
-        .with_context(|| format!("cannot read the segment {key}"))?;
+) {
+    let records = match blob.read_archive_segment(key).await {
+        Ok(records) => records,
+        Err(err) => {
+            report.failed += 1;
+            metrics().archive_scrub_failed.inc();
+            tracing::warn!(error = %err, segment = key, "an archive segment could not be read");
+            return;
+        }
+    };
     report.segments += 1;
     let mut kept = Vec::with_capacity(records.len());
     let mut changed = false;
@@ -95,12 +105,11 @@ async fn scrub_segment(
             }
         }
     }
-    if changed {
-        blob.replace_archive_segment(key, &kept)
-            .await
-            .with_context(|| format!("cannot replace the segment {key}"))?;
+    if changed && let Err(err) = blob.replace_archive_segment(key, &kept).await {
+        report.failed += 1;
+        metrics().archive_scrub_failed.inc();
+        tracing::warn!(error = %err, segment = key, "an archive segment could not be replaced");
     }
-    Ok(())
 }
 
 /// The scrub of one record, whatever its protocol.
@@ -149,6 +158,7 @@ pub(crate) async fn scrub_workspace(
         }
     }
     let cursor = progress.cursor(&scope).await?.unwrap_or(i64::MIN);
+    let retries: BTreeSet<i64> = progress.retry_hours(&scope).await?.into_iter().collect();
     let cutoff_hour = cutoff.as_micros().div_euclid(HOUR_MICROS);
     let mut by_hour: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     for key in blob.list_archive_segments(workspace).await? {
@@ -156,14 +166,26 @@ pub(crate) async fn scrub_workspace(
             by_hour.entry(hour).or_default().push(key);
         }
     }
+    for hour in retries.iter().filter(|hour| !by_hour.contains_key(hour)) {
+        progress.clear_retry(&scope, *hour).await?;
+    }
     for (hour, keys) in by_hour {
         // A whole hour is due once it has ended before the cutoff.
         let due_by_age = hour > cursor && hour < cutoff_hour;
-        if !due_by_age && !tombstone_hours.contains(&hour) {
+        let due_again = retries.contains(&hour);
+        if !due_by_age && !tombstone_hours.contains(&hour) && !due_again {
             continue;
         }
+        let failed_before = report.failed;
         for key in keys {
-            scrub_segment(blob, scrubber, &key, cutoff, &tombstoned, report).await?;
+            scrub_segment(blob, scrubber, &key, cutoff, &tombstoned, report).await;
+        }
+        // The cursor moves on; an hour with a failure is visited again on
+        // every pass until one finishes it.
+        if report.failed > failed_before {
+            progress.mark_retry(&scope, hour).await?;
+        } else if due_again {
+            progress.clear_retry(&scope, hour).await?;
         }
         if due_by_age {
             progress.advance_cursor(&scope, hour).await?;
@@ -186,10 +208,26 @@ pub async fn scrub_archive(
     let cutoff = Timestamp::now().saturating_add_micros(-micros);
     let mut report = ScrubReport::default();
     for workspace in blob.list_archive_workspaces().await? {
-        if meta.workspaces().find(workspace).await?.is_none() {
-            continue;
+        if let Err(err) = scrub_one(meta, blob, &scrubber, workspace, cutoff, &mut report).await {
+            report.workspaces_failed += 1;
+            metrics().archive_scrub_failed.inc();
+            tracing::warn!(error = %err, %workspace, "the archive scrub of a workspace failed");
         }
-        scrub_workspace(meta, blob, &scrubber, workspace, cutoff, &mut report).await?;
     }
     Ok(report)
+}
+
+/// Scrubs `workspace` unless it no longer exists.
+async fn scrub_one(
+    meta: &MetaStore,
+    blob: &BlobStore,
+    scrubber: &Scrubber,
+    workspace: WorkspaceId,
+    cutoff: Timestamp,
+    report: &mut ScrubReport,
+) -> anyhow::Result<()> {
+    if meta.workspaces().find(workspace).await?.is_none() {
+        return Ok(());
+    }
+    scrub_workspace(meta, blob, scrubber, workspace, cutoff, report).await
 }

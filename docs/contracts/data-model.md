@@ -445,9 +445,11 @@ and unknown fields survive; a scrubbed body is stored decoded, with
 `content_encoding` left out, `scrubbed: true` once its redacted values are
 gone, and the removed positions in `scrubbed_ops` (replay skips them). Single-operation records of a covered run
 and `orrery-feedback` records of a covered trace are removed. A segment is replaced, by one put, only after both versions were decoded
-and compared. A record that fails the comparison stays as it was and is counted
-in `orrery_archive_scrub_failed_total`; the bound does not hold for it until
-that is resolved. Copies in bucket versions, object lock or backups are outside
+and compared. A record that fails the comparison stays as it was, and a segment
+that cannot be read stays too; each is counted in
+`orrery_archive_scrub_failed_total`, and its hour is visited again on every pass
+until a pass finishes it, so the bound does not hold for it until then. One
+such failure stops neither the pass nor another workspace. Copies in bucket versions, object lock or backups are outside
 orrery.
 
 **Archive.** A record keeps its request as received until the scrub, redacted

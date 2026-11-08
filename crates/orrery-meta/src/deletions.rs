@@ -321,6 +321,39 @@ impl<'a> ArchiveScrub<'a> {
         Ok(())
     }
 
+    /// The hours a pass could not finish, visited again until one does.
+    pub async fn retry_hours(&self, scope: &WorkspaceScope) -> Result<Vec<i64>, MetaError> {
+        let rows: Vec<(i64,)> =
+            sqlx::query_as("SELECT hour FROM archive_scrub_retries WHERE workspace_id = $1")
+                .bind(scope.workspace_id().as_uuid())
+                .fetch_all(self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(hour,)| hour).collect())
+    }
+
+    /// Records that a pass could not finish `hour`.
+    pub async fn mark_retry(&self, scope: &WorkspaceScope, hour: i64) -> Result<(), MetaError> {
+        sqlx::query(
+            "INSERT INTO archive_scrub_retries (workspace_id, hour) VALUES ($1, $2) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .bind(hour)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records that `hour` is finished.
+    pub async fn clear_retry(&self, scope: &WorkspaceScope, hour: i64) -> Result<(), MetaError> {
+        sqlx::query("DELETE FROM archive_scrub_retries WHERE workspace_id = $1 AND hour = $2")
+            .bind(scope.workspace_id().as_uuid())
+            .bind(hour)
+            .execute(self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// The tombstones whose hours were processed.
     pub async fn done_tombstones(&self, scope: &WorkspaceScope) -> Result<Vec<String>, MetaError> {
         let rows: Vec<(String,)> = sqlx::query_as(

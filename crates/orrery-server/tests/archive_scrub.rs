@@ -288,6 +288,96 @@ async fn a_tombstone_rewrite_inside_the_delay_still_scrubs_the_key_later() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_bad_segment_is_retried_and_stops_no_other_workspace() {
+    let s = stack().await;
+    let at = Timestamp::now().saturating_add_micros(-1_000_000);
+    s.send(vec![span(
+        trace_id(),
+        span_id(),
+        None,
+        "x",
+        at,
+        Some(at),
+        attributes(&[("user.email", json!(CANARY))]),
+    )])
+    .await;
+    s.archive.shutdown().await;
+    s.age_archive(10).await;
+    let records = s.records().await;
+    let aged_at = records[0].envelope.received_at;
+
+    // A second workspace holding the same record; the corrupt segment goes
+    // to whichever of the two the pass lists first, so a pass that stopped
+    // there would skip the other.
+    let org = s.pg.meta.organizations().create("o2").await.unwrap();
+    let other = s.pg.meta.workspaces().create(org.id, "w2").await.unwrap();
+    let mine = s.scope.workspace_id();
+    #[allow(clippy::disallowed_methods)]
+    let other_scope = other.scope();
+    let theirs = other_scope.workspace_id();
+    let mut copied = records.clone();
+    for record in &mut copied {
+        record.envelope.workspace_id = theirs;
+    }
+    let copy_key =
+        orrery_blob::keys::archive_segment_key(theirs, aged_at, "scrub-test", uuid::Uuid::now_v7());
+    s.blob
+        .replace_archive_segment(&copy_key, &copied)
+        .await
+        .unwrap();
+    let first = mine.min(theirs);
+    let corrupt_key =
+        orrery_blob::keys::archive_segment_key(first, aged_at, "scrub-test", uuid::Uuid::now_v7());
+    let corrupt_path = s.dir.path().join(&corrupt_key);
+    std::fs::create_dir_all(corrupt_path.parent().unwrap()).unwrap();
+    std::fs::write(&corrupt_path, b"not a zstd stream").unwrap();
+
+    let delay = Duration::from_secs(7 * 86400);
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(report.workspaces_failed, 0, "{report:?}");
+    let second = mine.max(theirs);
+    let second_segments = s.blob.list_archive_segments(second).await.unwrap();
+    for key in &second_segments {
+        for record in s.blob.read_archive_segment(key).await.unwrap() {
+            assert!(
+                !in_bytes(&record.body, CANARY),
+                "the other workspace was skipped"
+            );
+        }
+    }
+    let retries = |pool: sqlx::PgPool, ws: orrery_core::ids::WorkspaceId| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM archive_scrub_retries WHERE workspace_id = $1",
+        )
+        .bind(ws.as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(retries(s.pg.meta.pool().clone(), first).await, 1);
+
+    // Repaired, the next pass visits the hour again, finishes it and
+    // forgets it, even though the cursor passed it.
+    let mut back = copied[..1].to_vec();
+    back[0].envelope.workspace_id = first;
+    s.blob
+        .replace_archive_segment(&corrupt_key, &back)
+        .await
+        .unwrap();
+    let again = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    assert_eq!(again.failed, 0, "{again:?}");
+    let body = s.blob.read_archive_segment(&corrupt_key).await.unwrap();
+    assert!(
+        !in_bytes(&body[0].body, CANARY),
+        "the retried hour was scrubbed"
+    );
+    assert_eq!(retries(s.pg.meta.pool().clone(), first).await, 0);
+    s.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn tombstoned_spans_leave_the_archive_and_covered_records_go() {
     let s = stack().await;
     // Inside the delay on purpose: a tombstone does not wait for it.
