@@ -184,6 +184,11 @@ function useRunChoices(
     getNextPageParam: (last) =>
       last.next_cursor === null ? undefined : { cursor: last.next_cursor, window: last.window },
     enabled: projectId !== undefined,
+    // The rows stay while a filter changes. Another project's rows are not this project's.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[0] === workspaceId && previousQuery.queryKey[2] === projectId
+        ? previous
+        : undefined,
   });
   const rows = useMemo(() => {
     const seen = new Set<string>();
@@ -312,7 +317,7 @@ function RunPicker({
               </label>
             ))}
           </div>
-          {query.hasNextPage ? (
+          {query.hasNextPage && !query.isPlaceholderData ? (
             <div>
               <Button
                 aria-disabled={query.isFetchingNextPage}
@@ -326,7 +331,7 @@ function RunPicker({
         </>
       ) : query.isError ? (
         <StateView kind="error" error={query.error} onRetry={() => void query.refetch()} />
-      ) : query.isPending ? (
+      ) : query.isPending || query.isPlaceholderData ? (
         projectId === undefined && !current.isPending ? (
           current.isError ? null : (
             <StateView kind="empty" title="This workspace has no project to pick a run from" />

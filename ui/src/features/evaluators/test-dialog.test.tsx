@@ -349,6 +349,75 @@ describe("the test action", () => {
     expect(await within(dialog).findByRole("radio", { name: /answer/ })).toBeTruthy();
   });
 
+  it("keeps the rows on screen while a filter changes, and says when it has an answer", async () => {
+    let held = false;
+    let answer: (reply: { items: never[]; next_cursor: null }) => void = () => {};
+    renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": () =>
+          held
+            ? new Promise((resolve) => {
+                answer = resolve;
+              })
+            : { items: [aRun], next_cursor: null },
+      }),
+    );
+    const dialog = await openTest();
+    await within(dialog).findByRole("radio", { name: /answer/ });
+
+    held = true;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Every run" }));
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Every run" }).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    expect(within(dialog).getByRole("radio", { name: /answer/ })).toBeTruthy();
+    expect(within(dialog).queryByText("Loading ...")).toBeNull();
+
+    answer({ items: [], next_cursor: null });
+    expect(await within(dialog).findByText("No run matches")).toBeTruthy();
+    expect(within(dialog).queryByRole("radio")).toBeNull();
+  });
+
+  it("waits for the answer before saying again that nothing matches", async () => {
+    let held = false;
+    renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": () => (held ? new Promise(() => {}) : { items: [], next_cursor: null }),
+      }),
+    );
+    const dialog = await openTest();
+    await within(dialog).findByText("No run matches");
+
+    held = true;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Every run" }));
+    expect(await within(dialog).findByText("Loading ...")).toBeTruthy();
+    expect(within(dialog).queryByText("No run matches")).toBeNull();
+  });
+
+  it("drops the rows of another project at once, while the next project is read", async () => {
+    const other = project("00000000-0000-4000-8000-0000000000f9", "other");
+    let held = false;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /projects": () => ({ items: [project(), other], next_cursor: null }),
+        "POST /runs/query": () =>
+          held ? new Promise(() => {}) : { items: [aRun], next_cursor: null },
+      }),
+    );
+    const dialog = await openTest();
+    await within(dialog).findByRole("radio", { name: /answer/ });
+
+    held = true;
+    fireEvent.change(within(dialog).getByLabelText("Project"), { target: { value: other.id } });
+    expect(await within(dialog).findByText("Loading ...")).toBeTruthy();
+    expect(within(dialog).queryByRole("radio")).toBeNull();
+  });
+
   it("from the form, tests the definition as typed and stores nothing", async () => {
     const { api } = renderApp(
       NEW_PAGE,
