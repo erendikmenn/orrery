@@ -1,4 +1,8 @@
-"""A worktree's allocated range (orrery-wN owns 40000 + 1000 N) overrides generic campaign ports."""
+"""A worktree's allocated range (orrery-wN owns 40000 + 1000 N) overrides generic campaign ports.
+
+Lanes moved below Linux's ephemeral ports (32768-60999) own the range in
+``MOVED_LANES`` instead: orrery-w8, the real-traffic lane, owns 25000-25999.
+"""
 
 from __future__ import annotations
 
@@ -19,6 +23,9 @@ PORTS = (
     "ORRERY_E2E_AUTH_GRPC_PORT",
 )
 
+# Lane number -> first port of its range, for lanes outside 40000 + 1000 N.
+MOVED_LANES = {8: 25000}
+
 
 def validate(env: Mapping[str, str]) -> None:
     project = re.fullmatch(
@@ -28,7 +35,11 @@ def validate(env: Mapping[str, str]) -> None:
         raise ValueError(
             "security requires its own orrery-wN or orrery-campaign-security-N project"
         )
-    base = 40000 + 1000 * int(project[1]) if project[1] else 44000
+    if project[1]:
+        lane = int(project[1])
+        base = MOVED_LANES.get(lane, 40000 + 1000 * lane)
+    else:
+        base = 44000
     ports = [int(env[name]) for name in PORTS]
     ports.append(int(env.get("ORRERY_SECURITY_ZAP_PORT", str(base + 487))))
     ports += [int(env[name]) + 10 for name in PORTS[4:]]  # crash-isolated depth fixture
