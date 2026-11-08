@@ -590,3 +590,184 @@ test("a key refused later returns to sign-in, and back to the same page", { skip
   assert.equal(new URL(page.url()).pathname, before);
   await closePage(page);
 });
+
+const noSidewaysScroll = (page) =>
+  page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+const examples = (page) => page.getByRole("table", { name: "Examples" });
+const reading = (page) => page.locator("main output").first();
+
+async function readingSays(page, text) {
+  await until(async () => (await reading(page).textContent())?.includes(text), `reading: ${text}`);
+}
+
+test(
+  "a dataset takes examples as typed, each write is a version, an older one is read-only",
+  { skip },
+  async () => {
+    const page = await openPage(endpoint);
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const name = `golden-${suffix}`;
+
+    await page.goto(`${endpoint}/w/${first.id}/datasets`);
+    await page.getByRole("button", { name: "Create dataset" }).first().click();
+    const create = page.getByRole("dialog", { name: "Create dataset" });
+    await create.getByLabel("Name").fill(name);
+    await create.getByRole("button", { name: "Create dataset" }).click();
+    await page.getByText("No examples yet").waitFor();
+
+    // A taken name is refused where it was typed.
+    await page.goto(`${endpoint}/w/${first.id}/datasets`);
+    await page.getByRole("link", { name, exact: true }).waitFor();
+    await page.getByRole("button", { name: "Create dataset" }).first().click();
+    const again = page.getByRole("dialog", { name: "Create dataset" });
+    await again.getByLabel("Name").fill(name);
+    await again.getByRole("button", { name: "Create dataset" }).click();
+    await again.getByText("a dataset of the workspace has this name").waitFor();
+    await again.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("link", { name, exact: true }).click();
+
+    await page.getByRole("button", { name: "Add examples" }).first().click();
+    const add = page.getByRole("dialog", { name: "Add examples" });
+    await add
+      .getByLabel("Examples", { exact: true })
+      .fill(
+        [
+          '{"inputs":{"id":12345678901234567890},"outputs":{"total":1.10},"splits":["hard"]}',
+          '{"inputs":{"question":"two"},"splits":["base"]}',
+          '{"inputs":{"question":"three"}}',
+        ].join("\n"),
+      );
+    await add.getByText("This adds 3 examples and makes 1 new version.").waitFor();
+    await add.getByRole("button", { name: "Add examples" }).click();
+    await readingSays(page, "version 1");
+    await examples(page).getByRole("row").filter({ hasText: "12345678901234567890" }).waitFor();
+    assert.ok(await noSidewaysScroll(page), "no sideways scroll at 1360 px");
+
+    // A split filter reads only its examples.
+    await page.getByRole("button", { name: "hard", exact: true }).click();
+    await until(
+      async () => (await examples(page).getByRole("row").count()) === 2,
+      "the split leaves the one example and the head",
+    );
+    await page.getByRole("button", { name: "hard", exact: true }).click();
+
+    // The example keeps its digits, and an edit makes a new version.
+    await examples(page).getByRole("row").filter({ hasText: "12345678901234567890" }).getByRole("link").click();
+    await page.getByRole("region", { name: "Inputs", exact: true }).getByText("12345678901234567890").waitFor();
+    await page.getByRole("region", { name: "Outputs", exact: true }).getByText("1.10").waitFor();
+    await page.getByRole("button", { name: "Edit example" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit example" });
+    assert.match(await edit.getByLabel("Inputs").inputValue(), /12345678901234567890/);
+    await edit.getByLabel("Metadata").fill('{"edited": true}');
+    await edit.getByRole("button", { name: "Save as new version" }).click();
+    await page.getByText("Saved as version 2.").waitFor();
+
+    // Versions: the older one is read-only, and a tag names it.
+    await page.getByRole("link", { name: "Back to the dataset" }).click();
+    await readingSays(page, "version 2");
+    await page.getByRole("button", { name: "Versions", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Versions" });
+    await panel.getByLabel("Tag", { exact: true }).fill("baseline");
+    await panel.getByLabel("Version", { exact: true }).fill("1");
+    await panel.getByRole("button", { name: "Add tag" }).click();
+    await panel.getByRole("row", { name: /Version 1/ }).getByText("baseline").waitFor();
+
+    await panel.getByLabel("Tag", { exact: true }).fill("latest");
+    await panel.getByRole("button", { name: "Add tag" }).click();
+    await panel.getByText(/reserved/).waitFor();
+
+    await panel.getByRole("row", { name: /Version 1/ }).getByRole("link").click();
+    await readingSays(page, "an older version, read-only");
+    assert.equal(await page.getByRole("button", { name: "Add examples" }).count(), 0);
+    await page.getByRole("link", { name: "Read the latest (version 2)" }).click();
+    await readingSays(page, "the latest");
+
+    await page.goto(`${endpoint}/w/${first.id}/datasets`);
+    await page.getByRole("link", { name, exact: true }).click();
+    const datasetUrl = page.url().split("?")[0];
+    await page.goto(`${datasetUrl}?tag=baseline`);
+    await readingSays(page, "tag baseline");
+    await page.goto(`${datasetUrl}?tag=gone`);
+    await page.getByText("Not found in this workspace").waitFor();
+    await page.getByRole("link", { name: /Read the latest/ }).click();
+    await readingSays(page, "the latest");
+
+    // A delete makes a version, and the dataset can go.
+    await examples(page).getByRole("row").filter({ hasText: "three" }).getByRole("link").click();
+    await page.getByRole("button", { name: "Delete example" }).click();
+    await page.getByRole("dialog", { name: "Delete example" }).getByRole("button", { name: "Delete example" }).click();
+    await readingSays(page, "version 3");
+    assert.equal(await examples(page).getByRole("row").filter({ hasText: "three" }).count(), 0);
+
+    await page.getByRole("button", { name: "Details", exact: true }).click();
+    await page.getByRole("button", { name: "Delete dataset" }).click();
+    await page.getByRole("dialog", { name: "Delete dataset" }).getByRole("button", { name: "Delete dataset" }).click();
+    await page.getByRole("heading", { name: "Datasets", exact: true }).waitFor();
+    assert.equal(await page.getByRole("link", { name, exact: true }).count(), 0);
+
+    await closePage(page);
+  },
+);
+
+test("the datasets screens hold at phone width, by keyboard, in both themes", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const created = await fetch(`${endpoint}/api/v1/datasets`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-workspace-id": first.id },
+    body: JSON.stringify({ name: `phone-${suffix}`, description: "x".repeat(300) }),
+  });
+  assert.equal(created.status, 201);
+  const dataset = await created.json();
+  const written = await fetch(`${endpoint}/api/v1/datasets/${dataset.id}/examples`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-workspace-id": first.id },
+    body: JSON.stringify({
+      examples: [{ inputs: { text: "y".repeat(2000) }, outputs: { a: 1 }, splits: ["base"] }],
+    }),
+  });
+  assert.equal(written.status, 201);
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 780 }, colorScheme });
+    await page.goto(`${endpoint}/w/${first.id}/datasets/${dataset.id}`);
+    await examples(page).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the dataset`);
+    await shot(page, `datasets-${theme}-360`);
+
+    // The dialog fits the phone and is worked by keyboard: the focus ring shows.
+    await page.getByRole("button", { name: "Add examples" }).first().focus();
+    await page.keyboard.press("Enter");
+    const add = page.getByRole("dialog", { name: "Add examples" });
+    await add.waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll with the dialog open`);
+    await page.keyboard.press("Tab");
+    const ring = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+    assert.equal(ring, "solid", `${theme}: the focus ring shows`);
+    await shot(page, `datasets-add-${theme}-360`);
+    await page.keyboard.press("Escape");
+    await until(() => page.evaluate(() => !document.querySelector("dialog[open]")), "the dialog closes");
+
+    await page.getByRole("button", { name: "Versions", exact: true }).click();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on versions`);
+
+    await examples(page).getByRole("row").nth(1).getByRole("link").click();
+    await page.getByRole("region", { name: "Inputs", exact: true }).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on an example`);
+    await shot(page, `example-${theme}-360`);
+    await page.getByRole("button", { name: "Edit example" }).click();
+    await page.getByRole("dialog", { name: "Edit example" }).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the edit form`);
+    await closePage(page);
+  }
+
+  const page = await openPage(endpoint, { viewport: { width: 1360, height: 860 }, colorScheme: "dark" });
+  await page.goto(`${endpoint}/w/${first.id}/datasets`);
+  await page.getByRole("table", { name: "Datasets" }).waitFor();
+  await shot(page, "datasets-night-1360");
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "night");
+  await closePage(page);
+});

@@ -550,7 +550,9 @@ switch, real rows with their status words and values, search, a status filter an
 Errors only, a server-side sort both ways, the second page on scroll and Refresh, the
 runs view, a filter the server refuses, the theme choice across a reload with the fonts
 loaded from this origin, phone width with Menu and no sideways scroll, sign-in with a
-good and a bad key, and a key refused later. It also reads the headers, the caching
+good and a bad key, a key refused later, and the datasets screens: a dataset made
+through the UI, examples added and edited with their digits kept, versions and tags, an
+older version read-only, and phone width by keyboard in both themes. It also reads the headers, the caching
 and the font and licence files from the binary. Every page fails on a request to
 another origin, a content security policy report or a script error. Screenshots of
 both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
