@@ -371,3 +371,67 @@ impl JobQueue {
         Ok(deleted.rows_affected() == 1)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(outcome: CompactionOutcome, compacted: u64, backlog: Option<u64>) -> CompactionReport {
+        CompactionReport {
+            compacted,
+            backlog,
+            ..CompactionReport::new(outcome)
+        }
+    }
+
+    // The only test of this binary that records compactor runs, so the
+    // process-wide metrics change only here.
+    #[test]
+    fn a_run_reports_its_outcome_and_only_an_ok_run_reports_success() {
+        let m = metrics();
+        let runs = |outcome: CompactionOutcome| {
+            m.queue_compaction_runs
+                .get_or_create(&OutcomeLabels {
+                    outcome: outcome.as_str(),
+                })
+                .get()
+        };
+        let compacted = m.queue_jobs_compacted.get();
+        m.queue_compaction_last_success.set(0);
+
+        // A failed, partial or held run counts by its outcome and sets the
+        // backlog, but is never a success.
+        let failed = CompactionReport {
+            backlog: Some(7),
+            ..CompactionReport::failed(QueueError::Corrupt("test"))
+        };
+        for (report, backlog) in [
+            (failed, 7),
+            (run(CompactionOutcome::Error, 3, Some(6)), 6),
+            (run(CompactionOutcome::Partial, 5, Some(4)), 4),
+            (run(CompactionOutcome::Held, 0, Some(9)), 9),
+        ] {
+            let before = runs(report.outcome);
+            report.record();
+            assert_eq!(runs(report.outcome), before + 1, "{:?}", report.outcome);
+            assert_eq!(m.queue_compaction_backlog.get(), backlog);
+            assert_eq!(m.queue_compaction_last_success.get(), 0);
+        }
+        assert_eq!(m.queue_jobs_compacted.get(), compacted + 8);
+        // A backlog that could not be sampled leaves the gauge as it was.
+        run(CompactionOutcome::Error, 0, None).record();
+        assert_eq!(m.queue_compaction_backlog.get(), 9);
+
+        let started = Timestamp::now().as_micros().div_euclid(1_000_000);
+        let before = runs(CompactionOutcome::Ok);
+        run(CompactionOutcome::Ok, 2, Some(0)).record();
+        assert_eq!(runs(CompactionOutcome::Ok), before + 1);
+        assert_eq!(m.queue_jobs_compacted.get(), compacted + 10);
+        assert_eq!(m.queue_compaction_backlog.get(), 0);
+        let success = m.queue_compaction_last_success.get();
+        assert!(
+            (started..=started + 60).contains(&success),
+            "{success} {started}"
+        );
+    }
+}

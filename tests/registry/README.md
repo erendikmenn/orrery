@@ -184,9 +184,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,476** runner-discovered cases in
-the root test suites: 1,184 Rust, 3,274 pytest (including 2,461 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,737 tests
+[existing-tests/](existing-tests/) records **4,477** runner-discovered cases in
+the root test suites: 1,185 Rust, 3,274 pytest (including 2,461 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,738 tests
 and retains 739 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
@@ -232,8 +232,10 @@ QUE-026 now states ADR 0033's contract and its two load gates (S-06 at 1-day
 retention and a seeded 30M-job horizon), with the default's flip gated; amendments
 restate BHV-0777, BHV-0855 (H-04) and VOL-0024 (S-06) for D23 without changing
 their signatures.
-The review of D23 adds one case mapped to QUE-026: a job that can never be
-compacted no longer holds back the jobs ordered after it.
+The review of D23 adds two cases mapped to QUE-026: a job that can never be
+compacted no longer holds back the jobs ordered after it, and each run's
+metrics, where only an `ok` run reports success. The worker loop's case also
+checks that a process without the compactor lock reports a backlog of 0.
 RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
 `python/security`, and eight criteria with their rows, BHV-1353 to
 1360, plus BHV-1361, a negative row under EVL-016; THR-001 and BHV-1041 now name

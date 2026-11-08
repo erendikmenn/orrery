@@ -555,12 +555,16 @@ mod tests {
         assert!(queue.get(&scope, first).await.unwrap().is_some());
 
         // While another process holds the compactor lock, this one does
-        // not run.
+        // not run, and reports a backlog of 0 (other tests of this binary
+        // may write the gauge meanwhile, but only the 0 of their empty
+        // backlogs).
         let other = LeaderLock::try_acquire(db.meta.pool(), JOB_COMPACTOR_LOCK)
             .await
             .unwrap()
             .unwrap();
+        metrics().queue_compaction_backlog.set(123_456);
         assert!(compact(&queue, &db.meta, &config).await.is_none());
+        assert_eq!(metrics().queue_compaction_backlog.get(), 0);
         assert!(queue.get(&scope, first).await.unwrap().is_some());
         other.release().await;
 
