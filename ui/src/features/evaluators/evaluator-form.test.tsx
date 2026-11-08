@@ -172,6 +172,28 @@ describe("the new evaluator form", () => {
     expect(screen.getByText(/req-test/)).toBeTruthy();
   });
 
+  it("marks the keys field for a refusal of one key, and only there", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "POST /evaluators": () =>
+          new ApiFailure(400, "invalid_request", "feedback_keys[1]: repeated", {
+            details: { field: "feedback_keys[1]" },
+          }),
+      }),
+    );
+    await form();
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "code" } });
+    type("Name", "c");
+    type("Source", "def evaluate(run, example):\n    return {}\n");
+    type("Feedback keys", "a, a");
+    submit();
+
+    await screen.findByText("feedback_keys[1]: repeated");
+    expect(screen.getByLabelText("Feedback keys").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
   it("marks the output schema for a refusal inside it", async () => {
     renderApp(
       PAGE,

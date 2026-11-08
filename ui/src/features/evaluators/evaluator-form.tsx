@@ -48,6 +48,7 @@ const MARKED: Record<DraftKind, readonly string[]> = {
 };
 
 const ROW_FIELD = /^config\.messages\[\d+\]\.content$/;
+const KEY_FIELD = /^feedback_keys\[\d+\]$/;
 
 /** Whether the refusal has a control of its own in this form. */
 function markedField(error: unknown, kind: DraftKind): string | null {
@@ -57,7 +58,8 @@ function markedField(error: unknown, kind: DraftKind): string | null {
   const { field } = error;
   if (
     MARKED[kind].includes(field) ||
-    (kind === "llm_judge" && (ROW_FIELD.test(field) || underSchema(field)))
+    (kind === "llm_judge" && (ROW_FIELD.test(field) || underSchema(field))) ||
+    (kind === "code" && KEY_FIELD.test(field))
   ) {
     return field;
   }
@@ -333,6 +335,13 @@ function JudgeFields({
   );
 }
 
+/** A refusal of the whole list, or of one key of it: the list is one field here. */
+function keysError(error: unknown): string | null {
+  return error instanceof ApiError && error.field !== null && KEY_FIELD.test(error.field)
+    ? error.message
+    : fieldError(error, "feedback_keys");
+}
+
 function CodeFields({
   code,
   onChange,
@@ -393,7 +402,7 @@ function CodeFields({
         autoComplete="off"
         spellCheck={false}
         value={code.feedback_keys}
-        error={fieldError(error, "feedback_keys")}
+        error={keysError(error)}
         onChange={(event) => set("feedback_keys", event.target.value)}
       />
       <p className="text-muted">Comma separated. The keys the code may return, 1 to 20.</p>
