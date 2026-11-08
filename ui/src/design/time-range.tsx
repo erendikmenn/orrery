@@ -126,6 +126,10 @@ export function TimeRange({
   // Custom shows before it applies, so it is local, but only for the range it was picked
   // on: when the URL moves to another one, that wins.
   const [pickedOn, setPickedOn] = useState<RangeChoice | null>(null);
+  // Applied, the URL holds Custom: a later return to that preset is the preset.
+  if (value.range === "custom" && pickedOn !== null) {
+    setPickedOn(null);
+  }
   const custom = value.range === "custom" || pickedOn === value.range;
 
   return (

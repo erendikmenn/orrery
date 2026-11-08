@@ -832,6 +832,23 @@ describe("empty", () => {
     expect(screen.queryByLabelText("From")).toBeNull();
   });
 
+  it("shows 30 d after Show 30 days when Custom was picked and applied on 30 days", async () => {
+    const { router } = renderApp(
+      `${TRACES}?range=30d`,
+      routes(() => page([])),
+    );
+    fireEvent.change(await screen.findByLabelText("Range"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01T10:00" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-02T10:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show 30 days" }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ range: "30d" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("Range").value).toBe("30d");
+    expect(screen.queryByLabelText("From")).toBeNull();
+  });
+
   it("leaves a Custom that was only being filled in when Show 30 days is pressed", async () => {
     const { router } = renderApp(
       TRACES,
