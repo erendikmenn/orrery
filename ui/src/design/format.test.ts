@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatCost, formatDuration, formatRelative, formatTokens } from "./format.ts";
+import { formatBytes, formatCost, formatDuration, formatRelative, formatTokens } from "./format.ts";
 
 describe("formatDuration", () => {
   it("shows seconds with two decimals", () => {
@@ -44,6 +44,19 @@ describe("formatCost", () => {
 
   it("does not round a real cost down to zero", () => {
     expect(formatCost(0.00001)).toBe("<$0.0001");
+  });
+});
+
+describe("formatBytes", () => {
+  it("states a size in the largest sensible unit", () => {
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(92_160)).toBe("90.0 KB");
+    expect(formatBytes(5_242_880)).toBe("5.0 MB");
+    expect(formatBytes(2_147_483_648)).toBe("2.0 GB");
+  });
+
+  it("says nothing it does not know", () => {
+    expect(formatBytes(null)).toBe("-");
   });
 });
 

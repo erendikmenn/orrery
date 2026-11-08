@@ -7,7 +7,9 @@ import { PageHeader } from "../../design/page-header.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
 import { focusPage } from "../shell/route-focus.ts";
+import { StepDetail } from "./step-detail.tsx";
 import { StepTree } from "./step-tree.tsx";
+import type { StepRow } from "./trace-model.ts";
 import type { LoadedTrace } from "./use-trace.ts";
 import { useTrace, useTraceProject } from "./use-trace.ts";
 
@@ -76,6 +78,11 @@ function CappedNote({ trace }: { trace: LoadedTrace }) {
   );
 }
 
+/** The row of a step, if it is in the tree. The tree can hold 50,000. */
+function rowById(rows: StepRow[], id: string): StepRow | null {
+  return rows.find((row) => row.id === id) ?? null;
+}
+
 export function TracePage() {
   const { workspaceId, traceId } = useParams({ from: ROUTE });
   const search = useSearch({ from: ROUTE });
@@ -83,6 +90,7 @@ export function TracePage() {
 
   const trace = tree.data;
   const selectedId = search.step ?? trace?.defaultStepId ?? null;
+  const selectedRow = trace && selectedId !== null ? rowById(trace.rows, selectedId) : null;
   const title = trace ? (trace.headName ?? "unnamed") : "Trace";
 
   return (
@@ -142,6 +150,19 @@ export function TracePage() {
               />
             )}
           </section>
+          <aside
+            aria-label="Step detail"
+            className="flex min-w-0 flex-col gap-4 bg-panel p-5 @min-[860px]:flex-[1_1_340px] @min-[860px]:overflow-y-auto"
+          >
+            <StepDetail
+              key={`${traceId}:${selectedId ?? ""}`}
+              workspaceId={workspaceId}
+              traceId={traceId}
+              stepId={selectedId}
+              row={selectedRow}
+              treeLoaded={trace !== undefined}
+            />
+          </aside>
         </div>
       </div>
     </>

@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
 import { workspaceKey } from "../../api/query-client.ts";
-import { decodeTrace } from "../../workers/decode.ts";
+import { decodePayload, decodeRun, decodeTrace } from "../../workers/decode.ts";
+import type { PayloadField } from "../../workers/decoders.ts";
 import { projectKey } from "../traces/use-runs.ts";
 import type { TraceModel } from "./trace-model.ts";
 
@@ -11,6 +12,7 @@ import type { TraceModel } from "./trace-model.ts";
 const TREE_POLL_MS = 3000;
 const LARGE_TREE_POLL_MS = 15_000;
 const LARGE_TREE_RUNS = 5000;
+const STEP_POLL_MS = 3000;
 
 export type LoadedTrace = TraceModel & { readAt: number };
 
@@ -58,5 +60,58 @@ export function useTraceProject(workspaceId: string, projectId: string | null | 
         signal,
       }),
     enabled: Boolean(projectId),
+  });
+}
+
+export const runKey = (workspaceId: string, traceId: string, runId: string) =>
+  workspaceKey(workspaceId, "run", traceId, runId);
+
+/** One step, read as text so its payload numbers stay exact. */
+export function useRun(
+  workspaceId: string,
+  traceId: string,
+  runId: string | null,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: runKey(workspaceId, traceId, runId ?? ""),
+    queryFn: async ({ signal }) => {
+      const text = await inWorkspace(workspaceId).getText("/runs/{run_id}", {
+        path: { run_id: runId ?? "" },
+        query: { trace_id: traceId },
+        signal,
+      });
+      return { run: await decodeRun(text), readAt: Date.now() };
+    },
+    enabled: enabled && runId !== null,
+    structuralSharing: false,
+    refetchInterval: (query) =>
+      query.state.data?.run.status === "pending"
+        ? waitingOut(query.state.error, STEP_POLL_MS)
+        : false,
+  });
+}
+
+/** A full offloaded value. The caller says when it was asked for. */
+export function useFullPayload(
+  workspaceId: string,
+  traceId: string,
+  runId: string,
+  field: PayloadField,
+  asked: boolean,
+) {
+  return useQuery({
+    queryKey: [...runKey(workspaceId, traceId, runId), "payload", field],
+    queryFn: async ({ signal }) => {
+      const text = await inWorkspace(workspaceId).getText("/runs/{run_id}/payloads/{field}", {
+        path: { run_id: runId, field },
+        query: { trace_id: traceId },
+        signal,
+      });
+      return decodePayload(text);
+    },
+    enabled: asked,
+    structuralSharing: false,
+    staleTime: Infinity,
   });
 }

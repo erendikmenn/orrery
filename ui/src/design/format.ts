@@ -34,6 +34,24 @@ export function formatCost(usd: number | null | undefined): string {
   return `$${usd.toFixed(4)}`;
 }
 
+const KB = 1024;
+const MB = KB * 1024;
+const GB = MB * 1024;
+
+/** `4.8 KB`: what an offloaded value will cost to fetch. */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined) {
+    return MISSING;
+  }
+  if (bytes < KB) {
+    return `${bytes} B`;
+  }
+  if (bytes < MB) {
+    return `${(bytes / KB).toFixed(1)} KB`;
+  }
+  return bytes < GB ? `${(bytes / MB).toFixed(1)} MB` : `${(bytes / GB).toFixed(1)} GB`;
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
