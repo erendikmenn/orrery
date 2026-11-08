@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -168,6 +168,26 @@ describe("the example page", () => {
     );
   });
 
+  it("says from a region on the page when a refresh failed, and can read it again", async () => {
+    let failing = false;
+    const { queryClient } = renderApp(
+      EXAMPLE,
+      routes(() => (failing ? new ApiFailure(500, "internal", "broken") : stored())),
+    );
+
+    await screen.findByRole("button", { name: "Edit example" });
+    const regions = new Set(document.querySelectorAll("output"));
+    failing = true;
+    await act(() => queryClient.refetchQueries({ queryKey: [WORKSPACE_ID, "example"] }));
+
+    const note = await screen.findByText(/may be out of date/);
+    expect(regions.has(note.closest("output")?.parentElement as HTMLOutputElement)).toBe(true);
+
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/may be out of date/)).toBeNull());
+  });
+
   it("still names a source run that cannot be read", async () => {
     const id = "00000000-0000-4000-8000-0000000000ab";
     renderApp(
@@ -267,6 +287,7 @@ describe("editing", () => {
       }),
     );
     const dialog = await open();
+    const regions = new Set(document.querySelectorAll("output"));
 
     fireEvent.change(within(dialog).getByLabelText("Inputs"), {
       target: { value: '{"id":12345678901234567890,"t":"bye"}' },
@@ -279,7 +300,8 @@ describe("editing", () => {
     const request = api.requestsTo("PATCH /datasets/{dataset_id}/examples/{example_id}")[0];
     expect(request?.headers.get("content-type")).toBe("application/merge-patch+json");
     expect(request?.rawBody).toBe('{"inputs":{"id":12345678901234567890,"t":"bye"}}');
-    expect(await screen.findByText("Saved as version 6.", { selector: "output" })).toBeTruthy();
+    const saved = await screen.findByText("Saved as version 6.", { selector: "output" });
+    expect(regions.has(saved as HTMLOutputElement)).toBe(true);
   });
 
   it("clears outputs with an explicit null", async () => {

@@ -13,10 +13,11 @@ import { FormFailure, TextField, fieldError } from "../../design/field.tsx";
 import { JsonBlock } from "../../design/json-block.tsx";
 import { JsonField } from "../../design/json-field.tsx";
 import { PageHeader } from "../../design/page-header.tsx";
-import { StateView } from "../../design/state-view.tsx";
+import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { Fact } from "./fact.tsx";
 import { formText, jsonErrors, seedText } from "./json-input.ts";
+import { LiveNote } from "./live-note.tsx";
 import { type ExampleView, afterDatasetWrite, useExample } from "./queries.ts";
 import { type VersionPin, isPinned, parseDatasetSearch, pinOf } from "./search.ts";
 
@@ -357,16 +358,12 @@ export function ExamplePage() {
           {latestLink}
         </div>
       ) : null}
-      {saved !== null ? (
-        <div className="px-5 pt-3">
-          <output>Saved as version {saved}.</output>
-        </div>
-      ) : null}
-      {view.isError ? (
-        <div className="px-5 pt-3 text-muted">
-          The last refresh failed. This may be out of date.
-        </div>
-      ) : null}
+      <LiveNote className="px-5 pt-3">
+        {saved !== null ? `Saved as version ${saved}.` : null}
+      </LiveNote>
+      <LiveNote className="pt-3">
+        {view.isError ? <StaleNote error={view.error} onRetry={() => view.refetch()} /> : null}
+      </LiveNote>
       <div className="flex min-w-0 flex-col gap-3 p-5">
         <dl className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
           <Fact label="Revision from version">

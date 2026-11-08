@@ -10,6 +10,7 @@ import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { type AddResult, AddExamplesDialog } from "./add-examples-dialog.tsx";
 import { DetailsPanel } from "./details-panel.tsx";
+import { LiveNote } from "./live-note.tsx";
 import { ExperimentsPanel } from "./experiments-panel.tsx";
 import { type ExampleView, useDataset, useExamples } from "./queries.ts";
 import {
@@ -324,7 +325,7 @@ export function DatasetPage() {
         {info ? (
           <SplitFilter splits={info.splits} chosen={search.split ?? []} onToggle={toggleSplit} />
         ) : null}
-        {notice ? <output className="text-ink">{notice}</output> : null}
+        <LiveNote className="text-ink">{notice}</LiveNote>
       </div>
 
       {panel === "versions" && info ? (
@@ -345,34 +346,36 @@ export function DatasetPage() {
         <DetailsPanel workspaceId={workspaceId} exact={dataset.data} now={now} />
       ) : null}
 
-      {drifted ? (
-        <div className="flex flex-wrap items-center gap-2 px-5 pt-2 text-muted">
-          <span>The dataset changed while these pages were read.</span>
-          <Button
-            onClick={() => {
-              refresh();
-              tableElement.current?.focus();
-            }}
-          >
-            Refresh
-          </Button>
-        </div>
-      ) : null}
-      {dataset.isError ? (
-        <div className="pt-2">
+      <LiveNote>
+        {drifted ? (
+          <span className="flex flex-wrap items-center gap-2 px-5 pt-2 text-muted">
+            <span>The dataset changed while these pages were read.</span>
+            <Button
+              onClick={() => {
+                refresh();
+                tableElement.current?.focus();
+              }}
+            >
+              Refresh
+            </Button>
+          </span>
+        ) : null}
+      </LiveNote>
+      <LiveNote className="pt-2">
+        {dataset.isError ? (
           <StaleNote error={dataset.error} onRetry={() => dataset.refetch()} />
-        </div>
-      ) : null}
-      {examples.isError && hasRows ? (
-        <div className="pt-2">
+        ) : null}
+      </LiveNote>
+      <LiveNote className="pt-2">
+        {examples.isError && hasRows ? (
           <StaleNote
             error={examples.error}
             onRetry={() =>
               examples.isFetchNextPageError ? examples.fetchNextPage() : examples.refetch()
             }
           />
-        </div>
-      ) : null}
+        ) : null}
+      </LiveNote>
 
       {hasRows ? (
         <DataTable

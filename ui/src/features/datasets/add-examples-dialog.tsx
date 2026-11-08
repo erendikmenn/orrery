@@ -11,6 +11,7 @@ import { FormFailure } from "../../design/field.tsx";
 import { JsonField } from "../../design/json-field.tsx";
 import { useDebounced } from "../../design/use-debounced.ts";
 import { type ImportPlan, planImport, planSummary } from "./import.ts";
+import { LiveNote } from "./live-note.tsx";
 import { afterDatasetWrite } from "./queries.ts";
 
 type ExampleCreate = components["schemas"]["ExampleCreate"];
@@ -180,23 +181,24 @@ export function AddExamplesDialog({
           readOnly={resuming}
           error={shownError}
         />
-        <p className="text-muted">
-          Each batch of up to 1,000 examples and under 1 MiB makes one new version.
-        </p>
-        {preview?.ok ? (
-          <output>{planSummary(preview.examples, preview.batches.length)}</output>
-        ) : null}
-        {add.isPending && batchCount > 1 ? (
-          <output className="text-muted">
-            Adding batch {(progress?.done ?? 0) + 1} of {batchCount} ...
-          </output>
-        ) : null}
-        {stopped ? (
-          <output>
-            Stopped. {added} of {stopped.total} batches were added ({versionText(stopped.versions)}
-            ). Add the rest goes on from there.
-          </output>
-        ) : null}
+        <div>
+          <p className="text-muted">
+            Each batch of up to 1,000 examples and under 1 MiB makes one new version.
+          </p>
+          <LiveNote className="pt-3">
+            {preview?.ok ? planSummary(preview.examples, preview.batches.length) : null}
+          </LiveNote>
+          <LiveNote className="pt-3 text-muted">
+            {add.isPending && batchCount > 1
+              ? `Adding batch ${(progress?.done ?? 0) + 1} of ${batchCount} ...`
+              : null}
+          </LiveNote>
+          <LiveNote className="pt-3">
+            {stopped
+              ? `Stopped. ${added} of ${stopped.total} batches were added (${versionText(stopped.versions)}). Add the rest goes on from there.`
+              : null}
+          </LiveNote>
+        </div>
         {failed ? (
           <div className="flex flex-col gap-1">
             <div role="alert" className="flex flex-col gap-1">

@@ -22,6 +22,9 @@ const routes = (examples: Examples, extra: FakeRoutes = {}) =>
     ...extra,
   }) satisfies FakeRoutes;
 
+/** The live regions on the page now: a region added with its text is not announced. */
+const liveRegions = () => new Set(document.querySelectorAll("output"));
+
 const reading = (text: RegExp) =>
   screen.findByText(
     (_, element) => element?.tagName === "OUTPUT" && text.test(element.textContent ?? ""),
@@ -452,6 +455,28 @@ describe("the examples table", () => {
     expect(requests.at(-1)?.query.get("cursor")).toBe("more");
   });
 
+  it("says from a region already on the page that a write landed between two pages", async () => {
+    let answer = () => {};
+    const ready = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    renderApp(
+      DATASET,
+      routes(({ query }) =>
+        query.get("cursor") === "more"
+          ? ready.then(() => page([example({ inputs: { n: "second" } })], 4))
+          : page([example({ inputs: { n: "first" } })], 3, "more"),
+      ),
+    );
+
+    await screen.findByRole("row", { name: /first/ });
+    const regions = liveRegions();
+    answer();
+
+    const note = await screen.findByText(/changed while these pages were read/);
+    expect(regions.has(note.closest("output") as HTMLOutputElement)).toBe(true);
+  });
+
   it("says so when a write landed between two loaded pages, and offers Refresh", async () => {
     renderApp(
       DATASET,
@@ -513,10 +538,15 @@ describe("adding examples", () => {
     );
 
     const dialog = await open();
+    const regions = liveRegions();
     paste(dialog, '{"inputs":{"big":12345678901234567890}}\n{"inputs":{"b":2}}');
     expect(
-      await within(dialog).findByText("This adds 2 examples and makes 1 new version."),
-    ).toBeTruthy();
+      regions.has(
+        (await within(dialog).findByText(
+          "This adds 2 examples and makes 1 new version.",
+        )) as HTMLOutputElement,
+      ),
+    ).toBe(true);
 
     fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
     await waitFor(() =>
@@ -525,9 +555,10 @@ describe("adding examples", () => {
     expect(api.requestsTo("POST /datasets/{dataset_id}/examples")[0]?.rawBody).toBe(
       '{"examples":[{"inputs":{"big":12345678901234567890}},{"inputs":{"b":2}}]}',
     );
-    expect(
-      await screen.findByText("Added 2 examples as version 4.", { selector: "output" }),
-    ).toBeTruthy();
+    const added = await screen.findByText("Added 2 examples as version 4.", {
+      selector: "output",
+    });
+    expect(regions.has(added as HTMLOutputElement)).toBe(true);
   });
 
   it("sends a batch at a time, and each makes one version", async () => {
@@ -620,11 +651,13 @@ describe("adding examples", () => {
     paste(dialog, lines(2001));
     await within(dialog).findByText(/in 3 batches/);
     fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+    const regions = liveRegions();
     fireEvent.click(await within(dialog).findByRole("button", { name: "Stop after this batch" }));
     expect(await within(dialog).findByRole("button", { name: "Stopping ..." })).toBeTruthy();
     batch.release();
 
-    expect(await within(dialog).findByText(/1 of 3 batches were added \(version 4\)/)).toBeTruthy();
+    const stopped = await within(dialog).findByText(/1 of 3 batches were added \(version 4\)/);
+    expect(regions.has(stopped as HTMLOutputElement)).toBe(true);
     expect(api.requestsTo("POST /datasets/{dataset_id}/examples")).toHaveLength(1);
     expect(screen.queryByText(/^Added /, { selector: "output" })).toBeNull();
     expect((within(dialog).getByLabelText("Examples") as HTMLTextAreaElement).readOnly).toBe(true);
