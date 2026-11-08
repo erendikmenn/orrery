@@ -155,9 +155,13 @@ export function FeedbackKeyDialog({
     const finalKey = existing?.feedback_key ?? key.trim();
     const config = buildConfig();
     const keyError =
-      existing === null && knownKeys.has(finalKey)
-        ? `The key ${finalKey} already has a config. Edit it in the list.`
-        : null;
+      existing !== null
+        ? null
+        : finalKey === ""
+          ? "Enter a key."
+          : knownKeys.has(finalKey)
+            ? `The key ${finalKey} already has a config. Edit it in the list.`
+            : null;
     if (typeof config === "string" || keyError !== null) {
       refuse(typeof config === "string" ? config : null, keyError);
       return;

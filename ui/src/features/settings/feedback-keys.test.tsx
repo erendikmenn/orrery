@@ -375,6 +375,15 @@ describe("adding a key", () => {
     expect(api.requestsTo("PUT /feedback-configs/{feedback_key}")).toEqual([]);
   });
 
+  it("refuses a key of only spaces without asking the server", async () => {
+    const { api } = renderApp(PAGE, withKeys([]));
+    const dialog = await openNew();
+    type(dialog, "Key", "   ");
+    submit(dialog);
+    expect(await within(dialog).findByText("Enter a key.")).toBeDefined();
+    expect(api.requestsTo("PUT /feedback-configs/{feedback_key}")).toEqual([]);
+  });
+
   it("never replaces a key that exists through New", async () => {
     const { api } = renderApp(PAGE, withKeys([config()]));
     const dialog = await openNew();
