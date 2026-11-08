@@ -13,13 +13,17 @@ const LIST_LIMIT = 200;
 type Option = { id: string; name: string };
 type ActionProps = { workspaceId: string; traceId: string; runId: string };
 
-type Choice = {
+/** What the form picks from, and how it names it. */
+export type Picker = {
   label: string;
   fieldLabel: string;
   queryKey: string;
   list: (workspaceId: string, signal: AbortSignal) => Promise<Option[]>;
-  send: (workspaceId: string, targetId: string, traceId: string, runId: string) => Promise<unknown>;
   emptyText: string;
+};
+
+type Choice = Picker & {
+  send: (workspaceId: string, targetId: string, traceId: string, runId: string) => Promise<unknown>;
 };
 
 const DATASET: Choice = {
@@ -41,7 +45,7 @@ const DATASET: Choice = {
     }),
 };
 
-const QUEUE: Choice = {
+export const REVIEW_QUEUES: Picker = {
   label: "Add to review queue",
   fieldLabel: "Review queue",
   queryKey: "queues",
@@ -53,6 +57,10 @@ const QUEUE: Choice = {
     });
     return page.items.map((item) => ({ id: item.id, name: item.name }));
   },
+};
+
+const QUEUE: Choice = {
+  ...REVIEW_QUEUES,
   send: (workspaceId, queueId, _traceId, runId) =>
     inWorkspace(workspaceId).post("/annotation-queues/{queue_id}/items", {
       path: { queue_id: queueId },
@@ -60,13 +68,18 @@ const QUEUE: Choice = {
     }),
 };
 
-function ActionForm({
+/** Picks where something goes and sends it: `send` is given what was picked. */
+export function ActionForm({
   choice,
   workspaceId,
-  traceId,
-  runId,
+  send,
   onDone,
-}: ActionProps & { choice: Choice; onDone: (added: string) => void }) {
+}: {
+  choice: Picker;
+  workspaceId: string;
+  send: (targetId: string) => Promise<unknown>;
+  onDone: (added: string) => void;
+}) {
   const [target, setTarget] = useState("");
   const options = useQuery({
     queryKey: workspaceKey(workspaceId, choice.queryKey, "options"),
@@ -76,7 +89,7 @@ function ActionForm({
   const chosen = target === "" ? items[0]?.id : target;
 
   const add = useMutation({
-    mutationFn: (targetId: string) => choice.send(workspaceId, targetId, traceId, runId),
+    mutationFn: send,
     onSuccess: () => onDone(items.find((item) => item.id === chosen)?.name ?? ""),
   });
 
@@ -198,8 +211,7 @@ export function StepActions({ workspaceId, traceId, runId }: ActionProps) {
         <ActionForm
           choice={open}
           workspaceId={workspaceId}
-          traceId={traceId}
-          runId={runId}
+          send={(targetId) => open.send(workspaceId, targetId, traceId, runId)}
           onDone={finish}
         />
       ) : (

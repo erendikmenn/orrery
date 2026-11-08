@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useRef, useState } from "react";
 
 import { useDebounced } from "./use-debounced.ts";
 
@@ -9,10 +9,13 @@ export function SearchBox({
   label,
   value,
   onSearch,
+  inputRef,
 }: {
   label: string;
   value: string | undefined;
   onSearch: (text: string | undefined) => void;
+  /** The input, which takes focus when a control that cleared it goes away. */
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   const [text, setText] = useState(value ?? "");
   const settled = useDebounced(text.trim(), SEARCH_DELAY_MS);
@@ -37,6 +40,7 @@ export function SearchBox({
     <label className="ml-auto flex min-w-45 flex-[0_1_280px] items-center">
       <span className="sr-only">{label}</span>
       <input
+        ref={inputRef}
         type="search"
         placeholder={label}
         value={text}

@@ -40,7 +40,7 @@ function nextPageFailed(state: {
 }
 
 /** A refetch reads every loaded page in turn, and rows move: Refresh is how that is asked for. */
-const onlyOnePage = (query: { state: { data?: { pages: unknown[] } } }): boolean =>
+export const onlyOnePage = (query: { state: { data?: { pages: unknown[] } } }): boolean =>
   (query.state.data?.pages.length ?? 0) <= 1;
 
 export function useRuns(workspaceId: string, projectId: string, search: TracesSearch) {

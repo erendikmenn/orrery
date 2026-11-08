@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
@@ -18,6 +18,8 @@ type FeedbackBody = components["schemas"]["FeedbackCreate"];
 type FeedbackUpdate = components["schemas"]["FeedbackUpdate"];
 
 type SectionProps = { workspaceId: string; traceId: string; runId: string };
+/** What a new entry is about: a run, or a thread of a project. */
+export type FeedbackTarget = Pick<FeedbackBody, "run_id" | "trace_id" | "project_id" | "thread_id">;
 
 /** A version 4 UUID: crypto.randomUUID is missing on a plain-HTTP origin that is not loopback. */
 function newEntryId(): string {
@@ -122,13 +124,20 @@ function ScoreField({
   );
 }
 
-function FeedbackForm({
+/** A new entry on `target`: the list it shows up in is `listKey`. */
+export function FeedbackForm({
   workspaceId,
-  traceId,
-  runId,
+  target,
+  listKey,
   configs,
   onDone,
-}: SectionProps & { configs: FeedbackConfig[]; onDone: () => void }) {
+}: {
+  workspaceId: string;
+  target: FeedbackTarget;
+  listKey: QueryKey;
+  configs: FeedbackConfig[];
+  onDone: () => void;
+}) {
   const queryClient = useQueryClient();
   const [key, setKey] = useState("");
   const [score, setScore] = useState("");
@@ -142,7 +151,7 @@ function FeedbackForm({
 
   const create = useMutation({
     mutationFn: (body: FeedbackBody) => inWorkspace(workspaceId).post("/feedback", { body }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: feedbackKey(workspaceId, traceId) }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: listKey }),
     onSuccess: onDone,
   });
 
@@ -159,8 +168,7 @@ function FeedbackForm({
     setBlank(false);
     create.mutate({
       id: entryId,
-      run_id: runId,
-      trace_id: traceId,
+      ...target,
       key: trimmed,
       source_type: "app",
       ...(score === "" ? {} : { score: Number(score) }),
@@ -350,6 +358,24 @@ function EditForm({
   );
 }
 
+/** What an entry says: its key, score, source, time, value and comment. */
+export function FeedbackFacts({ entry, readAt }: { entry: Feedback; readAt: number }) {
+  const value = valueText(entry.value);
+  return (
+    <>
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <span className="font-medium wrap-anywhere">{entry.key}</span>
+        <MonoValue>{scoreText(entry.score)}</MonoValue>
+        <span className="text-muted">
+          {entry.source_type} <TimeAgo value={entry.created_at} now={readAt} />
+        </span>
+      </div>
+      {value ? <div className="font-mono text-label wrap-anywhere">{value}</div> : null}
+      {entry.comment ? <div className="wrap-anywhere">{entry.comment}</div> : null}
+    </>
+  );
+}
+
 function Entry({
   workspaceId,
   traceId,
@@ -415,18 +441,9 @@ function Entry({
     );
   }
 
-  const value = valueText(entry.value);
   return (
     <li className="flex flex-col gap-1">
-      <div className="flex flex-wrap items-baseline gap-x-3">
-        <span className="font-medium wrap-anywhere">{entry.key}</span>
-        <MonoValue>{scoreText(entry.score)}</MonoValue>
-        <span className="text-muted">
-          {entry.source_type} <TimeAgo value={entry.created_at} now={readAt} />
-        </span>
-      </div>
-      {value ? <div className="font-mono text-label wrap-anywhere">{value}</div> : null}
-      {entry.comment ? <div className="wrap-anywhere">{entry.comment}</div> : null}
+      <FeedbackFacts entry={entry} readAt={readAt} />
       {remove.isError ? <Refusal error={remove.error} onRetry={() => remove.mutate()} /> : null}
       {mode === "confirm" ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -529,8 +546,8 @@ export function FeedbackSection({ workspaceId, traceId, runId }: SectionProps) {
       {adding ? (
         <FeedbackForm
           workspaceId={workspaceId}
-          traceId={traceId}
-          runId={runId}
+          target={{ run_id: runId, trace_id: traceId }}
+          listKey={feedbackKey(workspaceId, traceId)}
           configs={configItems}
           onDone={closeForm}
         />
