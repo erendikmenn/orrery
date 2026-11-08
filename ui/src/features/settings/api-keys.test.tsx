@@ -173,6 +173,17 @@ describe("the list of keys", () => {
   });
 });
 
+describe("the key in use is told apart", () => {
+  it("does not take a stored key with a longer prefix for this one", async () => {
+    storeApiKey("orr_abcdefghijklmn_rest");
+    renderApp(KEYS, withKeys([apiKey()]));
+
+    const list = await table("API keys");
+
+    expect(within(list).queryByText("in use here")).toBeNull();
+  });
+});
+
 describe("creating a key", () => {
   it("posts the name, and no expiry when none is given", async () => {
     const { api } = renderApp(KEYS, withKeys([], { "POST /api-keys": () => created() }));
@@ -243,6 +254,37 @@ describe("creating a key", () => {
 
     await screen.findByRole("dialog", { name: "Your new API key" });
     expect(api.requestsTo("POST /api-keys")).toHaveLength(2);
+  });
+
+  it("sends one request when submitted twice, so only one secret is made", async () => {
+    let release: () => void = () => {};
+    const { api } = renderApp(
+      KEYS,
+      withKeys([], {
+        "POST /api-keys": () =>
+          new Promise<ReturnType<typeof created>>((resolve) => {
+            release = () => resolve(created());
+          }),
+      }),
+    );
+    fireEvent.change(await nameField(), { target: { value: "ci" } });
+
+    await submitForm();
+    await screen.findByRole("button", { name: "Creating ..." });
+    await submitForm();
+    release();
+
+    await screen.findByRole("dialog", { name: "Your new API key" });
+    expect(api.requestsTo("POST /api-keys")).toHaveLength(1);
+  });
+
+  it("offers today as the earliest date and no autofill of the name", async () => {
+    renderApp(KEYS, withKeys([]));
+    const field = await nameField();
+
+    expect(field.getAttribute("autocomplete")).toBe("off");
+    const date = screen.getByLabelText("Expires on (UTC, optional)");
+    expect(date.getAttribute("min")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it("lists the new key without its secret", async () => {
@@ -490,6 +532,34 @@ describe("revoking a key", () => {
     finish(new ApiFailure(500, "internal", "storage failed"));
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent).toContain("storage failed");
+  });
+
+  it("reads the list again after a failed revoke, and forgets the failure for the next key", async () => {
+    const other = apiKey({
+      id: "00000000-0000-4000-8000-000000000102",
+      name: "other",
+      prefix: "orr_bbbbbbbbbbbb",
+    });
+    const { api } = renderApp(
+      KEYS,
+      withKeys([apiKey(), other], {
+        "DELETE /api-keys/{api_key_id}": () => new ApiFailure(500, "internal", "storage failed"),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke ci" }));
+    const first = await screen.findByRole("dialog", { name: "Revoke this key?" });
+    const reads = api.requestsTo("GET /api-keys").length;
+    fireEvent.click(within(first).getByRole("button", { name: "Revoke key" }));
+
+    await within(first).findByRole("alert");
+    await waitFor(() => expect(api.requestsTo("GET /api-keys").length).toBeGreaterThan(reads));
+    fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke other" }));
+    const second = await screen.findByRole("dialog", { name: "Revoke this key?" });
+
+    expect(within(second).queryByRole("alert")).toBeNull();
   });
 
   it("stays open when revoking fails, with the reason", async () => {

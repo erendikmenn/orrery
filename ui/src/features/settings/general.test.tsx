@@ -175,6 +175,102 @@ describe("renaming the workspace", () => {
     expect(api.requestsTo("PATCH /workspaces/{workspace_id}")).toHaveLength(2);
   });
 
+  it("sends one request when saved twice", async () => {
+    let release: () => void = () => {};
+    const { api } = renderApp(
+      GENERAL,
+      routes({
+        "PATCH /workspaces/{workspace_id}": () =>
+          new Promise<ReturnType<typeof workspace>>((resolve) => {
+            release = () => resolve(workspace(WORKSPACE_ID, "Renamed"));
+          }),
+      }),
+    );
+    const field = await nameField();
+
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    await screen.findByRole("button", { name: "Saving ..." });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    release();
+
+    await screen.findByText("Name saved.");
+    expect(api.requestsTo("PATCH /workspaces/{workspace_id}")).toHaveLength(1);
+  });
+
+  it("keeps the saved workspace in the cache, so the name does not come back", async () => {
+    const { queryClient } = renderApp(
+      GENERAL,
+      routes({
+        "PATCH /workspaces/{workspace_id}": () => workspace(WORKSPACE_ID, "Renamed"),
+      }),
+    );
+    const field = await nameField();
+
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    await screen.findByText("Name saved.");
+
+    expect(queryClient.getQueryData([WORKSPACE_ID, "workspace"])).toMatchObject({
+      name: "Renamed",
+    });
+  });
+
+  it("drops Name saved when the name changes, and on a later failure", async () => {
+    let answers = 0;
+    renderApp(
+      GENERAL,
+      routes({
+        "PATCH /workspaces/{workspace_id}": () => {
+          answers += 1;
+          return answers < 3
+            ? workspace(WORKSPACE_ID, "Renamed")
+            : new ApiFailure(500, "internal", "storage failed");
+        },
+      }),
+    );
+    const field = await nameField();
+
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    await screen.findByText("Name saved.");
+    fireEvent.change(field, { target: { value: "Again" } });
+    expect(screen.queryByText("Name saved.")).toBeNull();
+
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    await screen.findByText("Name saved.");
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Name saved.")).toBeNull();
+  });
+
+  it("shows the workspace of the URL, also when it is already cached", async () => {
+    const { router } = renderApp(
+      GENERAL,
+      routes({
+        "GET /workspaces": () => ({
+          items: [workspace(), workspace(OTHER_WORKSPACE_ID, "Other")],
+        }),
+        "GET /workspaces/{workspace_id}": (request) =>
+          request.path.endsWith(OTHER_WORKSPACE_ID)
+            ? workspace(OTHER_WORKSPACE_ID, "Other")
+            : workspace(),
+      }),
+    );
+    const at = (workspaceId: string) =>
+      act(async () => {
+        await router.navigate({ to: "/w/$workspaceId/settings/general", params: { workspaceId } });
+      });
+    await nameField();
+
+    await at(OTHER_WORKSPACE_ID);
+    await waitFor(async () =>
+      expect(((await nameField()) as HTMLInputElement).value).toBe("Other"),
+    );
+    await at(WORKSPACE_ID);
+
+    await waitFor(async () =>
+      expect(((await nameField()) as HTMLInputElement).value).toBe("Acme Support"),
+    );
+  });
+
   it("keeps a typed name when the workspace is read again", async () => {
     const { router, queryClient } = renderApp(GENERAL, routes());
     const field = (await nameField()) as HTMLInputElement;
@@ -395,6 +491,56 @@ describe("creating a workspace", () => {
     expect(created.className).toContain("wrap-anywhere");
   });
 
+  it("sends one request when created twice", async () => {
+    let release: () => void = () => {};
+    const { api } = renderApp(
+      GENERAL,
+      routes({
+        "POST /workspaces": () =>
+          new Promise<ReturnType<typeof workspace>>((resolve) => {
+            release = () => resolve(workspace(OTHER_WORKSPACE_ID, "Second"));
+          }),
+      }),
+    );
+    const field = (await screen.findByLabelText("New workspace name")) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "Second" } });
+
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    await screen.findByRole("button", { name: "Creating ..." });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    release();
+
+    await screen.findByText("Workspace Second created.");
+    expect(api.requestsTo("POST /workspaces")).toHaveLength(1);
+  });
+
+  it("reads the list again on a conflict and drops an earlier created line", async () => {
+    let answers = 0;
+    const { api } = renderApp(
+      GENERAL,
+      routes({
+        "POST /workspaces": () => {
+          answers += 1;
+          return answers === 1
+            ? workspace(OTHER_WORKSPACE_ID, "First")
+            : new ApiFailure(409, "conflict", "a workspace of the organization has this name");
+        },
+      }),
+    );
+    const field = (await screen.findByLabelText("New workspace name")) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "First" } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    await screen.findByText("Workspace First created.");
+    const before = api.requestsTo("GET /workspaces").length;
+
+    fireEvent.change(field, { target: { value: "Taken" } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Workspace First created.")).toBeNull();
+    await waitFor(() => expect(api.requestsTo("GET /workspaces").length).toBeGreaterThan(before));
+  });
+
   it("shows a conflict and keeps what was typed", async () => {
     renderApp(
       GENERAL,
@@ -442,5 +588,27 @@ describe("the session on General", () => {
     expect(storedApiKey()).toBeNull();
     expect(api.requests.some((request) => request.headers.get("x-api-key") === KEY)).toBe(true);
     expect(router.state.location.search).toEqual({});
+  });
+
+  it("forgets what was read with the key when signing out", async () => {
+    storeApiKey(KEY);
+    const { queryClient } = renderApp(
+      GENERAL,
+      routes({
+        "GET /workspaces": (request) =>
+          request.headers.has("x-api-key")
+            ? { items: [workspace()] }
+            : new ApiFailure(401, "unauthorized", "an API key is required"),
+      }),
+    );
+    await nameField();
+    expect(queryClient.getQueryData([WORKSPACE_ID, "workspace"])).toBeDefined();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+
+    await waitFor(() =>
+      expect(queryClient.getQueryData([WORKSPACE_ID, "workspace"])).toBeUndefined(),
+    );
+    expect(queryClient.getQueryData(["workspaces"])).toBeUndefined();
   });
 });
