@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError, describeError } from "../../api/errors.ts";
@@ -298,11 +298,13 @@ export function ExamplePage() {
   const [now] = useState(() => Date.now());
   const [dialog, setDialog] = useState<"edit" | "delete" | null>(null);
   const [saved, setSaved] = useState<number | null>(null);
+  const backLinkElement = useRef<HTMLAnchorElement>(null);
   const pinned = isPinned(pin);
   const title = `Example ${exampleId.slice(0, 8)}`;
 
   const backLink = (
     <Link
+      ref={backLinkElement}
       to="/w/$workspaceId/datasets/$datasetId"
       params={{ workspaceId, datasetId }}
       search={{ ...pin, split }}
@@ -317,6 +319,8 @@ export function ExamplePage() {
       to="/w/$workspaceId/datasets/$datasetId/examples/$exampleId"
       params={{ workspaceId, datasetId, exampleId }}
       search={{ split }}
+      // The link goes away with the pin, and only a search param changes.
+      onClick={() => backLinkElement.current?.focus()}
       className={STANDALONE_LINK}
     >
       Read the latest version

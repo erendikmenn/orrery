@@ -120,6 +120,17 @@ describe("the example page", () => {
     ).toBe(false);
   });
 
+  it("hands focus to the way back when Read the latest goes away", async () => {
+    renderApp(
+      `${EXAMPLE}?tag=prod`,
+      routes(() => stored()),
+    );
+
+    fireEvent.click(await screen.findByRole("link", { name: "Read the latest version" }));
+
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Back to the dataset" }));
+  });
+
   it("keeps the split filter of the list it was opened from", async () => {
     const { router } = renderApp(
       `${EXAMPLE}?version=1&split=hard`,

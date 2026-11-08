@@ -182,6 +182,29 @@ describe("which version the page reads", () => {
     expect(await reading(/Reading version 2/)).toBeTruthy();
   });
 
+  it("hands focus to a control that stays when Read the latest goes away", async () => {
+    renderApp(
+      `${DATASET}?version=2`,
+      routes(() => page([example()], 2)),
+    );
+
+    fireEvent.click(await screen.findByRole("link", { name: "Read the latest (version 3)" }));
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Versions" }));
+  });
+
+  it("hands focus on when a split named only in the URL is turned off", async () => {
+    const { router } = renderApp(
+      `${DATASET}?split=ghost`,
+      routes(() => page([example()], 3)),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "ghost" }));
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Versions" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+  });
+
   it("offers the latest when a version or tag is unknown", async () => {
     renderApp(
       `${DATASET}?tag=gone`,

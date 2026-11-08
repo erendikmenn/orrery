@@ -205,7 +205,7 @@ export function DatasetPage() {
   const change = (next: (current: DatasetSearch) => DatasetSearch) =>
     void navigate({ search: next, replace: true });
 
-  const toggleSplit = (split: string) =>
+  const toggleSplit = (split: string) => {
     change((current) => {
       const chosen = current.split ?? [];
       const nextSplits = chosen.includes(split)
@@ -213,6 +213,11 @@ export function DatasetPage() {
         : [...chosen, split];
       return { ...current, split: nextSplits.length > 0 ? nextSplits : undefined };
     });
+    // A split named only in the URL goes away with its toggle.
+    if (dataset.data !== undefined && !dataset.data.value.splits.includes(split)) {
+      versionsButton.current?.focus();
+    }
+  };
 
   const latestSearch = search.split ? { split: search.split } : {};
 
@@ -249,6 +254,8 @@ export function DatasetPage() {
       to="/w/$workspaceId/datasets/$datasetId"
       params={{ workspaceId, datasetId }}
       search={latestSearch}
+      // The link goes away with the pin, and only a search param changes.
+      onClick={() => versionsButton.current?.focus()}
       className={STANDALONE_LINK}
     >
       Read the latest{info ? ` (version ${info.latest_version.toLocaleString("en-US")})` : ""}
