@@ -44,6 +44,7 @@ use orrery_blob::{ArchiveProtocol, ArchiveWriter, BlobStore};
 use orrery_core::ids::{ProjectId, RequestId, RunId, TraceId, WorkspaceId, WorkspaceScope};
 use orrery_core::job::{ProjectGrant, TraceGrant};
 use orrery_core::metrics::{IngestLabels, ProtocolLabels, gauge_value, metrics};
+use orrery_core::redaction::KeySet;
 use orrery_core::seq::SeqBlock;
 use orrery_core::time::Timestamp;
 use orrery_meta::MetaStore;
@@ -66,6 +67,7 @@ use crate::error::{IngestError, RejectReason};
 use crate::prices::PriceCache;
 use crate::resolve::identities::IdentityCache;
 use crate::resolve::projects::ProjectResolver;
+use crate::resolve::redaction::RedactionCache;
 use crate::shape::Shape;
 
 /// The parts a multipart request may hold per operation of
@@ -220,6 +222,11 @@ struct InFlight {
     rejected_feedback: Vec<u32>,
     /// Replay uses resolved companion rows for feedback from this request.
     feedback_materialized: bool,
+    /// For a replayed request, the attribute keys to remove (from its
+    /// envelope); a live request reads its workspace's policy.
+    redaction: Option<KeySet>,
+    /// The attribute keys removed from this request, for the archive.
+    removed_keys: Vec<String>,
 }
 
 /// Trace ingest of every protocol. Cheap to clone; clones share the
@@ -242,6 +249,7 @@ struct Inner {
     counters: IngestCounters,
     deferred: DeferredQueue,
     prices: Arc<PriceCache>,
+    redaction: RedactionCache,
     stop: Notify,
 }
 
@@ -291,6 +299,7 @@ impl Ingest {
             counters: IngestCounters::default(),
             deferred: DeferredQueue::new(config.deferred_bytes),
             prices: Arc::new(PriceCache::new(stores.meta.clone())),
+            redaction: RedactionCache::new(stores.meta.clone()),
             stop: Notify::new(),
             stores,
             config,
@@ -348,6 +357,19 @@ impl Ingest {
     /// missed).
     pub fn forget_all_projects(&self) {
         self.inner.projects.forget_all();
+    }
+
+    /// Forgets the cached redaction policy of `workspace_id` (it changed
+    /// here, or a [`orrery_meta::Notice::RedactionPolicy`] says so
+    /// elsewhere): the next request reads it again.
+    pub fn forget_redaction_policy(&self, workspace_id: WorkspaceId) {
+        self.inner.redaction.forget(workspace_id);
+    }
+
+    /// Forgets every cached redaction policy (notifications may have been
+    /// missed); the last ones read stay as the fallback.
+    pub fn forget_all_redaction_policies(&self) {
+        self.inner.redaction.forget_all();
     }
 
     /// Number of updates waiting for their run's project.
@@ -479,6 +501,8 @@ impl Inner {
             replay_state: None,
             rejected_feedback: Vec::new(),
             feedback_materialized: false,
+            redaction: None,
+            removed_keys: Vec::new(),
         })
     }
 

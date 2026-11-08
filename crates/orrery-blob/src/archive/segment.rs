@@ -119,6 +119,10 @@ pub struct ArchiveEnvelope {
     pub rejected_feedback: Vec<u32>,
     /// Feedback is archived as resolved companion rows; raw replay skips it.
     pub feedback_materialized: bool,
+    /// The attribute keys removed from the request before mapping, sorted
+    /// (`docs/contracts/data-model.md` section 4.4): a replay removes
+    /// exactly these.
+    pub redacted_keys: Vec<String>,
 }
 
 /// `positions` as a bitmap (bit `i % 8` of byte `i / 8` set for position
@@ -173,6 +177,8 @@ struct WireEnvelope {
     rejected_feedback: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     feedback_materialized: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    redacted_keys: Vec<String>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicate takes a reference.
@@ -199,6 +205,7 @@ impl ArchiveEnvelope {
             mapping_rules: self.mapping_rules,
             rejected_feedback: encode_positions(&self.rejected_feedback),
             feedback_materialized: self.feedback_materialized,
+            redacted_keys: self.redacted_keys.clone(),
         };
         let json =
             serde_json::to_vec(&wire).map_err(|_| BlobError::Internal("envelope encoding"))?;
@@ -236,6 +243,7 @@ impl ArchiveEnvelope {
             mapping_rules: wire.mapping_rules,
             rejected_feedback,
             feedback_materialized: wire.feedback_materialized,
+            redacted_keys: wire.redacted_keys,
         })
     }
 }
@@ -367,6 +375,7 @@ mod tests {
             mapping_rules: 1,
             rejected_feedback: Vec::new(),
             feedback_materialized: false,
+            redacted_keys: Vec::new(),
         }
     }
 
@@ -408,6 +417,7 @@ mod tests {
         let envelope = ArchiveEnvelope {
             rejected_feedback: all.clone(),
             feedback_materialized: false,
+            redacted_keys: Vec::new(),
             ..envelope(WorkspaceId::new_v7(), ArchiveProtocol::LangsmithMultipart)
         };
         let json = envelope.to_json().unwrap();
@@ -438,6 +448,7 @@ mod tests {
                 envelope: ArchiveEnvelope {
                     rejected_feedback: vec![0, 7, 8, 99_999],
                     feedback_materialized: false,
+                    redacted_keys: Vec::new(),
                     ..envelope(workspace, ArchiveProtocol::LangsmithMultipart)
                 },
                 body: Bytes::new(),

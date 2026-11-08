@@ -233,6 +233,54 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /workspaces/{workspace_id}/redaction-policy:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceIdPath'
+    get:
+      tags: [Workspaces]
+      operationId: getRedactionPolicy
+      summary: The workspace's identity attribute redaction policy
+      responses:
+        '200':
+          description: The current policy, or the defaults at revision 0.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RedactionPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Workspaces]
+      operationId: setRedactionPolicy
+      summary: Change the workspace's identity attribute redaction policy
+      description: |
+        A new revision, kept with who made it; an admin principal only
+        (ADR 0034). It applies to requests received afterwards, within
+        10 seconds while the metadata store is reachable, and never alters
+        stored rows.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RedactionPolicyUpdate'
+      responses:
+        '200':
+          description: The new revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RedactionPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /projects:
     get:
       tags: [Projects]
@@ -5607,6 +5655,45 @@ components:
           type: [integer, 'null']
           description: The provider's HTTP status, when it answered.
 
+    RedactionPolicy:
+      type: object
+      additionalProperties: false
+      required: [revision, default_redacted, keep_keys, drop_keys, effective_keys, changed_by, updated_at]
+      properties:
+        revision:
+          type: integer
+          description: 0 when the workspace never set a policy.
+        default_redacted:
+          type: array
+          items: {type: string}
+        keep_keys:
+          type: array
+          items: {type: string}
+        drop_keys:
+          type: array
+          items: {type: string}
+        effective_keys:
+          type: array
+          items: {type: string}
+          description: What OTLP ingest removes for this workspace, sorted.
+        changed_by:
+          type: [string, 'null']
+        updated_at:
+          $ref: '#/components/schemas/NullableTimestamp'
+    RedactionPolicyUpdate:
+      type: object
+      additionalProperties: false
+      required: [keep_keys, drop_keys]
+      properties:
+        keep_keys:
+          type: array
+          items: {type: string}
+          description: Default keys this workspace keeps.
+        drop_keys:
+          type: array
+          maxItems: 64
+          items: {type: string, minLength: 1, maxLength: 128}
+          description: Keys removed on top of the defaults; none may be reserved.
     ApiKeyRole:
       type: string
       enum: [member, admin]

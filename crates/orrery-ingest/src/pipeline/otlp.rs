@@ -17,6 +17,7 @@ use bytes::{Buf as _, Bytes};
 use futures_util::Stream;
 use orrery_blob::ArchiveProtocol;
 use orrery_core::ids::{EventId, ProjectId};
+use orrery_core::redaction::KeySet;
 use orrery_core::run::{EventSource, RunEvent, RunIdentity, event_time};
 use orrery_core::seq::SeqBlock;
 use prost::Message as _;
@@ -29,8 +30,9 @@ use crate::body::{self, ContentEncoding};
 use crate::error::{IngestError, RejectReason};
 use crate::langsmith::op::OpError;
 use crate::otlp::json::{self, RejectedSpans};
-use crate::otlp::normalize::{NormalizedSpan, RejectedSpan, SpanProject, normalize};
+use crate::otlp::normalize::{NormalizedSpan, RejectedSpan, SpanProject, normalize_redacted};
 use crate::otlp::proto::ExportTraceServiceRequest;
+use crate::otlp::redact::redact;
 use crate::otlp::shape::proto_shape;
 use crate::otlp::{self, OtlpFormat};
 use crate::shape::{
@@ -148,10 +150,12 @@ fn otlp_shape(body: &[u8], format: OtlpFormat) -> (Shape, usize) {
 struct Decoded {
     spans: Vec<Result<NormalizedSpan, RejectedSpan>>,
     json_rejected: Vec<RejectedSpans>,
+    /// The attribute keys removed, sorted.
+    removed: Vec<String>,
 }
 
-fn decode(body: &Bytes, format: OtlpFormat) -> Result<Decoded, IngestError> {
-    let (request, json_rejected) = match format {
+fn decode(body: &Bytes, format: OtlpFormat, keys: &KeySet) -> Result<Decoded, IngestError> {
+    let (mut request, json_rejected) = match format {
         OtlpFormat::Protobuf => (
             ExportTraceServiceRequest::decode(body.clone())
                 .map_err(|_| IngestError::Unreadable("the body is not an OTLP protobuf request"))?,
@@ -162,9 +166,11 @@ fn decode(body: &Bytes, format: OtlpFormat) -> Result<Decoded, IngestError> {
             (decoded.request, decoded.rejected)
         }
     };
+    let redactions = redact(&mut request, keys);
     Ok(Decoded {
-        spans: normalize(&request),
+        spans: normalize_redacted(&request, &redactions),
         json_rejected,
+        removed: redactions.keys.into_iter().collect(),
     })
 }
 
@@ -296,10 +302,16 @@ impl Inner {
             blocking(move || Ok(otlp_shape(&body, format))).await?
         };
         self.admit(&mut request, shape, value_bytes).await?;
+        let keys = match &request.redaction {
+            Some(keys) => keys.clone(),
+            None => self.redaction.effective(&request.scope).await?,
+        };
         let rules = request.mapping_rules;
-        let decoded =
-            blocking(move || crate::json::with_mapping_rules(rules, || decode(&body, format)))
-                .await?;
+        let decoded = blocking(move || {
+            crate::json::with_mapping_rules(rules, || decode(&body, format, &keys))
+        })
+        .await?;
+        request.removed_keys = decoded.removed.clone();
         let json_rejected: usize = decoded.json_rejected.iter().map(|r| r.count).sum();
         let total = decoded.spans.len() + json_rejected;
         if total == 0 {

@@ -7,6 +7,19 @@ use serde_json::{Value as Json, json};
 use super::json;
 use super::normalize::{NormalizedSpan, normalize};
 
+/// A fixture normalized under the default identity redaction.
+fn redacted_spans(name: &str) -> Vec<NormalizedSpan> {
+    let path = format!("{}/fixtures/otlp/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let body = std::fs::read(path).unwrap();
+    let mut decoded = json::decode(&body).unwrap();
+    let keys = orrery_core::redaction::RedactionPolicy::default().effective();
+    let redactions = super::redact::redact(&mut decoded.request, &keys);
+    super::normalize::normalize_redacted(&decoded.request, &redactions)
+        .into_iter()
+        .map(|span| span.unwrap())
+        .collect()
+}
+
 /// Decodes and normalizes a fixture; every span must be accepted.
 fn spans(name: &str) -> Vec<NormalizedSpan> {
     let path = format!("{}/fixtures/otlp/{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -494,4 +507,32 @@ fn records_of_earlier_rules_replay_without_the_ai_sdk_mapping() {
     // What rules 4 read itself is unchanged.
     assert_eq!(call.fields.model.as_deref(), Some("stub-model-2026"));
     assert_eq!(run_type(named(&spans, "ai.toolCall")), "chain");
+}
+
+#[test]
+fn a_claude_shaped_export_loses_identity_and_keeps_pseudonyms() {
+    let spans = redacted_spans("claude-code-synthetic");
+    assert_eq!(spans.len(), 2);
+    let llm = named(&spans, "claude_code.llm_request");
+    let raw = attributes(llm);
+    let text = raw.to_string();
+    assert!(!text.contains("example.invalid"), "{text}");
+    assert!(raw["span"].get("user.email").is_none(), "{raw}");
+    assert!(raw["span"].get("user.account_id").is_none(), "{raw}");
+    assert!(raw["span"].get("user.account_uuid").is_none(), "{raw}");
+    // Pseudonymous identifiers stay by default.
+    assert_eq!(raw["span"]["user.id"], "acct-subject-1");
+    assert_eq!(raw["span"]["organization.id"], "org-1");
+    assert_eq!(llm.fields.thread_id.as_deref(), Some("session-1"));
+    assert_eq!(
+        raw["redacted"],
+        json!({
+            "span": ["user.account_id", "user.account_uuid", "user.email"],
+            "events": ["user.email"],
+        })
+    );
+    // The email is gone from the span event stored in `events` as well.
+    let events = llm.fields.events.as_ref().unwrap().text.clone();
+    assert!(!events.contains("example.invalid"), "{events}");
+    assert!(events.contains("accept"), "{events}");
 }

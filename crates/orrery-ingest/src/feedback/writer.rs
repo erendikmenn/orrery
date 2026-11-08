@@ -332,6 +332,7 @@ impl FeedbackWriter {
                 mapping_rules: MAPPING_RULES,
                 rejected_feedback: Vec::new(),
                 feedback_materialized: false,
+                redacted_keys: Vec::new(),
             },
             body,
         }

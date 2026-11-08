@@ -15,6 +15,7 @@ use crate::examples::Examples;
 use crate::feedback_configs::FeedbackConfigs;
 use crate::model_prices::ModelPrices;
 use crate::projects::Projects;
+use crate::redaction::RedactionPolicies;
 use crate::rules::EvaluatorRules;
 use crate::runners::ExperimentRunners;
 use crate::tenancy::{Organizations, Workspaces};
@@ -102,6 +103,11 @@ impl MetaStore {
     pub async fn close(&self) {
         self.feedback_locks.close().await;
         self.pool.close().await;
+    }
+
+    /// Workspace redaction policies.
+    pub const fn redaction_policies(&self) -> RedactionPolicies<'_> {
+        RedactionPolicies::new(&self.pool)
     }
 
     /// Organizations.

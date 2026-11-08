@@ -220,6 +220,8 @@ impl Ingest {
             replay_state: Some(Arc::clone(state)),
             rejected_feedback: envelope.rejected_feedback,
             feedback_materialized: envelope.feedback_materialized,
+            redaction: Some(Arc::new(envelope.redacted_keys.into_iter().collect())),
+            removed_keys: Vec::new(),
         };
         match protocol {
             ArchiveProtocol::LangsmithMultipart => {
@@ -276,6 +278,7 @@ impl Ingest {
             mapping_rules: request.mapping_rules,
             rejected_feedback: Vec::new(),
             feedback_materialized: request.feedback_materialized,
+            redacted_keys: Vec::new(),
         };
         let writer = FeedbackWriter::new(
             Arc::clone(&inner.stores.storage),

@@ -74,6 +74,65 @@ impl TestClickHouse {
         Self { name, storage }
     }
 
+    /// The tables of the database holding `needle` in any column, read
+    /// through every column (states of aggregates included, finalized).
+    pub async fn tables_containing(&self, needle: &str) -> Vec<String> {
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct Column {
+            table: String,
+            name: String,
+            r#type: String,
+        }
+        let client = crate::ch::admin_client(self.storage.config());
+        let columns = client
+            .query(
+                "SELECT table, name, type FROM system.columns \
+                 WHERE database = ? AND table IN \
+                   (SELECT name FROM system.tables WHERE database = ? AND engine LIKE '%MergeTree%')",
+            )
+            .bind(&self.name)
+            .bind(&self.name)
+            .fetch_all::<Column>()
+            .await
+            .expect("list columns");
+        let mut by_table: std::collections::BTreeMap<String, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+        for column in columns {
+            by_table
+                .entry(column.table)
+                .or_default()
+                .push((column.name, column.r#type));
+        }
+        let mut found = Vec::new();
+        for (table, columns) in by_table {
+            let predicates: Vec<String> = columns
+                .iter()
+                .map(|(name, ty)| {
+                    let value = if ty.starts_with("AggregateFunction(") {
+                        format!("finalizeAggregation(`{name}`)")
+                    } else {
+                        format!("`{name}`")
+                    };
+                    format!("positionCaseInsensitive(toString({value}), ?) > 0")
+                })
+                .collect();
+            let sql = format!(
+                "SELECT count() FROM `{}`.`{table}` WHERE {}",
+                self.name,
+                predicates.join(" OR ")
+            );
+            let mut query = client.query(&sql);
+            for _ in &columns {
+                query = query.bind(needle);
+            }
+            let hits: u64 = query.fetch_one().await.expect("scan a table");
+            if hits > 0 {
+                found.push(table);
+            }
+        }
+        found
+    }
+
     /// Flushes the storage and drops the database.
     pub async fn drop(self) {
         self.storage.shutdown().await;

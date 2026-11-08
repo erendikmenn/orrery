@@ -6,6 +6,7 @@
 //!   encoding of the same request; [`response`]: the responses and error
 //!   statuses endpoints send; [`shape`]: what a protobuf request decodes
 //!   into, counted from its wire format.
+//! - [`redact`]: removes identity attributes before mapping (ADR 0034).
 //! - [`normalize`]: from a span to the fields of a run event, under the
 //!   mapping rules of [`MAPPING_RULES`] (ids, times, status, events,
 //!   links, raw attributes, and the attributes of the LangSmith,
@@ -19,6 +20,7 @@ pub mod messages;
 pub mod metadata;
 pub mod normalize;
 pub mod proto;
+pub mod redact;
 pub mod response;
 pub mod shape;
 pub mod value;
@@ -26,6 +28,9 @@ pub mod value;
 /// The version of the OTLP mapping rules, recorded in the archive
 /// envelope of every OTLP request: a change to what an attribute maps to
 /// is a new version (`docs/contracts/data-model.md` sections 4.1 and 8.4).
+/// Version 6 also says a record's `redacted_keys` were removed before
+/// mapping (ADR 0034), so a binary older than it skips the record rather
+/// than restore their values on replay.
 pub const MAPPING_RULES: u32 = 6;
 
 /// The first version of the mapping rules that reads the Vercel AI SDK's

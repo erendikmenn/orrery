@@ -27,11 +27,17 @@ pub async fn follow_cache_notices(state: AppState, mut notices: broadcast::Recei
                     ingest.forget_notified_project(workspace_id, project_id);
                 }
             }
+            Ok(Notice::RedactionPolicy { workspace_id }) => {
+                if let Some(ingest) = state.ingest() {
+                    ingest.forget_redaction_policy(workspace_id);
+                }
+            }
             Ok(Notice::ApiKey { prefix }) => state.auth().forget_key(&prefix),
             Ok(Notice::WorkerToken { prefix }) => state.auth().forget_worker_token(&prefix),
             Ok(Notice::Lost) | Err(broadcast::error::RecvError::Lagged(_)) => {
                 if let Some(ingest) = state.ingest() {
                     ingest.forget_all_projects();
+                    ingest.forget_all_redaction_policies();
                 }
                 state.auth().forget_all();
             }

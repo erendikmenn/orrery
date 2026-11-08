@@ -208,7 +208,7 @@ queries), **D** = `trace_runs` (trace and run detail).
 | `prompt_tokens`, `completion_tokens`, `total_tokens` | `Nullable(UInt64)` | L D | [section 9](#9-tokens-and-cost) | [section 9](#9-tokens-and-cost) |
 | `prompt_cost`, `completion_cost`, `total_cost` | `Nullable(Decimal(18, 9))` (USD) | L D | [section 9](#9-tokens-and-cost) | [section 9](#9-tokens-and-cost) |
 | `usage_details` | `Nullable(String)` (JSON) | D | the whole `usage_metadata` object (token and cost details) | the usage in the shape of LangSmith's `usage_metadata` ([section 9](#9-tokens-and-cost)) |
-| `attributes` | `Nullable(String)` (JSON) | D | none | `{"span": {...}, "resource": {...}, "scope": {"name", "version", "attributes", "dropped_attributes"}, "kind": "unspecified\|internal\|server\|client\|producer\|consumer", "trace_state": "...", "flags": n, "status": {"code": "unset\|ok\|error", "message"}, "dropped": {"attributes", "events", "links", "resource_attributes"}, "truncated": {"span": [keys], "resource": [keys], "scope": [keys]}}`; keys whose value is empty or zero are left out. Attribute values: strings, booleans and integers as themselves, doubles as numbers (`"NaN"`, `"Infinity"`, `"-Infinity"` as strings), arrays and key-value lists as arrays and objects, bytes as base64, empty values as `null`; every string longer than 8 KiB is cut on a character boundary and its attribute listed under `truncated` (the archived request keeps it whole; content the rules map lives in the payload fields, which offload) |
+| `attributes` | `Nullable(String)` (JSON) | D | none | `{"span": {...}, "resource": {...}, "scope": {"name", "version", "attributes", "dropped_attributes"}, "kind": "unspecified\|internal\|server\|client\|producer\|consumer", "trace_state": "...", "flags": n, "status": {"code": "unset\|ok\|error", "message"}, "dropped": {"attributes", "events", "links", "resource_attributes"}, "truncated": {"span": [keys], "resource": [keys], "scope": [keys]}, "redacted": {"span": [keys], "resource": [keys], "scope": [keys], "events": [keys], "links": [keys]}}`; keys whose value is empty or zero are left out. Attribute values: strings, booleans and integers as themselves, doubles as numbers (`"NaN"`, `"Infinity"`, `"-Infinity"` as strings), arrays and key-value lists as arrays and objects, bytes as base64, empty values as `null`; every string longer than 8 KiB is cut on a character boundary and its attribute listed under `truncated` (the archived request keeps it whole; content the rules map lives in the payload fields, which offload); redacted keys ([4.4](#44-personal-data)) are absent and listed by map under `redacted` |
 | `links` | `Nullable(String)` (JSON) | D | none | `[{"trace_id", "run_id", "attributes"}]` (ids mapped as in [3.3](#33-otel-ids-and-langsmith-ids); links with invalid ids are left out; long attribute strings cut as in `attributes`) |
 | attachments | `run_attachments` rows | | multipart `attachment.{run_id}.{name}` | none |
 
@@ -247,8 +247,8 @@ queries), **D** = `trace_runs` (trace and run detail).
   different labels. Only the feedback value filter compares numbers by value.
 - In the source lists above, "first present" and "the first of" pass over a
   source whose value is `null` or an empty string: it counts as absent.
-- The raw OTel attribute map is always kept in `attributes`, whatever the
-  mapping extracted. Mapping rules are data-driven (tables of attribute
+- The raw OTel attribute map is kept in `attributes`, except redacted keys
+  ([4.4](#44-personal-data)), whatever the mapping extracted. Mapping rules are data-driven (tables of attribute
   names, in order, in `orrery-ingest`'s `otlp` module) and versioned per
   protocol (`otlp::MAPPING_RULES`); an event's rule version is recorded
   in the archive envelope, so replay can use either the recorded or the
@@ -256,7 +256,9 @@ queries), **D** = `trace_runs` (trace and run detail).
   Explicit OpenInference attributes win over values inferred from
   `gen_ai.*`, and LangSmith's (the SDK's own values) over both. The rules from
   version 5 on read the Vercel AI SDK's `ai.*` attributes, which rank last; a
-  record of an earlier version replays without them.
+  record of an earlier version replays without them. Version 6 removes redacted
+  keys before mapping ([4.4](#44-personal-data)); a binary older than version 6
+  skips such a record rather than restore their values.
 - Attribute values are read from the span; repeated keys keep their last
   value. Text that is not UTF-8 is decoded with U+FFFD (OTLP protobuf and
   JSON alike), so one bad string never refuses a request.
@@ -344,6 +346,47 @@ For OTLP spans the first rule that applies wins:
   partition).
 - A match can come from an older event whose value was later overwritten
   (rare; accepted, [architecture 6.4](../architecture.md#64-clickhouse-layout)).
+
+### 4.4 Personal data
+
+([ADR 0034](../adr/0034-personal-data-redaction-and-erasure.md).)
+
+**Redaction.** On every `otlp-*` archive protocol, including
+`POST /langsmith/otel/v1/traces`, ingest removes from span, resource, scope,
+span event and span link attributes every top-level key in the workspace's
+effective set, before any mapping. The effective set is `default_redacted` of
+[identity-attributes-v1.json](identity-attributes-v1.json), minus the policy's
+`keep_keys`, plus its `drop_keys`. Matching is exact and case-sensitive on the
+whole key. Values are never inspected, so the same value under another key,
+inside a key-value list or in a payload is kept: the guarantee is that the
+attribute is not stored, not that its value appears nowhere. A removed attribute
+feeds no field and appears in no ClickHouse row, payload blob, API response or
+job. Its key is listed under `attributes.redacted` by map, left out when empty.
+Removing an attribute a field maps from leaves that field unset: `thread_id`
+for `session.id`. LangSmith JSON and multipart protocols are not filtered,
+because the client states each field and the SDK has its own hiding options.
+
+`keep_keys` may name only `default_redacted` keys. `drop_keys` holds at most 64
+keys of at most 128 bytes and may not name a `reserved` key: those carry project
+routing, identity, experiment links, model, provider and usage. Only an admin
+principal changes a policy, and every change is kept with who made it. A change
+applies to requests received afterwards, within 10 seconds while the metadata
+store is reachable, and never alters stored rows. When the store is unreachable,
+ingest uses the last policy it read without its `keep_keys`; with no policy
+read yet it answers 503 before archiving. It never falls back to fewer
+removals.
+
+**Pseudonymous identifiers.** `user.id`, `session.id` and `organization.id`
+are personal data under this section but are kept by default: `user.id` is
+application-chosen, `session.id` names a thread. Under a gateway sign-in Claude
+Code's `user.id` is the identity provider's subject; operators there should add
+it to `drop_keys`.
+
+**Archive.** A record keeps its request as received, redacted keys included. No
+API serves the archive; only `orrery replay` and operators of the blob store
+read it. `redacted_keys` in the envelope lists the keys actually removed from
+that request, and replay removes exactly those. Replay never restores a
+redacted value.
 
 ## 5. Merge semantics
 
@@ -765,7 +808,8 @@ none):
   "seq_base": 1798000000000000,
   "seq_count": 42,
   "mapping_rules": 1,
-  "rejected_feedback": "<base64url bitmap>"
+  "rejected_feedback": "<base64url bitmap>",
+  "redacted_keys": ["user.email"]
 }
 ```
 
@@ -792,6 +836,8 @@ receive time, or a project that did not exist
 ([section 10](#10-feedback)). Replay refuses the same entries, whatever
 the configs are by then; the refused entries keep their `seq` values, so
 the others get the same versions.
+`redacted_keys` (left out when empty) lists, sorted, the attribute keys removed
+from the request before mapping ([4.4](#44-personal-data)).
 `feedback_materialized` (optional, default false) marks an original request
 whose feedback is preserved in companion `orrery-feedback` records (§10).
 Companions retain the complete resolved rows, including their original versions;

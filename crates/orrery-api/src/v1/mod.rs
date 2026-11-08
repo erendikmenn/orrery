@@ -116,6 +116,16 @@ fn table() -> Routes {
         .serve(post, "/workspaces", workspaces::create)
         .serve(get, "/workspaces/{workspace_id}", workspaces::get)
         .serve(patch, "/workspaces/{workspace_id}", workspaces::update)
+        .serve(
+            get,
+            "/workspaces/{workspace_id}/redaction-policy",
+            workspaces::redaction_policy,
+        )
+        .serve(
+            put,
+            "/workspaces/{workspace_id}/redaction-policy",
+            workspaces::set_redaction_policy,
+        )
         .serve(get, "/projects", projects::list)
         .serve(post, "/projects", projects::create)
         .serve(get, "/projects/{project_id}", projects::get)

@@ -26,6 +26,7 @@ pub mod patch;
 mod prefixed;
 pub mod pricing;
 pub mod query;
+pub mod redaction;
 pub mod rollup;
 pub mod rule;
 pub mod run;

@@ -41,6 +41,7 @@ mod leader;
 mod model_prices;
 pub mod notify;
 mod projects;
+mod redaction;
 mod rows;
 mod rules;
 mod runners;
@@ -97,6 +98,7 @@ pub use projects::{
     PROJECT_ID_CONSTRAINT, PROJECT_NAME_CONSTRAINT, Project, ProjectFilter, ProjectKind,
     ProjectUpdate, Projects,
 };
+pub use redaction::{RedactionPolicies, StoredRedactionPolicy};
 pub use rules::{
     Backfill, BackfillStatus, EvaluatorRules, RULE_DATASET_CONSTRAINT, RULE_EVALUATOR_CONSTRAINT,
     RULE_PROJECT_CONSTRAINT, Rule, RuleFilter, RuleWrite, ScanPass,
@@ -173,7 +175,7 @@ mod tests {
             versions,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28, 29, 30
+                24, 25, 26, 27, 28, 29, 30, 31
             ]
         );
         for migration in MIGRATOR.iter() {
