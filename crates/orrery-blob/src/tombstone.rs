@@ -170,6 +170,34 @@ impl BlobStore {
         Ok(markers)
     }
 
+    /// Whether the store holds any object of `workspace` under a prefix an
+    /// erasure removes.
+    pub async fn workspace_has_blobs(&self, workspace: WorkspaceId) -> Result<bool, BlobError> {
+        for prefix in workspace_prefixes(workspace) {
+            let mut listed = self.backend().list(Some(&Path::from(prefix)));
+            if listed
+                .try_next()
+                .await
+                .map_err(|err| BlobError::store("workspace list", err))?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        let needle = format!("/{}/{workspace}/", keys::PAYLOADS);
+        let mut listed = self.backend().list(Some(&Path::from(keys::REPLAYS)));
+        while let Some(meta) = listed
+            .try_next()
+            .await
+            .map_err(|err| BlobError::store("workspace list", err))?
+        {
+            if meta.location.to_string().contains(&needle) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Deletes everything of `workspace` from the store: its archive,
     /// tombstones, payloads, attachments, examples and fresh-replay
     /// payloads. The erasure marker stays. Returns the objects removed.

@@ -430,6 +430,9 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
     /// (synchronous ClickHouse mutations). Idempotent.
     async fn erase_workspace(&self, scope: &WorkspaceScope) -> Result<(), StorageError>;
 
+    /// Whether the trace store holds any row of the workspace.
+    async fn workspace_has_rows(&self, scope: &WorkspaceScope) -> Result<bool, StorageError>;
+
     /// The stored identities of `run_ids` (at most 10,000), with their
     /// merged `dotted_order`; runs not stored are absent. Used to complete
     /// updates that omit their identity, to place a child that names only

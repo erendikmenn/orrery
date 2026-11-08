@@ -420,13 +420,17 @@ Ids with stored runs only in another project are ignored; ids with no stored
 run are fenced, so a late span cannot create them.
 
 **Erasing a workspace.** `orrery admin erase-workspace --workspace <id> --yes`
-refuses new requests of the workspace (revoking its API keys), writes
-`erasures/v1/{workspace_id}.json`, then removes its ClickHouse rows, its
-`archive/`, `tombstones/`, `payloads/`, `attachments/`, `examples/` and
+refuses new requests of the workspace (revoking its API keys and cancelling its
+jobs, which ends their leases and job keys; a local-mode deployment has no keys to
+revoke), writes `erasures/v1/{workspace_id}.json`, waits 2 minutes for requests in
+flight, refuses again anything created meanwhile, then removes its ClickHouse
+rows, its `archive/`, `tombstones/`, `payloads/`, `attachments/`, `examples/` and
 fresh-replay payload prefixes, and its Postgres rows (every table cascades from
 the workspace). The marker holds only the id and time. After a crash or a
 restore the worker finishes or repeats the erasure from the marker, at start
-and hourly, as it does for the deletions below.
+and hourly, as it does for the deletions below; once the workspace's Postgres row
+is gone the same hourly pass still removes rows or blobs that a restored store, or
+a writer that had a request in flight, left under the erased id.
 
 **Crypto-shredding.** `orrery admin shred-workspace-keys` destroys provider
 credential secrets only. Traces are not encrypted under those keys, and shredding

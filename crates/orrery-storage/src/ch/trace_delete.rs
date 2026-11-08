@@ -194,6 +194,28 @@ impl ClickHouseStorage {
         Ok(footprint)
     }
 
+    pub(crate) async fn read_workspace_has_rows(
+        &self,
+        scope: &WorkspaceScope,
+    ) -> Result<bool, StorageError> {
+        let ws = scope.workspace_id().as_uuid().to_string();
+        for table in ["run_events", "runs", "run_attachments", "feedback_v2"] {
+            let found: Vec<u8> = self
+                .client
+                .query_raw(&format!(
+                    "SELECT 1 FROM {table} WHERE workspace_id = {{ws:UUID}} LIMIT 1"
+                ))
+                .param("ws", ws.clone())
+                .fetch_all()
+                .await
+                .map_err(|e| classify(&e))?;
+            if !found.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) async fn erase_workspace_rows(
         &self,
         scope: &WorkspaceScope,

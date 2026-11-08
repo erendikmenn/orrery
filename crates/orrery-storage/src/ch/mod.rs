@@ -635,6 +635,13 @@ impl Storage for ClickHouseStorage {
         .await
     }
 
+    async fn workspace_has_rows(&self, scope: &WorkspaceScope) -> Result<bool, StorageError> {
+        self.mutation("workspace_has_rows", |store| async move {
+            store.read_workspace_has_rows(scope).await
+        })
+        .await
+    }
+
     async fn erase_workspace(&self, scope: &WorkspaceScope) -> Result<(), StorageError> {
         self.mutation("erase_workspace", |store| async move {
             store.erase_workspace_rows(scope).await

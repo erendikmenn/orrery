@@ -401,6 +401,28 @@ impl JobQueue {
         Ok((cancelled.len() as u64, job_traces))
     }
 
+    /// Cancels every queued and leased job of the workspace, ending the
+    /// leases their job keys depend on (workspace erasure). Returns how
+    /// many.
+    pub async fn cancel_workspace_jobs(&self, scope: &WorkspaceScope) -> Result<u64, QueueError> {
+        let ids: Vec<(uuid::Uuid,)> = sqlx::query_as(
+            "SELECT id FROM jobs WHERE workspace_id = $1 AND status IN ('queued', 'leased')",
+        )
+        .bind(scope.workspace_id().as_uuid())
+        .fetch_all(self.pool())
+        .await?;
+        let mut cancelled = 0_u64;
+        for (id,) in ids {
+            match self.cancel(scope, JobId::from_uuid(id)).await {
+                Ok(_) => cancelled += 1,
+                // Finished in the meantime.
+                Err(QueueError::Conflict(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(cancelled)
+    }
+
     /// Which of `traces` are the trace of a job of this workspace, whatever
     /// the job's age: its receipt keeps the trace after compaction.
     pub async fn job_traces_among(

@@ -12,13 +12,14 @@
 )]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use orrery_blob::{BlobStore, ErasureMarker, Tombstone, TombstoneKind};
 use orrery_core::ids::{EventId, ProjectId, RequestId, RunId, TraceId, WorkspaceScope};
 use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity};
 use orrery_core::time::Timestamp;
 use orrery_meta::testing::TestDatabase;
-use orrery_server::reconcile::reconcile;
+use orrery_server::reconcile::{ReconcileReport, reconcile};
 use orrery_storage::Storage;
 use orrery_storage::testing::TestClickHouse;
 use tempfile::TempDir;
@@ -241,6 +242,48 @@ async fn a_tombstone_over_the_read_cap_is_reconciled() {
         tombstoned_runs.len(),
         "the run fence comes back too"
     );
+    db.drop().await;
+    ch.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_restored_store_is_cleaned_after_the_workspace_row_is_gone() {
+    let ch = TestClickHouse::create().await;
+    let db = TestDatabase::create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let blob = blob_store(&dir).await;
+    let tenant = db.meta.ensure_local_tenant().await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope = tenant.workspace.scope();
+    let workspace = scope.workspace_id();
+    let storage: Arc<dyn Storage> = Arc::new(ch.storage.clone());
+    orrery_server::erase::erase_workspace(&db.meta, &storage, &blob, workspace, Duration::ZERO)
+        .await
+        .unwrap();
+    // Nothing to do: the marker's workspace is gone and left nothing.
+    let nothing = reconcile(&db.meta, &storage, &blob).await.unwrap();
+    assert_eq!(nothing, ReconcileReport::default());
+
+    // A restored ClickHouse and blob store, or a writer in flight.
+    let run = RunId::new_v7();
+    storage
+        .write(orrery_storage::WriteBatch::of_events(
+            scope,
+            vec![event(&scope, ProjectId::new_v7(), run)],
+        ))
+        .await
+        .unwrap();
+    let leftover = dir.path().join(format!("payloads/{workspace}/left"));
+    std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+    std::fs::write(&leftover, b"late").unwrap();
+
+    let report = reconcile(&db.meta, &storage, &blob).await.unwrap();
+    assert_eq!(report.erasures, 1, "{report:?}");
+    assert!(storage.get_run(&scope, run, None).await.unwrap().is_none());
+    assert!(!leftover.exists());
+    let again = reconcile(&db.meta, &storage, &blob).await.unwrap();
+    assert_eq!(again, ReconcileReport::default());
     db.drop().await;
     ch.drop().await;
 }

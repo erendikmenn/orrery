@@ -19,7 +19,7 @@ use orrery_core::time::Timestamp;
 use orrery_meta::MetaStore;
 use orrery_storage::{MAX_TRACE_DELETE, Storage};
 
-use crate::erase::erase_workspace;
+use crate::erase::{erase_leftovers, erase_workspace};
 
 /// How often the reconcile runs.
 pub(crate) const RECONCILE_INTERVAL: Duration = Duration::from_secs(3_600);
@@ -35,6 +35,9 @@ pub struct ReconcileReport {
     pub deletions_scheduled: usize,
     /// Workspace data keys shredded again.
     pub keys_shredded: u64,
+    /// Erasures that could not be repeated; the rest of the reconcile still
+    /// ran.
+    pub failures: usize,
 }
 
 /// Runs the reconcile once.
@@ -49,11 +52,14 @@ pub async fn reconcile(
         .await
         .context("cannot list erasure markers")?
     {
-        if meta.workspaces().find(marker.workspace_id).await?.is_some() {
-            erase_workspace(meta, storage, blob, marker.workspace_id, Duration::ZERO)
-                .await
-                .with_context(|| format!("cannot erase workspace {}", marker.workspace_id))?;
-            report.erasures += 1;
+        let workspace = marker.workspace_id;
+        match reconcile_erasure(meta, storage, blob, workspace).await {
+            Ok(true) => report.erasures += 1,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, %workspace, "repeating an erasure failed");
+                report.failures += 1;
+            }
         }
     }
     for workspace in blob
@@ -67,6 +73,30 @@ pub async fn reconcile(
         reconcile_workspace(meta, storage, blob, workspace, &mut report).await?;
     }
     Ok(report)
+}
+
+/// Repeats the erasure of `workspace` from its marker, or, with its
+/// Postgres row already gone, removes what a late writer or a restored
+/// store left behind. Whether anything was done.
+async fn reconcile_erasure(
+    meta: &MetaStore,
+    storage: &Arc<dyn Storage>,
+    blob: &BlobStore,
+    workspace: WorkspaceId,
+) -> anyhow::Result<bool> {
+    if meta.workspaces().find(workspace).await?.is_some() {
+        erase_workspace(meta, storage, blob, workspace, Duration::ZERO)
+            .await
+            .with_context(|| format!("cannot erase workspace {workspace}"))?;
+        return Ok(true);
+    }
+    #[allow(clippy::disallowed_methods)] // The marker names its workspace.
+    let scope = WorkspaceScope::new(workspace);
+    if storage.workspace_has_rows(&scope).await? || blob.workspace_has_blobs(workspace).await? {
+        erase_leftovers(storage, blob, workspace).await?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 async fn reconcile_workspace(

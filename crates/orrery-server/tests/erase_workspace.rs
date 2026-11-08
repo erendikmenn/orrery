@@ -14,9 +14,11 @@ use std::time::Duration;
 
 use orrery_blob::BlobStore;
 use orrery_core::ids::{EventId, ProjectId, RequestId, RunId, TraceId, WorkspaceScope};
+use orrery_core::job::JobKind;
 use orrery_core::run::{EventKind, EventSource, RunEvent, RunFields, RunIdentity};
 use orrery_core::time::Timestamp;
 use orrery_meta::testing::TestDatabase;
+use orrery_queue::{Holder, JobQueue, LeaseRequest, NewJob, QueueConfig};
 use orrery_server::erase::erase_workspace;
 use orrery_storage::Storage;
 use orrery_storage::testing::TestClickHouse;
@@ -162,6 +164,65 @@ async fn erasing_a_workspace_removes_its_rows_and_blobs_and_leaves_a_marker() {
         .await
         .unwrap();
     assert_eq!(removed, 0);
+    db.drop().await;
+    ch.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_leased_job_key_stops_working_when_the_settle_starts() {
+    let ch = TestClickHouse::create().await;
+    let db = TestDatabase::create().await;
+    let tenant = db.meta.ensure_local_tenant().await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope: WorkspaceScope = tenant.workspace.scope();
+    let workspace = tenant.workspace.id;
+    let dir = tempfile::tempdir().unwrap();
+    let blob = blob_store(&dir).await;
+    let queue = JobQueue::new(db.meta.pool().clone(), QueueConfig::default());
+    let kind = JobKind::new("evaluate_run").unwrap();
+    queue
+        .enqueue(&scope, &[NewJob::new(kind.clone(), "erase:job")])
+        .await
+        .unwrap();
+    let lease = LeaseRequest {
+        holder: Holder::new("token", "worker").unwrap(),
+        kinds: vec![kind],
+        max_jobs: 1,
+        lease_for: Duration::from_secs(600),
+        wait: Duration::ZERO,
+    };
+    let job = queue.lease(&lease).await.unwrap().remove(0);
+    assert!(
+        queue
+            .job_access(&job.key, Some("token"))
+            .await
+            .unwrap()
+            .is_some(),
+        "the key works before the erasure"
+    );
+
+    let storage: Arc<dyn Storage> = Arc::new(ch.storage.clone());
+    let erasing = {
+        let (meta, storage, blob) = (db.meta.clone(), storage.clone(), blob.clone());
+        tokio::spawn(async move {
+            erase_workspace(&meta, &storage, &blob, workspace, Duration::from_secs(2)).await
+        })
+    };
+    // Inside the settle, before anything is removed: the marker is written
+    // only after the leases ended.
+    while blob.list_erasure_markers().await.unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        queue
+            .job_access(&job.key, Some("token"))
+            .await
+            .unwrap()
+            .is_none(),
+        "the lease ended before the settle"
+    );
+    erasing.await.unwrap().unwrap();
     db.drop().await;
     ch.drop().await;
 }

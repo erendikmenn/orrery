@@ -13,13 +13,15 @@ use orrery_blob::{BlobStore, ErasureMarker};
 use orrery_core::ids::{WorkspaceId, WorkspaceScope};
 use orrery_core::time::Timestamp;
 use orrery_meta::MetaStore;
+use orrery_queue::{JobQueue, QueueConfig};
 use orrery_storage::{ClickHouseStorage, Storage};
 use serde_json::json;
 
 use crate::config::Config;
 
-/// Longer than the 10 s API key cache and the requests in flight.
-const SETTLE: Duration = Duration::from_secs(15);
+/// Longer than the 10 s API key cache and the 60 s the deferred queue holds
+/// updates, the same reasoning as a trace deletion.
+const SETTLE: Duration = orrery_api::deletion::TRACE_DELETE_SETTLE;
 
 /// `orrery admin erase-workspace`.
 pub(crate) async fn erase_command(
@@ -48,10 +50,8 @@ pub async fn erase_workspace(
 ) -> anyhow::Result<u64> {
     #[allow(clippy::disallowed_methods)] // The erasure names its workspace.
     let scope = WorkspaceScope::new(workspace);
-    meta.api_keys()
-        .revoke_all(&scope)
-        .await
-        .context("cannot refuse the workspace's requests")?;
+    let queue = JobQueue::new(meta.pool().clone(), QueueConfig::default());
+    refuse_requests(meta, &queue, &scope).await?;
     blob.put_erasure_marker(&ErasureMarker {
         workspace_id: workspace,
         erased_at: Timestamp::now(),
@@ -59,6 +59,9 @@ pub async fn erase_workspace(
     .await
     .context("cannot write the erasure marker")?;
     tokio::time::sleep(settle).await;
+    // Anything minted or enqueued while the first refusal was settling
+    // (a key created through a cached key, a job added before it ended).
+    refuse_requests(meta, &queue, &scope).await?;
     storage
         .erase_workspace(&scope)
         .await
@@ -73,4 +76,41 @@ pub async fn erase_workspace(
         .context("cannot remove the workspace's Postgres rows")?;
     tracing::warn!(%workspace, blobs_removed = removed, "workspace erased");
     Ok(removed)
+}
+
+/// Revokes the workspace's API keys and ends its job leases: the two ways a
+/// request acts in a workspace outside local mode.
+async fn refuse_requests(
+    meta: &MetaStore,
+    queue: &JobQueue,
+    scope: &WorkspaceScope,
+) -> anyhow::Result<()> {
+    meta.api_keys()
+        .revoke_all(scope)
+        .await
+        .context("cannot refuse the workspace's requests")?;
+    queue
+        .cancel_workspace_jobs(scope)
+        .await
+        .context("cannot end the workspace's job leases")?;
+    Ok(())
+}
+
+/// Removes what a late writer or a restored store left of an erased
+/// workspace, whose Postgres row is already gone.
+pub(crate) async fn erase_leftovers(
+    storage: &Arc<dyn Storage>,
+    blob: &BlobStore,
+    workspace: WorkspaceId,
+) -> anyhow::Result<()> {
+    #[allow(clippy::disallowed_methods)] // The marker names its workspace.
+    let scope = WorkspaceScope::new(workspace);
+    storage
+        .erase_workspace(&scope)
+        .await
+        .context("cannot remove the erased workspace's trace rows")?;
+    blob.delete_workspace_blobs(workspace)
+        .await
+        .context("cannot remove the erased workspace's blobs")?;
+    Ok(())
 }
