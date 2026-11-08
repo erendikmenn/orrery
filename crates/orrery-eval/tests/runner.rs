@@ -819,6 +819,134 @@ async fn an_experiment_keeps_its_failures_a_full_retention_period_after_it_ends(
     db.drop().await;
 }
 
+/// Both sides of the runner rule at the exact cutoff: the candidate query
+/// (alone, since one candidate is taken before the job of no runner), and
+/// the recheck under the runner lock (alone, since the runner finishes
+/// again between candidate selection and that lock).
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn compaction_rechecks_a_runner_that_finished_again_under_its_lock() {
+    let (db, queue, runner, scope, mut config) = setup().await;
+    config.repetitions = 1;
+    config.planned_runs = 3;
+    config.max_concurrency = 3;
+    config.evaluators.clear();
+    runner
+        .create(&scope, project(&config), &config)
+        .await
+        .unwrap();
+    let jobs = queue.lease(&request()).await.unwrap();
+    assert_eq!(jobs.len(), 3);
+    let failure = Failure {
+        error: "terminal test failure".into(),
+        retryable: false,
+        retry_after: None,
+    };
+    for job in &jobs {
+        runner.fail(&fence(&job.job), &failure).await.unwrap();
+    }
+    runner.tick().await.unwrap();
+    let pool = db.meta.pool();
+    let project_id = config.project_id.as_uuid();
+    let ended: i64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM finished_at) * 1000000)::bigint FROM experiment_runners \
+         WHERE project_id = $1 AND state = 'finished'",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let ended = orrery_core::time::Timestamp::from_micros(ended);
+    sqlx::query(
+        "UPDATE jobs SET finished_at = (SELECT finished_at FROM experiment_runners \
+         WHERE project_id = $1) - interval '40 days' WHERE experiment_id = $1",
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    // A job of no runner, finished after the runner's jobs and before the
+    // runner itself.
+    let other = queue
+        .enqueue(
+            &scope,
+            &[orrery_queue::NewJob::new(
+                orrery_core::job::JobKind::new(orrery_core::job::JobKind::CREDENTIAL_CHECK)
+                    .unwrap(),
+                "no-runner",
+            )],
+        )
+        .await
+        .unwrap()[0]
+        .id;
+    queue.cancel(&scope, other).await.unwrap();
+    sqlx::query("UPDATE jobs SET finished_at = $2 - interval '1 day' WHERE id = $1")
+        .bind(other.as_uuid())
+        .bind(ended.to_datetime())
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // A runner that finished exactly at the cutoff keeps its jobs out of
+    // the candidates, so the one candidate taken is the other job.
+    assert_eq!(queue.compact_before(ended, 1).await.unwrap(), 1);
+    assert!(queue.get(&scope, other).await.unwrap().is_none());
+    for job in &jobs {
+        assert!(queue.get(&scope, job.job.id).await.unwrap().is_some());
+    }
+
+    // Past the runner's end its jobs are candidates, but before the
+    // compactor locks the runner it finishes again, exactly at the cutoff:
+    // the recheck under the lock keeps every job.
+    let before = ended.saturating_add_micros(1);
+    let mut finisher = pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE experiment_runners SET finished_at = $2 WHERE workspace_id = $1 AND project_id = $3",
+    )
+    .bind(scope.workspace_id().as_uuid())
+    .bind(before.to_datetime())
+    .bind(project_id)
+    .execute(&mut *finisher)
+    .await
+    .unwrap();
+    let compactor = {
+        let queue = queue.clone();
+        tokio::spawn(async move { queue.compact_before(before, 500).await })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() \
+             AND wait_event_type = 'Lock' AND query LIKE '%FROM experiment_runners%FOR SHARE%')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the compactor never waited for the runner lock"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    finisher.commit().await.unwrap();
+    assert_eq!(compactor.await.unwrap().unwrap(), 0);
+    for job in &jobs {
+        assert!(queue.get(&scope, job.job.id).await.unwrap().is_some());
+    }
+    // Strictly past the runner's new end, they go.
+    assert_eq!(
+        queue
+            .compact_before(before.saturating_add_micros(1), 500)
+            .await
+            .unwrap(),
+        3
+    );
+    db.drop().await;
+}
+
 fn keys() -> orrery_core::crypto::LocalKeyWrapper {
     orrery_core::crypto::LocalKeyWrapper::new(
         orrery_core::crypto::MasterKey::new(&[1; 32]).unwrap(),
