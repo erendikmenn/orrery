@@ -21,7 +21,7 @@ type VersionsPanelProps = {
   workspaceId: string;
   datasetId: string;
   search: DatasetSearch;
-  /** The version the page reads, for the default of the tag form. */
+  /** The version the page reads, which the Version of the tag form follows. */
   reading: number | undefined;
   latestVersion: number;
   now: number;
@@ -101,6 +101,7 @@ function TagForm({
           className="flex-[1_1_160px]"
         />
         <TextField
+          key={version}
           label="Version"
           name="version"
           type="number"

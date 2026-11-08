@@ -842,6 +842,24 @@ describe("the versions panel", () => {
     expect(request?.body).toEqual({ version: 3 });
   });
 
+  it("follows the version being read in the tag form, keeping a tag being typed", async () => {
+    renderApp(
+      DATASET,
+      routes(({ query }) => page([example()], Number(query.get("version") ?? 3)), versionsRoutes()),
+    );
+
+    const panel = await open();
+    const tag = await within(panel).findByLabelText("Tag");
+    fireEvent.change(tag, { target: { value: "typing" } });
+    expect((within(panel).getByLabelText("Version") as HTMLInputElement).value).toBe("3");
+
+    fireEvent.click(await within(panel).findByRole("link", { name: "Version 1" }));
+    await reading(/Reading version 1/);
+
+    expect((within(panel).getByLabelText("Version") as HTMLInputElement).value).toBe("1");
+    expect((within(panel).getByLabelText("Tag") as HTMLInputElement).value).toBe("typing");
+  });
+
   it("refuses the reserved tag latest without asking the server", async () => {
     const { api } = renderApp(
       DATASET,
