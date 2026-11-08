@@ -1,6 +1,6 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, type Ref, useState } from "react";
+import { type FormEvent, type Ref, useEffect, useRef, useState } from "react";
 
 import { ApiError, describeError } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
@@ -441,6 +441,15 @@ export function EvaluatorForm({
   const set = <Key extends keyof Draft>(key: Key, value: Draft[Key]) =>
     setDraft((current) => ({ ...current, [key]: value }));
   const canRetry = error !== null && describeError(error).canRetry;
+  const formElement = useRef<HTMLFormElement>(null);
+
+  // The form is taller than the window and the button is at its end, so what was refused
+  // can be out of view. It comes into view; focus stays where it was: section 2.6.
+  useEffect(() => {
+    if (error !== null || Object.keys(clientErrors).length > 0) {
+      formElement.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: "center" });
+    }
+  }, [error, clientErrors]);
 
   const taken = error instanceof ApiError && error.status === 409 ? error.message : null;
   const marked = markedField(error, draft.kind);
@@ -474,6 +483,7 @@ export function EvaluatorForm({
   return (
     <>
       <form
+        ref={formElement}
         onSubmit={submit}
         aria-label={saveLabel}
         className="flex max-w-3xl flex-col gap-4 px-5 py-4"

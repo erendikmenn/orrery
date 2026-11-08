@@ -274,6 +274,55 @@ describe("the new evaluator form", () => {
     expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBe("true");
   });
 
+  describe("a refusal out of view", () => {
+    function recordScrolls() {
+      const scrolled: Element[] = [];
+      vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function record(
+        this: Element,
+      ) {
+        scrolled.push(this);
+      });
+      return scrolled;
+    }
+
+    it("comes into view when the server refuses, and focus stays on the button", async () => {
+      const scrolled = recordScrolls();
+      renderApp(
+        PAGE,
+        routes({
+          "POST /evaluators": () =>
+            new ApiFailure(409, "conflict", "an evaluator of the workspace has this name"),
+        }),
+      );
+      await fillJudge();
+      const button = screen.getByRole("button", { name: "Create evaluator" });
+      button.focus();
+      submit();
+
+      const message = await screen.findByText("an evaluator of the workspace has this name");
+      await waitFor(() => expect(scrolled).toContain(message));
+      expect(document.activeElement).toBe(button);
+    });
+
+    it("comes into view when the browser refuses", async () => {
+      const scrolled = recordScrolls();
+      renderApp(PAGE, routes());
+      await fillJudge();
+      type("Output schema", "{not json");
+      submit();
+
+      const message = await screen.findByRole("alert");
+      await waitFor(() => expect(scrolled).toContain(message));
+    });
+
+    it("does not move the page when nothing was refused", async () => {
+      const scrolled = recordScrolls();
+      renderApp(PAGE, routes({ "POST /evaluators": () => judge() }));
+      await fillJudge();
+      expect(scrolled).toHaveLength(0);
+    });
+  });
+
   it("says a credential that is gone beside the credential field", async () => {
     renderApp(
       PAGE,
