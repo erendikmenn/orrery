@@ -582,6 +582,10 @@ test("Projects by keyboard alone at 360 px, in paper and night", { skip }, async
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
     await wide(page);
 
+    // A touch target, at the shortest label a row has.
+    const rowEdit = await page.getByRole("button", { name: /^Edit / }).first().boundingBox();
+    assert.ok(rowEdit.width >= 44 && rowEdit.height >= 44, JSON.stringify(rowEdit));
+
     // Tab to New project, with a ring on what the keyboard reached.
     for (let presses = 0; presses < 40 && (await focused(page)) !== "New project"; presses += 1) {
       await page.keyboard.press("Tab");

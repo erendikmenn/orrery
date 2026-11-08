@@ -10,7 +10,7 @@ type ButtonProps = ComponentProps<"button"> & {
   waiting?: boolean;
 };
 
-/** A control labelled with a word: 44 px tall, no fill until hovered or pressed. */
+/** A control labelled with a word: at least 44 px each way, no fill until hovered or pressed. */
 export function Button({
   strong = false,
   waiting = false,
@@ -30,7 +30,7 @@ export function Button({
           onClick?.(event);
         }
       }}
-      className={`min-h-11 rounded-md px-2.5 text-left font-medium not-aria-disabled:hover:bg-hover aria-disabled:cursor-default aria-disabled:text-muted ${strong ? "text-ink" : "text-muted"} ${className}`}
+      className={`min-h-11 min-w-11 rounded-md px-2.5 text-left font-medium not-aria-disabled:hover:bg-hover aria-disabled:cursor-default aria-disabled:text-muted ${strong ? "text-ink" : "text-muted"} ${className}`}
     />
   );
 }
