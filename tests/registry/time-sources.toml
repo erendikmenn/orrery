@@ -979,10 +979,10 @@ criterion_ids = ["LLM-014", "KEY-009"]
 controls = "Unexpired current lease check; bucket reservation/settlement reads clock_timestamp after bucket locks; job usage updated_at uses transaction time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "begin_call", line = 35, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
-  { function = "begin_call", line = 57, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 136, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "finish_call_once", line = 157, code = "updated_at = now() \\" },
+  { function = "reserve_call", line = 36, code = "\"SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \\" },
+  { function = "reserve_call", line = 57, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 145, code = "sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "finish_call_once", line = 166, code = "updated_at = now() \\" },
 ]
 
 [[source]]
@@ -1048,22 +1048,22 @@ criterion_ids = ["QUE-012", "QUE-013", "QUE-014", "QUE-015", "QUE-016", "WRK-002
 controls = "Holder fencing checks wall time after acquiring the job row lock; heartbeat extends from clock_timestamp. Completion/failure/cancellation/manual retry, reaper expiry and retry scheduling also use database time."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock."
 sites = [
-  { function = "db_now", line = 105, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
-  { function = "heartbeat", line = 138, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
-  { function = "complete_with", line = 241, code = "finished_at = now(), updated_at = now() \\" },
-  { function = "fail_with", line = 289, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
-  { function = "fail_with", line = 293, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
-  { function = "fail_with", line = 294, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
-  { function = "fail_with", line = 296, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
-  { function = "cancel_with", line = 335, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
-  { function = "cancel_with", line = 336, code = "updated_at = now() \\" },
-  { function = "retry_with", line = 395, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
-  { function = "retry_with", line = 397, code = "updated_at = now() \\" },
-  { function = "reap", line = 426, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
-  { function = "reap", line = 468, code = "retry_delay(" },
-  { function = "reap", line = 479, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
-  { function = "reap", line = 481, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
-  { function = "reap", line = 484, code = "lease_reserved = false, updated_at = now() \\" },
+  { function = "db_now", line = 128, code = "let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(\"SELECT clock_timestamp()\")" },
+  { function = "extend_lease", line = 160, code = "\"UPDATE jobs SET locked_until = clock_timestamp() + make_interval(secs => $2), \\" },
+  { function = "complete_with", line = 274, code = "finished_at = now(), updated_at = now() \\" },
+  { function = "fail_with", line = 322, code = "let delay = retry_delay(fence.attempt, failure.retry_after, random_jitter());" },
+  { function = "fail_with", line = 326, code = "run_after = CASE WHEN $2 THEN now() + make_interval(secs => $3) ELSE run_after END, \\" },
+  { function = "fail_with", line = 327, code = "finished_at = CASE WHEN $2 THEN NULL ELSE now() END, \\" },
+  { function = "fail_with", line = 329, code = "lease_key_sha256 = NULL, lease_reserved = false, updated_at = now() \\" },
+  { function = "cancel_with", line = 368, code = "lease_key_sha256 = NULL, lease_reserved = false, finished_at = now(), \\" },
+  { function = "cancel_with", line = 369, code = "updated_at = now() \\" },
+  { function = "retry_with", line = 427, code = "\"UPDATE jobs SET status = 'queued', run_after = now(), \\" },
+  { function = "retry_with", line = 429, code = "updated_at = now() \\" },
+  { function = "reap", line = 458, code = "FROM jobs WHERE status = 'leased' AND locked_until < now() \\" },
+  { function = "reap", line = 500, code = "retry_delay(" },
+  { function = "reap", line = 511, code = "run_after = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN now() + make_interval(secs => u.delay) \\" },
+  { function = "reap", line = 513, code = "finished_at = CASE WHEN u.retry AND job_dependency_error(j) IS NULL THEN NULL ELSE now() END, \\" },
+  { function = "reap", line = 516, code = "lease_reserved = false, updated_at = now() \\" },
 ]
 
 [[source]]

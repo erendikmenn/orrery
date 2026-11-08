@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,478** runner-discovered cases in
-the root test suites: 1,186 Rust, 3,274 pytest (including 2,461 in
+[existing-tests/](existing-tests/) records **4,479** runner-discovered cases in
+the root test suites: 1,187 Rust, 3,274 pytest (including 2,461 in
 `python/security`), 17 Node e2e and one UI test. The body review maps 3,739 tests
-and retains 739 with empty mappings. One connection-limit case is compiled on
+and retains 740 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -235,7 +235,9 @@ their signatures.
 The review of D23 adds three cases mapped to QUE-026: a job that can never be
 compacted no longer holds back the jobs ordered after it, each run's metrics,
 where only an `ok` run reports success, and the runner rule at the exact
-cutoff, in the candidate query and in the recheck under the runner lock. The worker loop's case also
+cutoff, in the candidate query and in the recheck under the runner lock. It
+also adds one unmapped case: a refused queue call releases the job row it
+locked before it returns. The worker loop's case also
 checks that a process without the compactor lock reports a backlog of 0.
 RL-015 (ADR 0031) adds 49 cases, seven of them the new operation's in
 `python/security`, and eight criteria with their rows, BHV-1353 to

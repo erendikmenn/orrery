@@ -11,6 +11,7 @@
 use orrery_core::job::RateUnit;
 use orrery_core::metrics::metrics;
 use orrery_core::time::Timestamp;
+use sqlx::PgConnection;
 
 use crate::JobQueue;
 use crate::buckets;
@@ -25,54 +26,62 @@ struct CallRow {
     estimated_units: i32,
 }
 
+/// Reserves the rate limits of one LLM call of the lease `access` belongs
+/// to, in the caller's transaction ([`JobQueue::begin_call`]).
+async fn reserve_call(
+    conn: &mut PgConnection,
+    access: &JobAccess,
+) -> Result<CallReservation, QueueError> {
+    let row: Option<CallRow> = sqlx::query_as(
+        "SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \
+             lease_reserved, rate_limit_keys, estimated_units \
+         FROM jobs WHERE id = $1 FOR UPDATE",
+    )
+    .bind(access.job_id.as_uuid())
+    .bind(i32::try_from(access.attempt).unwrap_or(-1))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let row = row.ok_or(QueueError::LeaseLost)?;
+    if !row.current {
+        return Err(QueueError::LeaseLost);
+    }
+    let units = u32::try_from(row.estimated_units).unwrap_or(0);
+    if row.lease_reserved {
+        sqlx::query("UPDATE jobs SET lease_reserved = false WHERE id = $1")
+            .bind(access.job_id.as_uuid())
+            .execute(&mut *conn)
+            .await?;
+    } else if !row.rate_limit_keys.is_empty() {
+        let mut locked = buckets::lock(&mut *conn, &row.rate_limit_keys).await?;
+        if !locked.is_empty() {
+            let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(&mut *conn)
+                .await?;
+            let now = Timestamp::from_micros(now.timestamp_micros());
+            if let Err(retry_after) =
+                buckets::take_all(&mut locked, &row.rate_limit_keys, units, now)
+            {
+                metrics().queue_rate_limited.inc();
+                return Err(QueueError::RateLimited { retry_after });
+            }
+            buckets::store(&mut *conn, &locked).await?;
+        }
+    }
+    Ok(CallReservation {
+        job_id: access.job_id,
+        tokens: units,
+        keys: row.rate_limit_keys,
+    })
+}
+
 impl JobQueue {
     /// Reserves the rate limits of one LLM call of the lease `access`
     /// belongs to: [`QueueError::LeaseLost`] when the lease ended, and
     /// [`QueueError::RateLimited`] when a bucket has no room.
     pub async fn begin_call(&self, access: &JobAccess) -> Result<CallReservation, QueueError> {
         let mut tx = self.pool().begin().await?;
-        let row: Option<CallRow> = sqlx::query_as(
-            "SELECT (status = 'leased' AND attempts = $2 AND locked_until > now()) AS current, \
-                 lease_reserved, rate_limit_keys, estimated_units \
-             FROM jobs WHERE id = $1 FOR UPDATE",
-        )
-        .bind(access.job_id.as_uuid())
-        .bind(i32::try_from(access.attempt).unwrap_or(-1))
-        .fetch_optional(&mut *tx)
-        .await?;
-        let row = row.ok_or(QueueError::LeaseLost)?;
-        if !row.current {
-            return Err(QueueError::LeaseLost);
-        }
-        let units = u32::try_from(row.estimated_units).unwrap_or(0);
-        if row.lease_reserved {
-            sqlx::query("UPDATE jobs SET lease_reserved = false WHERE id = $1")
-                .bind(access.job_id.as_uuid())
-                .execute(&mut *tx)
-                .await?;
-        } else if !row.rate_limit_keys.is_empty() {
-            let mut locked = buckets::lock(&mut tx, &row.rate_limit_keys).await?;
-            if !locked.is_empty() {
-                let now: chrono::DateTime<chrono::Utc> =
-                    sqlx::query_scalar("SELECT clock_timestamp()")
-                        .fetch_one(&mut *tx)
-                        .await?;
-                let now = Timestamp::from_micros(now.timestamp_micros());
-                if let Err(retry_after) =
-                    buckets::take_all(&mut locked, &row.rate_limit_keys, units, now)
-                {
-                    metrics().queue_rate_limited.inc();
-                    return Err(QueueError::RateLimited { retry_after });
-                }
-                buckets::store(&mut tx, &locked).await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(CallReservation {
-            job_id: access.job_id,
-            tokens: units,
-            keys: row.rate_limit_keys,
-        })
+        let reserved = reserve_call(&mut tx, access).await;
+        crate::lifecycle::settle(tx, reserved).await
     }
 
     /// Settles a call: corrects the token buckets by the difference
