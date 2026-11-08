@@ -384,6 +384,8 @@ export function DatasetPage() {
           <StateView kind="error" error={examples.error} onRetry={() => examples.refetch()} />
           {unknownVersion && latestLink ? <div className="px-5">{latestLink}</div> : null}
         </>
+      ) : info === undefined ? (
+        <StateView kind="loading" />
       ) : filtered ? (
         <StateView kind="empty" title="No example is in these splits">
           <Button

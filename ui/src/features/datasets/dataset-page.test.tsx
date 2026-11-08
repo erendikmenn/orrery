@@ -204,6 +204,29 @@ describe("the states of the examples", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
+  it("waits for the dataset before saying what is empty", async () => {
+    let answer = () => {};
+    const ready = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { api } = renderApp(
+      DATASET,
+      routes(() => page([], 0), {
+        "GET /datasets/{dataset_id}": () =>
+          ready.then(() => dataset({ latest_version: 0, example_count: 0, splits: [] })),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(api.requestsTo("GET /datasets/{dataset_id}/examples")).toHaveLength(1),
+    );
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+    expect(screen.queryByText("This version has no examples")).toBeNull();
+
+    answer();
+    expect(await screen.findByText("No examples yet")).toBeTruthy();
+  });
+
   it("says when a dataset has no examples yet, and offers both ways to add some", async () => {
     renderApp(
       DATASET,
