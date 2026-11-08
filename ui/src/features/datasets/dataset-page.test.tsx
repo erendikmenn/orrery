@@ -107,6 +107,49 @@ describe("which version the page reads", () => {
     expect(screen.getByRole("button", { name: "Add examples" })).toBeTruthy();
   });
 
+  const heldUntil = (ready: Promise<unknown>, reply: ReturnType<typeof page>) =>
+    ready.then(() => reply);
+  const toPin = {
+    to: "/w/$workspaceId/datasets/$datasetId",
+    params: { workspaceId: WORKSPACE_ID, datasetId: DATASET_ID },
+  } as const;
+
+  it("claims no version while a new pin loads, and offers no write", async () => {
+    let answer = () => {};
+    const ready = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { router } = renderApp(
+      DATASET,
+      routes(({ query }) =>
+        query.has("as_of") ? heldUntil(ready, page([example()], 1)) : page([example()], 3),
+      ),
+    );
+    await reading(/Reading version 3, the latest/);
+
+    await act(() => router.navigate({ ...toPin, search: { as_of: "2026-10-01T00:00:00Z" } }));
+
+    expect(screen.queryByText(/Reading version/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add examples" })).toBeNull();
+    expect(screen.getByRole("row", { name: /question/ })).toBeTruthy();
+
+    answer();
+    expect(await reading(/Reading version 1 .*an older version, read-only/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add examples" })).toBeNull();
+  });
+
+  it("keeps saying the version while only a filter changes", async () => {
+    const { router } = renderApp(
+      `${DATASET}?version=2`,
+      routes(({ query }) => (query.has("split") ? new Promise(() => {}) : page([example()], 2))),
+    );
+    await reading(/Reading version 2/);
+
+    await act(() => router.navigate({ ...toPin, search: { version: 2, split: ["hard"] } }));
+
+    expect(await reading(/Reading version 2/)).toBeTruthy();
+  });
+
   it("offers the latest when a version or tag is unknown", async () => {
     renderApp(
       `${DATASET}?tag=gone`,

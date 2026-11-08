@@ -95,7 +95,7 @@ export type ExampleView = {
   metadata: string | null;
 };
 
-function examplePage(text: string) {
+function examplePage(text: string, pinKey: string) {
   const exact = parseExact<Schemas["ExamplePage"]>(text);
   const nodes = exact.root.kind === "object" ? exact.root.members : [];
   const itemsNode = nodes.findLast((member) => member.key === "items")?.value;
@@ -115,11 +115,12 @@ function examplePage(text: string) {
               ];
         })
       : [];
-  return { items, version: exact.value.version, next_cursor: exact.value.next_cursor };
+  return { items, version: exact.value.version, next_cursor: exact.value.next_cursor, pinKey };
 }
 
 export function useExamples(workspaceId: string, datasetId: string, search: DatasetSearch) {
   const pin = pinOf(search);
+  const pinKey = JSON.stringify(pin);
   const split = search.split;
   const queryKey = [...examplesKey(workspaceId, datasetId), { ...pin, split }] as const;
   const [refreshes, setRefreshes] = useState(0);
@@ -138,6 +139,7 @@ export function useExamples(workspaceId: string, datasetId: string, search: Data
           },
           signal,
         }),
+        pinKey,
       ),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
@@ -159,8 +161,11 @@ export function useExamples(workspaceId: string, datasetId: string, search: Data
       });
   }, [examples.data]);
 
+  const pages = examples.data?.pages ?? [];
+  // Rows of another pin may stay while this one loads, but they do not say its version.
+  const pinRead = pages.at(-1)?.pinKey === pinKey;
+  const versions = pinRead ? pages.map((page) => page.version) : [];
   /** The version read: a write committing during a read may be in it. */
-  const versions = examples.data?.pages.map((page) => page.version) ?? [];
   const version = versions.at(-1);
   /** A write landed between two loaded pages of the latest version. */
   const drifted = new Set(versions).size > 1;
