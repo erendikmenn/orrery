@@ -86,6 +86,14 @@ function jobColumns(workspaceId: string, search: JobsSearch, now: number): DataC
 const getRowId = (job: Job) => job.id;
 const anyQueued = (rows: Job[]) => rows.some((job) => job.status === "queued");
 
+function fillFields(form: HTMLFormElement | null, values: Record<string, string | undefined>) {
+  for (const control of form?.elements ?? []) {
+    if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) {
+      control.value = values[control.name] ?? "";
+    }
+  }
+}
+
 /**
  * The fields are read from the form when it is applied, so typing starts no query. The URL
  * can change from elsewhere, and values change in place so the keyboard's place survives.
@@ -105,12 +113,7 @@ function JobFilters({
   const applied = JSON.stringify(search);
 
   useEffect(() => {
-    const values = JSON.parse(applied) as Record<string, string | undefined>;
-    for (const control of form.current?.elements ?? []) {
-      if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) {
-        control.value = values[control.name] ?? "";
-      }
-    }
+    fillFields(form.current, JSON.parse(applied) as Record<string, string | undefined>);
   }, [applied]);
 
   const apply = (event: FormEvent<HTMLFormElement>) => {
@@ -181,7 +184,15 @@ function JobFilters({
         <Button strong type="submit">
           Apply filters
         </Button>
-        <Button onClick={onClear}>Clear filters</Button>
+        {/* What is typed but not applied goes too, since no change of the URL would clear it. */}
+        <Button
+          onClick={() => {
+            fillFields(form.current, {});
+            onClear();
+          }}
+        >
+          Clear filters
+        </Button>
       </div>
     </form>
   );

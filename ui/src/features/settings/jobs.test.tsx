@@ -270,6 +270,17 @@ describe("the list of jobs", () => {
     expect((screen.getByLabelText("Rule id") as HTMLInputElement).value).toBe("");
   });
 
+  it("Clear empties text typed but not applied, with no filter in the URL", async () => {
+    const { router } = renderApp(JOBS, withJobs([job()]));
+    await screen.findByRole("table", { name: "Jobs" });
+    fireEvent.change(await field("Rule id"), { target: { value: "typed" } });
+    fireEvent.change(await field("Status"), { target: { value: "queued" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect((screen.getByLabelText("Rule id") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Status") as HTMLSelectElement).value).toBe("");
+    expect(router.state.location.search).toEqual({});
+  });
+
   it("keeps its rows while a new filter loads, then shows the answer", async () => {
     let answer = (_value: { items: Job[]; next_cursor: string | null }) => {};
     const slow = new Promise<{ items: Job[]; next_cursor: string | null }>((resolve) => {
