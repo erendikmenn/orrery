@@ -14,6 +14,11 @@
 # `apt-get download` and `dpkg -x` give them without root); they are put on
 # LD_LIBRARY_PATH. No model is called and no key of a provider is read.
 #
+# Only the local-mode process gets a master key, generated here for this run, and may
+# reach a provider on 127.0.0.1, so the tests can store a credential and test it against
+# a provider of their own; the other process shows what an operator's missing key looks
+# like.
+#
 # Extra arguments go to `node --test`. Screenshots land in ORRERY_UI_E2E_SHOTS (default
 # target/ui-e2e/shots), the logs in target/ui-e2e.
 set -euo pipefail
@@ -74,7 +79,9 @@ done
 "${compose[@]}" up -d --wait
 
 orrery="${PWD}/target/release/orrery"
-"${orrery}" --role all --listen "127.0.0.1:${port}" \
+master_key="$(head -c 32 /dev/urandom | base64)"
+ORRERY_MASTER_KEY="${master_key}" ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1 \
+  "${orrery}" --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "127.0.0.1:${grpc_port}" >"${work}/orrery.log" 2>&1 &
 local_pid=$!
 
