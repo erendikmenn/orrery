@@ -162,9 +162,6 @@ export function TestCredentialDialog({ workspaceId, credential, onClose }: TestD
   const [direct, setDirect] = useState<TestResult | null>(null);
   const [started, setStarted] = useState<Job | null>(null);
 
-  const refreshList = () =>
-    void queryClient.invalidateQueries({ queryKey: credentialsKey(workspaceId) });
-
   const send = useMutation({
     mutationFn: (request: TestRequest) =>
       inWorkspace(workspaceId).post("/provider-credentials/{credential_id}/test", {
@@ -178,7 +175,6 @@ export function TestCredentialDialog({ workspaceId, credential, onClose }: TestD
     onSuccess: (result) => {
       if ("ok" in result) {
         setDirect(result);
-        refreshList();
       } else {
         setStarted(result);
       }
@@ -190,7 +186,7 @@ export function TestCredentialDialog({ workspaceId, credential, onClose }: TestD
   const waiting = polled !== undefined && started !== null && isWaiting(polled);
   const finished = polled !== undefined && started !== null && !isWaiting(polled);
 
-  // The test used the credential, so its row has a new "last used".
+  // Only the LLM proxy records a credential's last use, so only a job's test can change it.
   useEffect(() => {
     if (finished) {
       void queryClient.invalidateQueries({ queryKey: credentialsKey(workspaceId) });
