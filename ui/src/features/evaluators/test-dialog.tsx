@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { type RefObject, useMemo, useState } from "react";
+import { type RefObject, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
@@ -227,9 +227,20 @@ function RunPicker({
   const [range, setRange] = useState<TimeRangeValue>({ range: DEFAULT_RANGE });
   const [text, setText] = useState("");
   const [everyRun, setEveryRun] = useState(false);
-  const q = useDebounced(text.trim(), SEARCH_DELAY_MS);
+  const settled = useDebounced(text.trim(), SEARCH_DELAY_MS);
+  // Emptied or cleared, the search has nothing to wait for.
+  const q = text.trim() === "" ? "" : settled;
   const { query, rows } = useRunChoices(workspaceId, projectId, range, q, everyRun);
   const [now] = useState(() => Date.now());
+  const searchField = useRef<HTMLInputElement>(null);
+  const filtered = text.trim() !== "" || everyRun || range.range !== DEFAULT_RANGE;
+  const clearFilters = () => {
+    setText("");
+    setRange({ range: DEFAULT_RANGE });
+    setEveryRun(false);
+    // The button goes away with the empty state: section 2.6 of docs/ui.md.
+    searchField.current?.focus();
+  };
   // Without a current project there is nothing to list; a failed list only costs the choice.
   const projectFailure =
     projectId === undefined && current.isError
@@ -266,6 +277,7 @@ function RunPicker({
         <label className="flex min-w-40 flex-[1_1_200px] items-center">
           <span className="sr-only">Search the runs</span>
           <input
+            ref={searchField}
             type="search"
             placeholder="Search the runs"
             value={text}
@@ -342,6 +354,13 @@ function RunPicker({
       ) : (
         <StateView kind="empty" title="No run matches">
           Try a longer range, or Every run for runs inside a trace.
+          {filtered ? (
+            <div>
+              <Button className="-ml-2.5" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            </div>
+          ) : null}
         </StateView>
       )}
     </fieldset>

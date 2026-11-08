@@ -303,6 +303,44 @@ describe("the test action", () => {
     expect(within(dialog).getByText("Pick a run to test on.")).toBeTruthy();
   });
 
+  it("offers Clear filters when a filter is why nothing matches, and hands focus on", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": ({ body }) => {
+          const { search } = body as { search: string | null };
+          return search === null
+            ? { items: [aRun], next_cursor: null }
+            : { items: [], next_cursor: null };
+        },
+      }),
+    );
+    const dialog = await openTest();
+    await within(dialog).findByRole("radio", { name: /answer/ });
+    expect(within(dialog).queryByRole("button", { name: "Clear filters" })).toBeNull();
+
+    fireEvent.change(within(dialog).getByRole("searchbox"), { target: { value: "needle" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Every run" }));
+    const clear = await within(dialog).findByRole("button", { name: "Clear filters" });
+
+    fireEvent.click(clear);
+    expect(await within(dialog).findByRole("radio", { name: /answer/ })).toBeTruthy();
+    expect((within(dialog).getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    expect(document.activeElement).toBe(within(dialog).getByRole("searchbox"));
+    // The cleared search is not sent again with the other filters already gone.
+    const bodies = api.requestsTo("POST /runs/query").map((request) => request.body);
+    expect(bodies).not.toContainEqual(
+      expect.objectContaining({ search: "needle", root_only: true }),
+    );
+  });
+
+  it("offers no Clear filters when nothing is filtered", async () => {
+    renderApp(PAGE, routes({ "POST /runs/query": () => ({ items: [], next_cursor: null }) }));
+    const dialog = await openTest();
+    await within(dialog).findByText("No run matches");
+    expect(within(dialog).queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
   it("says when the runs could not be read", async () => {
     renderApp(
       PAGE,
