@@ -17,12 +17,21 @@ export type FakeRequest = {
   body: unknown;
 };
 
-type Reply<Result> = Result | ApiFailure | Promise<Result | ApiFailure>;
+type Reply<Result> = Result | ApiFailure | RawBody | Promise<Result | ApiFailure | RawBody>;
 
 type FailureOptions = {
   headers?: Record<string, string>;
   details?: NonNullable<ErrorBody["error"]["details"]>;
 };
+
+/** A body sent as given: JSON text with a number no JS value can hold, or bytes. */
+export class RawBody {
+  readonly body: BodyInit;
+
+  constructor(body: BodyInit) {
+    this.body = body;
+  }
+}
 
 export class ApiFailure {
   readonly status: number;
@@ -70,6 +79,9 @@ function respond(reply: unknown): Response {
       details: reply.options.details,
     };
     return new Response(JSON.stringify({ error }), { status: reply.status, headers });
+  }
+  if (reply instanceof RawBody) {
+    return new Response(reply.body, { status: 200, headers });
   }
   if (reply === undefined) {
     return new Response(null, { status: 204, headers });

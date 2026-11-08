@@ -12,8 +12,10 @@ import {
 import { ApiKeysPage } from "./features/settings/api-keys.tsx";
 import { ProviderCredentialsPage } from "./features/settings/credentials.tsx";
 import { FeedbackKeysPage } from "./features/settings/feedback-keys.tsx";
-import { NotBuiltSettingsPage } from "./features/settings/frame.tsx";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
+import { JobPage } from "./features/settings/job-page.tsx";
+import { JobsPage } from "./features/settings/jobs.tsx";
+import { parseJobsSearch } from "./features/settings/jobs-search.ts";
 import { ModelPricesPage } from "./features/settings/prices.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
@@ -129,14 +131,19 @@ const settingsPricesRoute = createRoute({
   component: ModelPricesPage,
 });
 
-/** A tab of section 7.8 whose screen is still to come, with the tabs around it. */
-function settingsNotBuilt<const Path extends string>(path: Path, title: string) {
-  return createRoute({
-    getParentRoute: () => workspaceRoute,
-    path,
-    component: () => <NotBuiltSettingsPage title={title} />,
-  });
-}
+const settingsJobsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "settings/jobs",
+  validateSearch: parseJobsSearch,
+  component: JobsPage,
+});
+
+const settingsJobRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "settings/jobs/$jobId",
+  validateSearch: parseJobsSearch,
+  component: JobPage,
+});
 
 const routeTree = rootRoute.addChildren([
   homeRoute,
@@ -173,8 +180,8 @@ const routeTree = rootRoute.addChildren([
     settingsCredentialsRoute,
     settingsFeedbackKeysRoute,
     settingsPricesRoute,
-    settingsNotBuilt("settings/jobs", "Jobs"),
-    notBuilt(workspaceRoute, "settings/jobs/$jobId", "Job"),
+    settingsJobsRoute,
+    settingsJobRoute,
   ]),
 ]);
 

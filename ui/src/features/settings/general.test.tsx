@@ -55,12 +55,14 @@ describe("the settings tabs", () => {
     expect(links[1]?.getAttribute("aria-current")).toBeNull();
   });
 
-  it("still surrounds a section whose screen is to come", async () => {
-    renderApp(`/w/${WORKSPACE_ID}/settings/jobs`, routes());
+  it("surrounds every section with the tabs", async () => {
+    renderApp(
+      `/w/${WORKSPACE_ID}/settings/prices`,
+      routes({ "GET /model-prices": () => ({ items: [], next_cursor: null }) }),
+    );
 
-    await screen.findByRole("heading", { name: "Jobs", level: 1 });
+    await screen.findByRole("heading", { name: "Model prices", level: 1 });
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
-    expect(screen.getByText("This screen is not built yet")).toBeTruthy();
   });
 });
 

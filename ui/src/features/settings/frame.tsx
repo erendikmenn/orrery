@@ -2,7 +2,6 @@ import { Link, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { PageHeader } from "../../design/page-header.tsx";
-import { StateView } from "../../design/state-view.tsx";
 
 const TAB =
   "flex min-h-11 items-center rounded-md px-2.5 text-muted hover:bg-hover data-[status=active]:bg-sel data-[status=active]:font-medium data-[status=active]:text-ink";
@@ -37,16 +36,5 @@ export function SettingsFrame({ title, children }: { title: string; children: Re
       <SettingsTabs />
       {children}
     </>
-  );
-}
-
-/** A tab of section 7.8 whose screen is still to come. */
-export function NotBuiltSettingsPage({ title }: { title: string }) {
-  return (
-    <SettingsFrame title={title}>
-      <StateView kind="empty" title="This screen is not built yet">
-        Its plan is in docs/ui.md.
-      </StateView>
-    </SettingsFrame>
   );
 }
