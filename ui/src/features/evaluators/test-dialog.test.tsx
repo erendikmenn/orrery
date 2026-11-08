@@ -180,6 +180,38 @@ describe("the test action", () => {
     expect(within(dialog).getByText(/Request id/)).toBeTruthy();
   });
 
+  it("does not offer Try again on a judge's failed test: only the button that says it is charged", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({ [POST_TEST]: () => new ApiFailure(500, "internal", "broken") }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+
+    await within(dialog).findByText(/Request id/);
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    const button = within(dialog).getByRole("button", { name: "Run test (spends money)" });
+    fireEvent.click(button);
+    await waitFor(() => expect(api.requestsTo(POST_TEST)).toHaveLength(2));
+  });
+
+  it("offers Try again on a code test, which costs nothing", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators/{evaluator_id}": () => codeEvaluator(),
+        [POST_TEST]: () => new ApiFailure(500, "internal", "broken"),
+      }),
+    );
+    const dialog = await openTest();
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(api.requestsTo(POST_TEST)).toHaveLength(2));
+  });
+
   it("while a test job waits: Queued says a worker is needed, Running does not, then polls to the result", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let reads = 0;

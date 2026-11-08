@@ -463,7 +463,8 @@ export function TestDialog({
             <StaleNote error={job.error} onRetry={() => void job.refetch()} />
           </div>
         ) : null}
-        <FormFailure error={send.error} onRetry={runTest} />
+        {/* A retry that spends money says so on its button: only the Run test button offers it. */}
+        <FormFailure error={send.error} onRetry={kind === "code" ? runTest : undefined} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button aria-disabled={send.isPending} onClick={() => !send.isPending && onClose()}>
             Close
