@@ -258,8 +258,10 @@ particular.
 - A control that waits for a write is `aria-disabled`, never `disabled`, which would
   drop its focus to the body. It looks idle, ignores a press, and a live region beside
   it says "Sending ...". Projects: Try again hands focus to the form's submit button.
-- The step tree is a `treegrid`: Up and Down move, Left and Right collapse and
-  expand, Enter selects. A selected step also updates the URL.
+- The step tree is a `treegrid`: Up and Down move, PageUp and PageDown move a screenful,
+  Left and Right collapse and expand, Enter selects. A selected step also updates the
+  URL. A virtualized list keeps the element holding the focus in the page however far
+  it scrolls.
 - Status is always a word, never colour alone.
 - The loading animation is the only motion in the app, and it stops under
   `prefers-reduced-motion`, leaving a static logo and the word Loading.
@@ -466,6 +468,8 @@ Stats do not poll, because they are a heavy read. They have a Refresh button.
   Offloaded fields have `offloaded: true`, `size_bytes` and an 8 KiB `preview`, which
   is not valid JSON in general and must be shown as plain text. The full value loads
   only when the user asks, with `getRunPayload`, and the button states the size.
+  A loaded value stays as it was read: when the step's size for that field changes,
+  a note says so and offers the current value, and nothing fetches by itself.
 - **Lossless numbers.** Payload numbers are preserved exactly
   ([ADR 0024](adr/0024-lossless-json-number-tokens.md)), and `JSON.parse` would round
   them. So run detail and payload responses are read as text and handled by a small
@@ -731,7 +735,7 @@ id.
   once it has ended: while it runs there is no merged output to copy.
 
 **Header.** "All traces", `/`, the head's name, and an attention word such as
-"1 step failed" in accent, counted from `runs`. When `run_count` exceeds `runs.length`
+"1 step failed" in accent, counted from `runs`. When `run_count` exceeds the real runs returned
 it reads "at least 1 step failed". Trace token and cost totals sit beside it.
 
 **Tree and waterfall** share one row per step: name, bar, time.
