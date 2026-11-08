@@ -870,6 +870,18 @@ test("the datasets screens hold at phone width, by keyboard, in both themes", { 
   await closePage(page);
 });
 
+/** What a colour token computes to in this theme, to compare with a computed style. */
+async function tokenColor(page, token) {
+  return page.evaluate((name) => {
+    const probe = document.createElement("span");
+    probe.style.color = `var(${name})`;
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  }, token);
+}
+
 async function createCodeEvaluator(first, name) {
   const created = await fetch(`${endpoint}/api/v1/evaluators`, {
     method: "POST",
@@ -985,6 +997,17 @@ test(
   async () => {
     const first = workspaces.find((item) => item.name !== "ui-e2e-second");
     const stored = await createCodeEvaluator(first, `phone_${suffix}_${"long_name_".repeat(10)}`);
+    const secondRevision = await fetch(`${endpoint}/api/v1/evaluators/${stored.id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify({
+        name: stored.name,
+        kind: "code",
+        config: stored.config,
+        feedback_keys: stored.feedback_keys,
+      }),
+    });
+    assert.equal(secondRevision.status, 200);
 
     for (const [theme, colorScheme] of [
       ["paper", "light"],
@@ -1020,11 +1043,67 @@ test(
       await dialog.getByLabel("Project").waitFor();
       assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the test dialog`);
       await shot(page, `evaluator-test-${theme}-360`);
+      // A picked run is ink: no browser colour, and no accent, which is for attention.
+      await dialog.getByLabel("Project").selectOption({ label: mainProject });
+      const radio = dialog.getByRole("radio").first();
+      await radio.waitFor();
+      assert.equal(
+        await radio.evaluate((element) => getComputedStyle(element).accentColor),
+        await tokenColor(page, "--ink"),
+        `${theme}: the radio is ink`,
+      );
       await page.keyboard.press("Escape");
       await until(
         () => page.evaluate(() => !document.querySelector("dialog[open]")),
         "the dialog closes",
       );
+
+      // A refused number leaves Read beside its field.
+      await page.getByLabel("Revision", { exact: true }).fill("99");
+      await page.getByRole("button", { name: "Read" }).click();
+      await page.getByText("Enter a number from 1 to 2.").waitFor();
+      const [fieldTop, readTop] = await Promise.all([
+        page.getByLabel("Revision", { exact: true }).evaluate((e) => e.getBoundingClientRect().top),
+        page.getByRole("button", { name: "Read" }).evaluate((e) => e.getBoundingClientRect().top),
+      ]);
+      assert.ok(Math.abs(fieldTop - readTop) <= 1, `${theme}: Read stays beside its field`);
+      await shot(page, `evaluator-revision-refused-${theme}-360`);
+
+      // The link that goes away at the end hands focus to the one that stays.
+      await page.getByRole("link", { name: "Older" }).focus();
+      await page.keyboard.press("Enter");
+      await page.getByText(", read-only").waitFor();
+      await until(
+        () => page.evaluate(() => document.activeElement?.textContent === "Newer"),
+        `${theme}: focus moves to Newer`,
+      );
+
+      // A refusal far above the button comes into view, and focus stays on the button.
+      await page.goto(`${endpoint}/w/${first.id}/evaluators/new`);
+      const taken = page.getByRole("form", { name: "Create evaluator" });
+      await taken.getByLabel("Output schema").waitFor();
+      await taken.getByLabel("Kind").selectOption("code");
+      await taken.getByLabel("Name", { exact: true }).fill(stored.name);
+      await taken.getByLabel("Source").fill("def evaluate(run, example):\n    return {}\n");
+      await taken.getByLabel("Feedback keys").fill("words");
+      await taken.getByRole("button", { name: "Create evaluator" }).focus();
+      await page.keyboard.press("Enter");
+      const refusal = taken.getByRole("alert").first();
+      await refusal.waitFor();
+      await until(
+        () =>
+          refusal.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            return box.top >= 0 && box.bottom <= window.innerHeight;
+          }),
+        `${theme}: the refusal comes into view`,
+      );
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.textContent),
+        "Create evaluator",
+        `${theme}: focus stays on the button`,
+      );
+      await shot(page, `evaluator-refused-${theme}-360`);
 
       // The judge form, and that a judge's test says it is charged. No model is called:
       // the test is not run, and this page has no credential to run it with.
@@ -1033,6 +1112,13 @@ test(
       await form.getByLabel("Output schema").waitFor();
       assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the judge form`);
       await shot(page, `evaluator-new-${theme}-360`);
+      await form.getByRole("button", { name: "Add message" }).click();
+      await form.getByRole("button", { name: "Remove message 2" }).focus();
+      await page.keyboard.press("Enter");
+      await until(
+        () => page.evaluate(() => document.activeElement?.textContent === "Add message"),
+        `${theme}: focus moves to Add message`,
+      );
       await form.getByRole("button", { name: "Test this definition" }).click();
       const judgeDialog = page.getByRole("dialog", { name: "Test evaluator" });
       await judgeDialog.getByRole("button", { name: "Run test (spends money)" }).waitFor();
