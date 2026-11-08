@@ -14,6 +14,7 @@ import {
 } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
+import { rememberProject } from "../shell/last-used.ts";
 
 type ProjectPage = components["schemas"]["ProjectPage"];
 type Api = ReturnType<typeof renderApp>["api"];
@@ -284,6 +285,47 @@ describe("search", () => {
   });
 });
 
+describe("search, across results", () => {
+  it("waits for the answer before it says a new search matches nothing", async () => {
+    let answer: (value: ProjectPage) => void = () => {};
+    let asked = false;
+    renderApp(
+      `${PROJECTS}?q=nothing`,
+      routes((request) => {
+        if (request.query.get("name_contains") === "nothing") {
+          return page([]);
+        }
+        asked = true;
+        return new Promise<ProjectPage>((resolve) => {
+          answer = resolve;
+        });
+      }),
+    );
+    await screen.findByText("No project matches this search");
+
+    type(searchBox(), "bot");
+    await waitFor(() => expect(asked).toBe(true));
+
+    await screen.findByText("Loading ...");
+    expect(screen.queryByText("No project matches this search")).toBeNull();
+    await act(async () => answer(page([project(PROJECT_ID, "bot")])));
+    expect(await screen.findByRole("link", { name: "bot" })).toBeDefined();
+  });
+
+  it("starts a new search's list from the top", async () => {
+    renderApp(PROJECTS, routes(paged(2)));
+    await table();
+    await scrollToEnd();
+    await waitFor(() => expect(count()).toBe("100 loaded"));
+    const scroller = (await table()).parentElement as HTMLElement;
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+
+    type(searchBox(), "p0");
+
+    await waitFor(() => expect(scroller.scrollTop).toBe(0));
+  });
+});
+
 describe("empty", () => {
   it("separates a search with no match, and clearing it hands focus to a control that stays", async () => {
     const { router } = renderApp(
@@ -367,6 +409,48 @@ describe("errors", () => {
     const reads = listReads(api).length;
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(listReads(api)).toHaveLength(reads);
+  });
+});
+
+describe("a next page that fails", () => {
+  /** A read that takes real time, so the table sees it start and end, as in a browser. */
+  const slowly =
+    (list: NonNullable<FakeRoutes["GET /projects"]>): NonNullable<FakeRoutes["GET /projects"]> =>
+    async (request) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return list(request);
+    };
+
+  it("is not asked for again until someone says so", async () => {
+    const { api } = renderApp(PROJECTS, routes(slowly(paged(2, 1))));
+    await table();
+
+    await scrollToEnd();
+    await screen.findByText(/may be out of date/);
+    const reads = listReads(api).length;
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(listReads(api)).toHaveLength(reads);
+  });
+
+  it("reads that page again on Try again, and adds it to the rows", async () => {
+    let failAt: number | undefined = 1;
+    const { api } = renderApp(
+      PROJECTS,
+      routes((request) => paged(2, failAt)(request)),
+    );
+    await table();
+    await scrollToEnd();
+    await screen.findByText(/may be out of date/);
+
+    failAt = undefined;
+    const reads = listReads(api).length;
+    fireEvent.click(button("Try again"));
+
+    await waitFor(() => expect(count()).toBe("100 loaded"));
+    expect(listReads(api)[reads]?.query.get("cursor")).toBe("1");
+    expect(listReads(api)).toHaveLength(reads + 1);
   });
 });
 
@@ -499,6 +583,37 @@ describe("creating", () => {
     expect(document.activeElement).toBe(name);
     expect(nameField().value).toBe("default");
     await waitFor(() => expect(listReads(api).length).toBeGreaterThan(reads));
+  });
+
+  it("moves the focus to the field a refusal is about", async () => {
+    const { api } = renderApp(
+      PROJECTS,
+      creating(() => new ApiFailure(409, "conflict", "a project of the workspace has this name")),
+    );
+    const name = await open();
+    type(name, "default");
+    descriptionField().focus();
+    fireEvent.click(button("Create project"));
+
+    await screen.findByRole("alert");
+    expect(api.requestsTo("POST /projects")).toHaveLength(1);
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("moves the focus to the description when a 400 names it", async () => {
+    renderApp(
+      PROJECTS,
+      creating(
+        () =>
+          new ApiFailure(400, "invalid_request", "too long", { details: { field: "description" } }),
+      ),
+    );
+    type(await open(), "x");
+
+    fireEvent.click(button("Create project"));
+
+    await screen.findByText("too long");
+    expect(document.activeElement).toBe(descriptionField());
   });
 
   it("marks the field a 400 names, and shows any other 400 by itself", async () => {
@@ -720,6 +835,71 @@ describe("editing", () => {
 
     await waitFor(() => expect(api.requestsTo("PATCH /projects/{project_id}")).toHaveLength(2));
     expect(api.requestsTo("PATCH /projects/{project_id}")[1]?.body).toEqual({ name: "renamed" });
+  });
+
+  it("refreshes the list after a save", async () => {
+    const { api } = renderApp(PROJECTS, editing());
+    type(await open(), "renamed");
+    const reads = listReads(api).length;
+
+    fireEvent.click(button("Save project"));
+
+    await waitFor(() => expect(listReads(api).length).toBeGreaterThan(reads));
+  });
+
+  it("refreshes the list and the project on a taken name", async () => {
+    const { api } = renderApp(
+      PROJECTS,
+      editing({
+        "PATCH /projects/{project_id}": () =>
+          new ApiFailure(409, "conflict", "a project of the workspace has this name"),
+      }),
+    );
+    type(await open(), "taken");
+    const reads = listReads(api).length;
+    const projectReads = api.requestsTo("GET /projects/{project_id}").length;
+
+    fireEvent.click(button("Save project"));
+
+    await screen.findByRole("alert");
+    await waitFor(() => expect(listReads(api).length).toBeGreaterThan(reads));
+    await waitFor(() =>
+      expect(api.requestsTo("GET /projects/{project_id}").length).toBeGreaterThan(projectReads),
+    );
+  });
+
+  it("refreshes the name in the sidebar after a rename", async () => {
+    let current = project(PROJECT_ID, "default", { description: "the old words" });
+    rememberProject(WORKSPACE_ID, PROJECT_ID);
+    renderApp(
+      PROJECTS,
+      routes(() => page([current]), {
+        "GET /projects/{project_id}": () => current,
+        "PATCH /projects/{project_id}": () => {
+          current = { ...current, name: "renamed" };
+          return current;
+        },
+      }),
+    );
+    await screen.findByRole("button", { name: /^Switch workspace or project.*, default$/ });
+
+    type(await open(), "renamed");
+    fireEvent.click(button("Save project"));
+
+    expect(
+      await screen.findByRole("button", { name: /^Switch workspace or project.*, renamed$/ }),
+    ).toBeDefined();
+  });
+
+  it("asks the server again when it is reopened at once", async () => {
+    const { api } = renderApp(PROJECTS, editing());
+    await open();
+    fireEvent.click(button("Cancel"));
+
+    const name = await open();
+
+    expect(document.activeElement).toBe(name);
+    expect(api.requestsTo("GET /projects/{project_id}")).toHaveLength(2);
   });
 
   it("says when the project cannot be read, and Cancel returns to its row", async () => {
