@@ -423,6 +423,48 @@ describe("a project that does not exist", () => {
   });
 });
 
+describe("the project read behind the list", () => {
+  /** The shell's own read of the project is the one this page leaves alone. */
+  const projectReads = (api: ReturnType<typeof renderApp>["api"]) =>
+    api.requestsTo("GET /projects/{project_id}").length;
+
+  it("is not made for a list with rows", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => page([run()])),
+    );
+
+    await table();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(projectReads(api)).toBe(1);
+  });
+
+  it("is not made for a list that failed for another reason", async () => {
+    const { api } = renderApp(
+      TRACES,
+      routes(() => new ApiFailure(500, "internal", "ch down")),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("ch down");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(projectReads(api)).toBe(1);
+  });
+
+  it("does not hide that filters matched nothing when it fails", async () => {
+    renderApp(
+      `${TRACES}?q=refund`,
+      routes(() => page([]), {
+        "GET /projects/{project_id}": () => new ApiFailure(500, "internal", "the read failed"),
+      }),
+    );
+
+    expect(await screen.findByText("Nothing matches these filters")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("search and filters", () => {
   it("searches after typing stops, and keeps it in the URL", async () => {
     const { api, router } = renderApp(
