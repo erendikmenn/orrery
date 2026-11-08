@@ -544,6 +544,7 @@ sequenceDiagram
     participant C as ClickHouse
     O->>I: ExportTraceServiceRequest (protobuf or JSON, gzip)
     I->>I: authenticate, resolve project from header or resource attribute
+    I->>I: remove identity attributes (the workspace's effective set, ADR 0034)
     I->>I: map each span to one run event (ids, times, status, kind, links)
     I->>I: normalize gen_ai.*, OpenInference, langsmith.* and langfuse.* attributes
     I->>B: offload large fields
@@ -563,6 +564,10 @@ sequenceDiagram
   (`application/json`), any other type is 415; `Content-Encoding` gzip or
   zstd (others 415); gRPC messages may be compressed with gzip or zstd
   (`grpc-encoding`; others `UNIMPLEMENTED`).
+- Identity attributes (`user.email` and the other keys of
+  `docs/contracts/identity-attributes-v1.json`, adjusted per workspace) are
+  removed before mapping, and the removed keys are recorded per archive record
+  ([data model 4.4](contracts/data-model.md#44-personal-data)).
 - Auth: `x-api-key` (what the LangSmith OTel exporter sends, empty without
   a key) or `Authorization: Bearer` (common for OTel exporters and
   Collectors), on both OTLP paths and as gRPC metadata. The workspace
@@ -1817,8 +1822,8 @@ Trace deletion and redaction ([ADR 0034](adr/0034-personal-data-redaction-and-er
 reuse a fence and tombstones and remove physical data in a background pass;
 retention stays a separate decision and must reuse this path.
 
-**Open question:** per-workspace retention (ClickHouse TTL cannot vary per
-tenant directly; options are retention-class partitions or lightweight deletes,
+**Open question:** per-workspace retention (it must reuse the deletion path and
+keep tombstones, ADR 0034; ClickHouse TTL cannot vary per tenant directly; options are retention-class partitions or lightweight deletes,
 plus blob lifecycle rules).
 
 ## 15. Self-observability
