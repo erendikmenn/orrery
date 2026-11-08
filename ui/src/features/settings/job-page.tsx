@@ -296,6 +296,7 @@ function JobDetail({
       <StateView
         kind="error"
         error={notFoundReason(read.error)}
+        focusOnRetry={backLink}
         onRetry={() => void read.refetch()}
       />
     );
@@ -313,7 +314,9 @@ function JobDetail({
         <p className="font-mono text-label wrap-anywhere">{job.id}</p>
         <output className="text-muted">{liveNote(job)}</output>
       </div>
-      {read.isError ? <StaleNote error={read.error} onRetry={() => void read.refetch()} /> : null}
+      {read.isError ? (
+        <StaleNote error={read.error} focusOnRetry={backLink} onRetry={() => void read.refetch()} />
+      ) : null}
       <JobFacts job={job} now={now} workspaceId={workspaceId} />
       <LastError job={job} />
       <div className="flex flex-wrap items-center gap-3 px-5">

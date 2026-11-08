@@ -191,10 +191,19 @@ function FeedbackKeysScreen({ workspaceId }: { workspaceId: string }) {
         </div>
         {keys.isPending ? <StateView kind="loading" /> : null}
         {keys.isError && items === undefined ? (
-          <StateView kind="error" error={keys.error} onRetry={() => void keys.refetch()} />
+          <StateView
+            kind="error"
+            error={keys.error}
+            focusOnRetry={newButton}
+            onRetry={() => void keys.refetch()}
+          />
         ) : null}
         {keys.isError && items !== undefined ? (
-          <StaleNote error={keys.error} onRetry={() => void keys.refetch()} />
+          <StaleNote
+            error={keys.error}
+            focusOnRetry={newButton}
+            onRetry={() => void keys.refetch()}
+          />
         ) : null}
         {items !== undefined && items.length === 0 ? (
           <StateView kind="empty" title="No feedback keys yet">

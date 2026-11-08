@@ -136,6 +136,49 @@ describe("the list of jobs", () => {
     expect(await screen.findByRole("table", { name: "Jobs" })).toBeDefined();
   });
 
+  it("hands Try again's focus to Refresh when the error goes away", async () => {
+    let calls = 0;
+    renderApp(
+      JOBS,
+      routes({
+        "GET /jobs": () => {
+          calls += 1;
+          return calls === 1
+            ? new ApiFailure(500, "internal", "broke")
+            : { items: [job()], next_cursor: null };
+        },
+      }),
+    );
+    const again = within(await screen.findByRole("alert")).getByRole("button", {
+      name: "Try again",
+    });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByRole("table", { name: "Jobs" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh" }));
+  });
+
+  it("hands the stale note's Try again focus to Refresh", async () => {
+    let fail = false;
+    const { queryClient } = renderApp(
+      JOBS,
+      routes({
+        "GET /jobs": () =>
+          fail ? new ApiFailure(500, "internal", "broke") : { items: [job()], next_cursor: null },
+      }),
+    );
+    await screen.findByRole("table", { name: "Jobs" });
+    fail = true;
+    await act(() => queryClient.refetchQueries());
+    await screen.findByText("What is shown may be out of date.");
+    fail = false;
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.queryByText("What is shown may be out of date.")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh" }));
+  });
+
   it("marks the filter the server refuses, and shows the request id", async () => {
     renderApp(
       `${JOBS}?rule_id=nope`,
@@ -502,6 +545,48 @@ describe("the page of one job", () => {
     const alert = await screen.findByRole("alert");
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("idem-1")).toBeDefined();
+  });
+
+  it("hands Try again's focus to All jobs when the error goes away", async () => {
+    let calls = 0;
+    renderApp(
+      JOB_PAGE,
+      routes({
+        "GET /jobs/{job_id}": () => {
+          calls += 1;
+          return calls === 1 ? new ApiFailure(500, "internal", "broke") : job();
+        },
+      }),
+    );
+    const again = within(await screen.findByRole("alert")).getByRole("button", {
+      name: "Try again",
+    });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByText("idem-1");
+    expect(document.activeElement?.textContent).toBe("All jobs");
+  });
+
+  it("hands the stale note's Try again focus to All jobs", async () => {
+    fakeTimers();
+    let broken = false;
+    renderApp(
+      JOB_PAGE,
+      routes({
+        "GET /jobs/{job_id}": () =>
+          broken ? new ApiFailure(500, "internal", "broke") : job({ status: "queued" }),
+      }),
+    );
+    await screen.findByText("idem-1");
+    broken = true;
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await screen.findByText("What is shown may be out of date.");
+    broken = false;
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.queryByText("What is shown may be out of date.")).toBeNull());
+    expect(document.activeElement?.textContent).toBe("All jobs");
   });
 
   it("keeps a job on screen with a note when a poll fails", async () => {

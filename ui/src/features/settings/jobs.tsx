@@ -204,6 +204,8 @@ function JobsScreen({ workspaceId }: { workspaceId: string }) {
   const search = useSearch({ from: FROM });
   const navigate = useNavigate({ from: FROM });
   const { status, kind, rule_id, experiment_id } = search;
+  // Stays on the page when a Try again or a row goes away: section 2.6.
+  const refreshButton = useRef<HTMLButtonElement>(null);
 
   const { list, rows, readAt, refresh, listKey } = useCursorList<Job>({
     queryKey: workspaceKey(workspaceId, "jobs", "list", { status, kind, rule_id, experiment_id }),
@@ -244,7 +246,9 @@ function JobsScreen({ workspaceId }: { workspaceId: string }) {
           onClear={() => applyFilters({})}
         />
         <div className="flex flex-wrap items-center gap-3 px-5">
-          <Button onClick={refresh}>Refresh</Button>
+          <Button ref={refreshButton} onClick={refresh}>
+            Refresh
+          </Button>
           <output className="min-w-0 text-muted">{count}</output>
         </div>
         {anyQueued(rows) ? (
@@ -253,6 +257,7 @@ function JobsScreen({ workspaceId }: { workspaceId: string }) {
         {list.isError && hasRows ? (
           <StaleNote
             error={list.error}
+            focusOnRetry={refreshButton}
             onRetry={() => (list.isFetchNextPageError ? list.fetchNextPage() : list.refetch())}
           />
         ) : null}
@@ -276,6 +281,7 @@ function JobsScreen({ workspaceId }: { workspaceId: string }) {
             <FormFailure
               error={list.error}
               fields={FILTER_FIELDS}
+              focusOnRetry={refreshButton}
               onRetry={() => void list.refetch()}
             />
           </div>

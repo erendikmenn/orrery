@@ -1,5 +1,5 @@
 import { useParams } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
@@ -121,6 +121,7 @@ const getRowId = (item: ModelPrice) => item.id;
 function PricesScreen({ workspaceId }: { workspaceId: string }) {
   const [adding, setAdding] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const newButton = useRef<HTMLButtonElement>(null);
 
   const { list, rows, readAt, refresh, listKey } = useCursorList<ModelPrice>({
     queryKey: workspaceKey(workspaceId, "model-prices"),
@@ -139,7 +140,7 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
     <SettingsFrame title="Model prices">
       <div className="flex flex-1 flex-col gap-4 pt-4">
         <div className="flex flex-wrap items-center gap-3 px-5">
-          <Button strong onClick={() => setAdding(true)}>
+          <Button ref={newButton} strong onClick={() => setAdding(true)}>
             New price
           </Button>
           <output className="min-w-0 wrap-anywhere text-muted">{note ?? count}</output>
@@ -147,6 +148,7 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
         {list.isError && hasRows ? (
           <StaleNote
             error={list.error}
+            focusOnRetry={newButton}
             onRetry={() => (list.isFetchNextPageError ? list.fetchNextPage() : list.refetch())}
           />
         ) : null}
@@ -166,7 +168,12 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
         ) : list.isPending ? (
           <StateView kind="loading" />
         ) : list.isError ? (
-          <StateView kind="error" error={list.error} onRetry={() => void list.refetch()} />
+          <StateView
+            kind="error"
+            error={list.error}
+            focusOnRetry={newButton}
+            onRetry={() => void list.refetch()}
+          />
         ) : (
           <StateView kind="empty" title="No model prices yet">
             Without a price, a run&apos;s cost stays unknown. Add one with New price. Operators can

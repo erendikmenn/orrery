@@ -99,6 +99,47 @@ describe("the list of feedback keys", () => {
     expect(await screen.findByRole("table", { name: "Feedback keys" })).toBeDefined();
   });
 
+  it("hands Try again's focus to New feedback key when the error goes away", async () => {
+    let calls = 0;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /feedback-configs": () => {
+          calls += 1;
+          return calls === 1 ? new ApiFailure(500, "internal", "broke") : { items: [config()] };
+        },
+      }),
+    );
+    const again = within(await screen.findByRole("alert")).getByRole("button", {
+      name: "Try again",
+    });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByRole("table", { name: "Feedback keys" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New feedback key" }));
+  });
+
+  it("hands the stale note's Try again focus to New feedback key", async () => {
+    let fail = false;
+    const { queryClient } = renderApp(
+      PAGE,
+      routes({
+        "GET /feedback-configs": () =>
+          fail ? new ApiFailure(500, "internal", "broke") : { items: [config()] },
+      }),
+    );
+    await screen.findByRole("table", { name: "Feedback keys" });
+    fail = true;
+    await act(() => queryClient.refetchQueries());
+    await screen.findByText("What is shown may be out of date.");
+    fail = false;
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.queryByText("What is shown may be out of date.")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New feedback key" }));
+  });
+
   it("keeps rows on screen with a note when a later read fails", async () => {
     let fail = false;
     const { queryClient } = renderApp(

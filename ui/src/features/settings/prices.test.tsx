@@ -124,6 +124,52 @@ describe("the list of prices", () => {
     expect(await screen.findByRole("table", { name: "Model prices" })).toBeDefined();
   });
 
+  it("hands Try again's focus to New price when the error goes away", async () => {
+    let calls = 0;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /model-prices": () => {
+          calls += 1;
+          return calls === 1
+            ? new ApiFailure(500, "internal", "broke")
+            : { items: [price()], next_cursor: null };
+        },
+      }),
+    );
+    const again = await within(await screen.findByRole("alert")).findByRole("button", {
+      name: "Try again",
+    });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByRole("table", { name: "Model prices" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New price" }));
+  });
+
+  it("hands the stale note's Try again focus to New price", async () => {
+    let failNext = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /model-prices": (request) => {
+          if (request.query.get("cursor") === null) {
+            return { items: [price({ model_pattern: "first" })], next_cursor: "c2" };
+          }
+          return failNext
+            ? new ApiFailure(500, "internal", "broke")
+            : { items: [price({ model_pattern: "second" })], next_cursor: null };
+        },
+      }),
+    );
+    await screen.findByText("What is shown may be out of date.");
+    failNext = false;
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByText("second");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New price" }));
+  });
+
   it("keeps rows with a note when a later page fails, and offers Try again", async () => {
     let failNext = true;
     renderApp(
