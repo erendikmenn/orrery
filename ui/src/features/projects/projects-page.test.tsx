@@ -550,6 +550,19 @@ describe("creating", () => {
     expect(api.requestsTo("POST /projects")[0]?.body).toEqual({ name: "just a name" });
   });
 
+  it("says the name is required, to the eye and to a screen reader", async () => {
+    renderApp(
+      PROJECTS,
+      routes(() => page([project()])),
+    );
+
+    const name = await open();
+
+    expect(name.getAttribute("aria-required")).toBe("true");
+    expect(name.closest("label")?.textContent).toContain("(required)");
+    expect(descriptionField().getAttribute("aria-required")).toBeNull();
+  });
+
   it("asks for a name without calling the server", async () => {
     const { api } = renderApp(
       PROJECTS,
@@ -956,6 +969,22 @@ describe("deleting", () => {
     expect(panel.textContent).toContain("stay readable by run and trace id");
     expect(panel.textContent).toContain("are not deleted");
     expect(document.activeElement).toBe(button("Cancel"));
+  });
+
+  it("describes the consequence on the buttons, where the focus is", async () => {
+    renderApp(
+      PROJECTS,
+      removing(() => undefined),
+    );
+
+    await open();
+
+    for (const control of [button("Cancel"), button("Delete project")]) {
+      const id = control.getAttribute("aria-describedby") ?? "";
+      expect(document.getElementById(id)?.textContent).toContain(
+        "stay readable by run and trace id",
+      );
+    }
   });
 
   it("deletes after the confirmation, drops the row and gives the focus away", async () => {

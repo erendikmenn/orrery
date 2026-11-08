@@ -138,11 +138,12 @@ function ProjectForm({
       <h2 className="text-heading font-semibold wrap-anywhere">{heading}</h2>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(min(240px,100%),1fr))] gap-3">
         <div className="flex flex-col gap-1">
-          <Field label="Name">
+          <Field label="Name" required>
             <input
               ref={nameInput}
               name="name"
               autoComplete="off"
+              aria-required="true"
               defaultValue={initial.name}
               aria-invalid={nameRefusal !== null}
               aria-describedby={nameRefusal !== null ? nameMessage : undefined}
@@ -347,7 +348,8 @@ export function DeletePanel({
     onSuccess: onDone,
   });
 
-  // The safe choice has the focus: Enter on a panel that just opened deletes nothing.
+  // The safe choice has the focus: Enter on a panel that just opened deletes nothing. The
+  // consequence is described on both buttons, because focus lands on a button, not the panel.
   useEffect(() => {
     cancelButton.current?.focus();
   }, []);
@@ -356,7 +358,7 @@ export function DeletePanel({
   const consequence = `${baseId}-consequence`;
 
   return (
-    <section aria-labelledby={headingId} aria-describedby={consequence} className={PANEL}>
+    <section aria-labelledby={headingId} className={PANEL}>
       <h2 id={headingId} className="text-heading font-semibold wrap-anywhere">
         Delete {project.name}?
       </h2>
@@ -378,12 +380,18 @@ export function DeletePanel({
         <Button
           ref={deleteButton}
           strong
+          aria-describedby={consequence}
           waiting={remove.isPending}
           onClick={() => remove.mutate()}
         >
           Delete project
         </Button>
-        <Button ref={cancelButton} waiting={remove.isPending} onClick={onCancel}>
+        <Button
+          ref={cancelButton}
+          aria-describedby={consequence}
+          waiting={remove.isPending}
+          onClick={onCancel}
+        >
           Cancel
         </Button>
         <Sending pending={remove.isPending} />
