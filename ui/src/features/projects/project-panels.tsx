@@ -220,6 +220,10 @@ export function CreatePanel({
   );
 }
 
+/**
+ * Asks the server first, and opens the form only on what it answered since the panel
+ * opened: a read retried after a failure has no data yet, and the list's row may be old.
+ */
 export function EditPanel({
   workspaceId,
   project,
@@ -231,23 +235,10 @@ export function EditPanel({
   onDone: () => void;
   onCancel: () => void;
 }) {
-  const queryClient = useQueryClient();
   const current = useProject(workspaceId, project.id);
-  const update = useMutation({
-    mutationKey: projectWriteKey(workspaceId),
-    mutationFn: (body: ProjectUpdate) =>
-      inWorkspace(workspaceId).patch("/projects/{project_id}", {
-        path: { project_id: project.id },
-        body,
-        contentType: "application/merge-patch+json",
-      }),
-    onSettled: () => refreshProjects(queryClient, workspaceId),
-    onSuccess: onDone,
-  });
-
   const heading = `Edit ${project.name}`;
 
-  if (!current.isFetchedAfterMount || (current.isError && !current.data)) {
+  if (!current.isFetchedAfterMount || current.data === undefined) {
     return (
       <section aria-label={heading} className={PANEL}>
         {current.isError ? (
@@ -262,7 +253,46 @@ export function EditPanel({
     );
   }
 
-  const base = current.data ?? project;
+  return (
+    <EditForm
+      workspaceId={workspaceId}
+      heading={heading}
+      read={current.data}
+      onDone={onDone}
+      onCancel={onCancel}
+    />
+  );
+}
+
+function EditForm({
+  workspaceId,
+  heading,
+  read,
+  onDone,
+  onCancel,
+}: {
+  workspaceId: string;
+  heading: string;
+  read: Project;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const update = useMutation({
+    mutationKey: projectWriteKey(workspaceId),
+    mutationFn: (body: ProjectUpdate) =>
+      inWorkspace(workspaceId).patch("/projects/{project_id}", {
+        path: { project_id: read.id },
+        body,
+        contentType: "application/merge-patch+json",
+      }),
+    onSettled: () => refreshProjects(queryClient, workspaceId),
+    onSuccess: onDone,
+  });
+
+  // What the fields opened with is what "changed" means. A later read, as after a failed
+  // save, must not turn a field nobody touched into an edit that reverts another writer.
+  const [base] = useState(read);
   const save = ({ name, description }: ProjectFields) => {
     const patch: ProjectUpdate = {};
     if (name !== base.name) {

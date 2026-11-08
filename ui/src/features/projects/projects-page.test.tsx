@@ -658,6 +658,70 @@ describe("editing", () => {
     expect(nameField().value).toBe("taken");
   });
 
+  it("opens no form until a retried read has answered, and diffs against that answer", async () => {
+    let answer: (value: components["schemas"]["Project"]) => void = () => {};
+    let reads = 0;
+    const { api } = renderApp(
+      PROJECTS,
+      editing({
+        "GET /projects/{project_id}": () => {
+          reads += 1;
+          return reads === 1
+            ? new ApiFailure(500, "internal", "broke")
+            : new Promise((resolve) => {
+                answer = resolve;
+              });
+        },
+      }),
+    );
+    const row = await rowOf("default");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit default" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(reads).toBe(2));
+    await screen.findByText("Loading ...");
+    expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+
+    await act(async () => answer(project(PROJECT_ID, "default", { description: "newer words" })));
+    const name = (await screen.findByRole("textbox", { name: "Name" })) as HTMLInputElement;
+    expect(descriptionField().value).toBe("newer words");
+    type(name, "renamed");
+    fireEvent.click(button("Save project"));
+
+    await waitFor(() => expect(api.requestsTo("PATCH /projects/{project_id}")).toHaveLength(1));
+    expect(api.requestsTo("PATCH /projects/{project_id}")[0]?.body).toEqual({ name: "renamed" });
+  });
+
+  it("compares with what it opened with, not with a read that came after", async () => {
+    let reads = 0;
+    let failing = true;
+    const { api } = renderApp(
+      PROJECTS,
+      editing({
+        "GET /projects/{project_id}": () => {
+          reads += 1;
+          return reads === 1
+            ? stored
+            : project(PROJECT_ID, "default", { description: "another writer's" });
+        },
+        "PATCH /projects/{project_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broke") : stored,
+      }),
+    );
+
+    type(await open(), "renamed");
+    fireEvent.click(button("Save project"));
+    await screen.findByText("Something went wrong in orrery");
+    await waitFor(() => expect(reads).toBe(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    failing = false;
+    fireEvent.click(button("Save project"));
+
+    await waitFor(() => expect(api.requestsTo("PATCH /projects/{project_id}")).toHaveLength(2));
+    expect(api.requestsTo("PATCH /projects/{project_id}")[1]?.body).toEqual({ name: "renamed" });
+  });
+
   it("says when the project cannot be read, and Cancel returns to its row", async () => {
     renderApp(
       PROJECTS,
