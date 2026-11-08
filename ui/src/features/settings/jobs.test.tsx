@@ -694,6 +694,14 @@ describe("the page of one job", () => {
       );
     });
 
+    it("does not promise a retry of a job that an experiment owns", async () => {
+      renderApp(JOB_PAGE, withJob(job({ status: "failed", experiment_id: EXPERIMENT_ID })));
+      fireEvent.click(await screen.findByRole("button", { name: "Retry job" }));
+      const dialog = await screen.findByRole("dialog", { name: "Retry this job?" });
+      expect(within(dialog).getByText(/retried through the experiment/)).toBeDefined();
+      expect(within(dialog).queryByText(/an experiment target/)).toBeNull();
+    });
+
     it("reads a list of two pages again on the way back, with the job's new status", async () => {
       let status: Job["status"] = "failed";
       const firstPages = () => api.requestsTo("GET /jobs").filter((r) => !r.query.get("cursor"));
@@ -774,6 +782,13 @@ describe("the page of one job", () => {
       renderApp(JOB_PAGE, withJob(job({ status: "leased" })));
       expect(await screen.findByRole("button", { name: "Cancel job" })).toBeDefined();
       expect(screen.queryByRole("button", { name: "Retry job" })).toBeNull();
+    });
+
+    it("says a cancelled job of an experiment cannot be retried here", async () => {
+      renderApp(JOB_PAGE, withJob(job({ status: "queued" })));
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel job" }));
+      const dialog = await screen.findByRole("dialog", { name: "Cancel this job?" });
+      expect(within(dialog).getByText(/unless an experiment owns it/)).toBeDefined();
     });
 
     it("offers nothing on a job that succeeded", async () => {

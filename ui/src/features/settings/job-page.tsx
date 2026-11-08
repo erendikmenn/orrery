@@ -194,14 +194,14 @@ const ACTIONS = {
     confirm: "Retry job",
     busy: "Retrying ...",
     done: "The job is queued again.",
-    body: "It runs again now, with three more attempts. An evaluator that uses a model, an experiment target or a credential test calls the provider again, and the provider charges for that.",
+    body: "It runs again now, with three more attempts. An evaluator that uses a model or a credential test calls the provider again, and the provider charges for that. A job that an experiment owns is retried through the experiment, and orrery refuses it here.",
   },
   cancel: {
     title: "Cancel this job?",
     confirm: "Cancel job",
     busy: "Cancelling ...",
     done: "The job is cancelled.",
-    body: "A queued job does not run. A leased job's lease ends at once, and its worker stops at its next report. It can be retried afterwards.",
+    body: "A queued job does not run. A leased job's lease ends at once, and its worker stops at its next report. It can be retried afterwards, unless an experiment owns it.",
   },
 } as const;
 
