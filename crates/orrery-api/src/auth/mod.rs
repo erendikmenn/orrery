@@ -28,6 +28,9 @@
 //!   ephemeral token for its supervised worker
 //!   ([`Authenticator::with_local_worker_token`]).
 //!
+//! Destructive operations need an admin principal ([`Tenant::require_admin`],
+//! ADR 0034): an `admin` API key or the local user. Job keys never pass.
+//!
 //! The rules per surface (which headers carry credentials, how rejections
 //! look) are in [`surface`].
 
@@ -49,7 +52,9 @@ use orrery_core::ids::{
 use orrery_core::job::JobKey;
 use orrery_core::time::Timestamp;
 use orrery_core::worker_token::WorkerToken;
-use orrery_meta::{KeyRejection, MetaError, MetaStore, StoredApiKey, StoredWorkerToken};
+use orrery_meta::{
+    ApiKeyRole, KeyRejection, MetaError, MetaStore, StoredApiKey, StoredWorkerToken,
+};
 use orrery_queue::{JobAccess, JobQueue, QueueConfig, QueueError};
 
 use crate::auth::cache::KeyCache;
@@ -193,6 +198,8 @@ pub enum Principal {
     ApiKey {
         /// The key's id.
         key_id: ApiKeyId,
+        /// What it may do.
+        role: ApiKeyRole,
     },
     /// The local user (local mode, no key): may act in every workspace of
     /// the default organization.
@@ -233,6 +240,31 @@ impl<S: AuthSurface> Tenant<S> {
     /// Who is acting.
     pub const fn principal(&self) -> Principal {
         self.principal
+    }
+
+    /// Whether the principal may run destructive operations: an `admin`
+    /// API key or the local user (ADR 0034).
+    pub const fn is_admin(&self) -> bool {
+        matches!(
+            self.principal,
+            Principal::ApiKey {
+                role: ApiKeyRole::Admin,
+                ..
+            } | Principal::Local { .. }
+        )
+    }
+
+    /// Refuses (403) a principal that is not an admin
+    /// ([`Tenant::is_admin`]).
+    pub fn require_admin(&self) -> Result<(), crate::error::ApiError> {
+        if self.is_admin() {
+            Ok(())
+        } else {
+            Err(crate::error::ApiError::new(
+                ErrorCode::Forbidden,
+                "this operation needs an admin API key",
+            ))
+        }
     }
 }
 
@@ -491,7 +523,13 @@ impl Authenticator {
         if self.keys.should_touch(key.prefix(), now) {
             self.touch(record.id);
         }
-        Ok((record.workspace_id, Principal::ApiKey { key_id: record.id }))
+        Ok((
+            record.workspace_id,
+            Principal::ApiKey {
+                key_id: record.id,
+                role: record.role,
+            },
+        ))
     }
 
     async fn authenticate_local(

@@ -109,6 +109,7 @@ JOB_KEY = "needs a leased job key"
 NO_MASTER_KEY = "needs a process without a master key"
 TAKEN = "needs a taken name"
 RESIDUAL = {
+    ("DELETE /api/v1/api-keys/{api_key_id}", "403"): "needs an admin key: key_roles.rs",
     ("DELETE /api/v1/feedback/{feedback_id}", "403"): JOB_KEY + ": worker.rs",
     (f"DELETE {CREDENTIAL}/{{credential_id}}", "409"): "needs a credential in use",
     ("GET /api/v1/evaluators/{evaluator_id}/revisions/{revision}", "403"): JOB_KEY,
@@ -116,6 +117,7 @@ RESIDUAL = {
     (f"PATCH {CREDENTIAL}/{{credential_id}}", "422"): "needs an egress refusal: credentials.rs",
     (f"PATCH {CREDENTIAL}/{{credential_id}}", "503"): NO_MASTER_KEY,
     ("POST /api/v1/annotation-queues", "409"): TAKEN,
+    ("POST /api/v1/api-keys", "403"): "needs a member key asking for admin: key_roles.rs",
     ("POST /api/v1/experiments", "409"): TAKEN + ": experiments.rs",
     ("POST /api/v1/model-prices", "409"): "needs 500 rows: test_limit_actions.py",
     (f"POST {CREDENTIAL}", "422"): "needs an egress refusal: credentials.rs",

@@ -36,14 +36,14 @@ criterion_ids = ["KEY-005", "KEY-008", "TEN-019"]
 controls = "10 s record cache, 60 s last-used throttle; wall-time expiry on each key use, worker revocation check, timestamps on last-used writes."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. AuthConfig exposes cache TTL and touch interval; cache internals accept Instant. Notifications invalidate without waiting."
 sites = [
-  { function = "default", line = 86, code = "key_cache_ttl: Duration::from_secs(10)," },
-  { function = "default", line = 87, code = "touch_interval: Duration::from_secs(60)," },
-  { function = "authenticate_worker", line = 430, code = "let now = Instant::now();" },
-  { function = "authenticate_worker", line = 443, code = "if !record.check(&token, Timestamp::now()) {" },
-  { function = "touch_worker", line = 459, code = "if let Err(err) = meta.worker_tokens().touch(id, Timestamp::now()).await {" },
-  { function = "authenticate_key", line = 471, code = "let now = Instant::now();" },
-  { function = "authenticate_key", line = 484, code = "record.check(&key, Timestamp::now()).map_err(|rejection| {" },
-  { function = "touch", line = 556, code = "if let Err(err) = meta.api_keys().touch(key_id, Timestamp::now()).await {" },
+  { function = "default", line = 91, code = "key_cache_ttl: Duration::from_secs(10)," },
+  { function = "default", line = 92, code = "touch_interval: Duration::from_secs(60)," },
+  { function = "authenticate_worker", line = 462, code = "let now = Instant::now();" },
+  { function = "authenticate_worker", line = 475, code = "if !record.check(&token, Timestamp::now()) {" },
+  { function = "touch_worker", line = 491, code = "if let Err(err) = meta.worker_tokens().touch(id, Timestamp::now()).await {" },
+  { function = "authenticate_key", line = 503, code = "let now = Instant::now();" },
+  { function = "authenticate_key", line = 516, code = "record.check(&key, Timestamp::now()).map_err(|rejection| {" },
+  { function = "touch", line = 594, code = "if let Err(err) = meta.api_keys().touch(key_id, Timestamp::now()).await {" },
 ]
 
 [[source]]
@@ -159,8 +159,8 @@ criterion_ids = ["KEY-005"]
 controls = "Reject creation with an already expired key; render stored expiry."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. Create accepts explicit expires_at; runtime key checks accept explicit now in Meta ApiKeyRecord."
 sites = [
-  { function = "key_json", line = 32, code = "\"expires_at\": record.expires_at," },
-  { function = "create", line = 60, code = "if body.expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
+  { function = "key_json", line = 37, code = "\"expires_at\": record.expires_at," },
+  { function = "create", line = 68, code = "if body.expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
 ]
 
 [[source]]
@@ -812,15 +812,15 @@ criterion_ids = ["KEY-004", "KEY-005"]
 controls = "Expiry check accepts now; revocation timestamp uses SQL now; stored expiry columns bind caller values."
 test_control = "Postgres now() is transaction-start time; clock_timestamp() is statement wall time. Neither has an application clock hook. Use a fresh test database and explicit past/future stored timestamps; this changes state, not the database clock. ApiKeyRecord::check takes explicit now for unit expiry boundaries."
 sites = [
-  { function = "check", line = 98, code = "if self.expires_at.is_some_and(|at| at <= now) {" },
-  { function = "<module>", line = 113, code = "expires_at: Option<DateTime<Utc>>," },
-  { function = "from", line = 126, code = "expires_at: optional_timestamp(row.expires_at)," },
-  { function = "<module>", line = 137, code = "expires_at: Option<DateTime<Utc>>," },
-  { function = "<module>", line = 144, code = "\"id, workspace_id, name, prefix, created_at, last_used_at, expires_at, revoked_at\"" },
-  { function = "revoke", line = 236, code = "\"UPDATE api_keys SET revoked_at = coalesce(revoked_at, now()) \\" },
-  { function = "lookup", line = 252, code = "\"SELECT id, workspace_id, secret_sha256, expires_at, revoked_at \\" },
-  { function = "lookup", line = 266, code = "expires_at: optional_timestamp(row.expires_at)," },
-  { function = "insert_api_key", line = 305, code = ".bind(expires_at.map(Timestamp::to_datetime))" },
+  { function = "check", line = 153, code = "if self.expires_at.is_some_and(|at| at <= now) {" },
+  { function = "<module>", line = 168, code = "expires_at: Option<DateTime<Utc>>," },
+  { function = "try_from", line = 184, code = "expires_at: optional_timestamp(row.expires_at)," },
+  { function = "<module>", line = 196, code = "expires_at: Option<DateTime<Utc>>," },
+  { function = "<module>", line = 204, code = "\"id, workspace_id, name, prefix, created_at, last_used_at, expires_at, revoked_at, role\"" },
+  { function = "revoke", line = 308, code = "\"UPDATE api_keys SET revoked_at = coalesce(revoked_at, now()) \\" },
+  { function = "lookup", line = 324, code = "\"SELECT id, workspace_id, secret_sha256, expires_at, revoked_at, role \\" },
+  { function = "lookup", line = 338, code = "expires_at: optional_timestamp(row.expires_at)," },
+  { function = "insert_api_key", line = 379, code = ".bind(expires_at.map(Timestamp::to_datetime))" },
 ]
 
 [[source]]
@@ -897,8 +897,8 @@ criterion_ids = ["CFG-009"]
 controls = "Postgres pool acquisition deadline."
 test_control = "PostgresConfig.acquire_timeout is a constructor input (server default10s); real-time sqlx timer."
 sites = [
-  { function = "<module>", line = 138, code = "pub acquire_timeout: Duration," },
-  { function = "connect", line = 150, code = ".acquire_timeout(config.acquire_timeout)" },
+  { function = "<module>", line = 139, code = "pub acquire_timeout: Duration," },
+  { function = "connect", line = 151, code = ".acquire_timeout(config.acquire_timeout)" },
 ]
 
 [[source]]
@@ -1096,9 +1096,9 @@ criterion_ids = ["KEY-005", "CST-013"]
 controls = "Reject already expired admin-created keys; price-import creation time from process clock."
 test_control = "No process wall-clock injection exists. Tests can supply past/future input timestamps; that does not advance this clock. --expires-at and import file supply inputs; import_global accepts explicit time below CLI layer."
 sites = [
-  { function = "execute", line = 201, code = "if expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
-  { function = "execute", line = 225, code = "\"expires_at\": created.record.expires_at," },
-  { function = "sync_prices", line = 359, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
+  { function = "create_api_key", line = 146, code = "if expires_at.is_some_and(|at| at <= Timestamp::now()) {" },
+  { function = "create_api_key", line = 171, code = "\"expires_at\": created.record.expires_at," },
+  { function = "sync_prices", line = 375, code = ".import_global(&imported.prices, PriceSource::Openrouter, Timestamp::now())" },
 ]
 
 [[source]]

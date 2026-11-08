@@ -55,7 +55,8 @@ pub use annotations::{
     QueueFilter, QueueSettings, RubricItem,
 };
 pub use api_keys::{
-    API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeys, CreatedApiKey, KeyRejection, StoredApiKey,
+    API_KEY_PREFIX_CONSTRAINT, ApiKeyRecord, ApiKeyRole, ApiKeys, CreatedApiKey, KeyRejection,
+    StoredApiKey,
 };
 pub use bootstrap::{
     BOOTSTRAP_KEY_NAME, BOOTSTRAP_TENANT_NAME, BootstrappedTenant, KeyBootstrap, LocalTenant,
@@ -172,7 +173,7 @@ mod tests {
             versions,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28, 29
+                24, 25, 26, 27, 28, 29, 30
             ]
         );
         for migration in MIGRATOR.iter() {

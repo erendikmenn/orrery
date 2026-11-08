@@ -329,6 +329,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.check(&key, Timestamp::now()), Ok(()));
+        // The operator's first key may delete (ADR 0034).
+        assert_eq!(stored.role, orrery_meta::ApiKeyRole::Admin);
         let org = db
             .meta
             .organizations()

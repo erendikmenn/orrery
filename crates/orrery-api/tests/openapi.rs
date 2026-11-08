@@ -2109,7 +2109,7 @@ fn strict_schemas_refuse_undeclared_properties() {
     let key = json!({
         "id": "01a17e76-9c64-738e-9cc4-e33934b7a2de", "name": "k",
         "prefix": "orr_abcdefghijkl", "created_at": "2026-10-27T17:44:24.932410Z",
-        "key": "orr_abcdefghijkl_secret",
+        "key": "orr_abcdefghijkl_secret", "role": "member",
     });
     assert!(contract.validate("k", &created, &key).is_ok());
     let mut unknown = key;

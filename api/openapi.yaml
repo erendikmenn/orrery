@@ -2353,7 +2353,9 @@ paths:
         Creates a key in the caller's workspace (so it needs an existing key
         of that workspace, or local mode). A workspace's first key comes from
         `orrery admin create-api-key` or `ORRERY_BOOTSTRAP_API_KEY`
-        (docs/architecture.md section 7).
+        (docs/architecture.md section 7). Any key creates `member` keys;
+        only an admin principal (an `admin` key or the local user) creates
+        an `admin` key (ADR 0034). Job keys are refused.
       parameters:
         - $ref: '#/components/parameters/WorkspaceHeader'
       requestBody:
@@ -2373,6 +2375,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api-keys/{api_key_id}:
     parameters:
       - name: api_key_id
@@ -2386,11 +2390,16 @@ paths:
       tags: [API keys]
       operationId: revokeApiKey
       summary: Revoke an API key
+      description: |
+        Any key of the workspace revokes a `member` key; only an admin
+        principal revokes an `admin` key (ADR 0034). Job keys are refused.
       responses:
         '204':
           description: Revoked.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -5598,9 +5607,15 @@ components:
           type: [integer, 'null']
           description: The provider's HTTP status, when it answered.
 
+    ApiKeyRole:
+      type: string
+      enum: [member, admin]
+      description: |
+        What a key may do (ADR 0034). An `admin` key may also run
+        destructive operations and create or revoke admin keys.
     ApiKey:
       type: object
-      required: [id, name, prefix, created_at]
+      required: [id, name, prefix, created_at, role]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -5617,6 +5632,8 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         revoked_at:
           $ref: '#/components/schemas/NullableTimestamp'
+        role:
+          $ref: '#/components/schemas/ApiKeyRole'
     PricePerMillion:
       type: number
       minimum: 0
@@ -5717,6 +5734,11 @@ components:
           minLength: 1
         expires_at:
           $ref: '#/components/schemas/Timestamp'
+        role:
+          allOf:
+            - $ref: '#/components/schemas/ApiKeyRole'
+          default: member
+          description: '`admin` needs an admin principal.'
     ApiKeyCreated:
       allOf:
         - $ref: '#/components/schemas/ApiKey'

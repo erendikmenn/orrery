@@ -42,7 +42,7 @@ impl FromRef<State> for Arc<Authenticator> {
 
 fn describe(workspace: &str, principal: Principal) -> axum::Json<Value> {
     let principal = match principal {
-        Principal::ApiKey { key_id } => json!({"api_key": key_id.to_string()}),
+        Principal::ApiKey { key_id, .. } => json!({"api_key": key_id.to_string()}),
         Principal::Local { organization_id } => json!({"local": organization_id.to_string()}),
         Principal::Job { job_id } => json!({"job": job_id.to_string()}),
     };

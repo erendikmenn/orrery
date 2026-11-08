@@ -1239,6 +1239,15 @@ API-key mode has no such gate, so its links never use the request's authority
   same reason). The stored hash is compared in constant time, before
   revocation and expiry are looked at, so a caller without the secret
   learns nothing about the key.
+- **Key roles** ([ADR 0034](adr/0034-personal-data-redaction-and-erasure.md)):
+  a key is a `member` (the default) or an `admin`. Destructive operations
+  need an admin principal: an `admin` key or the local user. Any key of a
+  workspace creates and revokes member keys; only an admin principal creates
+  or revokes an admin key, so a member key cannot raise itself. Job keys are
+  never admins and manage no keys. Keys created before roles existed are
+  members. The key `ORRERY_BOOTSTRAP_API_KEY` registers when it creates the
+  first tenant is an admin, and so is a key from `orrery admin
+  create-api-key --key-role admin`.
 - **Key lookups are cached** per process by prefix for 10 seconds (records
   only, never presented keys, so a wrong secret is still refused), keeping
   Postgres off the ingest hot path. The process that revokes a key (or
