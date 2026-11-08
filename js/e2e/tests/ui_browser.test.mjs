@@ -539,6 +539,202 @@ test(
   },
 );
 
+/** Asserts the page itself does not scroll sideways, whatever a table or dialog does. */
+async function assertNoSidewaysScroll(page, where) {
+  const widths = await page.evaluate(() => ({
+    page: document.documentElement.scrollWidth,
+    window: window.innerWidth,
+  }));
+  assert.equal(widths.page, widths.window, `${where}: the page scrolls sideways`);
+}
+
+const settingsPath = (path) =>
+  `/w/${workspaces.find((item) => item.name !== "ui-e2e-second").id}/settings/${path}`;
+
+test("General renames the workspace, creates another and keeps it", { skip }, async () => {
+  const page = await openPage(endpoint);
+  await page.goto(`${endpoint}${settingsPath("general")}`);
+  const field = page.getByLabel("Workspace name", { exact: true });
+  await field.waitFor();
+  const original = await field.inputValue();
+  assert.ok(original.length > 0);
+  await shot(page, "settings-general");
+
+  const renamed = `Renamed ${suffix}`;
+  await field.fill(renamed);
+  await field.press("Enter");
+  await page.getByText("Name saved.").waitFor();
+  await page.reload();
+  await page.getByLabel("Workspace name", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Workspace name", { exact: true }).inputValue(), renamed);
+  await page.getByLabel("Workspace name", { exact: true }).fill(original);
+  await page.getByRole("button", { name: "Save name" }).click();
+  await page.getByText("Name saved.").waitFor();
+
+  const created = `ui-created-${suffix}`;
+  await page.getByLabel("New workspace name").fill(created);
+  await page.getByRole("button", { name: "Create workspace" }).click();
+  await page.getByText(`Workspace ${created} created.`).waitFor();
+  const table = page.getByRole("table", { name: "Workspaces" });
+  await table.getByRole("link", { name: created }).waitFor();
+  await table.getByRole("link", { name: created }).click();
+  await page.getByRole("heading", { name: "Traces" }).waitFor();
+  assert.ok(!page.url().includes("/settings/"));
+  await closePage(page);
+});
+
+test(
+  "Settings stays within the width of a phone, in both themes, dialog open too",
+  { skip },
+  async () => {
+    const page = await openPage(endpoint, {
+      viewport: { width: 360, height: 740 },
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+
+    await page.goto(`${endpoint}${settingsPath("general")}`);
+    await page.getByLabel("Workspace name", { exact: true }).waitFor();
+    assert.equal(await theme(), "paper");
+    await assertNoSidewaysScroll(page, "General, paper");
+    await page.getByRole("button", { name: "Night" }).click();
+    assert.equal(await theme(), "night");
+    await assertNoSidewaysScroll(page, "General, night");
+    await shot(page, "settings-general-phone-night");
+
+    await page.getByRole("navigation", { name: "Settings sections" }).getByText("API keys").click();
+    const nameField = page.getByLabel("Key name");
+    await nameField.waitFor();
+    await assertNoSidewaysScroll(page, "API keys, night");
+
+    await nameField.fill(`phone-${suffix}`);
+    await nameField.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Your new API key" });
+    await dialog.waitFor();
+    const box = await dialog.boundingBox();
+    assert.ok(box.x >= 16, `the dialog sits ${box.x} px from the edge`);
+    assert.ok(box.x + box.width <= 360 - 16, "the dialog overflows the phone");
+    await assertNoSidewaysScroll(page, "the key dialog, night");
+    await shot(page, "settings-keys-dialog-phone-night");
+
+    const shown = await dialog.getByRole("textbox").inputValue();
+    assert.match(shown, /^orr_[a-z2-7]{12}_/);
+    await dialog.getByRole("button", { name: "Copy" }).click();
+    await dialog.getByText("Copied.").waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(copied, shown);
+    assert.equal(
+      await page.evaluate(
+        (secret) => (document.cookie + JSON.stringify(localStorage)).includes(secret),
+        shown,
+      ),
+      false,
+    );
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    // A closed dialog stops matching before React drops the key from the page.
+    await until(async () => !(await page.content()).includes(shown), "the key leaves the page");
+
+    await page.getByRole("link", { name: "General", exact: true }).click();
+    await page.getByRole("button", { name: "Paper" }).click();
+    assert.equal(await theme(), "paper");
+    await assertNoSidewaysScroll(page, "General, paper again");
+    await page.getByRole("button", { name: "System" }).click();
+    await closePage(page);
+  },
+);
+
+test("API keys work by keyboard alone, with a visible focus ring", { skip }, async () => {
+  const page = await openPage(endpoint);
+  await page.goto(`${endpoint}${settingsPath("api-keys")}`);
+  const nameField = page.getByLabel("Key name");
+  await nameField.waitFor();
+
+  // From the top of the page, by Tab alone: every control takes the ring on the way.
+  await page.locator("h1").focus();
+  const focusedField = await until(async () => {
+    await page.keyboard.press("Tab");
+    return page.evaluate(() => {
+      const element = document.activeElement;
+      if (element?.tagName !== "INPUT") {
+        return null;
+      }
+      const style = getComputedStyle(element);
+      return {
+        name: element.labels?.[0]?.textContent,
+        outline: `${style.outlineStyle} ${style.outlineWidth}`,
+      };
+    });
+  }, "Tab reaches the name field");
+  assert.match(focusedField.name, /Key name/);
+  assert.equal(focusedField.outline, "solid 2px");
+
+  await page.keyboard.type(`keyboard-${suffix}`);
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Your new API key" });
+  await dialog.waitFor();
+  await until(
+    () => page.evaluate(() => document.activeElement?.closest("dialog") !== null),
+    "the dialog takes the focus",
+  );
+  await page.keyboard.press("Tab");
+  const ring = await page.evaluate(() => {
+    const style = getComputedStyle(document.activeElement);
+    return `${style.outlineStyle} ${style.outlineWidth}`;
+  });
+  assert.equal(ring, "solid 2px");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "INPUT");
+  await closePage(page);
+});
+
+test("a key created in Settings signs in, and revoking it signs out", { skip }, async () => {
+  const page = await openPage(authEndpoint);
+  await page.goto(`${authEndpoint}/`);
+  await page.getByLabel("API key").fill(apiKey());
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("heading", { name: "Traces" }).waitFor();
+  await page.getByRole("link", { name: "Settings" }).click();
+  assert.equal(await page.getByLabel("New workspace name").count(), 0);
+  await page.getByRole("navigation", { name: "Settings sections" }).getByText("API keys").click();
+  const nameField = page.getByLabel("Key name");
+  await nameField.waitFor();
+  const name = `second-${suffix}`;
+  await nameField.fill(name);
+  await page.getByRole("button", { name: "Create key" }).click();
+  const dialog = page.getByRole("dialog", { name: "Your new API key" });
+  await dialog.waitFor();
+  const made = await dialog.getByRole("textbox").inputValue();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await page.getByRole("table", { name: "API keys" }).getByText(name).waitFor();
+
+  await page.getByRole("navigation", { name: "Settings sections" }).getByText("General").click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("heading", { name: "Sign in" }).waitFor();
+  await page.getByLabel("API key").fill(made);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("heading", { name: "Traces" }).waitFor();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByText("API keys").click();
+  const row = page
+    .getByRole("table", { name: "API keys" })
+    .getByRole("row")
+    .filter({ hasText: name });
+  await row.getByText("in use here").waitFor();
+
+  await row.getByRole("button", { name: `Revoke ${name}` }).click();
+  const confirm = page.getByRole("dialog", { name: "Revoke this key?" });
+  await confirm.getByText("the key this browser is signed in with").waitFor();
+  await shot(page, "settings-revoke-in-use");
+  await confirm.getByRole("button", { name: "Revoke key" }).click();
+
+  await page.getByRole("heading", { name: "Sign in" }).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+  await closePage(page);
+});
+
 test("signing in takes a good key and refuses a bad one", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
