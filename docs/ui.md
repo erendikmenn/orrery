@@ -16,6 +16,7 @@ screen is still to come exists, and says so.
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
 | Projects ([section 7.2](#72-projects)): the list, search, create, edit and delete | Built |
+| Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -220,7 +221,8 @@ particular.
 - **Traces grid.** `minmax(180px, 2fr) 90px 100px 90px 80px 80px`, minimum width
   640 px.
 - **Steps grid.** `210px minmax(0, 1fr) 64px`, minimum width 540 px. Indent 16 px
-  per depth. Bars 10 px tall, radius 3 px, positioned in percent of the trace
+  per depth, capped at 120 px so a deep name keeps room; `aria-level` keeps the true
+  depth. Bars 10 px tall, radius 3 px, positioned in percent of the trace
   duration, in `bar`, or in `accent` for an error.
 - **Trace page.** Steps `flex: 999 1 520px` beside the detail panel
   `flex: 1 1 340px` on `panel`, padding 20 px, gap 16 px. When they do not fit, the
@@ -342,7 +344,7 @@ ui/src/
   features/    one folder per screen in section 7, with its typed search params
   router.tsx   the route tree
   test/        the typed fake fetch, fixtures, rendering the whole app
-  workers/     trace tree and payload workers, to come
+  workers/     trace tree and payload workers, with a main-thread fallback
 ```
 
 Filters, time range and selection live in typed URL search params, so every view
@@ -725,7 +727,8 @@ id.
 - Step detail: `getRun` with the `trace_id` hint, `getRunPayload`, `getRunAttachment`.
 - Feedback: `listFeedback` with `trace_id` once for the trace, `listFeedbackConfigs`,
   `createFeedback`, `updateFeedback`, `deleteFeedback`.
-- Actions: `createExamplesFromRuns`, `addAnnotationQueueItems`.
+- Actions: `createExamplesFromRuns`, `addAnnotationQueueItems`, on the selected step
+  once it has ended: while it runs there is no merged output to copy.
 
 **Header.** "All traces", `/`, the head's name, and an attention word such as
 "1 step failed" in accent, counted from `runs`. When `run_count` exceeds `runs.length`
@@ -767,7 +770,9 @@ links, attachments, first token time, and ids including `otel_trace_id` and
 - Large data:
   - The API returns at most 50,000 runs, the earliest. Above that, say "first 50,000
     of N" ([L5](#92-limits-inside-served-screens)).
-  - Rows are virtualized. Above 2,000 runs a Web Worker prepares the row list.
+  - Rows are virtualized. Above 2,000 runs (taken as a response over about 1 MB) a Web
+    Worker prepares the row list. Without a worker, or if one cannot start, the main
+    thread does it.
   - Payloads follow [section 4.7](#47-payloads-numbers-and-text). A 429 from the read
     budget means retry after the delay.
 
@@ -1256,14 +1261,22 @@ list in section 7 is the full detail.
 
 ## 11. Differences from architecture section 12
 
-**Waterfall bars.** Section 12 draws them on a canvas, so that traces with tens of
-thousands of runs stay responsive. This plan puts each bar in its virtualized row,
-because a step's name, bar and time share one row: only the visible bars exist, which
-serves the same goal and keeps rows focusable. The commit that builds it must show
-smooth scrolling on a synthetic 50,000-run trace, and must update section 12. If that
-measurement fails, the canvas stays. No ADR decides this:
+**Waterfall bars.** Section 12 originally drew them on a canvas, so that traces with
+tens of thousands of runs stay responsive. This plan puts each bar in its virtualized
+row, because a step's name, bar and time share one row: only the visible bars exist,
+which serves the same goal and keeps rows focusable. No ADR decides this:
 [ADR 0002](adr/0002-rust-data-plane-python-eval-workers-react-ui.md) mentions canvas
 only in passing, when it rejects Solid and Svelte.
+
+It held up. On a synthetic 50,000-step trace of a throwaway harness (not in this
+repository, as for the table figures of section 2.5), with the built UI in headless
+Chromium on a shared arm64 server at a load average of 27: 43 rows in the DOM at
+1360 px and 30 at 390 px; 120 px per frame scrolled at 16.7 ms p50 and 16.7 ms p95
+with 0 of 481 frames over 33 ms at either width; 4,000 px per frame, like dragging
+the scrollbar, at 16.7 ms p50, 16.8 ms p95 and 2 of 465 frames over 33 ms at 1360 px,
+and 16.7 ms p50, 33.4 ms p95 and 11 of 397 frames at 390 px. The page opened in about
+0.75 s with its row list prepared in the Web Worker. Section 12 now says rows; the
+canvas stays unbuilt.
 
 **Things section 12 leaves open** that this plan settles: the phone layout, the
 polling intervals, the 2,000-run threshold for the tree's Web Worker, and how a key is

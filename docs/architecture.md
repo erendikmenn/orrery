@@ -150,7 +150,7 @@ the SDKs reach it, end-to-end tests.
 | Python eval worker runtime (`python/worker`, `orrery-worker`): settings, the worker API client, the lease loop with bounded concurrency, heartbeats, graceful shutdown that releases jobs in flight, backoff, the thin OpenAI-compatible adapter over the LLM proxy, a job-kind registry with `credential_check`, `evaluate_run` and `run_experiment_target` | Built |
 | The worker's `evaluate_run` (an LLM judge through the proxy, code in a sandboxed subprocess, the evaluator run tree in `evaluators`, deterministic feedback, error feedback) | Built |
 | The worker's `run_experiment_target` (chat templates through the proxy, pinned examples, target trace and reference example) | Built |
-| UI and serving its assets from the binary | In progress: the binary serves the UI at `/` in the `all` and `api` roles, and the shell, Traces and Projects are built; [docs/ui.md](ui.md) has the full list |
+| UI and serving its assets from the binary | In progress: the binary serves the UI at `/` in the `all` and `api` roles, and the shell, Traces, Projects and Trace detail (tree, waterfall, step detail and feedback) are built; [docs/ui.md](ui.md) has the full list |
 | Export of orrery's own traces over OTLP, OpenAPI export command | Planned |
 
 ## 3. System overview
@@ -1707,9 +1707,9 @@ screens, states, and where it differs from this section (its section 11).
   so every view is a shareable link. Server state lives in TanStack Query with
   cursor pagination.
 - **Trace view:** the API returns a payload-free skeleton. The tree is built in
-  a Web Worker for large traces; tree rows are virtualized; the waterfall bars
-  are drawn on a canvas so traces with tens of thousands of runs stay
-  responsive. Payloads load per run on demand; large JSON is parsed off the
+  a Web Worker for large traces; tree rows are virtualized, and each waterfall
+  bar sits in its row, which stays smooth on a synthetic 50,000-run trace
+  ([docs/ui.md](ui.md) section 11). Payloads load per run on demand; large JSON is parsed off the
   main thread and shown as a lazily expanded viewer.
 - **Live data:** polling for open traces in v1; server-sent events later
   ([section 16.1](#161-ai-workers-and-multi-agent-traces)).
