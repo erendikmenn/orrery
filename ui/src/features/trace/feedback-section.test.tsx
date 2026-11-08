@@ -302,6 +302,79 @@ describe("feedback on a step", () => {
     expect(api.requestsTo("POST /feedback")[0]?.body).toMatchObject({ score: 1 });
   });
 
+  const config = (body: components["schemas"]["FeedbackConfigBody"]) => ({
+    items: [
+      {
+        feedback_key: "tone",
+        config: body,
+        is_lower_score_better: false,
+        created_at: "2026-11-07T11:59:00.000000Z",
+        modified_at: "2026-11-07T11:59:00.000000Z",
+      },
+    ],
+  });
+
+  const openFormOnTone = async (body: components["schemas"]["FeedbackConfigBody"]) => {
+    renderApp(TRACE, routes({ "GET /feedback-configs": () => config(body) }));
+    const aside = await panel();
+    fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
+    return aside;
+  };
+
+  it("says a one-sided range without reading a missing bound as a value", async () => {
+    const aside = await openFormOnTone({ type: "continuous", min: 0, max: null });
+    expect(await within(aside).findByLabelText("Score (at least 0)")).toBeTruthy();
+  });
+
+  it("says a range with only a top", async () => {
+    const aside = await openFormOnTone({ type: "continuous", min: null, max: 5 });
+    expect(await within(aside).findByLabelText("Score (at most 5)")).toBeTruthy();
+  });
+
+  it("says a range with both ends", async () => {
+    const aside = await openFormOnTone({ type: "continuous", min: 0, max: 1 });
+    expect(await within(aside).findByLabelText("Score (0 to 1)")).toBeTruthy();
+  });
+
+  it("shows a boolean score in Edit, and sends a change as a boolean", async () => {
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "GET /feedback": () => ({ items: [entry({ score: true })], next_cursor: null }),
+        "PATCH /feedback/{feedback_id}": (request) => entry(request.body as Partial<Feedback>),
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
+    const field = within(aside).getByLabelText<HTMLSelectElement>("Score");
+    expect(field.value).toBe("true");
+
+    fireEvent.change(field, { target: { value: "false" } });
+    fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.requestsTo("PATCH /feedback/{feedback_id}")).toHaveLength(1));
+    expect(api.requestsTo("PATCH /feedback/{feedback_id}")[0]?.body).toEqual({ score: false });
+  });
+
+  it("clears a score with null when it is blanked", async () => {
+    const { api } = renderApp(
+      TRACE,
+      routes({
+        "PATCH /feedback/{feedback_id}": (request) => entry(request.body as Partial<Feedback>),
+      }),
+    );
+    const aside = await panel();
+    await within(aside).findByText("correctness");
+    fireEvent.click(within(aside).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(aside).getByLabelText(/^Score/), { target: { value: "" } });
+    fireEvent.click(within(aside).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.requestsTo("PATCH /feedback/{feedback_id}")).toHaveLength(1));
+    expect(api.requestsTo("PATCH /feedback/{feedback_id}")[0]?.body).toEqual({ score: null });
+  });
+
   it("edits a score and a comment with a merge-patch of what changed", async () => {
     const { api } = renderApp(
       TRACE,

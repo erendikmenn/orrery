@@ -42,17 +42,51 @@ function valueText(value: unknown): string | null {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+function boundsText(config: FeedbackConfig["config"] | undefined): string {
+  if (config?.type !== "continuous") {
+    return "";
+  }
+  const min = config.min ?? null;
+  const max = config.max ?? null;
+  if (min !== null && max !== null) {
+    return ` (${min} to ${max})`;
+  }
+  if (min !== null) {
+    return ` (at least ${min})`;
+  }
+  return max !== null ? ` (at most ${max})` : "";
+}
+
 function ScoreField({
   config,
   value,
   onChange,
   invalid,
+  isBoolean = false,
 }: {
   config: FeedbackConfig["config"] | undefined;
   value: string;
   onChange: (value: string) => void;
   invalid: boolean;
+  /** A score stored as true or false, which no number field can show. */
+  isBoolean?: boolean;
 }) {
+  if (isBoolean) {
+    return (
+      <Field label="Score">
+        <select
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          aria-invalid={invalid || undefined}
+          className={FIELD}
+        >
+          <option value="true">true</option>
+          <option value="false">false</option>
+          <option value="">No score</option>
+        </select>
+      </Field>
+    );
+  }
   if (config?.type === "categorical") {
     return (
       <Field label="Score">
@@ -72,12 +106,8 @@ function ScoreField({
       </Field>
     );
   }
-  const bounds =
-    config?.type === "continuous" && config.min !== null && config.min !== undefined
-      ? ` (${config.min} to ${config.max})`
-      : "";
   return (
-    <Field label={`Score${bounds}`}>
+    <Field label={`Score${boundsText(config)}`}>
       <input
         type="number"
         step="any"
@@ -228,6 +258,7 @@ function EditForm({
 }) {
   const queryClient = useQueryClient();
   const initialScore = entry.score === null || entry.score === undefined ? "" : String(entry.score);
+  const isBoolean = typeof entry.score === "boolean";
   const [score, setScore] = useState(initialScore);
   const [comment, setComment] = useState(entry.comment ?? "");
   const config = configs.find((item) => item.feedback_key === entry.key);
@@ -247,7 +278,7 @@ function EditForm({
   const send = () => {
     const body: FeedbackUpdate = {};
     if (score !== initialScore) {
-      body.score = score === "" ? null : Number(score);
+      body.score = score === "" ? null : isBoolean ? score === "true" : Number(score);
     }
     if (comment !== (entry.comment ?? "")) {
       body.comment = comment === "" ? null : comment;
@@ -273,6 +304,7 @@ function EditForm({
         config={config?.config}
         value={score}
         onChange={setScore}
+        isBoolean={isBoolean}
         invalid={
           update.error instanceof ApiError &&
           update.error.status === 400 &&
