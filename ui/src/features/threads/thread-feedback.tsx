@@ -1,0 +1,167 @@
+import { useEffect, useRef, useState } from "react";
+
+import { inWorkspace } from "../../api/client.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { Button } from "../../design/button.tsx";
+import { MISSING } from "../../design/format.ts";
+import { StateView } from "../../design/state-view.tsx";
+import { MonoValue } from "../../design/values.tsx";
+import { FeedbackFacts, FeedbackForm } from "../trace/feedback-section.tsx";
+import { ActionForm, REVIEW_QUEUES } from "../trace/step-actions.tsx";
+import { useFeedbackConfigs } from "../trace/use-trace.ts";
+import { threadFeedbackKey, useThreadFeedback } from "./use-thread.ts";
+
+type FeedbackStats = components["schemas"]["FeedbackStats"];
+type ThreadRef = { workspaceId: string; projectId: string; threadId: string };
+
+/** The summary's feedback, on the thread and its turns alike, per key. */
+function Scores({ stats }: { stats: FeedbackStats | undefined }) {
+  const entries = Object.entries(stats ?? {});
+  if (entries.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <h3 className="text-label text-muted">On this thread and its turns</h3>
+      <ul className="flex flex-wrap gap-x-4 gap-y-1">
+        {entries.map(([key, value]) => (
+          <li key={key} className="wrap-anywhere">
+            {key} <MonoValue>{value.avg == null ? MISSING : value.avg.toFixed(2)}</MonoValue>{" "}
+            <span className="text-muted">({value.n.toLocaleString("en-US")})</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Thread feedback: read and added here. docs/ui.md section 7.5 has no edit or delete. */
+export function ThreadFeedback({
+  workspaceId,
+  projectId,
+  threadId,
+  stats,
+}: ThreadRef & { stats: FeedbackStats | undefined }) {
+  const feedback = useThreadFeedback(workspaceId, projectId, threadId);
+  const configs = useFeedbackConfigs(workspaceId);
+  const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const handBack = useRef(false);
+  useEffect(() => {
+    if (!adding && handBack.current) {
+      addButton.current?.focus();
+      handBack.current = false;
+    }
+  }, [adding]);
+  const closeForm = () => {
+    handBack.current = true;
+    setAdding(false);
+  };
+
+  const entries = feedback.data?.pages.flatMap((page) => page.items) ?? [];
+
+  return (
+    <section aria-label="Feedback" className="flex flex-col gap-2 px-5">
+      <h2 className="text-label font-medium text-muted">Feedback</h2>
+      <Scores stats={stats} />
+      {feedback.isPending ? <span className="text-muted">Loading ...</span> : null}
+      {feedback.isError ? (
+        <StateView kind="error" error={feedback.error} onRetry={() => void feedback.refetch()} />
+      ) : null}
+      {feedback.isSuccess && entries.length === 0 ? (
+        <span className="text-muted">No feedback on this thread yet.</span>
+      ) : null}
+      {entries.length > 0 ? (
+        <ul className="flex flex-col gap-3">
+          {entries.map((entry) => (
+            <li key={entry.id} className="flex flex-col gap-1">
+              <FeedbackFacts entry={entry} readAt={feedback.dataUpdatedAt} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {feedback.hasNextPage ? (
+        <div>
+          <Button
+            className="-ml-2.5"
+            waiting={feedback.isFetchingNextPage}
+            onClick={() => void feedback.fetchNextPage()}
+          >
+            {feedback.isFetchingNextPage ? "Loading ..." : "Load more feedback"}
+          </Button>
+        </div>
+      ) : null}
+      {adding ? (
+        <FeedbackForm
+          workspaceId={workspaceId}
+          target={{ project_id: projectId, thread_id: threadId }}
+          listKey={threadFeedbackKey(workspaceId, projectId, threadId)}
+          configs={configs.data?.items ?? []}
+          onDone={closeForm}
+        />
+      ) : (
+        <div>
+          <Button ref={addButton} strong className="-ml-2.5" onClick={() => setAdding(true)}>
+            Add feedback
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Puts this thread in a review queue. */
+export function ThreadActions({ workspaceId, projectId, threadId }: ThreadRef) {
+  const [open, setOpen] = useState(false);
+  const [added, setAdded] = useState<string | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const handBack = useRef(false);
+
+  // The form goes away, so the keyboard returns to the button that opened it.
+  useEffect(() => {
+    if (!open && handBack.current) {
+      button.current?.focus();
+      handBack.current = false;
+    }
+  }, [open]);
+
+  const finish = (name: string) => {
+    handBack.current = true;
+    setOpen(false);
+    setAdded(name === "" ? null : name);
+  };
+
+  return (
+    <section aria-label="Actions" className="flex flex-col gap-2 px-5 pb-6">
+      <h2 className="text-label font-medium text-muted">Actions</h2>
+      {open ? (
+        <ActionForm
+          choice={REVIEW_QUEUES}
+          workspaceId={workspaceId}
+          send={(queueId) =>
+            inWorkspace(workspaceId).post("/annotation-queues/{queue_id}/items", {
+              path: { queue_id: queueId },
+              body: {
+                items: [{ target_kind: "thread", project_id: projectId, thread_id: threadId }],
+              },
+            })
+          }
+          onDone={finish}
+        />
+      ) : (
+        <div className="-ml-2.5">
+          <Button
+            ref={button}
+            onClick={() => {
+              setAdded(null);
+              setOpen(true);
+            }}
+          >
+            Add to review queue
+          </Button>
+        </div>
+      )}
+      <output className="text-muted">{added ? `Added to ${added}.` : null}</output>
+    </section>
+  );
+}

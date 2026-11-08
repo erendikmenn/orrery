@@ -17,7 +17,7 @@ screen is still to come exists, and says so.
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
 | Projects ([section 7.2](#72-projects)): the list, search, create, edit and delete | Built |
 | Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
-| Threads ([section 7.5](#75-threads)): the list, with search and range | Built; the thread's own page is still to come |
+| Threads ([section 7.5](#75-threads)): the list with search and range, and a thread's page with its summary, turns, feedback and review-queue action | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -806,6 +806,16 @@ The list reads a window of the last 24 h by default, like Traces, and is not pol
 button is always there. A preview is JSON text and reads as sent. Last active is
 `last_start_time`, the field the list is ordered by. A missing `error_count` reads
 `-`, never 0.
+
+The thread's page also reads `listFeedbackConfigs`, so its add form is the step's form,
+and `listAnnotationQueues`, to pick a review queue. It shows `feedback_stats` above the
+entries, because they cover the thread and its turns, while the entries are the
+thread's own (`listFeedback` with `thread_id`). Entries are read and added here; editing
+them is not one of this screen's operations. Each turn is a block as tall as its previews,
+which read as sent and whole, so turns are not virtualized. They load 50 at a time when
+the user presses Load more turns, which keeps Thread feedback within reach at the end
+however long the thread is; when the last page has come, the keyboard moves to its first
+turn. A preview that reaches 2,048 scalar values says that it was cut.
 
 **States.**
 
