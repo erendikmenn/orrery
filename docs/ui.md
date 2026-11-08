@@ -15,7 +15,7 @@ screen is still to come exists, and says so.
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
-| Workspace settings ([section 7.8](#78-workspace-settings)) | General, API keys, Provider credentials and Feedback keys built, with the tabs of every section; the other sections say so |
+| Workspace settings ([section 7.8](#78-workspace-settings)) | General, API keys, Provider credentials, Feedback keys and Model prices built, with the tabs of every section; the other sections say so |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -911,7 +911,10 @@ A 409 on delete means a rubric uses the key.
 
 **Model prices.** `listModelPrices`, `createModelPrice`. Rows are never changed or
 removed, and a new row applies only to events received from now on. The form says so.
-A 409 means the workspace has its 500 rows.
+A 409 means the workspace has its 500 rows. The list pages by cursor, newest first as the
+server gives it, and a price with a global scope reads `global`, with its `source`. The form
+takes the token-type breakdown as rows of name and price, a valid-from date (the start of
+that day in UTC), and a priority, which sends the contract's default of 0 when left empty.
 
 **Jobs.** `listJobs` (`kind`, `status`, `rule_id`, `experiment_id`), `getJob`,
 `retryJob`, `cancelJob`.

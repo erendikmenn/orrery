@@ -14,6 +14,7 @@ import { ProviderCredentialsPage } from "./features/settings/credentials.tsx";
 import { FeedbackKeysPage } from "./features/settings/feedback-keys.tsx";
 import { NotBuiltSettingsPage } from "./features/settings/frame.tsx";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
+import { ModelPricesPage } from "./features/settings/prices.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
 import {
@@ -122,6 +123,12 @@ const settingsFeedbackKeysRoute = createRoute({
   component: FeedbackKeysPage,
 });
 
+const settingsPricesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "settings/prices",
+  component: ModelPricesPage,
+});
+
 /** A tab of section 7.8 whose screen is still to come, with the tabs around it. */
 function settingsNotBuilt<const Path extends string>(path: Path, title: string) {
   return createRoute({
@@ -165,7 +172,7 @@ const routeTree = rootRoute.addChildren([
     settingsApiKeysRoute,
     settingsCredentialsRoute,
     settingsFeedbackKeysRoute,
-    settingsNotBuilt("settings/prices", "Model prices"),
+    settingsPricesRoute,
     settingsNotBuilt("settings/jobs", "Jobs"),
     notBuilt(workspaceRoute, "settings/jobs/$jobId", "Job"),
   ]),
