@@ -83,14 +83,18 @@ export type ClientScope = {
   apiKey?: string;
 };
 
+/** How a response body is read. Payloads and run detail are text, for the lossless parser. */
+type ResponseKind = "json" | "text" | "blob";
+
 async function send<Result>(
   method: Method,
   path: string,
   options: LooseOptions = {},
   scope: ClientScope,
+  kind: ResponseKind = "json",
 ): Promise<Result> {
   const headers: Record<string, string> = {
-    accept: "application/json",
+    accept: kind === "blob" ? "*/*" : "application/json",
     ...authHeaders(scope.apiKey),
   };
   if (scope.workspaceId !== null) {
@@ -121,6 +125,12 @@ async function send<Result>(
   if (response.status === 204) {
     return undefined as Result;
   }
+  if (kind === "text") {
+    return (await response.text()) as Result;
+  }
+  if (kind === "blob") {
+    return (await response.blob()) as Result;
+  }
   return (await response.json()) as Result;
 }
 
@@ -129,8 +139,22 @@ type Call<M extends Method> = <P extends PathOf<M>>(
   ...options: OptionsArg<OperationOf<M, P>>
 ) => Promise<ResultOf<OperationOf<M, P>>>;
 
+type TextCall = <P extends PathOf<"get">>(
+  path: P,
+  ...options: OptionsArg<OperationOf<"get", P>>
+) => Promise<string>;
+
+type BlobCall = <P extends PathOf<"get">>(
+  path: P,
+  ...options: OptionsArg<OperationOf<"get", P>>
+) => Promise<Blob>;
+
 export type ApiClient = {
   get: Call<"get">;
+  /** The body as text, which the lossless parser reads. docs/ui.md section 4.7. */
+  getText: TextCall;
+  /** The body as bytes, for an attachment. docs/ui.md section 4.4. */
+  getBlob: BlobCall;
   post: Call<"post">;
   put: Call<"put">;
   patch: Call<"patch">;
@@ -145,6 +169,10 @@ export function apiClient(scope: ClientScope): ApiClient {
       send<Result>(method, path, options, scope);
   return {
     get: call("get") as Call<"get">,
+    getText: ((path: string, options?: LooseOptions) =>
+      send<string>("get", path, options, scope, "text")) as TextCall,
+    getBlob: ((path: string, options?: LooseOptions) =>
+      send<Blob>("get", path, options, scope, "blob")) as BlobCall,
     post: call("post") as Call<"post">,
     put: call("put") as Call<"put">,
     patch: call("patch") as Call<"patch">,

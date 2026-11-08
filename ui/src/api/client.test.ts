@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiFailure, fakeApi } from "../test/fake-api.ts";
+import { ApiFailure, RawBody, fakeApi } from "../test/fake-api.ts";
 import { clearApiKey, storeApiKey, storedApiKey } from "./auth.ts";
 import { inWorkspace, unscoped } from "./client.ts";
 import { ApiError, describeError } from "./errors.ts";
@@ -44,6 +44,36 @@ afterEach(() => {
 });
 
 describe("the client", () => {
+  it("reads a body as text, keeping a number no JS value can hold", async () => {
+    useApi({
+      "GET /runs/{run_id}/payloads/{field}": () => new RawBody("12345678901234567890"),
+    });
+
+    const text = await inWorkspace(WORKSPACE).getText("/runs/{run_id}/payloads/{field}", {
+      path: { run_id: "r", field: "inputs" },
+      query: {},
+    });
+
+    expect(text).toBe("12345678901234567890");
+  });
+
+  it("reads an attachment as bytes and asks for any type", async () => {
+    const api = useApi({
+      "GET /runs/{run_id}/attachments/{name}": () => new RawBody("bytes"),
+    });
+
+    const blob = await inWorkspace(WORKSPACE).getBlob("/runs/{run_id}/attachments/{name}", {
+      path: { run_id: "r", name: "a b.txt" },
+      query: {},
+    });
+
+    expect(await blob.text()).toBe("bytes");
+    expect(api.requestsTo("GET /runs/{run_id}/attachments/{name}")[0]?.path).toBe(
+      "/runs/r/attachments/a%20b.txt",
+    );
+    expect(api.requests[0]?.headers.get("accept")).toBe("*/*");
+  });
+
   it("calls /api/v1 and returns the parsed body", async () => {
     const api = useApi({ "GET /workspaces": () => ({ items: [workspace] }) });
 
