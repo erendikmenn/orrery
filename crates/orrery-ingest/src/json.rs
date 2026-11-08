@@ -326,4 +326,13 @@ mod tests {
             prop_assert_eq!(parse(json.as_bytes()).unwrap(), Value::String(expected));
         }
     }
+
+    #[test]
+    fn a_malformed_escape_does_not_hide_the_next_lone_surrogate() {
+        assert_eq!(repair(br#"[1,"\uZ\ud800"]"#), r#"[1,"\uZ\uFFFD"]"#);
+        assert_eq!(
+            repair(br#"["\u12\udc00\uZZZZ\ud83d"]"#),
+            r#"["\u12\uFFFD\uZZZZ\uFFFD"]"#
+        );
+    }
 }
