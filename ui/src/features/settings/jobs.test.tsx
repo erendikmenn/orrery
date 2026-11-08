@@ -694,6 +694,54 @@ describe("the page of one job", () => {
       );
     });
 
+    it("reads a list of two pages again on the way back, with the job's new status", async () => {
+      let status: Job["status"] = "failed";
+      const firstPages = () => api.requestsTo("GET /jobs").filter((r) => !r.query.get("cursor"));
+      const { api } = renderApp(
+        JOBS,
+        routes({
+          "GET /jobs": (request) =>
+            request.query.get("cursor") === null
+              ? {
+                  items: [
+                    job({ status, last_error: status === "failed" ? "boom" : undefined }),
+                    ...Array.from({ length: 49 }, (_, index) =>
+                      job({ id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}` }),
+                    ),
+                  ],
+                  next_cursor: "c2",
+                }
+              : {
+                  items: [job({ id: "00000000-0000-4000-8000-000000000999" })],
+                  next_cursor: null,
+                },
+          "GET /jobs/{job_id}": () => job({ status }),
+          "POST /jobs/{job_id}/retry": () => {
+            status = "queued";
+            return job({ status });
+          },
+        }),
+      );
+      const table = await screen.findByRole("table", { name: "Jobs" });
+      const scroller = table.parentElement as HTMLElement;
+      scroller.scrollTop = 44 * 50;
+      fireEvent.scroll(scroller);
+      await screen.findByText("51 jobs");
+      expect(firstPages()).toHaveLength(1);
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      fireEvent.click(await within(table).findByRole("link", { name: JOB_ID }));
+      fireEvent.click(await screen.findByRole("button", { name: "Retry job" }));
+      const dialog = await screen.findByRole("dialog", { name: "Retry this job?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Retry job" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByRole("link", { name: "All jobs" }));
+      const back = await screen.findByRole("table", { name: "Jobs" });
+      await within(back).findByText("queued");
+      expect(firstPages()).toHaveLength(2);
+      expect(screen.queryByText("51 jobs")).toBeNull();
+    });
+
     it("is not sent twice by a double press", async () => {
       let release = () => {};
       const gate = new Promise<void>((resolve) => {

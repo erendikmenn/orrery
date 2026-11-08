@@ -16,6 +16,7 @@ import { MonoValue, TimeAgo, TimeUntil } from "../../design/values.tsx";
 import { SettingsFrame } from "./frame.tsx";
 import { JOB_POLL_MS, JobStatusText, isLive } from "./job-status.tsx";
 import { isUuid } from "./jobs-search.ts";
+import { keepFirstPages } from "./use-cursor-list.ts";
 
 type Job = components["schemas"]["Job"];
 /** A job read as text: numbers of the payload and result stay as they were sent. */
@@ -236,6 +237,12 @@ function JobDetail({
         : false,
   });
 
+  /** What an action changed shows on this page now, and in the list on the way back. */
+  const readJobsAgain = () => {
+    keepFirstPages(queryClient, workspaceKey(workspaceId, "jobs", "list"));
+    return queryClient.invalidateQueries({ queryKey: workspaceKey(workspaceId, "jobs") });
+  };
+
   const act = useMutation({
     mutationFn: (action: Action) =>
       inWorkspace(workspaceId).post(
@@ -244,13 +251,13 @@ function JobDetail({
       ),
     onSuccess: async (_, action) => {
       // Waited for, so the dialog closes on the state it caused.
-      await queryClient.invalidateQueries({ queryKey: workspaceKey(workspaceId, "jobs") });
+      await readJobsAgain();
       afterAction.current = backLink.current;
       setNote(ACTIONS[action].done);
       setAsking(null);
     },
     onError: () => {
-      void queryClient.invalidateQueries({ queryKey: workspaceKey(workspaceId, "jobs") });
+      void readJobsAgain();
     },
   });
 

@@ -1,4 +1,9 @@
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  type QueryClient,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 
 const PAGE_SIZE = 50;
@@ -13,6 +18,21 @@ type ReadPage<Item> = Page<Item> & { readAt: number };
  */
 const onlyOnePage = (query: { state: { data?: { pages: unknown[] } } }): boolean =>
   (query.state.data?.pages.length ?? 0) <= 1;
+
+const firstPageOf = (data: InfiniteData<unknown, unknown>) => ({
+  pages: data.pages.slice(0, 1),
+  pageParams: [undefined],
+});
+
+/**
+ * After a write from elsewhere: each cached list under `queryKey` keeps its first page only, so
+ * it reads itself again when it next mounts, which a list of more pages does not do.
+ */
+export function keepFirstPages(queryClient: QueryClient, queryKey: readonly unknown[]): void {
+  queryClient.setQueriesData<InfiniteData<unknown, unknown>>({ queryKey }, (data) =>
+    data ? firstPageOf(data) : data,
+  );
+}
 
 type Options<Item> = {
   /** Starts with the workspace and the name of the list: docs/ui.md section 3.3. */
@@ -75,9 +95,7 @@ export function useCursorList<Item extends { id: string }>({
   /** Back to a fresh first page, which also starts polling again. */
   const refresh = useCallback(() => {
     setRefreshes((count) => count + 1);
-    queryClient.setQueryData<typeof list.data>(queryKey, (data) =>
-      data ? { pages: data.pages.slice(0, 1), pageParams: [undefined] } : data,
-    );
+    keepFirstPages(queryClient, queryKey);
     void list.refetch();
   }, [queryClient, queryKey, list]);
 
