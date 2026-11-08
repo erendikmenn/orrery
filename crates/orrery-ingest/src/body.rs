@@ -599,4 +599,71 @@ mod tests {
             data
         );
     }
+
+    #[tokio::test]
+    async fn decoded_chunks_are_at_most_64_kib() {
+        let data = vec![b'x'; 200_000];
+        for (raw, encoding) in [
+            (data.clone(), ContentEncoding::Identity),
+            (gzip(&data), ContentEncoding::Gzip),
+            (zstd(&data), ContentEncoding::Zstd),
+        ] {
+            let mut sizes = Vec::new();
+            let mut chunks = decode_stream(Bytes::from(raw), encoding, BodyLimits::default());
+            while let Some(chunk) = chunks.next().await {
+                sizes.push(chunk.unwrap().len());
+            }
+            assert_eq!(sizes.iter().sum::<usize>(), data.len(), "{encoding:?}");
+            assert_eq!(sizes.iter().max(), Some(&(64 * 1024)), "{encoding:?}");
+        }
+    }
+
+    #[test]
+    fn identity_may_be_named() {
+        for name in ["identity", "Identity", " IDENTITY "] {
+            assert_eq!(
+                ContentEncoding::from_header(Some(name)).unwrap(),
+                ContentEncoding::Identity,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_declared_length_may_fill_the_limit() {
+        let budget = MemoryBudget::new(1 << 20, Duration::from_millis(10));
+        let mut reservation = budget.reservation();
+        let chunks = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from_static(b"abcdef"))]);
+        let limits = BodyLimits {
+            max_body_bytes: 6,
+            ..BodyLimits::default()
+        };
+        let body = read_raw(chunks, Some(6), limits, &mut reservation)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"abcdef");
+    }
+
+    #[tokio::test]
+    async fn the_whole_body_deadline_runs_from_the_start_of_the_read() {
+        // Chunks a few milliseconds apart, well within both timeouts.
+        let paced = stream::unfold(0, |sent| async move {
+            if sent == 3 {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Some((Ok::<_, std::io::Error>(Bytes::from_static(b"ab")), sent + 1))
+        });
+        let budget = MemoryBudget::new(1 << 20, Duration::from_millis(10));
+        let mut reservation = budget.reservation();
+        let limits = BodyLimits {
+            idle_timeout: Duration::from_secs(5),
+            read_timeout: Duration::from_secs(10),
+            ..BodyLimits::default()
+        };
+        let body = read_raw(Box::pin(paced), None, limits, &mut reservation)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"ababab");
+    }
 }
