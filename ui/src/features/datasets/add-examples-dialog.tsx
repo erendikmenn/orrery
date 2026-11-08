@@ -117,6 +117,7 @@ export function AddExamplesDialog({
   const batchCount = plan?.ok ? plan.batches.length : 0;
   const added = progress?.versions.length ?? 0;
   const failed = progress?.error ? progress : null;
+  const unanswered = failed?.error instanceof ApiError && failed.error.status === 0;
   const stopped = progress?.stopped ? progress : null;
   const resumeFrom = stopped ?? (failed !== null && failed.done > 0 ? failed : null);
   const resuming = resumeFrom !== null;
@@ -198,17 +199,21 @@ export function AddExamplesDialog({
         ) : null}
         {failed ? (
           <div className="flex flex-col gap-1">
-            <p role="alert" className="font-medium text-accent">
-              {resuming
-                ? `${added} of ${failed.total} batches were added (${versionText(failed.versions)}). The next batch failed, and Try again goes on from there.`
-                : "Nothing was added."}
-            </p>
-            {failed.error instanceof ApiError && failed.error.status === 0 ? (
-              <p className="text-muted">
-                The server did not answer, so this batch may have been added: check the versions
-                first.
-              </p>
-            ) : null}
+            <div role="alert" className="flex flex-col gap-1">
+              {resuming ? (
+                <p className="font-medium text-accent">
+                  {`${added} of ${failed.total} batches were added (${versionText(failed.versions)}). The next batch failed, and Try again goes on from there.`}
+                </p>
+              ) : unanswered ? null : (
+                <p className="font-medium text-accent">Nothing was added.</p>
+              )}
+              {unanswered ? (
+                <p className="text-muted">
+                  The server did not answer, so this batch may have been added: check the versions
+                  first.
+                </p>
+              ) : null}
+            </div>
             <FormFailure error={failed.error} />
           </div>
         ) : null}

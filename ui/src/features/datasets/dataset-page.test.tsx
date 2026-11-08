@@ -586,6 +586,25 @@ describe("adding examples", () => {
     expect(api.requestsTo("POST /datasets/{dataset_id}/examples")).toHaveLength(2);
   });
 
+  it("does not claim nothing was added when the server did not answer", async () => {
+    renderApp(
+      DATASET,
+      routes(() => page([example()], 3), {
+        "POST /datasets/{dataset_id}/examples": () => {
+          throw new TypeError("network down");
+        },
+      }),
+    );
+
+    const dialog = await open();
+    paste(dialog, '{"inputs":{"a":1}}');
+    await within(dialog).findByText(/makes 1 new version/);
+    fireEvent.submit(within(dialog).getByRole("form", { name: "Add examples" }));
+
+    expect(await within(dialog).findByText(/may have been added/)).toBeTruthy();
+    expect(within(dialog).queryByText("Nothing was added.")).toBeNull();
+  });
+
   it("says what is wrong with the text before anything is sent", async () => {
     const { api } = renderApp(
       DATASET,
