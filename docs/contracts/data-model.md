@@ -351,6 +351,18 @@ For OTLP spans the first rule that applies wins:
 
 ([ADR 0034](../adr/0034-personal-data-redaction-and-erasure.md).)
 
+**Customer content.** Everything a client sends or a user enters is customer
+content, including run fields, attributes, links, attachments, project names,
+feedback and examples. Any of it may hold personal data. Ingest never refuses
+a request for that reason. Orrery does not classify values; it classifies
+attribute keys only, as below, and promises no field is free of personal data.
+Customer content is readable only with credentials of its workspace. The server
+writes none of it to log lines, metrics or error responses (a test captures
+every log line at the finest level and the metrics while requests carry a canary
+value); it reaches a model provider only through an evaluator or runner the
+workspace configured, as that template's variables, and `attributes` is not a
+template variable.
+
 **Redaction.** On every `otlp-*` archive protocol, including
 `POST /langsmith/otel/v1/traces`, ingest removes from span, resource, scope,
 span event and span link attributes every top-level key in the workspace's

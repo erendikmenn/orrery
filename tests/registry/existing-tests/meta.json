@@ -3,7 +3,7 @@
   "runners": {
     "cargo": {
       "command": "cargo test --workspace --locked -- --list",
-      "count": 1239
+      "count": 1240
     },
     "node": {
       "command": "node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --test --test-name-pattern='^$' --test-reporter=tap js/e2e/tests/*.test.mjs",
@@ -11,7 +11,7 @@
     },
     "pytest": {
       "command": "uv run --directory python --locked pytest --collect-only -q -o addopts='--import-mode=importlib --strict-markers'",
-      "count": 3274
+      "count": 3279
     },
     "vitest": {
       "command": "pnpm --dir ui exec vitest list --json",

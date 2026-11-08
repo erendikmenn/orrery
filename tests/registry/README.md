@@ -184,10 +184,10 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,531** runner-discovered cases in
-the root test suites: 1,239 Rust, 3,274 pytest (including 2,461 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,740 tests
-and retains 791 with empty mappings. One connection-limit case is compiled on
+[existing-tests/](existing-tests/) records **4,537** runner-discovered cases in
+the root test suites: 1,240 Rust, 3,279 pytest (including 2,461 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,775 tests
+and retains 762 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -195,6 +195,9 @@ always reports the current inventory.
 The fixes of the campaign's findings add 17 cases, retire one raw Vercel usage
 case, and turn former strict expected failures into mapped regressions. The
 fixes of the campaign review add 30 unmapped regressions.
+RL-010 (ADR 0034) adds ten criteria, PRV-001 to 010, as BHV-1365 to 1374, with
+their cases mapped, and F-DEL rows 19 to 26; BHV-0126 and BHV-0313 now name the
+reconcile (PRV-007), and the AC:FAM-006 amendment counts the longer table.
 The accepted campaign decisions add 75 cases; those with no exact criterion
 stay unmapped with a review note naming their decision.
 The RL-015 review adds 22 cases; three are strict expected failures (`should_panic`)
@@ -278,7 +281,7 @@ runner identity audit make later changes require review.
 | Priority | Total | Has positive | Has negative | Positive only | Negative only | Both | None |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | P0 | 414 | 394 | 365 | 46 | 17 | 348 | 3 |
-| P1 | 294 | 187 | 104 | 105 | 22 | 82 | 85 |
+| P1 | 304 | 196 | 110 | 109 | 23 | 87 | 85 |
 
 These are assertion-presence counts at the reviewed revision, **not execution
 results or proof of every clause**. `just registry` regenerates them from the

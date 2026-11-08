@@ -1010,6 +1010,31 @@ orrery decision, not LangSmith parity evidence.
 | Coverage C1/C2/C3 | 13 / 10 / 29 |
 | RL-015 | 30 |
 | DS-12 | 31 |
+| RL-010 | 32 |
+
+## 32. RL-010 — Personal data, attribute redaction and trace erasure
+
+**Contract.** Data model 4.4 is new: all sent data is customer content, OTLP
+ingest removes a narrow default-on key set before mapping, records keep their
+request as received and list what was removed, trace deletion is a fence, a
+tombstone and a background removal, and an offline scrub bounds how long
+removed values and deleted traces stay on disk.
+
+**Today.** A real exporter sent the signed-in email on every span and orrery
+stored it, with no way to delete a trace or erase a workspace.
+
+**Options / recommendation.** Contract text only; rewriting before the archive;
+read-time masking; D-final as adopted, with `redacted_keys` per record, a separate
+tombstone prefix, admin key roles and the offline scrub. Rejected: regex or
+model PII detection, per-workspace archive encryption in V1, and the metadata
+delete selector (absent from the LangSmith spec).
+
+**Decision effect.** New data model 4.4, amended 4.1, 8.3, 8.4, 10 and 12.1,
+`langsmith-compat` 8a; ADR **yes**: [0034](../adr/0034-personal-data-redaction-and-erasure.md),
+amending ADR 0006. Code: ingest redaction, replay modes, the fence, trace deletion,
+workspace erasure, reconcile and the scrub. OTLP mapping rules 6. Tests: real
+ClickHouse, Postgres and S3-less file blob; oracle `model/redaction.py`; criteria
+PRV-001 to 010; F-DEL rows 19 to 26.
 
 Approval should identify the chosen option, exact contract amendment and any
 version/migration boundary. A change to canonical bytes, sample membership,

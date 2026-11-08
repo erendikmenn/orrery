@@ -29,6 +29,7 @@ from orrery_oracle.model.offload import (
     offload,
     utf8_preview,
 )
+from orrery_oracle.model.redaction import DEFAULT_REDACTED, redact
 from orrery_oracle.model.usage import langsmith_usage, otel_usage
 
 from .drivers import Operation, object_json
@@ -206,6 +207,7 @@ def normalize(
                 attributes[str(entry["key"])] = double(attr_value["doubleValue"])
             else:
                 raise ValueError("outside declared OTLP attribute subset")
+        attributes, removed = redact(attributes, DEFAULT_REDACTED)
         trace, run, parent = otel_ids(
             bytes.fromhex(str(fields["traceId"])),
             bytes.fromhex(str(fields["spanId"])),
@@ -252,6 +254,8 @@ def normalize(
         ]
         if truncated:
             raw["truncated"] = {"span": sorted(truncated, key=str)}
+        if removed:
+            raw["redacted"] = {"span": removed}
         values["attributes"] = raw
         if isinstance(attributes.get("session.id"), str):
             values["thread_id"] = attributes["session.id"]

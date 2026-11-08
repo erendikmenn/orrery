@@ -42,8 +42,14 @@ _REQUIRED = {
     "seq_count",
     "mapping_rules",
 }
-_OPTIONAL = {"content_type", "content_encoding", "project_hint", "rejected_feedback"}
-_FLAGS = {"feedback_materialized"}
+_OPTIONAL = {
+    "content_type",
+    "content_encoding",
+    "project_hint",
+    "rejected_feedback",
+    "scrubbed_ops",
+}
+_FLAGS = {"feedback_materialized", "redacted_keys", "scrubbed"}
 _KEY = re.compile(
     r"archive/v1/([^/]+)/([0-9]{4}/[0-9]{2}/[0-9]{2}/[0-9]{2})/"
     r"([a-z0-9-]{1,63})-([0-9a-f-]{36})\.seg\.zst\Z"
@@ -98,6 +104,9 @@ class ArchiveRecord:
     project_hint: str | None = None
     rejected_feedback: frozenset[int] = frozenset()
     feedback_materialized: bool = False
+    redacted_keys: tuple[str, ...] = ()
+    scrubbed_ops: frozenset[int] = frozenset()
+    scrubbed: bool = False
 
 
 def parse_envelope(value: Json, body: bytes) -> ArchiveRecord:
@@ -129,6 +138,14 @@ def parse_envelope(value: Json, body: bytes) -> ArchiveRecord:
     materialized = value.get("feedback_materialized", False)
     if not isinstance(materialized, bool):
         raise ValueError("archive feedback_materialized must be a boolean")
+    redacted_keys = value.get("redacted_keys", [])
+    if not isinstance(redacted_keys, list) or not all(
+        isinstance(key, str) for key in redacted_keys
+    ):
+        raise ValueError("archive redacted_keys must be a list of strings")
+    scrubbed = value.get("scrubbed", False)
+    if not isinstance(scrubbed, bool):
+        raise ValueError("archive scrubbed must be a boolean")
     return ArchiveRecord(
         envelope,
         protocol,
@@ -139,6 +156,9 @@ def parse_envelope(value: Json, body: bytes) -> ArchiveRecord:
         optional["project_hint"],
         rejected_positions(optional["rejected_feedback"] or ""),
         materialized,
+        tuple(key for key in redacted_keys if isinstance(key, str)),
+        rejected_positions(optional["scrubbed_ops"] or ""),
+        scrubbed,
     )
 
 
