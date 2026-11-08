@@ -194,8 +194,8 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
     #[allow(clippy::disallowed_methods)] // The deletion row names its workspace.
     let scope = WorkspaceScope::new(deletion.workspace_id);
     let mut traces: BTreeSet<TraceId> = deletion.trace_ids.iter().copied().collect();
-    let chunk: Vec<TraceId> = traces.iter().copied().take(MAX_TRACE_DELETE).collect();
-    let mut footprints = stores.storage.trace_footprints(&scope, &chunk).await?;
+    let requested: Vec<TraceId> = traces.iter().copied().collect();
+    let mut footprints = trace_footprints(stores, &scope, &requested).await?;
     let runs: Vec<RunId> = footprints
         .iter()
         .flat_map(|f| f.run_ids.iter().copied())
@@ -212,7 +212,7 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
         .collect();
     let (cancelled, job_traces) = stores
         .queue
-        .cancel_jobs_naming(&scope, &chunk, &runs)
+        .cancel_jobs_naming(&scope, &requested, &runs)
         .await?;
     extra.extend(job_traces);
     extra.retain(|trace| !traces.contains(trace));
@@ -226,7 +226,7 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
             .fence_only(&scope, deletion.project_id, &list)
             .await?;
         traces.extend(list.iter().copied());
-        footprints.extend(stores.storage.trace_footprints(&scope, &list).await?);
+        footprints.extend(trace_footprints(stores, &scope, &list).await?);
     }
     let all_traces: Vec<TraceId> = traces.iter().copied().collect();
     let all_runs: Vec<RunId> = footprints
@@ -261,10 +261,12 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
     for footprint in &footprints {
         delete_blobs(stores, &scope, footprint).await?;
     }
-    stores
-        .storage
-        .delete_traces(&scope, &all_traces, &all_runs)
-        .await?;
+    // A delete at the request cap plus its cascades is more traces than
+    // one call takes.
+    for chunk in all_traces.chunks(MAX_TRACE_DELETE) {
+        stores.storage.delete_traces(&scope, chunk, &[]).await?;
+    }
+    stores.storage.delete_traces(&scope, &[], &all_runs).await?;
     let items = stores
         .meta
         .annotation_queues()
@@ -280,6 +282,19 @@ async fn pass(stores: &DeletionStores, deletion: &TraceDeletion) -> Result<(), P
         "trace deletion pass finished"
     );
     Ok(())
+}
+
+/// What each of `traces` occupies, whatever their number.
+async fn trace_footprints(
+    stores: &DeletionStores,
+    scope: &WorkspaceScope,
+    traces: &[TraceId],
+) -> Result<Vec<TraceFootprint>, PassError> {
+    let mut all = Vec::new();
+    for chunk in traces.chunks(MAX_TRACE_DELETE) {
+        all.extend(stores.storage.trace_footprints(scope, chunk).await?);
+    }
+    Ok(all)
 }
 
 async fn delete_blobs(

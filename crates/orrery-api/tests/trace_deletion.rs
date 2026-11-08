@@ -278,6 +278,99 @@ async fn langsmith_deletes_ignore_runs_of_other_projects_and_fence_unknown_ids()
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_delete_at_the_cap_with_a_cascade_finishes() {
+    let f = Fixture::new().await;
+    let router = f.router();
+    let admin_key = admin(&f).await;
+    let (run, post) = traced("doomed");
+    let job_trace = RunId::new_v7();
+    let (_, job_post) = (
+        job_trace,
+        root_run(job_trace, ago(25), "evaluators", "judge", "chain"),
+    );
+    f.ingest_batch(&router, &json!({"post": [post, job_post]}))
+        .await;
+    let project =
+        f.pg.meta
+            .projects()
+            .get_by_name(&f.scope, "app")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+    // A job naming the trace wrote the judge trace, so the cascade adds a
+    // trace to a delete already at the cap.
+    let trace = TraceId::from_uuid(run.as_uuid());
+    let mut job = NewJob::new(JobKind::new("evaluate_run").unwrap(), "del:cap");
+    job.grants = JobGrants {
+        runs: vec![run],
+        traces: vec![trace],
+        trace: Some(orrery_core::job::TraceGrant {
+            trace_id: TraceId::from_uuid(job_trace.as_uuid()),
+            project: orrery_core::job::ProjectGrant::Name("evaluators".to_owned()),
+            reference_example_id: None,
+        }),
+        ..JobGrants::default()
+    };
+    JobQueue::new(f.pg.meta.pool().clone(), QueueConfig::default())
+        .enqueue(&f.scope, &[job])
+        .await
+        .unwrap();
+
+    let mut ids = vec![run.to_string()];
+    ids.extend((1..1000).map(|_| TraceId::new_v7().to_string()));
+    let accepted = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/v1/traces/delete",
+            Some(&admin_key),
+            Some(&json!({"project_id": project.to_string(), "trace_ids": ids})),
+        ),
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    let deletion = uuid::Uuid::parse_str(accepted.body["id"].as_str().unwrap()).unwrap();
+
+    run_passes(&f).await;
+    let recorded =
+        f.pg.meta
+            .trace_deletions()
+            .get(&f.scope, deletion)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(recorded.last_error, None);
+    assert_eq!(recorded.passes, 1, "{recorded:?}");
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, run, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.ch.storage
+            .get_run(&f.scope, job_trace, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the cascade's trace is removed too"
+    );
+    let tombstones = f
+        .blob
+        .list_tombstones(f.scope.workspace_id())
+        .await
+        .unwrap();
+    assert!(
+        tombstones.iter().any(|t| t.trace_ids.len() > 1000),
+        "the follow-up tombstone lists the cascade"
+    );
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn the_background_pass_removes_rows_blobs_and_cascades() {
     let f = Fixture::new().await;
     let router = f.router();

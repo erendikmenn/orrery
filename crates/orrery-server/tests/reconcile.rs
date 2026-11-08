@@ -190,3 +190,42 @@ async fn a_restore_gets_its_deletions_applied_again() {
     db.drop().await;
     ch.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn a_tombstone_over_the_read_cap_is_reconciled() {
+    let ch = TestClickHouse::create().await;
+    let db = TestDatabase::create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let blob = blob_store(&dir).await;
+    let tenant = db.meta.ensure_local_tenant().await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    let scope = tenant.workspace.scope();
+    let storage: Arc<dyn Storage> = Arc::new(ch.storage.clone());
+    let trace_ids: Vec<TraceId> = (0..1_100).map(|_| TraceId::new_v7()).collect();
+    blob.put_tombstone(
+        scope.workspace_id(),
+        &Tombstone {
+            kind: TombstoneKind::Traces,
+            project_id: None,
+            trace_ids: trace_ids.clone(),
+            run_ids: Vec::new(),
+            deleted_at: Timestamp::now(),
+            hours: Vec::new(),
+            created_before: None,
+        },
+    )
+    .await
+    .unwrap();
+    let report = reconcile(&db.meta, &storage, &blob).await.unwrap();
+    assert_eq!(report.traces_fenced, 1_100, "{report:?}");
+    assert!(
+        db.meta
+            .trace_deletions()
+            .is_fenced(&scope, trace_ids[1_099])
+            .await
+            .unwrap()
+    );
+    db.drop().await;
+    ch.drop().await;
+}

@@ -17,7 +17,7 @@ use orrery_blob::{BlobStore, TombstoneKind};
 use orrery_core::ids::{WorkspaceId, WorkspaceScope};
 use orrery_core::time::Timestamp;
 use orrery_meta::MetaStore;
-use orrery_storage::Storage;
+use orrery_storage::{MAX_TRACE_DELETE, Storage};
 
 use crate::erase::erase_workspace;
 
@@ -95,12 +95,16 @@ async fn reconcile_workspace(
                         .await?;
                     report.traces_fenced += missing.len();
                 }
-                let footprints = storage
-                    .trace_footprints(&scope, &tombstone.trace_ids)
-                    .await
-                    .context("cannot read tombstoned traces")?;
-                if !footprints.is_empty() {
-                    let stored: Vec<_> = footprints.iter().map(|f| f.trace_id).collect();
+                // A cascade can leave a tombstone over the cap of one read.
+                let mut stored = Vec::new();
+                for chunk in tombstone.trace_ids.chunks(MAX_TRACE_DELETE) {
+                    let footprints = storage
+                        .trace_footprints(&scope, chunk)
+                        .await
+                        .context("cannot read tombstoned traces")?;
+                    stored.extend(footprints.iter().map(|f| f.trace_id));
+                }
+                if !stored.is_empty() {
                     deletions
                         .fence(
                             &scope,
