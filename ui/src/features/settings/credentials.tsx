@@ -209,7 +209,7 @@ function CredentialsScreen({ workspaceId }: { workspaceId: string }) {
           >
             New credential
           </Button>
-          <output className="text-muted">{note}</output>
+          <output className="min-w-0 wrap-anywhere text-muted">{note}</output>
         </div>
         {credentials.isPending ? <StateView kind="loading" /> : null}
         {credentials.isError && items === undefined ? (

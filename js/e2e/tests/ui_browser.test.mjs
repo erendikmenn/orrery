@@ -1057,6 +1057,29 @@ test("Provider credentials work by keyboard alone, at phone width, in night", { 
   await closePage(page);
 });
 
+const credentialsPage = () => `${endpoint}${settingsPath("credentials")}`;
+
+test("a long unbroken credential name stays within a phone once saved", { skip }, async () => {
+  const name = `c${"x".repeat(199)}${suffix}`;
+  const page = await openPage(endpoint, { viewport: { width: 360, height: 740 } });
+  await page.goto(credentialsPage());
+  await page.getByRole("button", { name: "New credential" }).click();
+  const form = page.getByRole("dialog", { name: "New provider credential" });
+  await form.getByLabel("Name", { exact: true }).fill(name);
+  await form.getByLabel(/^Base URL/).fill("https://api.openai.invalid/v1");
+  await form.getByLabel("API key", { exact: true }).fill(`sk-fake-long-${suffix}`);
+  await form.getByRole("button", { name: "Save credential" }).click();
+  await page.getByText(`Credential ${name} added.`).waitFor();
+  await assertNoSidewaysScroll(page, "after adding a long name");
+
+  await page.getByRole("button", { name: `Delete ${name}` }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this credential?" });
+  await confirm.getByRole("button", { name: "Delete credential" }).click();
+  await page.getByText(`Credential ${name} deleted.`).waitFor();
+  await assertNoSidewaysScroll(page, "after deleting a long name");
+  await closePage(page);
+});
+
 test("without a master key, saving a credential says an operator must act", { skip }, async () => {
   const page = await openPage(authEndpoint);
   await page.goto(`${authEndpoint}/`);
