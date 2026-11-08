@@ -359,4 +359,23 @@ mod tests {
             prop_assert!(text.starts_with(chars));
         }
     }
+
+    #[test]
+    fn a_pointers_size_is_digits_only() {
+        // Parsing the number alone would accept the plus sign.
+        let text = format!("orrery-blob:v1:+1:{HASH}:k");
+        assert_eq!(
+            text.parse::<BlobPointer>(),
+            Err(BlobPointerError::InvalidSize)
+        );
+    }
+
+    #[test]
+    fn a_pointers_debug_form_is_its_text() {
+        let pointer = BlobPointer::new(7, HASH, "a/b").unwrap();
+        assert_eq!(
+            format!("{pointer:?}"),
+            format!("BlobPointer(orrery-blob:v1:7:{HASH}:a/b)")
+        );
+    }
 }
