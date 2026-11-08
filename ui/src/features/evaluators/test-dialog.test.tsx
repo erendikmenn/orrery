@@ -91,6 +91,13 @@ describe("the test action", () => {
     expect(within(dialog).queryByText(/spends money/)).toBeNull();
   });
 
+  it("paints a picked run in ink, not in the browser's colour or in accent", async () => {
+    renderApp(PAGE, routes());
+    const dialog = await openTest();
+    const radio = await within(dialog).findByRole("radio", { name: /answer/ });
+    expect(radio.classList.contains("accent-ink")).toBe(true);
+  });
+
   it("does nothing until a run is picked", async () => {
     const { api } = renderApp(PAGE, routes({ [POST_TEST]: () => done() }));
     const dialog = await openTest();

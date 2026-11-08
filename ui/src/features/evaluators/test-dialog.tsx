@@ -319,6 +319,7 @@ function RunPicker({
                 <input
                   type="radio"
                   name="test-run"
+                  className="accent-ink"
                   checked={picked?.id === run.id}
                   onChange={() => onPick(run)}
                 />
