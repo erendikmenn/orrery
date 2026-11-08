@@ -102,7 +102,15 @@ describe("the test action", () => {
   it("does nothing until a run is picked", async () => {
     const { api } = renderApp(PAGE, routes({ [POST_TEST]: () => done() }));
     const dialog = await openTest();
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    window.addEventListener("error", onError);
     fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    window.removeEventListener("error", onError);
+    expect(errors).toEqual([]);
     expect(api.requestsTo(POST_TEST)).toHaveLength(0);
     expect(within(dialog).getByText("Pick a run to test on.")).toBeTruthy();
   });
@@ -668,6 +676,39 @@ describe("the test action", () => {
     const entry = key.closest("li") as HTMLElement;
     expect(within(entry).getByText(MISSING)).toBeTruthy();
     expect(within(entry).queryByText("0")).toBeNull();
+  });
+
+  it("does not take focus from a later change once a press of Load more has finished", async () => {
+    const second = run({ id: "00000000-0000-4000-8000-0000000000f3", name: "next page" });
+    renderApp(
+      PAGE,
+      routes({
+        "POST /runs/query": ({ body }) => {
+          const { cursor, root_only: rootOnly } = body as {
+            cursor: string | null;
+            root_only: boolean;
+          };
+          if (!rootOnly) {
+            return { items: [second], next_cursor: null };
+          }
+          return cursor === null
+            ? { items: [aRun], next_cursor: "page-2" }
+            : { items: [second], next_cursor: "page-3" };
+        },
+      }),
+    );
+    const dialog = await openTest();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Load more" }));
+    await within(dialog).findByRole("radio", { name: /next page/ });
+
+    const everyRun = within(dialog).getByRole("button", { name: "Every run" });
+    everyRun.focus();
+    fireEvent.click(everyRun);
+    await waitFor(() =>
+      expect(within(dialog).queryByRole("button", { name: "Load more" })).toBeNull(),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(document.activeElement).toBe(everyRun);
   });
 
   it("says when the runs could not be read", async () => {

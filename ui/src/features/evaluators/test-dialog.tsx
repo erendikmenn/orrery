@@ -259,11 +259,11 @@ function RunPicker({
       return;
     }
     loadingFrom.current = null;
-    if (!query.hasNextPage) {
-      const radios = listElement.current?.querySelectorAll<HTMLElement>('input[type="radio"]');
-      radios?.[Math.min(from, radios.length - 1)]?.focus();
+    const target = rows[Math.min(from, rows.length - 1)];
+    if (!query.hasNextPage && !query.isPlaceholderData && target !== undefined) {
+      listElement.current?.querySelector<HTMLElement>(`input[value="${target.id}"]`)?.focus();
     }
-  }, [query.hasNextPage, query.isFetchingNextPage]);
+  }, [rows, query.hasNextPage, query.isFetchingNextPage, query.isPlaceholderData]);
 
   // Without a current project there is nothing to list; a failed list only costs the choice.
   const projectFailure =
@@ -350,6 +350,7 @@ function RunPicker({
                 <input
                   type="radio"
                   name="test-run"
+                  value={run.id}
                   className="accent-ink"
                   checked={picked?.id === run.id}
                   onChange={() => onPick(run)}
