@@ -464,6 +464,9 @@ Stats do not poll, because they are a heavy read. They have a Refresh button.
   them. So run detail and payload responses are read as text and handled by a small
   tokenizer that keeps each number's source text. JSON the user edits is sent as
   typed after that tokenizer validates it, never re-serialized through `JSON.parse`.
+  It takes what the server stores: 1,000 levels of nesting (`MAX_DEPTH` in
+  `crates/orrery-core/src/json.rs`), a little more for a response's own wrapping, and
+  strings of any length, which it scans without a regular expression.
 - **Off the main thread.** Tokenizing and pretty-printing run in a Web Worker, which is
   still to come: the datasets screens tokenize an example on the main thread for now. The
   viewer virtualizes its lines and expands lazily.
@@ -941,6 +944,13 @@ link to the latest. Every write creates a new version, and the form says so. The
 
 Pasted JSON or JSONL import is client-side: batches of at most 1,000 examples and
 under 1 MiB, each making one version. The form says how many versions that will be.
+While batches remain, the dialog cannot be dismissed and offers Stop after this batch,
+because a batch on its way cannot be called back; it then says what landed and Add the
+rest goes on from the next one. Leaving the page stops it the same way.
+
+A version's row names its tags as text, because rows have one height. Each tag is a
+link that reads it, with Remove beside it, in a list above the table, which also makes
+`tag` reachable from the screen.
 
 **States.**
 
