@@ -266,6 +266,32 @@ describe("the five states of General", () => {
     expect(screen.getByRole("textbox", { name: "Workspace name" })).toBe(field);
   });
 
+  it("error: a failed read of the workspace list leaves the page, its result and a stale line", async () => {
+    let lists = 0;
+    renderApp(
+      GENERAL,
+      routes({
+        "GET /workspaces": () => {
+          lists += 1;
+          return lists === 1
+            ? { items: [workspace()] }
+            : new ApiFailure(500, "internal", "storage failed");
+        },
+        "PATCH /workspaces/{workspace_id}": () => workspace(WORKSPACE_ID, "Renamed"),
+      }),
+    );
+    const field = (await nameField()) as HTMLInputElement;
+
+    fireEvent.change(field, { target: { value: "Renamed" } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+
+    await screen.findByText("Name saved.");
+    await screen.findByText("What is shown may be out of date.");
+    expect(screen.getByRole("textbox", { name: "Workspace name" })).toBe(field);
+    expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
+    expect(screen.getByRole("table", { name: "Workspaces" })).toBeTruthy();
+  });
+
   it("running spans: nothing polls this page", async () => {
     vi.useFakeTimers({
       shouldAdvanceTime: true,
