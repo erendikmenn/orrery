@@ -930,6 +930,27 @@ async fn a_job_keeps_its_first_lease_and_a_rule_sees_its_jobs() {
     tx.commit().await.unwrap();
     let stats = q.rule_stats(&ws, rule.id).await.unwrap();
     assert_eq!((stats.queued, stats.cancelled, stats.failed), (0, 2, 1));
+
+    // Leased and succeeded jobs count too, once each.
+    q.enqueue(
+        &ws,
+        &[
+            ruled("leased", Priority::Interactive),
+            ruled("succeeded", Priority::Interactive),
+        ],
+    )
+    .await
+    .unwrap();
+    let running = q.lease(&lease("w", 2)).await.unwrap();
+    let done = running
+        .iter()
+        .find(|l| l.job.idempotency_key == "succeeded")
+        .unwrap();
+    q.complete(&fence("w", &done.job), &json!({}))
+        .await
+        .unwrap();
+    let stats = q.rule_stats(&ws, rule.id).await.unwrap();
+    assert_eq!((stats.leased, stats.succeeded), (1, 1));
     db.drop().await;
 }
 
