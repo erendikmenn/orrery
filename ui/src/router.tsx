@@ -13,6 +13,7 @@ import { DatasetPage } from "./features/datasets/dataset-page.tsx";
 import { DatasetsPage } from "./features/datasets/datasets-page.tsx";
 import { ExamplePage } from "./features/datasets/example-page.tsx";
 import { parseDatasetSearch, parseDatasetsSearch } from "./features/datasets/search.ts";
+import { EvaluatorsPage } from "./features/evaluators/evaluators-page.tsx";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
@@ -110,6 +111,12 @@ const exampleRoute = createRoute({
   component: ExamplePage,
 });
 
+const evaluatorsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "evaluators",
+  component: EvaluatorsPage,
+});
+
 const settingsIndexRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "settings",
@@ -142,7 +149,7 @@ const routeTree = rootRoute.addChildren([
     datasetsRoute,
     datasetRoute,
     exampleRoute,
-    notBuilt(workspaceRoute, "evaluators", "Evaluators"),
+    evaluatorsRoute,
     notBuilt(workspaceRoute, "evaluators/new", "New evaluator"),
     notBuilt(workspaceRoute, "evaluators/$evaluatorId", "Evaluator"),
     notBuilt(workspaceRoute, "rules", "Rules"),

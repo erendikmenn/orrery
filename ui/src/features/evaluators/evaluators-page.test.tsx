@@ -1,0 +1,138 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
+import { EVALUATOR_ID, credential, judge } from "../../test/evaluator-fixtures.ts";
+import { WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+const PAGE = `/w/${WORKSPACE_ID}/evaluators`;
+
+const routes = (extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /projects": () => ({ items: [project()], next_cursor: null }),
+    "GET /projects/{project_id}": () => project(),
+    "GET /provider-credentials": () => ({ items: [credential()] }),
+    ...extra,
+  }) satisfies FakeRoutes;
+
+let removeSize = () => {};
+
+beforeEach(() => {
+  clearApiKey();
+  window.localStorage.clear();
+  removeSize = giveElementsASize(1000, 440);
+});
+
+afterEach(() => {
+  removeSize();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("the evaluators list", () => {
+  it("shows name, kind, keys and revision, and links to the evaluator", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators": () => ({
+          items: [judge({ feedback_keys: ["correct", "style"] })],
+          next_cursor: null,
+        }),
+      }),
+    );
+
+    const row = await screen.findByRole("row", { name: /correctness/ });
+    expect(within(row).getByText("llm_judge")).toBeTruthy();
+    expect(within(row).getByText("correct, style")).toBeTruthy();
+    expect(within(row).getByText("3")).toBeTruthy();
+    expect(within(row).getByRole("link", { name: "correctness" }).getAttribute("href")).toBe(
+      `${PAGE}/${EVALUATOR_ID}`,
+    );
+  });
+
+  it("shows an open kind as it came, and does not break on it", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators": () => ({
+          items: [{ ...judge(), kind: "decision" as never }],
+          next_cursor: null,
+        }),
+      }),
+    );
+    expect(await screen.findByText("decision")).toBeTruthy();
+  });
+
+  it("first says it is loading", async () => {
+    renderApp(PAGE, routes({ "GET /evaluators": () => new Promise(() => {}) }));
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("offers to create the first evaluator when there are none", async () => {
+    renderApp(PAGE, routes({ "GET /evaluators": () => ({ items: [], next_cursor: null }) }));
+    expect(await screen.findByText("No evaluators yet")).toBeTruthy();
+    expect(
+      screen
+        .getAllByRole("link", { name: "New evaluator" })
+        .map((link) => link.getAttribute("href")),
+    ).toContain(`${PAGE}/new`);
+    await waitFor(() => expect(screen.queryByText(/needs a provider credential/)).toBeNull());
+  });
+
+  it("says an LLM judge needs a credential first, and links to settings", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators": () => ({ items: [], next_cursor: null }),
+        "GET /provider-credentials": () => ({ items: [] }),
+      }),
+    );
+    expect(await screen.findByText(/needs a provider credential first/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Add one in Settings" }).getAttribute("href")).toBe(
+      `/w/${WORKSPACE_ID}/settings/credentials`,
+    );
+  });
+
+  it("shows an error with its request id, and retries", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators": () =>
+          failing
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [judge()], next_cursor: null },
+      }),
+    );
+
+    expect(await screen.findByText(/Request id/)).toBeTruthy();
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("row", { name: /correctness/ })).toBeTruthy();
+  });
+
+  it("reads 50 at a time and asks for the next page by its cursor", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators": ({ query }) =>
+          query.has("cursor")
+            ? {
+                items: [judge({ id: "00000000-0000-4000-8000-0000000000e2", name: "second page" })],
+                next_cursor: null,
+              }
+            : { items: [judge()], next_cursor: "page-2" },
+      }),
+    );
+
+    await screen.findByRole("row", { name: /second page/ });
+    const requests = api.requestsTo("GET /evaluators");
+    expect(requests[0]?.query.get("limit")).toBe("50");
+    expect(requests[1]?.query.get("cursor")).toBe("page-2");
+  });
+});
