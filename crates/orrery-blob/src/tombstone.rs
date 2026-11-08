@@ -19,6 +19,10 @@ use crate::store::BlobStore;
 /// The largest tombstone read back.
 const MAX_TOMBSTONE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// The most ids a tombstone object holds, so that it stays under
+/// [`MAX_TOMBSTONE_BYTES`] (a UUID takes about 39 bytes of JSON).
+const MAX_TOMBSTONE_IDS: usize = 100_000;
+
 /// What was deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +69,39 @@ pub struct Tombstone {
     /// A `shred`: keys created before this time are shredded again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_before: Option<Timestamp>,
+}
+
+impl Tombstone {
+    /// This tombstone as objects each under the read limit: every part
+    /// repeats its header, and only the first lists the hours, which the
+    /// scrub takes from whichever part names them.
+    fn parts(&self) -> Vec<Self> {
+        let chunks = |ids: usize| ids.div_ceil(MAX_TOMBSTONE_IDS).max(1);
+        let count = chunks(self.trace_ids.len()).max(chunks(self.run_ids.len()));
+        (0..count)
+            .map(|index| {
+                let slice = |len: usize| {
+                    let start = index.saturating_mul(MAX_TOMBSTONE_IDS).min(len);
+                    start..start.saturating_add(MAX_TOMBSTONE_IDS).min(len)
+                };
+                let trace_ids = slice(self.trace_ids.len());
+                let run_ids = slice(self.run_ids.len());
+                Self {
+                    kind: self.kind,
+                    project_id: self.project_id,
+                    trace_ids: self.trace_ids.get(trace_ids).unwrap_or_default().to_vec(),
+                    run_ids: self.run_ids.get(run_ids).unwrap_or_default().to_vec(),
+                    deleted_at: self.deleted_at,
+                    hours: if index == 0 {
+                        self.hours.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    created_before: self.created_before,
+                }
+            })
+            .collect()
+    }
 }
 
 /// What a workspace erasure leaves behind: only the id and time.
@@ -160,7 +197,8 @@ impl BlobStore {
         Ok(removed)
     }
 
-    /// Writes a tombstone; returns once it is durable. Each write is a
+    /// Writes a tombstone, as several objects when it is too large for
+    /// one; returns the first key once all are durable. Each write is a
     /// new key, so a retry leaves a second identical tombstone, which
     /// replay and the reconcile treat as one.
     pub async fn put_tombstone(
@@ -168,11 +206,15 @@ impl BlobStore {
         workspace: WorkspaceId,
         tombstone: &Tombstone,
     ) -> Result<String, BlobError> {
-        let key = keys::tombstone_key(workspace, tombstone.kind.as_str(), Uuid::now_v7());
-        let json =
-            serde_json::to_vec(tombstone).map_err(|_| BlobError::Internal("tombstone encoding"))?;
-        self.put(&key, Bytes::from(json)).await?;
-        Ok(key)
+        let mut first = None;
+        for part in tombstone.parts() {
+            let key = keys::tombstone_key(workspace, tombstone.kind.as_str(), Uuid::now_v7());
+            let json =
+                serde_json::to_vec(&part).map_err(|_| BlobError::Internal("tombstone encoding"))?;
+            self.put(&key, Bytes::from(json)).await?;
+            first.get_or_insert(key);
+        }
+        first.ok_or(BlobError::Internal("a tombstone with no part"))
     }
 
     /// Every tombstone of `workspace`, in key order.
@@ -284,6 +326,46 @@ mod tests {
         let listed = store.list_tombstones(workspace).await.unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[1], first);
+        assert!(
+            store
+                .tombstoned_traces(workspace)
+                .await
+                .unwrap()
+                .contains(&trace)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tombstone_past_the_read_limit_is_stored_in_parts_and_read_back() {
+        let store = BlobStore::in_memory();
+        let workspace = WorkspaceId::new_v7();
+        let trace = TraceId::new_v7();
+        let runs: Vec<_> = (0..500_000)
+            .map(|_| orrery_core::ids::RunId::new_v7())
+            .collect();
+        let tombstone = Tombstone {
+            kind: TombstoneKind::Traces,
+            project_id: Some(ProjectId::new_v7()),
+            trace_ids: vec![trace],
+            run_ids: runs.clone(),
+            deleted_at: Timestamp::now(),
+            hours: vec![493_000],
+            created_before: None,
+        };
+        store.put_tombstone(workspace, &tombstone).await.unwrap();
+        let listed = store.list_tombstones(workspace).await.unwrap();
+        assert_eq!(listed.len(), 5, "five parts of at most 100,000 ids");
+        assert_eq!(
+            listed
+                .iter()
+                .flat_map(|t| t.run_ids.iter().copied())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            runs.len(),
+        );
+        let with_hours: Vec<_> = listed.iter().filter(|t| !t.hours.is_empty()).collect();
+        assert_eq!(with_hours.len(), 1, "one part lists the hours");
+        assert_eq!(with_hours[0].hours, vec![493_000]);
         assert!(
             store
                 .tombstoned_traces(workspace)
