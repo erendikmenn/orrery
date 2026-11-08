@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -39,6 +39,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   removeSize();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -122,6 +123,42 @@ describe("an evaluator's page", () => {
       `/w/${WORKSPACE_ID}/rules/00000000-0000-4000-8000-0000000000d1`,
     );
     expect(api.requestsTo("GET /evaluator-rules")[0]?.query.get("evaluator_id")).toBe(EVALUATOR_ID);
+  });
+
+  it("reads the next page of rules by its cursor", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules": ({ query }) =>
+          query.has("cursor")
+            ? {
+                items: [rule({ id: "00000000-0000-4000-8000-0000000000d2", name: "second rule" })],
+                next_cursor: null,
+              }
+            : { items: [rule()], next_cursor: "rules-2" },
+      }),
+    );
+    await screen.findByRole("row", { name: /second rule/ });
+    expect(api.requestsTo("GET /evaluator-rules")[1]?.query.get("cursor")).toBe("rules-2");
+  });
+
+  it("does not read the credentials for a code evaluator", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({ "GET /evaluators/{evaluator_id}": () => codeEvaluator() }),
+    );
+    await screen.findByRole("heading", { name: "word-count" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.requestsTo("GET /provider-credentials")).toHaveLength(0);
+  });
+
+  it("says when a judge uses the default number of tokens", async () => {
+    const { max_tokens: _dropped, ...config } = judge().config as Record<string, unknown>;
+    renderApp(
+      PAGE,
+      routes({ "GET /evaluators/{evaluator_id}": () => judge({ config: config as never }) }),
+    );
+    expect(await screen.findByText("1,024 (default)")).toBeTruthy();
   });
 
   it("says when no rule uses it", async () => {
@@ -371,6 +408,48 @@ describe("reading earlier revisions", () => {
     );
   });
 
+  it("reads the revision the URL names", async () => {
+    const { api } = renderApp(
+      `${PAGE}?revision=2`,
+      routes({
+        "GET /evaluators/{evaluator_id}/revisions/{revision}": () => revision({ revision: 2 }),
+      }),
+    );
+    await screen.findByText("the first prompt");
+    expect(api.requestsTo("GET /evaluators/{evaluator_id}/revisions/{revision}")[0]?.path).toBe(
+      `/evaluators/${EVALUATOR_ID}/revisions/2`,
+    );
+  });
+
+  it("reads a revision once: it never changes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = renderApp(
+      `${PAGE}?revision=2`,
+      routes({
+        "GET /evaluators/{evaluator_id}/revisions/{revision}": () => revision({ revision: 2 }),
+      }),
+    );
+    await screen.findByText("the first prompt");
+    fireEvent.click(screen.getByRole("link", { name: "Current" }));
+    await screen.findByText(/, the current one/);
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+
+    fireEvent.click(screen.getByRole("link", { name: "Older" }));
+    await screen.findByText("the first prompt");
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(api.requestsTo("GET /evaluators/{evaluator_id}/revisions/{revision}")).toHaveLength(1);
+  });
+
+  it("goes to the current revision, with a clean URL, when its number is typed", async () => {
+    const { router } = renderApp(
+      `${PAGE}?revision=1`,
+      routes({ "GET /evaluators/{evaluator_id}/revisions/{revision}": () => revision() }),
+    );
+    fireEvent.change(await screen.findByLabelText("Revision"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+  });
+
   it("treats the current number as the current definition, with no extra read", async () => {
     const { api } = renderApp(
       `${PAGE}?revision=3`,
@@ -493,6 +572,22 @@ describe("deleting an evaluator", () => {
       expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/evaluators`),
     );
     expect(api.requestsTo("DELETE /evaluators/{evaluator_id}")).toHaveLength(1);
+  });
+
+  it("forgets the deleted evaluator, so nothing can show it again", async () => {
+    const { queryClient } = renderApp(
+      PAGE,
+      routes({
+        "DELETE /evaluators/{evaluator_id}": () => undefined,
+        "GET /evaluators": () => ({ items: [], next_cursor: null }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete evaluator" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete evaluator" }));
+
+    await screen.findByRole("heading", { name: "Evaluators" });
+    expect(queryClient.getQueryData([WORKSPACE_ID, "evaluator", EVALUATOR_ID])).toBeUndefined();
   });
 
   it("keeps the dialog open with the reason on a failed delete", async () => {

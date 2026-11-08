@@ -116,6 +116,23 @@ describe("the evaluators list", () => {
     expect(await screen.findByRole("row", { name: /correctness/ })).toBeTruthy();
   });
 
+  it("keeps the rows, says they may be stale, and does not ask again when a next page fails", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators": ({ query }) =>
+          query.has("cursor")
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [judge()], next_cursor: "page-2" },
+      }),
+    );
+
+    expect(await screen.findByText(/may be out of date/)).toBeTruthy();
+    expect(screen.getByRole("row", { name: /correctness/ })).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(api.requestsTo("GET /evaluators")).toHaveLength(2);
+  });
+
   it("reads 50 at a time and asks for the next page by its cursor", async () => {
     const { api } = renderApp(
       PAGE,
@@ -134,5 +151,67 @@ describe("the evaluators list", () => {
     const requests = api.requestsTo("GET /evaluators");
     expect(requests[0]?.query.get("limit")).toBe("50");
     expect(requests[1]?.query.get("cursor")).toBe("page-2");
+  });
+
+  describe("after a write", () => {
+    const pageRoutes = (extra: FakeRoutes) =>
+      routes({
+        "GET /evaluators": () => ({ items: [judge()], next_cursor: null }),
+        "GET /evaluators/{evaluator_id}": () => judge(),
+        "GET /evaluator-rules": () => ({ items: [], next_cursor: null }),
+        ...extra,
+      });
+
+    async function openFromList() {
+      fireEvent.click(await screen.findByRole("link", { name: "correctness" }));
+      await screen.findByRole("heading", { name: "correctness" });
+    }
+
+    async function backToList() {
+      fireEvent.click(screen.getByRole("link", { name: "All evaluators" }));
+      await screen.findByRole("heading", { name: "Evaluators" });
+    }
+
+    it("reads the list again after a save", async () => {
+      const { api } = renderApp(
+        PAGE,
+        pageRoutes({ "PUT /evaluators/{evaluator_id}": () => judge({ revision: 4 }) }),
+      );
+      await openFromList();
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText("Saved as revision 4.");
+
+      await backToList();
+      await waitFor(() => expect(api.requestsTo("GET /evaluators")).toHaveLength(2));
+    });
+
+    it("reads the list again after a delete", async () => {
+      const { api } = renderApp(
+        PAGE,
+        pageRoutes({ "DELETE /evaluators/{evaluator_id}": () => undefined }),
+      );
+      await openFromList();
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete evaluator" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete evaluator" }));
+
+      await screen.findByRole("heading", { name: "Evaluators" });
+      await waitFor(() => expect(api.requestsTo("GET /evaluators")).toHaveLength(2));
+    });
+
+    it("reads the list again after a create", async () => {
+      const { api, router } = renderApp(PAGE, pageRoutes({ "POST /evaluators": () => judge() }));
+      await screen.findByRole("row", { name: /correctness/ });
+      fireEvent.click(screen.getAllByRole("link", { name: "New evaluator" })[0] as HTMLElement);
+      await screen.findByRole("form", { name: "Create evaluator" });
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "n" } });
+      fireEvent.change(screen.getByLabelText("Model"), { target: { value: "m" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create evaluator" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe(`${PAGE}/${EVALUATOR_ID}`));
+
+      await backToList();
+      await waitFor(() => expect(api.requestsTo("GET /evaluators")).toHaveLength(2));
+    });
   });
 });
