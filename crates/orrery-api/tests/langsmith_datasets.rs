@@ -919,6 +919,35 @@ async fn malformed_bodies_and_runs_as_sources() {
         "{}",
         many.body
     );
+    // A write uploads at most 1,000 attachments: the 1,001st fails the whole
+    // request, even though no example holds more than its own 100.
+    let per_write = orrery_core::dataset::MAX_ATTACHMENTS_PER_WRITE;
+    let per_example = orrery_core::dataset::MAX_ATTACHMENTS_PER_EXAMPLE;
+    let mut many = Body64::new();
+    let mut written = 0;
+    while written <= per_write {
+        let example = uuid::Uuid::now_v7().to_string();
+        many = many.json(&example, &json!({}));
+        for i in 0..per_example.min(per_write + 1 - written) {
+            many = many.part(
+                &format!("{example}.attachment.a{i}"),
+                "text/plain",
+                b"x",
+                false,
+            );
+            written += 1;
+        }
+    }
+    let many = c.examples(Method::POST, &dataset, many).await;
+    assert_eq!(many.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", many.body);
+    assert!(
+        many.body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("uploads at most 1000 attachments"),
+        "{}",
+        many.body
+    );
     // An attachment's content type travels in its signed URLs: at most
     // 255 bytes.
     let long_type = c
