@@ -436,6 +436,17 @@ describe("placeholders and broken instrumentation", () => {
     expect(api.requestsTo("GET /traces/{trace_id}")).toHaveLength(1);
   });
 
+  it("shows a failed step's status and its note together", async () => {
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree([skeleton({ name: "looped", status: "error", cycle: true })])),
+    );
+    await grid();
+    const row = rowOf("looped") as HTMLElement;
+    expect(within(row).getByText("error")).toBeTruthy();
+    expect(within(row).getByText("Cycle: displayed edge repaired")).toBeTruthy();
+  });
+
   it("shows a short note on a row whose edge was repaired", async () => {
     const runs = [
       skeleton({ name: "looped", cycle: true }),

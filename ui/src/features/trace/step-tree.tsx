@@ -114,13 +114,11 @@ function NameCell({
         >
           {row.placeholder ? "not received" : (row.name ?? "unnamed")}
         </Link>
-        {statusToSay(row) ? (
-          <span className="block truncate text-label">
-            <StatusText status={row.status} />
-          </span>
-        ) : row.note ? (
-          <span title={row.note} className="block truncate text-label text-muted">
-            {row.note}
+        {statusToSay(row) || row.note ? (
+          <span title={row.note ?? undefined} className="block truncate text-label">
+            {statusToSay(row) ? <StatusText status={row.status} /> : null}
+            {statusToSay(row) && row.note ? <span className="text-muted"> · </span> : null}
+            {row.note ? <span className="text-muted">{row.note}</span> : null}
           </span>
         ) : null}
       </div>
