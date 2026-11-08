@@ -136,6 +136,26 @@ describe("ConfirmDialog", () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
+  it("cannot be cancelled or dismissed while it is busy", () => {
+    const onClose = vi.fn<() => void>();
+    render(
+      <ConfirmDialog {...props} busy onClose={onClose}>
+        <p>Sure?</p>
+      </ConfirmDialog>,
+    );
+    const dialog = screen.getByRole("dialog") as HTMLDialogElement;
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel.getAttribute("aria-disabled")).toBe("true");
+
+    fireEvent.click(cancel);
+    const notPrevented = fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    act(() => dialog.close());
+
+    expect(notPrevented).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.open).toBe(true);
+  });
+
   it("shows why it failed and offers Try again when that can help", () => {
     const onConfirm = vi.fn<() => void>();
     render(

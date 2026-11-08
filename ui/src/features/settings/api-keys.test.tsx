@@ -436,6 +436,30 @@ describe("revoking a key", () => {
     expect(document.activeElement).not.toBe(await nameField());
   });
 
+  it("cannot be cancelled while the revoke is on its way, and shows how it ended", async () => {
+    let finish: (value: ApiFailure) => void = () => {};
+    renderApp(
+      KEYS,
+      withKeys(items, {
+        "DELETE /api-keys/{api_key_id}": () =>
+          new Promise<ApiFailure>((resolve) => {
+            finish = resolve;
+          }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke ci" }));
+    const dialog = await screen.findByRole("dialog", { name: "Revoke this key?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke key" }));
+    await within(dialog).findByRole("button", { name: "Revoking ..." });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    finish(new ApiFailure(500, "internal", "storage failed"));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("storage failed");
+  });
+
   it("stays open when revoking fails, with the reason", async () => {
     renderApp(
       KEYS,

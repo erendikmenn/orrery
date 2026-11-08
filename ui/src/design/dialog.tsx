@@ -12,6 +12,8 @@ type DialogProps = {
    * Otherwise the browser returns focus to that control.
    */
   focusAfterClose?: RefObject<HTMLElement | null>;
+  /** What the dialog started is still running: it cannot be dismissed. */
+  busy?: boolean;
   children: ReactNode;
 };
 
@@ -19,7 +21,7 @@ type DialogProps = {
  * A modal dialog on the native element: the browser keeps focus inside it, answers Escape
  * and puts focus back when it closes. The caller mounts it to open and unmounts it to close.
  */
-export function Dialog({ title, onClose, focusAfterClose, children }: DialogProps) {
+export function Dialog({ title, onClose, focusAfterClose, busy = false, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -41,10 +43,22 @@ export function Dialog({ title, onClose, focusAfterClose, children }: DialogProp
     <dialog
       ref={ref}
       aria-labelledby={titleId}
+      onCancel={(event) => {
+        if (busy) {
+          event.preventDefault();
+        }
+      }}
       onClose={(event) => {
         // The close event is queued. Under StrictMode's second run of the effect above, it
         // arrives from a close() that a showModal() has already undone.
-        if (!event.currentTarget.open) {
+        const dialog = event.currentTarget;
+        if (dialog.open) {
+          return;
+        }
+        if (busy) {
+          // A browser lets a second Escape through whatever cancel says.
+          dialog.showModal();
+        } else {
           onClose();
         }
       }}
@@ -86,11 +100,13 @@ export function ConfirmDialog({
   children,
 }: ConfirmDialogProps) {
   return (
-    <Dialog title={title} onClose={onClose} focusAfterClose={focusAfterClose}>
+    <Dialog title={title} onClose={onClose} focusAfterClose={focusAfterClose} busy={busy}>
       <div className="flex flex-col gap-2">{children}</div>
       <FormFailure error={error} onRetry={onConfirm} />
       <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
+        <Button aria-disabled={busy} onClick={() => !busy && onClose()}>
+          Cancel
+        </Button>
         <Button strong aria-disabled={busy} onClick={() => !busy && onConfirm()}>
           {busy ? busyLabel : confirmLabel}
         </Button>
