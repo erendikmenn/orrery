@@ -2,7 +2,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
-import { ApiError } from "../../api/errors.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button } from "../../design/button.tsx";
@@ -108,11 +107,6 @@ export function FeedbackKeyDialog({
     onSuccess: (_, request) => {
       void queryClient.invalidateQueries({ queryKey: feedbackKeysKey(workspaceId) });
       onSaved(request.key, existing === null);
-    },
-    onError: (error) => {
-      if (error instanceof ApiError && error.status === 409) {
-        void queryClient.invalidateQueries({ queryKey: feedbackKeysKey(workspaceId) });
-      }
     },
   });
 
