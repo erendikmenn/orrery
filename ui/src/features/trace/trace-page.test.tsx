@@ -450,6 +450,45 @@ describe("a large trace", () => {
     expect(screen.getByText("at least 3 steps failed")).toBeTruthy();
   });
 
+  it("counts only real runs against the stored total, not placeholders", async () => {
+    const placeholder = skeleton({
+      name: null,
+      depth: 0,
+      placeholder: true,
+      status: "pending",
+      end_time: null,
+      latency_ms: null,
+    });
+    const real = Array.from({ length: 3 }, (_, i) => skeleton({ name: `s${i}`, status: "error" }));
+    renderApp(
+      TRACE,
+      baseRoutes(() => tree([placeholder, ...real], { run_count: 4 })),
+    );
+    await grid();
+    expect(await screen.findByText(/First 50,000 of 4 steps/)).toBeTruthy();
+    expect(screen.getByText("at least 3 steps failed")).toBeTruthy();
+  });
+
+  it("reads a whole trace with placeholders as whole", async () => {
+    const placeholder = skeleton({
+      name: null,
+      depth: 0,
+      placeholder: true,
+      status: "pending",
+      end_time: null,
+      latency_ms: null,
+    });
+    renderApp(
+      TRACE,
+      baseRoutes(() =>
+        tree([placeholder, skeleton({ name: "s", status: "error" })], { run_count: 1 }),
+      ),
+    );
+    await grid();
+    expect(screen.getByText("1 step failed")).toBeTruthy();
+    expect(screen.queryByText(/First 50,000/)).toBeNull();
+  });
+
   it("renders only the rows in view for a trace of thousands of steps", async () => {
     const runs = Array.from({ length: 5000 }, (_, index) =>
       skeleton({ name: `step-${index}`, depth: index === 0 ? 0 : 1 }),

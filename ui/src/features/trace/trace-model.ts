@@ -24,6 +24,8 @@ export type TraceModel = {
   traceId: string;
   rows: StepRow[];
   runCount: number;
+  /** The API stopped short: the stored runs outnumber the real ones returned. */
+  capped: boolean;
   totalTokens: number | null;
   totalCost: number | null;
   /** Where the time axis starts. */
@@ -75,6 +77,7 @@ export function prepareTrace(tree: TraceTree): TraceModel {
   let latestMs = -Infinity;
   let open = false;
   let failedCount = 0;
+  let realCount = 0;
   let firstError: string | null = null;
   let firstReal: string | null = null;
   let head: { id: string; name: string | null; projectId: string; depth: number } | null = null;
@@ -99,6 +102,7 @@ export function prepareTrace(tree: TraceTree): TraceModel {
     const startMs = timeMs(run.start_time);
     const endMs = run.end_time === null || run.end_time === undefined ? null : timeMs(run.end_time);
     if (!run.placeholder) {
+      realCount += 1;
       earliestMs = Math.min(earliestMs, startMs);
       latestMs = Math.max(latestMs, startMs, endMs ?? startMs);
       open ||= endMs === null;
@@ -144,6 +148,7 @@ export function prepareTrace(tree: TraceTree): TraceModel {
     traceId: tree.trace_id,
     rows,
     runCount: tree.run_count,
+    capped: tree.run_count > realCount,
     totalTokens: tree.total_tokens ?? null,
     totalCost: tree.total_cost ?? null,
     axisStartMs: Math.min(treeStartMs ?? earliestMs, earliestMs),

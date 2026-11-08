@@ -17,13 +17,13 @@ import { useTrace, useTraceProject } from "./use-trace.ts";
 const ROUTE = "/w/$workspaceId/traces/$traceId";
 const API_RUN_CAP = 50_000;
 
-export function failedWord(model: { failedCount: number; runCount: number; rows: unknown[] }) {
+export function failedWord(model: { failedCount: number; capped: boolean }) {
   if (model.failedCount === 0) {
     return undefined;
   }
   const count = model.failedCount.toLocaleString("en-US");
   const noun = model.failedCount === 1 ? "step" : "steps";
-  return `${model.runCount > model.rows.length ? "at least " : ""}${count} ${noun} failed`;
+  return `${model.capped ? "at least " : ""}${count} ${noun} failed`;
 }
 
 function BackLink({ trace, workspaceId }: { trace: LoadedTrace | undefined; workspaceId: string }) {
@@ -69,7 +69,7 @@ function Totals({ trace }: { trace: LoadedTrace }) {
 }
 
 function CappedNote({ trace }: { trace: LoadedTrace }) {
-  if (trace.runCount <= trace.rows.length) {
+  if (!trace.capped) {
     return null;
   }
   return (
