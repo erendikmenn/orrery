@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -15,8 +15,11 @@ import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { Fact } from "../datasets/fact.tsx";
 import { LiveNote } from "../datasets/live-note.tsx";
 import { DefinitionView } from "./definition-view.tsx";
+import { type Draft, draftFromEvaluator } from "./draft.ts";
+import { EvaluatorForm } from "./evaluator-form.tsx";
 import {
   type EvaluatorRule,
+  type EvaluatorWrite,
   evaluatorKey,
   evaluatorsKey,
   useCredentials,
@@ -228,19 +231,59 @@ function RevisionNav({
 export function EvaluatorPage() {
   const { workspaceId, evaluatorId } = useParams({ from: FROM });
   const search = useSearch({ from: FROM });
+  const navigate = useNavigate({ from: FROM });
+  const queryClient = useQueryClient();
   const evaluator = useEvaluator(workspaceId, evaluatorId);
   const credentials = useCredentials(workspaceId, {
     enabled: evaluator.data?.value.kind === "llm_judge",
   });
   const [now] = useState(() => Date.now());
+  const [editing, setEditing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
+  const returnFocus = useRef(false);
+
   const exact = evaluator.data;
   const latest = exact?.value.revision;
   const pinned = search.revision;
   const older =
     pinned !== undefined && latest !== undefined && pinned !== latest ? pinned : undefined;
   const revision = useEvaluatorRevision(workspaceId, evaluatorId, older);
+
+  const save = useMutation({
+    mutationFn: (body: EvaluatorWrite) =>
+      inWorkspace(workspaceId).put("/evaluators/{evaluator_id}", {
+        path: { evaluator_id: evaluatorId },
+        body,
+      }),
+    onSuccess: (saved) => {
+      void queryClient.invalidateQueries({ queryKey: evaluatorKey(workspaceId, evaluatorId) });
+      void queryClient.invalidateQueries({ queryKey: evaluatorsKey(workspaceId) });
+      returnFocus.current = true;
+      setEditing(false);
+      setNotice(`Saved as revision ${saved.revision}.`);
+      void navigate({ to: ".", search: {}, replace: true });
+    },
+  });
+
+  // Focus follows the control that went away, once the page has changed.
+  useEffect(() => {
+    if (editing) {
+      nameField.current?.focus();
+    } else if (returnFocus.current) {
+      returnFocus.current = false;
+      editButton.current?.focus();
+    }
+  }, [editing]);
+
+  const startEditing = () => {
+    setNotice(null);
+    save.reset();
+    setEditing(true);
+  };
 
   const definitionMissing =
     older !== undefined &&
@@ -249,6 +292,12 @@ export function EvaluatorPage() {
     revision.error.status === 404;
 
   const value = exact?.value;
+  const editable = value?.kind === "llm_judge" || value?.kind === "code";
+  const draft: Draft | null = useMemo(
+    () => (exact && editing && editable ? draftFromEvaluator(exact) : null),
+    [exact, editing, editable],
+  );
+
   return (
     <>
       <PageHeader title={value?.name ?? "Evaluator"}>
@@ -260,6 +309,7 @@ export function EvaluatorPage() {
           All evaluators
         </Link>
       </PageHeader>
+      <LiveNote className="px-5 pt-2 text-ink">{notice}</LiveNote>
       <LiveNote className="pt-2">
         {evaluator.isError && exact ? (
           <StaleNote error={evaluator.error} onRetry={() => void evaluator.refetch()} />
@@ -271,9 +321,29 @@ export function EvaluatorPage() {
         ) : (
           <StateView kind="loading" />
         )
+      ) : draft ? (
+        <EvaluatorForm
+          workspaceId={workspaceId}
+          initial={draft}
+          lockedKind
+          save={save}
+          saveLabel="Save"
+          savingLabel="Saving ..."
+          saveNote={`Saving writes revision ${value.revision + 1}. Earlier revisions stay readable.`}
+          nameRef={nameField}
+          onCancel={() => {
+            returnFocus.current = true;
+            setEditing(false);
+          }}
+        />
       ) : (
         <div className="flex max-w-3xl flex-col gap-5 px-5 py-4">
           <div className="-ml-2.5 flex flex-wrap items-center gap-2">
+            {older === undefined && editable ? (
+              <Button ref={editButton} strong onClick={startEditing}>
+                Edit
+              </Button>
+            ) : null}
             {older === undefined ? <Button onClick={() => setTesting(true)}>Test</Button> : null}
             <Button onClick={() => setDeleting(true)}>Delete</Button>
           </div>

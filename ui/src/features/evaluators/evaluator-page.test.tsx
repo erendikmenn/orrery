@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
+import type { components } from "../../api/schema.gen.ts";
 import { ApiFailure, type FakeRoutes, RawReply } from "../../test/fake-api.ts";
 import {
   EVALUATOR_ID,
@@ -16,6 +17,7 @@ import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
 const PAGE = `/w/${WORKSPACE_ID}/evaluators/${EVALUATOR_ID}`;
+type Write = components["schemas"]["EvaluatorWrite"];
 
 const routes = (extra: FakeRoutes = {}) =>
   ({
@@ -142,6 +144,109 @@ describe("an evaluator's page", () => {
     await queryClient.refetchQueries({ queryKey: [WORKSPACE_ID, "evaluator", EVALUATOR_ID] });
     expect(await screen.findByText(/may be out of date/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "correctness" })).toBeTruthy();
+  });
+});
+
+describe("editing an evaluator", () => {
+  it("offers the form with its stored values, without a Kind control", async () => {
+    renderApp(PAGE, routes());
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("correctness");
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("gpt-4o-mini");
+    expect(screen.queryByLabelText("Kind")).toBeNull();
+    expect(screen.getByText(/It cannot change/)).toBeTruthy();
+    expect(screen.getByText(/writes revision 4/)).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"));
+  });
+
+  it("saves as a new revision, puts the same kind, and returns to the definition", async () => {
+    let stored = judge();
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators/{evaluator_id}": () => stored,
+        "PUT /evaluators/{evaluator_id}": () => {
+          stored = judge({ revision: 4, name: "correctness v4" });
+          return stored;
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "correctness v4" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Saved as revision 4.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "correctness v4" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit" }));
+    const body = api.requestsTo("PUT /evaluators/{evaluator_id}")[0]?.body as Write;
+    expect(body.kind).toBe("llm_judge");
+    expect(body.config).toMatchObject({ model: "gpt-4o-mini", comment_field: "reason" });
+  });
+
+  it("reads the new revision after a save from a URL that named the old current one", async () => {
+    let stored = judge();
+    const { router } = renderApp(
+      `${PAGE}?revision=3`,
+      routes({
+        "GET /evaluators/{evaluator_id}": () => stored,
+        "PUT /evaluators/{evaluator_id}": () => {
+          stored = judge({ revision: 4 });
+          return stored;
+        },
+        "GET /evaluators/{evaluator_id}/revisions/{revision}": () => revision({ revision: 3 }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Saved as revision 4.");
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    await waitFor(() => expect(screen.queryByText(", read-only")).toBeNull());
+  });
+
+  it("keeps a stored schema's exact text through an edit it did not touch", async () => {
+    const text = JSON.stringify(judge()).replace(
+      '"correct":{"type":"boolean","description":"Whether it is correct"}',
+      '"correct":{"type":"number","maximum":1.10}',
+    );
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators/{evaluator_id}": () => new RawReply(text),
+        "PUT /evaluators/{evaluator_id}": () => judge({ revision: 4 }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.requestsTo("PUT /evaluators/{evaluator_id}")).toHaveLength(1));
+    expect(api.requestsTo("PUT /evaluators/{evaluator_id}")[0]?.rawBody).toContain(
+      '"maximum": 1.10',
+    );
+  });
+
+  it("marks a refused field on the edit form and stays open", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "PUT /evaluators/{evaluator_id}": () =>
+          new ApiFailure(400, "invalid_request", "must be 0 to 2", {
+            details: { field: "config.temperature" },
+          }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("must be 0 to 2");
+    expect(screen.getByLabelText("Temperature").getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("Cancel leaves the stored definition and hands focus back to Edit", async () => {
+    renderApp(PAGE, routes());
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit" })),
+    );
+    expect(screen.queryByRole("form")).toBeNull();
   });
 });
 

@@ -15,6 +15,7 @@ import { ExamplePage } from "./features/datasets/example-page.tsx";
 import { parseDatasetSearch, parseDatasetsSearch } from "./features/datasets/search.ts";
 import { EvaluatorPage } from "./features/evaluators/evaluator-page.tsx";
 import { EvaluatorsPage } from "./features/evaluators/evaluators-page.tsx";
+import { NewEvaluatorPage } from "./features/evaluators/new-evaluator-page.tsx";
 import { parseEvaluatorSearch } from "./features/evaluators/search.ts";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
@@ -119,6 +120,12 @@ const evaluatorsRoute = createRoute({
   component: EvaluatorsPage,
 });
 
+const newEvaluatorRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "evaluators/new",
+  component: NewEvaluatorPage,
+});
+
 const evaluatorRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "evaluators/$evaluatorId",
@@ -159,7 +166,7 @@ const routeTree = rootRoute.addChildren([
     datasetRoute,
     exampleRoute,
     evaluatorsRoute,
-    notBuilt(workspaceRoute, "evaluators/new", "New evaluator"),
+    newEvaluatorRoute,
     evaluatorRoute,
     notBuilt(workspaceRoute, "rules", "Rules"),
     notBuilt(workspaceRoute, "rules/$ruleId", "Rule"),

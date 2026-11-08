@@ -17,6 +17,7 @@ import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
 
 const PAGE = `/w/${WORKSPACE_ID}/evaluators/${EVALUATOR_ID}`;
+const NEW_PAGE = `/w/${WORKSPACE_ID}/evaluators/new`;
 const POST_TEST = "POST /evaluators/test";
 type TestBody = components["schemas"]["EvaluatorTest"];
 
@@ -310,5 +311,41 @@ describe("the test action", () => {
     const dialog = await openTest();
     expect(await within(dialog).findByText(/Something went wrong in orrery/)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("from the form, tests the definition as typed and stores nothing", async () => {
+    const { api } = renderApp(
+      NEW_PAGE,
+      routes({ [POST_TEST]: () => done(), "POST /evaluators": () => judge() }),
+    );
+    await screen.findByRole("form", { name: "Create evaluator" });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "draft" } });
+    fireEvent.change(screen.getByLabelText("Content of message 1"), { target: { value: "typed" } });
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test this definition" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Test evaluator" });
+    await pick(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Run test/ }));
+    await within(dialog).findByText("good reasoning");
+
+    expect(api.requestsTo("POST /evaluators")).toHaveLength(0);
+    const body = api.requestsTo(POST_TEST)[0]?.body as TestBody;
+    expect(body.evaluator_id).toBeUndefined();
+    expect(body.evaluator).toMatchObject({
+      name: "draft",
+      kind: "llm_judge",
+      config: { model: "m", messages: [{ role: "user", content: "typed" }] },
+    });
+    expect(body.wait_seconds).toBe(30);
+  });
+
+  it("does not open the test on text the server would never be asked to read", async () => {
+    renderApp(NEW_PAGE, routes());
+    await screen.findByRole("form", { name: "Create evaluator" });
+    fireEvent.change(screen.getByLabelText("Output schema"), { target: { value: "{nope" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test this definition" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Test evaluator" })).toBeNull();
   });
 });
