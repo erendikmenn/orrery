@@ -398,6 +398,40 @@ describe("revoking a key", () => {
     expect(screen.queryByRole("table", { name: "API keys" })).toBeNull();
   });
 
+  it("hands focus back to the Revoke button on a Cancel after an earlier revoke", async () => {
+    let revoked = false;
+    const other = apiKey({
+      id: "00000000-0000-4000-8000-000000000102",
+      name: "other",
+      prefix: "orr_bbbbbbbbbbbb",
+    });
+    renderApp(
+      KEYS,
+      routes({
+        "GET /api-keys": () => ({
+          items: [apiKey(revoked ? { revoked_at: "2026-11-07T12:00:00.000000Z" } : {}), other],
+        }),
+        "DELETE /api-keys/{api_key_id}": () => {
+          revoked = true;
+          return undefined;
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke ci" }));
+    const first = await screen.findByRole("dialog", { name: "Revoke this key?" });
+    fireEvent.click(within(first).getByRole("button", { name: "Revoke key" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const opener = await screen.findByRole("button", { name: "Revoke other" });
+    opener.focus();
+    fireEvent.click(opener);
+    const second = await screen.findByRole("dialog", { name: "Revoke this key?" });
+    fireEvent.click(within(second).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  });
+
   it("stays open when revoking fails, with the reason", async () => {
     renderApp(
       KEYS,

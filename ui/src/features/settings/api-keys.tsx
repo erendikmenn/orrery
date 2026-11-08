@@ -335,6 +335,7 @@ export function ApiKeysPage() {
   const now = keys.dataUpdatedAt;
   const askRevoke = (item: ApiKey) => {
     revoke.reset();
+    afterRevoke.current = null;
     setRevoking(item);
   };
 
