@@ -288,6 +288,41 @@ async fn a_tombstone_rewrite_inside_the_delay_still_scrubs_the_key_later() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn only_one_scrub_pass_runs_at_a_time() {
+    let s = stack().await;
+    let at = Timestamp::now().saturating_add_micros(-1_000_000);
+    s.send(vec![span(
+        trace_id(),
+        span_id(),
+        None,
+        "x",
+        at,
+        Some(at),
+        attributes(&[("user.email", json!(CANARY))]),
+    )])
+    .await;
+    s.archive.shutdown().await;
+    s.age_archive(10).await;
+    let delay = Duration::from_secs(7 * 86400);
+
+    // Another process holds the pass: this one does nothing.
+    let held =
+        orrery_meta::LeaderLock::try_acquire(s.pg.meta.pool(), orrery_meta::ARCHIVE_SCRUB_LOCK)
+            .await
+            .unwrap()
+            .expect("the lock is free");
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    assert_eq!(report, orrery_server::scrub::ScrubReport::default());
+    assert!(in_bytes(&s.records().await[0].body, CANARY));
+
+    held.release().await;
+    let report = scrub_archive(&s.pg.meta, &s.blob, delay).await.unwrap();
+    assert_eq!(report.rewritten, 1, "{report:?}");
+    s.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn a_bad_segment_is_retried_and_stops_no_other_workspace() {
     let s = stack().await;
     let at = Timestamp::now().saturating_add_micros(-1_000_000);

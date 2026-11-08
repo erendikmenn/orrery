@@ -22,6 +22,11 @@ pub const RULE_SCHEDULER_LOCK: i64 = 0x6f72_7265_7279_5f72;
 /// keeps between its runs: the bytes of `orrery_c`.
 pub const JOB_COMPACTOR_LOCK: i64 = 0x6f72_7265_7279_5f63;
 
+/// The advisory lock key of the archive scrub, which each pass holds so
+/// that two passes cannot rewrite a segment from different tombstone sets:
+/// the bytes of `orrery_s`.
+pub const ARCHIVE_SCRUB_LOCK: i64 = 0x6f72_7265_7279_5f73;
+
 /// A held leadership lock and the connection that holds it.
 #[derive(Debug)]
 pub struct LeaderLock {

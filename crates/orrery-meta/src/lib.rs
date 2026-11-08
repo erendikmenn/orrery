@@ -89,7 +89,7 @@ pub use feedback_configs::{
     MAX_FEEDBACK_CONFIGS_PAGE, StoredFeedbackConfig,
 };
 pub use feedback_locks::lock_feedback_with;
-pub use leader::{JOB_COMPACTOR_LOCK, LeaderLock, RULE_SCHEDULER_LOCK};
+pub use leader::{ARCHIVE_SCRUB_LOCK, JOB_COMPACTOR_LOCK, LeaderLock, RULE_SCHEDULER_LOCK};
 pub use model_prices::{
     MAX_WORKSPACE_PRICES, ModelPrices, NewModelPrice, PriceTableVersion, WORKSPACE_PRICE_LIMIT,
 };

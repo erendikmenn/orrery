@@ -13,13 +13,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use orrery_blob::{ArchiveRecord, BlobStore, TombstoneKind};
 use orrery_core::ids::{WorkspaceId, WorkspaceScope};
 use orrery_core::metrics::metrics;
 use orrery_core::time::Timestamp;
 use orrery_ingest::body::BodyLimits;
 use orrery_ingest::{Scrubbed, Scrubber, Tombstoned};
-use orrery_meta::MetaStore;
+use orrery_meta::{ARCHIVE_SCRUB_LOCK, LeaderLock, MetaStore};
 
 /// The microseconds of an hour.
 const HOUR_MICROS: i64 = 3_600_000_000;
@@ -207,6 +208,15 @@ pub async fn scrub_archive(
     let micros = i64::try_from(after.as_micros()).unwrap_or(i64::MAX);
     let cutoff = Timestamp::now().saturating_add_micros(-micros);
     let mut report = ScrubReport::default();
+    // One pass at a time: a pass reads the tombstones once, so a second one
+    // with an older set could put back bytes the first removed.
+    let Some(lock) = LeaderLock::try_acquire(meta.pool(), ARCHIVE_SCRUB_LOCK)
+        .await
+        .context("cannot take the archive scrub lock")?
+    else {
+        tracing::info!("another process is running the archive scrub");
+        return Ok(report);
+    };
     for workspace in blob.list_archive_workspaces().await? {
         if let Err(err) = scrub_one(meta, blob, &scrubber, workspace, cutoff, &mut report).await {
             report.workspaces_failed += 1;
@@ -214,6 +224,7 @@ pub async fn scrub_archive(
             tracing::warn!(error = %err, %workspace, "the archive scrub of a workspace failed");
         }
     }
+    lock.release().await;
     Ok(report)
 }
 
