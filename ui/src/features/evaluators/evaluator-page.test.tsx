@@ -280,6 +280,33 @@ describe("reading earlier revisions", () => {
     );
   });
 
+  it("names the revision it reads with that revision's own name, keys and number", async () => {
+    let answer: (reply: ReturnType<typeof revision>) => void = () => {};
+    renderApp(
+      `${PAGE}?revision=1`,
+      routes({
+        "GET /evaluators/{evaluator_id}": () =>
+          judge({ name: "new-name", feedback_keys: ["new_key"], description: "the current words" }),
+        "GET /evaluators/{evaluator_id}/revisions/{revision}": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    // Until the revision is here, nothing of the current one is passed off as it.
+    await screen.findByRole("heading", { name: "new-name" });
+    expect(screen.queryByText("new_key")).toBeNull();
+
+    answer(revision({ name: "old-name", feedback_keys: ["old_key"] }));
+    expect(await screen.findByRole("heading", { name: "old-name" })).toBeTruthy();
+    expect(screen.getByText("old_key")).toBeTruthy();
+    expect(screen.queryByText("new_key")).toBeNull();
+    expect(screen.queryByText("the current words")).toBeNull();
+    expect(screen.getByText("Revision", { selector: "dt" }).parentElement?.textContent).toBe(
+      "Revision1",
+    );
+  });
+
   it("treats the current number as the current definition, with no extra read", async () => {
     const { api } = renderApp(
       `${PAGE}?revision=3`,

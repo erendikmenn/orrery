@@ -292,6 +292,9 @@ export function EvaluatorPage() {
     revision.error.status === 404;
 
   const value = exact?.value;
+  // The revision being read has its own name and keys; the current ones are not its.
+  const read = older === undefined ? value : revision.data?.value;
+  const readAt = older === undefined ? value?.updated_at : revision.data?.value.created_at;
   const editable = value?.kind === "llm_judge" || value?.kind === "code";
   const draft: Draft | null = useMemo(
     () => (exact && editing && editable ? draftFromEvaluator(exact) : null),
@@ -300,7 +303,7 @@ export function EvaluatorPage() {
 
   return (
     <>
-      <PageHeader title={value?.name ?? "Evaluator"}>
+      <PageHeader title={read?.name ?? value?.name ?? "Evaluator"}>
         <Link
           to="/w/$workspaceId/evaluators"
           params={{ workspaceId }}
@@ -352,16 +355,22 @@ export function EvaluatorPage() {
               <MonoValue>{value.kind}</MonoValue>
             </Fact>
             <Fact label="Revision">
-              <MonoValue>{value.revision}</MonoValue>
+              <MonoValue>{older ?? value.revision}</MonoValue>
             </Fact>
-            <Fact label="Feedback keys">
-              <MonoValue>{value.feedback_keys?.join(", ") || MISSING}</MonoValue>
-            </Fact>
-            <Fact label="Updated">
-              <TimeAgo value={value.updated_at} now={now} />
-            </Fact>
+            {read ? (
+              <Fact label="Feedback keys">
+                <MonoValue>{read.feedback_keys?.join(", ") || MISSING}</MonoValue>
+              </Fact>
+            ) : null}
+            {readAt ? (
+              <Fact label="Updated">
+                <TimeAgo value={readAt} now={now} />
+              </Fact>
+            ) : null}
           </dl>
-          {value.description ? <p className="wrap-anywhere">{value.description}</p> : null}
+          {older === undefined && value.description ? (
+            <p className="wrap-anywhere">{value.description}</p>
+          ) : null}
           <RevisionNav
             workspaceId={workspaceId}
             evaluatorId={evaluatorId}
