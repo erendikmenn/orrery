@@ -120,6 +120,25 @@ describe("the example page", () => {
     ).toBe(false);
   });
 
+  it("keeps the split filter of the list it was opened from", async () => {
+    const { router } = renderApp(
+      `${EXAMPLE}?version=1&split=hard`,
+      routes(() => stored(), {
+        "GET /datasets/{dataset_id}": () => dataset(),
+        "GET /datasets/{dataset_id}/examples": () => page([example()], 1),
+      }),
+    );
+
+    const latest = await screen.findByRole("link", { name: "Read the latest version" });
+    expect(latest.getAttribute("href")).toContain("split=");
+    fireEvent.click(screen.getByRole("link", { name: "Back to the dataset" }));
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/datasets/${DATASET_ID}`),
+    );
+    expect(router.state.location.search).toEqual({ version: 1, split: ["hard"] });
+  });
+
   it("links to the run it came from, once it knows the run's trace", async () => {
     const source = run();
     renderApp(
@@ -401,9 +420,9 @@ describe("editing", () => {
 });
 
 describe("deleting", () => {
-  it("asks first, says what stays, then returns to the dataset", async () => {
+  it("asks first, says what stays, then returns to the dataset and its filter", async () => {
     const { api, router } = renderApp(
-      EXAMPLE,
+      `${EXAMPLE}?split=hard`,
       routes(() => stored(), {
         "DELETE /datasets/{dataset_id}/examples/{example_id}": () => undefined,
         "GET /datasets/{dataset_id}": () => dataset(),
@@ -420,5 +439,6 @@ describe("deleting", () => {
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(`/w/${WORKSPACE_ID}/datasets/${DATASET_ID}`),
     );
+    expect(router.state.location.search).toEqual({ split: ["hard"] });
   });
 });

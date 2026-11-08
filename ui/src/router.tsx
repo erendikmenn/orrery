@@ -12,7 +12,7 @@ import {
 import { DatasetPage } from "./features/datasets/dataset-page.tsx";
 import { DatasetsPage } from "./features/datasets/datasets-page.tsx";
 import { ExamplePage } from "./features/datasets/example-page.tsx";
-import { parseDatasetSearch, parseDatasetsSearch, parsePin } from "./features/datasets/search.ts";
+import { parseDatasetSearch, parseDatasetsSearch } from "./features/datasets/search.ts";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
@@ -106,7 +106,7 @@ const datasetRoute = createRoute({
 const exampleRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "datasets/$datasetId/examples/$exampleId",
-  validateSearch: parsePin,
+  validateSearch: parseDatasetSearch,
   component: ExamplePage,
 });
 

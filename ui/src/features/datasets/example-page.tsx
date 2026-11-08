@@ -18,7 +18,7 @@ import { MonoValue, TimeAgo } from "../../design/values.tsx";
 import { Fact } from "./fact.tsx";
 import { formText, jsonErrors, seedText } from "./json-input.ts";
 import { type ExampleView, afterDatasetWrite, useExample } from "./queries.ts";
-import { type VersionPin, isPinned, parsePin } from "./search.ts";
+import { type VersionPin, isPinned, parseDatasetSearch, pinOf } from "./search.ts";
 
 const FROM = "/w/$workspaceId/datasets/$datasetId/examples/$exampleId";
 
@@ -290,7 +290,9 @@ function DeleteExampleDialog({
 export function ExamplePage() {
   const { workspaceId, datasetId, exampleId } = useParams({ from: FROM });
   // Read again: the router leaves in place what its validator dropped.
-  const pin = parsePin(useSearch({ from: FROM }));
+  const search = parseDatasetSearch(useSearch({ from: FROM }));
+  const pin = pinOf(search);
+  const split = search.split;
   const navigate = useNavigate();
   const view = useExample(workspaceId, datasetId, exampleId, pin);
   const [now] = useState(() => Date.now());
@@ -303,7 +305,7 @@ export function ExamplePage() {
     <Link
       to="/w/$workspaceId/datasets/$datasetId"
       params={{ workspaceId, datasetId }}
-      search={pin}
+      search={{ ...pin, split }}
       className={`${STANDALONE_LINK} ml-auto`}
     >
       Back to the dataset
@@ -314,7 +316,7 @@ export function ExamplePage() {
     <Link
       to="/w/$workspaceId/datasets/$datasetId/examples/$exampleId"
       params={{ workspaceId, datasetId, exampleId }}
-      search={{}}
+      search={{ split }}
       className={STANDALONE_LINK}
     >
       Read the latest version
@@ -433,6 +435,7 @@ export function ExamplePage() {
             void navigate({
               to: "/w/$workspaceId/datasets/$datasetId",
               params: { workspaceId, datasetId },
+              search: { split },
             })
           }
         />

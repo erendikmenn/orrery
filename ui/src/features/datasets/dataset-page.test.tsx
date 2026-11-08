@@ -366,6 +366,19 @@ describe("the examples table", () => {
     expect(link.getAttribute("href")).toBe(`${DATASET}/examples/${row.id}?version=2`);
   });
 
+  it("carries the split filter into the link of a row", async () => {
+    const { router } = renderApp(
+      `${DATASET}?split=hard`,
+      routes(() => page([example()], 3)),
+    );
+
+    const link = await screen.findByRole("link", { name: /question/ });
+    fireEvent.click(link);
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ split: ["hard"] }));
+    expect(router.state.location.pathname).toContain("/examples/");
+  });
+
   it("shows a payload's numbers exactly as stored", async () => {
     renderApp(
       DATASET,

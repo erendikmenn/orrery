@@ -36,7 +36,7 @@ const cut = (text: string): string =>
 function columnsFor(
   workspaceId: string,
   datasetId: string,
-  pin: VersionPin,
+  rowSearch: DatasetSearch,
   now: number,
 ): DataColumn<ExampleView>[] {
   return [
@@ -48,7 +48,7 @@ function columnsFor(
         <Link
           to="/w/$workspaceId/datasets/$datasetId/examples/$exampleId"
           params={{ workspaceId, datasetId, exampleId: row.example.id }}
-          search={pin}
+          search={rowSearch}
           className={`${ROW_LINK} font-mono text-label font-normal`}
         >
           {cut(row.inputs)}
@@ -194,11 +194,10 @@ export function DatasetPage() {
   const [now] = useState(() => Date.now());
 
   const pin = useMemo(() => pinOf(search), [search]);
-  const pinKey = JSON.stringify(pin);
+  const rowSearch = useMemo(() => ({ ...pin, split: search.split }), [pin, search.split]);
   const columns = useMemo(
-    () => columnsFor(workspaceId, datasetId, pin, now),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- pinKey is the pin, by value
-    [workspaceId, datasetId, pinKey, now],
+    () => columnsFor(workspaceId, datasetId, rowSearch, now),
+    [workspaceId, datasetId, rowSearch, now],
   );
 
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
