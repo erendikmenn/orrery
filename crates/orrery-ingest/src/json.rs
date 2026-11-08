@@ -335,4 +335,19 @@ mod tests {
             r#"["\u12\uFFFD\uZZZZ\uFFFD"]"#
         );
     }
+
+    #[test]
+    fn recorded_main_parts_take_the_number_rules_of_their_version() {
+        let object = || {
+            let parsed = parse(br#"{"a":1E003}"#).unwrap();
+            parsed.as_object().unwrap().clone()
+        };
+        let text = |rules| {
+            canonical(&Value::Object(
+                with_mapping_rules(rules, || recorded_object(object())).unwrap(),
+            ))
+        };
+        assert_eq!(text(1), r#"{"a":1000.0}"#);
+        assert_eq!(text(crate::otlp::MAPPING_RULES), r#"{"a":1E003}"#);
+    }
 }
