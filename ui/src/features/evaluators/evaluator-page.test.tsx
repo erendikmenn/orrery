@@ -332,6 +332,25 @@ describe("reading earlier revisions", () => {
     await waitFor(() => expect(router.state.location.search).toMatchObject({ revision: 1 }));
   });
 
+  it("forgets a refused number when the page moves to another revision by link", async () => {
+    renderApp(
+      `${PAGE}?revision=2`,
+      routes({
+        "GET /evaluators/{evaluator_id}/revisions/{revision}": ({ path }) =>
+          revision({ revision: Number(path.split("/").at(-1)) }),
+      }),
+    );
+    const field = (await screen.findByLabelText("Revision")) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read" }));
+    await screen.findByText("Enter a number from 1 to 3.");
+
+    fireEvent.click(screen.getByRole("link", { name: "Older" }));
+
+    await waitFor(() => expect(field.value).toBe("1"));
+    expect(screen.queryByText("Enter a number from 1 to 3.")).toBeNull();
+  });
+
   it("says an unknown revision is not found, and offers the current one", async () => {
     renderApp(
       `${PAGE}?revision=2`,

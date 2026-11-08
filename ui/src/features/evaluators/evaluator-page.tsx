@@ -174,6 +174,7 @@ function RevisionNav({
   if (shownFor !== reading) {
     setShownFor(reading);
     setText(String(reading));
+    setRefused(false);
   }
   const link = (revision: number) => ({
     to: "/w/$workspaceId/evaluators/$evaluatorId" as const,
