@@ -251,8 +251,9 @@ function More({
   const owner = { workspaceId, traceId, runId: run.id };
   const extra = run.payloads.extra;
   return (
-    <details>
-      <summary className="flex min-h-11 cursor-pointer items-center font-medium text-muted hover:text-ink">
+    <details className="group">
+      {/* `flex` removes the native marker, so the mark of a fold line stands in for it. */}
+      <summary className="flex min-h-11 cursor-pointer items-center font-medium text-muted before:mr-1 before:content-['▸'] group-open:before:content-['▾'] hover:text-ink">
         More
       </summary>
       <div className="flex flex-col gap-4 pt-2">

@@ -474,6 +474,18 @@ describe("More", () => {
     return aside;
   };
 
+  it("marks More as a disclosure, open or closed", async () => {
+    renderApp(
+      TRACE,
+      routes(() => detail()),
+    );
+    const aside = await panel();
+    const more = await within(aside).findByText("More");
+    expect(more.closest("details")?.className).toContain("group");
+    expect(more.className).toContain("before:content-['▸']");
+    expect(more.className).toContain("group-open:before:content-['▾']");
+  });
+
   it("holds tags, metadata from extra, usage, ids and first token time", async () => {
     renderApp(
       TRACE,
