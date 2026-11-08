@@ -520,4 +520,20 @@ mod tests {
         assert!(kept.chars().all(|c| c == 'é'));
         assert_eq!(cut("a\0b"), "a\u{fffd}b");
     }
+
+    #[test]
+    fn errors_past_the_limit_end_on_the_last_whole_character() {
+        // One byte, then two-byte characters: the limit falls inside one.
+        let long = format!("a{}", "é".repeat(MAX_ERROR_LEN));
+        let (kept, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = kept.send(cut(&long));
+        });
+        let kept = received
+            .recv_timeout(Duration::from_secs(30))
+            .expect("cutting an error ends");
+        assert_eq!(kept.len(), MAX_ERROR_LEN - 1);
+        assert!(kept.starts_with('a'));
+        assert!(kept.chars().skip(1).all(|c| c == 'é'));
+    }
 }
