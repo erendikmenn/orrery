@@ -559,11 +559,6 @@ async fn horizon(db: &TestDatabase, pool: u32) {
         );
     }
 
-    let group: String = scopes[0].workspace_id().to_string();
-    let (groups_plan, jobs_plan) = q.explain_lease(&[kind().as_str().to_owned()], &group).await;
-    println!("\nLease groups plan:\n\n```\n{groups_plan}\n```\n");
-    println!("Lease jobs plan:\n\n```\n{jobs_plan}\n```\n");
-
     // G2: leases on top of the seeded table.
     let fresh = |round: &'static str| {
         let q = q.clone();
@@ -579,9 +574,16 @@ async fn horizon(db: &TestDatabase, pool: u32) {
         call: false,
         stop_after_empty: 3,
     };
+    fresh("leases").await;
+    // The plans the lease run starts with: its jobs queued, the statistics
+    // as the seeding's vacuum left them (20,000 inserts do not reach the
+    // autoanalyze threshold of a table this size).
+    let group: String = scopes[0].workspace_id().to_string();
+    let (groups_plan, jobs_plan) = q.explain_lease(&[kind().as_str().to_owned()], &group).await;
+    println!("\nLease groups plan, 20,000 jobs queued:\n\n```\n{groups_plan}\n```\n");
+    println!("Lease jobs plan, 20,000 jobs queued:\n\n```\n{jobs_plan}\n```\n");
     println!("| Run | Seconds | Jobs/s | Lease p50 ms | Lease p99 ms | Compacted | Drain rows/s |");
     println!("| --- | --- | --- | --- | --- | --- | --- |");
-    fresh("leases").await;
     let workers = queue(db, pool).await;
     let (mut stats, elapsed) = run(&workers, 32, behaviour, Duration::from_secs(600)).await;
     println!(

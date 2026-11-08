@@ -1090,14 +1090,16 @@ ORRERY_BENCH_SCENARIOS=1,6 ORRERY_BENCH_HORIZON_JOBS=1000000 \
 
 It seeds terminal jobs finished 31 days ago over 16 workspaces through the
 receipt trigger, and compacted receipts of one rule, then vacuums and reports
-table sizes, the lease plans, a 32-worker lease run of 20,000 fresh jobs, the
+table sizes, the lease plans with the fresh jobs of the next run queued, a
+32-worker lease run of those 20,000 jobs, the
 compactor's drain for 60 s under a 32-worker lease load (its own pool of 4) and
 alone, and `rule_stats` over the receipts. The gates are defined at 30M rows;
 **these runs are at 1M and decide no gate.**
 
 **Environment.** The AWS dev server (Linux arm64, 16 vCPU), shared with
 mutation, fuzz and real-LLM runs: one-minute load average 6.6 to 16.5 during
-the runs. Postgres 18.6 (`postgres:18-alpine`, compose defaults), Rust 1.94.0,
+the runs (11.9 at the start of 1M run 3 and 5.7 at its end, 3.8 before the
+empty run 3). Postgres 18.6 (`postgres:18-alpine`, compose defaults), Rust 1.94.0,
 `bench` profile. Scenario 1 on this host gave 461 to 1,087 jobs/s with 8
 workers and 638 to 1,294 with 32 across two runs, against 730 to 1,350 and 950
 to 1,830 on the machine of 2026-10-29.
@@ -1105,24 +1107,33 @@ to 1,830 on the machine of 2026-10-29.
 | Seeded jobs / receipts | 32-worker leases: jobs/s, p50, p99 ms | Drain under load: rows/s (leases jobs/s, p99 ms) | Drain alone: rows/s | `rule_stats` p50 / p95 ms |
 | --- | --- | --- | --- | --- |
 | 0 / 0 | 712, 26.3, 44.8 | nothing to drain (1,400, 15.2) | nothing to drain | 0.5 / 1.2 |
+| 0 / 0, run 3 (2026-11-08) | 693, 28.2, 45.0 | nothing to drain (1,338, 17.8) | nothing to drain | 0.5 / 1.1 |
 | 1M / 1M, run 1 | 96, 53.5, 935.6 | 236 (288, 957.1) | 326 | 217.5 / 219.5 |
 | 1M / 1M, run 2 | 99, 51.7, 931.4 | 338 (453, 881.2) | 484 | 215.9 / 217.9 |
+| 1M / 1M, run 3 (2026-11-08) | 120, 50.1, 784.8 | 337 (819, 559.5) | 475 | 216.1 / 218.6 |
 
 Sizes after `VACUUM ANALYZE`: `jobs` 867 MiB for 1M rows (about 909 bytes a
 row with its indexes), `job_receipts` 492 MiB for 2M (258 bytes a receipt,
-259 after the drain). Both runs gave the same plans: the lease reads use only
-the partial indexes on queued jobs (`jobs_run_after_idx`), so terminal rows do
-not enter them, and `rule_stats` reads both branches by index-only scans
+259 after the drain). All three 1M runs gave the same plans: the lease reads
+use only the partial indexes on queued jobs (`jobs_run_after_idx`), so terminal
+rows do not enter them, and `rule_stats` reads both branches by index-only scans
 (`jobs_rule_status_idx`, `job_receipts_rule_stats_idx`).
 
 What this shows, without deciding a gate:
 
-- **G2 (leases).** The first lease run after seeding was 7 times slower than
-  the empty baseline, p99 about 20 times, in both runs; the run that followed
-  (under the drain) reached 288 and 453 jobs/s. The plan of that first run
-  filters all queued jobs by fairness group through `jobs_run_after_idx`
-  instead of reading `jobs_lease_idx` (the plan taken just before it). That the cause is statistics taken
-  while no job was queued is inferred, not measured.
+- **G2 (leases).** The first lease run after seeding was about 6 to 7 times
+  slower than the empty baseline, p99 17 to 21 times, in all three runs; the run that
+  followed (under the drain) reached 288 to 819 jobs/s. Runs 1 and 2 took the
+  lease plans before the lease run's jobs were queued, so the empty baseline
+  recorded sequential scans of an empty table and the 1M runs a plan that
+  decides nothing about their leases. Run 3 took them with the lease run's
+  20,000 jobs queued (at 1M those inserts stay below the autoanalyze threshold,
+  so the statistics are still the seeding's), the plans the run starts with: at 1M
+  and on the empty table alike, both lease reads filter the queued jobs through
+  `jobs_run_after_idx`, and no recorded plan reads `jobs_lease_idx`. So the
+  slower first run at 1M is not a change of plan shape; its cause is not
+  known. Earlier text here named statistics taken while no job was queued
+  and a plan through `jobs_lease_idx` before the run; neither was recorded.
 - **G3 (drain).** One job per transaction drains 236 to 338 rows/s under
   lease load and 326 to 484 alone, below twice the lease rate measured beside
   it. Read literally, G3 fails on this host; the set-based pass of ADR 0033
