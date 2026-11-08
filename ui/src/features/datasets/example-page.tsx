@@ -4,7 +4,7 @@ import { type FormEvent, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError, describeError } from "../../api/errors.ts";
-import { exactJson } from "../../api/json-text.ts";
+import { exactJson, prettyJson } from "../../api/json-text.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { Button, STANDALONE_LINK } from "../../design/button.tsx";
@@ -133,7 +133,8 @@ function EditExampleDialog({
   const queryClient = useQueryClient();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const seed = {
-    inputs: seedText(view.inputs),
+    // Required, so an empty object shows as one: an empty field is a mistake here.
+    inputs: prettyJson(view.inputs),
     outputs: seedText(view.outputs),
     metadata: seedText(view.metadata),
   };

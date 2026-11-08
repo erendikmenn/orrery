@@ -313,6 +313,27 @@ describe("editing", () => {
     expect(api.requestsTo("PATCH /datasets/{dataset_id}/examples/{example_id}")).toHaveLength(0);
   });
 
+  it("edits the outputs of an example whose inputs are empty", async () => {
+    const { api } = renderApp(
+      EXAMPLE,
+      routes(() => stored({ inputs: {} }), {
+        "PATCH /datasets/{dataset_id}/examples/{example_id}": () => updated(),
+      }),
+    );
+    const dialog = await open();
+
+    expect((within(dialog).getByLabelText("Inputs") as HTMLTextAreaElement).value).toBe("{}");
+    fireEvent.change(within(dialog).getByLabelText("Outputs"), { target: { value: '{"n":2}' } });
+    submit(dialog);
+
+    await waitFor(() =>
+      expect(api.requestsTo("PATCH /datasets/{dataset_id}/examples/{example_id}")).toHaveLength(1),
+    );
+    expect(api.requestsTo("PATCH /datasets/{dataset_id}/examples/{example_id}")[0]?.rawBody).toBe(
+      '{"outputs":{"n":2}}',
+    );
+  });
+
   it("requires inputs", async () => {
     renderApp(
       EXAMPLE,
