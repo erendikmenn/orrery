@@ -408,7 +408,9 @@ worker pass removes the trace from `run_events`, `runs`, `run_attachments` and
 attachment blobs, and repeats once an hour later. Within 15 minutes of the
 answer while ClickHouse is healthy the rows are gone (measured: a 1,000-trace
 mutation on 2,000,000 rows and 14 parts took 3 s; the first pass waits a 2 minute
-settle). Also removed: its annotation queue items, the judge traces of its
+settle). A delete with more runs than one ClickHouse parameter can hold is read
+and removed in lists of 2,000 run ids, one mutation per list; that has not been
+measured at scale. Also removed: its annotation queue items, the judge traces of its
 feedback (a `source_run_id` that is the trace of an orrery job; a source run a
 client set is left alone), and the traces of jobs that named it.
 Queued jobs naming it are cancelled. Dataset examples made from it are
@@ -1550,7 +1552,7 @@ defines the transaction boundary; no atomic Postgres/ClickHouse commit is assume
 | 22 Trace → job read | A leased job's read of a fenced trace or of a run of one answers 404. |
 | 23 Trace → AQ item | A deletion's pass removes the trace's annotation queue items. |
 | 24 Trace → queued or leased job | Queued jobs naming the trace are cancelled by its pass; a leased job's writes are refused by the fence. |
-| 25 Trace → judge trace | The judge traces its feedback names through `source_run_id`, and the job traces of jobs that named it, are deleted with it. |
+| 25 Trace → judge trace | The judge traces its feedback names through `source_run_id` when they are the trace of an orrery job, and the job traces of jobs that named it, are deleted with it. A source run a client set is not. |
 | 26 Trace → example | Dataset examples made from the trace are retained; `source_run_id` stays as a bare id. |
 
 A database deadlock or serialization conflict is retryable service unavailability
