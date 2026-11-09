@@ -1028,9 +1028,11 @@ it keeps up.
 
 The form takes target, evaluator, sampling rate, grace period, enabled, and a filter.
 It reuses the Traces filter panel without full-text search, which rules do not allow.
-A null filter means root runs only, and the form says so. It also explains that a rule
-sees runs received from now on, and that Backfill reaches past ones (at most 400 days,
-not ending in the future).
+A null filter means root runs only, and the form says so. It also explains that a
+project or dataset rule sees runs received from now on (an experiment rule sees every
+run of its experiment, past and future), and that Backfill reaches past ones (at most
+400 days, not ending in the future). A sampling rate or grace period left empty is
+refused rather than sent as the contract's default.
 
 The detail page shows jobs by status, `watermark_lag_ms`, the last tick, and the
 backfill's progress. `last_error` stays after later scans succeed, so it reads in
