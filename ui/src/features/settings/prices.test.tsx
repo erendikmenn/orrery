@@ -75,6 +75,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Slow enough that the page in flight is drawn, as it is over a real network. */
+const slowFailure = () =>
+  new Promise<ApiFailure>((resolve) =>
+    setTimeout(() => resolve(new ApiFailure(500, "internal", "broke")), 20),
+  );
+
 describe("formatPerMillion", () => {
   it("writes the exact price without an exponent and never draws null as 0", () => {
     expect(formatPerMillion(0.0000001)).toBe("$0.0000001");
@@ -156,7 +162,7 @@ describe("the list of prices", () => {
             return { items: [price({ model_pattern: "first" })], next_cursor: "c2" };
           }
           return failNext
-            ? new ApiFailure(500, "internal", "broke")
+            ? slowFailure()
             : { items: [price({ model_pattern: "second" })], next_cursor: null };
         },
       }),
@@ -172,15 +178,17 @@ describe("the list of prices", () => {
 
   it("keeps rows with a note when a later page fails, and offers Try again", async () => {
     let failNext = true;
+    const asked: (string | null)[] = [];
     renderApp(
       PAGE,
       routes({
         "GET /model-prices": (request) => {
+          asked.push(request.query.get("cursor"));
           if (request.query.get("cursor") === null) {
             return { items: [price({ model_pattern: "first" })], next_cursor: "c2" };
           }
           return failNext
-            ? new ApiFailure(500, "internal", "broke")
+            ? slowFailure()
             : { items: [price({ model_pattern: "second" })], next_cursor: null };
         },
       }),
@@ -189,9 +197,13 @@ describe("the list of prices", () => {
     // A table that fits its window loads the next page at once.
     expect(await screen.findByText("What is shown may be out of date.")).toBeDefined();
     expect(screen.getByText("first")).toBeDefined();
+    // A next page that fails is not asked for again by itself.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(asked).toEqual([null, "c2"]);
     failNext = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("second")).toBeDefined();
+    expect(asked).toEqual([null, "c2", "c2"]);
     await waitFor(() => expect(screen.queryByText("What is shown may be out of date.")).toBeNull());
   });
 

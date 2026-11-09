@@ -1,4 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -73,7 +73,40 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   focusManager.setFocused(undefined);
+  onlineManager.setOnline(true);
 });
+
+/** A first page of 50 rows and a second of one, recording the cursor of each read. */
+const twoPagesOfJobs = (asked: (string | null)[]): FakeRoutes["GET /jobs"] => {
+  return (request) => {
+    const cursor = request.query.get("cursor");
+    asked.push(cursor);
+    return cursor === null
+      ? {
+          items: [
+            job(),
+            ...Array.from({ length: 49 }, (_, index) =>
+              job({ id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}` }),
+            ),
+          ],
+          next_cursor: "c2",
+        }
+      : { items: [job({ id: "00000000-0000-4000-8000-000000000999" })], next_cursor: null };
+  };
+};
+
+const scrollToEnd = async (name: string) => {
+  const scroller = screen.getByRole("table", { name }).parentElement as HTMLElement;
+  scroller.scrollTop = 44 * 50;
+  fireEvent.scroll(scroller);
+  return scroller;
+};
+
+/** Slow enough that the page in flight is drawn, as it is over a real network. */
+const slowFailure = () =>
+  new Promise<ApiFailure>((resolve) =>
+    setTimeout(() => resolve(new ApiFailure(500, "internal", "broke")), 20),
+  );
 
 describe("parseJobsSearch", () => {
   it("keeps what it understands and drops the rest", () => {
@@ -350,6 +383,116 @@ describe("the list of jobs", () => {
     expect(await screen.findByText("No jobs match these filters")).toBeDefined();
   });
 
+  it("says nothing about a new filter's result until it has one", async () => {
+    let answer = (_value: { items: Job[]; next_cursor: string | null }) => {};
+    const slow = new Promise<{ items: Job[]; next_cursor: string | null }>((resolve) => {
+      answer = resolve;
+    });
+    const { router } = renderApp(
+      JOBS,
+      routes({
+        "GET /jobs": (request) =>
+          request.query.get("status") === "failed" ? slow : { items: [], next_cursor: null },
+      }),
+    );
+    await screen.findByText("No jobs yet");
+    await act(() =>
+      router.navigate({
+        to: "/w/$workspaceId/settings/jobs",
+        params: { workspaceId: WORKSPACE_ID },
+        search: { status: "failed" },
+      }),
+    );
+    expect(await screen.findByText("Loading ...")).toBeDefined();
+    expect(screen.queryByText("No jobs match these filters")).toBeNull();
+    await act(async () => answer({ items: [], next_cursor: null }));
+    expect(await screen.findByText("No jobs match these filters")).toBeDefined();
+  });
+
+  it("carries the filters into a row's link, for the way back", async () => {
+    renderApp(`${JOBS}?status=failed`, withJobs([job()]));
+    const table = await screen.findByRole("table", { name: "Jobs" });
+    expect(within(table).getByRole("link", { name: JOB_ID }).getAttribute("href")).toBe(
+      `${JOB_PAGE}?status=failed`,
+    );
+  });
+
+  it("asks once for a next page that fails, and Try again asks for that page", async () => {
+    let failNext = true;
+    const asked: (string | null)[] = [];
+    renderApp(
+      JOBS,
+      routes({
+        "GET /jobs": (request) => {
+          const cursor = request.query.get("cursor");
+          asked.push(cursor);
+          if (cursor === null) {
+            return { items: [job()], next_cursor: "c2" };
+          }
+          return failNext
+            ? slowFailure()
+            : {
+                items: [job({ id: "00000000-0000-4000-8000-000000000999" })],
+                next_cursor: null,
+              };
+        },
+      }),
+    );
+    // A table that fits its window loads the next page at once.
+    await screen.findByText("What is shown may be out of date.");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(asked).toEqual([null, "c2"]);
+    failNext = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("2 jobs");
+    expect(asked).toEqual([null, "c2", "c2"]);
+  });
+
+  it("polls while the only live job on the page is leased", async () => {
+    fakeTimers();
+    const { api } = renderApp(JOBS, withJobs([job({ status: "leased" })]));
+    await screen.findByRole("table", { name: "Jobs" });
+    expect(api.requestsTo("GET /jobs")).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(api.requestsTo("GET /jobs")).toHaveLength(2);
+  });
+
+  it("does not read a list of two pages again by itself on the way back", async () => {
+    fakeTimers();
+    const asked: (string | null)[] = [];
+    renderApp(JOBS, {
+      ...withJob(job()),
+      "GET /jobs": twoPagesOfJobs(asked),
+    });
+    await screen.findByRole("table", { name: "Jobs" });
+    const scroller = await scrollToEnd("Jobs");
+    await screen.findByText("51 jobs");
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+    fireEvent.click(await screen.findByRole("link", { name: JOB_ID }));
+    await screen.findByRole("link", { name: "All jobs" });
+    // Past the time a read stays fresh, so only the rule of two pages keeps it from reading.
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    fireEvent.click(screen.getByRole("link", { name: "All jobs" }));
+    await screen.findByText("51 jobs");
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(asked).toEqual([null, "c2"]);
+  });
+
+  it("does not read a list of two pages again by itself when the network returns", async () => {
+    fakeTimers();
+    const asked: (string | null)[] = [];
+    renderApp(JOBS, routes({ "GET /jobs": twoPagesOfJobs(asked) }));
+    await screen.findByRole("table", { name: "Jobs" });
+    await scrollToEnd("Jobs");
+    await screen.findByText("51 jobs");
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    act(() => onlineManager.setOnline(false));
+    act(() => onlineManager.setOnline(true));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(asked).toEqual([null, "c2"]);
+  });
+
   it("polls the first page every 2 s while a job on it is queued or leased", async () => {
     fakeTimers();
     let status: Job["status"] = "queued";
@@ -463,7 +606,7 @@ describe("the list of jobs", () => {
     expect(api.requestsTo("GET /jobs")).toHaveLength(before);
   });
 
-  it("Refresh goes back to one page, read fresh", async () => {
+  it("Refresh goes back to one page, read fresh, at the top", async () => {
     const asked: (string | null)[] = [];
     let reads = 0;
     renderApp(
@@ -493,9 +636,11 @@ describe("the list of jobs", () => {
     fireEvent.scroll(scroller);
     await waitFor(() => expect(asked).toEqual([null, "c2"]));
     await screen.findByText("51 jobs");
+    expect(scroller.scrollTop).toBe(44 * 50);
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(asked).toEqual([null, "c2", null]));
     await waitFor(() => expect(screen.getByText("50 jobs loaded")).toBeDefined());
+    await waitFor(() => expect(scroller.scrollTop).toBe(0));
   });
 
   it("repeats no row when a later page holds one seen before", async () => {
@@ -756,6 +901,25 @@ describe("the page of one job", () => {
     current = job({ status: "failed", attempts: 3, last_error: "gave up" });
     await act(() => vi.advanceTimersByTimeAsync(2000));
     await screen.findByText("gave up");
+    const after = api.requestsTo("GET /jobs/{job_id}").length;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(api.requestsTo("GET /jobs/{job_id}")).toHaveLength(after);
+  });
+
+  it("stops polling when a read of the job gives up, until Try again", async () => {
+    fakeTimers();
+    let broken = false;
+    const { api } = renderApp(
+      JOB_PAGE,
+      routes({
+        "GET /jobs/{job_id}": () =>
+          broken ? new ApiFailure(500, "internal", "broke") : job({ status: "queued" }),
+      }),
+    );
+    await screen.findByRole("button", { name: "Cancel job" });
+    broken = true;
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await screen.findByText("What is shown may be out of date.");
     const after = api.requestsTo("GET /jobs/{job_id}").length;
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(api.requestsTo("GET /jobs/{job_id}")).toHaveLength(after);
