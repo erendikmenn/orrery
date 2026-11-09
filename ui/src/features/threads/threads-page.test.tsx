@@ -445,7 +445,12 @@ describe("large data", () => {
         if (!(request.body as ThreadQuery).cursor) {
           return page(items, "1");
         }
-        return failing ? new ApiFailure(500, "internal", "page failed") : page([thread()]);
+        // A reply that takes a moment, so loadingMore is seen to go up and come back down.
+        return failing
+          ? new Promise<ApiFailure>((resolve) => {
+              setTimeout(() => resolve(new ApiFailure(500, "internal", "page failed")), 30);
+            })
+          : page([thread()]);
       }),
     );
     await table();
@@ -455,7 +460,7 @@ describe("large data", () => {
     // Rows stay on screen.
     expect(within(await table()).getAllByRole("row").length).toBeGreaterThan(5);
 
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
     expect(queries(api)).toHaveLength(2);
     failing = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
