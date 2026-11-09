@@ -224,6 +224,16 @@ describe("the create form", () => {
     expect(screen.queryByLabelText("Search")).toBeNull();
   });
 
+  it("does not tell an experiment rule it only sees new runs", async () => {
+    renderApp(CREATE, routes());
+    await form();
+    fireEvent.change(screen.getByLabelText("Target"), { target: { value: "experiment" } });
+    expect(await screen.findByText(/Every run of one experiment, past and future/)).toBeTruthy();
+    expect(screen.queryByText(/sees runs received from now on/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Target"), { target: { value: "dataset" } });
+    expect(await screen.findByText(/sees runs received from now on/)).toBeTruthy();
+  });
+
   it("creates a project rule with the filter fields and opens it", async () => {
     let body: FakeRequest["body"];
     const { router } = renderApp(

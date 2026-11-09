@@ -276,8 +276,9 @@ function StatsPanel({
           <BackfillFacts backfill={backfill} stats={data} now={now} />
         ) : (
           <p className="text-muted">
-            No backfill has run. A rule sees runs received from now on, and Backfill reaches past
-            ones.
+            {rule.target_kind === "experiment"
+              ? "No backfill has run. This rule evaluates every run of its experiment, past and future."
+              : "No backfill has run. A rule sees runs received from now on, and Backfill reaches past ones."}
           </p>
         )}
       </section>

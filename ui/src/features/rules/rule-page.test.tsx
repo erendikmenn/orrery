@@ -273,6 +273,19 @@ describe("a rule's page", () => {
   it("says when no backfill has run", async () => {
     renderApp(PAGE, routes());
     expect(await screen.findByText(/No backfill has run/)).toBeTruthy();
+    expect(screen.getByText(/sees runs received from now on/)).toBeTruthy();
+  });
+
+  it("says an experiment rule covers past runs too", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}": () =>
+          rule({ target_kind: "experiment", project_id: EXPERIMENT_ID }),
+      }),
+    );
+    expect(await screen.findByText(/every run of its experiment, past and future/)).toBeTruthy();
+    expect(screen.queryByText(/sees runs received from now on/)).toBeNull();
   });
 });
 

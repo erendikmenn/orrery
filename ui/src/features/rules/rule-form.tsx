@@ -365,10 +365,12 @@ export function RuleForm({
         }
         onChange={change}
       />
-      <p className="text-muted">
-        A rule sees runs received from now on. Backfill reaches past ones, at most 400 days, not
-        ending in the future.
-      </p>
+      {draft.target_kind === "experiment" ? null : (
+        <p className="text-muted">
+          A rule sees runs received from now on. Backfill reaches past ones, at most 400 days, not
+          ending in the future.
+        </p>
+      )}
       <div className="flex flex-wrap gap-3">
         <TextField
           label="Sampling rate"
