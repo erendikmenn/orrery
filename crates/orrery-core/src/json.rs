@@ -34,6 +34,22 @@ pub enum ParseError {
     TooDeep,
 }
 
+/// A JSON text that [`parse_unique_keys`] refuses.
+#[derive(Debug, thiserror::Error)]
+pub enum UniqueKeysError {
+    /// Not JSON, or nested too deep.
+    #[error(transparent)]
+    Parse(#[from] ParseError),
+    /// An object repeats a key; the position only, as for [`ParseError`].
+    #[error("duplicate key at line {line}, column {column}")]
+    DuplicateKey {
+        /// The line of the second occurrence (1-based).
+        line: usize,
+        /// The column just after it (1-based).
+        column: usize,
+    },
+}
+
 impl From<serde_json::Error> for ParseError {
     fn from(err: serde_json::Error) -> Self {
         Self::Invalid {
@@ -95,7 +111,23 @@ pub fn parse_with(text: &str, policy: NumberPolicy) -> Result<Value, ParseError>
     if nesting_depth(text.as_bytes()) > MAX_DEPTH {
         return Err(ParseError::TooDeep);
     }
-    parser::Parser::new(text, policy).document()
+    parser::Parser::new(text, policy, false).document()
+}
+
+/// Like [`parse`], for a request the server decodes as a query, where the
+/// last of two equal keys would silently change what it asks for: an object
+/// that repeats a key is refused.
+pub fn parse_unique_keys(text: &str) -> Result<Value, UniqueKeysError> {
+    if nesting_depth(text.as_bytes()) > MAX_DEPTH {
+        return Err(ParseError::TooDeep.into());
+    }
+    let mut parser = parser::Parser::new(text, NumberPolicy::Exact, true);
+    parser
+        .document()
+        .map_err(|error| match parser.duplicate_key {
+            Some((line, column)) => UniqueKeysError::DuplicateKey { line, column },
+            None => error.into(),
+        })
 }
 
 /// `value` with every number as an integer or its nearest binary64 float: for

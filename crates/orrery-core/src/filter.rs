@@ -566,7 +566,7 @@ impl<'de> Deserialize<'de> for RunFilter {
                 "must be at most {MAX_FILTER_DEPTH} levels deep"
             )));
         }
-        let mut tree = crate::json::parse(text.get()).map_err(D::Error::custom)?;
+        let mut tree = crate::json::parse_unique_keys(text.get()).map_err(D::Error::custom)?;
         settle_numbers(&mut tree);
         let raw = RawFilter::deserialize(tree).map_err(D::Error::custom)?;
         Self::try_from(raw).map_err(D::Error::custom)
@@ -1421,6 +1421,27 @@ mod tests {
         let error =
             parse_text(r#"{"op":"eq","field":"model","value":18446744073709551616}"#).unwrap_err();
         assert!(error.contains("model takes"), "{error}");
+    }
+
+    #[test]
+    fn a_repeated_key_in_a_filter_is_refused() {
+        for text in [
+            r#"{"op":"eq","field":"total_tokens","value":1,"value":2}"#,
+            r#"{"op":"eq","op":"neq","field":"model","value":"a"}"#,
+            r#"{"op":"eq","field":"model","field":"name","value":"a"}"#,
+            r#"{"op":"and","filters":[{"op":"has_tag","tag":"a"}],"filters":[{"op":"has_tag","tag":"b"}]}"#,
+            // Nested, and with the second occurrence spelled with an escape.
+            r#"{"op":"not","filter":{"op":"eq","field":"model","value":"a","value":"b"}}"#,
+            r#"{"op":"eq","\u006fp":"neq","field":"model","value":"a"}"#,
+        ] {
+            let error = parse_text(text).unwrap_err();
+            assert!(error.contains("duplicate key"), "{text}: {error}");
+        }
+        // Distinct keys, a value naming the same text, and the field names of
+        // sibling objects are not repeats.
+        let distinct =
+            r#"{"op":"or","filters":[{"op":"has_tag","tag":"op"},{"op":"has_tag","tag":"a"}]}"#;
+        assert!(parse_text(distinct).is_ok());
     }
 
     #[test]

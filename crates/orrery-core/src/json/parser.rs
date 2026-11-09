@@ -9,21 +9,31 @@ pub(super) struct Parser<'a> {
     text: &'a str,
     at: usize,
     policy: NumberPolicy,
+    /// Refuse an object that repeats a key, instead of keeping the last.
+    unique_keys: bool,
+    /// Where it refused one: (line, column).
+    pub(super) duplicate_key: Option<(usize, usize)>,
 }
 impl<'a> Parser<'a> {
-    pub(super) const fn new(text: &'a str, policy: NumberPolicy) -> Self {
+    pub(super) const fn new(text: &'a str, policy: NumberPolicy, unique_keys: bool) -> Self {
         Self {
             text,
             at: 0,
             policy,
+            unique_keys,
+            duplicate_key: None,
         }
     }
-    fn error(&self) -> ParseError {
+    fn position(&self) -> (usize, usize) {
         let prefix = self.text.get(..self.at).unwrap_or_default();
-        ParseError::Invalid {
-            line: prefix.bytes().filter(|b| *b == b'\n').count() + 1,
-            column: prefix.rsplit('\n').next().unwrap_or_default().len() + 1,
-        }
+        (
+            prefix.bytes().filter(|b| *b == b'\n').count() + 1,
+            prefix.rsplit('\n').next().unwrap_or_default().len() + 1,
+        )
+    }
+    fn error(&self) -> ParseError {
+        let (line, column) = self.position();
+        ParseError::Invalid { line, column }
     }
     fn peek(&self) -> Option<u8> {
         self.text.as_bytes().get(self.at).copied()
@@ -41,7 +51,7 @@ impl<'a> Parser<'a> {
         self.at += 1;
         Ok(())
     }
-    pub(super) fn document(mut self) -> Result<Value, ParseError> {
+    pub(super) fn document(&mut self) -> Result<Value, ParseError> {
         let value = self.value()?;
         self.whitespace();
         if self.peek().is_some() {
@@ -145,6 +155,10 @@ impl<'a> Parser<'a> {
         }
         loop {
             let key = self.string()?;
+            if self.unique_keys && fields.contains_key(&key) {
+                self.duplicate_key = Some(self.position());
+                return Err(self.error());
+            }
             self.take(b':')?;
             fields.insert(key, self.value()?);
             self.whitespace();

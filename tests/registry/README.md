@@ -184,9 +184,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,619** runner-discovered cases in
-the root test suites: 1,280 Rust, 3,321 pytest (including 2,502 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,822 tests and retains 797 with empty mappings. One connection-limit case is compiled on
+[existing-tests/](existing-tests/) records **4,620** runner-discovered cases in
+the root test suites: 1,281 Rust, 3,321 pytest (including 2,502 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,823 tests and retains 797 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -256,6 +256,7 @@ The idle keep-alive decision adds four unmapped connection cases, three Rust and
 one in `python/security`.
 The decision review adds one filter-decoding case mapped to QRY-003: an integer past
 `u64` is a number to its field, as it was before filters decoded from text.
+It also adds one mapped to QRY-003: a key repeated in a filter is refused.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original
