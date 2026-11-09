@@ -1261,6 +1261,7 @@ Named here so nobody invents an endpoint. Each needs a contract change first, in
 | L12 | Experiments | `listExperiments` has no name or status filter | `dataset_id` filter only |
 | L13 | Comparison | Rows are in example id order, with no sort or filter by score or change | Sorts and filters loaded rows only, and says so |
 | L14 | Live data | No push channel | Polling, section 4.6 |
+| L15 | Threads | A thread id of `.` or `..` cannot be reached: a URL parser collapses dot segments even when percent-encoded, so `getThread` and the route address another path | Nothing special: such a row's link goes elsewhere. Needs a contract decision on what a thread id may be |
 
 ## 10. Operation coverage
 
