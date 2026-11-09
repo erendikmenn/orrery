@@ -222,6 +222,15 @@ async function openPage(origin, options = {}) {
     colorScheme: "light",
     ...options,
   });
+  // A violation of the content security policy is an event in the page, whatever the console
+  // says of it; this logs it in the words the listener below looks for.
+  await context.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      console.error(
+        `content security policy: ${event.effectiveDirective} blocked ${event.blockedURI}`,
+      );
+    });
+  });
   const page = await context.newPage();
   const problems = [];
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
@@ -1771,3 +1780,43 @@ test("Feedback by keyboard alone at 360 px, in paper and night", { skip }, async
     await closePage(desktop);
   }
 });
+
+test(
+  "a request elsewhere, a blocked script and a thrown error each fail a page",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const open = async () => {
+      const page = await openPage(endpoint);
+      await page.goto(`${endpoint}/w/${first.id}/projects`);
+      await page.getByRole("table", { name: "Projects" }).waitFor();
+      return page;
+    };
+
+    // The policy stops a fetch before it is a request, so this one leaves by navigation.
+    const elsewhere = await open();
+    await elsewhere.route("http://elsewhere.invalid/**", (route) =>
+      route.fulfill({ body: "<p>x</p>" }),
+    );
+    await elsewhere.evaluate(() => window.location.assign("http://elsewhere.invalid/page"));
+    await elsewhere.waitForURL("http://elsewhere.invalid/page");
+    await assert.rejects(
+      closePage(elsewhere),
+      /request to another origin: http:\/\/elsewhere\.invalid/,
+    );
+
+    const blocked = await open();
+    await blocked.evaluate(() => fetch("http://elsewhere.invalid/data").catch(() => undefined));
+    await until(() => blocked.problems.length > 0, "the policy's refusal is noticed");
+    await assert.rejects(closePage(blocked), /content security policy: connect-src blocked/);
+
+    const thrown = await open();
+    await thrown.evaluate(() => {
+      setTimeout(() => {
+        throw new Error("deliberate error in a test");
+      });
+    });
+    await until(() => thrown.problems.length > 0, "the error is noticed");
+    await assert.rejects(closePage(thrown), /page error: deliberate error in a test/);
+  },
+);
