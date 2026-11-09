@@ -100,6 +100,20 @@ describe("the rules list", () => {
     );
   });
 
+  it("puts a sampling rate too long for its column in a tooltip", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules": () => ({
+          items: [rule({ sampling_rate: 0.123456789012 })],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const value = await screen.findByText("0.123456789012");
+    expect(value.closest("[title]")?.getAttribute("title")).toBe("0.123456789012");
+  });
+
   it("first says it is loading", async () => {
     renderApp(PAGE, routes({ "GET /evaluator-rules": () => new Promise(() => {}) }));
     expect(await screen.findByText("Loading ...")).toBeTruthy();

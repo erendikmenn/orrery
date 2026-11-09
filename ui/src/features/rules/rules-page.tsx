@@ -51,7 +51,12 @@ function columnsFor(workspaceId: string, now: number): DataColumn<Rule>[] {
       id: "sampling",
       header: "Sampling",
       align: "right",
-      cell: (row) => <MonoValue>{row.sampling_rate}</MonoValue>,
+      // A long rate does not fit the column: its tooltip holds it, section 2.6.
+      cell: (row) => (
+        <span title={String(row.sampling_rate)}>
+          <MonoValue>{row.sampling_rate}</MonoValue>
+        </span>
+      ),
     },
     {
       id: "enabled",
