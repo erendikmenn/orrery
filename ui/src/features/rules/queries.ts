@@ -2,6 +2,7 @@ import { type InfiniteData, useInfiniteQuery, useQuery } from "@tanstack/react-q
 import { useMemo } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
+import { describeError } from "../../api/errors.ts";
 import { parseExact } from "../../api/json-text.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
@@ -49,9 +50,15 @@ export function useRule(workspaceId: string, ruleId: string) {
   });
 }
 
-/** Docs/ui.md section 4.6: every 5 s while a backfill runs or jobs are queued. */
-export function statsPollInterval(stats: RuleStats | undefined): number | false {
-  if (stats === undefined) {
+/**
+ * Docs/ui.md section 4.6: every 5 s while a backfill runs or jobs are queued. A failure
+ * that retrying cannot help, such as a rule deleted elsewhere, ends the polling.
+ */
+export function statsPollInterval(
+  stats: RuleStats | undefined,
+  error: unknown = null,
+): number | false {
+  if (stats === undefined || (error !== null && !describeError(error).canRetry)) {
     return false;
   }
   const working =
@@ -67,7 +74,7 @@ export function useRuleStats(workspaceId: string, ruleId: string) {
         path: { rule_id: ruleId },
         signal,
       }),
-    refetchInterval: (query) => statsPollInterval(query.state.data),
+    refetchInterval: (query) => statsPollInterval(query.state.data, query.state.error),
   });
 }
 

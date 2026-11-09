@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
+import { ApiError } from "../../api/errors.ts";
 import type { components } from "../../api/schema.gen.ts";
 import { DATASET_ID, dataset } from "../../test/dataset-fixtures.ts";
 import { EVALUATOR_ID, judge, rule } from "../../test/evaluator-fixtures.ts";
@@ -343,6 +344,35 @@ describe("rule statistics polling", () => {
     await waitFor(async () => expect(await lastScan()).toContain("2 h ago"));
     const backfill = screen.getByRole("region", { name: "Backfill" });
     expect(within(backfill).getByText("Started").parentElement?.textContent).toContain("2 h ago");
+  });
+
+  it("polls on every 5 s, and stops once the rule is gone", async () => {
+    startClock("2026-11-01T00:00:20Z");
+    let gone = false;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          gone ? new ApiFailure(404, "not_found", "no such rule") : stats(),
+      }),
+    );
+    await screen.findByRole("region", { name: "Keeping up" });
+    await screen.findByText("Queued");
+    const reads = () => api.requestsTo("GET /evaluator-rules/{rule_id}/stats").length;
+    const before = reads();
+    await pollTick();
+    expect(reads()).toBe(before + 1);
+
+    gone = true;
+    await pollTick();
+    expect(reads()).toBe(before + 2);
+    await pollTick();
+    await pollTick();
+    expect(reads()).toBe(before + 2);
+  });
+
+  it("keeps polling through a failure that may pass", () => {
+    expect(statsPollInterval(stats(), new ApiError(500, "internal", "broken"))).toBe(5000);
   });
 
   it("polls every 5 s while a backfill runs", () => {
