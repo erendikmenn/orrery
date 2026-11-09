@@ -4,8 +4,8 @@ The live generator stays well below the 8,192-run quantile sampling boundary.
 """
 
 from collections.abc import Callable
-from decimal import Decimal
-from typing import Literal
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from typing import Any, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
@@ -21,6 +21,30 @@ from .normalize import iso, stored
 Check = Callable[[int, Json, Json, str], None]
 
 
+MICROSECOND = Decimal("0.001")
+
+
+class Quantile(float):
+    """A quantile as the model predicts it: the exact R-7 value rounded to 1 us.
+
+    Data-model 13: "an answer is that value rounded to 1 us ... any engine ... may differ
+    from the exact value by at most 1 us at a rounding tie, and in no other case." `answers`
+    are the values that sentence allows: the rounded value, and at a tie its other neighbour.
+    """
+
+    answers: frozenset[float]
+
+    def __new__(cls, exact: Decimal) -> "Quantile":
+        rounded = exact.quantize(MICROSECOND, rounding=ROUND_HALF_UP)
+        self = super().__new__(cls, float(rounded))
+        if (exact / MICROSECOND) % 1 == Decimal("0.5"):
+            below = exact.quantize(MICROSECOND, rounding=ROUND_FLOOR)
+            self.answers = frozenset({float(rounded), float(below)})
+        else:
+            self.answers = frozenset({float(rounded)})
+        return self
+
+
 def quantile(values: list[Decimal], fraction: Decimal) -> Json:
     """OpenAPI StatsBucket: R-7 linear interpolation, exact for small samples."""
     if len(values) > 8192:
@@ -31,7 +55,17 @@ def quantile(values: list[Decimal], fraction: Decimal) -> Json:
     index = (len(ordered) - 1) * fraction
     left = int(index)
     right = min(left + 1, len(ordered) - 1)
-    return float(ordered[left] + (ordered[right] - ordered[left]) * (index - left))
+    return Quantile(ordered[left] + (ordered[right] - ordered[left]) * (index - left))
+
+
+def within_contract(expected: dict[str, Any], observed: dict[str, Json]) -> dict[str, Json]:
+    """`observed`, with a quantile the data-model 13 rounding sentence allows set to its
+    predicted value: no other answer compares equal."""
+    result = dict(observed)
+    for name, value in expected.items():
+        if isinstance(value, Quantile) and result.get(name) in value.answers:
+            result[name] = float(value)
+    return result
 
 
 def stats(
@@ -218,7 +252,12 @@ def check_aggregates(
             body = object_json(answer.body) if answer.status == 200 else {}
             expected = stats(runs, root_only=root_only)
             observed = object_json(body.get("totals", {}))
-            check(10, expected, subset(observed, expected), "K3/D6 project totals")
+            check(
+                10,
+                expected,
+                within_contract(expected, subset(observed, expected)),
+                "K3/D6 project totals",
+            )
             check(
                 10,
                 [sum(c[0] for c in rootless.values()), sum(c[1] for c in rootless.values())],
@@ -237,7 +276,12 @@ def check_aggregates(
                         run for run in runs if start <= run.identity.start_us < start + width
                     ]
                     exp = stats(members, root_only=root_only)
-                    check(10, exp, subset(bucket, exp), "K3/D6 bucket totals")
+                    check(
+                        10,
+                        exp,
+                        within_contract(exp, subset(bucket, exp)),
+                        "K3/D6 bucket totals",
+                    )
                     here = [c for at, c in rootless.items() if start <= at < start + width]
                     check(
                         10,

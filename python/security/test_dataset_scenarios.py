@@ -284,11 +284,6 @@ def test_aq02_fb15_a_thread_item_of_an_otlp_thread_lands_in_thread_stats(stack: 
     assert read.json()["thread"]["feedback_stats"][key]["n"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open decision, expires 2027-06-01: data-model 13 gives R7 without saying whether it "
-    "is exact or Float64; ClickHouse answers 582099.9999999999 where exact R7 is 582100",
-)
 def test_a_stats_quantile_is_the_exact_r7_value(stack: Stack) -> None:
     tenant = stack.tenants[0]
     project = stack.create(tenant, "/api/v1/projects", {"name": "quantile-" + uid()})
@@ -311,8 +306,13 @@ def test_a_stats_quantile_is_the_exact_r7_value(stack: Stack) -> None:
     window = urlencode({"from": timestamp(-800), "to": timestamp(10), "interval": "1h"})
     stats = stack.request(tenant, "GET", f"/api/v1/projects/{project['id']}/stats?{window}")
     assert stats.status_code == 200, stats.text[:200]
-    assert stats.json()["totals"]["run_count"] == 4
-    assert stats.json()["totals"]["latency_p99_ms"] == 582100
+    answer = stats.json()
+    assert answer["totals"]["run_count"] == 4
+    buckets = [bucket for bucket in answer["buckets"] if bucket["run_count"]]
+    assert len(buckets) == 1
+    for bucket in (answer["totals"], buckets[0]):
+        assert bucket["latency_p99_ms"] == 582100, bucket
+        assert bucket["latency_p50_ms"] == 100, bucket
 
 
 def test_aq04_copying_an_offloaded_run_to_a_dataset_keeps_the_whole_value(stack: Stack) -> None:

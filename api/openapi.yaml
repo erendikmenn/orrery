@@ -4045,7 +4045,8 @@ components:
         latency_p50_ms:
           type: [number, 'null']
           description: >-
-            Median latency of the counted runs using R7 interpolation.
+            Median latency of the counted runs using R7 interpolation,
+            rounded to 1 microsecond (data-model.md section 13).
             Exact through 8,192 non-null observations; above that use the
             bottom-8,192 SHA-256 full-identity sample defined by
             orrery/quantile-sample/v1 in docs/contracts/data-model.md section 13.
@@ -4634,7 +4635,7 @@ components:
           description: error_count / run_count; null without runs.
         latency_p50_ms:
           type: [number, 'null']
-          description: Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation (data-model.md section 13).
+          description: Over the ended root runs counted, using orrery/quantile-sample/v1 and R7 interpolation, rounded to 1 microsecond (data-model.md section 13).
         latency_p99_ms:
           type: [number, 'null']
         prompt_tokens:

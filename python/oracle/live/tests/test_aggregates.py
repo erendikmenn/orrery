@@ -10,6 +10,7 @@ from orrery_oracle_live.aggregates import (
     rootless_counts,
     stats,
     threads,
+    within_contract,
 )
 
 from orrery_oracle.model.events import Identity
@@ -63,6 +64,24 @@ def test_quantiles_interpolate_and_empty_cost_remains_unknown():
     assert result["total_tokens"] == 0
     assert result["total_cost"] is None
     assert result["latency_p50_ms"] is None
+
+
+def test_a_quantile_is_rounded_to_a_microsecond_and_only_a_tie_allows_a_neighbour():
+    exact = quantile([Decimal(100), Decimal(100), Decimal(100), Decimal(600100)], Decimal("0.99"))
+    assert exact == 582100
+    assert within_contract({"p": exact}, {"p": 582100.0}) == {"p": 582100.0}
+    # Not a tie: a microsecond off is not the rounding the contract states.
+    assert within_contract({"p": exact}, {"p": 582100.001}) == {"p": 582100.001}
+    assert within_contract({"p": exact}, {"p": 582099.999}) == {"p": 582099.999}
+    # 1.0005 ms is halfway between two microseconds: either neighbour, and only those.
+    tie = quantile([Decimal("1.0005")], Decimal("0.5"))
+    assert tie == 1.001
+    assert within_contract({"p": tie}, {"p": 1.0}) == {"p": 1.001}
+    assert within_contract({"p": tie}, {"p": 1.001}) == {"p": 1.001}
+    assert within_contract({"p": tie}, {"p": 1.002}) == {"p": 1.002}
+    assert within_contract({"p": tie}, {"p": 1.0005}) == {"p": 1.0005}
+    # None and other fields pass through.
+    assert within_contract({"p": None, "q": 1}, {"p": None, "q": 2}) == {"p": None, "q": 2}
 
 
 def test_thread_counts_roots_and_rolls_up_model_children_once():

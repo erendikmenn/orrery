@@ -184,9 +184,9 @@ limitation; changing stored data is not equivalent to advancing a clock.
 
 ## Existing assertion coverage
 
-[existing-tests/](existing-tests/) records **4,611** runner-discovered cases in
-the root test suites: 1,273 Rust, 3,320 pytest (including 2,501 in
-`python/security`), 17 Node e2e and one UI test. The body review maps 3,817 tests and retains 794 with empty mappings. One connection-limit case is compiled on
+[existing-tests/](existing-tests/) records **4,614** runner-discovered cases in
+the root test suites: 1,276 Rust, 3,320 pytest (including 2,501 in
+`python/security`), 17 Node e2e and one UI test. The body review maps 3,821 tests and retains 793 with empty mappings. One connection-limit case is compiled on
 Linux only; its record says so, so discovery matches on Linux and on macOS.
 See [the B-2 report](../../docs/testing/acceptance-b2.md#final-scope-and-remaining-work)
 for its additions, findings, exclusions and before/after table; `just registry`
@@ -250,6 +250,8 @@ rootless turns. Cases of real stores and the SDK map to those criteria; its unit
 oracle model and cursor cases stay unmapped.
 The QY-01 residue decision adds two filter-decoding cases, one mapped to QRY-003
 and one unmapped, and turns its strict expected failure into a mapped regression.
+The G4 decision (quantiles rounded to 1 µs, data-model 13) adds three cases mapped
+to STA-003 and EXP-009, and turns its strict expected failure into a mapped regression.
 The B-3 follow-up adds 55 Rust boundary cases without inferring acceptance
 coverage from their names; their registry clause mappings remain pending.
 Existing assertion bodies in changed files were compared with the original

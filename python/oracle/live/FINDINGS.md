@@ -99,12 +99,15 @@ The model reads it exactly, in decimals. ClickHouse computes it in Float64, wher
 0.99 has no exact form: latencies 100, 100, 100 and 600,100 ms give an exact p99 of
 582100, and the product answers 582099.9999999999, in project totals and bucket
 totals alike. Both follow the formula; a storage engine behind the trait could give
-either. Classification: **spec gap**, not a product bug. Nothing is relaxed here:
-whether the two must agree bit for bit, or to a tolerance, is for the contract.
+either. Classification: **spec gap**, not a product bug.
 
-Minimal repro: [quantile-rounding.json](repros/quantile-rounding.json), **four
-requests**. Regression: `test_a_stats_quantile_is_the_exact_r7_value` in
-`python/security/test_dataset_scenarios.py`, a strict xfail until this is decided.
+**Decided:** data-model 13 now states R7 on exact durations, rounded to 1 us, and lets
+an engine differ from that value by at most 1 us at a rounding tie, and in no other
+case. The product rounds every latency and first-token quantile it answers, and
+`aggregates.within_contract` compares within exactly that sentence.
+Repro: [quantile-rounding.json](repros/quantile-rounding.json), **four requests**,
+replays clean. Regression: `test_a_stats_quantile_is_the_exact_r7_value` in
+`python/security/test_dataset_scenarios.py`.
 
 ## Status at mapping rules 4 and 5
 

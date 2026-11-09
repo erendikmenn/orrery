@@ -61,19 +61,24 @@ fn usd(nanos: i128) -> Usd {
     Usd::from_nanos(i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX }))
 }
 
-/// `None` for the NaN that ClickHouse quantiles return without values.
-fn finite(value: Option<&f64>) -> Option<f64> {
-    value.copied().filter(|v| v.is_finite())
-}
-
 impl RunStatsRow {
     fn into_stats(self) -> ExperimentRunStats {
         let counted = self.run_count > 0;
         ExperimentRunStats {
             run_count: self.run_count,
             error_count: self.error_count,
-            latency_p50_ms: finite(self.latency.first()).filter(|_| counted),
-            latency_p99_ms: finite(self.latency.get(1)).filter(|_| counted),
+            latency_p50_ms: self
+                .latency
+                .first()
+                .copied()
+                .and_then(super::quantiles::answered)
+                .filter(|_| counted),
+            latency_p99_ms: self
+                .latency
+                .get(1)
+                .copied()
+                .and_then(super::quantiles::answered)
+                .filter(|_| counted),
             tokens: orrery_core::usage::TokenUsage {
                 prompt_tokens: Some(self.prompt_tokens),
                 completion_tokens: Some(self.completion_tokens),

@@ -1612,8 +1612,14 @@ and query-plan parallelism.
 Sort the sampled measurement values numerically. For quantile probability p,
 R7 interpolation uses h=(n−1)p, i=floor(h), and
 `value[i] + (h−i)*(value[min(i+1,n−1)]−value[i])`; n=1 returns its value,
-n=0 returns null. Latency p50/p99 share their sample. Totals compute their own
-sample across the selected range, not an aggregate of bucket percentiles.
+n=0 returns null. The values are the exact durations in whole microseconds,
+and the arithmetic is exact: an answer is that value rounded to 1 µs, three
+decimals of a millisecond, half away from zero. Rounding resolves the binary
+floating point an engine computes in, so any engine, including a future one
+behind the storage trait, may differ from the exact value by at most 1 µs at a
+rounding tie, and in no other case. Latency p50/p99 share their sample. Totals
+compute their own sample across the selected range, not an aggregate of bucket
+percentiles.
 This accepted change replaces the prior ClickHouse-specific deterministic
 reservoir at rollout; existing events and archive mappings do not change.
 See [ADR 0027](../adr/0027-portable-quantile-sampling.md).

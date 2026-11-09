@@ -718,3 +718,42 @@ async fn lim036_feedback_page_10000_and_10001() {
     assert!(over.next_cursor.is_some());
     db.drop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
+async fn experiment_latency_quantiles_are_exact_r7_rounded_to_a_microsecond() {
+    let db = TestDb::new().await;
+    let scope = scope();
+    let project = ProjectId::new_v7();
+    let mut events = Vec::new();
+    for (i, millis) in [100, 100, 100, 600_100].into_iter().enumerate() {
+        let root = Root {
+            project,
+            example: Some(ExampleId::new_v7()),
+            start: at(i64::try_from(i).unwrap() * 10),
+            millis: Some(millis),
+            outputs: r#"{"answer":"yes"}"#,
+            error: None,
+            tokens: 1,
+        };
+        root_events(scope, &root, &mut events);
+    }
+    db.storage
+        .write(WriteBatch::of_events(scope, events))
+        .await
+        .unwrap();
+    let query = ExperimentsQuery {
+        project_ids: vec![project],
+        range: range(),
+        feedback_keys: None,
+    };
+    let aggregates = db
+        .storage
+        .experiment_aggregates(&scope, &query)
+        .await
+        .unwrap();
+    let stats = &aggregates[&project].runs;
+    assert_eq!(stats.latency_p50_ms, Some(100.0));
+    assert_eq!(stats.latency_p99_ms, Some(582_100.0));
+    db.drop().await;
+}
