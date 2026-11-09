@@ -67,9 +67,10 @@ export function experimentPollInterval(
 }
 
 /** The experiment, and the exact text of its target, whose numbers matter. */
-export function useExperiment(workspaceId: string, experimentId: string) {
+export function useExperiment(workspaceId: string, experimentId: string, enabled = true) {
   return useQuery({
     queryKey: experimentKey(workspaceId, experimentId),
+    enabled,
     queryFn: async ({ signal }) =>
       parseExact<Experiment>(
         await inWorkspace(workspaceId).getText("/experiments/{experiment_id}", {

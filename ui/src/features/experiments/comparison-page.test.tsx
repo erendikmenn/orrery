@@ -1,0 +1,671 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearApiKey } from "../../api/auth.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { DATASET_ID, EXAMPLE_ID, dataset, example } from "../../test/dataset-fixtures.ts";
+import {
+  EXPERIMENT_ID,
+  aggregates,
+  comparison,
+  comparisonRow,
+  comparisonRun,
+  sdkExperiment,
+} from "../../test/experiment-fixtures.ts";
+import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
+import { WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
+import { giveElementsASize } from "../../test/layout.ts";
+import { renderApp } from "../../test/render-app.tsx";
+
+type Schemas = components["schemas"];
+
+const OTHER_ID = "00000000-0000-4000-8000-0000000000f9";
+const FEEDBACK_ID = "00000000-0000-4000-8000-0000000000f4";
+const PAGE = `/w/${WORKSPACE_ID}/experiments/compare`;
+const BOTH = `${PAGE}?ids=${EXPERIMENT_ID},${OTHER_ID}`;
+
+const base = (name: string, id: string, fields: Partial<Schemas["Experiment"]> = {}) =>
+  sdkExperiment({ id, name, ...fields });
+const baseline = () => base("baseline run", EXPERIMENT_ID);
+const other = (fields: Partial<Schemas["Experiment"]> = {}) => base("second run", OTHER_ID, fields);
+
+function score(
+  value: number | boolean | null,
+  fields: Partial<Schemas["ComparisonFeedback"]> = {},
+) {
+  return {
+    feedback_id: FEEDBACK_ID,
+    score: value,
+    value: null,
+    comment: null,
+    truncated: false,
+    source_run_id: null,
+    ...fields,
+  } satisfies Schemas["ComparisonFeedback"];
+}
+
+const run = (correct: number | boolean | null, fields: Partial<Schemas["ComparisonRun"]> = {}) =>
+  comparisonRun({ feedback: { correct: [score(correct)] }, ...fields });
+
+const row = (first: Schemas["ComparisonRun"][], second: Schemas["ComparisonRun"][]) =>
+  comparisonRow(first, { results: { [EXPERIMENT_ID]: first, [OTHER_ID]: second } });
+
+const compareReply = (rows: Schemas["ComparisonRow"][], fields = {}) =>
+  comparison(rows, { experiments: [baseline(), other()], ...fields });
+
+const routes = (extra: FakeRoutes = {}) =>
+  ({
+    "GET /workspaces": () => ({ items: [workspace()] }),
+    "GET /projects": () => ({ items: [project()], next_cursor: null }),
+    "GET /datasets": () => ({ items: [dataset()], next_cursor: null }),
+    "GET /datasets/{dataset_id}": () => dataset(),
+    "GET /experiments": () => ({
+      items: [baseline(), other(), base("third run", "00000000-0000-4000-8000-0000000000fa")],
+      next_cursor: null,
+    }),
+    "GET /experiments/{experiment_id}": () => baseline(),
+    "GET /feedback-configs": () => ({ items: [] }),
+    "POST /experiments/compare": () => compareReply([row([run(1)], [run(0.5)])]),
+    ...extra,
+  }) satisfies FakeRoutes;
+
+let removeSize = () => {};
+
+beforeEach(() => {
+  clearApiKey();
+  window.localStorage.clear();
+  removeSize = giveElementsASize(1200, 440);
+});
+
+afterEach(() => {
+  removeSize();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("what is compared", () => {
+  it("says one to ten must be picked when the URL names none, and asks for nothing", async () => {
+    const { api } = renderApp(PAGE, routes());
+    expect(await screen.findByText("Pick one to 10 experiments")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "All experiments" })).toBeTruthy();
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(0);
+  });
+
+  it("refuses more than ten and keeps the first ten on request", async () => {
+    const ids = Array.from({ length: 12 }, (_, index) => `id-${index}`).join(",");
+    const { api } = renderApp(`${PAGE}?ids=${ids}`, routes());
+    expect(await screen.findByText("At most 10 experiments can be compared")).toBeTruthy();
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Keep the first 10" }));
+    await waitFor(() => expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1));
+    const body = api.requestsTo("POST /experiments/compare")[0]?.body as {
+      experiment_ids: string[];
+    };
+    expect(body.experiment_ids).toHaveLength(10);
+  });
+
+  it("asks for the ids of the URL, in order, and no feedback filter by default", async () => {
+    const { api } = renderApp(BOTH, routes());
+    expect(await screen.findByRole("table", { name: "Comparison" })).toBeTruthy();
+    const { body } = api.requestsTo("POST /experiments/compare")[0] as { body: unknown };
+    expect(body).toMatchObject({ experiment_ids: [EXPERIMENT_ID, OTHER_ID], limit: 50 });
+    expect((body as { feedback_keys?: string[] }).feedback_keys).toBeUndefined();
+  });
+
+  it("sends the keys of the URL, so a comma in a key survives", async () => {
+    const { api } = renderApp(`${BOTH}&keys=correct,a%252Cb`, routes());
+    expect(await screen.findByRole("table", { name: "Comparison" })).toBeTruthy();
+    const { body } = api.requestsTo("POST /experiments/compare")[0] as { body: unknown };
+    expect((body as { feedback_keys: string[] }).feedback_keys).toEqual(["correct", "a,b"]);
+  });
+});
+
+describe("the band and a row", () => {
+  it("shows each experiment's aggregates and names the first as the baseline", async () => {
+    renderApp(BOTH, routes());
+    const band = await screen.findByRole("region", { name: "baseline run" });
+    expect(within(band).getByText("baseline")).toBeTruthy();
+    expect(within(band).getByText("25.0%")).toBeTruthy();
+    expect(within(band).getByText("0.75")).toBeTruthy();
+    expect(
+      within(screen.getByRole("region", { name: "second run" })).queryByText("baseline"),
+    ).toBeNull();
+  });
+
+  it("puts input, reference, each output and its score on one row", async () => {
+    renderApp(BOTH, routes());
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const cells = within(table).getAllByRole("row")[1] as HTMLElement;
+    expect(within(cells).getByText('{"question":"what is six times seven"}')).toBeTruthy();
+    expect(within(cells).getByText('{"answer":"42"}')).toBeTruthy();
+    expect(within(cells).getAllByText('{"output":"forty-two"}')).toHaveLength(2);
+    expect(within(cells).getByText("1")).toBeTruthy();
+    expect(within(cells).getByText("0.5")).toBeTruthy();
+  });
+
+  it("links each result to its trace", async () => {
+    renderApp(BOTH, routes());
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const links = within(table).getAllByRole("link");
+    expect(links[0]?.getAttribute("href")).toContain("/traces/");
+  });
+
+  it("reads a score below the baseline in accent, with the word", async () => {
+    renderApp(BOTH, routes());
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const worse = within(table).getByText("0.5").parentElement as HTMLElement;
+    expect(worse.className).toContain("text-accent");
+    expect(worse.textContent).toContain("worse");
+  });
+
+  it("leaves a better score, and the baseline itself, without accent", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () => compareReply([row([run(0.5)], [run(1)])]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).queryByText(/worse/)).toBeNull();
+  });
+
+  it("reads a higher score as worse when lower is better for that key", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "GET /feedback-configs": () => ({
+          items: [
+            {
+              feedback_key: "correct",
+              config: { type: "continuous" },
+              is_lower_score_better: true,
+              created_at: "2026-11-01T00:00:00.000000Z",
+              modified_at: "2026-11-01T00:00:00.000000Z",
+            },
+          ],
+        }),
+        "POST /experiments/compare": () => compareReply([row([run(0.5)], [run(1)])]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    await within(table).findByText(/worse/);
+    const worse = within(table).getByText("1").parentElement as HTMLElement;
+    expect(worse.className).toContain("text-accent");
+  });
+
+  it("compares a boolean as 1 or 0", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () => compareReply([row([run(true)], [run(false)])]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    const worse = within(table).getByText("false").parentElement as HTMLElement;
+    expect(worse.className).toContain("text-accent");
+  });
+
+  it("reads no run where an experiment has none for the example", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () => compareReply([row([run(1)], [])]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).getByText("no run")).toBeTruthy();
+  });
+
+  it("does not say worse before the directions of the keys are known", async () => {
+    let answer: (reply: { items: Schemas["FeedbackConfig"][] }) => void = () => {};
+    renderApp(
+      BOTH,
+      routes({
+        "GET /feedback-configs": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).queryByText(/worse/)).toBeNull();
+    expect(screen.getByText("Reading which scores are better when lower ...")).toBeTruthy();
+    await act(async () => answer({ items: [] }));
+    expect(await within(table).findByText(/worse/)).toBeTruthy();
+  });
+});
+
+describe("a failure", () => {
+  it("says a 400 in place and offers to remove each id", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          new ApiFailure(400, "invalid", "must name experiments on one dataset", {
+            details: { field: "experiment_ids" },
+          }),
+      }),
+    );
+    expect(await screen.findByText("must name experiments on one dataset")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: `Remove ${OTHER_ID} from the comparison` }),
+    ).toBeTruthy();
+  });
+
+  it("names the experiment that is gone on a 404, and drops it", async () => {
+    let gone = true;
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          gone
+            ? new ApiFailure(404, "not_found", "experiment not found")
+            : compareReply([row([run(1)], [run(1)])]),
+        "GET /experiments/{experiment_id}": (request) =>
+          request.path.endsWith(OTHER_ID)
+            ? new ApiFailure(404, "not_found", "experiment not found")
+            : baseline(),
+      }),
+    );
+    const removeOther = await screen.findByRole("button", {
+      name: `Remove ${OTHER_ID} from the comparison`,
+    });
+    expect(
+      screen.queryByRole("button", { name: `Remove ${EXPERIMENT_ID} from the comparison` }),
+    ).toBeNull();
+    gone = false;
+    fireEvent.click(removeOther);
+    await waitFor(() =>
+      expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
+        experiment_ids: [EXPERIMENT_ID],
+      }),
+    );
+  });
+
+  it("keeps rows on a failed Refresh, and says they may be stale", async () => {
+    let first = true;
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () => {
+          if (first) {
+            first = false;
+            return compareReply([row([run(1)], [run(1)])]);
+          }
+          return new ApiFailure(500, "internal", "boom");
+        },
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("What is shown may be out of date.")).toBeTruthy();
+    expect(within(table).getAllByRole("row").length).toBeGreaterThan(1);
+  });
+});
+
+describe("while an experiment runs", () => {
+  it("reads a failed run with no error text as error", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row(
+              [run(1)],
+              [run(null, { status: "error", outputs_preview: null, error_preview: null })],
+            ),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).getByText("error")).toBeTruthy();
+  });
+
+  it("reads a pending result as running", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([row([run(1)], [run(null, { status: "pending", outputs_preview: null })])]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).getByText("running")).toBeTruthy();
+  });
+
+  it("polls the running experiment's band and not the rows, which have Refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const running = other({ status: "running", end_time: null });
+      const { api } = renderApp(
+        BOTH,
+        routes({
+          "POST /experiments/compare": () =>
+            comparison([row([run(1)], [run(0.5)])], { experiments: [baseline(), running] }),
+          "GET /experiments/{experiment_id}": () =>
+            other({ status: "running", end_time: null, aggregates: aggregates({ run_count: 99 }) }),
+        }),
+      );
+      await screen.findByRole("table", { name: "Comparison" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100);
+      });
+      await waitFor(() =>
+        expect(api.requestsTo("GET /experiments/{experiment_id}").length).toBeGreaterThan(0),
+      );
+      const before = api.requestsTo("POST /experiments/compare").length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11000);
+      });
+      expect(api.requestsTo("POST /experiments/compare").length).toBe(before);
+      expect(
+        await within(screen.getByRole("region", { name: "second run" })).findByText("99"),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await waitFor(() =>
+        expect(api.requestsTo("POST /experiments/compare").length).toBe(before + 1),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says when no example has a run yet, with Refresh", async () => {
+    renderApp(BOTH, routes({ "POST /experiments/compare": () => compareReply([]) }));
+    expect(await screen.findByText("No results yet")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+  });
+});
+
+describe("loading", () => {
+  it("shows the standard loading state until the answer", async () => {
+    let answer: (reply: Schemas["ExperimentComparison"]) => void = () => {};
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      }),
+    );
+    await waitFor(() => expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1));
+    expect(screen.getByText("Loading ...")).toBeTruthy();
+    await act(async () => answer(compareReply([row([run(1)], [run(1)])])));
+    expect(await screen.findByRole("table", { name: "Comparison" })).toBeTruthy();
+  });
+});
+
+describe("large data", () => {
+  it("shows the first of many repetitions and a count that expands", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row(
+              [run(1, { run_id: `${EXPERIMENT_ID.slice(0, -1)}1` })],
+              [
+                run(0.5, { run_id: `${OTHER_ID.slice(0, -1)}1` }),
+                run(0.25, { run_id: `${OTHER_ID.slice(0, -1)}2` }),
+                run(0.75, { run_id: `${OTHER_ID.slice(0, -1)}3` }),
+              ],
+            ),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).getByText("0.5")).toBeTruthy();
+    expect(within(table).queryByText("0.25")).toBeNull();
+    fireEvent.click(within(table).getByRole("button", { name: "3 runs of second run" }));
+    const dialog = await screen.findByRole("dialog", { name: "second run, 3 runs" });
+    expect(within(dialog).getByText("Run 2 of 3")).toBeTruthy();
+    expect(within(dialog).getByText("0.25")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("loads a truncated entry whole only when asked, and shows its value as stored", async () => {
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row(
+              [run(1)],
+              [
+                comparisonRun({
+                  feedback: {
+                    correct: [score(null, { truncated: true, comment: "a long comm" })],
+                  },
+                }),
+              ],
+            ),
+          ]),
+        "GET /feedback/{feedback_id}": () => ({
+          id: FEEDBACK_ID,
+          target: "run",
+          run_id: OTHER_ID,
+          key: "correct",
+          source_type: "api",
+          comment: "a long comment, in full",
+          value: { kept: "in full" },
+          created_at: "2026-11-01T00:00:00.000000Z",
+          modified_at: "2026-11-01T00:00:00.000000Z",
+        }),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(api.requestsTo("GET /feedback/{feedback_id}")).toHaveLength(0);
+    fireEvent.click(within(table).getByRole("button", { name: "Load correct of second run" }));
+    const dialog = await screen.findByRole("dialog", { name: "second run, 1 run" });
+    expect(within(dialog).getByText("a long comm")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Load all of it" }));
+    expect(await within(dialog).findByText("a long comment, in full")).toBeTruthy();
+    expect(api.requestsTo("GET /feedback/{feedback_id}")).toHaveLength(1);
+    expect(within(dialog).getByRole("heading", { name: "Value" })).toBeTruthy();
+  });
+
+  it("says when feedback was left out of these rows", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([row([run(1)], [run(1)])], { feedback_truncated: true }),
+      }),
+    );
+    expect(await screen.findByText(/Some feedback was left out of these rows/)).toBeTruthy();
+  });
+
+  it("offers to load an input that is not in the preview, at the compared version", async () => {
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            comparisonRow([run(1)], {
+              inputs_preview: null,
+              results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(1)] },
+            }),
+          ]),
+        "GET /datasets/{dataset_id}/examples/{example_id}": () => example(),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    expect(within(table).getByText("not in the preview")).toBeTruthy();
+    fireEvent.click(within(table).getByRole("button", { name: "Load the input of this example" }));
+    const dialog = await screen.findByRole("dialog", { name: "Example" });
+    expect(await within(dialog).findByRole("heading", { name: "Input" })).toBeTruthy();
+    const read = api.requestsTo("GET /datasets/{dataset_id}/examples/{example_id}")[0];
+    expect(read?.path).toContain(`/datasets/${DATASET_ID}/examples/${EXAMPLE_ID}`);
+    expect(read?.query.get("version")).toBe("3");
+  });
+
+  it("says an example that is gone is not in the dataset", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            comparisonRow([run(1)], {
+              inputs_preview: null,
+              results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(1)] },
+            }),
+          ]),
+        "GET /datasets/{dataset_id}/examples/{example_id}": () =>
+          new ApiFailure(404, "not_found", "example not found"),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    fireEvent.click(within(table).getByRole("button", { name: "Load the input of this example" }));
+    const dialog = await screen.findByRole("dialog", { name: "Example" });
+    expect(
+      await within(dialog).findByText("This example is not in the dataset at this version."),
+    ).toBeTruthy();
+  });
+
+  it("asks for the next cursor when the reader reaches the end of a short page", async () => {
+    const { api } = renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": (request) =>
+          (request.body as { cursor?: string | null }).cursor
+            ? compareReply([
+                comparisonRow([run(1)], {
+                  example_id: "00000000-0000-4000-8000-0000000000aa",
+                  results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(1)] },
+                }),
+              ])
+            : compareReply([row([run(1)], [run(1)])], { next_cursor: "next-page" }),
+      }),
+    );
+    await screen.findByRole("table", { name: "Comparison" });
+    await waitFor(() =>
+      expect(
+        api
+          .requestsTo("POST /experiments/compare")
+          .some((call) => (call.body as { cursor?: string | null }).cursor === "next-page"),
+      ).toBe(true),
+    );
+  });
+});
+
+describe("picking and shaping the comparison", () => {
+  it("adds an experiment of the same dataset from the list of that dataset", async () => {
+    const { api } = renderApp(BOTH, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    await waitFor(() =>
+      expect(api.requestsTo("GET /experiments")[0]?.query.get("dataset_id")).toBe(DATASET_ID),
+    );
+    const select = await screen.findByLabelText("Add an experiment");
+    await within(select).findByRole("option", { name: "third run" });
+    fireEvent.change(select, { target: { value: "00000000-0000-4000-8000-0000000000fa" } });
+    await waitFor(() =>
+      expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
+        experiment_ids: [EXPERIMENT_ID, OTHER_ID, "00000000-0000-4000-8000-0000000000fa"],
+      }),
+    );
+  });
+
+  it("leaves focus on Add an experiment after adding one", async () => {
+    renderApp(BOTH, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    const select = await screen.findByLabelText("Add an experiment");
+    await within(select).findByRole("option", { name: "third run" });
+    select.focus();
+    fireEvent.change(select, { target: { value: "00000000-0000-4000-8000-0000000000fa" } });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Add an experiment")),
+    );
+  });
+
+  it("removes an experiment from the band and hands focus to Refresh", async () => {
+    const { api } = renderApp(BOTH, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    const remove = screen.getByRole("button", { name: "Remove second run from the comparison" });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() =>
+      expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
+        experiment_ids: [EXPERIMENT_ID],
+      }),
+    );
+    expect(document.activeElement?.textContent).toBe("Refresh");
+  });
+
+  it("turns a score key off through the URL's list and asks only for the rest", async () => {
+    const twoKeys = () =>
+      comparison([row([run(1)], [run(1)])], {
+        experiments: [
+          base("baseline run", EXPERIMENT_ID, {
+            aggregates: aggregates({
+              feedback_stats: { correct: { n: 4, avg: 0.75 }, helpful: { n: 2, avg: 0.5 } },
+            }),
+          }),
+          other(),
+        ],
+      });
+    const { api } = renderApp(BOTH, routes({ "POST /experiments/compare": twoKeys }));
+    await screen.findByRole("table", { name: "Comparison" });
+    fireEvent.click(screen.getByRole("button", { name: "helpful", pressed: true }));
+    await waitFor(() =>
+      expect(api.requestsTo("POST /experiments/compare").at(-1)?.body).toMatchObject({
+        feedback_keys: ["correct"],
+      }),
+    );
+  });
+
+  it("filters loaded rows to the worse ones and says it covers only those", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row([run(1)], [run(0.5)]),
+            comparisonRow([run(1)], {
+              example_id: "00000000-0000-4000-8000-0000000000ab",
+              inputs_preview: '{"question":"the even one"}',
+              results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(1)] },
+            }),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    await within(table).findByText(/worse/);
+    expect(within(table).getByText('{"question":"the even one"}')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Only worse than baseline" }));
+    await waitFor(() =>
+      expect(within(table).queryByText('{"question":"the even one"}')).toBeNull(),
+    );
+    expect(screen.getByText(/cover loaded rows only/)).toBeTruthy();
+  });
+
+  it("sorts loaded rows by a score column, with those without a score last", async () => {
+    renderApp(
+      BOTH,
+      routes({
+        "POST /experiments/compare": () =>
+          compareReply([
+            row([run(1)], [run(0.5)]),
+            comparisonRow([run(1)], {
+              example_id: "00000000-0000-4000-8000-0000000000ac",
+              inputs_preview: '{"question":"the second"}',
+              results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(0.25)] },
+            }),
+            comparisonRow([run(1)], {
+              example_id: "00000000-0000-4000-8000-0000000000ad",
+              inputs_preview: '{"question":"no score"}',
+              results: { [EXPERIMENT_ID]: [run(1)], [OTHER_ID]: [run(null)] },
+            }),
+          ]),
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "Comparison" });
+    fireEvent.click(within(table).getByRole("button", { name: "correct, second run" }));
+    await waitFor(() => {
+      const rows = within(table).getAllByRole("row");
+      expect(rows[1]?.textContent).toContain("the second");
+      expect(rows[3]?.textContent).toContain("no score");
+    });
+  });
+});

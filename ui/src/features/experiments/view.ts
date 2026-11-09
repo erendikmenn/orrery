@@ -52,6 +52,11 @@ export function topFeedbackKeys(experiments: Experiment[], limit: number): strin
     .map(([key]) => key);
 }
 
+/** The most of a preview a table cell holds. The table cuts it further by its width. */
+const PREVIEW_CHARS = 200;
+export const shortened = (text: string): string =>
+  text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)} ...` : text;
+
 /** What one key's newest feedback on a run reads as. */
 export function feedbackText(entries: ComparisonFeedback[] | undefined): string {
   const newest = entries?.[0];

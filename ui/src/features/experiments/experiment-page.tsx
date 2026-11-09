@@ -35,13 +35,12 @@ import {
   feedbackText,
   formatRate,
   formatScore,
+  shortened,
   topFeedbackKeys,
 } from "./view.ts";
 
 const FROM = "/w/$workspaceId/experiments/$experimentId";
 const FEEDBACK_COLUMNS = 3;
-/** The most of an example's text a row holds. The table cuts it further by its width. */
-const PREVIEW_CHARS = 200;
 
 const count = (value: number) => <MonoValue>{formatTokens(value)}</MonoValue>;
 
@@ -219,9 +218,6 @@ function TargetPanel({
     </section>
   );
 }
-
-const shortened = (text: string): string =>
-  text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)} ...` : text;
 
 function preview(text: string | null | undefined, ifMissing: string): ReactNode {
   return text === null || text === undefined ? (
@@ -613,6 +609,14 @@ export function ExperimentPage() {
               <Button ref={deleteButton} onClick={() => open("delete")}>
                 Delete
               </Button>
+              <Link
+                to="/w/$workspaceId/experiments/compare"
+                params={{ workspaceId }}
+                search={{ ids: experimentId }}
+                className={STANDALONE_LINK}
+              >
+                Compare
+              </Link>
             </div>
             {value.progress?.stop_reason === "dataset_deleted" ? (
               <p className="font-medium text-accent">
