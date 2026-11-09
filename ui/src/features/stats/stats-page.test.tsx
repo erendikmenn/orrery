@@ -255,7 +255,7 @@ describe("reading the stats", () => {
     await waitFor(() => expect(input.getAttribute("aria-valuetext")).toContain("runs 3"));
   });
 
-  it("shows the bucket a keyboard or pointer reads, with its figures named", async () => {
+  it("shows the bucket a keyboard reads, with its figures named", async () => {
     renderApp(
       STATS,
       routes(() => answer()),
@@ -265,6 +265,67 @@ describe("reading the stats", () => {
     await waitFor(() => expect(screen.getByText("first token")).toBeTruthy());
     const main = document.querySelector("main") as HTMLElement;
     expect(main.textContent).toContain("0.20 s");
+  });
+
+  const fourBuckets = () =>
+    answer({
+      buckets: [10, 20, 30, 40].map((run_count, index) =>
+        bucket(new Date(Date.UTC(2026, 10, 8, 10 + index)).toISOString(), { run_count }),
+      ),
+    });
+
+  /** Puts the chart at 100 to 500 px, since happy-dom lays nothing out. */
+  const chartAt100Wide400 = () =>
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 0,
+      right: 500,
+      bottom: 400,
+      width: 400,
+      height: 400,
+      x: 100,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+  it("reads the bucket under the pointer as it moves, and lets go when a mouse leaves", async () => {
+    renderApp(
+      STATS,
+      routes(() => fourBuckets()),
+    );
+    const input = await slider();
+    chartAt100Wide400();
+    // 60% of the width of four buckets is the third one.
+    fireEvent.pointerMove(input, { clientX: 340, pointerType: "mouse" });
+    await waitFor(() =>
+      expect(input.getAttribute("aria-valuetext")).toContain("runs 30, errors 0"),
+    );
+    fireEvent.pointerLeave(input, { pointerType: "touch" });
+    expect(input.getAttribute("aria-valuetext")).toContain("runs 30, errors 0");
+    fireEvent.pointerLeave(input, { pointerType: "mouse" });
+    await waitFor(() => expect(input.getAttribute("aria-valuetext")).toBe("No interval selected"));
+  });
+
+  it("reads the bucket under a press, not the one the native slider rounds to", async () => {
+    renderApp(
+      STATS,
+      routes(() => fourBuckets()),
+    );
+    const input = await slider();
+    chartAt100Wide400();
+    // 20% of four buckets is the first; the browser's own slider then says the second.
+    fireEvent.pointerDown(input, { clientX: 180, pointerId: 1 });
+    await waitFor(() =>
+      expect(input.getAttribute("aria-valuetext")).toContain("runs 10, errors 0"),
+    );
+    fireEvent.change(input, { target: { value: "1" } });
+    expect(input.getAttribute("aria-valuetext")).toContain("runs 10, errors 0");
+    fireEvent.pointerUp(input, { clientX: 180, pointerId: 1 });
+    // A change with no press is a screen reader's, and counts.
+    fireEvent.change(input, { target: { value: "2" } });
+    await waitFor(() =>
+      expect(input.getAttribute("aria-valuetext")).toContain("runs 30, errors 0"),
+    );
   });
 
   it("does not poll", async () => {

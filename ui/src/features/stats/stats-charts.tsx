@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, memo, useMemo, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, memo, useMemo, useRef, useState } from "react";
 
 import {
   MISSING,
@@ -227,6 +227,9 @@ export function StatsCharts({ buckets, interval }: { buckets: StatsBucket[]; int
   const at = cursor !== null && cursor < count ? cursor : null;
   const bucket = at === null ? undefined : buckets[at];
   const ticks = useMemo(() => axisTicks(buckets, interval), [buckets, interval]);
+  // A press also moves the native slider, whose rounding can land on the next bucket. What
+  // the pointer is over wins; a screen reader's change, with no press, still counts.
+  const pressed = useRef(false);
 
   const fromPointer = (event: PointerEvent<HTMLInputElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -302,10 +305,25 @@ export function StatsCharts({ buckets, interval }: { buckets: StatsBucket[]; int
           max={Math.max(0, count - 1)}
           value={at ?? Math.max(0, count - 1)}
           aria-valuetext={spoken}
-          onChange={(event) => setCursor(Number(event.target.value))}
+          onChange={(event) => {
+            if (!pressed.current) {
+              setCursor(Number(event.target.value));
+            }
+          }}
           onKeyDown={onKeyDown}
           onPointerMove={fromPointer}
-          onPointerDown={fromPointer}
+          onPointerDown={(event) => {
+            pressed.current = true;
+            // Held by the pointer, so its release always arrives here and ends the press.
+            event.currentTarget.setPointerCapture(event.pointerId);
+            fromPointer(event);
+          }}
+          onPointerUp={() => {
+            pressed.current = false;
+          }}
+          onPointerCancel={() => {
+            pressed.current = false;
+          }}
           onPointerLeave={(event) => {
             if (event.pointerType === "mouse") {
               setCursor(null);

@@ -1380,6 +1380,11 @@ test("Stats by keyboard alone at 360 px, in paper and night", { skip }, async ()
       async () => /runs \d+/.test((await slider.getAttribute("aria-valuetext")) ?? ""),
       "a pointer reads a bucket",
     );
+    // A click reads the bucket under the pointer, not the neighbour the native slider picks.
+    const count = Number(await slider.getAttribute("max")) + 1;
+    const wanted = Math.floor(count * 0.75);
+    await page.mouse.click(box.x + box.width * ((wanted + 0.05) / count), box.y + 40);
+    assert.equal(await slider.inputValue(), String(wanted));
     await shot(page, `stats-desktop-${theme}`);
     await closePage(page);
   }
