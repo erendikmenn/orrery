@@ -238,6 +238,16 @@ describe("the create form", () => {
     await waitFor(() => expect(document.activeElement).toBe(back));
   });
 
+  it("hands focus to New rule when All rules closes the form", async () => {
+    renderApp(CREATE, routes());
+    await form();
+    const all = screen.getByRole("link", { name: "All rules" });
+    all.focus();
+    fireEvent.click(all);
+    const back = await screen.findByRole("link", { name: "New rule" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+  });
+
   it("explains what a rule sees and what no filter means", async () => {
     renderApp(CREATE, routes());
     await form();

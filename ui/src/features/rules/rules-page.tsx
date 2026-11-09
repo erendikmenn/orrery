@@ -174,6 +174,9 @@ export function RulesPage() {
             to={FROM}
             params={{ workspaceId }}
             search={{}}
+            onClick={() => {
+              focusLink.current = true;
+            }}
             className={`${STANDALONE_LINK} ml-auto`}
           >
             All rules
