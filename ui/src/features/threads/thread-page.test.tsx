@@ -514,6 +514,32 @@ describe("large data", () => {
     );
   });
 
+  it("leaves the keyboard where it went if it moved on before the last page came", async () => {
+    let answer: (value: ThreadDetail) => void = () => {};
+    const { api } = renderApp(
+      AT(),
+      routes((request) =>
+        request.query.get("cursor")
+          ? new Promise<ThreadDetail>((resolve) => {
+              answer = resolve;
+            })
+          : detail(manyTurns(50), "page-2"),
+      ),
+    );
+    await turnsList();
+    const more = screen.getByRole("button", { name: "Load more turns" });
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() => expect(reads(api)).toHaveLength(2));
+    const add = screen.getByRole("button", { name: "Add feedback" });
+    add.focus();
+    await act(async () => {
+      answer(detail([turn()]));
+    });
+    await waitFor(async () => expect(await turnItems()).toHaveLength(51));
+    expect(document.activeElement).toBe(add);
+  });
+
   it("leaves Load more for the next page when that page has more to come", async () => {
     const first = manyTurns(50);
     const second = manyTurns(50);
@@ -791,6 +817,34 @@ describe("feedback and review queue", () => {
     );
     expect(api.requestsTo("GET /feedback").at(-1)?.query.get("cursor")).toBe("page-2");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add feedback" }));
+  });
+
+  it("leaves the keyboard where it went if it moved on before the last entries came", async () => {
+    let answer: (value: components["schemas"]["FeedbackPage"]) => void = () => {};
+    const { api } = renderApp(
+      AT(),
+      routes(() => detail([turn()]), {
+        "GET /feedback": (request) =>
+          request.query.get("cursor") === "page-2"
+            ? new Promise<components["schemas"]["FeedbackPage"]>((resolve) => {
+                answer = resolve;
+              })
+            : { items: [entry()], next_cursor: "page-2" },
+      }),
+    );
+    const more = await screen.findByRole("button", { name: "Load more feedback" });
+    more.focus();
+    fireEvent.click(more);
+    await waitFor(() => expect(api.requestsTo("GET /feedback")).toHaveLength(2));
+    const queue = screen.getByRole("button", { name: "Add to review queue" });
+    queue.focus();
+    await act(async () => {
+      answer({ items: [entry({ id: "00000000-0000-4000-8000-0000000000e2" })], next_cursor: null });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Load more feedback" })).toBeNull(),
+    );
+    expect(document.activeElement).toBe(queue);
   });
 
   it("keeps the entries and a retry when the next feedback page fails", async () => {

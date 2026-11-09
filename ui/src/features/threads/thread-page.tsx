@@ -169,10 +169,13 @@ export function ThreadPage() {
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError } = detail;
 
   // Load more goes away with the last page, and the keyboard's place must not go with it.
+  // It went to the body only if it was still on the button; if it has moved on, it stays.
   useEffect(() => {
     if (handBackTo.current !== null && !hasNextPage && !isFetchingNextPage) {
-      const links = list.current?.querySelectorAll<HTMLElement>("li a");
-      links?.item(handBackTo.current)?.focus();
+      if (document.activeElement === document.body) {
+        const links = list.current?.querySelectorAll<HTMLElement>("li a");
+        links?.item(handBackTo.current)?.focus();
+      }
       handBackTo.current = null;
     }
   }, [hasNextPage, isFetchingNextPage]);

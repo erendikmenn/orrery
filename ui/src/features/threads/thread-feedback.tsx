@@ -58,7 +58,10 @@ export function ThreadFeedback({
   const loading = useRef(false);
   useEffect(() => {
     if (loading.current && !hasNextPage && !isFetchingNextPage) {
-      addButton.current?.focus();
+      // Only the button that went away gives up the keyboard, not wherever it has moved on to.
+      if (document.activeElement === document.body) {
+        addButton.current?.focus();
+      }
       loading.current = false;
     }
   }, [hasNextPage, isFetchingNextPage]);
