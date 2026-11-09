@@ -1108,4 +1108,128 @@ mod tests {
         assert!(CompareOp::Gte.holds(&2, &2));
         assert!(!CompareOp::Neq.holds(&2, &2));
     }
+
+    #[test]
+    fn usage_fields_are_the_token_and_cost_fields() {
+        let usage = [
+            RunField::PromptTokens,
+            RunField::CompletionTokens,
+            RunField::TotalTokens,
+            RunField::PromptCost,
+            RunField::CompletionCost,
+            RunField::TotalCost,
+        ];
+        for field in RunField::ALL {
+            assert_eq!(field.is_usage(), usage.contains(&field), "{field}");
+        }
+    }
+
+    #[test]
+    fn compare_operators_hold_by_their_meaning() {
+        // Whether the operator holds when left is below, equal to, and above right.
+        for (op, below, equal, above) in [
+            (CompareOp::Eq, false, true, false),
+            (CompareOp::Neq, true, false, true),
+            (CompareOp::Gt, false, false, true),
+            (CompareOp::Gte, false, true, true),
+            (CompareOp::Lt, true, false, false),
+            (CompareOp::Lte, true, true, false),
+        ] {
+            assert_eq!(op.holds(&1, &2), below, "{op:?} below");
+            assert_eq!(op.holds(&2, &2), equal, "{op:?} equal");
+            assert_eq!(op.holds(&3, &2), above, "{op:?} above");
+        }
+    }
+
+    #[test]
+    fn number_fields_refuse_non_finite_values() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let refused =
+                FilterValue::typed(RunField::LatencyMs, &ScalarValue::Number(value)).unwrap_err();
+            assert_eq!(refused.message, "latency_ms takes a number");
+        }
+        assert_eq!(
+            FilterValue::typed(RunField::LatencyMs, &ScalarValue::Number(1.5)).unwrap(),
+            FilterValue::Number(1.5)
+        );
+    }
+
+    #[test]
+    fn a_json_null_is_not_the_text_null() {
+        let text_null =
+            ValueCondition::new(CompareOp::Eq, ScalarValue::String("null".into())).unwrap();
+        assert!(!text_null.holds(Some(&json!(null))));
+        assert!(text_null.holds(Some(&json!("null"))));
+    }
+
+    #[test]
+    fn numeric_feedback_values_read_minus_zero_as_zero() {
+        let zero = ValueCondition::new(CompareOp::Eq, ScalarValue::Number(0.0)).unwrap();
+        assert!(zero.holds(Some(&json!(-0.0))), "a stored -0 equals 0");
+        let minus_zero = ValueCondition::new(CompareOp::Eq, ScalarValue::Number(-0.0)).unwrap();
+        assert!(
+            minus_zero.holds(Some(&json!(0.0))),
+            "a filter's -0 equals 0"
+        );
+    }
+
+    #[test]
+    fn strings_may_fill_the_length_limit_exactly() {
+        let exact = "x".repeat(MAX_FILTER_STRING_LEN);
+        let parsed = parse(json!({"op": "has_tag", "tag": exact.clone()})).unwrap();
+        assert_eq!(parsed, RunFilter::HasTag(exact));
+    }
+
+    #[test]
+    fn in_lists_may_fill_the_value_limit_exactly() {
+        let many = |count: usize| json!({"op": "in", "field": "name", "values": vec!["x"; count]});
+        let parsed = parse(many(MAX_IN_VALUES)).unwrap();
+        let RunFilter::In { values, .. } = parsed else {
+            panic!("{parsed:?}");
+        };
+        assert_eq!(values.len(), MAX_IN_VALUES);
+        let refused = parse(many(MAX_IN_VALUES + 1)).unwrap_err();
+        assert!(refused.contains("at most 1000 values"), "{refused}");
+    }
+
+    #[test]
+    fn a_feedback_score_must_be_finite() {
+        for score in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let refused = RunFilter::try_from(RawFilter::Feedback {
+                key: "q".to_owned(),
+                score_op: Some(CompareOp::Gt),
+                score: Some(score),
+                value_op: None,
+                value: None,
+            })
+            .unwrap_err();
+            assert_eq!(
+                (refused.field.as_str(), refused.message.as_str()),
+                ("score", "must be a finite number"),
+                "{score}"
+            );
+        }
+    }
+
+    /// `levels` levels of `wrap` around a tag leaf: `levels + 1` levels in all.
+    fn wrapped(levels: usize, wrap: &dyn Fn(RunFilter) -> RunFilter) -> RunFilter {
+        (0..levels).fold(RunFilter::HasTag("x".to_owned()), |inner, _| wrap(inner))
+    }
+
+    #[test]
+    fn depth_counts_every_kind_of_node_up_to_the_limit() {
+        let kinds: [&dyn Fn(RunFilter) -> RunFilter; 3] = [
+            &|inner| RunFilter::Not(Box::new(inner)),
+            &|inner| RunFilter::And(vec![inner]),
+            &|inner| RunFilter::Or(vec![inner]),
+        ];
+        for wrap in kinds {
+            assert!(
+                wrapped(MAX_FILTER_DEPTH - 1, wrap).check_limits().is_ok(),
+                "{MAX_FILTER_DEPTH} levels are allowed"
+            );
+            let refused = wrapped(MAX_FILTER_DEPTH, wrap).check_limits().unwrap_err();
+            assert_eq!(refused.message, "must be at most 32 levels deep");
+        }
+    }
 }
