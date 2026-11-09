@@ -91,6 +91,31 @@ describe("the new experiment form", () => {
     expect(model.value).toBe("my-model");
   });
 
+  it("lets a filled-in model follow the credential, and clears it for one without", async () => {
+    const other = "00000000-0000-4000-8000-00000000abcd";
+    const bare = "00000000-0000-4000-8000-00000000abce";
+    renderApp(
+      READY,
+      routes({
+        "GET /provider-credentials": () => ({
+          items: [
+            credential(),
+            { ...credential(), id: other, name: "b", default_model: "other-model" },
+            { ...credential(), id: bare, name: "c", default_model: null },
+          ],
+        }),
+      }),
+    );
+    const select = await screen.findByRole("combobox", { name: /Credential/ });
+    fireEvent.change(select, { target: { value: CREDENTIAL_ID } });
+    const model = screen.getByLabelText("Model") as HTMLInputElement;
+    expect(model.value).toBe("gpt-4o-mini");
+    fireEvent.change(select, { target: { value: other } });
+    await waitFor(() => expect(model.value).toBe("other-model"));
+    fireEvent.change(select, { target: { value: bare } });
+    await waitFor(() => expect(model.value).toBe(""));
+  });
+
   it("sends the whole form and opens the experiment", async () => {
     const { api, router } = renderApp(
       READY,

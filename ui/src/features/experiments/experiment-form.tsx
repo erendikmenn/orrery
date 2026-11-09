@@ -284,6 +284,8 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
   const [draft, setDraft] = useState(initial);
   const [clientErrors, setClientErrors] = useState<ExperimentDraftErrors>({});
   const [sentRows, setSentRows] = useState<readonly number[]>([]);
+  // A model that was filled in follows the credential; one that was typed stays.
+  const modelTyped = useRef(false);
   const formElement = useRef<HTMLFormElement>(null);
   const datasets = useDatasetOptions(workspaceId, true);
   const credentials = useCredentials(workspaceId);
@@ -393,7 +395,7 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
             const chosen = credentials.data?.items.find((item) => item.id === credential_id);
             change({
               credential_id,
-              model: draft.model.trim() === "" ? (chosen?.default_model ?? "") : draft.model,
+              model: modelTyped.current ? draft.model : (chosen?.default_model ?? ""),
             });
           }}
         />
@@ -404,7 +406,10 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
           spellCheck={false}
           value={draft.model}
           error={marked("target.model")}
-          onChange={(event) => change({ model: event.target.value })}
+          onChange={(event) => {
+            modelTyped.current = event.target.value.trim() !== "";
+            change({ model: event.target.value });
+          }}
         />
         <MessagesField
           messages={draft.messages}
