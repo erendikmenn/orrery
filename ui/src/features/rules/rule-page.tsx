@@ -112,7 +112,7 @@ function TargetFact({ workspaceId, rule }: { workspaceId: string; rule: Rule }) 
             <Link
               to="/w/$workspaceId/datasets/$datasetId"
               params={{ workspaceId, datasetId: id }}
-              className="text-ink underline"
+              className={STANDALONE_LINK}
             >
               {name}
             </Link>
@@ -120,7 +120,7 @@ function TargetFact({ workspaceId, rule }: { workspaceId: string; rule: Rule }) 
             <Link
               to="/w/$workspaceId/experiments/$experimentId"
               params={{ workspaceId, experimentId: id }}
-              className="text-ink underline"
+              className={STANDALONE_LINK}
             >
               {name}
             </Link>
@@ -128,7 +128,7 @@ function TargetFact({ workspaceId, rule }: { workspaceId: string; rule: Rule }) 
             <Link
               to="/w/$workspaceId/p/$projectId/traces"
               params={{ workspaceId, projectId: id }}
-              className="text-ink underline"
+              className={STANDALONE_LINK}
             >
               {name}
             </Link>
@@ -156,7 +156,7 @@ function EvaluatorFact({ workspaceId, rule }: { workspaceId: string; rule: Rule 
           <Link
             to="/w/$workspaceId/evaluators/$evaluatorId"
             params={{ workspaceId, evaluatorId: rule.evaluator_id }}
-            className="text-ink underline"
+            className={STANDALONE_LINK}
           >
             {name}
           </Link>

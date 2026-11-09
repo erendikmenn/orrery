@@ -90,6 +90,8 @@ describe("a rule's page", () => {
     expect((await screen.findByRole("link", { name: "correctness" })).getAttribute("href")).toBe(
       `/w/${WORKSPACE_ID}/evaluators/${EVALUATOR_ID}`,
     );
+    expect(screen.getByRole("link", { name: "default" }).className).toContain("min-h-11");
+    expect(screen.getByRole("link", { name: "correctness" }).className).toContain("min-h-11");
     expect(screen.getByText("Target: project")).toBeTruthy();
     expect(screen.getByText("0.5")).toBeTruthy();
     expect(screen.getByText("10 s")).toBeTruthy();
@@ -106,6 +108,7 @@ describe("a rule's page", () => {
     expect((await screen.findByRole("link", { name: "golden answers" })).getAttribute("href")).toBe(
       `/w/${WORKSPACE_ID}/datasets/${DATASET_ID}`,
     );
+    expect(screen.getByRole("link", { name: "golden answers" }).className).toContain("min-h-11");
   });
 
   it("links an experiment target to the experiment", async () => {
@@ -119,6 +122,7 @@ describe("a rule's page", () => {
     expect((await screen.findByRole("link", { name: "default" })).getAttribute("href")).toBe(
       `/w/${WORKSPACE_ID}/experiments/${EXPERIMENT_ID}`,
     );
+    expect(screen.getByRole("link", { name: "default" }).className).toContain("min-h-11");
   });
 
   it("says a null filter means root runs only", async () => {
