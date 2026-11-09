@@ -148,6 +148,23 @@ describe("the tree of a trace", () => {
     expect(router.state.location.search).toMatchObject({ step: STEP_A });
   });
 
+  it("selects the step when its bar or its time is clicked, as its name is", async () => {
+    renderApp(
+      `${TRACE}?step=${STEP_A}`,
+      baseRoutes(() =>
+        tree([skeleton({ id: STEP_A, name: "first" }), skeleton({ id: STEP_B, name: "second" })]),
+      ),
+    );
+    await grid();
+    await waitFor(() => expect(rowOf("second")).toBeTruthy());
+    const cell = (name: string, index: number) =>
+      within(rowOf(name) as HTMLElement).getAllByRole("gridcell")[index] as HTMLElement;
+    fireEvent.click(cell("second", 1));
+    await waitFor(() => expect(rowOf("second")?.getAttribute("aria-selected")).toBe("true"));
+    fireEvent.click(cell("first", 2));
+    await waitFor(() => expect(rowOf("first")?.getAttribute("aria-selected")).toBe("true"));
+  });
+
   it("lets a long trace or project name break, so it cannot widen the page", async () => {
     renderApp(
       TRACE,

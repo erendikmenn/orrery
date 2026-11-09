@@ -110,7 +110,7 @@ function NameCell({
           replace
           tabIndex={-1}
           title={row.name ?? undefined}
-          className={`block truncate after:absolute after:inset-0 after:content-[''] focus-visible:outline-none ${nameColor} ${selected ? "font-semibold" : "font-normal"}`}
+          className={`row-opener block truncate after:absolute after:inset-0 after:content-[''] focus-visible:outline-none ${nameColor} ${selected ? "font-semibold" : "font-normal"}`}
         >
           {row.placeholder ? "not received" : (row.name ?? "unnamed")}
         </Link>
