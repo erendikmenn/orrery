@@ -85,6 +85,29 @@ describe("the experiments list", () => {
     );
   });
 
+  it("keeps every value a narrow column cuts on hover", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments": () => ({
+          items: [
+            sdkExperiment({
+              example_count: 1200,
+              planned_example_count: 2500,
+              aggregates: aggregates({ total_tokens: 123456789 }),
+            }),
+          ],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const row = await screen.findByRole("row", { name: /nightly run/ });
+    expect(within(row).getByTitle("1,200 / 2,500")).toBeTruthy();
+    expect(within(row).getByTitle("123,456,789")).toBeTruthy();
+    expect(within(row).getByRole("link", { name: "nightly run" }).title).toBe("nightly run");
+    expect(await within(row).findByTitle("golden answers")).toBeTruthy();
+  });
+
   it("marks an error rate above zero and leaves a clean one alone", async () => {
     renderApp(
       PAGE,

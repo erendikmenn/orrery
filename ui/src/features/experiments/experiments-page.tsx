@@ -18,15 +18,21 @@ import { experimentState, formatRate, formatScore, topFeedbackKeys } from "./vie
 
 const FROM = "/w/$workspaceId/experiments";
 const FEEDBACK_COLUMNS = 3;
-const BASE_GRID = "minmax(180px, 2fr) minmax(120px, 1fr) 60px 110px 80px 60px 70px 70px 80px";
-const BASE_WIDTH = 950;
+// Examples holds "12,000 / 25,000" at 12 px mono; the rest fit by their own numbers.
+const BASE_GRID = "minmax(180px, 2fr) minmax(120px, 1fr) 60px 110px 110px 60px 70px 70px 80px";
+const BASE_WIDTH = 980;
 const FEEDBACK_WIDTH = 90;
 
 /** One read per visible row, shared by the rows of one dataset. It may have been deleted. */
 function DatasetName({ workspaceId, id }: { workspaceId: string; id: string }) {
   const dataset = useDataset(workspaceId, id);
   if (dataset.data) {
-    return <span className="text-muted">{dataset.data.value.name}</span>;
+    const { name } = dataset.data.value;
+    return (
+      <span title={name} className="text-muted">
+        {name}
+      </span>
+    );
   }
   if (dataset.error instanceof ApiError && dataset.error.status === 404) {
     return (
@@ -36,6 +42,15 @@ function DatasetName({ workspaceId, id }: { workspaceId: string; id: string }) {
     );
   }
   return <MonoValue>{id.slice(0, 8)}</MonoValue>;
+}
+
+/** A number in a column that can cut it, with all of it on hover: docs/ui.md section 2.6. */
+function Figure({ text }: { text: string }) {
+  return (
+    <span title={text}>
+      <MonoValue>{text}</MonoValue>
+    </span>
+  );
 }
 
 function columnsFor(workspaceId: string, feedbackKeys: string[]): DataColumn<Experiment>[] {
@@ -48,6 +63,7 @@ function columnsFor(workspaceId: string, feedbackKeys: string[]): DataColumn<Exp
         <Link
           to="/w/$workspaceId/experiments/$experimentId"
           params={{ workspaceId, experimentId: row.id }}
+          title={row.name}
           className={ROW_LINK}
         >
           {row.name}
@@ -81,12 +97,13 @@ function columnsFor(workspaceId: string, feedbackKeys: string[]): DataColumn<Exp
       header: "Examples",
       align: "right",
       cell: (row) => (
-        <MonoValue>
-          {formatTokens(row.example_count)}
-          {row.planned_example_count === null || row.planned_example_count === undefined
-            ? ""
-            : ` / ${formatTokens(row.planned_example_count)}`}
-        </MonoValue>
+        <Figure
+          text={`${formatTokens(row.example_count)}${
+            row.planned_example_count === null || row.planned_example_count === undefined
+              ? ""
+              : ` / ${formatTokens(row.planned_example_count)}`
+          }`}
+        />
       ),
     },
     {
@@ -109,13 +126,13 @@ function columnsFor(workspaceId: string, feedbackKeys: string[]): DataColumn<Exp
       id: "tokens",
       header: "Tokens",
       align: "right",
-      cell: (row) => <MonoValue>{formatTokens(row.aggregates.total_tokens)}</MonoValue>,
+      cell: (row) => <Figure text={formatTokens(row.aggregates.total_tokens)} />,
     },
     {
       id: "cost",
       header: "Cost",
       align: "right",
-      cell: (row) => <MonoValue>{formatCost(row.aggregates.total_cost)}</MonoValue>,
+      cell: (row) => <Figure text={formatCost(row.aggregates.total_cost)} />,
     },
     ...feedbackKeys.map((key): DataColumn<Experiment> => ({
       id: `feedback:${key}`,

@@ -560,6 +560,7 @@ describe("the results of an experiment", () => {
     );
     const link = await screen.findByRole("link", { name: /^x+ \.\.\.$/ });
     expect(link.textContent?.length).toBeLessThan(210);
+    expect(link.getAttribute("title")).toBe(link.textContent);
   });
 
   it("states that feedback was left out", async () => {

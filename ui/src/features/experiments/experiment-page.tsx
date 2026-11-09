@@ -250,6 +250,7 @@ function resultColumns(
             to="/w/$workspaceId/traces/$traceId"
             params={{ workspaceId, traceId: run.trace_id }}
             search={{}}
+            title={text}
             className={`${ROW_LINK} font-mono text-label`}
           >
             {text}
