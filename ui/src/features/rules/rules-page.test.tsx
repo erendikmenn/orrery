@@ -540,6 +540,51 @@ describe("the create form", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Evaluator")));
   });
 
+  it("says so when a next page of options fails, and Load more retries it", async () => {
+    let failing = true;
+    const { api } = renderApp(
+      CREATE,
+      routes({
+        "GET /evaluators": ({ query }) => {
+          if (!query.has("cursor")) {
+            return { items: [judge()], next_cursor: "page-2" };
+          }
+          return failing
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [judge({ id: DATASET_ID, name: "second" })], next_cursor: null };
+        },
+      }),
+    );
+    const more = await screen.findByRole("button", { name: "Load more evaluators" });
+    fireEvent.click(more);
+    expect(await screen.findByText("What is shown may be out of date.")).toBeTruthy();
+    expect(screen.getByText("req-test").closest("output")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Load more evaluators" }));
+    await screen.findByRole("option", { name: "second" });
+    expect(api.requestsTo("GET /evaluators")[2]?.query.get("cursor")).toBe("page-2");
+    expect(screen.queryByText("What is shown may be out of date.")).toBeNull();
+  });
+
+  it("says a picker is loading in the standard way, in a live region that was there", async () => {
+    let answer = () => {};
+    renderApp(
+      CREATE,
+      routes({
+        "GET /evaluators": () =>
+          new Promise((resolve) => {
+            answer = () => resolve({ items: [], next_cursor: null });
+          }),
+      }),
+    );
+    const note = await screen.findByText("Loading evaluators ...");
+    expect(note.closest("output")?.parentElement?.closest("output")).not.toBeNull();
+    answer();
+    expect(await screen.findByText(/A rule runs an evaluator/)).toBeTruthy();
+    expect(screen.queryByText("Loading evaluators ...")).toBeNull();
+  });
+
   it("shows a picker's failure where the picker would be, and retries it", async () => {
     let failing = true;
     renderApp(

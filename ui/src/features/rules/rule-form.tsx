@@ -6,7 +6,8 @@ import { ApiError, describeError } from "../../api/errors.ts";
 import { Button } from "../../design/button.tsx";
 import { FormFailure, SelectField, TextField, fieldError } from "../../design/field.tsx";
 import { JsonBlock } from "../../design/json-block.tsx";
-import { StateView } from "../../design/state-view.tsx";
+import { StaleNote, StateView } from "../../design/state-view.tsx";
+import { LiveNote } from "../datasets/live-note.tsx";
 import { RequestLine } from "../evaluators/evaluator-form.tsx";
 import { FilterControls } from "../traces/filters-panel.tsx";
 import { parseFilterFields } from "../traces/search.ts";
@@ -109,72 +110,81 @@ function Picker({
     }
   }, [last]);
 
-  if (query.isPending) {
-    return (
-      <p className="text-muted">
-        {label}: <span>loading ...</span>
-      </p>
-    );
-  }
-  if (query.data === undefined) {
-    return (
-      <div ref={box} tabIndex={-1} className="-mx-5">
-        <StateView kind="error" error={query.error} onRetry={retrying(() => query.refetch())} />
-      </div>
-    );
-  }
-  if (options.length === 0 && value === "") {
-    return (
-      <div ref={box} tabIndex={-1} className="flex flex-col gap-1">
-        <p className="text-muted">{empty}</p>
-        {error ? (
-          <p role="alert" className="font-medium text-accent">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    );
-  }
-
   const missing = value !== "" && !options.some((item) => item.id === value);
+  const plural = `${label.toLowerCase()}s`;
   return (
     <div ref={box} tabIndex={-1} className="flex flex-col gap-1">
-      <SelectField
-        ref={select}
-        label={label}
-        required
-        value={value}
-        error={error}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {value === "" ? (
-          <option value="" disabled>
-            Choose
-          </option>
-        ) : null}
-        {missing ? <option value={value}>{value}</option> : null}
-        {options.map((item) => (
-          <option key={item.id} value={item.id}>
-            {item.name}
-          </option>
-        ))}
-      </SelectField>
-      {query.hasNextPage ? (
-        <div>
-          <Button
-            className="-ml-2.5"
-            aria-disabled={query.isFetchingNextPage}
-            onClick={() => {
-              if (!query.isFetchingNextPage) {
-                pressed.current = true;
-                void query.fetchNextPage();
-              }
-            }}
-          >
-            {query.isFetchingNextPage ? "Loading ..." : `Load more ${label.toLowerCase()}s`}
-          </Button>
+      {/* On the page before it says anything, so changing the target is spoken. */}
+      <LiveNote className="-mx-5">
+        {query.isPending ? <StateView kind="loading" label={`Loading ${plural} ...`} /> : null}
+      </LiveNote>
+      {query.isPending ? null : query.data === undefined ? (
+        <div className="-mx-5">
+          <StateView kind="error" error={query.error} onRetry={retrying(() => query.refetch())} />
         </div>
-      ) : null}
+      ) : options.length === 0 && value === "" ? (
+        <>
+          <p className="text-muted">{empty}</p>
+          {error ? (
+            <p role="alert" className="font-medium text-accent">
+              {error}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <SelectField
+            ref={select}
+            label={label}
+            required
+            value={value}
+            error={error}
+            onChange={(event) => onChange(event.target.value)}
+          >
+            {value === "" ? (
+              <option value="" disabled>
+                Choose
+              </option>
+            ) : null}
+            {missing ? <option value={value}>{value}</option> : null}
+            {options.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </SelectField>
+          <LiveNote className="-mx-5">
+            {query.isError ? (
+              <>
+                <StaleNote
+                  error={query.error}
+                  // Load more stays and retries the next page itself.
+                  onRetry={query.isFetchNextPageError ? undefined : retrying(() => query.refetch())}
+                />
+                <div className="px-5">
+                  <RequestLine error={query.error} />
+                </div>
+              </>
+            ) : null}
+          </LiveNote>
+          {query.hasNextPage ? (
+            <div>
+              <Button
+                className="-ml-2.5"
+                aria-disabled={query.isFetchingNextPage}
+                onClick={() => {
+                  if (!query.isFetchingNextPage) {
+                    pressed.current = true;
+                    void query.fetchNextPage();
+                  }
+                }}
+              >
+                {query.isFetchingNextPage ? "Loading ..." : `Load more ${plural}`}
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
