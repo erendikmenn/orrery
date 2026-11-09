@@ -76,6 +76,16 @@ export function ThreadFeedback({
     <section aria-label="Feedback" className="flex flex-col gap-2 px-5">
       <h2 className="text-label font-medium text-muted">Feedback</h2>
       <Scores stats={stats} />
+      {/* Always there, section 2.6: a page adds entries above a button that keeps the focus. */}
+      <output className="text-muted empty:-mt-2">
+        {entries.length > 0 ? (
+          <>
+            <MonoValue>{entries.length.toLocaleString("en-US")}</MonoValue>{" "}
+            {entries.length === 1 ? "entry" : "entries"} loaded
+            {hasNextPage ? ", more to load" : ""}
+          </>
+        ) : null}
+      </output>
       {feedback.isPending ? <span className="text-muted">Loading ...</span> : null}
       {feedback.isError && entries.length > 0 ? (
         <div className="-mx-5">

@@ -534,6 +534,33 @@ describe("large data", () => {
     expect((document.querySelector("dl") as HTMLElement).textContent).toMatch(/Last active7 min/);
   });
 
+  it("counts the loaded turns in a live region that stays on the page", async () => {
+    const first = manyTurns(50);
+    const second = manyTurns(50);
+    renderApp(
+      AT(),
+      routes((request) => {
+        const cursor = request.query.get("cursor");
+        if (cursor === "page-3") {
+          return detail([turn()]);
+        }
+        return cursor === "page-2" ? detail(second, "page-3") : detail(first, "page-2");
+      }),
+    );
+    await turnsList();
+    const count = screen.getByText(/turns loaded/).closest("output") as HTMLElement;
+    expect(count.textContent).toBe("50 turns loaded, more to load");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    await waitFor(async () => expect(await turnItems()).toHaveLength(100));
+    expect(count.isConnected).toBe(true);
+    expect(count.textContent).toBe("100 turns loaded, more to load");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    await waitFor(async () => expect(await turnItems()).toHaveLength(101));
+    expect(count.textContent).toBe("101 turns loaded");
+  });
+
   it("hands the keyboard to the new turns when Load more goes away", async () => {
     const first = manyTurns(50);
     renderApp(
@@ -948,6 +975,27 @@ describe("feedback and review queue", () => {
     );
     expect(api.requestsTo("GET /feedback").at(-1)?.query.get("cursor")).toBe("page-2");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add feedback" }));
+  });
+
+  it("counts the loaded entries in a live region that stays on the page", async () => {
+    renderApp(
+      AT(),
+      routes(() => detail([turn()]), {
+        "GET /feedback": (request) =>
+          request.query.get("cursor") === "page-2"
+            ? { items: [entry({ id: "00000000-0000-4000-8000-0000000000e2" })], next_cursor: null }
+            : { items: [entry()], next_cursor: "page-2" },
+      }),
+    );
+    const section = await screen.findByRole("region", { name: "Feedback" });
+    const count = (await within(section).findByText(/entry loaded/)).closest(
+      "output",
+    ) as HTMLElement;
+    expect(count.textContent).toBe("1 entry loaded, more to load");
+    fireEvent.click(await screen.findByRole("button", { name: "Load more feedback" }));
+    await waitFor(() => expect(within(section).getAllByRole("listitem")).toHaveLength(2));
+    expect(count.isConnected).toBe(true);
+    expect(count.textContent).toBe("2 entries loaded");
   });
 
   it("leaves the keyboard where it went if it moved on before the last entries came", async () => {

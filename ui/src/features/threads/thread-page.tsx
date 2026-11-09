@@ -199,13 +199,23 @@ export function ThreadPage() {
           <StaleNote error={detail.error} onRetry={() => void detail.refetch()} />
         </div>
       ) : null}
+      {summary ? <ThreadFacts thread={summary} readAt={readAt} /> : null}
+      {/* Always there, section 2.6: Load more adds turns above a button that keeps the focus. */}
+      <output className="block px-5 pt-3 text-muted empty:p-0">
+        {turns.length > 0 ? (
+          <>
+            <MonoValue>{turns.length.toLocaleString("en-US")}</MonoValue>{" "}
+            {turns.length === 1 ? "turn" : "turns"} loaded
+            {hasNextPage ? ", more to load" : ""}
+          </>
+        ) : null}
+      </output>
       {detail.isPending ? (
         <StateView kind="loading" />
       ) : !pages ? (
         <StateView kind="error" error={detail.error} onRetry={() => void detail.refetch()} />
       ) : (
         <>
-          {summary ? <ThreadFacts thread={summary} readAt={readAt} /> : null}
           {turns.length === 0 ? (
             <StateView kind="empty" title="This thread has no turns to show" />
           ) : (
