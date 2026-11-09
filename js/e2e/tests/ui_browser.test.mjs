@@ -1530,6 +1530,134 @@ test(
   },
 );
 
+test("experiments on one dataset compare side by side, and hold at phone width", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const provider = await startFakeProvider();
+  try {
+    const { dataset, credential, evaluator } = await experimentSeed(first, "compare", provider);
+    const start = async (name) => {
+      const started = await fetch(`${endpoint}/api/v1/experiments`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-workspace-id": first.id },
+        body: JSON.stringify({
+          name,
+          dataset_id: dataset.id,
+          evaluator_ids: [evaluator.id],
+          target: {
+            kind: "chat_completion",
+            provider_credential_id: credential.id,
+            model: "local-model",
+            messages: [{ role: "user", content: "Answer {{ inputs.question }}" }],
+          },
+        }),
+      });
+      assert.equal(started.status, 202);
+      return started.json();
+    };
+    const baseline = await start(`compare-base-${suffix}`);
+    const second = await start(`compare-next-${suffix}`);
+    for (const experiment of [baseline, second]) {
+      await until(
+        async () => {
+          const response = await fetch(`${endpoint}/api/v1/experiments/${experiment.id}`, {
+            headers: { "x-workspace-id": first.id },
+          });
+          const body = await response.json();
+          return body.progress?.state === "finished" && body.aggregates.run_count === 2;
+        },
+        "the experiment finishes",
+        90_000,
+      );
+    }
+    assert.ok(provider.calls >= 4, "both experiments ran each example");
+
+    const page = await openPage(endpoint);
+    const ids = `${baseline.id},${second.id}`;
+    const url = `${endpoint}/w/${first.id}/experiments/compare?ids=${ids}`;
+    await page.goto(url);
+    const table = page.getByRole("table", { name: "Comparison" });
+    await table.waitFor();
+    await until(async () => (await table.getByRole("row").count()) === 3, "a head and two examples");
+    const band = page.getByRole("region", { name: `compare-base-${suffix}` });
+    await band.getByText("baseline", { exact: true }).waitFor();
+    // Each result links to its trace.
+    assert.match((await table.getByRole("link").first().getAttribute("href")) ?? "", /\/traces\//);
+    await shot(page, "comparison");
+
+    // The band links back; Remove drops an experiment from the URL and hands focus on.
+    await page
+      .getByRole("button", { name: `Remove compare-next-${suffix} from the comparison` })
+      .click();
+    await until(
+      async () => !page.url().includes(second.id),
+      "the removed experiment leaves the URL",
+    );
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Refresh");
+    await until(
+      async () => (await page.getByRole("region", { name: `compare-next-${suffix}` }).count()) === 0,
+      "the band drops it",
+    );
+
+    // A picker adds it again, from experiments of the same dataset.
+    const picker2 = page.getByLabel("Add an experiment");
+    await picker2.selectOption(second.id);
+    await page.getByRole("region", { name: `compare-next-${suffix}` }).waitFor();
+
+    await closePage(page);
+
+    for (const [theme, colorScheme] of [
+      ["paper", "light"],
+      ["night", "dark"],
+    ]) {
+      const phone = await openPage(endpoint, {
+        viewport: { width: 360, height: 780 },
+        colorScheme,
+      });
+      // One score below the baseline, so the accent shows beside its word.
+      await phone.route("**/api/v1/experiments/compare", async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        const results = body.rows[0]?.results[second.id];
+        const [firstKey] = Object.keys(results?.[0]?.feedback ?? {});
+        if (firstKey) {
+          results[0].feedback[firstKey][0].score = -1;
+        }
+        await route.fulfill({ response, json: body });
+      });
+      await phone.goto(url);
+      const phoneTable = phone.getByRole("table", { name: "Comparison" });
+      await phoneTable.waitFor();
+      await phone.getByRole("region", { name: `compare-next-${suffix}` }).waitFor();
+      await phoneTable.getByText("worse").first().waitFor();
+      assert.ok(await noSidewaysScroll(phone), `${theme}: no sideways scroll on the comparison`);
+      await shot(phone, `comparison-${theme}-360`);
+
+      // Worked by keyboard, with the focus ring showing.
+      await phone.getByRole("button", { name: "Refresh" }).focus();
+      assert.equal(
+        await phone.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
+        "solid",
+        `${theme}: the focus ring shows`,
+      );
+      await phone.keyboard.press("Tab");
+      assert.equal(
+        await phone.evaluate(() => document.activeElement?.tagName),
+        "BUTTON",
+        `${theme}: the next control takes focus`,
+      );
+
+      // With nothing picked the page says so.
+      await phone.goto(`${endpoint}/w/${first.id}/experiments/compare`);
+      await phone.getByText("Pick one to 10 experiments").waitFor();
+      assert.ok(await noSidewaysScroll(phone), `${theme}: no sideways scroll when empty`);
+      await shot(phone, `comparison-empty-${theme}-360`);
+      await closePage(phone);
+    }
+  } finally {
+    provider.server.close();
+  }
+});
+
 test(
   "the experiment screens hold at phone width, by keyboard, in both themes",
   { skip },
