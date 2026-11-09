@@ -73,7 +73,9 @@ Facts that shaped the design (decision RL-010 of the test campaign):
 - A replay by a binary older than this ADR honours no tombstones and must not
   be used after a delete. A delete issued during a rolling upgrade can race an
   older ingest process; the final delete pass covers rows, and replay covers
-  records.
+  records. `scripts/n1-replay-drill.sh` drives a built previous binary against
+  an archive this build wrote: it skips the records of mapping rules it does
+  not know and does not abort.
 - API keys gain a role. Existing keys become `member` keys and cannot delete.
 - The `attributes` field of OTLP runs no longer holds the removed keys and
   lists them under `attributes.redacted`.
