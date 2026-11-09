@@ -11,6 +11,7 @@ import { CredentialField, RequestLine } from "../evaluators/evaluator-form.tsx";
 import { MessagesField } from "../evaluators/messages-field.tsx";
 import { useCredentials } from "../evaluators/queries.ts";
 import { useDatasetOptions, useEvaluatorOptions } from "../rules/queries.ts";
+import { useRetryFocus } from "../rules/retry-focus.ts";
 import { Picker } from "../rules/rule-form.tsx";
 import { type ExperimentDraft, type ExperimentDraftErrors, writeFromDraft } from "./draft.ts";
 import type { Experiment, ExperimentCreate } from "./queries.ts";
@@ -168,31 +169,63 @@ function SplitsField({
   onChange: (splits: string[]) => void;
 }) {
   const dataset = useDataset(workspaceId, datasetId);
+  const box = useRef<HTMLDivElement>(null);
+  // Try again goes away once pressed: section 2.6. With no splits to tick, the form holds focus.
+  const retrying = useRetryFocus(
+    !dataset.isFetching,
+    () =>
+      box.current?.querySelector<HTMLElement>("input") ??
+      box.current?.closest("form")?.querySelector<HTMLElement>("select") ??
+      null,
+  );
   const splits = dataset.data?.value.splits ?? [];
-  if (splits.length === 0 && !error) {
-    return null;
+  let content: ReactNode = null;
+  if (dataset.isPending) {
+    content = <p className="text-muted">Splits: loading ...</p>;
+  } else if (dataset.data === undefined) {
+    // Nothing else would say so, and a run would then go over every example.
+    content = (
+      <>
+        <p className="text-label text-muted">Splits</p>
+        <div className="-mx-5">
+          <StateView
+            kind="error"
+            error={dataset.error}
+            onRetry={retrying(() => dataset.refetch())}
+          />
+        </div>
+      </>
+    );
+  } else if (splits.length > 0 || error) {
+    content = (
+      <fieldset className="flex flex-col gap-1">
+        <legend className="text-label text-muted">Splits</legend>
+        <p className="text-muted">With none ticked, it runs every example of the version.</p>
+        {splits.map((split) => (
+          <label key={split} className="flex min-h-11 items-center gap-2">
+            <input
+              type="checkbox"
+              className="accent-ink"
+              checked={value.includes(split)}
+              onChange={(event) =>
+                onChange(
+                  event.target.checked
+                    ? [...value, split]
+                    : value.filter((other) => other !== split),
+                )
+              }
+            />
+            <span className="font-mono text-label wrap-anywhere">{split}</span>
+          </label>
+        ))}
+        <FieldProblem text={error} />
+      </fieldset>
+    );
   }
   return (
-    <fieldset className="flex flex-col gap-1">
-      <legend className="text-label text-muted">Splits</legend>
-      <p className="text-muted">With none ticked, it runs every example of the version.</p>
-      {splits.map((split) => (
-        <label key={split} className="flex min-h-11 items-center gap-2">
-          <input
-            type="checkbox"
-            className="accent-ink"
-            checked={value.includes(split)}
-            onChange={(event) =>
-              onChange(
-                event.target.checked ? [...value, split] : value.filter((other) => other !== split),
-              )
-            }
-          />
-          <span className="font-mono text-label wrap-anywhere">{split}</span>
-        </label>
-      ))}
-      <FieldProblem text={error} />
-    </fieldset>
+    <div ref={box} className="flex flex-col gap-1 empty:hidden">
+      {content}
+    </div>
   );
 }
 

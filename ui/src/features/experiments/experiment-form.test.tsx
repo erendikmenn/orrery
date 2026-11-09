@@ -296,6 +296,48 @@ describe("the new experiment form", () => {
     expect(await screen.findByText("broken versions")).toBeTruthy();
   });
 
+  it("shows a failed read of the dataset where the splits go, and retries", async () => {
+    let failing = true;
+    renderApp(
+      READY,
+      routes({
+        "GET /datasets/{dataset_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broken dataset") : dataset(),
+      }),
+    );
+    expect(await screen.findByText("broken dataset")).toBeTruthy();
+    const retry = within(await form()).getByRole("button", { name: "Try again" });
+    failing = false;
+    retry.focus();
+    fireEvent.click(retry);
+    expect(await screen.findByRole("checkbox", { name: "hard" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "base" }));
+  });
+
+  it("hands focus on when a retried dataset has no splits to tick", async () => {
+    let failing = true;
+    renderApp(
+      READY,
+      routes({
+        "GET /datasets/{dataset_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broken dataset") : dataset({ splits: [] }),
+      }),
+    );
+    expect(await screen.findByText("broken dataset")).toBeTruthy();
+    const retry = within(await form()).getByRole("button", { name: "Try again" });
+    failing = false;
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("combobox", { name: /^Dataset/ })),
+    );
+  });
+
+  it("says the splits are loading", async () => {
+    renderApp(READY, routes({ "GET /datasets/{dataset_id}": () => new Promise(() => {}) }));
+    expect(await screen.findByText("Splits: loading ...")).toBeTruthy();
+  });
+
   it("reads more evaluators on demand", async () => {
     renderApp(
       READY,
