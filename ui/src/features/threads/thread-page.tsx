@@ -87,6 +87,14 @@ function Preview({ label, text, absent }: { label: string; text: string | null; 
   );
 }
 
+function Figure({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span>
+      <span className="text-label text-muted">{label}</span> <MonoValue>{children}</MonoValue>
+    </span>
+  );
+}
+
 function Turn({
   turn,
   position,
@@ -110,9 +118,9 @@ function Turn({
         <span className="text-muted">
           <TimeAgo value={turn.start_time} now={readAt} />
         </span>
-        <MonoValue>{running ? "-" : formatDuration(turn.latency_ms)}</MonoValue>
-        <MonoValue>{formatTokens(turn.total_tokens)}</MonoValue>
-        <MonoValue>{formatCost(turn.total_cost)}</MonoValue>
+        <Figure label="Duration">{running ? MISSING : formatDuration(turn.latency_ms)}</Figure>
+        <Figure label="Tokens">{formatTokens(turn.total_tokens)}</Figure>
+        <Figure label="Cost">{formatCost(turn.total_cost)}</Figure>
         <Link
           to="/w/$workspaceId/traces/$traceId"
           params={{ workspaceId, traceId: turn.trace_id }}

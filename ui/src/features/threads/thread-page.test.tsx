@@ -155,6 +155,29 @@ describe("the page", () => {
     );
   });
 
+  it("labels the figures on a turn's line, and says which are missing", async () => {
+    const failed = turn({
+      status: "error",
+      latency_ms: null,
+      total_tokens: null,
+      total_cost: null,
+      outputs_preview: null,
+    });
+    renderApp(
+      AT(),
+      routes(() =>
+        detail([turn({ latency_ms: 3100, total_tokens: 2874, total_cost: 0.0018 }), failed]),
+      ),
+    );
+    const [done, broken] = (await turnItems()) as [HTMLElement, HTMLElement];
+    expect(done.textContent).toMatch(/Duration 3\.10 s/);
+    expect(done.textContent).toMatch(/Tokens 2,874/);
+    expect(done.textContent).toMatch(/Cost \$0\.0018/);
+    expect(broken.textContent).toMatch(/Duration -/);
+    expect(broken.textContent).toMatch(/Tokens -/);
+    expect(broken.textContent).toMatch(/Cost -/);
+  });
+
   it("counts a failed turn in the header in accent, with the turn's error beside it", async () => {
     const failed = turn({
       status: "error",
