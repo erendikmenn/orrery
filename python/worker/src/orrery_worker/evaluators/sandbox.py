@@ -212,11 +212,13 @@ async def run_code(
     try:
         answer = json.loads(stdout)
     except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
         raise EvaluatorError(
             "the code evaluator wrote something else than its result to stdout",
             "The code evaluator's output is not its JSON result (did it write to file "
             "descriptor 1?).",
-        ) from None
+        )
     if not answer.get("ok"):
         kind = str(answer.get("type", "Exception"))
         message = str(answer.get("error", ""))

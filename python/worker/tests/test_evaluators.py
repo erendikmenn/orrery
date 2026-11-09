@@ -313,3 +313,13 @@ async def test_core_dumps_have_zero_soft_and_hard_limits() -> None:
         "    return resource.getrlimit(resource.RLIMIT_CORE)\n"
     )
     assert result == [0, 0]
+
+
+async def test_json_on_stdout_that_is_not_an_object_is_an_evaluator_error() -> None:
+    with pytest.raises(EvaluatorError) as raised:
+        await run(
+            "import os\ndef evaluate(run, example):\n    os.write(1, b'[1]')\n    os._exit(0)\n"
+        )
+    assert raised.value.public == (
+        "the code evaluator wrote something else than its result to stdout"
+    )
