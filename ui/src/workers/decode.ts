@@ -1,13 +1,15 @@
 import type { JsonLine } from "../api/json-lossless.ts";
 import type { TraceModel } from "../features/trace/trace-model.ts";
 import {
+  type DecodedFeedback,
   type DecodedRun,
+  decodeFeedback as decodeFeedbackHere,
   decodeFullPayload,
   decodeRun as decodeRunHere,
   decodeTrace as decodeTraceHere,
 } from "./decoders.ts";
 
-type Kind = "run" | "payload" | "trace";
+type Kind = "run" | "payload" | "trace" | "feedback";
 
 type Waiting = {
   resolve: (value: unknown) => void;
@@ -20,6 +22,7 @@ const here: Record<Kind, (text: string) => unknown> = {
   run: decodeRunHere,
   payload: decodeFullPayload,
   trace: decodeTraceHere,
+  feedback: decodeFeedbackHere,
 };
 
 /** Undefined until first asked for; null when no worker can run here. */
@@ -91,6 +94,9 @@ export const decodeRun = (text: string): Promise<DecodedRun> => decodeOffThread(
 
 export const decodePayload = (text: string): Promise<JsonLine[]> =>
   decodeOffThread("payload", text);
+
+export const decodeFeedback = (text: string): Promise<DecodedFeedback> =>
+  decodeOffThread("feedback", text);
 
 /** About 2,000 runs (docs/ui.md section 7.4): a body this long is not worth blocking on. */
 const TRACE_WORKER_ABOVE_CHARS = 1_000_000;

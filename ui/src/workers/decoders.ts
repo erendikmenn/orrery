@@ -9,6 +9,7 @@ import type { components } from "../api/schema.gen.ts";
 import { type TraceModel, prepareTrace } from "../features/trace/trace-model.ts";
 
 type RunDetail = components["schemas"]["RunDetail"];
+type Feedback = components["schemas"]["Feedback"];
 export type PayloadField = components["schemas"]["PayloadFieldName"];
 
 /** One payload of a run: complete, or a preview of a value the blob store holds. */
@@ -121,4 +122,25 @@ export function decodeFullPayload(text: string): JsonLine[] {
 /** The body of getTrace. */
 export function decodeTrace(text: string): TraceModel {
   return prepareTrace(JSON.parse(text) as components["schemas"]["TraceTree"]);
+}
+
+/** One feedback entry as read now, with `value` and `correction` as sent: numbers stay exact. */
+export type DecodedFeedback = {
+  entry: Feedback;
+  valueLines?: JsonLine[];
+  correctionLines?: JsonLine[];
+};
+
+const linesOf = (root: JsonNode, name: string): JsonLine[] | undefined => {
+  const node = root.type === "object" ? root.entries.find(([key]) => key === name)?.[1] : undefined;
+  return node === undefined || node.type === "null" ? undefined : prettyLines(node);
+};
+
+export function decodeFeedback(text: string): DecodedFeedback {
+  const root = parseJson(text);
+  return {
+    entry: toPlain(root) as Feedback,
+    valueLines: linesOf(root, "value"),
+    correctionLines: linesOf(root, "correction"),
+  };
 }

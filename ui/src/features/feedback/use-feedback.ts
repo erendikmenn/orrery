@@ -2,15 +2,9 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback, useMemo, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
-import {
-  type JsonLine,
-  type JsonNode,
-  parseJson,
-  prettyLines,
-  toPlain,
-} from "../../api/json-lossless.ts";
 import { workspaceKey } from "../../api/query-client.ts";
 import type { components } from "../../api/schema.gen.ts";
+import { decodeFeedback } from "../../workers/decode.ts";
 import { onlyOnePage } from "../traces/use-runs.ts";
 import type { FeedbackSearch } from "./search.ts";
 
@@ -91,33 +85,17 @@ export function useProjectFeedback(workspaceId: string, projectId: string, searc
   return { feedback, rows, readAt, refresh, listKey };
 }
 
-/** One entry as read now, with `value` and `correction` as sent: their numbers stay exact. */
-export type ReadEntry = {
-  entry: Feedback;
-  valueLines?: JsonLine[];
-  correctionLines?: JsonLine[];
-};
-
-const linesOf = (root: JsonNode, name: string): JsonLine[] | undefined => {
-  const node = root.type === "object" ? root.entries.find(([key]) => key === name)?.[1] : undefined;
-  return node === undefined || node.type === "null" ? undefined : prettyLines(node);
-};
-
+/** One entry as read now, with its numbers exact. Tokenized off the main thread: section 4.7. */
 export function useFeedbackEntry(workspaceId: string, feedbackId: string) {
   return useQuery({
     queryKey: workspaceKey(workspaceId, "feedback", "entry", feedbackId),
-    queryFn: async ({ signal }): Promise<ReadEntry> => {
-      const text = await inWorkspace(workspaceId).getText("/feedback/{feedback_id}", {
-        path: { feedback_id: feedbackId },
-        signal,
-      });
-      const root = parseJson(text);
-      return {
-        entry: toPlain(root) as Feedback,
-        valueLines: linesOf(root, "value"),
-        correctionLines: linesOf(root, "correction"),
-      };
-    },
+    queryFn: async ({ signal }) =>
+      decodeFeedback(
+        await inWorkspace(workspaceId).getText("/feedback/{feedback_id}", {
+          path: { feedback_id: feedbackId },
+          signal,
+        }),
+      ),
   });
 }
 

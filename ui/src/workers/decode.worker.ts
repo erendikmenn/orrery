@@ -1,10 +1,11 @@
-import { decodeFullPayload, decodeRun, decodeTrace } from "./decoders.ts";
+import { decodeFeedback, decodeFullPayload, decodeRun, decodeTrace } from "./decoders.ts";
 
 /** Tokenizes, pretty-prints and prepares the row list off the main thread. */
 const decoders = {
   run: decodeRun,
   payload: decodeFullPayload,
   trace: decodeTrace,
+  feedback: decodeFeedback,
 };
 
 type Request = { id: number; kind: keyof typeof decoders; text: string };
