@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError } from "../../api/errors.ts";
 import { inWorkspace } from "../../api/client.ts";
@@ -429,6 +429,43 @@ function ResultsPanel({
   );
 }
 
+/**
+ * A button polling can remove while it has focus, as when a run ends: focus then moves to
+ * `handsTo` before the button goes, instead of falling to the body. Section 2.6.
+ */
+function LeavingButton({
+  handsTo,
+  onClick,
+  children,
+}: {
+  handsTo: RefObject<HTMLElement | null>;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  const focused = useRef(false);
+  useLayoutEffect(
+    () => () => {
+      if (focused.current) {
+        handsTo.current?.focus();
+      }
+    },
+    [handsTo],
+  );
+  return (
+    <Button
+      onFocus={() => {
+        focused.current = true;
+      }}
+      onBlur={() => {
+        focused.current = false;
+      }}
+      onClick={onClick}
+    >
+      {children}
+    </Button>
+  );
+}
+
 type Pending = "cancel" | "retry" | "delete" | null;
 
 export function ExperimentPage() {
@@ -440,8 +477,8 @@ export function ExperimentPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const allLink = useRef<HTMLAnchorElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
-  // Set once Cancel has worked, since Cancel is then gone: section 2.6 of docs/ui.md.
-  const afterCancel = useRef<HTMLElement | null>(null);
+  // Where a dialog's focus goes when the button that opened it is gone: section 2.6.
+  const afterDialog = useRef<HTMLElement | null>(null);
   const retrying = useRetryFocus(!experiment.isFetching, () => allLink.current);
 
   const refresh = () => {
@@ -464,7 +501,7 @@ export function ExperimentPage() {
         path: { experiment_id: experimentId },
       }),
     onSuccess: () => {
-      afterCancel.current = deleteButton.current;
+      afterDialog.current = deleteButton.current;
       refresh();
       setAsking(null);
       setNotice("Cancelled. Runs already written stay.");
@@ -500,6 +537,7 @@ export function ExperimentPage() {
     retry.reset();
     remove.reset();
     setNotice(null);
+    afterDialog.current = null;
     setAsking(action);
   };
 
@@ -515,6 +553,15 @@ export function ExperimentPage() {
   // Polling moves this on, so a time shown keeps ageing.
   const now = Math.max(opened, experiment.dataUpdatedAt);
   const { aggregates } = value ?? {};
+  // A poll can end the run while its dialog is open, which removes the button behind it.
+  const openerGone =
+    value !== undefined &&
+    ((asking === "cancel" && !canCancel(value)) || (asking === "retry" && !canRetry(value)));
+  useLayoutEffect(() => {
+    if (openerGone) {
+      afterDialog.current = deleteButton.current;
+    }
+  }, [openerGone]);
 
   return (
     <>
@@ -552,8 +599,16 @@ export function ExperimentPage() {
         <>
           <div className="flex max-w-3xl flex-col gap-5 px-5 py-4">
             <div className="-ml-2.5 flex flex-wrap items-center gap-2">
-              {canRetry(value) ? <Button onClick={() => open("retry")}>Retry failed</Button> : null}
-              {canCancel(value) ? <Button onClick={() => open("cancel")}>Cancel run</Button> : null}
+              {canRetry(value) ? (
+                <LeavingButton handsTo={deleteButton} onClick={() => open("retry")}>
+                  Retry failed
+                </LeavingButton>
+              ) : null}
+              {canCancel(value) ? (
+                <LeavingButton handsTo={deleteButton} onClick={() => open("cancel")}>
+                  Cancel run
+                </LeavingButton>
+              ) : null}
               <Button ref={deleteButton} onClick={() => open("delete")}>
                 Delete
               </Button>
@@ -649,7 +704,7 @@ export function ExperimentPage() {
           busyLabel="Cancelling ..."
           busy={cancel.isPending}
           error={cancel.error}
-          focusAfterClose={afterCancel}
+          focusAfterClose={afterDialog}
           onConfirm={() => cancel.mutate()}
           onClose={() => setAsking(null)}
         >
@@ -665,6 +720,7 @@ export function ExperimentPage() {
           busyLabel="Retrying ..."
           busy={retry.isPending}
           error={retry.error}
+          focusAfterClose={afterDialog}
           onConfirm={() => retry.mutate()}
           onClose={() => setAsking(null)}
         >

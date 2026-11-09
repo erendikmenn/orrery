@@ -822,6 +822,59 @@ describe("polling", () => {
     expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2);
   });
 
+  const endingRun = () => {
+    let reads = 0;
+    return routes({
+      "GET /experiments/{experiment_id}": () =>
+        reads++ === 0
+          ? runnerExperiment()
+          : runnerExperiment({
+              status: "finished",
+              progress: progress({ state: "finished", pending_runs: 0 }),
+            }),
+    });
+  };
+
+  it("hands focus on when polling removes the Cancel run that has it", async () => {
+    startClock();
+    renderApp(PAGE, endingRun());
+    const cancel = await screen.findByRole("button", { name: "Cancel run" });
+    cancel.focus();
+    expect(document.activeElement).toBe(cancel);
+    await pollTick();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
+  });
+
+  it("leaves focus alone when polling removes a Cancel run that does not have it", async () => {
+    startClock();
+    renderApp(PAGE, endingRun());
+    await screen.findByRole("button", { name: "Cancel run" });
+    await pollTick();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull());
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("hands focus on when a poll ends the run behind its open Cancel dialog", async () => {
+    startClock();
+    renderApp(PAGE, endingRun());
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel run" });
+    await pollTick();
+    await waitFor(() =>
+      expect(
+        within(document.body).queryAllByRole("button", { name: "Retry failed", hidden: true })
+          .length,
+      ).toBeGreaterThan(0),
+    );
+    // A press leaves focus on what was pressed, which fireEvent alone does not do.
+    const dismiss = within(dialog).getByRole("button", { name: "Cancel" });
+    dismiss.focus();
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
+  });
+
   it("does not read rows again when a run ends with some already shown", async () => {
     startClock();
     let reads = 0;
