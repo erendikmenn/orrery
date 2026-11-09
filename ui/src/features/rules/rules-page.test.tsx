@@ -406,6 +406,29 @@ describe("the create form", () => {
     });
   });
 
+  it("forgets a refused create when the form closes", async () => {
+    renderApp(
+      `${CREATE}&evaluator=${EVALUATOR_ID}`,
+      routes({
+        "POST /evaluator-rules": () =>
+          new ApiFailure(400, "invalid_request", "must be 1 to 256 bytes", {
+            details: { field: "name" },
+          }),
+      }),
+    );
+    await form();
+    await screen.findByRole("option", { name: "correctness" });
+    fireEvent.change(await screen.findByLabelText("Project"), { target: { value: PROJECT_ID } });
+    fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
+    await screen.findByText("must be 1 to 256 bytes");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("link", { name: "New rule" }));
+    await form();
+    expect(screen.queryByText("must be 1 to 256 bytes")).toBeNull();
+    expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBeNull();
+  });
+
   it("shows a refused filter's reason above the filter", async () => {
     renderApp(
       `${CREATE}&evaluator=${EVALUATOR_ID}`,

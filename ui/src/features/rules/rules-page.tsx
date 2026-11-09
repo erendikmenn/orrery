@@ -147,6 +147,14 @@ export function RulesPage() {
     },
   });
 
+  // The mutation outlives the form, and a refusal must not reopen with the next one.
+  const resetCreate = create.reset;
+  useEffect(() => {
+    if (!creating) {
+      resetCreate();
+    }
+  }, [creating, resetCreate]);
+
   const initial = useMemo(
     () => emptyDraft(search.evaluator),
     // A new form per evaluator it was opened for.
