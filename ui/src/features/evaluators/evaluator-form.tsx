@@ -20,11 +20,10 @@ import {
   type DraftErrors,
   type DraftKind,
   type JudgeDraft,
-  type MessageDraft,
-  newMessage,
   writeFromDraft,
 } from "./draft.ts";
 import { type Evaluator, type EvaluatorWrite, useCredentials } from "./queries.ts";
+import { MessagesField } from "./messages-field.tsx";
 import { TestDialog, type TestTarget } from "./test-dialog.tsx";
 
 const SOURCE_LIMIT = 65_536;
@@ -98,15 +97,18 @@ export function RequestLine({ error }: { error: unknown }) {
   ) : null;
 }
 
-function CredentialField({
+export function CredentialField({
   workspaceId,
   value,
   error,
+  purpose = "An LLM judge calls a model with a provider credential, and this workspace has none yet.",
   onChange,
 }: {
   workspaceId: string;
   value: string;
   error: string | null;
+  /** What to say when there is no credential to pick. */
+  purpose?: string;
   onChange: (id: string) => void;
 }) {
   const credentials = useCredentials(workspaceId);
@@ -130,7 +132,7 @@ function CredentialField({
     return (
       <div className="flex flex-col gap-1">
         <p className="text-muted">
-          An LLM judge calls a model with a provider credential, and this workspace has none yet.{" "}
+          {purpose}{" "}
           <Link
             to="/w/$workspaceId/settings/credentials"
             params={{ workspaceId }}
@@ -191,14 +193,6 @@ function JudgeFields({
 }) {
   const set = <Key extends keyof JudgeDraft>(key: Key, value: JudgeDraft[Key]) =>
     onChange({ ...judge, [key]: value });
-  const setMessage = (rowId: number, change: Partial<MessageDraft>) =>
-    set(
-      "messages",
-      judge.messages.map((row) => (row.rowId === rowId ? { ...row, ...change } : row)),
-    );
-
-  const addMessage = useRef<HTMLButtonElement>(null);
-
   const schemaError =
     clientErrors[SCHEMA_FIELD] ??
     (error instanceof ApiError && error.field !== null && underSchema(error.field)
@@ -207,70 +201,17 @@ function JudgeFields({
 
   return (
     <>
-      <section aria-label="Messages" className="flex flex-col gap-3">
-        <h2 className="text-label font-medium text-muted">Messages</h2>
-        <p className="text-muted">
-          One message must be from the user. Variables are written{" "}
-          <span className="font-mono text-label">{"{{ path }}"}</span> and start with inputs,
-          outputs, metadata or reference_outputs. The server checks them when you save.
-        </p>
-        {judge.messages.map((row, index) => (
-          <div key={row.rowId} className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="flex flex-col gap-1 text-label text-muted">
-                Role of message {index + 1}
-                <select
-                  value={row.role}
-                  onChange={(event) =>
-                    setMessage(row.rowId, { role: event.target.value as MessageDraft["role"] })
-                  }
-                  className={FIELD_CONTROL}
-                >
-                  <option value="system">system</option>
-                  <option value="user">user</option>
-                  <option value="assistant">assistant</option>
-                </select>
-              </label>
-              {judge.messages.length > 1 ? (
-                <Button
-                  onClick={() => {
-                    // This button goes away with its row: section 2.6 of docs/ui.md.
-                    addMessage.current?.focus();
-                    set(
-                      "messages",
-                      judge.messages.filter((other) => other.rowId !== row.rowId),
-                    );
-                  }}
-                >
-                  Remove message {index + 1}
-                </Button>
-              ) : null}
-            </div>
-            <JsonField
-              label={`Content of message ${index + 1}`}
-              value={row.content}
-              rows={4}
-              error={fieldError(error, `config.messages[${sentRows.indexOf(row.rowId)}].content`)}
-              onChange={(event) => setMessage(row.rowId, { content: event.target.value })}
-            />
-          </div>
-        ))}
-        {fieldError(error, "config.messages") ? (
-          <p role="alert" className="font-medium text-accent">
-            {fieldError(error, "config.messages")}
-          </p>
-        ) : null}
-        <div>
-          <Button
-            ref={addMessage}
-            strong
-            className="-ml-2.5"
-            onClick={() => set("messages", [...judge.messages, newMessage()])}
-          >
-            Add message
-          </Button>
-        </div>
-      </section>
+      <MessagesField
+        messages={judge.messages}
+        fieldPrefix="config.messages"
+        sentRows={sentRows}
+        error={error}
+        onChange={(messages) => set("messages", messages)}
+      >
+        One message must be from the user. Variables are written{" "}
+        <span className="font-mono text-label">{"{{ path }}"}</span> and start with inputs, outputs,
+        metadata or reference_outputs. The server checks them when you save.
+      </MessagesField>
 
       <JsonField
         label="Output schema"
