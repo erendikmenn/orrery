@@ -28,6 +28,7 @@ import {
   useRuleStats,
   useTarget,
 } from "./queries.ts";
+import { firstControl, useRetryFocus } from "./retry-focus.ts";
 import { RuleForm } from "./rule-form.tsx";
 
 const FROM = "/w/$workspaceId/rules/$ruleId";
@@ -197,6 +198,8 @@ function StatsPanel({
   rule: Rule;
 }) {
   const stats = useRuleStats(workspaceId, ruleId);
+  const section = useRef<HTMLElement>(null);
+  const retrying = useRetryFocus(!stats.isFetching, () => firstControl(section.current));
   const [opened] = useState(() => Date.now());
   // Polling moves these times on: a scheduler that has stopped must read older and older.
   const now = Math.max(opened, stats.dataUpdatedAt, stats.errorUpdatedAt);
@@ -204,11 +207,11 @@ function StatsPanel({
   const backfill = data ? data.backfill : rule.backfill;
   return (
     <>
-      <section aria-label="Keeping up" className="flex flex-col gap-2">
+      <section ref={section} tabIndex={-1} aria-label="Keeping up" className="flex flex-col gap-2">
         <h2 className="text-label font-medium text-muted">Keeping up</h2>
         {stats.isError && data ? (
           <div className="-mx-5">
-            <StaleNote error={stats.error} onRetry={() => void stats.refetch()} />
+            <StaleNote error={stats.error} onRetry={retrying(() => stats.refetch())} />
           </div>
         ) : null}
         {data ? (
@@ -262,7 +265,7 @@ function StatsPanel({
           </>
         ) : stats.isError ? (
           <div className="-mx-5">
-            <StateView kind="error" error={stats.error} onRetry={() => stats.refetch()} />
+            <StateView kind="error" error={stats.error} onRetry={retrying(() => stats.refetch())} />
           </div>
         ) : (
           <div className="-mx-5">
@@ -438,6 +441,8 @@ export function RulePage() {
   const editButton = useRef<HTMLButtonElement>(null);
   const nameField = useRef<HTMLInputElement>(null);
   const returnFocus = useRef(false);
+  const allRules = useRef<HTMLAnchorElement>(null);
+  const retrying = useRetryFocus(!rule.isFetching, () => allRules.current);
 
   const save = useMutation({
     mutationFn: (body: RuleWrite) =>
@@ -478,6 +483,7 @@ export function RulePage() {
     <>
       <PageHeader title={value?.name ?? "Rule"}>
         <Link
+          ref={allRules}
           to="/w/$workspaceId/rules"
           params={{ workspaceId }}
           search={{}}
@@ -489,12 +495,12 @@ export function RulePage() {
       <LiveNote className="px-5 pt-2 text-ink">{notice}</LiveNote>
       <LiveNote className="pt-2">
         {rule.isError && exact ? (
-          <StaleNote error={rule.error} onRetry={() => void rule.refetch()} />
+          <StaleNote error={rule.error} onRetry={retrying(() => rule.refetch())} />
         ) : null}
       </LiveNote>
       {value === undefined ? (
         rule.isError ? (
-          <StateView kind="error" error={rule.error} onRetry={() => rule.refetch()} />
+          <StateView kind="error" error={rule.error} onRetry={retrying(() => rule.refetch())} />
         ) : (
           <StateView kind="loading" />
         )

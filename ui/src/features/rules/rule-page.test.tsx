@@ -253,8 +253,34 @@ describe("a rule's page", () => {
     const panel = await screen.findByRole("region", { name: "Keeping up" });
     await within(panel).findByText(/Request id/);
     failing = false;
-    fireEvent.click(within(panel).getByRole("button", { name: "Try again" }));
+    const retry = within(panel).getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
     expect(await within(panel).findByText("Queued")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(panel).getByRole("link", { name: "See this rule's jobs" }),
+      ),
+    );
+  });
+
+  it("hands focus to All rules when a failed read of the rule comes back", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broken") : projectRule(),
+      }),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    failing = false;
+    retry.focus();
+    fireEvent.click(retry);
+    await screen.findByRole("heading", { name: "score every run" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("link", { name: "All rules" })),
+    );
   });
 
   it("shows a running backfill's progress", async () => {

@@ -21,6 +21,7 @@ import {
   useExperimentOptions,
   useProjectOptions,
 } from "./queries.ts";
+import { firstControl, useRetryFocus } from "./retry-focus.ts";
 
 /** The fields this form has a control for, so a refusal shows beside it. */
 const MARKED = [
@@ -95,8 +96,10 @@ function Picker({
 }) {
   const { query, options } = list;
   const select = useRef<HTMLSelectElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const pressed = useRef(false);
   const last = !query.hasNextPage;
+  const retrying = useRetryFocus(!query.isFetching, () => firstControl(box.current));
 
   // Load more goes away with the last page: section 2.6 of docs/ui.md.
   useEffect(() => {
@@ -115,14 +118,14 @@ function Picker({
   }
   if (query.data === undefined) {
     return (
-      <div className="-mx-5">
-        <StateView kind="error" error={query.error} onRetry={() => query.refetch()} />
+      <div ref={box} tabIndex={-1} className="-mx-5">
+        <StateView kind="error" error={query.error} onRetry={retrying(() => query.refetch())} />
       </div>
     );
   }
   if (options.length === 0 && value === "") {
     return (
-      <div className="flex flex-col gap-1">
+      <div ref={box} tabIndex={-1} className="flex flex-col gap-1">
         <p className="text-muted">{empty}</p>
         {error ? (
           <p role="alert" className="font-medium text-accent">
@@ -135,7 +138,7 @@ function Picker({
 
   const missing = value !== "" && !options.some((item) => item.id === value);
   return (
-    <div className="flex flex-col gap-1">
+    <div ref={box} tabIndex={-1} className="flex flex-col gap-1">
       <SelectField
         ref={select}
         label={label}

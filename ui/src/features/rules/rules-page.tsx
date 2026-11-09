@@ -18,6 +18,7 @@ import {
   useEvaluatorOptions,
   useRuleList,
 } from "./queries.ts";
+import { useRetryFocus } from "./retry-focus.ts";
 import { RuleForm } from "./rule-form.tsx";
 
 const GRID = "minmax(180px, 2fr) 90px 80px 50px 90px 100px";
@@ -123,6 +124,7 @@ export function RulesPage() {
   const nameField = useRef<HTMLInputElement>(null);
   const focusForm = useRef(false);
   const focusLink = useRef(false);
+  const retrying = useRetryFocus(!rules.isFetching, () => newRuleLink.current);
 
   // The link that opens the form goes away, and so does the form: section 2.6.
   useEffect(() => {
@@ -221,7 +223,9 @@ export function RulesPage() {
         <div className="pt-2">
           <StaleNote
             error={rules.error}
-            onRetry={() => (rules.isFetchNextPageError ? rules.fetchNextPage() : rules.refetch())}
+            onRetry={retrying(() =>
+              rules.isFetchNextPageError ? rules.fetchNextPage() : rules.refetch(),
+            )}
           />
         </div>
       ) : null}
@@ -240,7 +244,7 @@ export function RulesPage() {
       ) : rules.isPending ? (
         <StateView kind="loading" />
       ) : rules.isError ? (
-        <StateView kind="error" error={rules.error} onRetry={() => rules.refetch()} />
+        <StateView kind="error" error={rules.error} onRetry={retrying(() => rules.refetch())} />
       ) : (
         <NoRules workspaceId={workspaceId} onOpen={open} />
       )}

@@ -181,6 +181,29 @@ describe("the rules list", () => {
   });
 });
 
+describe("focus after a retry", () => {
+  it("moves to New rule when the list comes back", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules": () =>
+          failing
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [rule()], next_cursor: null },
+      }),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    failing = false;
+    retry.focus();
+    fireEvent.click(retry);
+    await screen.findByRole("row", { name: /score every run/ });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("link", { name: "New rule" })),
+    );
+  });
+});
+
 describe("the links that reach rules", () => {
   it("an evaluator with no rule offers one made from it", async () => {
     renderApp(
@@ -530,7 +553,23 @@ describe("the create form", () => {
     );
     await screen.findByText(/Request id/);
     failing = false;
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
     expect(await screen.findByRole("option", { name: "correctness" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Evaluator")));
+  });
+
+  it("hands focus to the new Try again when a picker fails again", async () => {
+    renderApp(
+      CREATE,
+      routes({ "GET /evaluators": () => new ApiFailure(500, "internal", "broken") }),
+    );
+    await screen.findByText(/Request id/);
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Try again"));
+    expect(document.activeElement).not.toBe(document.body);
   });
 });
