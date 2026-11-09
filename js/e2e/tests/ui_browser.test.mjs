@@ -1150,6 +1150,13 @@ test(
     await form.getByLabel("Name", { exact: true }).fill(name);
     await picker(form, "Project").selectOption({ label: mainProject });
 
+    // A number typed only in part reads as empty to the page, and is refused rather than dropped.
+    const tokensAtLeast = form.getByLabel("Tokens at least");
+    await tokensAtLeast.pressSequentially("1e");
+    await form.getByRole("button", { name: "Create rule" }).click();
+    await form.getByText("Tokens at least: enter a number of 0 or more.").waitFor();
+    await tokensAtLeast.fill("");
+
     // What the server refuses is marked where it was typed.
     await form.getByLabel("Grace period (seconds)").fill("4000");
     await form.getByRole("button", { name: "Create rule" }).click();
@@ -1176,6 +1183,11 @@ test(
     const dialog = page.getByRole("dialog", { name: "Backfill" });
     await dialog.getByText("At most 400 days").waitFor();
     await dialog.getByLabel("From").fill(iso(Date.now() - dayMs));
+    // A date typed only in part is not "end at now".
+    await dialog.getByLabel("To").pressSequentially("12");
+    await dialog.getByRole("button", { name: "Start backfill" }).click();
+    await dialog.getByText("Finish this date").waitFor();
+    assert.equal(await dialog.getByLabel("To").getAttribute("aria-invalid"), "true");
     await dialog.getByLabel("To").fill(iso(Date.now() + dayMs));
     await dialog.getByRole("button", { name: "Start backfill" }).click();
     await dialog.getByText("must not be in the future").waitFor();
@@ -1265,6 +1277,13 @@ test("the rule screens hold at phone width, by keyboard, in both themes", { skip
     await page.getByRole("region", { name: "Keeping up" }).getByText("Watermark lag").waitFor();
     assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the rule`);
     await shot(page, `rule-${theme}-360`);
+    await page.locator("dd a").first().waitFor();
+    assert.ok(
+      await page.evaluate(() =>
+        [...document.querySelectorAll("dd a")].every((a) => a.getBoundingClientRect().height >= 44),
+      ),
+      `${theme}: the target and evaluator links are 44 px tall`,
+    );
 
     // Worked by keyboard, with the focus ring showing.
     await page.getByRole("button", { name: "Edit" }).focus();
@@ -1320,6 +1339,15 @@ test("the rule screens hold at phone width, by keyboard, in both themes", { skip
     await picker(page.getByRole("form", { name: "Create rule" }), "Evaluator").waitFor();
     assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the new form`);
     await shot(page, `rule-new-${theme}-360`);
+
+    // All rules closes the form; focus goes on to the control that stays.
+    await page.getByRole("link", { name: "All rules" }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("link", { name: "New rule" }).waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.textContent === "New rule"),
+      `${theme}: focus goes to New rule`,
+    );
     await closePage(page);
   }
 });
