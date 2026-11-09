@@ -1338,6 +1338,9 @@ test("Stats by keyboard alone at 360 px, in paper and night", { skip }, async ()
     const end = await slider.getAttribute("aria-valuetext");
     assert.notEqual(end, start);
     assert.match(end, /runs \d+/);
+    // The figures stay on screen: they sit above the charts, which the slider scrolls to.
+    const figures = await page.getByText("first token", { exact: true }).boundingBox();
+    assert.ok(figures.y >= 0 && figures.y + figures.height <= 740, JSON.stringify(figures));
     await shot(page, `stats-reading-phone-${theme}`);
 
     await pressTabUntil(

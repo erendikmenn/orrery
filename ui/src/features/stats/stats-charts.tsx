@@ -262,7 +262,7 @@ export function StatsCharts({ buckets, interval }: { buckets: StatsBucket[]; int
 
   return (
     <div className="flex shrink-0 flex-col px-5 pt-3 pb-2">
-      <div className="min-h-14 pb-2 font-mono text-label wide:min-h-9">
+      <div className="sticky top-0 z-10 min-h-14 bg-bg pb-2 font-mono text-label wide:min-h-9">
         {bucket && facts ? (
           <dl className="flex flex-wrap gap-x-3">
             <div className="flex gap-1.5">
