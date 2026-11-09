@@ -214,8 +214,8 @@ describe("cancelling", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
   });
 
-  it("shows a 409's message where the action was", async () => {
-    renderApp(
+  it("shows a 409's message where the action was, and reads the experiment again", async () => {
+    const { api } = renderApp(
       PAGE,
       routes({
         "GET /experiments/{experiment_id}": () => runnerExperiment(),
@@ -225,8 +225,12 @@ describe("cancelling", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
     const dialog = await screen.findByRole("dialog", { name: "Cancel run" });
+    const before = api.requestsTo("GET /experiments/{experiment_id}").length;
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel run" }));
     expect(await within(dialog).findByText("the experiment has finished")).toBeTruthy();
+    await waitFor(() =>
+      expect(api.requestsTo("GET /experiments/{experiment_id}").length).toBeGreaterThan(before),
+    );
   });
 });
 
@@ -260,6 +264,57 @@ describe("retrying", () => {
     const dialog = await screen.findByRole("dialog", { name: "Retry failed" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Retry failed items" }));
     expect(await within(dialog).findByText("the experiment was cancelled")).toBeTruthy();
+  });
+
+  it("reads the experiment again after a 409, since this page was out of date", async () => {
+    let cancelled = false;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            status: "finished",
+            progress: progress({ state: cancelled ? "cancelled" : "finished", pending_runs: 0 }),
+          }),
+        "POST /experiments/{experiment_id}/retry": () => {
+          cancelled = true;
+          return new ApiFailure(409, "conflict", "the experiment was cancelled");
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retry failed" });
+    const before = api.requestsTo("GET /experiments/{experiment_id}").length;
+    const results = screen.getByRole("region", { name: "Results" });
+    await within(results).findByRole("table", { name: "Results" });
+    const compares = api.requestsTo("POST /experiments/compare").length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry failed items" }));
+    expect(await within(dialog).findByText("the experiment was cancelled")).toBeTruthy();
+    await waitFor(() =>
+      expect(api.requestsTo("GET /experiments/{experiment_id}").length).toBeGreaterThan(before),
+    );
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(compares);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull());
+  });
+
+  it("leaves the page alone after a failure that is not a 409", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            status: "finished",
+            progress: progress({ state: "finished", pending_runs: 0 }),
+          }),
+        "POST /experiments/{experiment_id}/retry": () => new ApiFailure(500, "internal", "broken"),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retry failed" });
+    const before = api.requestsTo("GET /experiments/{experiment_id}").length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry failed items" }));
+    await within(dialog).findByText("broken");
+    expect(api.requestsTo("GET /experiments/{experiment_id}").length).toBe(before);
   });
 });
 

@@ -446,6 +446,15 @@ export function ExperimentPage() {
     void queryClient.invalidateQueries({ queryKey: experimentKey(workspaceId, experimentId) });
     afterExperimentWrite(queryClient, workspaceId);
   };
+  // A 409 means this page is out of date: docs/ui.md section 4.6. Its rows did not change.
+  const refreshAfterConflict = (error: unknown) => {
+    if (error instanceof ApiError && error.status === 409) {
+      void queryClient.invalidateQueries({
+        queryKey: experimentKey(workspaceId, experimentId),
+        exact: true,
+      });
+    }
+  };
 
   const cancel = useMutation({
     mutationFn: () =>
@@ -458,6 +467,7 @@ export function ExperimentPage() {
       setAsking(null);
       setNotice("Cancelled. Runs already written stay.");
     },
+    onError: refreshAfterConflict,
   });
   const retry = useMutation({
     mutationFn: () =>
@@ -469,6 +479,7 @@ export function ExperimentPage() {
       setAsking(null);
       setNotice("Failed items are queued again.");
     },
+    onError: refreshAfterConflict,
   });
   const remove = useMutation({
     mutationFn: () =>
