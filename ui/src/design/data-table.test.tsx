@@ -384,6 +384,31 @@ describe("loading more", () => {
     expect(onLoadMore).toHaveBeenCalled();
   });
 
+  it("asks at once for another list whose rows all fit, since it can never be scrolled", () => {
+    const onLoadMore = vi.fn<() => void>();
+    const table = (listKey: string, data: Item[]) => (
+      <div>
+        <DataTable
+          label="Items"
+          columns={COLUMNS}
+          data={data}
+          getRowId={(item) => item.id}
+          template="1fr"
+          minWidth={320}
+          hasMore
+          onLoadMore={onLoadMore}
+          listKey={listKey}
+        />
+      </div>
+    );
+    const { rerender } = render(table("one", items(1000)));
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    rerender(table("two", items(3)));
+
+    expect(onLoadMore).toHaveBeenCalled();
+  });
+
   it("does not ask far from the end", () => {
     const onLoadMore = vi.fn<() => void>();
     renderTable(items(1000), { hasMore: true, onLoadMore });

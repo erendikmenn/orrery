@@ -191,12 +191,13 @@ export function DataTable<Row extends RowData>({
   const shownList = useRef(listKey);
 
   useEffect(() => {
-    // The positions of another list say nothing about this one, so it waits for the scroll.
+    // The positions of another list say nothing about this one, so it waits for the scroll,
+    // unless nothing can scroll, as when another list's rows all fit in the window.
     const sameList = shownList.current === listKey;
-    if (sameList && hasMore && !loadingMore && readerAtEnd) {
+    if ((sameList || fitsInView) && hasMore && !loadingMore && readerAtEnd) {
       onLoadMore?.();
     }
-  }, [hasMore, loadingMore, readerAtEnd, onLoadMore, listKey]);
+  }, [hasMore, loadingMore, readerAtEnd, onLoadMore, listKey, fitsInView]);
 
   useEffect(() => {
     if (shownList.current !== listKey) {
