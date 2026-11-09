@@ -16,7 +16,7 @@ import type { Rule, RuleTargetKind, RuleWrite } from "./queries.ts";
 
 type RunStatus = components["schemas"]["RunStatus"];
 
-/** The contract's defaults, sent when a field is left empty. */
+/** The contract's defaults, where a new form starts. */
 const DEFAULT_SAMPLING = 1;
 const DEFAULT_GRACE = 10;
 
@@ -211,6 +211,7 @@ function readNumber(
 ): number | undefined {
   const trimmed = text.trim();
   if (trimmed === "") {
+    errors[field] = "Enter a number.";
     return undefined;
   }
   const number = Number(trimmed);
@@ -249,7 +250,7 @@ export function writeFromDraft(draft: RuleDraft, fields: FilterFields): RuleWrit
   const ids = targetIds(draft, errors);
   const sampling = readNumber(draft.sampling_rate, "sampling_rate", errors, false);
   const grace = readNumber(draft.grace_seconds, "grace_seconds", errors, true);
-  if (Object.keys(errors).length > 0) {
+  if (sampling === undefined || grace === undefined || Object.keys(errors).length > 0) {
     return { ok: false, errors };
   }
   return {
@@ -264,8 +265,8 @@ export function writeFromDraft(draft: RuleDraft, fields: FilterFields): RuleWrit
         draft.stored_filter === null
           ? buildFilter(fields)
           : exactJson<RunFilter>(draft.stored_filter),
-      sampling_rate: sampling ?? DEFAULT_SAMPLING,
-      grace_seconds: grace ?? DEFAULT_GRACE,
+      sampling_rate: sampling,
+      grace_seconds: grace,
     },
   };
 }

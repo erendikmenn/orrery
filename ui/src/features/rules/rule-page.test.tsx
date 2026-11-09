@@ -736,6 +736,20 @@ describe("editing a rule", () => {
     );
   });
 
+  it("refuses a cleared sampling rate, so a sampled rule cannot go to every run", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({ "PUT /evaluator-rules/{rule_id}": () => projectRule() }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const field = await screen.findByLabelText("Sampling rate");
+    await screen.findByRole("option", { name: "correctness" });
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Enter a number.")).toBeTruthy();
+    expect(api.requestsTo("PUT /evaluator-rules/{rule_id}")).toHaveLength(0);
+  });
+
   it("keeps a stored filter it cannot show, with its numbers as stored", async () => {
     const stored =
       '{"op":"not","filter":{"op":"gte","field":"total_tokens","value":12345678901234567890}}';

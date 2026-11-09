@@ -163,6 +163,14 @@ describe("writing a rule", () => {
     });
   });
 
+  it("refuses an empty sampling rate or grace, rather than sending the default", () => {
+    const result = writeFromDraft({ ...filled, sampling_rate: " ", grace_seconds: "" }, {});
+    expect(result).toMatchObject({
+      ok: false,
+      errors: { sampling_rate: "Enter a number.", grace_seconds: "Enter a number." },
+    });
+  });
+
   it("refuses a sampling rate that is no number and a grace that is not whole", () => {
     const result = writeFromDraft({ ...filled, sampling_rate: "half", grace_seconds: "1.5" }, {});
     expect(result).toMatchObject({
