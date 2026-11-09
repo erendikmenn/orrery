@@ -702,6 +702,7 @@ export function ExperimentPage() {
           title="Cancel run"
           confirmLabel="Cancel run"
           busyLabel="Cancelling ..."
+          dismissLabel="Keep running"
           busy={cancel.isPending}
           error={cancel.error}
           focusAfterClose={afterDialog}

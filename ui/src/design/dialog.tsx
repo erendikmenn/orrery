@@ -88,6 +88,8 @@ type ConfirmDialogProps = {
   confirmLabel: string;
   /** The word while it is being done. */
   busyLabel: string;
+  /** The word on the button that dismisses it, when "Cancel" would mean the action itself. */
+  dismissLabel?: string;
   busy: boolean;
   /** Why it failed. The dialog stays open and offers Try again when that can help. */
   error: unknown;
@@ -102,6 +104,7 @@ export function ConfirmDialog({
   title,
   confirmLabel,
   busyLabel,
+  dismissLabel = "Cancel",
   busy,
   error,
   onConfirm,
@@ -124,7 +127,7 @@ export function ConfirmDialog({
       <FormFailure error={error} onRetry={onConfirm} />
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <Button aria-disabled={busy} onClick={() => !busy && onClose()}>
-          Cancel
+          {dismissLabel}
         </Button>
         <Button strong aria-disabled={busy} onClick={() => !busy && onConfirm()}>
           {busy ? busyLabel : confirmLabel}

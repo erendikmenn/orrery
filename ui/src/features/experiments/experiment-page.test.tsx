@@ -860,6 +860,7 @@ describe("polling", () => {
     renderApp(PAGE, endingRun());
     fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
     const dialog = await screen.findByRole("dialog", { name: "Cancel run" });
+    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
     await pollTick();
     await waitFor(() =>
       expect(
@@ -868,11 +869,21 @@ describe("polling", () => {
       ).toBeGreaterThan(0),
     );
     // A press leaves focus on what was pressed, which fireEvent alone does not do.
-    const dismiss = within(dialog).getByRole("button", { name: "Cancel" });
+    const dismiss = within(dialog).getByRole("button", { name: "Keep running" });
     dismiss.focus();
     fireEvent.click(dismiss);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete" }));
+    const deleteButton = screen.getByRole("button", { name: "Delete" });
+    expect(document.activeElement).toBe(deleteButton);
+
+    // A later dialog has its button back, so it does not inherit that hand-off.
+    fireEvent.click(screen.getByRole("button", { name: "Retry failed" }));
+    const retry = await screen.findByRole("dialog", { name: "Retry failed" });
+    const keep = within(retry).getByRole("button", { name: "Cancel" });
+    keep.focus();
+    fireEvent.click(keep);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).not.toBe(deleteButton);
   });
 
   it("does not read rows again when a run ends with some already shown", async () => {
