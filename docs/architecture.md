@@ -391,6 +391,10 @@ it for ever) and serves at most 16,384 connections at once.
 An answer given before a request's body was read to its end, as a refusal on
 the headers is, says `Connection: close`: the connection cannot take another
 request until that body is gone, so a client is told, not left to find out.
+The same 10 s limit applies while an HTTP/1 connection waits for its next
+request, so an idle connection closes at 10 s. An answer on a connection
+that stays open announces it: `Keep-Alive: timeout=9`, a second below the
+limit and derived from it. An HTTP/2 answer carries no such header.
 
 On SIGTERM or Ctrl-C a supervised local worker is stopped first, within
 a third of `ORRERY_SHUTDOWN_TIMEOUT_MS`, while the servers still serve

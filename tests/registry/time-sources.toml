@@ -1193,12 +1193,12 @@ criterion_ids = ["OPS-012", "OPS-015"]
 controls = "HTTP header10s deadline, accept-error100ms backoff and bounded graceful connection drain."
 test_control = "ServeLimits constructor inputs for header/drain; accept backoff fixed. Real-time Tokio timers."
 sites = [
-  { function = "<module>", line = 51, code = "pub header_read_timeout: Duration," },
-  { function = "default", line = 61, code = "header_read_timeout: Duration::from_secs(10)," },
-  { function = "default", line = 63, code = "drain: Duration::from_secs(10)," },
-  { function = "serve", line = 138, code = ".header_read_timeout(limits.header_read_timeout);" },
-  { function = "serve", line = 157, code = "tokio::time::sleep(Duration::from_millis(100)).await;" },
-  { function = "serve", line = 177, code = "if tokio::time::timeout(limits.drain, graceful.shutdown())" },
+  { function = "<module>", line = 54, code = "pub header_read_timeout: Duration," },
+  { function = "default", line = 64, code = "header_read_timeout: Duration::from_secs(10)," },
+  { function = "default", line = 66, code = "drain: Duration::from_secs(10)," },
+  { function = "serve", line = 192, code = ".header_read_timeout(limits.header_read_timeout);" },
+  { function = "serve", line = 211, code = "tokio::time::sleep(Duration::from_millis(100)).await;" },
+  { function = "serve", line = 231, code = "if tokio::time::timeout(limits.drain, graceful.shutdown())" },
 ]
 
 [[source]]

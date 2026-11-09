@@ -80,6 +80,10 @@ info:
       creation).
     - **Bounded queries.** Run, thread and stats queries take a time range; the
       server rejects unbounded scans.
+    - **Connections.** An HTTP/1 answer on a connection that stays open says
+      `Keep-Alive: timeout=<seconds>`, a second below the server's 10 s limit
+      on the headers of the next request, at which an idle connection closes.
+      HTTP/2 answers carry no such header.
     - **Request ids.** Every response carries `x-request-id`: the request's
       own when it is 1 to 128 characters of letters, digits and `-_.:/+=`,
       else one the server generated. Quote it when reporting a problem; the
