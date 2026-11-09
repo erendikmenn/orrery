@@ -44,6 +44,21 @@ function Errors({ count }: { count: number | undefined }) {
   );
 }
 
+/** Keeps a name short: scalar values, so a cut never splits a character. */
+const NAME_LIMIT = 80;
+
+function cut(text: string): string {
+  const scalars = Array.from(text);
+  return scalars.length > NAME_LIMIT ? `${scalars.slice(0, NAME_LIMIT).join("")}...` : text;
+}
+
+/**
+ * A row link's name for assistive technology. It starts as the row reads, and the thread
+ * id tells rows with the same first input, or none, apart.
+ */
+const rowName = (row: ThreadSummary) =>
+  `${cut(row.first_inputs_preview ?? "no input preview")}, thread ${cut(row.thread_id)}`;
+
 function columnsFor(workspaceId: string, projectId: string): DataColumn<ThreadSummary>[] {
   return [
     {
@@ -54,10 +69,13 @@ function columnsFor(workspaceId: string, projectId: string): DataColumn<ThreadSu
         <Link
           to="/w/$workspaceId/p/$projectId/threads/$threadId"
           params={{ workspaceId, projectId, threadId: row.thread_id }}
-          title={row.first_inputs_preview ?? undefined}
+          aria-label={rowName(row)}
           className={`${ROW_LINK} font-normal`}
         >
-          {row.first_inputs_preview ?? <span className="text-muted">no input preview</span>}
+          {/* Above the row's link, so the tooltip shows: the preview is whole only here. */}
+          <span className="relative z-1" title={row.first_inputs_preview ?? undefined}>
+            {row.first_inputs_preview ?? <span className="text-muted">no input preview</span>}
+          </span>
         </Link>
       ),
     },

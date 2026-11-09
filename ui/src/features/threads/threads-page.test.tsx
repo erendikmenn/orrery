@@ -146,6 +146,36 @@ describe("the list", () => {
     expect(link.getAttribute("href")).toBe(`${THREADS}/${"a%2Fb%20c%25d%3Fe%23f"}`);
   });
 
+  it("names a row's link shortly, and tells rows with the same first input apart", async () => {
+    const long = "x".repeat(2048);
+    renderApp(
+      THREADS,
+      routes(() =>
+        page([
+          thread({ thread_id: "a", first_inputs_preview: '{"q":"hello"}' }),
+          thread({ thread_id: "b", first_inputs_preview: '{"q":"hello"}' }),
+          thread({ thread_id: "c", first_inputs_preview: null }),
+          thread({ thread_id: "d", first_inputs_preview: long }),
+        ]),
+      ),
+    );
+    await table();
+    const links = () => within(screen.getByRole("table", { name: "Threads" })).getAllByRole("link");
+    await waitFor(() => expect(links()).toHaveLength(4));
+    const names = links().map((link) => link.getAttribute("aria-label"));
+    expect(names.slice(0, 3)).toEqual([
+      '{"q":"hello"}, thread a',
+      '{"q":"hello"}, thread b',
+      "no input preview, thread c",
+    ]);
+    expect(names[3]).toBe(`${"x".repeat(80)}..., thread d`);
+    // The whole preview stays for a reader who can hover, but is not read out on the link.
+    const cutLink = links()[3] as HTMLElement;
+    expect(cutLink.hasAttribute("title")).toBe(false);
+    expect((cutLink.firstElementChild as HTMLElement).title).toBe(long);
+    expect((cutLink.firstElementChild as HTMLElement).className).toContain("relative");
+  });
+
   it("reads a missing cost, tokens and error count as unknown, never 0", async () => {
     const missing: ThreadSummary = {
       ...thread(),
