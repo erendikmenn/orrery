@@ -1082,7 +1082,7 @@ says so, as does the dialog of Retry, which runs failed items again. `?dataset=`
 form chooses its dataset, as it filters the list. A name is optional, since the contract
 makes one up, and a repetition or concurrency left empty is refused rather than sent as
 the contract's default. Choosing a credential fills in its default model unless a model
-was typed.
+was typed, and a filled-in model follows the credential.
 
 The feedback columns of the list and of the results are the three keys with the most
 entries among what is loaded. A deleted dataset reads `deleted`, since the list has no
@@ -1090,8 +1090,10 @@ dataset names and one read per visible row asks for them. Results have one line 
 run, so repetitions are numbered rather than collapsed, and each line links to its
 trace. Polling covers the experiment, and the results only until they have a first row,
 so a row does not change under the reader; after that they have a Refresh button, as
-in 7.13. The list does not poll, because it is a heavy read. Jobs are a link to the
-filtered job list, as for a rule.
+in 7.13. When a run ends with its table still empty, the results are read once more,
+since a short run can end between two polls. The list does not poll, because it is a heavy
+read. Jobs are a link to the filtered job list, as for a rule. A head of a table that
+cannot be sorted shows all of its text on hover, as its cells do.
 
 **States.**
 
