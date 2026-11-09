@@ -541,7 +541,8 @@ describe("the page of one job", () => {
   });
 
   it("does not ask the server about an id that cannot be one", async () => {
-    const { api } = renderApp(`${JOBS}/not-a-uuid`, routes({}));
+    // With a route the fake would record a read of this path instead of throwing.
+    const { api } = renderApp(`${JOBS}/not-a-uuid`, withJob(job()));
     expect(await screen.findByText(/does not hold a job id/)).toBeDefined();
     expect(api.requestsTo("GET /jobs/{job_id}")).toEqual([]);
   });
