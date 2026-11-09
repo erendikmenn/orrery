@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +8,7 @@ import { ApiFailure, type FakeRoutes } from "../../test/fake-api.ts";
 import { PROJECT_ID, WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
+import { parseThreadsSearch } from "./search.ts";
 
 type ThreadQuery = components["schemas"]["ThreadQuery"];
 type ThreadPage = components["schemas"]["ThreadPage"];
@@ -258,6 +260,32 @@ describe("search and time", () => {
     });
   });
 
+  it("waits for the answer before saying a new search found nothing", async () => {
+    let answer: (value: ThreadPage) => void = () => {};
+    const { api } = renderApp(
+      THREADS,
+      routes((request) =>
+        (request.body as ThreadQuery).search
+          ? new Promise<ThreadPage>((resolve) => {
+              answer = resolve;
+            })
+          : page([]),
+      ),
+    );
+    await screen.findByText("No threads in this range");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search threads" }), {
+      target: { value: "zzz" },
+    });
+    await waitFor(() => expect(lastQuery(api)?.search).toBe("zzz"));
+    await screen.findByText("Loading ...");
+    expect(screen.queryByText("No threads in this range")).toBeNull();
+    expect(screen.queryByText("Nothing matches this search")).toBeNull();
+    await act(async () => {
+      answer(page([]));
+    });
+    await screen.findByText("Nothing matches this search");
+  });
+
   it("does not show another project's rows while its own are on their way", async () => {
     const other = "00000000-0000-4000-8000-0000000000a2";
     let answer: (value: ThreadPage) => void = () => {};
@@ -467,6 +495,9 @@ describe("large data", () => {
     await waitFor(() =>
       expect(document.querySelector("main output")?.textContent).toBe("51 loaded"),
     );
+    // Try again read the page that failed, and nothing else.
+    expect(queries(api)).toHaveLength(3);
+    expect(queries(api)[2]?.cursor).toBe("1");
   });
 
   it("Refresh goes back to one fresh page, and moves the focus to the table", async () => {
@@ -484,5 +515,71 @@ describe("large data", () => {
       expect(document.querySelector("main output")?.textContent).toBe("50 loaded, more to load"),
     );
     expect(document.activeElement).toBe(await table());
+  });
+});
+
+describe("a long list on return", () => {
+  const useTheClock = () =>
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+
+  const loadTwoPages = async (api: ReturnType<typeof renderApp>["api"]) => {
+    await table();
+    await scrollToEnd();
+    await waitFor(() => expect(queries(api)).toHaveLength(2));
+    await waitFor(() =>
+      expect(document.querySelector("main output")?.textContent).toBe("100 loaded"),
+    );
+  };
+
+  it("does not read every loaded page again when the page comes back", async () => {
+    useTheClock();
+    const { api, router } = renderApp(THREADS, routes(paged(2)));
+    await loadTwoPages(api);
+    const before = queries(api).length;
+    await act(() => router.history.push(`/w/${WORKSPACE_ID}/settings/general`));
+    await screen.findByRole("heading", { name: "Settings" });
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    await act(() => router.history.back());
+    await screen.findByRole("heading", { level: 1, name: "Threads" });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(queries(api)).toHaveLength(before);
+  });
+
+  it("does not read every loaded page again when the connection returns", async () => {
+    useTheClock();
+    const { api } = renderApp(THREADS, routes(paged(2)));
+    await loadTwoPages(api);
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = queries(api).length;
+    await act(async () => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(queries(api)).toHaveLength(before);
+  });
+});
+
+describe("search params", () => {
+  it("keeps a preset range, and leaves the default out", () => {
+    expect(parseThreadsSearch({ range: "7d" })).toMatchObject({ range: "7d" });
+    expect(parseThreadsSearch({ range: "24h" }).range).toBeUndefined();
+  });
+
+  it("keeps the from and to of a custom range only", () => {
+    expect(parseThreadsSearch({ range: "7d", from: "a", to: "b" })).toEqual({
+      q: undefined,
+      range: "7d",
+      from: undefined,
+      to: undefined,
+    });
+    expect(parseThreadsSearch({ range: "custom", from: "a", to: "b" })).toMatchObject({
+      range: "custom",
+      from: "a",
+      to: "b",
+    });
   });
 });

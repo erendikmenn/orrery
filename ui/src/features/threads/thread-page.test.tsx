@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -213,6 +214,30 @@ describe("the page", () => {
     const [item] = await turnItems();
     expect(within(item as HTMLElement).getByText(/The trace has the rest/)).toBeTruthy();
     expect(within(item as HTMLElement).getAllByText(/The trace has the rest/)).toHaveLength(1);
+  });
+
+  it("counts a preview in scalar values, as the contract cuts it, not UTF-16 units", async () => {
+    // 2,048 UTF-16 units but 1,024 scalar values, so this one was not cut.
+    const whole = "\u{1F600}".repeat(1024);
+    renderApp(
+      AT(),
+      routes(() => detail([turn({ inputs_preview: whole, outputs_preview: "short" })])),
+    );
+    const [item] = await turnItems();
+    expect(item?.textContent).toContain(whole);
+    expect(within(item as HTMLElement).queryByText(/The trace has the rest/)).toBeNull();
+  });
+
+  it("says what the last end is, never the last start under its name", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-07T12:00:00.000Z"));
+    renderApp(
+      AT(),
+      routes(() => detail([turn()], null, summary({ last_end_time: "2026-11-07T11:45:00Z" }))),
+    );
+    await turnsList();
+    const facts = (document.querySelector("dl") as HTMLElement).textContent;
+    expect(facts).toMatch(/Last active2 min ago/);
+    expect(facts).toMatch(/Last known end15 min ago/);
   });
 });
 
@@ -454,6 +479,22 @@ describe("large data", () => {
     expect(screen.queryByRole("button", { name: "Load more turns" })).toBeNull();
   });
 
+  it("shows times relative to the read of the page that came last", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-07T12:00:00.000Z"));
+    renderApp(
+      AT(),
+      routes((request) =>
+        request.query.get("cursor") ? detail([turn()]) : detail([turn()], "p2"),
+      ),
+    );
+    await turnsList();
+    expect((document.querySelector("dl") as HTMLElement).textContent).toMatch(/Last active2 min/);
+    now.mockReturnValue(Date.parse("2026-11-07T12:05:00.000Z"));
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    await waitFor(async () => expect(await turnItems()).toHaveLength(2));
+    expect((document.querySelector("dl") as HTMLElement).textContent).toMatch(/Last active7 min/);
+  });
+
   it("hands the keyboard to the new turns when Load more goes away", async () => {
     const first = manyTurns(50);
     renderApp(
@@ -509,6 +550,47 @@ describe("large data", () => {
     failing = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(async () => expect(await turnItems()).toHaveLength(51));
+  });
+});
+
+describe("a long thread on return", () => {
+  const twoPages = async () => {
+    const rendered = renderApp(
+      AT(),
+      routes((request) =>
+        request.query.get("cursor") ? detail([turn()]) : detail([turn()], "p2"),
+      ),
+    );
+    await turnsList();
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    await waitFor(async () => expect(await turnItems()).toHaveLength(2));
+    return rendered;
+  };
+
+  it("does not read the pages again when the page comes back", async () => {
+    useTheClock();
+    const { api, router } = await twoPages();
+    const before = reads(api).length;
+    await act(() => router.history.push(`/w/${WORKSPACE_ID}/settings/general`));
+    await screen.findByRole("heading", { name: "Settings" });
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    await act(() => router.history.back());
+    await turnsList();
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(reads(api)).toHaveLength(before);
+  });
+
+  it("does not read the pages again when the connection returns", async () => {
+    useTheClock();
+    const { api } = await twoPages();
+    await act(() => vi.advanceTimersByTimeAsync(5300));
+    const before = reads(api).length;
+    await act(async () => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(reads(api)).toHaveLength(before);
   });
 });
 
