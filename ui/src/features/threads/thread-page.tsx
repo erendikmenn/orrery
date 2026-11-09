@@ -184,12 +184,9 @@ export function ThreadPage() {
         title={threadId}
         attention={failedWord(summary)}
       />
-      {detail.isError && pages ? (
+      {detail.isError && pages && !isFetchNextPageError ? (
         <div className="pt-2">
-          <StaleNote
-            error={detail.error}
-            onRetry={() => void (isFetchNextPageError ? detail.fetchNextPage() : detail.refetch())}
-          />
+          <StaleNote error={detail.error} onRetry={() => void detail.refetch()} />
         </div>
       ) : null}
       {detail.isPending ? (
@@ -215,7 +212,7 @@ export function ThreadPage() {
             </ol>
           )}
           {hasNextPage ? (
-            <div className="px-5 pb-4">
+            <div className="flex flex-col items-start gap-2 px-5 pb-4">
               <Button
                 className="-ml-2.5"
                 waiting={isFetchingNextPage}
@@ -226,6 +223,12 @@ export function ThreadPage() {
               >
                 {isFetchingNextPage ? "Loading ..." : "Load more turns"}
               </Button>
+              {/* In place, section 6: the reader is here, at the end of the turns. */}
+              {isFetchNextPageError ? (
+                <div className="-mx-5">
+                  <StaleNote error={detail.error} onRetry={() => void detail.fetchNextPage()} />
+                </div>
+              ) : null}
             </div>
           ) : null}
           <ThreadFeedback

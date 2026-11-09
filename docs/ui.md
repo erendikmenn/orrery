@@ -819,7 +819,7 @@ its page was read. Each turn is a block as tall as its previews,
 which read as sent and whole, so turns are not virtualized. They load 50 at a time when
 the user presses Load more turns, which keeps Thread feedback within reach at the end
 however long the thread is; when the last page has come, the keyboard moves to its first
-turn. A preview that reaches 2,048 scalar values says that it was cut.
+turn, and a failed next page says so beside the button. A preview that reaches 2,048 scalar values says that it was cut.
 
 **States.**
 

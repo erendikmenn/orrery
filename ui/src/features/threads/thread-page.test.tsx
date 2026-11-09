@@ -533,6 +533,29 @@ describe("large data", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Load more turns" }));
   });
 
+  it("reports a failed next page beside its button, after the turns, not above them", async () => {
+    renderApp(
+      AT(),
+      routes((request) =>
+        request.query.get("cursor")
+          ? new ApiFailure(500, "internal", "storage failed")
+          : detail(manyTurns(50), "page-2"),
+      ),
+    );
+    const list = await turnsList();
+    const button = screen.getByRole("button", { name: "Load more turns" });
+    button.focus();
+    fireEvent.click(button);
+    const note = await screen.findByRole("alert");
+    expect(note.textContent).toMatch(/may be out of date/);
+    expect(note.textContent).toMatch(/req-test/);
+    // The note is further down the page than the list, and Tab reaches Try again next.
+    expect(list.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(button);
+    expect(screen.getAllByText(/What is shown may be out of date/)).toHaveLength(1);
+  });
+
   it("keeps the turns and a retry when the next page fails", async () => {
     let failing = true;
     renderApp(
