@@ -172,6 +172,41 @@ describe("a rule's page", () => {
     expect(await screen.findByRole("link", { name: "correctness" })).toBeTruthy();
   });
 
+  it("shows a target it could not read with its failure, and retries it", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /projects/{project_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broken") : project(),
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("broken");
+    expect(alert.textContent).toContain("Request id req-test");
+    expect(screen.queryByText("not found")).toBeNull();
+    failing = false;
+    const retry = within(alert).getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    const link = await screen.findByRole("link", { name: "default" });
+    await waitFor(() => expect(document.activeElement).toBe(link));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows an evaluator it may not read as that, not as gone", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluators/{evaluator_id}": () => new ApiFailure(403, "forbidden", "not yours"),
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("not yours");
+    expect(alert.textContent).toContain("Request id req-test");
+    expect(screen.queryByText("not found")).toBeNull();
+  });
+
   it("shows jobs by status, lag and the last scan, and links to its jobs", async () => {
     renderApp(PAGE, routes());
     expect(await screen.findByText("Queued")).toBeTruthy();

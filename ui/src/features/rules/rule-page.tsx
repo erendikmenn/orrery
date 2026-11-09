@@ -61,24 +61,43 @@ function backfillWord(backfill: RuleBackfill): string {
   return backfill.status;
 }
 
+/** What a target or evaluator read gives to its fact. */
+type NameRead = {
+  data?: { name: string };
+  error: unknown;
+  isFetching: boolean;
+  refetch: () => unknown;
+};
+
 function NamedLink({
   query,
   id,
   children,
 }: {
-  query: { data?: { name: string }; error: unknown };
+  query: NameRead;
   id: string;
   children: (name: string) => ReactNode;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  const retrying = useRetryFocus(!query.isFetching, () => firstControl(box.current));
   if (query.data) {
-    return <>{children(query.data.name)}</>;
+    return (
+      <div ref={box} tabIndex={-1}>
+        {children(query.data.name)}
+      </div>
+    );
   }
   const gone = query.error instanceof ApiError && query.error.status === 404;
   return (
-    <>
+    <div ref={box} tabIndex={-1}>
       <MonoValue>{id}</MonoValue>
       {gone ? <span className="ml-1 font-medium text-accent">not found</span> : null}
-    </>
+      {query.error && !gone ? (
+        <div className="-mx-5">
+          <StateView kind="error" error={query.error} onRetry={retrying(() => query.refetch())} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -125,7 +144,12 @@ function EvaluatorFact({ workspaceId, rule }: { workspaceId: string; rule: Rule 
   return (
     <Fact label="Evaluator">
       <NamedLink
-        query={{ data: evaluator.data?.value, error: evaluator.error }}
+        query={{
+          data: evaluator.data?.value,
+          error: evaluator.error,
+          isFetching: evaluator.isFetching,
+          refetch: evaluator.refetch,
+        }}
         id={rule.evaluator_id}
       >
         {(name) => (
