@@ -5,14 +5,23 @@
 # lane of deploy/ports.toml or ORRERY_UI_E2E_BASE_PORT), builds the UI and the release binary, which embeds it, and
 # starts two processes on the same stores: one in local mode and one with API keys
 # (--auth api-key), as scripts/e2e.sh does. The tests send runs through the LangSmith
-# SDK and drive headless Chromium: js/e2e/tests/ui_browser.test.mjs. Everything it
-# started, the containers and their volumes included, is gone when it exits.
+# SDK and drive headless Chromium: every js/e2e/tests/ui_browser*.test.mjs, one file at a
+# time, on the same stack. Everything it started, the containers and their volumes
+# included, is gone when it exits.
 #
 # Needs Chromium. ORRERY_UI_E2E_CHROMIUM names the executable; without it, the headless
 # shell of the pinned playwright-core is downloaded once into target/ui-browser/browsers.
 # Shared libraries the machine lacks can be unpacked under target/ui-browser/libs (as
 # `apt-get download` and `dpkg -x` give them without root); they are put on
 # LD_LIBRARY_PATH. No model is called and no key of a provider is read.
+#
+# Only the local-mode process gets a master key, generated here for this run, and may
+# reach a provider on 127.0.0.1, so the tests can store a credential and test it against
+# a provider of their own; the other process shows what an operator's missing key looks
+# like.
+#
+# The worker token it creates lets a test lease jobs and end them as a worker would, so a
+# job's states can be seen without running a worker or calling a model.
 #
 # Extra arguments go to `node --test`. Screenshots land in ORRERY_UI_E2E_SHOTS (default
 # target/ui-e2e/shots), the logs in target/ui-e2e.
@@ -79,7 +88,9 @@ done
 "${compose[@]}" up -d --wait
 
 orrery="${PWD}/target/release/orrery"
-"${orrery}" --role all --listen "127.0.0.1:${port}" \
+master_key="$(head -c 32 /dev/urandom | base64)"
+ORRERY_MASTER_KEY="${master_key}" ORRERY_LLM_ALLOWED_HOSTS=127.0.0.1 \
+  "${orrery}" --role all --listen "127.0.0.1:${port}" \
   --otlp-grpc-listen "127.0.0.1:${grpc_port}" >"${work}/orrery.log" 2>&1 &
 local_pid=$!
 
@@ -107,6 +118,8 @@ workspace_id="$("${orrery}" admin create-workspace --name "ui-e2e-second" \
   2>>"${work}/orrery-auth.log" | json_field id)"
 api_key="$("${orrery}" admin create-api-key --workspace "${workspace_id}" \
   --name ui-e2e 2>>"${work}/orrery-auth.log" | json_field key)"
+worker_token="$("${orrery}" admin create-worker-token --name ui-e2e \
+  2>>"${work}/orrery-auth.log" | json_field token)"
 "${orrery}" --role all --auth api-key --migrate false \
   --listen "127.0.0.1:${auth_port}" \
   --otlp-grpc-listen "127.0.0.1:${auth_grpc_port}" >>"${work}/orrery-auth.log" 2>&1 &
@@ -116,8 +129,9 @@ wait_healthy "http://127.0.0.1:${auth_port}" "${auth_pid}" "${work}/orrery-auth.
 export ORRERY_UI_E2E_ENDPOINT="http://127.0.0.1:${port}"
 export ORRERY_UI_E2E_AUTH_ENDPOINT="http://127.0.0.1:${auth_port}"
 export ORRERY_UI_E2E_API_KEY="${api_key}"
+export ORRERY_UI_E2E_WORKER_TOKEN="${worker_token}"
 export ORRERY_UI_E2E_SHOTS="${ORRERY_UI_E2E_SHOTS:-${work}/shots}"
 
 cd js/e2e
 node --disable-warning=LANGSMITH_DEPRECATED_READ_RUN --import ./tests/clean-env.mjs \
-  --test --test-concurrency=1 "$@" tests/ui_browser.test.mjs
+  --test --test-concurrency=1 "$@" tests/ui_browser*.test.mjs

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
 
 import { describeError } from "../api/errors.ts";
 import { Button } from "./button.tsx";
@@ -22,8 +22,25 @@ function Loading({ label }: { label: string }) {
   );
 }
 
-function Failure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+type RetryFocus = {
+  onRetry?: () => void;
+  /** Try again goes away once pressed, so focus moves here first: section 2.6. */
+  focusOnRetry?: RefObject<HTMLElement | null>;
+};
+
+function retryFrom({ onRetry, focusOnRetry }: RetryFocus) {
+  return (
+    onRetry &&
+    (() => {
+      focusOnRetry?.current?.focus();
+      onRetry();
+    })
+  );
+}
+
+function Failure({ error, ...retry }: RetryFocus & { error: unknown }) {
   const { title, message, requestId, canRetry } = describeError(error);
+  const onRetry = retryFrom(retry);
   return (
     <div role="alert" className="flex max-w-prose flex-col gap-1 p-5">
       <p className="font-medium text-accent">{title}</p>
@@ -47,7 +64,7 @@ function Failure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
 export type StateViewProps =
   | { kind: "loading"; label?: string }
   | { kind: "empty"; title: string; children?: ReactNode }
-  | { kind: "error"; error: unknown; onRetry?: () => void };
+  | ({ kind: "error"; error: unknown } & RetryFocus);
 
 /** Every screen's loading, empty and error state. docs/ui.md section 6. */
 export function StateView(props: StateViewProps) {
@@ -55,7 +72,9 @@ export function StateView(props: StateViewProps) {
     case "loading":
       return <Loading label={props.label ?? "Loading ..."} />;
     case "error":
-      return <Failure error={props.error} onRetry={props.onRetry} />;
+      return (
+        <Failure error={props.error} onRetry={props.onRetry} focusOnRetry={props.focusOnRetry} />
+      );
     case "empty":
       return (
         <div className="flex max-w-prose flex-col gap-1 p-5">
@@ -67,8 +86,9 @@ export function StateView(props: StateViewProps) {
 }
 
 /** The line beside data that stayed on screen after a refresh failed. */
-export function StaleNote({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+export function StaleNote({ error, ...retry }: RetryFocus & { error: unknown }) {
   const { title, canRetry } = describeError(error);
+  const onRetry = retryFrom(retry);
   return (
     <output className="flex flex-wrap items-center gap-2 px-5 text-muted">
       <span className="font-medium text-accent">{title}.</span>

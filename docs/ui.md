@@ -10,11 +10,12 @@ screen is still to come exists, and says so.
 | Generated API types and their staleness check ([section 3.2](#32-generated-types)) | Built |
 | Colour, type and breakpoint tokens with the contrast test ([sections 2.2 to 2.4](#22-colour-tokens)) | Built |
 | Theme rule, the script that applies it before first paint, and the Settings control ([section 2.8](#28-theme-selection)) | Built |
-| Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built, with polling; the JSON tokenizer of section 4.7 is not |
+| Typed API client, key storage, sign-in, error mapping and read retries ([sections 4.2 to 4.6](#42-authentication-with-an-api-key)) | Built, with polling and the JSON tokenizer of section 4.7 |
 | Value formats, status words, the orbit mark and `StateView` ([sections 2.4](#24-type), [2.7](#27-status-words) and [6](#6-shared-states)) | Built |
 | Shell and sign-in ([section 7.1](#71-shell-and-sign-in)): every route of section 7, sidebar, switcher, not-found and error pages, the dev proxy | Built; a route whose screen is still to come says so |
 | `DataTable` on TanStack Table and Virtual ([section 2.5](#25-layout)) | Built |
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
+| Workspace settings ([section 7.8](#78-workspace-settings)) | Built: General, API keys, Provider credentials, Feedback keys, Model prices, Jobs and the page of one job |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -333,7 +334,7 @@ file is committed. `pnpm --dir ui api:types` regenerates it, and `just lint` run
 
 ```
 ui/src/
-  api/         schema.gen.ts, client, errors, auth; the JSON tokenizer to come
+  api/         schema.gen.ts, client, errors, auth, the JSON tokenizer
   design/      tokens.css, primitives (DataTable, StateView, TimeRange)
   features/    one folder per screen in section 7, with its typed search params
   router.tsx   the route tree
@@ -475,6 +476,11 @@ are cleared when the dialog closes, and they are kept out of the query cache,
 search params and logs. Secret inputs use `autocomplete="off"`. The API never
 returns stored secrets, so the app has nothing to mask.
 
+A provider `api_key` is typed into an uncontrolled `type="password"` input with no
+`name`: React copies a controlled value into the element's `value` attribute, so a
+controlled input would put the secret in the DOM's markup. It is read only inside the
+mutation that sends it, because what a mutation is called with stays in its cache.
+
 ## 5. Serving the assets
 
 `crates/orrery-api/src/assets.rs` is the router's fallback in the processes that serve
@@ -540,7 +546,7 @@ that never connect, so it needs no container. It shows that `/` and a deep link 
 that the headers above are present. The rules themselves are unit tests in `assets.rs`.
 
 **In a browser.** `just ui-e2e` (`scripts/ui-e2e.sh`) runs
-`js/e2e/tests/ui_browser.test.mjs` against the release binary, which embeds the UI,
+every `js/e2e/tests/ui_browser*.test.mjs` against the release binary, which embeds the UI,
 on a compose project of its own (`orrery-uiw`), in local mode and with API keys. It
 sends runs through the real `langsmith` SDK and drives headless Chromium through
 `playwright-core`: opening a project with no sign-in, the project and workspace
@@ -548,10 +554,17 @@ switch, real rows with their status words and values, search, a status filter an
 Errors only, a server-side sort both ways, the second page on scroll and Refresh, the
 runs view, a filter the server refuses, the theme choice across a reload with the fonts
 loaded from this origin, phone width with Menu and no sideways scroll, sign-in with a
-good and a bad key, and a key refused later. It also reads the headers, the caching
+good and a bad key, a key refused later, and workspace settings: general, keys,
+credentials, feedback keys, model prices, and a queued job listed, cancelled and retried
+on its page, with no worker running. It also reads the headers, the caching
 and the font and licence files from the binary. Every page fails on a request to
-another origin, a content security policy report or a script error. Screenshots of
-both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
+another origin, a content security policy report or a script error.
+`ui_browser_admin.test.mjs` adds, with data made through the API and the SDK, every
+screen built so far at desktop and phone width and in both themes, the empty states,
+and each screen's main path: the sign-in by keyboard and Sign out, General, a key that
+works and then stops, a credential tested directly and through a worker, every feedback
+type with a rubric holding a key, a job in each state, with a worker token standing in for
+a worker, and the next page of a long list of prices or jobs, which waits for the reader. Screenshots of both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
 Chromium.
 
 ## 6. Shared states
@@ -885,16 +898,49 @@ Holds the theme choice, and Sign out when a key is in use. Create is local mode 
 - Test makes a real provider call, which spends money, and the button says so. A 200
   with `ok: false` is a failed test, not an API error: show `error` and
   `provider_status`. With Through worker, a 202 returns a job to poll.
+- An edit reads the credential again with `getProviderCredential`, and a save sends only
+  the fields that changed as a merge patch. `extra_headers` is replaced whole, as the
+  server does; a test uses the credential's default model unless another is typed.
+- Enter in Test's Model field sends nothing; only the button that says it spends money
+  does.
+- A save refused on a field moves focus to that field and brings its message into view,
+  since on a phone the form scrolls and the field can be far above Save.
 
 **Feedback keys.** `listFeedbackConfigs`, `putFeedbackConfig`, `deleteFeedbackConfig`.
 A 409 on delete means a rubric uses the key.
 
+- A save replaces the whole config, and the form says that new feedback must fit it
+  while feedback stored before keeps its values. The key cannot change after it is
+  created. New refuses a key that already has a config, since a `PUT` would replace it;
+  it stays unavailable until the list has loaded once, since the check needs it.
+- Rows are value and optional label: the categories of a categorical key, or the
+  labelled points of a continuous one. A row left blank is no row.
+- The API has no read of one key, so an edit starts from the row of the list.
+
 **Model prices.** `listModelPrices`, `createModelPrice`. Rows are never changed or
 removed, and a new row applies only to events received from now on. The form says so.
-A 409 means the workspace has its 500 rows.
+A 409 means the workspace has its 500 rows. The list pages by cursor, newest first as the
+server gives it, and a price with a global scope reads `global`, with its `source`. The form
+takes the token-type breakdown as rows of name and price, a valid-from date (the start of
+that day in UTC), and a priority, which sends the contract's default of 0 when left empty.
+A row's cells are cut to one line and it opens nothing else, so each has a View button: a
+read-only dialog with the whole pattern, provider, prices and token types.
 
 **Jobs.** `listJobs` (`kind`, `status`, `rule_id`, `experiment_id`), `getJob`,
 `retryJob`, `cancelJob`.
+
+- The filters live in the URL, one status and one kind at a time, and the page of one job
+  keeps them for the way back. A kind the URL names that the page does not know still shows
+  as selected, since the list of kinds grows.
+- The list polls its first page every 2 s while a job on it is `queued` or `leased`, and
+  only while one page is loaded, so rows do not move under a reader further down. It says
+  a worker must be running while a queued job is on the page (gap S1).
+- Retry and Cancel sit on the page of one job, each behind a confirmation. Retry says that
+  it can call a provider again, which costs money. A job an experiment owns is refused here
+  with a 409, and the contract does not expose which jobs those are, so the confirmations
+  say so. The button goes away with its action, so focus moves to All jobs, and the list
+  goes back to its first page, so it reads itself again on the way back.
+- `getJob` is read as text, so numbers in `payload` and `result` stay exact.
 
 **States.**
 

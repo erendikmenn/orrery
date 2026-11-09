@@ -188,7 +188,8 @@ export function WorkspaceShell() {
       </Frame>
     );
   }
-  if (workspaces.isError) {
+  // Only a first read: when a later one fails the data on screen stays. Section 6.
+  if (workspaces.isLoadingError) {
     return (
       <Frame>
         <StateView kind="error" error={workspaces.error} onRetry={() => workspaces.refetch()} />

@@ -185,6 +185,18 @@ describe("a browser that blocks storage", () => {
 });
 
 describe("ThemeControl", () => {
+  it("shows the pressed choice with a fill and an underline, not colour alone", () => {
+    useSystem(false);
+    stop = startTheme();
+    render(<ThemeControl />);
+
+    const pressed = screen.getByRole("button", { name: "System" });
+
+    expect(pressed.getAttribute("aria-pressed")).toBe("true");
+    expect(pressed.className).toContain("aria-pressed:bg-sel");
+    expect(pressed.className).toContain("aria-pressed:underline");
+  });
+
   it("shows what is chosen, stores a choice, and forgets it on System", () => {
     useSystem(false);
     stop = startTheme();
