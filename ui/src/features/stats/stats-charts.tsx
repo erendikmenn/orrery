@@ -331,7 +331,7 @@ export function StatsCharts({ buckets, interval }: { buckets: StatsBucket[]; int
               setCursor(null);
             }
           }}
-          className="absolute inset-0 m-0 h-full w-full cursor-crosshair touch-pan-y appearance-none rounded-md bg-transparent [&::-moz-range-thumb]:size-0 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:size-0 [&::-webkit-slider-thumb]:appearance-none"
+          className="absolute inset-0 m-0 h-full w-full cursor-crosshair touch-pan-y scroll-mt-20 appearance-none rounded-md bg-transparent wide:scroll-mt-11 [&::-moz-range-thumb]:size-0 [&::-moz-range-thumb]:border-0 [&::-webkit-slider-thumb]:size-0 [&::-webkit-slider-thumb]:appearance-none"
         />
       </div>
       <TimeAxis ticks={ticks} />

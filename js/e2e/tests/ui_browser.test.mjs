@@ -1331,6 +1331,16 @@ test("Stats by keyboard alone at 360 px, in paper and night", { skip }, async ()
       "the chart reader",
     );
     assert.equal(await focusRing(page), "solid 2px");
+    // The chart the reader lands on is clear of the sticky figures above it.
+    const figuresBottom = await page
+      .getByText("Point at a chart")
+      .locator("..")
+      .evaluate((node) => node.getBoundingClientRect().bottom);
+    const chartTop = await page
+      .locator("figure")
+      .first()
+      .evaluate((node) => node.getBoundingClientRect().top);
+    assert.ok(chartTop >= figuresBottom - 1, `${chartTop} is under ${figuresBottom}`);
     await page.keyboard.press("Home");
     const start = await slider.getAttribute("aria-valuetext");
     assert.match(start, /runs \d+/);
