@@ -11,6 +11,8 @@ import {
 
 import { ProjectsPage } from "./features/projects/projects-page.tsx";
 import { parseProjectsSearch } from "./features/projects/use-projects.ts";
+import { FeedbackPage } from "./features/feedback/feedback-page.tsx";
+import { parseFeedbackSearch } from "./features/feedback/search.ts";
 import { GeneralSettingsPage } from "./features/settings/general.tsx";
 import { ErrorPage, NotBuiltPage, NotFoundPage } from "./features/shell/pages.tsx";
 import { useRouteFocus } from "./features/shell/route-focus.ts";
@@ -112,6 +114,13 @@ const statsRoute = createRoute({
   component: StatsPage,
 });
 
+const feedbackRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "feedback",
+  validateSearch: parseFeedbackSearch,
+  component: FeedbackPage,
+});
+
 const traceRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "traces/$traceId",
@@ -141,13 +150,7 @@ const routeTree = rootRoute.addChildren([
   workspaceRoute.addChildren([
     workspaceIndexRoute,
     projectsRoute,
-    projectRoute.addChildren([
-      tracesRoute,
-      threadsRoute,
-      threadRoute,
-      statsRoute,
-      notBuilt(projectRoute, "feedback", "Feedback"),
-    ]),
+    projectRoute.addChildren([tracesRoute, threadsRoute, threadRoute, statsRoute, feedbackRoute]),
     traceRoute,
     notBuilt(workspaceRoute, "datasets", "Datasets"),
     notBuilt(workspaceRoute, "datasets/$datasetId", "Dataset"),

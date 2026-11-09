@@ -19,6 +19,7 @@ screen is still to come exists, and says so.
 | Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
 | Threads ([section 7.5](#75-threads)): the list with search and range, and a thread's page with its summary, turns, feedback and review-queue action | Built |
 | Stats ([section 7.6](#76-stats)): the totals, the charts on one time axis with the reader of one interval, and the feedback tables | Built |
+| Feedback ([section 7.7](#77-feedback)): the project list with its key and source filters, one entry with its edit and delete, and the add and edit form the step panel and the thread page share | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -906,6 +907,24 @@ evaluator's run.
 - Running spans: feedback on an open run is allowed and needs no special state.
 - Large data: `value` and `correction` are any JSON and stay collapsed. `is_error`
   entries read in accent.
+
+The form is `ui/src/features/feedback/feedback-form.tsx`. It settles three things the
+rule above leaves open:
+
+- A continuous key is a number field with its bounds in the label, not a slider: a
+  bound is optional, and an entry may have no score at all.
+- A free-text key sends its text as `value`, a string. An entry that already holds a
+  number keeps a Score field when it is edited, so a score without a config can still be
+  corrected.
+- A `value` or `correction` that is JSON other than a string is read here and not
+  edited, in the panel where `getFeedback` keeps its numbers exact. When a category's
+  score changes and the entry's value named the old category, the value moves with it.
+
+An entry opens in a panel beside the list, below it at phone width, and the selection
+stays out of the URL, whose params are `key` and `source`. On this page Add feedback
+writes a project entry, the one target it has; the step panel and the thread page add
+theirs. The key filter and the form suggest the keys of the workspace's configs and those
+seen in the project's stats over the last 30 days, a read made once per visit.
 
 **Unmerged API.** None.
 

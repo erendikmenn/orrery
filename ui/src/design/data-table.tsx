@@ -194,6 +194,8 @@ export function DataTable<Row extends RowData>({
   }, [listKey, virtualizer]);
 
   const gridStyle = { "--table-grid": template, minWidth } as CSSProperties;
+  // Without a column that opens the row, a link in a row is only that cell's.
+  const rowOpens = columns.some((column) => column.opensRow);
 
   return (
     <div
@@ -237,7 +239,7 @@ export function DataTable<Row extends RowData>({
               <div
                 key={row.id}
                 role="row"
-                onClick={openRowFromValue}
+                onClick={rowOpens ? openRowFromValue : undefined}
                 aria-rowindex={item.index + 2}
                 aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
                 style={{ transform: `translateY(${item.start}px)` }}

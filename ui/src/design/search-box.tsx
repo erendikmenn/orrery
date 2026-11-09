@@ -10,12 +10,15 @@ export function SearchBox({
   value,
   onSearch,
   inputRef,
+  list,
 }: {
   label: string;
   value: string | undefined;
   onSearch: (text: string | undefined) => void;
   /** The input, which takes focus when a control that cleared it goes away. */
   inputRef?: Ref<HTMLInputElement>;
+  /** The id of a datalist of suggestions. */
+  list?: string;
 }) {
   const [text, setText] = useState(value ?? "");
   const settled = useDebounced(text.trim(), SEARCH_DELAY_MS);
@@ -42,6 +45,7 @@ export function SearchBox({
       <input
         ref={inputRef}
         type="search"
+        list={list}
         placeholder={label}
         value={text}
         onChange={(event) => setText(event.target.value)}
