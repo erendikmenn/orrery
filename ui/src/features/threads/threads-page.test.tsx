@@ -122,6 +122,9 @@ describe("the list", () => {
     const row = within(await table()).getAllByRole("row")[1] as HTMLElement;
     const cells = within(row).getAllByRole("cell");
     expect(cells[0]?.textContent).toMatch(/refund for order/);
+    // A preview is a payload, so it is in the mono face at the label size.
+    expect(cells[0]?.querySelector("a span")?.className).toContain("font-mono");
+    expect(cells[0]?.querySelector("a span")?.className).toContain("text-label");
     expect(cells[1]?.textContent).toBe("1,234");
     expect(cells[2]?.textContent).toBe("2");
     expect(cells[3]?.textContent).toBe("2 min ago");
@@ -192,6 +195,9 @@ describe("the list", () => {
       "cell",
     );
     expect(cells[0]?.textContent).toBe("no input preview");
+    expect(within(cells[0] as HTMLElement).getByText("no input preview").className).toContain(
+      "font-sans",
+    );
     expect(cells[2]?.textContent).toBe("-");
     expect(cells[4]?.textContent).toBe("-");
     expect(cells[5]?.textContent).toBe("-");

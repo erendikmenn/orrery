@@ -22,7 +22,7 @@ function Scores({ stats }: { stats: FeedbackStats | undefined }) {
   }
   return (
     <div className="flex flex-col gap-1">
-      <h3 className="text-label text-muted">On this thread and its turns</h3>
+      <h3 className="text-label font-medium text-muted">On this thread and its turns</h3>
       <ul className="flex flex-wrap gap-x-4 gap-y-1">
         {entries.map(([key, value]) => (
           <li key={key} className="wrap-anywhere">

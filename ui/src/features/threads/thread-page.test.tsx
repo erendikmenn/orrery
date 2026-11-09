@@ -839,7 +839,8 @@ describe("feedback and review queue", () => {
       AT(),
       routes(() => detail([turn()], null, thread)),
     );
-    await screen.findByText("On this thread and its turns");
+    const head = await screen.findByText("On this thread and its turns");
+    expect(head.className).toContain("font-medium");
     const section = screen.getByRole("region", { name: "Feedback" });
     expect(section.textContent).toMatch(/helpful 0\.75 \(4\)/);
     expect(section.textContent).toMatch(/labels - \(2\)/);

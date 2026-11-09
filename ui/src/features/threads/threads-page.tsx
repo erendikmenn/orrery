@@ -73,8 +73,13 @@ function columnsFor(workspaceId: string, projectId: string): DataColumn<ThreadSu
           className={`${ROW_LINK} font-normal`}
         >
           {/* Above the row's link, so the tooltip shows: the preview is whole only here. */}
-          <span className="relative z-1" title={row.first_inputs_preview ?? undefined}>
-            {row.first_inputs_preview ?? <span className="text-muted">no input preview</span>}
+          <span
+            className="relative z-1 font-mono text-label"
+            title={row.first_inputs_preview ?? undefined}
+          >
+            {row.first_inputs_preview ?? (
+              <span className="font-sans text-body text-muted">no input preview</span>
+            )}
           </span>
         </Link>
       ),
