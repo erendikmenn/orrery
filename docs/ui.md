@@ -906,7 +906,8 @@ A 409 on delete means a rubric uses the key.
 
 - A save replaces the whole config, and the form says that new feedback must fit it
   while feedback stored before keeps its values. The key cannot change after it is
-  created. New refuses a key that already has a config, since a `PUT` would replace it.
+  created. New refuses a key that already has a config, since a `PUT` would replace it;
+  it stays unavailable until the list has loaded once, since the check needs it.
 - Rows are value and optional label: the categories of a categorical key, or the
   labelled points of a continuous one. A row left blank is no row.
 - The API has no read of one key, so an edit starts from the row of the list.
@@ -930,8 +931,10 @@ read-only dialog with the whole pattern, provider, prices and token types.
   only while one page is loaded, so rows do not move under a reader further down. It says
   a worker must be running while a queued job is on the page (gap S1).
 - Retry and Cancel sit on the page of one job, each behind a confirmation. Retry says that
-  it can call a provider again, which costs money. The button goes away with its action, so
-  focus moves to All jobs.
+  it can call a provider again, which costs money. A job an experiment owns is refused here
+  with a 409, and the contract does not expose which jobs those are, so the confirmations
+  say so. The button goes away with its action, so focus moves to All jobs, and the list
+  goes back to its first page, so it reads itself again on the way back.
 - `getJob` is read as text, so numbers in `payload` and `result` stay exact.
 
 **States.**
