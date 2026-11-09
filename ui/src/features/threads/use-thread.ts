@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
@@ -32,9 +32,19 @@ export function threadPollMs(pages: ThreadDetail[] | undefined, error: unknown):
 }
 
 export function useThread(workspaceId: string, projectId: string, threadId: string) {
+  const queryClient = useQueryClient();
+  const queryKey = threadKey(workspaceId, projectId, threadId);
   return useInfiniteQuery({
-    queryKey: threadKey(workspaceId, projectId, threadId),
+    queryKey,
     queryFn: async ({ pageParam, signal }): Promise<LoadedPage> => {
+      // A poll or a re-read reaches here for every loaded page, and each read recomputes the
+      // whole thread's summary. Only the last page holds the latest turn, and its summary is
+      // the one shown, so the pages before it are answered from what is already here.
+      const loaded = queryClient.getQueryData<InfiniteData<LoadedPage, string | null>>(queryKey);
+      const earlier = loaded?.pageParams.indexOf(pageParam) ?? -1;
+      if (loaded && earlier !== -1 && earlier < loaded.pages.length - 1) {
+        return loaded.pages[earlier] as LoadedPage;
+      }
       const page = await inWorkspace(workspaceId).get(
         "/projects/{project_id}/threads/{thread_id}",
         {

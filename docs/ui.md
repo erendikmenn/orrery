@@ -456,7 +456,7 @@ out any `Retry-After`.
 | Traces, first page | 5 s | Only the first page is loaded, the range ends at now and the project read has not answered 404 |
 | Trace tree | 3 s, or 15 s above 5,000 runs | A real run of the trace has no `end_time` |
 | Selected step | 3 s | That step is `pending` |
-| Thread detail | 5 s | The latest turn is `pending` |
+| Thread detail, last loaded page only | 5 s | The latest turn is `pending` |
 | Experiment | 5 s | `status` is `running` |
 | Rule statistics | 5 s | A backfill runs or jobs are queued |
 | A job the user started | 2 s | It is `queued` or `leased` |
@@ -812,7 +812,10 @@ and `listAnnotationQueues`, to pick a review queue. It shows `feedback_stats` ab
 entries, because they cover the thread and its turns, while the entries are the
 thread's own (`listFeedback` with `thread_id`). Entries are read and added here; editing
 them is not one of this screen's operations. An add re-reads the thread as well as the
-entries, so `feedback_stats` counts the new one. Each turn is a block as tall as its previews,
+entries, so `feedback_stats` counts the new one. A poll or a re-read asks the server for
+the last loaded page alone, since each read recomputes the whole thread's summary and
+that page's summary is the one shown; a turn on an earlier page keeps what it had when
+its page was read. Each turn is a block as tall as its previews,
 which read as sent and whole, so turns are not virtualized. They load 50 at a time when
 the user presses Load more turns, which keeps Thread feedback within reach at the end
 however long the thread is; when the last page has come, the keyboard moves to its first

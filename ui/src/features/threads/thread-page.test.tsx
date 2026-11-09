@@ -364,6 +364,43 @@ describe("running spans", () => {
     expect(reads(api)).toHaveLength(3);
   });
 
+  it("reads only the last loaded page on a poll, and the summary comes from it", async () => {
+    useTheClock();
+    let total = 151;
+    const { api } = renderApp(
+      AT(),
+      routes((request) => {
+        const cursor = request.query.get("cursor");
+        if (cursor === "page-3") {
+          return detail([open()], null, summary({ turn_count: total }));
+        }
+        return detail(
+          [turn()],
+          cursor ? "page-3" : "page-2",
+          summary({ turn_count: cursor ? 140 : 150 }),
+        );
+      }),
+    );
+    await turnsList();
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    await waitFor(async () => expect(await turnItems()).toHaveLength(2));
+    fireEvent.click(await screen.findByRole("button", { name: "Load more turns" }));
+    await waitFor(async () => expect(await turnItems()).toHaveLength(3));
+    expect(reads(api)).toHaveLength(3);
+    expect((document.querySelector("dl") as HTMLElement).textContent).toMatch(/Turns151/);
+
+    total = 152;
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(reads(api).map((read) => read.query.get("cursor"))).toEqual([
+      null,
+      "page-2",
+      "page-3",
+      "page-3",
+    ]);
+    expect((document.querySelector("dl") as HTMLElement).textContent).toMatch(/Turns152/);
+    expect(await turnItems()).toHaveLength(3);
+  });
+
   it("does not poll when an earlier turn is pending and the latest has ended", async () => {
     useTheClock();
     const { api } = renderApp(
