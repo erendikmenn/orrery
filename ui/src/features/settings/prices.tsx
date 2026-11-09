@@ -234,7 +234,8 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
           <Button ref={newButton} strong onClick={() => setAdding(true)}>
             New price
           </Button>
-          <output className="min-w-0 wrap-anywhere text-muted">{note ?? count}</output>
+          <output className="min-w-0 text-muted">{count}</output>
+          <output className="min-w-0 wrap-anywhere text-muted">{note}</output>
         </div>
         {list.isError && hasRows ? (
           <StaleNote

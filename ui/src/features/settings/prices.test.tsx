@@ -380,6 +380,27 @@ describe("adding a price", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("keeps the count beside the note after adding, so a page's count is still heard", async () => {
+    let items = [price()];
+    renderApp(
+      PAGE,
+      routes({
+        "GET /model-prices": () => ({ items, next_cursor: null }),
+        "POST /model-prices": () => {
+          const created = price({ model_pattern: "^m$" });
+          items = [created, ...items];
+          return created;
+        },
+      }),
+    );
+    await screen.findByText("1 price");
+    const dialog = await openNew();
+    fillRequired(dialog);
+    submit(dialog);
+    expect(await screen.findByText(/Price for \^m\$ added/)).toBeDefined();
+    expect(await screen.findByText("2 prices")).toBeDefined();
+  });
+
   it("sends everything filled in, and shows the new row", async () => {
     const seen: ModelPriceCreate[] = [];
     let items: ModelPrice[] = [];

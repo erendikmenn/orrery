@@ -185,9 +185,10 @@ function FeedbackKeysScreen({ workspaceId }: { workspaceId: string }) {
           >
             New feedback key
           </Button>
-          <output className="min-w-0 wrap-anywhere text-muted">
-            {note ?? (items ? `${items.length} ${items.length === 1 ? "key" : "keys"}` : null)}
+          <output className="min-w-0 text-muted">
+            {items ? `${items.length} ${items.length === 1 ? "key" : "keys"}` : null}
           </output>
+          <output className="min-w-0 wrap-anywhere text-muted">{note}</output>
         </div>
         {keys.isPending ? <StateView kind="loading" /> : null}
         {keys.isError && items === undefined ? (

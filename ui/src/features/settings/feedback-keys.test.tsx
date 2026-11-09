@@ -227,6 +227,25 @@ describe("the list of feedback keys", () => {
     expect(screen.getByRole("heading", { name: "Feedback keys", level: 1 })).toBeDefined();
   });
 
+  it("keeps the count beside a saved key's note, so a change of it is heard", async () => {
+    let items = [config(), config({ feedback_key: "tone" })];
+    renderApp(
+      PAGE,
+      routes({
+        "GET /feedback-configs": () => ({ items }),
+        "PUT /feedback-configs/{feedback_key}": () => {
+          items = [...items, config({ feedback_key: "fresh" })];
+          return config({ feedback_key: "fresh" });
+        },
+      }),
+    );
+    const dialog = await openNew();
+    type(dialog, "Key", "fresh");
+    submit(dialog);
+    expect(await screen.findByText("Key fresh added.")).toBeDefined();
+    expect(await screen.findByText("3 keys")).toBeDefined();
+  });
+
   it("does not show one workspace's keys in another", async () => {
     const { router } = renderApp(
       PAGE,
