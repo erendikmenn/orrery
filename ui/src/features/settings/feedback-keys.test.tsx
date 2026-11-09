@@ -272,6 +272,13 @@ describe("the list of feedback keys", () => {
 });
 
 describe("adding a key", () => {
+  it("reads what a config does with the dialog", async () => {
+    renderApp(PAGE, withKeys([]));
+    const dialog = await openNew();
+    const warning = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
+    expect(warning?.textContent).toMatch(/New feedback on this key must fit this config/);
+  });
+
   it("sends a continuous config with its bounds and encodes the key in the path", async () => {
     const seen: FeedbackConfigWrite[] = [];
     const { api } = renderApp(

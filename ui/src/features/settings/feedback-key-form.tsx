@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { workspaceKey } from "../../api/query-client.ts";
@@ -97,6 +97,7 @@ export function FeedbackKeyDialog({
   const addRowButton = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const formElement = useRef<HTMLFormElement>(null);
+  const warningId = useId();
 
   const save = useMutation({
     mutationFn: (request: SaveRequest) =>
@@ -177,9 +178,10 @@ export function FeedbackKeyDialog({
       title={existing === null ? "New feedback key" : `Edit ${existing.feedback_key}`}
       onClose={onClose}
       busy={save.isPending}
+      describedBy={warningId}
     >
       <form ref={formElement} onSubmit={handle} className="flex flex-col gap-3">
-        <p className="text-muted">
+        <p id={warningId} className="text-muted">
           New feedback on this key must fit this config. Feedback stored before keeps its values.
         </p>
         {existing === null ? (

@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
@@ -165,6 +165,7 @@ export function PriceDialog({ workspaceId, onClose, onCreated, onConflict }: Dia
   const [refusals, setRefusals] = useState(0);
   const saveButton = useRef<HTMLButtonElement>(null);
   const formElement = useRef<HTMLFormElement>(null);
+  const warningId = useId();
 
   const save = useMutation({
     mutationFn: (body: PriceCreate) => inWorkspace(workspaceId).post("/model-prices", { body }),
@@ -237,9 +238,9 @@ export function PriceDialog({ workspaceId, onClose, onCreated, onConflict }: Dia
   const errorOf = (field: string) => problems[field] ?? fieldError(save.error, field);
 
   return (
-    <Dialog title="New model price" onClose={onClose} busy={save.isPending}>
+    <Dialog title="New model price" onClose={onClose} busy={save.isPending} describedBy={warningId}>
       <form ref={formElement} onSubmit={handle} className="flex flex-col gap-3">
-        <p className="font-medium">
+        <p id={warningId} className="font-medium">
           A row is never changed or removed. It applies only to events received from now on: costs
           already stored stay as they are.
         </p>
@@ -253,11 +254,8 @@ export function PriceDialog({ workspaceId, onClose, onCreated, onConflict }: Dia
           value={pattern}
           onChange={(event) => setPattern(event.target.value)}
           error={errorOf("model_pattern")}
+          hint="A regular expression searched in the run's model name. Anchor it with ^ and $ to match whole names."
         />
-        <p className="text-muted">
-          A regular expression searched in the run&apos;s model name. Anchor it with ^ and $ to
-          match whole names.
-        </p>
         <TextField
           label="Provider (optional, empty means every provider)"
           mono

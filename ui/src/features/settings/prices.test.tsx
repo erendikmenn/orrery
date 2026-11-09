@@ -354,6 +354,16 @@ describe("adding a price", () => {
     expect(within(dialog).getByText(/events received from now on/)).toBeDefined();
   });
 
+  it("reads the warning with the dialog and the hint with the pattern", async () => {
+    renderApp(PAGE, withPrices([]));
+    const dialog = await openNew();
+    const warning = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
+    expect(warning?.textContent).toMatch(/A row is never changed or removed/);
+    const pattern = within(dialog).getByLabelText("Model pattern");
+    const hint = document.getElementById(pattern.getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toMatch(/A regular expression searched/);
+  });
+
   it("sends only what was filled in", async () => {
     const seen: ModelPriceCreate[] = [];
     renderApp(

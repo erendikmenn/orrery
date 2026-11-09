@@ -12,6 +12,8 @@ type TextFieldProps = Omit<ComponentProps<"input">, "className"> & {
   label: string;
   /** Why the server refused this field: section 4.6 of docs/ui.md. */
   error?: string | null;
+  /** How to fill it in. Read with the field, and always on the page. */
+  hint?: string;
   /** Data rather than prose: a key, a model, a date. */
   mono?: boolean;
   /** Extra text for the wrapper, such as its share of a row. */
@@ -21,12 +23,15 @@ type TextFieldProps = Omit<ComponentProps<"input">, "className"> & {
 export function TextField({
   label,
   error,
+  hint,
   mono = false,
   className,
   ref,
   ...props
 }: TextFieldProps) {
   const errorId = useId();
+  const hintId = useId();
+  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ");
   return (
     <div className={`flex flex-col gap-1 ${className ?? ""}`}>
       <label className="flex flex-col gap-1 text-label text-muted">
@@ -35,10 +40,15 @@ export function TextField({
           ref={ref}
           {...props}
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? errorId : undefined}
+          aria-describedby={describedBy === "" ? undefined : describedBy}
           className={`${FIELD_CONTROL} ${mono ? "font-mono" : ""}`}
         />
       </label>
+      {hint ? (
+        <p id={hintId} className="text-muted">
+          {hint}
+        </p>
+      ) : null}
       {error ? (
         <p id={errorId} role="alert" className="font-medium text-accent">
           {error}
