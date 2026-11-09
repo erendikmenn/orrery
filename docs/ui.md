@@ -17,6 +17,7 @@ screen is still to come exists, and says so.
 | Traces and the runs view ([section 7.3](#73-traces)), with its time range control and polling | Built, except the bulk actions: Select, Add to dataset, Add to review queue |
 | Datasets ([section 7.9](#79-datasets)): datasets, examples, versions, tags, import, the example editor | Built |
 | Evaluators ([section 7.10](#710-evaluators)): the list, the judge and code form, saving as a revision, reading earlier revisions, the rules of an evaluator, delete, and the test action | Built |
+| Rules ([section 7.11](#711-rules)): the list, the form with the Traces filter fields, a rule's page with its statistics, backfill, edit and delete | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -1033,7 +1034,14 @@ not ending in the future).
 
 The detail page shows jobs by status, `watermark_lag_ms`, the last tick, and the
 backfill's progress. `last_error` stays after later scans succeed, so it reads in
-accent only when `last_error_at` is later than `last_tick_at`.
+accent only while `last_error_at` is not earlier than `last_tick_at`: a scan that
+fails records both at one instant, and a later good scan moves only the tick.
+
+Creating a rule is a form on the list (`?create=true`, with `&evaluator=` when an
+evaluator's page opened it), since this screen has two routes. Rules have no sidebar
+item ([section 2.5](#25-layout)): the Evaluators list and each evaluator link here. A
+stored filter that the fields cannot write back unchanged, such as an `or`, is shown as
+stored and saved as stored, unless the user replaces it with fields.
 
 **States.**
 
