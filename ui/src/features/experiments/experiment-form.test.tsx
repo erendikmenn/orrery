@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -238,6 +238,128 @@ describe("the new experiment form", () => {
     expect(await screen.findByText("no such credential")).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /Credential/ }).getAttribute("aria-invalid")).toBe(
       "true",
+    );
+  });
+
+  it("marks a gone dataset on Dataset, and a gone evaluator on Evaluators", async () => {
+    let kind = "dataset";
+    renderApp(
+      READY,
+      routes({
+        "POST /experiments": () => new ApiFailure(404, "not_found", `no such ${kind}`),
+      }),
+    );
+    await chooseCredential();
+    await start();
+    expect(await screen.findByText("no such dataset")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /^Dataset/ }).getAttribute("aria-invalid")).toBe(
+      "true",
+    );
+    kind = "evaluator";
+    fireEvent.submit(await form());
+    const evaluators = screen.getByRole("group", { name: "Evaluators" });
+    expect(await within(evaluators).findByText("no such evaluator")).toBeTruthy();
+  });
+
+  it("marks a refusal of one evaluator on Evaluators", async () => {
+    renderApp(
+      READY,
+      routes({
+        "POST /experiments": () =>
+          new ApiFailure(400, "invalid_request", "second evaluator refused", {
+            details: { field: "evaluator_ids[1]" },
+          }),
+      }),
+    );
+    await chooseCredential();
+    await start();
+    const evaluators = screen.getByRole("group", { name: "Evaluators" });
+    expect(await within(evaluators).findByText("second evaluator refused")).toBeTruthy();
+  });
+
+  it("marks a refused version or split on its field", async () => {
+    let field = "dataset_version";
+    renderApp(
+      READY,
+      routes({
+        "POST /experiments": () =>
+          new ApiFailure(400, "invalid_request", "refused here", { details: { field } }),
+      }),
+    );
+    await chooseCredential();
+    await screen.findByRole("group", { name: "Splits" });
+    await start();
+    const versions = await screen.findByRole("combobox", { name: /Version or tag/ });
+    await waitFor(() => expect(versions.getAttribute("aria-invalid")).toBe("true"));
+    field = "splits";
+    fireEvent.submit(await form());
+    const splits = screen.getByRole("group", { name: "Splits" });
+    expect(await within(splits).findByText("refused here")).toBeTruthy();
+  });
+
+  it("starts one run however often the form is sent", async () => {
+    const { api } = renderApp(READY, routes({ "POST /experiments": () => new Promise(() => {}) }));
+    await chooseCredential();
+    await start();
+    await waitFor(() => expect(api.requestsTo("POST /experiments")).toHaveLength(1));
+    fireEvent.submit(await form());
+    fireEvent.submit(await form());
+    await waitFor(() => expect(api.requestsTo("POST /experiments")).toHaveLength(1));
+  });
+
+  it("starts over when the dataset of the URL changes", async () => {
+    const other = "00000000-0000-4000-8000-0000000000d9";
+    const { router } = renderApp(
+      READY,
+      routes({
+        "GET /datasets": () => ({
+          items: [dataset(), dataset({ id: other, name: "other" })],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: /^Dataset/ });
+    await waitFor(() => expect(select.value).toBe(DATASET_ID));
+    await act(() =>
+      router.navigate({
+        to: "/w/$workspaceId/experiments/new",
+        params: { workspaceId: WORKSPACE_ID },
+        search: { dataset: other },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLSelectElement>("combobox", { name: /^Dataset/ }).value).toBe(
+        other,
+      ),
+    );
+  });
+
+  it("goes back to the list on Cancel", async () => {
+    const { router } = renderApp(READY, routes());
+    fireEvent.click(within(await form()).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(LIST));
+  });
+
+  it("makes the list read again once a run has started", async () => {
+    const { api, router } = renderApp(
+      LIST,
+      routes({
+        "GET /experiments": () => ({ items: [runnerExperiment()], next_cursor: null }),
+        "POST /experiments": () => runnerExperiment(),
+      }),
+    );
+    await screen.findByRole("row", { name: /nightly run/ });
+    const listReads = api.requestsTo("GET /experiments").length;
+    fireEvent.click(screen.getByRole("link", { name: "New experiment" }));
+    await chooseCredential();
+    const datasetSelect = await screen.findByRole("combobox", { name: /^Dataset/ });
+    await within(datasetSelect).findByRole("option", { name: "golden answers" });
+    fireEvent.change(datasetSelect, { target: { value: DATASET_ID } });
+    await start();
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${LIST}/${EXPERIMENT_ID}`));
+    fireEvent.click(await screen.findByRole("link", { name: "All experiments" }));
+    await waitFor(() =>
+      expect(api.requestsTo("GET /experiments").length).toBeGreaterThan(listReads),
     );
   });
 

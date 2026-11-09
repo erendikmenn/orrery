@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -42,6 +42,30 @@ afterEach(() => {
 });
 
 describe("the experiments list", () => {
+  it("never keeps another workspace's rows on screen", async () => {
+    const other = { ...workspace(), id: "00000000-0000-4000-8000-0000000000b2", name: "other" };
+    const { router } = renderApp(
+      PAGE,
+      routes({
+        "GET /workspaces": () => ({ items: [workspace(), other] }),
+        "GET /experiments": ({ headers }) =>
+          headers.get("x-workspace-id") === other.id
+            ? new Promise(() => {})
+            : { items: [sdkExperiment()], next_cursor: null },
+      }),
+    );
+    await screen.findByRole("row", { name: /nightly run/ });
+    await act(() =>
+      router.navigate({
+        to: "/w/$workspaceId/experiments",
+        params: { workspaceId: other.id },
+        search: {},
+      }),
+    );
+    expect(await screen.findByText("Loading ...")).toBeTruthy();
+    expect(screen.queryByRole("row", { name: /nightly run/ })).toBeNull();
+  });
+
   it("shows what each experiment scored, and links to it", async () => {
     renderApp(PAGE, routes());
     const row = await screen.findByRole("row", { name: /nightly run/ });
@@ -175,6 +199,35 @@ describe("the experiments list", () => {
     expect(screen.getByRole("row", { name: /nightly run/ })).toBeTruthy();
   });
 
+  it("does not ask again for a next page that failed, until Try again", async () => {
+    let failing = true;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments": async ({ query }) => {
+          if (!query.has("cursor")) {
+            return { items: [sdkExperiment()], next_cursor: "page-2" };
+          }
+          // Long enough to render as loading, as a real failure is.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return failing
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [], next_cursor: null };
+        },
+      }),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    const nextPageReads = () =>
+      api.requestsTo("GET /experiments").filter((request) => request.query.has("cursor")).length;
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+    expect(nextPageReads()).toBe(1);
+    const firstPageReads = api.requestsTo("GET /experiments").length - nextPageReads();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(nextPageReads()).toBe(2));
+    expect(api.requestsTo("GET /experiments").length - nextPageReads()).toBe(firstPageReads);
+  });
+
   it("reads pages of 50 by cursor and says when more are left", async () => {
     let second = false;
     const { api } = renderApp(
@@ -199,6 +252,52 @@ describe("the experiments list", () => {
 });
 
 describe("the dataset filter", () => {
+  it("keeps the rows of the last filter on screen while the next answer is on its way", async () => {
+    renderApp(
+      `${PAGE}?dataset=${DATASET_ID}`,
+      routes({
+        "GET /experiments": ({ query }) =>
+          query.has("dataset_id")
+            ? { items: [sdkExperiment()], next_cursor: null }
+            : new Promise(() => {}),
+      }),
+    );
+    await screen.findByRole("row", { name: /nightly run/ });
+    const select = screen.getByRole("combobox", { name: /Dataset/ });
+    await within(select).findByRole("option", { name: "golden answers" });
+    fireEvent.change(select, { target: { value: "" } });
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLSelectElement>("combobox", { name: /Dataset/ }).value).toBe(""),
+    );
+    expect(screen.getByRole("row", { name: /nightly run/ })).toBeTruthy();
+    expect(screen.queryByText("Loading ...")).toBeNull();
+  });
+
+  it("starts a new list from the top", async () => {
+    const many = Array.from({ length: 60 }, (_, index) =>
+      sdkExperiment({ id: `experiment-${index}`, name: `run ${index}` }),
+    );
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments": ({ query }) =>
+          query.has("dataset_id")
+            ? { items: [sdkExperiment({ id: "only", name: "only run" })], next_cursor: null }
+            : { items: many, next_cursor: null },
+      }),
+    );
+    await screen.findByRole("row", { name: /run 0/ });
+    const select = screen.getByRole("combobox", { name: /Dataset/ });
+    await within(select).findByRole("option", { name: "golden answers" });
+    const scroller = screen.getByRole("table", { name: "Experiments" })
+      .parentElement as HTMLElement;
+    scroller.scrollTop = 880;
+    fireEvent.scroll(scroller);
+    fireEvent.change(select, { target: { value: DATASET_ID } });
+    await screen.findByRole("row", { name: /only run/ });
+    expect(scroller.scrollTop).toBe(0);
+  });
+
   it("does not say nothing was found while another filter's answer is on its way", async () => {
     renderApp(
       `${PAGE}?dataset=${DATASET_ID}`,

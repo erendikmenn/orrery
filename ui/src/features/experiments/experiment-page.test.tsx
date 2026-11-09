@@ -15,6 +15,7 @@ import {
   sdkExperiment,
 } from "../../test/experiment-fixtures.ts";
 import { ApiFailure, RawReply, type FakeRoutes } from "../../test/fake-api.ts";
+import { experimentKey } from "./queries.ts";
 import { WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
@@ -304,6 +305,34 @@ describe("retrying", () => {
     expect(await within(dialog).findByText("the experiment was cancelled")).toBeTruthy();
   });
 
+  it("reads the experiment and its results again after a retry", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            status: "finished",
+            progress: progress({ state: "finished", pending_runs: 0 }),
+          }),
+        "POST /experiments/{experiment_id}/retry": () => runnerExperiment(),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed" }));
+    const dialog = await screen.findByRole("dialog", { name: "Retry failed" });
+    const results = screen.getByRole("region", { name: "Results" });
+    await within(results).findByRole("table", { name: "Results" });
+    const reads = api.requestsTo("GET /experiments/{experiment_id}").length;
+    const compares = api.requestsTo("POST /experiments/compare").length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry failed items" }));
+    await screen.findByText("Failed items are queued again.");
+    await waitFor(() =>
+      expect(api.requestsTo("GET /experiments/{experiment_id}").length).toBeGreaterThan(reads),
+    );
+    await waitFor(() =>
+      expect(api.requestsTo("POST /experiments/compare").length).toBeGreaterThan(compares),
+    );
+  });
+
   it("reads the experiment again after a 409, since this page was out of date", async () => {
     let cancelled = false;
     const { api } = renderApp(
@@ -370,6 +399,37 @@ describe("deleting", () => {
     expect(api.requestsTo("DELETE /projects/{project_id}")[0]?.path).toBe(
       `/projects/${EXPERIMENT_ID}`,
     );
+  });
+});
+
+describe("what a delete changes", () => {
+  it("makes the list read again, without the deleted one kept from the cache", async () => {
+    let deleted = false;
+    const { api, router, queryClient } = renderApp(
+      LIST,
+      routes({
+        "GET /experiments": () => ({
+          items: deleted ? [] : [sdkExperiment()],
+          next_cursor: null,
+        }),
+        "DELETE /projects/{project_id}": () => {
+          deleted = true;
+          return undefined;
+        },
+      }),
+    );
+    const row = await screen.findByRole("row", { name: /nightly run/ });
+    const listReads = api.requestsTo("GET /experiments").length;
+    fireEvent.click(within(row).getByRole("link", { name: "nightly run" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete experiment" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete experiment" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(LIST));
+    await waitFor(() =>
+      expect(api.requestsTo("GET /experiments").length).toBeGreaterThan(listReads),
+    );
+    expect(await screen.findByText("No experiments yet")).toBeTruthy();
+    expect(queryClient.getQueryState(experimentKey(WORKSPACE_ID, EXPERIMENT_ID))).toBeUndefined();
   });
 });
 
@@ -546,6 +606,63 @@ describe("the results of an experiment", () => {
     expect(within(results).getByRole("table", { name: "Results" })).toBeTruthy();
   });
 
+  it("reads the next page by its cursor, and its rows join the table", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": ({ body }) =>
+          (body as { cursor: string | null }).cursor === "page-2"
+            ? comparison([
+                comparisonRow([comparisonRun({ run_id: "second" })], {
+                  example_id: "second-example",
+                  inputs_preview: '{"question":"the second page"}',
+                }),
+              ])
+            : comparison([comparisonRow([comparisonRun()])], { next_cursor: "page-2" }),
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    expect(await within(results).findByText(/the second page/)).toBeTruthy();
+    expect(api.requestsTo("POST /experiments/compare")[1]?.body).toMatchObject({
+      cursor: "page-2",
+    });
+  });
+
+  it("does not ask again for a next page that failed, until Try again", async () => {
+    let failing = true;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "POST /experiments/compare": async ({ body }) => {
+          if ((body as { cursor: string | null }).cursor !== "page-2") {
+            return comparison([comparisonRow([comparisonRun()])], { next_cursor: "page-2" });
+          }
+          // Long enough to render as loading, as a real failure is.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return failing
+            ? new ApiFailure(500, "internal", "broken")
+            : comparison([comparisonRow([comparisonRun({ run_id: "second" })])]);
+        },
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    const retry = await within(results).findByRole("button", { name: "Try again" });
+    const nextPageReads = () =>
+      api
+        .requestsTo("POST /experiments/compare")
+        .filter((request) => (request.body as { cursor: string | null }).cursor === "page-2")
+        .length;
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+    expect(nextPageReads()).toBe(1);
+    const firstPageReads = api.requestsTo("POST /experiments/compare").length - nextPageReads();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(nextPageReads()).toBe(2));
+    expect(api.requestsTo("POST /experiments/compare").length - nextPageReads()).toBe(
+      firstPageReads,
+    );
+  });
+
   it("reads the rows again on Refresh, and only then", async () => {
     const { api } = renderApp(
       PAGE,
@@ -717,6 +834,48 @@ describe("reading an experiment", () => {
     );
     expect(await screen.findByText("no such experiment")).toBeTruthy();
     expect(screen.getByRole("link", { name: "All experiments" })).toBeTruthy();
+  });
+
+  it("says a poll failed and keeps what it has, with Try again", async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    try {
+      let reads = 0;
+      renderApp(
+        PAGE,
+        routes({
+          "GET /experiments/{experiment_id}": () =>
+            reads++ === 0 ? runnerExperiment() : new ApiFailure(500, "internal", "broken"),
+        }),
+      );
+      await screen.findByRole("region", { name: "Progress" });
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(await screen.findByText(/may be out of date/)).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "nightly run", level: 1 })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands focus on when Try again on a failed read goes away", async () => {
+    let failing = true;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          failing ? new ApiFailure(500, "internal", "broken") : sdkExperiment(),
+      }),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await screen.findByRole("heading", { name: "nightly run", level: 1 });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("link", { name: "All experiments" })),
+    );
   });
 
   it("shows the id of a dataset it could not read, with Try again", async () => {
