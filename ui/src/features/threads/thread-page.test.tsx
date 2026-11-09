@@ -305,6 +305,7 @@ describe("states", () => {
     await act(() => vi.advanceTimersByTimeAsync(5000));
     await screen.findByText(/What is shown may be out of date/);
     expect(await turnItems()).toHaveLength(1);
+    expect(screen.getByText("req-test")).toBeTruthy();
   });
 
   it("reads a 429 the same way, waiting out Retry-After before the next poll", async () => {

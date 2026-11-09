@@ -68,11 +68,16 @@ export function StateView(props: StateViewProps) {
 
 /** The line beside data that stayed on screen after a refresh failed. */
 export function StaleNote({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const { title, canRetry } = describeError(error);
+  const { title, requestId, canRetry } = describeError(error);
   return (
     <output className="flex flex-wrap items-center gap-2 px-5 text-muted">
       <span className="font-medium text-accent">{title}.</span>
       <span>What is shown may be out of date.</span>
+      {requestId ? (
+        <span className="min-w-0 wrap-anywhere">
+          Request id <MonoValue>{requestId}</MonoValue>
+        </span>
+      ) : null}
       {canRetry && onRetry ? <Button onClick={onRetry}>Try again</Button> : null}
     </output>
   );
