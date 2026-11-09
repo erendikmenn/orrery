@@ -255,6 +255,19 @@ describe("reading the stats", () => {
     await waitFor(() => expect(input.getAttribute("aria-valuetext")).toContain("runs 3"));
   });
 
+  it("reads a bucket with ArrowUp and ArrowDown too, from the first press", async () => {
+    renderApp(
+      STATS,
+      routes(() => answer()),
+    );
+    const input = await slider();
+    expect(input.getAttribute("aria-valuetext")).toBe("No interval selected");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    await waitFor(() => expect(input.getAttribute("aria-valuetext")).toContain("runs 3"));
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    await waitFor(() => expect(input.getAttribute("aria-valuetext")).toContain("runs 2"));
+  });
+
   it("shows the bucket a keyboard reads, with its figures named", async () => {
     renderApp(
       STATS,

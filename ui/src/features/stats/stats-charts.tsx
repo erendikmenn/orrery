@@ -244,7 +244,9 @@ export function StatsCharts({ buckets, interval }: { buckets: StatsBucket[]; int
     const here = at ?? last;
     const moves: Record<string, number> = {
       ArrowRight: Math.min(last, here + 1),
+      ArrowUp: Math.min(last, here + 1),
       ArrowLeft: Math.max(0, here - 1),
+      ArrowDown: Math.max(0, here - 1),
       PageUp: Math.min(last, here + PAGE_STEP),
       PageDown: Math.max(0, here - PAGE_STEP),
       Home: 0,
