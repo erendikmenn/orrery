@@ -407,6 +407,53 @@ describe("loading more", () => {
 });
 
 describe("a row with no link of its own", () => {
+  it("leaves the ring to a link it holds, instead of ringing the whole row", () => {
+    render(
+      <DataTable
+        label="Items"
+        columns={[
+          {
+            id: "name",
+            header: "Name",
+            cell: (item: Item) => <a href="#x">{item.name}</a>,
+          },
+        ]}
+        data={items(1)}
+        getRowId={(item) => item.id}
+        template="1fr"
+        minWidth={320}
+      />,
+    );
+
+    expect(bodyRows()[0]?.className).not.toContain("has-[a:focus-visible]");
+  });
+
+  it("rings the row of a stretched link, which has no ring of its own", () => {
+    render(
+      <DataTable
+        label="Items"
+        columns={[
+          {
+            id: "name",
+            header: "Name",
+            opensRow: true,
+            cell: (item: Item) => (
+              <a href="#x" className={ROW_LINK}>
+                {item.name}
+              </a>
+            ),
+          },
+        ]}
+        data={items(1)}
+        getRowId={(item) => item.id}
+        template="1fr"
+        minWidth={320}
+      />,
+    );
+
+    expect(bodyRows()[0]?.className).toContain("has-[a:focus-visible]:outline-2");
+  });
+
   it("does nothing on a click on a value, unlike a row that opens something", () => {
     const opened = vi.fn<() => void>();
     render(

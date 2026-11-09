@@ -63,6 +63,10 @@ export type DataTableProps<Row> = {
 
 const ARIA_SORT = { asc: "ascending", desc: "descending" } as const;
 
+/** A row's ring stands for its stretched link, whose own ring is off: see ROW_LINK. */
+const OPENS_ROW_RING =
+  "has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-accent";
+
 function HeaderCell<Row>({
   column,
   sort,
@@ -243,7 +247,7 @@ export function DataTable<Row extends RowData>({
                 aria-rowindex={item.index + 2}
                 aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
                 style={{ transform: `translateY(${item.start}px)` }}
-                className={`absolute top-0 left-0 grid h-11 w-full items-center gap-3 rounded-md px-3 [grid-template-columns:var(--table-grid)] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-accent ${surface}`}
+                className={`absolute top-0 left-0 grid h-11 w-full items-center gap-3 rounded-md px-3 [grid-template-columns:var(--table-grid)] ${opensRow ? OPENS_ROW_RING : ""} ${surface}`}
               >
                 {row.getAllCells().map((cell, index) => (
                   <div
