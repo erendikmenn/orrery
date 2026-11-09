@@ -66,6 +66,7 @@ describe("reading a stored filter into the fields", () => {
       },
     ],
     ["a neq", { op: "neq", field: "status", value: "error" }],
+    ["a number the fields refuse", { op: "gte", field: "total_tokens", value: -1 }],
     ["a score below", { op: "feedback", key: "k", score_op: "lte", score: 1 }],
     ["a feedback value", { op: "feedback", key: "k", value_op: "eq", value: "x" }],
     [

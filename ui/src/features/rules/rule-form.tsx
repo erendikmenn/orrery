@@ -47,6 +47,22 @@ function filterError(error: unknown): string | null {
     : null;
 }
 
+/**
+ * What the browser sees wrong in the filter's number fields. This form validates by hand,
+ * and a number typed only in part reads as an empty value, which would drop that condition.
+ */
+function filterProblem(fields: HTMLElement | null): string | null {
+  for (const control of fields?.querySelectorAll("input") ?? []) {
+    if (!control.validity.valid) {
+      const label = control.labels?.[0]?.textContent ?? control.name;
+      return control.min === ""
+        ? `${label}: enter a number.`
+        : `${label}: enter a number of ${control.min} or more.`;
+    }
+  }
+  return null;
+}
+
 /** A 404 on a save says which of the form's picks is gone. */
 function goneField(error: unknown): "evaluator_id" | "project_id" | "dataset_id" | null {
   if (!(error instanceof ApiError) || error.status !== 404) {
@@ -237,6 +253,7 @@ export function RuleForm({
 }: RuleFormProps) {
   const [draft, setDraft] = useState(initial);
   const [clientErrors, setClientErrors] = useState<RuleDraftErrors>({});
+  const [unreadFilter, setUnreadFilter] = useState<string | null>(null);
   const formElement = useRef<HTMLFormElement>(null);
   const filterFields = useRef<HTMLDivElement>(null);
   const replaced = useRef(false);
@@ -257,10 +274,10 @@ export function RuleForm({
   // The form is taller than the window and the button is at its end, so what was refused
   // can be out of view. It comes into view; focus stays where it was: section 2.6.
   useEffect(() => {
-    if (error !== null || Object.keys(clientErrors).length > 0) {
+    if (error !== null || unreadFilter !== null || Object.keys(clientErrors).length > 0) {
       formElement.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: "center" });
     }
-  }, [error, clientErrors]);
+  }, [error, clientErrors, unreadFilter]);
 
   // Replace goes away once pressed; the first of the fields it opens takes focus.
   useEffect(() => {
@@ -277,11 +294,11 @@ export function RuleForm({
     }
     const entries = Object.fromEntries(new FormData(event.currentTarget));
     const result = writeFromDraft(draft, parseFilterFields(entries));
-    if (result.ok) {
-      setClientErrors({});
+    const problem = filterProblem(filterFields.current);
+    setUnreadFilter(problem);
+    setClientErrors(result.ok ? {} : result.errors);
+    if (result.ok && problem === null) {
       save.mutate(result.write);
-    } else {
-      setClientErrors(result.errors);
     }
   };
 
@@ -393,9 +410,9 @@ export function RuleForm({
           Without a filter, the rule evaluates root runs only. With one, it evaluates every run that
           matches, root or child. Rules cannot use full-text search.
         </p>
-        {refusedFilter ? (
+        {(unreadFilter ?? refusedFilter) ? (
           <p role="alert" className="font-medium text-accent">
-            {refusedFilter}
+            {unreadFilter ?? refusedFilter}
           </p>
         ) : null}
         {draft.stored_filter === null ? (

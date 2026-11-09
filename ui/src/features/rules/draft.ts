@@ -76,7 +76,8 @@ function readCondition(part: RunFilter, fields: Record<string, unknown>): boolea
     case "gte":
     case "lte": {
       const names = COMPARED[part.field];
-      if (names === undefined || typeof part.value !== "number") {
+      // The fields refuse a negative number, so saving could not leave one as it was.
+      if (names === undefined || typeof part.value !== "number" || part.value < 0) {
         return false;
       }
       const name = part.op === "gte" ? names[0] : names[1];

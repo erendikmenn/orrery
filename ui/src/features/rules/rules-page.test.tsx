@@ -349,6 +349,63 @@ describe("the create form", () => {
     expect(screen.getByText(/Request id/)).toBeTruthy();
   });
 
+  it("refuses a number typed only in part, which the browser reports as empty", async () => {
+    const { api } = renderApp(
+      `${CREATE}&evaluator=${EVALUATOR_ID}`,
+      routes({ "POST /evaluator-rules": () => rule() }),
+    );
+    await form();
+    await screen.findByRole("option", { name: "correctness" });
+    fireEvent.change(await screen.findByLabelText("Project"), { target: { value: PROJECT_ID } });
+    const tokens = screen.getByLabelText<HTMLInputElement>("Tokens at least");
+    Object.defineProperty(tokens, "validity", { value: { badInput: true, valid: false } });
+    fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
+    const filter = screen.getByRole("region", { name: "Filter" });
+    const alert = await within(filter).findByRole("alert");
+    expect(alert.textContent).toBe("Tokens at least: enter a number of 0 or more.");
+    expect(api.requestsTo("POST /evaluator-rules")).toHaveLength(0);
+  });
+
+  it("refuses a negative cost, as the panel's own form does", async () => {
+    const { api } = renderApp(
+      `${CREATE}&evaluator=${EVALUATOR_ID}`,
+      routes({ "POST /evaluator-rules": () => rule() }),
+    );
+    await form();
+    await screen.findByRole("option", { name: "correctness" });
+    fireEvent.change(await screen.findByLabelText("Project"), { target: { value: PROJECT_ID } });
+    fireEvent.change(screen.getByLabelText("Cost at least ($)"), { target: { value: "-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
+    expect(await screen.findByText("Cost at least ($): enter a number of 0 or more.")).toBeTruthy();
+    expect(api.requestsTo("POST /evaluator-rules")).toHaveLength(0);
+  });
+
+  it("takes a negative feedback score, which has no minimum", async () => {
+    let body: FakeRequest["body"];
+    renderApp(
+      `${CREATE}&evaluator=${EVALUATOR_ID}`,
+      routes({
+        "POST /evaluator-rules": (request) => {
+          body = request.body;
+          return rule();
+        },
+      }),
+    );
+    await form();
+    await screen.findByRole("option", { name: "correctness" });
+    fireEvent.change(await screen.findByLabelText("Project"), { target: { value: PROJECT_ID } });
+    fireEvent.change(screen.getByLabelText("Feedback key"), { target: { value: "k" } });
+    fireEvent.change(screen.getByLabelText("Feedback score at least"), { target: { value: "-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
+    await waitFor(() => expect(body).toBeDefined());
+    expect((body as { filter: unknown }).filter).toEqual({
+      op: "feedback",
+      key: "k",
+      score_op: "gte",
+      score: -1,
+    });
+  });
+
   it("shows a refused filter's reason above the filter", async () => {
     renderApp(
       `${CREATE}&evaluator=${EVALUATOR_ID}`,
