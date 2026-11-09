@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
@@ -1351,3 +1352,234 @@ test("the rule screens hold at phone width, by keyboard, in both themes", { skip
     await closePage(page);
   }
 });
+
+/** An OpenAI-compatible provider on loopback, so an experiment spends nothing. */
+async function startFakeProvider() {
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      provider.calls += 1;
+      const { model } = JSON.parse(body);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          id: `chatcmpl-${provider.calls}`,
+          object: "chat.completion",
+          created: 1,
+          model,
+          choices: [
+            { index: 0, message: { role: "assistant", content: "the answer" }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+        }),
+      );
+    });
+  });
+  const provider = { calls: 0, server, baseUrl: "" };
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  provider.baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  return provider;
+}
+
+/** A dataset, a credential for the fake provider and a code evaluator to run with. */
+async function experimentSeed(first, label, provider) {
+  const post = async (path, body) => {
+    const response = await fetch(`${endpoint}/api/v1${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-workspace-id": first.id },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 201, `${path}: ${await response.clone().text()}`);
+    return response.json();
+  };
+  const dataset = await post("/datasets", { name: `exp-${label}-${suffix}` });
+  await post(`/datasets/${dataset.id}/examples`, {
+    examples: [
+      { inputs: { question: "first" }, outputs: { answer: "1" }, splits: ["base"] },
+      { inputs: { question: "second" }, outputs: { answer: "2" }, splits: ["base"] },
+    ],
+  });
+  const credential = await post("/provider-credentials", {
+    name: `local-${label}-${suffix}`,
+    base_url: provider.baseUrl,
+    api_key: "not-a-real-key",
+    default_model: "local-model",
+  });
+  const evaluator = await createCodeEvaluator(first, `exp_${label}_${suffix}`);
+  return { dataset, credential, evaluator };
+}
+
+test(
+  "an experiment is started through the form, refused where it is wrong, watched and deleted",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const provider = await startFakeProvider();
+    try {
+      const { dataset, credential, evaluator } = await experimentSeed(first, "form", provider);
+      const page = await openPage(endpoint);
+      const name = `experiment-${suffix}`;
+      await page.goto(`${endpoint}/w/${first.id}/experiments/new?dataset=${dataset.id}`);
+      const form = page.getByRole("form", { name: "Start experiment" });
+      const start = form.getByRole("button", { name: /^Start experiment \(spends money/ });
+      await picker(form, "Credential").waitFor();
+      await picker(form, "Credential").selectOption(credential.id);
+      assert.equal(await form.getByLabel("Model").inputValue(), "local-model");
+      await form.getByRole("checkbox", { name: evaluator.name }).check();
+
+      // A variable the target cannot have is refused on the message that holds it.
+      const content = form.getByLabel("Content of message 1");
+      await content.fill("{{ outputs.answer }}");
+      await start.click();
+      await until(
+        async () => (await content.getAttribute("aria-invalid")) === "true",
+        "the refused message is marked",
+      );
+      assert.equal(provider.calls, 0, "nothing ran");
+
+      await content.fill("Answer {{ inputs.question }}");
+      await form.getByLabel("Name", { exact: true }).fill(name);
+      await start.click();
+      await page.getByRole("heading", { name, exact: true }).waitFor();
+
+      // Polling carries it to the end with nobody touching the page.
+      const progress = page.getByRole("region", { name: "Progress" });
+      await until(
+        async () => /finished/.test((await progress.locator("output").first().textContent()) ?? ""),
+        "the experiment finishes",
+        90_000,
+      );
+      assert.equal(provider.calls, 2, "one call per example");
+      assert.equal(await page.getByRole("button", { name: "Cancel run" }).count(), 0);
+
+      // The rows do not move by themselves once there are some, and Refresh brings the rest.
+      const results = page.getByRole("region", { name: "Results" });
+      await results.getByRole("button", { name: "Refresh" }).click();
+      const table = results.getByRole("table", { name: "Results" });
+      await table.getByText("the answer").first().waitFor();
+      await until(
+        async () => (await table.getByRole("row").count()) === 3,
+        "a header and one row per example",
+      );
+      await page.getByRole("region", { name: "Feedback" }).getByText("words").waitFor();
+      await shot(page, "experiment-finished");
+
+      // Retry says what it costs; dismissing it leaves focus on the button.
+      await page.getByRole("button", { name: "Retry failed" }).click();
+      const retry = page.getByRole("dialog", { name: "Retry failed" });
+      await retry.getByText("spends money through the credential").waitFor();
+      await page.keyboard.press("Escape");
+      await until(
+        () => page.evaluate(() => document.activeElement?.textContent === "Retry failed"),
+        "focus returns to Retry failed",
+      );
+
+      // On the list it reads with its scores.
+      await page.getByRole("link", { name: "All experiments" }).click();
+      const list = page.getByRole("table", { name: "Experiments" });
+      const row = list.getByRole("row", { name: new RegExp(name) });
+      await row.getByText(dataset.name).waitFor();
+      await row.getByText("orrery").waitFor();
+      await shot(page, "experiments-list");
+
+      await row.getByRole("link", { name }).click();
+      await page.getByRole("heading", { name, exact: true }).waitFor();
+      await page.getByRole("button", { name: "Delete" }).click();
+      const remove = page.getByRole("dialog", { name: "Delete experiment" });
+      await remove.getByRole("button", { name: "Delete experiment" }).click();
+      await page.getByRole("heading", { name: "Experiments", exact: true }).waitFor();
+      await until(
+        async () => (await page.getByRole("link", { name, exact: true }).count()) === 0,
+        "the experiment is gone from the list",
+      );
+      await closePage(page);
+    } finally {
+      provider.server.close();
+    }
+  },
+);
+
+test(
+  "the experiment screens hold at phone width, by keyboard, in both themes",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const provider = await startFakeProvider();
+    try {
+      const { dataset, credential, evaluator } = await experimentSeed(first, "phone", provider);
+      const started = await fetch(`${endpoint}/api/v1/experiments`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-workspace-id": first.id },
+        body: JSON.stringify({
+          name: `phone_experiment_${suffix}_${"long_name_".repeat(10)}`,
+          dataset_id: dataset.id,
+          evaluator_ids: [evaluator.id],
+          target: {
+            kind: "chat_completion",
+            provider_credential_id: credential.id,
+            model: "local-model",
+            messages: [{ role: "user", content: "Answer {{ inputs.question }}" }],
+          },
+        }),
+      });
+      assert.equal(started.status, 202);
+      const experiment = await started.json();
+
+      for (const [theme, colorScheme] of [
+        ["paper", "light"],
+        ["night", "dark"],
+      ]) {
+        const page = await openPage(endpoint, {
+          viewport: { width: 360, height: 780 },
+          colorScheme,
+        });
+        await page.goto(`${endpoint}/w/${first.id}/experiments`);
+        await page.getByRole("table", { name: "Experiments" }).waitFor();
+        assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the list`);
+        await shot(page, `experiments-${theme}-360`);
+
+        await page.goto(`${endpoint}/w/${first.id}/experiments/${experiment.id}`);
+        await page.getByRole("region", { name: "Results" }).waitFor();
+        await page.getByRole("region", { name: "What it runs" }).waitFor();
+        assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the experiment`);
+        await shot(page, `experiment-${theme}-360`);
+
+        // Worked by keyboard, with the focus ring showing.
+        await page.getByRole("button", { name: "Delete" }).focus();
+        assert.equal(
+          await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
+          "solid",
+          `${theme}: the focus ring shows`,
+        );
+        await page.keyboard.press("Enter");
+        const dialog = page.getByRole("dialog", { name: "Delete experiment" });
+        await dialog.getByRole("button", { name: "Cancel" }).waitFor();
+        assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the dialog`);
+        await page.keyboard.press("Escape");
+        await until(
+          () => page.evaluate(() => document.activeElement?.textContent === "Delete"),
+          `${theme}: focus returns to Delete`,
+        );
+
+        await page.goto(`${endpoint}/w/${first.id}/experiments/new?dataset=${dataset.id}`);
+        const form = page.getByRole("form", { name: "Start experiment" });
+        await picker(form, "Credential").waitFor();
+        assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the form`);
+        await shot(page, `experiment-new-${theme}-360`);
+        await form.getByLabel("Name", { exact: true }).focus();
+        await page.keyboard.press("Tab");
+        assert.equal(
+          await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
+          "solid",
+          `${theme}: the focus ring shows in the form`,
+        );
+        await closePage(page);
+      }
+    } finally {
+      provider.server.close();
+    }
+  },
+);
