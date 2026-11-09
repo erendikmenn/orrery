@@ -6,7 +6,12 @@ import {
   sourceOf,
 } from "../../api/json-text.ts";
 import type { components } from "../../api/schema.gen.ts";
-import { type FilterFields, type RunFilter, buildFilter } from "../traces/search.ts";
+import {
+  type FilterFields,
+  type RunFilter,
+  buildFilter,
+  parseFilterFields,
+} from "../traces/search.ts";
 import type { Rule, RuleTargetKind, RuleWrite } from "./queries.ts";
 
 type RunStatus = components["schemas"]["RunStatus"];
@@ -116,6 +121,16 @@ function canonical(value: unknown): unknown {
   return value;
 }
 
+/** The values as their inputs hand them back to a save: a text input drops line breaks. */
+function asControlsHold(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(fields).map(([name, value]) => [
+      name,
+      typeof value === "string" ? value.replace(/[\r\n]/g, "") : value,
+    ]),
+  );
+}
+
 /**
  * The fields that write exactly this filter, or null if there are none: an `or`, a `not`,
  * or a condition the Traces panel has no control for. Built by writing the fields back,
@@ -127,7 +142,7 @@ export function fieldsFromFilter(filter: RunFilter): FilterFields | null {
   if (!parts.every((part) => readCondition(part, fields))) {
     return null;
   }
-  const written = buildFilter(fields as FilterFields);
+  const written = buildFilter(parseFilterFields(asControlsHold(fields)));
   return JSON.stringify(canonical(written)) === JSON.stringify(canonical(filter))
     ? (fields as FilterFields)
     : null;
