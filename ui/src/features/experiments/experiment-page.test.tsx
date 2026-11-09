@@ -176,6 +176,33 @@ describe("an experiment of orrery's runner", () => {
     ).toContain("revision=2");
   });
 
+  it("lets a long feedback key and evaluator name wrap rather than widen the page", async () => {
+    const long = `retrieval_context_precision_${"x".repeat(40)}`;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          runnerExperiment({
+            aggregates: aggregates({ feedback_stats: { [long]: { n: 1, avg: 0.5 } } }),
+            runner_config: {
+              ...(runnerExperiment().runner_config as NonNullable<
+                ReturnType<typeof runnerExperiment>["runner_config"]
+              >),
+              evaluators: [
+                { evaluator_id: "e", revision: 1, name: long, feedback_keys: ["correct"] },
+              ],
+            },
+          }),
+      }),
+    );
+    const feedback = await screen.findByRole("region", { name: "Feedback" });
+    expect(within(feedback).getByText(long).className).toContain("wrap-anywhere");
+    const panel = screen.getByRole("region", { name: "What it runs" });
+    expect(within(panel).getByRole("link", { name: new RegExp(long) }).className).toContain(
+      "wrap-anywhere",
+    );
+  });
+
   it("links to its jobs", async () => {
     renderApp(PAGE, running());
     const link = await screen.findByRole("link", { name: "See this experiment's jobs" });

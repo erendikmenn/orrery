@@ -205,7 +205,7 @@ function TargetPanel({
                   to="/w/$workspaceId/evaluators/$evaluatorId"
                   params={{ workspaceId, evaluatorId: item.evaluator_id }}
                   search={{ revision: item.revision }}
-                  className={STANDALONE_LINK}
+                  className={`${STANDALONE_LINK} wrap-anywhere`}
                 >
                   {item.name}, revision {item.revision}
                 </Link>
