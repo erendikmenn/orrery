@@ -229,7 +229,7 @@ function PricesScreen({ workspaceId }: { workspaceId: string }) {
 
   return (
     <SettingsFrame title="Model prices">
-      <div className="flex flex-1 flex-col gap-4 pt-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 pt-4">
         <div className="flex flex-wrap items-center gap-3 px-5">
           <Button ref={newButton} strong onClick={() => setAdding(true)}>
             New price

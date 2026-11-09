@@ -302,6 +302,20 @@ async function assertTouchTargets(page, where) {
 const settings = (workspaceId, path) => `/w/${workspaceId}/settings/${path}`;
 const rowOf = (page, table, text) =>
   page.getByRole("table", { name: table }).getByRole("row").filter({ hasText: text });
+const count = (page) => page.locator("main output").first();
+
+/** Waits for a list's count, and says what it read when it never came. */
+async function countSays(page, wanted, what) {
+  let said = "";
+  try {
+    await until(async () => {
+      said = await count(page).textContent();
+      return wanted.test(said);
+    }, what);
+  } catch {
+    assert.fail(`${what}: the count says "${said}"`);
+  }
+}
 
 /**
  * One screen in both themes, on a desktop and on a phone. The theme comes from the system's
@@ -758,6 +772,55 @@ test("Feedback keys takes each type, refuses a repeat and says when a rubric hol
   await closePage(page);
 });
 
+test("Model prices reads the next page, shows a whole row and stops at 500", { skip }, async () => {
+  const workspaceId = await newWorkspace("prices");
+  const price = (index) => ({
+    model_pattern: `^bulk-${String(index).padStart(3, "0")}-${suffix}$`,
+    input_usd_per_million: 0.25,
+    output_usd_per_million: 1.25,
+  });
+  for (let index = 0; index < 60; index += 1) {
+    await call("/model-prices", { workspaceId, expect: 201, body: price(index) });
+  }
+
+  const page = await openPage(endpoint);
+  await page.goto(`${endpoint}${settings(workspaceId, "prices")}`);
+  const table = page.getByRole("table", { name: "Model prices" });
+  await table.waitFor();
+  await countSays(page, /^50 prices loaded$/, "a first page");
+  const scroller = table.locator("xpath=..");
+  await scroller.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  await until(async () => {
+    await scroller.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    return !/^50 /.test(await count(page).textContent());
+  }, "the second page arrives");
+  await countSays(page, /^(?:[6-9]\d|\d{3,}) prices/, "more than the first page");
+
+  await scroller.evaluate((element) => element.scrollTo(0, 0));
+  const pattern = price(59).model_pattern;
+  await page.getByRole("button", { name: `View ${pattern}` }).click();
+  const view = page.getByRole("dialog", { name: "Model price" });
+  await view.waitFor();
+  assert.match(await view.textContent(), new RegExp(`bulk-059-${suffix}`));
+  assert.match(await view.textContent(), /\$0\.25/);
+  await shot(page, "settings-prices-view-paper-desktop");
+  await view.getByRole("button", { name: "Close" }).click();
+  await view.waitFor({ state: "detached" });
+
+  for (let index = 60; index < 500; index += 1) {
+    await call("/model-prices", { workspaceId, expect: 201, body: price(index) });
+  }
+  await page.getByRole("button", { name: "New price" }).click();
+  const form = page.getByRole("dialog", { name: "New model price" });
+  await form.getByLabel("Model pattern").fill(`^past-the-cap-${suffix}$`);
+  await form.getByLabel("Input, USD per million tokens").fill("1");
+  await form.getByLabel("Output, USD per million tokens").fill("1");
+  await form.getByRole("button", { name: "Add price" }).click();
+  await form.getByText(/already has its 500 price rows/).waitFor();
+  await shot(page, "settings-prices-cap-paper-desktop");
+  await closePage(page);
+});
+
 test("Jobs shows each state, follows a job as it ends, and filters", { skip }, async () => {
   const workspaceId = await newWorkspace("jobs");
   const credential = await storeCredential(workspaceId, `jobs-${suffix}`);
@@ -851,5 +914,24 @@ test("the page of one job shows a failure, a result and a retry", { skip }, asyn
   assert.match(await result.textContent(), new RegExp(exact), "a large number stays exact");
   await assertNoSidewaysScroll(page, "a result on a phone");
   await shot(page, "settings-job-succeeded-night-phone");
+  await closePage(page);
+});
+
+test("a long jobs list reads its next page as it scrolls", { skip }, async () => {
+  const workspaceId = await newWorkspace("jobs-paged");
+  const credential = await storeCredential(workspaceId, `paged-${suffix}`);
+  for (let index = 0; index < 55; index += 1) {
+    await startJob(workspaceId, credential.id);
+  }
+  const page = await openPage(endpoint);
+  await page.goto(`${endpoint}${settings(workspaceId, "jobs")}`);
+  const table = page.getByRole("table", { name: "Jobs" });
+  await table.waitFor();
+  await countSays(page, /^50 jobs loaded$/, "a first page");
+  const scroller = table.locator("xpath=..");
+  await until(async () => {
+    await scroller.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    return (await count(page).textContent()) === "55 jobs";
+  }, "the second page arrives");
   await closePage(page);
 });

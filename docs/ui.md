@@ -563,8 +563,8 @@ another origin, a content security policy report or a script error.
 screen built so far at desktop and phone width and in both themes, the empty states,
 and each screen's main path: the sign-in by keyboard and Sign out, General, a key that
 works and then stops, a credential tested directly and through a worker, every feedback
-type with a rubric holding a key, and a job in each state, with a worker token standing
-in for a worker. Screenshots of both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
+type with a rubric holding a key, a job in each state, with a worker token standing in for
+a worker, and the next page of a long list of prices or jobs, which waits for the reader. Screenshots of both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
 Chromium.
 
 ## 6. Shared states

@@ -244,7 +244,7 @@ function JobsScreen({ workspaceId }: { workspaceId: string }) {
 
   return (
     <SettingsFrame title="Jobs">
-      <div className="flex flex-1 flex-col gap-4 pt-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 pt-4">
         <JobFilters
           search={search}
           error={list.error}
