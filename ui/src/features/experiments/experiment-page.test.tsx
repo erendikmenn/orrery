@@ -54,7 +54,9 @@ describe("an experiment of the SDK", () => {
   it("shows its facts, scores and how many examples of those planned", async () => {
     renderApp(PAGE, routes());
     expect(await screen.findByRole("heading", { name: "nightly run", level: 1 })).toBeTruthy();
-    expect(await screen.findByRole("link", { name: "golden answers" })).toBeTruthy();
+    const link = await screen.findByRole("link", { name: "golden answers" });
+    expect(link.className).toContain("min-h-11");
+    expect(link.className).toContain("-my-3.25");
     const examples = screen.getByText("Examples").parentElement as HTMLElement;
     expect(examples.textContent).toContain("4");
     expect(examples.textContent).toContain("of 5");
@@ -633,6 +635,12 @@ describe("the results of an experiment", () => {
     fireEvent.click(within(results).getByRole("button", { name: "Refresh" }));
     expect(await within(results).findByText(/may be out of date/)).toBeTruthy();
     expect(within(results).getByRole("table", { name: "Results" })).toBeTruthy();
+  });
+
+  it("sits at the page's gutter, as every table does", async () => {
+    renderApp(PAGE, routes());
+    const table = await screen.findByRole("table", { name: "Results" });
+    expect(table.parentElement?.parentElement?.className).not.toMatch(/\bmx-/);
   });
 
   it("reads the next page by its cursor, and its rows join the table", async () => {

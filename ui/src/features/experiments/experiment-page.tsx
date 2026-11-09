@@ -57,7 +57,8 @@ function DatasetFact({ workspaceId, id }: { workspaceId: string; id: string }) {
           <Link
             to="/w/$workspaceId/datasets/$datasetId"
             params={{ workspaceId, datasetId: id }}
-            className={STANDALONE_LINK}
+            // Keeps its 44 px target without pushing it below the values beside it.
+            className={`${STANDALONE_LINK} -my-3.25`}
           >
             {dataset.data.value.name}
           </Link>
@@ -399,7 +400,7 @@ function ResultsPanel({
         ) : null}
       </LiveNote>
       {hasLines ? (
-        <div className="mx-3 flex h-96 flex-col">
+        <div className="flex h-96 flex-col">
           <DataTable
             label="Results"
             columns={columns}
