@@ -224,6 +224,8 @@ async fn a_tombstone_over_the_read_cap_is_reconciled() {
     .unwrap();
     let report = reconcile(&db.meta, &storage, &blob).await.unwrap();
     assert_eq!(report.traces_fenced, 1_100, "{report:?}");
+    // A list too long for one read must not be a workspace failure.
+    assert_eq!(report.failures, 0, "{report:?}");
     assert!(
         db.meta
             .trace_deletions()
