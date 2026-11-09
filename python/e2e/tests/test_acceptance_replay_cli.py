@@ -74,6 +74,27 @@ def _replay(
     )
 
 
+_REPLAY_KEY = re.compile(r"(?<=:)replays/[0-9a-f-]{36}/(?=payloads/)")
+
+
+def _live_refs(rows: list[Any]) -> list[Any]:
+    """The rows with each payload pointer back on its live key.
+
+    A replay into fresh tables owns its offloaded payloads under
+    `replays/{replay_id}/` (docs/contracts/data-model.md); only that prefix may
+    differ from the source rows.
+    """
+    return [
+        {
+            column: _REPLAY_KEY.sub("", value, count=1)
+            if column.endswith("_ref") and isinstance(value, str)
+            else value
+            for column, value in row.items()
+        }
+        for row in rows
+    ]
+
+
 def _digest(blobs: Path) -> dict[str, str]:
     return {
         str(path.relative_to(blobs)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -184,12 +205,19 @@ def test_acceptance_replay_cli_rebuilds_protocols_and_refuses_existing_workspace
         assert counts["skipped"] == {}
         assert counts["failed"] == {}
         assert counts["segments"] == len(fingerprints)
-        assert _rows(target_database, requests) == rows
+        replayed_rows = _rows(target_database, requests)
+        assert _live_refs(replayed_rows) == rows
+        assert any(
+            isinstance(value, str) and _REPLAY_KEY.search(value)
+            for row in replayed_rows
+            for column, value in row.items()
+            if column.endswith("_ref")
+        )
         assert _digest(original.blobs) == fingerprints
         refused = _replay(original.blobs, target_database, workspace)
         assert refused.returncode != 0
         assert "already holds events" in refused.stderr
-        assert _rows(target_database, requests) == rows
+        assert _rows(target_database, requests) == replayed_rows
         assert _digest(original.blobs) == fingerprints
         absent_workspace = str(uuid.uuid4())
         scoped = _replay(original.blobs, target_database, absent_workspace)
@@ -202,7 +230,7 @@ def test_acceptance_replay_cli_rebuilds_protocols_and_refuses_existing_workspace
             "skipped": {},
             "failed": {},
         }
-        assert _rows(target_database, requests) == rows
+        assert _rows(target_database, requests) == replayed_rows
         assert _digest(original.blobs) == fingerprints
         target_dir = tmp_path / "target"
         target_dir.mkdir()
