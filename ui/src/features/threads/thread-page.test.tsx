@@ -284,26 +284,27 @@ describe("states", () => {
 
   it("reads a 429 the same way, waiting out Retry-After before the next poll", async () => {
     useTheClock();
-    let answers = 0;
+    let refusing = false;
     const open = turn({ status: "pending", end_time: null, latency_ms: null });
     const { api } = renderApp(
       AT(),
-      routes(() => {
-        answers += 1;
-        return answers === 2
+      routes(() =>
+        refusing
           ? new ApiFailure(429, "rate_limited", "busy", { headers: { "retry-after": "20" } })
-          : detail([open]);
-      }),
+          : detail([open]),
+      ),
     );
     await turnsList();
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    await waitFor(() => expect(reads(api).length).toBeGreaterThanOrEqual(2));
-    const afterRefused = reads(api).length;
-    // The client retries the same request after the wait; a new poll must not come sooner.
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(reads(api)).toHaveLength(afterRefused);
-    await act(() => vi.advanceTimersByTimeAsync(11_000));
-    expect(reads(api).length).toBeGreaterThan(afterRefused);
+    refusing = true;
+    // The client waits Retry-After between its own retries, and gives up after the third.
+    await act(() => vi.advanceTimersByTimeAsync(5000 + 3 * 20_000));
+    expect(reads(api)).toHaveLength(1 + 4);
+    await screen.findByText(/What is shown may be out of date/);
+    // The poll waits Retry-After too, not its own 5 s.
+    await act(() => vi.advanceTimersByTimeAsync(19_000));
+    expect(reads(api)).toHaveLength(5);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads(api)).toHaveLength(6);
   });
 });
 
