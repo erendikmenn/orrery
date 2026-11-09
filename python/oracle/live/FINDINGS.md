@@ -105,8 +105,11 @@ either. Classification: **spec gap**, not a product bug.
 an engine differ from that value by at most 1 us, and only at a rounding tie or within
 the binary64 error of one. The product rounds every latency and first-token quantile
 it answers, and `aggregates.within_contract` compares within exactly that sentence.
-Repro: [quantile-rounding.json](repros/quantile-rounding.json), **four requests**,
-replays clean. Regression: `test_a_stats_quantile_is_the_exact_r7_value` in
+Repro: [quantile-rounding.json](repros/quantile-rounding.json), **four requests**. On
+a clean stack it replays with no divergence once the schema pin is current; the
+committed `schema.json` is behind the branch's migrations, so `replay` stops at
+`SchemaChanged` until `capture-schema` runs, which is a review of its own
+([VERIFICATION.md](VERIFICATION.md)). Regression: `test_a_stats_quantile_is_the_exact_r7_value` in
 `python/security/test_dataset_scenarios.py`.
 
 ## Status at mapping rules 4 and 5
