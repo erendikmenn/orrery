@@ -170,6 +170,7 @@ describe("an experiment of orrery's runner", () => {
     expect(within(panel).getByRole("region", { name: "Target" }).textContent).toContain(
       "12345678901234567890",
     );
+    expect(within(panel).getByRole("heading", { name: "Target", level: 3 })).toBeTruthy();
     expect(await within(panel).findByText("openrouter main")).toBeTruthy();
     expect(
       within(panel).getByRole("link", { name: "correctness, revision 2" }).getAttribute("href"),

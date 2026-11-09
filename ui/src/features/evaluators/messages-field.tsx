@@ -16,6 +16,7 @@ export function MessagesField({
   error,
   onChange,
   children,
+  headingLevel = 2,
 }: {
   messages: MessageDraft[];
   /** Where the server names these messages: `config.messages` or `target.messages`. */
@@ -25,7 +26,10 @@ export function MessagesField({
   error: unknown;
   onChange: (messages: MessageDraft[]) => void;
   children: ReactNode;
+  /** 3 when the messages sit under a section of their own, as a chat target. */
+  headingLevel?: 2 | 3;
 }) {
+  const Heading = `h${headingLevel}` as const;
   const setMessage = (rowId: number, change: Partial<MessageDraft>) =>
     onChange(messages.map((row) => (row.rowId === rowId ? { ...row, ...change } : row)));
 
@@ -33,7 +37,7 @@ export function MessagesField({
 
   return (
     <section aria-label="Messages" className="flex flex-col gap-3">
-      <h2 className="text-label font-medium text-muted">Messages</h2>
+      <Heading className="text-label font-medium text-muted">Messages</Heading>
       <p className="text-muted">{children}</p>
       {messages.map((row, index) => (
         <div key={row.rowId} className="flex flex-col gap-2">

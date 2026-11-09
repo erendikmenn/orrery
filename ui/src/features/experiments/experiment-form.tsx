@@ -447,6 +447,7 @@ export function ExperimentForm({ workspaceId, initial, save, onCancel }: Experim
         <MessagesField
           messages={draft.messages}
           fieldPrefix="target.messages"
+          headingLevel={3}
           sentRows={sentRows}
           error={error}
           onChange={(messages) => change({ messages })}

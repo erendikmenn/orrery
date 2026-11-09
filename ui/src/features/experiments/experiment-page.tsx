@@ -214,7 +214,7 @@ function TargetPanel({
           </ul>
         </div>
       ) : null}
-      {targetText === null ? null : <JsonBlock label="Target" text={targetText} />}
+      {targetText === null ? null : <JsonBlock label="Target" text={targetText} level={3} />}
     </section>
   );
 }

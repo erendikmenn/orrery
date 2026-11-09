@@ -65,6 +65,13 @@ describe("the new experiment form", () => {
     expect(within(await form()).getByRole("button", { name: START })).toBeTruthy();
   });
 
+  it("puts Messages under Chat target in the outline", async () => {
+    renderApp(READY, routes());
+    const inForm = within(await form());
+    expect(inForm.getByRole("heading", { name: "Chat target", level: 2 })).toBeTruthy();
+    expect(inForm.getByRole("heading", { name: "Messages", level: 3 })).toBeTruthy();
+  });
+
   it("asks for the picks not made, and sends nothing", async () => {
     const { api } = renderApp(PAGE, routes());
     await screen.findByRole("combobox", { name: /Credential/ });
