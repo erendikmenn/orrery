@@ -593,6 +593,13 @@ describe("picking and shaping the comparison", () => {
     expect(document.activeElement?.textContent).toBe("Refresh");
   });
 
+  it("names the group of score toggles, so each is not heard by its key alone", async () => {
+    renderApp(BOTH, routes());
+    await screen.findByRole("table", { name: "Comparison" });
+    const scores = screen.getByRole("group", { name: "Scores" });
+    expect(within(scores).getByRole("button", { name: "correct", pressed: true })).toBeTruthy();
+  });
+
   it("turns a score key off through the URL's list and asks only for the rest", async () => {
     const twoKeys = () =>
       comparison([row([run(1)], [run(1)])], {

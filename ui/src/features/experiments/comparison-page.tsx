@@ -552,7 +552,7 @@ function KeyToggles({
     return null;
   }
   return (
-    <div className="flex flex-wrap items-center gap-1 px-5">
+    <fieldset aria-label="Scores" className="flex min-w-0 flex-wrap items-center gap-1 px-5">
       <span className="text-label text-muted">Scores</span>
       {known.map((key) => (
         <Button
@@ -564,7 +564,7 @@ function KeyToggles({
           {key}
         </Button>
       ))}
-    </div>
+    </fieldset>
   );
 }
 
