@@ -478,7 +478,7 @@ describe("polling", () => {
     vi.useRealTimers();
   });
 
-  it("reads the results once more when a short run ends,", async () => {
+  it("reads the results once more when a short run ends", async () => {
     startClock();
     let reads = 0;
     let compares = 0;
@@ -503,6 +503,85 @@ describe("polling", () => {
     expect(await within(results).findByRole("table", { name: "Results" })).toBeTruthy();
     expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2);
     expect(within(results).queryByText("It has no runs of an example.")).toBeNull();
+  });
+
+  it("polls the experiment every 5 s while it runs, and stops once it has ended", async () => {
+    startClock();
+    let running = true;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          running
+            ? runnerExperiment()
+            : runnerExperiment({
+                status: "finished",
+                progress: progress({ state: "finished", pending_runs: 0 }),
+              }),
+      }),
+    );
+    await screen.findByRole("region", { name: "Progress" });
+    const reads = () => api.requestsTo("GET /experiments/{experiment_id}").length;
+    const before = reads();
+    await pollTick();
+    expect(reads()).toBe(before + 1);
+    running = false;
+    await pollTick();
+    expect(reads()).toBe(before + 2);
+    await pollTick();
+    await pollTick();
+    expect(reads()).toBe(before + 2);
+  });
+
+  it("polls empty results while it runs, and stops at the first row", async () => {
+    startClock();
+    let compares = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => runnerExperiment(),
+        "POST /experiments/compare": () =>
+          compares++ === 0 ? comparison([]) : comparison([comparisonRow([comparisonRun()])]),
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    await within(results).findByText(/appear here/);
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1);
+    await pollTick();
+    expect(await within(results).findByRole("table", { name: "Results" })).toBeTruthy();
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2);
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2);
+  });
+
+  it("does not poll the results of a run that has ended", async () => {
+    startClock();
+    const { api } = renderApp(PAGE, routes({ "POST /experiments/compare": () => comparison([]) }));
+    await screen.findByText("It has no runs of an example.");
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1);
+  });
+
+  it("stops polling the results on a failure retrying cannot help", async () => {
+    startClock();
+    let gone = false;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () => runnerExperiment(),
+        "POST /experiments/compare": () =>
+          gone ? new ApiFailure(404, "not_found", "no such experiment") : comparison([]),
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    await within(results).findByText(/appear here/);
+    gone = true;
+    await pollTick();
+    await pollTick();
+    await pollTick();
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2);
   });
 
   it("does not read rows again when a run ends with some already shown", async () => {
