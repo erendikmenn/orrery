@@ -515,24 +515,44 @@ enum RawValue {
 /// string. A number from a `serde_json::Value` may come as a plain number.
 /// The tagged decoding of [`RawFilter`] buffers its input, after which a number
 /// and an object spelling this key look the same, so [`RunFilter`]'s decoder
-/// clears such objects first ([`clear_spelled_numbers`]).
+/// clears such objects first ([`settle_numbers`]).
 const NUMBER_KEY: &str = "$serde_json::private::Number";
 
 /// The deepest JSON nesting of a filter accepted: what `serde_json` reads
 /// by default, and twice what [`MAX_FILTER_DEPTH`] levels of `and` take.
 const MAX_FILTER_JSON_DEPTH: usize = 128;
 
-/// Empties every object that is the single key [`NUMBER_KEY`]: in a parsed
-/// tree a number is a `Value::Number`, so such an object is only ever an object.
-/// Emptied, it decodes as no number and the field it was given to refuses it.
-fn clear_spelled_numbers(value: &mut serde_json::Value) {
+/// Prepares a parsed filter for tagged decoding. An object that is the single
+/// key [`NUMBER_KEY`] is emptied: in a parsed tree a number is a `Value::Number`,
+/// so such an object is only ever an object, and emptied it decodes as no number
+/// and the field it was given to refuses it. An integer too wide for the buffer of
+/// that decoding becomes the nearest double ([`nearest_double`]).
+fn settle_numbers(value: &mut serde_json::Value) {
     use serde_json::Value as Json;
     match value {
         Json::Object(map) if map.len() == 1 && map.contains_key(NUMBER_KEY) => map.clear(),
-        Json::Object(map) => map.values_mut().for_each(clear_spelled_numbers),
-        Json::Array(items) => items.iter_mut().for_each(clear_spelled_numbers),
+        Json::Object(map) => map.values_mut().for_each(settle_numbers),
+        Json::Array(items) => items.iter_mut().for_each(settle_numbers),
+        Json::Number(number) => {
+            if let Some(nearest) = nearest_double(number) {
+                *number = nearest;
+            }
+        }
         _ => {}
     }
+}
+
+/// The nearest double of an integer past `u64`/`i64` but within `u128`/`i128`.
+/// `serde`'s buffer has no `u128` or `i128`, and refuses one naming no field;
+/// a double is what a filter reads such a number as anyway. A number past those
+/// widths already comes through as a double or an opaque number.
+fn nearest_double(number: &serde_json::Number) -> Option<serde_json::Number> {
+    let narrow = number.as_u64().is_some() || number.as_i64().is_some();
+    let wide = number.as_u128().is_some() || number.as_i128().is_some();
+    if narrow || !wide {
+        return None;
+    }
+    serde_json::Number::from_f64(number.as_f64()?)
 }
 
 impl<'de> Deserialize<'de> for RunFilter {
@@ -547,7 +567,7 @@ impl<'de> Deserialize<'de> for RunFilter {
             )));
         }
         let mut tree = crate::json::parse(text.get()).map_err(D::Error::custom)?;
-        clear_spelled_numbers(&mut tree);
+        settle_numbers(&mut tree);
         let raw = RawFilter::deserialize(tree).map_err(D::Error::custom)?;
         Self::try_from(raw).map_err(D::Error::custom)
     }
@@ -1347,6 +1367,60 @@ mod tests {
         );
         let filter = parse_text(&at_limit).unwrap();
         assert!(filter.check_limits().is_err());
+    }
+
+    #[test]
+    fn an_integer_past_u64_is_a_number_to_its_field() {
+        // Read from text and through a `serde_json::Value`, which the buffer of
+        // tagged decoding used to refuse as u128 or i128 naming no field.
+        let compare = |filter: RunFilter| match filter {
+            RunFilter::Compare { op, field, value } => (op, field, value),
+            other => panic!("not a comparison: {other:?}"),
+        };
+        for (digits, expected) in [
+            ("18446744073709551616", 18_446_744_073_709_551_616.0),
+            ("123456789012345678901234567890", 1.234_567_890_123_456_8e29),
+            (
+                "-170141183460469231731687303715884105728",
+                -1.701_411_834_604_692_3e38,
+            ),
+            (
+                "340282366920938463463374607431768211455",
+                3.402_823_669_209_385e38,
+            ),
+        ] {
+            let text = format!(r#"{{"op":"gt","field":"total_cost","value":{digits}}}"#);
+            let from_value = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            for parsed in [parse_text(&text), parse(from_value)] {
+                let (op, field, value) = compare(parsed.unwrap());
+                assert_eq!((op, field), (CompareOp::Gt, RunField::TotalCost));
+                assert_eq!(value, FilterValue::Number(expected), "{digits}");
+            }
+        }
+        // In a list, and as a feedback score.
+        let listed = r#"{"op":"in","field":"total_tokens","values":[18446744073709551616]}"#;
+        assert!(matches!(
+            parse_text(listed).unwrap(),
+            RunFilter::In {
+                field: RunField::TotalTokens,
+                ..
+            }
+        ));
+        let score = r#"{"op":"feedback","key":"k","score_op":"gt","score":18446744073709551616}"#;
+        let RunFilter::Feedback {
+            score: Some(score), ..
+        } = parse_text(score).unwrap()
+        else {
+            panic!("not a score");
+        };
+        assert_eq!(
+            score.score.to_bits(),
+            18_446_744_073_709_551_616.0_f64.to_bits()
+        );
+        // A field that takes no number names itself, as for any other number.
+        let error =
+            parse_text(r#"{"op":"eq","field":"model","value":18446744073709551616}"#).unwrap_err();
+        assert!(error.contains("model takes"), "{error}");
     }
 
     #[test]
