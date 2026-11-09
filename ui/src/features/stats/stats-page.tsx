@@ -123,7 +123,15 @@ function FeedbackCount({
 }
 
 const FEEDBACK_COLUMNS: DataColumn<FeedbackRow>[] = [
-  { id: "key", header: "Key", cell: (row) => <MonoValue>{row.key}</MonoValue> },
+  {
+    id: "key",
+    header: "Key",
+    cell: (row) => (
+      <span className="font-mono text-label" title={row.key}>
+        {row.key}
+      </span>
+    ),
+  },
   {
     id: "entries",
     header: "Entries",

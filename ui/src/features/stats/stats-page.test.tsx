@@ -401,6 +401,16 @@ describe("the feedback tables", () => {
     expect(region.getAttribute("tabindex")).toBe("0");
   });
 
+  it("names a long key in full, since its cell cuts it short", async () => {
+    const longKey = `verdict-of-the-long-running-reviewer-${"x".repeat(40)}`;
+    renderApp(
+      STATS,
+      routes(() => answer({ feedback_stats: { [longKey]: { n: 1 } } })),
+    );
+    const table = await screen.findByRole("table", { name: "Feedback on runs in this range" });
+    expect(within(table).getByTitle(longKey).textContent).toBe(longKey);
+  });
+
   it("says when the feedback is capped", async () => {
     const stats: components["schemas"]["FeedbackStats"] = {};
     for (let index = 0; index < 100; index += 1) {
