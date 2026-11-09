@@ -107,10 +107,10 @@ function HeaderCell<Row>({
  * A control in the row, such as a button, keeps its click to itself.
  */
 export function openRowFromValue(event: MouseEvent<HTMLDivElement>): void {
-  const link = event.currentTarget.querySelector("a");
+  const opener = event.currentTarget.querySelector(".row-opener");
   const onControl = event.target instanceof Element && event.target.closest("a, button") !== null;
-  if (link && !onControl && window.getSelection()?.isCollapsed !== false) {
-    link.dispatchEvent(new window.MouseEvent("click", event.nativeEvent));
+  if (opener && !onControl && window.getSelection()?.isCollapsed !== false) {
+    opener.dispatchEvent(new window.MouseEvent("click", event.nativeEvent));
   }
 }
 
@@ -194,8 +194,6 @@ export function DataTable<Row extends RowData>({
   }, [listKey, virtualizer]);
 
   const gridStyle = { "--table-grid": template, minWidth } as CSSProperties;
-  // Without a column that opens the row, a link in a row is only that cell's.
-  const rowOpens = columns.some((column) => column.opensRow);
 
   return (
     <div
@@ -239,11 +237,11 @@ export function DataTable<Row extends RowData>({
               <div
                 key={row.id}
                 role="row"
-                onClick={rowOpens ? openRowFromValue : undefined}
+                onClick={openRowFromValue}
                 aria-rowindex={item.index + 2}
                 aria-selected={selectedRowId === undefined ? undefined : row.id === selectedRowId}
                 style={{ transform: `translateY(${item.start}px)` }}
-                className={`absolute top-0 left-0 grid h-11 w-full items-center gap-3 rounded-md px-3 [grid-template-columns:var(--table-grid)] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-accent ${surface}`}
+                className={`absolute top-0 left-0 grid h-11 w-full items-center gap-3 rounded-md px-3 [grid-template-columns:var(--table-grid)] has-[.row-opener:focus-visible]:outline-2 has-[.row-opener:focus-visible]:-outline-offset-2 has-[.row-opener:focus-visible]:outline-accent ${surface}`}
               >
                 {row.getAllCells().map((cell, index) => (
                   <div
@@ -273,8 +271,9 @@ export function DataTable<Row extends RowData>({
 }
 
 /**
- * A link that opens a row: real, so it can open in a new tab, and stretched over the
- * whole row, whose focus ring stands for it. Its column sets `opensRow`.
+ * What opens a row, stretched over the whole of it, whose focus ring stands for it: a real
+ * link, so it can open in a new tab, or a button where the selection stays out of the URL.
+ * Its column sets `opensRow`. Any other link in the row keeps its own ring.
  */
 export const ROW_LINK =
-  "font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none";
+  "row-opener font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none";
