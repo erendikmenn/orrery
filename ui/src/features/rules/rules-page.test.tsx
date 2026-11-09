@@ -158,7 +158,8 @@ describe("the rules list", () => {
             : { items: [rule()], next_cursor: "page-2" },
       }),
     );
-    expect(await screen.findByText(/may be out of date/)).toBeTruthy();
+    const note = await screen.findByText(/may be out of date/);
+    expect(note.closest("output")?.parentElement?.closest("output")).not.toBeNull();
     expect(screen.getByRole("row", { name: /score every run/ })).toBeTruthy();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(api.requestsTo("GET /evaluator-rules")).toHaveLength(2);

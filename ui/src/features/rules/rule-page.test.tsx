@@ -266,6 +266,51 @@ describe("a rule's page", () => {
     expect(screen.getByText(/Later scans have run since/)).toBeTruthy();
   });
 
+  it("speaks a scan error while it is current, and a job's error when it changes", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          stats({
+            last_error: "the store is down",
+            last_error_at: "2026-11-01T00:00:10.000000Z",
+            last_tick_at: "2026-11-01T00:00:10.000000Z",
+            last_job_error: "the worker fell over",
+            last_job_error_at: "2026-11-01T00:00:10.000000Z",
+          }),
+      }),
+    );
+    const scan = await screen.findByText("the store is down");
+    expect(scan.getAttribute("role")).toBe("alert");
+    expect(screen.getByText("the worker fell over").closest("output")).not.toBeNull();
+    expect(screen.getByText("the worker fell over").getAttribute("role")).toBeNull();
+  });
+
+  it("keeps an earlier scan error out of the alerts", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          stats({
+            last_error: "the store is down",
+            last_error_at: "2026-11-01T00:00:09.000000Z",
+            last_tick_at: "2026-11-01T00:00:10.000000Z",
+          }),
+      }),
+    );
+    const scan = await screen.findByText("the store is down");
+    expect(scan.getAttribute("role")).toBeNull();
+  });
+
+  it("announces a backfill's state as it changes", async () => {
+    renderApp(
+      PAGE,
+      routes({ "GET /evaluator-rules/{rule_id}/stats": () => stats({ backfill: running }) }),
+    );
+    const panel = await screen.findByRole("region", { name: "Backfill" });
+    expect((await within(panel).findByText("running")).closest("output")).not.toBeNull();
+  });
+
   it("shows the latest failed job's error", async () => {
     renderApp(
       PAGE,
@@ -408,6 +453,46 @@ describe("rule statistics polling", () => {
     await pollTick();
     await pollTick();
     expect(reads()).toBe(before + 2);
+  });
+
+  it("says when a refresh failed, keeps the numbers, and recovers", async () => {
+    startClock("2026-11-01T00:00:20Z");
+    let failing = false;
+    let queued = 4;
+    renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules/{rule_id}/stats": () =>
+          failing
+            ? new ApiFailure(500, "internal", "broken")
+            : stats({
+                jobs: { queued, leased: 2, succeeded: 17, failed: 1, cancelled: 3 },
+              }),
+      }),
+    );
+    const panel = await screen.findByRole("region", { name: "Keeping up" });
+    await within(panel).findByText("Queued");
+
+    failing = true;
+    await pollTick();
+    const note = await within(panel).findByText(/may be out of date/);
+    expect(note.closest("output")?.parentElement?.closest("output")).not.toBeNull();
+    expect(within(panel).getByText("Queued").parentElement?.textContent).toContain("4");
+
+    failing = false;
+    queued = 9;
+    const retry = within(panel).getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(within(panel).getByText("Queued").parentElement?.textContent).toContain("9"),
+    );
+    await waitFor(() => expect(within(panel).queryByText(/may be out of date/)).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(panel).getByRole("link", { name: "See this rule's jobs" }),
+      ),
+    );
   });
 
   it("keeps polling through a failure that may pass", () => {

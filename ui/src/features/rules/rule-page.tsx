@@ -171,6 +171,7 @@ const count = (value: number) => <MonoValue>{formatTokens(value)}</MonoValue>;
 function ErrorBlock({ text, current }: { text: string; current: boolean }) {
   return (
     <p
+      role={current ? "alert" : undefined}
       className={`rounded-md px-3 py-2.5 font-mono text-label wrap-anywhere ${current ? "bg-soft text-accent" : "bg-panel text-ink"}`}
     >
       {text}
@@ -190,7 +191,9 @@ function BackfillFacts({
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-3">
       <Fact label="State">
-        <span className="text-muted">{backfillWord(backfill)}</span>
+        <LiveNote>
+          <span className="text-muted">{backfillWord(backfill)}</span>
+        </LiveNote>
       </Fact>
       <Fact label="Runs scanned">{count(backfill.runs_scanned)}</Fact>
       <Fact label="Jobs enqueued">{count(backfill.jobs_enqueued)}</Fact>
@@ -233,11 +236,11 @@ function StatsPanel({
     <>
       <section ref={section} tabIndex={-1} aria-label="Keeping up" className="flex flex-col gap-2">
         <h2 className="text-label font-medium text-muted">Keeping up</h2>
-        {stats.isError && data ? (
-          <div className="-mx-5">
+        <LiveNote className="-mx-5">
+          {stats.isError && data ? (
             <StaleNote error={stats.error} onRetry={retrying(() => stats.refetch())} />
-          </div>
-        ) : null}
+          ) : null}
+        </LiveNote>
         {data ? (
           <>
             <dl className="flex flex-wrap gap-x-6 gap-y-3">
@@ -275,17 +278,25 @@ function StatsPanel({
                   Last scan error <TimeAgo value={data.last_error_at} now={now} />
                   {errorIsCurrent(data) ? "" : ". Later scans have run since."}
                 </p>
-                <ErrorBlock text={data.last_error} current={errorIsCurrent(data)} />
+                <ErrorBlock
+                  key={data.last_error_at}
+                  text={data.last_error}
+                  current={errorIsCurrent(data)}
+                />
               </div>
             ) : null}
-            {data.last_job_error ? (
-              <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
+              {data.last_job_error ? (
                 <p className="text-label text-muted">
                   Last job error <TimeAgo value={data.last_job_error_at} now={now} />
                 </p>
-                <ErrorBlock text={data.last_job_error} current={false} />
-              </div>
-            ) : null}
+              ) : null}
+              <LiveNote>
+                {data.last_job_error ? (
+                  <ErrorBlock text={data.last_job_error} current={false} />
+                ) : null}
+              </LiveNote>
+            </div>
           </>
         ) : stats.isError ? (
           <div className="-mx-5">

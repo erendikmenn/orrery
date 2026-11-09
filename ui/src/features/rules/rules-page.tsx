@@ -9,6 +9,7 @@ import { MISSING } from "../../design/format.ts";
 import { PageHeader } from "../../design/page-header.tsx";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue, TimeAgo } from "../../design/values.tsx";
+import { LiveNote } from "../datasets/live-note.tsx";
 import { evaluatorRulesKey } from "../evaluators/queries.ts";
 import { emptyDraft } from "./draft.ts";
 import {
@@ -222,16 +223,16 @@ export function RulesPage() {
           New rule
         </Link>
       </div>
-      {rules.isError && hasRows ? (
-        <div className="pt-2">
+      <LiveNote className="pt-2">
+        {rules.isError && hasRows ? (
           <StaleNote
             error={rules.error}
             onRetry={retrying(() =>
               rules.isFetchNextPageError ? rules.fetchNextPage() : rules.refetch(),
             )}
           />
-        </div>
-      ) : null}
+        ) : null}
+      </LiveNote>
       {hasRows ? (
         <DataTable
           label="Rules"
