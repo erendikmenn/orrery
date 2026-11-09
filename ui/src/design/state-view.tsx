@@ -70,7 +70,7 @@ export function StateView(props: StateViewProps) {
 export function StaleNote({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const { title, requestId, canRetry } = describeError(error);
   return (
-    <output className="flex flex-wrap items-center gap-2 px-5 text-muted">
+    <div role="alert" className="flex flex-wrap items-center gap-2 px-5 text-muted">
       <span className="font-medium text-accent">{title}.</span>
       <span>What is shown may be out of date.</span>
       {requestId ? (
@@ -79,6 +79,6 @@ export function StaleNote({ error, onRetry }: { error: unknown; onRetry?: () => 
         </span>
       ) : null}
       {canRetry && onRetry ? <Button onClick={onRetry}>Try again</Button> : null}
-    </output>
+    </div>
   );
 }

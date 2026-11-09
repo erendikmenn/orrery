@@ -119,19 +119,20 @@ describe("StaleNote", () => {
   it("says that what stayed on screen may be out of date", () => {
     render(<StaleNote error={new ApiError(0, "no_response", "no answer")} />);
 
-    expect(screen.getByRole("status").textContent).toContain("may be out of date");
+    // A role=alert speaks when it arrives, as a failure must: the note arrives with the failure.
+    expect(screen.getByRole("alert").textContent).toContain("may be out of date");
   });
 
   it("shows the response's request id, when there is one", () => {
     render(<StaleNote error={new ApiError(500, "internal", "broken", "req-42")} />);
 
     expect(screen.getByText("req-42")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("Request id req-42");
+    expect(screen.getByRole("alert").textContent).toContain("Request id req-42");
   });
 
   it("names no request id when the response had none", () => {
     render(<StaleNote error={new ApiError(0, "no_response", "no answer")} />);
 
-    expect(screen.getByRole("status").textContent).not.toContain("Request id");
+    expect(screen.getByRole("alert").textContent).not.toContain("Request id");
   });
 });
