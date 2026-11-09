@@ -801,6 +801,23 @@ describe("feedback and review queue", () => {
     (items: Feedback[]): FeedbackRoute =>
     () => ({ items, next_cursor: null });
 
+  it("links a model entry to its evaluator's run", async () => {
+    const evaluatorRun = "00000000-0000-4000-8000-0000000000e9";
+    renderApp(
+      AT(),
+      routes(() => detail([turn()]), {
+        "GET /feedback": feedbackList([
+          entry({ source_type: "model", source_run_id: evaluatorRun }),
+        ]),
+      }),
+    );
+    const section = await screen.findByRole("region", { name: "Feedback" });
+    const link = await within(section).findByRole("link", { name: "Open the evaluator's run" });
+    expect(link.getAttribute("href")).toBe(
+      `/w/${WORKSPACE_ID}/traces/${evaluatorRun}?step=${evaluatorRun}`,
+    );
+  });
+
   it("lists feedback on the thread by project and thread id, after the turns", async () => {
     const { api } = renderApp(
       AT(),
@@ -916,8 +933,8 @@ describe("feedback and review queue", () => {
     const key = await screen.findByRole("combobox", { name: /Key/ });
     expect(document.activeElement).toBe(key);
     fireEvent.change(key, { target: { value: "helpful" } });
-    fireEvent.change(screen.getByRole("spinbutton", { name: /Score/ }), {
-      target: { value: "1" },
+    fireEvent.change(screen.getByRole("textbox", { name: "Value" }), {
+      target: { value: "very" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Add feedback" }));
     await waitFor(() => expect(api.requestsTo("POST /feedback")).toHaveLength(1));
@@ -925,7 +942,8 @@ describe("feedback and review queue", () => {
     expect(body.project_id).toBe(PROJECT_ID);
     expect(body.thread_id).toBe(THREAD_ID);
     expect(body.key).toBe("helpful");
-    expect(body.score).toBe(1);
+    expect(body.value).toBe("very");
+    expect(body).not.toHaveProperty("score");
     expect(body.source_type).toBe("app");
     expect(body.run_id).toBeUndefined();
     await waitFor(() => expect(api.requestsTo("GET /feedback").length).toBe(before + 1));

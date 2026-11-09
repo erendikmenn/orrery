@@ -6,7 +6,7 @@ import { Button } from "../../design/button.tsx";
 import { MISSING } from "../../design/format.ts";
 import { StaleNote, StateView } from "../../design/state-view.tsx";
 import { MonoValue } from "../../design/values.tsx";
-import { FeedbackFacts, FeedbackForm } from "../trace/feedback-section.tsx";
+import { FeedbackFacts, FeedbackForm } from "../feedback/feedback-form.tsx";
 import { ActionForm, REVIEW_QUEUES } from "../trace/step-actions.tsx";
 import { useFeedbackConfigs } from "../trace/use-trace.ts";
 import { threadFeedbackKey, threadKey, useThreadFeedback } from "./use-thread.ts";
@@ -113,7 +113,11 @@ export function ThreadFeedback({
         <ul className="flex flex-col gap-3">
           {entries.map((entry) => (
             <li key={entry.id} className="flex flex-col gap-1">
-              <FeedbackFacts entry={entry} readAt={feedback.dataUpdatedAt} />
+              <FeedbackFacts
+                entry={entry}
+                readAt={feedback.dataUpdatedAt}
+                workspaceId={workspaceId}
+              />
             </li>
           ))}
         </ul>

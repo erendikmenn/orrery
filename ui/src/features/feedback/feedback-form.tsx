@@ -1,0 +1,656 @@
+import { type QueryKey, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useEffect, useId, useRef, useState } from "react";
+
+import { inWorkspace } from "../../api/client.ts";
+import { ApiError } from "../../api/errors.ts";
+import type { JsonLine } from "../../api/json-lossless.ts";
+import type { components } from "../../api/schema.gen.ts";
+import { Button } from "../../design/button.tsx";
+import { FIELD, Field } from "../../design/field.tsx";
+import { MISSING } from "../../design/format.ts";
+import { JsonView } from "../../design/json-view.tsx";
+import { MonoValue, TimeAgo } from "../../design/values.tsx";
+import { Refusal, Sending, useFirstFieldFocus } from "../trace/write-state.tsx";
+
+export type Feedback = components["schemas"]["Feedback"];
+export type FeedbackConfig = components["schemas"]["FeedbackConfig"];
+type FeedbackBody = components["schemas"]["FeedbackCreate"];
+type FeedbackUpdate = components["schemas"]["FeedbackUpdate"];
+type ConfigBody = FeedbackConfig["config"];
+
+/** What a new entry is about: a run, a thread of a project, or the project. */
+export type FeedbackTarget = Pick<FeedbackBody, "run_id" | "trace_id" | "project_id" | "thread_id">;
+
+/** A version 4 UUID: crypto.randomUUID is missing on a plain-HTTP origin that is not loopback. */
+function newEntryId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = ((bytes[6] as number) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] as number) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function scoreText(score: Feedback["score"]): string {
+  if (score === null || score === undefined) {
+    return MISSING;
+  }
+  return String(score);
+}
+
+function valueText(value: unknown): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** The longest value shown as it is. A longer one, or any JSON, stays collapsed. */
+const SHORT_VALUE = 80;
+
+const isShort = (value: unknown, text: string) =>
+  typeof value !== "object" && text.length <= SHORT_VALUE;
+
+function boundsText(config: ConfigBody | undefined): string {
+  if (config?.type !== "continuous") {
+    return "";
+  }
+  const min = config.min ?? null;
+  const max = config.max ?? null;
+  if (min !== null && max !== null) {
+    return ` (${min} to ${max})`;
+  }
+  if (min !== null) {
+    return ` (at least ${min})`;
+  }
+  return max !== null ? ` (at most ${max})` : "";
+}
+
+/** What a key's config asks for. A key without a config is free text: docs/ui.md section 7.7. */
+function fieldKind(config: ConfigBody | undefined): "score" | "text" {
+  return config?.type === "continuous" || config?.type === "categorical" ? "score" : "text";
+}
+
+function ScoreField({
+  config,
+  value,
+  onChange,
+  invalid,
+  isBoolean = false,
+}: {
+  config: ConfigBody | undefined;
+  value: string;
+  onChange: (value: string) => void;
+  invalid: boolean;
+  /** A score stored as true or false, which no number field can show. */
+  isBoolean?: boolean;
+}) {
+  if (isBoolean) {
+    return (
+      <Field label="Score">
+        <select
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          aria-invalid={invalid || undefined}
+          className={FIELD}
+        >
+          <option value="true">true</option>
+          <option value="false">false</option>
+          <option value="">No score</option>
+        </select>
+      </Field>
+    );
+  }
+  if (config?.type === "categorical") {
+    const categories = config.categories ?? [];
+    // A score stored before the config changed is still shown as what it is.
+    const known = value === "" || categories.some((category) => String(category.value) === value);
+    return (
+      <Field label="Score">
+        <select
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          aria-invalid={invalid || undefined}
+          className={FIELD}
+        >
+          <option value="">No score</option>
+          {known ? null : <option value={value}>{value}</option>}
+          {categories.map((category) => (
+            <option key={category.value} value={category.value}>
+              {category.label ?? category.value}
+            </option>
+          ))}
+        </select>
+      </Field>
+    );
+  }
+  return (
+    <Field label={`Score${boundsText(config)}`}>
+      <input
+        type="number"
+        step="any"
+        min={config?.min ?? undefined}
+        max={config?.max ?? undefined}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={invalid || undefined}
+        className={FIELD}
+      />
+    </Field>
+  );
+}
+
+function ValueField({
+  value,
+  onChange,
+  invalid,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  invalid: boolean;
+}) {
+  return (
+    <Field label="Value">
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={invalid || undefined}
+        autoComplete="off"
+        className={FIELD}
+      />
+    </Field>
+  );
+}
+
+/** A new entry on `target`: the list it shows up in is `listKey`, a read of its scores `statsKey`. */
+export function FeedbackForm({
+  workspaceId,
+  target,
+  listKey,
+  statsKey,
+  configs,
+  suggestions = [],
+  onDone,
+}: {
+  workspaceId: string;
+  target: FeedbackTarget;
+  listKey: QueryKey;
+  statsKey?: QueryKey;
+  configs: FeedbackConfig[];
+  /** Keys in use beyond those with a config. */
+  suggestions?: string[];
+  onDone: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [key, setKey] = useState("");
+  const [score, setScore] = useState("");
+  const [text, setText] = useState("");
+  const [comment, setComment] = useState("");
+  const [blank, setBlank] = useState(false);
+  // One id per entry, so a Try again cannot record it twice: the write is idempotent by id.
+  const [entryId] = useState(newEntryId);
+  const keysId = useId();
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const form = useFirstFieldFocus();
+
+  const create = useMutation({
+    mutationFn: (body: FeedbackBody) => inWorkspace(workspaceId).post("/feedback", { body }),
+    onSettled: () =>
+      Promise.all(
+        [listKey, statsKey].map((queryKey) =>
+          queryKey ? queryClient.invalidateQueries({ queryKey }) : undefined,
+        ),
+      ),
+    onSuccess: onDone,
+  });
+
+  const configFor = (name: string) => configs.find((item) => item.feedback_key === name.trim());
+  const config = configFor(key)?.config;
+  const kind = fieldKind(config);
+  const refusedField =
+    create.error instanceof ApiError && create.error.status === 400 ? create.error.field : null;
+  const keys = [...new Set([...configs.map((item) => item.feedback_key), ...suggestions])].sort();
+
+  const changeKey = (next: string) => {
+    // A score picked for one key means nothing on another key's scale.
+    if (configFor(next) !== configFor(key)) {
+      setScore("");
+      setText("");
+    }
+    setKey(next);
+  };
+
+  const send = () => {
+    const trimmed = key.trim();
+    if (trimmed === "") {
+      setBlank(true);
+      return;
+    }
+    setBlank(false);
+    create.mutate({
+      id: entryId,
+      ...target,
+      key: trimmed,
+      source_type: "app",
+      ...(kind === "score" && score !== "" ? { score: Number(score) } : {}),
+      ...(kind === "text" && text !== "" ? { value: text } : {}),
+      ...(comment === "" ? {} : { comment }),
+    });
+  };
+
+  return (
+    <form
+      ref={form}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!create.isPending) {
+          send();
+        }
+      }}
+      className="flex flex-col gap-3 rounded-md bg-bg p-3"
+    >
+      <Field label="Key" required>
+        <input
+          value={key}
+          onChange={(event) => changeKey(event.target.value)}
+          list={keysId}
+          aria-required="true"
+          aria-invalid={blank || refusedField === "key" || undefined}
+          autoComplete="off"
+          className={FIELD}
+        />
+        <datalist id={keysId}>
+          {keys.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </datalist>
+      </Field>
+      {blank ? (
+        <p role="alert" className="font-medium text-accent">
+          Feedback needs a key.
+        </p>
+      ) : null}
+      {kind === "score" ? (
+        <ScoreField
+          config={config}
+          value={score}
+          onChange={setScore}
+          invalid={refusedField === "score"}
+        />
+      ) : (
+        <ValueField value={text} onChange={setText} invalid={refusedField === "value"} />
+      )}
+      <Field label="Comment">
+        <input
+          value={comment}
+          onChange={(event) => setComment(event.target.value)}
+          aria-invalid={refusedField === "comment" || undefined}
+          className={FIELD}
+        />
+      </Field>
+      {create.isError ? (
+        <Refusal
+          error={create.error}
+          onRetry={() => {
+            // Try again goes away once pressed, so the keyboard waits on the submit button.
+            submitButton.current?.focus();
+            send();
+          }}
+        />
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          ref={submitButton}
+          strong
+          type="submit"
+          waiting={create.isPending}
+          className="-ml-2.5"
+        >
+          Add feedback
+        </Button>
+        <Button waiting={create.isPending} onClick={onDone}>
+          Cancel
+        </Button>
+        <Sending pending={create.isPending} />
+      </div>
+    </form>
+  );
+}
+
+/** The label or value a category's entry carries, when a score moves to another category. */
+function categoryValue(config: ConfigBody | undefined, score: string): string | number | undefined {
+  const category = config?.categories?.find((item) => String(item.value) === score);
+  return category ? (category.label ?? category.value) : undefined;
+}
+
+/** Corrects an entry: the fields of its key's config, and any score it already holds. */
+export function FeedbackEditForm({
+  workspaceId,
+  entry,
+  listKey,
+  configs,
+  onDone,
+}: {
+  workspaceId: string;
+  entry: Feedback;
+  listKey: QueryKey;
+  configs: FeedbackConfig[];
+  onDone: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const initialScore = entry.score === null || entry.score === undefined ? "" : String(entry.score);
+  const isBoolean = typeof entry.score === "boolean";
+  const config = configs.find((item) => item.feedback_key === entry.key)?.config;
+  const kind = fieldKind(config);
+  // An entry that already has a score keeps its score field, or it could not be corrected.
+  const showScore = kind === "score" || isBoolean || typeof entry.score === "number";
+  // JSON that is not text is read in full and is not edited here.
+  const textValue = entry.value === undefined || entry.value === null ? "" : entry.value;
+  const canEditText = kind === "text" && typeof textValue === "string";
+  const [score, setScore] = useState(initialScore);
+  const [text, setText] = useState(typeof textValue === "string" ? textValue : "");
+  const [comment, setComment] = useState(entry.comment ?? "");
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const form = useFirstFieldFocus();
+
+  const update = useMutation({
+    mutationFn: (body: FeedbackUpdate) =>
+      inWorkspace(workspaceId).patch("/feedback/{feedback_id}", {
+        path: { feedback_id: entry.id },
+        body,
+        contentType: "application/merge-patch+json",
+      }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: listKey }),
+    onSuccess: onDone,
+  });
+
+  const refusedField =
+    update.error instanceof ApiError && update.error.status === 400 ? update.error.field : null;
+
+  const send = () => {
+    const body: FeedbackUpdate = {};
+    if (score !== initialScore) {
+      body.score = score === "" ? null : isBoolean ? score === "true" : Number(score);
+      // A value naming the old category would otherwise contradict the new score.
+      if (
+        config?.type === "categorical" &&
+        categoryValue(config, initialScore) !== undefined &&
+        categoryValue(config, initialScore) === entry.value
+      ) {
+        body.value = score === "" ? null : categoryValue(config, score);
+      }
+    }
+    if (canEditText && text !== textValue) {
+      body.value = text === "" ? null : text;
+    }
+    if (comment !== (entry.comment ?? "")) {
+      body.comment = comment === "" ? null : comment;
+    }
+    if (Object.keys(body).length === 0) {
+      onDone();
+      return;
+    }
+    update.mutate(body);
+  };
+
+  return (
+    <form
+      ref={form}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!update.isPending) {
+          send();
+        }
+      }}
+      className="flex flex-col gap-3 rounded-md bg-bg p-3"
+    >
+      {showScore ? (
+        <ScoreField
+          config={config}
+          value={score}
+          onChange={setScore}
+          isBoolean={isBoolean}
+          invalid={refusedField === "score"}
+        />
+      ) : null}
+      {canEditText ? (
+        <ValueField value={text} onChange={setText} invalid={refusedField === "value"} />
+      ) : null}
+      <Field label="Comment">
+        <input
+          value={comment}
+          onChange={(event) => setComment(event.target.value)}
+          aria-invalid={refusedField === "comment" || undefined}
+          className={FIELD}
+        />
+      </Field>
+      {update.isError ? (
+        <Refusal
+          error={update.error}
+          onRetry={() => {
+            submitButton.current?.focus();
+            send();
+          }}
+        />
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          ref={submitButton}
+          strong
+          type="submit"
+          waiting={update.isPending}
+          className="-ml-2.5"
+        >
+          Save
+        </Button>
+        <Button waiting={update.isPending} onClick={onDone}>
+          Cancel
+        </Button>
+        <Sending pending={update.isPending} />
+      </div>
+    </form>
+  );
+}
+
+/** Any JSON, collapsed until asked for. A short scalar has nothing to collapse. */
+function CollapsedValue({
+  label,
+  value,
+  lines,
+}: {
+  label: string;
+  value: unknown;
+  /** The value as read with its numbers exact, where a screen has read it so. */
+  lines?: JsonLine[];
+}) {
+  const text = valueText(value);
+  if (text === null) {
+    return null;
+  }
+  if (isShort(value, text)) {
+    return (
+      <div className="font-mono text-label wrap-anywhere">
+        {label === "Value" ? null : <span className="font-sans text-muted">{label} </span>}
+        {text}
+      </div>
+    );
+  }
+  return (
+    <details className="group">
+      {/* `flex` removes the native marker, so the mark of a fold line stands in for it. */}
+      <summary className="flex min-h-11 cursor-pointer items-center font-medium text-muted before:mr-1 before:content-['▸'] group-open:before:content-['▾'] hover:text-ink">
+        {label}
+      </summary>
+      {lines ? (
+        <JsonView lines={lines} label={label} />
+      ) : (
+        <div className="font-mono text-label wrap-anywhere">{text}</div>
+      )}
+    </details>
+  );
+}
+
+/** What an entry says: its key, score, source, time, value, correction and comment. */
+export function FeedbackFacts({
+  entry,
+  readAt,
+  workspaceId,
+  valueLines,
+  correctionLines,
+}: {
+  entry: Feedback;
+  readAt: number;
+  /** Given, a `model` entry links to the evaluator's run. */
+  workspaceId?: string;
+  valueLines?: JsonLine[];
+  correctionLines?: JsonLine[];
+}) {
+  const evaluatorRun = workspaceId !== undefined ? entry.source_run_id : null;
+  return (
+    <>
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <span
+          className={`font-medium wrap-anywhere ${entry.is_error === true ? "text-accent" : ""}`}
+        >
+          {entry.key}
+        </span>
+        <MonoValue>{scoreText(entry.score)}</MonoValue>
+        <span className="text-muted">
+          {entry.source_type} <TimeAgo value={entry.created_at} now={readAt} />
+        </span>
+        {entry.is_error === true ? <span className="font-medium text-accent">error</span> : null}
+      </div>
+      <CollapsedValue label="Value" value={entry.value} lines={valueLines} />
+      <CollapsedValue label="Correction" value={entry.correction} lines={correctionLines} />
+      {entry.comment ? <div className="wrap-anywhere">{entry.comment}</div> : null}
+      {evaluatorRun && workspaceId !== undefined ? (
+        <div>
+          {/* An evaluator's run is the root of its own trace, so its id is the trace's. */}
+          <Link
+            to="/w/$workspaceId/traces/$traceId"
+            params={{ workspaceId, traceId: evaluatorRun }}
+            search={{ step: evaluatorRun }}
+            className="inline-flex min-h-11 items-center text-ink underline"
+          >
+            Open the evaluator&apos;s run
+          </Link>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** One entry with its Edit and Delete, shared by the step panel and the Feedback page. */
+export function FeedbackEntry({
+  workspaceId,
+  entry,
+  configs,
+  listKey,
+  readAt,
+  valueLines,
+  correctionLines,
+  onRemoved,
+}: {
+  workspaceId: string;
+  entry: Feedback;
+  configs: FeedbackConfig[];
+  /** What a write of this entry invalidates. */
+  listKey: QueryKey;
+  readAt: number;
+  valueLines?: JsonLine[];
+  correctionLines?: JsonLine[];
+  /** This entry is about to leave the page, and the keyboard's place must not go with it. */
+  onRemoved: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
+  const editButton = useRef<HTMLButtonElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const keepButton = useRef<HTMLButtonElement>(null);
+  const consequence = useId();
+  /** Which button takes the focus back once the row has returned to its resting state. */
+  const handBack = useRef<"edit" | "delete" | null>(null);
+  useEffect(() => {
+    if (mode === "view" && handBack.current !== null) {
+      (handBack.current === "edit" ? editButton : deleteButton).current?.focus();
+      handBack.current = null;
+    }
+    // Deleting asks first: the keyboard lands on the safe answer, so a repeated Enter
+    // on the first Delete cannot confirm it.
+    if (mode === "confirm") {
+      keepButton.current?.focus();
+    }
+  }, [mode]);
+  const leave = (button: "edit" | "delete") => {
+    handBack.current = button;
+    setMode("view");
+  };
+  const remove = useMutation({
+    mutationFn: () =>
+      inWorkspace(workspaceId).delete("/feedback/{feedback_id}", {
+        path: { feedback_id: entry.id },
+        query: {},
+      }),
+    onSuccess: onRemoved,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: listKey }),
+  });
+
+  if (mode === "edit") {
+    return (
+      <FeedbackEditForm
+        workspaceId={workspaceId}
+        entry={entry}
+        listKey={listKey}
+        configs={configs}
+        onDone={() => leave("edit")}
+      />
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      <FeedbackFacts
+        entry={entry}
+        readAt={readAt}
+        workspaceId={workspaceId}
+        valueLines={valueLines}
+        correctionLines={correctionLines}
+      />
+      {remove.isError ? <Refusal error={remove.error} onRetry={() => remove.mutate()} /> : null}
+      {mode === "confirm" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span id={consequence}>Delete this feedback? It cannot be undone.</span>
+          <Button
+            strong
+            aria-describedby={consequence}
+            waiting={remove.isPending}
+            className="-ml-2.5"
+            onClick={() => remove.mutate()}
+          >
+            Delete
+          </Button>
+          <Button
+            ref={keepButton}
+            aria-describedby={consequence}
+            waiting={remove.isPending}
+            onClick={() => leave("delete")}
+          >
+            Keep it
+          </Button>
+          <Sending pending={remove.isPending} />
+        </div>
+      ) : (
+        <div className="-ml-2.5 flex flex-wrap items-center gap-1">
+          <Button ref={editButton} onClick={() => setMode("edit")}>
+            Edit
+          </Button>
+          <Button ref={deleteButton} onClick={() => setMode("confirm")}>
+            Delete
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}

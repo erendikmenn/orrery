@@ -106,6 +106,24 @@ describe("feedback on a step", () => {
     expect(api.requestsTo("GET /feedback")[0]?.query.get("trace_id")).toBe(TRACE_ID);
   });
 
+  it("links a model entry to its evaluator's run", async () => {
+    const evaluatorRun = "00000000-0000-4000-8000-0000000000e9";
+    renderApp(
+      TRACE,
+      routes({
+        "GET /feedback": () => ({
+          items: [entry({ source_type: "model", source_run_id: evaluatorRun })],
+          next_cursor: null,
+        }),
+      }),
+    );
+    const aside = await panel();
+    const link = await within(aside).findByRole("link", { name: "Open the evaluator's run" });
+    expect(link.getAttribute("href")).toBe(
+      `/w/${WORKSPACE_ID}/traces/${evaluatorRun}?step=${evaluatorRun}`,
+    );
+  });
+
   it("says when a step has none", async () => {
     renderApp(TRACE, routes({ "GET /feedback": () => ({ items: [], next_cursor: null }) }));
     const aside = await panel();
@@ -186,7 +204,8 @@ describe("feedback on a step", () => {
     const aside = await panel();
     fireEvent.click(await within(aside).findByRole("button", { name: "Add feedback" }));
     fireEvent.change(within(aside).getByLabelText(/^Key/), { target: { value: "tone" } });
-    fireEvent.change(within(aside).getByLabelText(/^Score/), { target: { value: "0.5" } });
+    // No config for this key, so it is free text: docs/ui.md section 7.7.
+    fireEvent.change(within(aside).getByLabelText("Value"), { target: { value: "calm" } });
     fireEvent.change(within(aside).getByLabelText("Comment"), { target: { value: "ok tone" } });
     fireEvent.click(
       within(aside).getAllByRole("button", { name: "Add feedback" }).at(-1) as HTMLElement,
@@ -198,10 +217,11 @@ describe("feedback on a step", () => {
       run_id: STEP,
       trace_id: TRACE_ID,
       key: "tone",
-      score: 0.5,
+      value: "calm",
       comment: "ok tone",
       source_type: "app",
     });
+    expect(body).not.toHaveProperty("score");
     expect(typeof body.id).toBe("string");
     await waitFor(() => expect(api.requestsTo("GET /feedback").length).toBeGreaterThan(1));
   });
