@@ -1,5 +1,5 @@
 import { type QueryClient, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { inWorkspace } from "../../api/client.ts";
 import { describeError } from "../../api/errors.ts";
@@ -111,7 +111,8 @@ export function resultLines(rows: ComparisonRow[], experimentId: string): Result
  * The per-example results: compareExperiments with this one id, which needs no time range
  * and already carries outputs and feedback. Pages may be short, since one stops before
  * 2,000 runs. Rows stay still while the reader looks at them, so only a table that is
- * still empty polls. `watching` says the experiment is running.
+ * still empty polls. `watching` says the experiment is running; when it stops, an empty
+ * table is read once more, since a short run can end before the first poll sees a row.
  */
 export function useExperimentResults(workspaceId: string, experimentId: string, watching: boolean) {
   const query = useInfiniteQuery({
@@ -134,6 +135,16 @@ export function useExperimentResults(workspaceId: string, experimentId: string, 
     () => resultLines(query.data?.pages.flatMap((page) => page.rows) ?? [], experimentId),
     [query.data, experimentId],
   );
+  const wasWatching = useRef(watching);
+  const noLines = lines.length === 0;
+  const { refetch } = query;
+  useEffect(() => {
+    const ended = wasWatching.current && !watching;
+    wasWatching.current = watching;
+    if (ended && noLines) {
+      void refetch();
+    }
+  }, [watching, noLines, refetch]);
   const feedbackTruncated = query.data?.pages.some((page) => page.feedback_truncated) ?? false;
   return { results: query, lines, feedbackTruncated };
 }

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearApiKey } from "../../api/auth.ts";
@@ -463,6 +463,69 @@ describe("the results of an experiment", () => {
     expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1);
     fireEvent.click(within(results).getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2));
+  });
+});
+
+describe("polling", () => {
+  const pollTick = () => act(() => vi.advanceTimersByTimeAsync(5000));
+  const startClock = () =>
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads the results once more when a short run ends,", async () => {
+    startClock();
+    let reads = 0;
+    let compares = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          reads++ === 0
+            ? runnerExperiment()
+            : runnerExperiment({
+                status: "finished",
+                aggregates: aggregates({ run_count: 2, error_count: 0, error_rate: 0 }),
+                progress: progress({ state: "finished", pending_runs: 0 }),
+              }),
+        "POST /experiments/compare": () =>
+          compares++ === 0 ? comparison([]) : comparison([comparisonRow([comparisonRun()])]),
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    await within(results).findByText(/appear here/);
+    await pollTick();
+    expect(await within(results).findByRole("table", { name: "Results" })).toBeTruthy();
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(2);
+    expect(within(results).queryByText("It has no runs of an example.")).toBeNull();
+  });
+
+  it("does not read rows again when a run ends with some already shown", async () => {
+    startClock();
+    let reads = 0;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /experiments/{experiment_id}": () =>
+          reads++ === 0
+            ? runnerExperiment()
+            : runnerExperiment({
+                status: "finished",
+                progress: progress({ state: "finished", pending_runs: 0 }),
+              }),
+      }),
+    );
+    const results = await screen.findByRole("region", { name: "Results" });
+    await within(results).findByRole("table", { name: "Results" });
+    await pollTick();
+    await pollTick();
+    expect(reads).toBeGreaterThan(1);
+    expect(api.requestsTo("POST /experiments/compare")).toHaveLength(1);
   });
 });
 
