@@ -516,6 +516,21 @@ describe("adding a price", () => {
     expect(document.activeElement).toBe(add);
   });
 
+  it("adds one row for a double Enter, since rows are never removed", async () => {
+    let answer = (_value: ModelPrice) => {};
+    const slow = new Promise<ModelPrice>((resolve) => {
+      answer = resolve;
+    });
+    const { api } = renderApp(PAGE, withPrices([], { "POST /model-prices": () => slow }));
+    const dialog = await openNew();
+    fillRequired(dialog);
+    submit(dialog);
+    submit(dialog);
+    await act(async () => answer(price()));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.requestsTo("POST /model-prices")).toHaveLength(1);
+  });
+
   it("marks the field a 400 names and takes focus to it", async () => {
     renderApp(
       PAGE,

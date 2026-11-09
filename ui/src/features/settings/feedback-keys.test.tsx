@@ -507,6 +507,24 @@ describe("adding a key", () => {
     await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
   });
 
+  it("saves once for a double Enter", async () => {
+    let answer = (_value: FeedbackConfig) => {};
+    const slow = new Promise<FeedbackConfig>((resolve) => {
+      answer = resolve;
+    });
+    const { api } = renderApp(
+      PAGE,
+      withKeys([], { "PUT /feedback-configs/{feedback_key}": () => slow }),
+    );
+    const dialog = await openNew();
+    type(dialog, "Key", "fresh");
+    submit(dialog);
+    submit(dialog);
+    await act(async () => answer(config({ feedback_key: "fresh" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.requestsTo("PUT /feedback-configs/{feedback_key}")).toHaveLength(1);
+  });
+
   it("marks the field a 400 names, and keeps what was typed", async () => {
     renderApp(
       PAGE,
@@ -650,6 +668,24 @@ describe("editing a key", () => {
     ]);
   });
 
+  it("keeps a bound of 0 when the key is saved again", async () => {
+    const seen: FeedbackConfigWrite[] = [];
+    renderApp(
+      PAGE,
+      withKeys([config()], {
+        "PUT /feedback-configs/{feedback_key}": (request) => {
+          seen.push(request.body as FeedbackConfigWrite);
+          return config();
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit correctness" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit correctness" });
+    submit(dialog);
+    await screen.findByText("Key correctness saved.");
+    expect(seen[0]?.config).toEqual({ type: "continuous", min: 0, max: 1 });
+  });
+
   it("reads a freeform config whose categories are null without breaking", async () => {
     renderApp(
       PAGE,
@@ -719,6 +755,20 @@ describe("deleting a key", () => {
     expect(within(dialog).getByText("That conflicts with the current state")).toBeDefined();
     expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByRole("button", { name: "Delete correctness" })).toBeDefined();
+  });
+
+  it("reads the list again when a delete is refused", async () => {
+    const { api } = renderApp(
+      PAGE,
+      withKeys([config()], {
+        "DELETE /feedback-configs/{feedback_key}": () =>
+          new ApiFailure(409, "conflict", "an annotation queue's rubric uses the feedback config"),
+      }),
+    );
+    const dialog = await askDelete();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete key" }));
+    await within(dialog).findByText(/A review queue's rubric uses this key/);
+    await waitFor(() => expect(api.requestsTo("GET /feedback-configs")).toHaveLength(2));
   });
 
   it("keeps a failure of the server apart from the 409", async () => {
