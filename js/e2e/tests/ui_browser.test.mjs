@@ -1334,6 +1334,17 @@ test("Stats by keyboard alone at 360 px, in paper and night", { skip }, async ()
     await page.keyboard.press("Home");
     const start = await slider.getAttribute("aria-valuetext");
     assert.match(start, /runs \d+/);
+    // Reading along the charts never moves them: the figures band keeps one height.
+    const band = page
+      .getByText("first token", { exact: true })
+      .locator("xpath=ancestor::dl/parent::div");
+    const heights = new Set();
+    const buckets = Number(await slider.getAttribute("max")) + 1;
+    for (let step = 0; step < buckets; step += 1) {
+      heights.add(await band.evaluate((node) => Math.round(node.getBoundingClientRect().height)));
+      await page.keyboard.press("ArrowRight");
+    }
+    assert.equal(heights.size, 1, `the reader band changed height: ${[...heights]}`);
     await page.keyboard.press("End");
     const end = await slider.getAttribute("aria-valuetext");
     assert.notEqual(end, start);
