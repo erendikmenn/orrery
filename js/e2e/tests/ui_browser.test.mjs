@@ -1455,17 +1455,45 @@ test(
       assert.equal(provider.calls, 2, "one call per example");
       assert.equal(await page.getByRole("button", { name: "Cancel run" }).count(), 0);
 
-      // The rows do not move by themselves once there are some, and Refresh brings the rest.
+      // A run that ended before a poll saw a row still shows what it wrote, with no press.
       const results = page.getByRole("region", { name: "Results" });
-      await results.getByRole("button", { name: "Refresh" }).click();
       const table = results.getByRole("table", { name: "Results" });
       await table.getByText("the answer").first().waitFor();
+      assert.equal(await results.getByText("It has no runs of an example.").count(), 0);
+      // The rows do not move by themselves once there are some, and Refresh brings the rest.
+      await results.getByRole("button", { name: "Refresh" }).click();
       await until(
         async () => (await table.getByRole("row").count()) === 3,
         "a header and one row per example",
       );
       await page.getByRole("region", { name: "Feedback" }).getByText("words").waitFor();
       await shot(page, "experiment-finished");
+
+      // The table starts at the page's gutter, numeric heads end over their numbers, and the
+      // 44 px link of the Dataset fact stays level with the values beside it.
+      const layout = await page.evaluate(() => {
+        const box = (element) => element.getBoundingClientRect();
+        const heads = [...document.querySelectorAll('main [role="columnheader"]')];
+        const head = (name) => heads.find((element) => element.textContent === name);
+        const fact = (name) =>
+          [...document.querySelectorAll("main dt")].find((dt) => dt.textContent === name)
+            .nextElementSibling;
+        const results = [...document.querySelectorAll("main h2")].find(
+          (heading) => heading.textContent === "Results",
+        );
+        const middle = (rect) => rect.top + rect.height / 2;
+        return {
+          gutter: Math.abs(box(head("Input")).left - box(results).left),
+          headEnd: Math.abs(box(head("Tokens")).right - box(head("Tokens").querySelector("span span")).right),
+          level: Math.abs(
+            middle(box(fact("Dataset").querySelector("a"))) -
+              middle(box(fact("Version").firstElementChild)),
+          ),
+        };
+      });
+      assert.ok(layout.gutter <= 1, `the results start at the gutter: ${layout.gutter}`);
+      assert.ok(layout.headEnd <= 1, `a numeric head ends over its numbers: ${layout.headEnd}`);
+      assert.ok(layout.level <= 3, `the Dataset fact is level: ${layout.level}`);
 
       // Retry says what it costs; dismissing it leaves focus on the button.
       await page.getByRole("button", { name: "Retry failed" }).click();
@@ -1541,9 +1569,19 @@ test(
         assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the list`);
         await shot(page, `experiments-${theme}-360`);
 
+        // The longest values a real run can carry, one unbroken, must wrap and not widen it.
+        const longKey = `retrieval_context_precision_${"x".repeat(40)}`;
+        await page.route(`**/api/v1/experiments/${experiment.id}`, async (route) => {
+          const response = await route.fetch();
+          const body = await response.json();
+          body.aggregates.feedback_stats[longKey] = { n: 1, avg: 0.5 };
+          body.runner_config.evaluators[0].name = longKey;
+          await route.fulfill({ response, json: body });
+        });
         await page.goto(`${endpoint}/w/${first.id}/experiments/${experiment.id}`);
         await page.getByRole("region", { name: "Results" }).waitFor();
         await page.getByRole("region", { name: "What it runs" }).waitFor();
+        await page.getByRole("region", { name: "Feedback" }).getByText(longKey).waitFor();
         assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the experiment`);
         await shot(page, `experiment-${theme}-360`);
 
