@@ -125,6 +125,14 @@ describe("starting the form from a rule", () => {
     expect(bodyText(result.ok ? result.write.filter : undefined)).toContain("12345678901234567890");
   });
 
+  it("keeps a dataset rule's pick when an edit starts", () => {
+    const draft = draftFromRule(
+      exactRule(JSON.stringify(rule({ target_kind: "dataset", dataset_id: "d-1" }))),
+    );
+    expect(draft.target_kind).toBe("dataset");
+    expect(draft.dataset_id).toBe("d-1");
+  });
+
   it("puts an experiment's project under the experiment", () => {
     const draft = draftFromRule(
       exactRule(JSON.stringify(rule({ target_kind: "experiment", project_id: "exp-1" }))),

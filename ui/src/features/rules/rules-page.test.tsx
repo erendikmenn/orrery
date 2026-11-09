@@ -179,6 +179,30 @@ describe("the rules list", () => {
     expect(api.requestsTo("GET /evaluator-rules")).toHaveLength(2);
   });
 
+  it("retries a failed next page as that next page", async () => {
+    let failing = true;
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "GET /evaluator-rules": ({ query }) => {
+          if (!query.has("cursor")) {
+            return { items: [rule()], next_cursor: "page-2" };
+          }
+          return failing
+            ? new ApiFailure(500, "internal", "broken")
+            : { items: [rule({ id: "r-2", name: "second rule" })], next_cursor: null };
+        },
+      }),
+    );
+    await screen.findByText(/may be out of date/);
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("row", { name: /second rule/ });
+    const reads = api.requestsTo("GET /evaluator-rules");
+    expect(reads.filter((read) => !read.query.has("cursor"))).toHaveLength(1);
+    expect(reads.filter((read) => read.query.get("cursor") === "page-2")).toHaveLength(2);
+  });
+
   it("reads 50 at a time and asks for the next page by its cursor", async () => {
     const { api } = renderApp(
       PAGE,
@@ -608,6 +632,55 @@ describe("the create form", () => {
     answer();
     expect(await screen.findByText(/A rule runs an evaluator/)).toBeTruthy();
     expect(screen.queryByText("Loading evaluators ...")).toBeNull();
+  });
+
+  it("reads only tracing projects as options", async () => {
+    const { api } = renderApp(CREATE, routes());
+    await screen.findByLabelText("Project");
+    const reads = api.requestsTo("GET /projects");
+    expect(reads.at(-1)?.query.get("kind")).toBe("tracing");
+  });
+
+  it.each<[string, string, keyof FakeRoutes, string]>([
+    ["project", "Project", "GET /projects", "default"],
+    ["dataset", "Dataset", "GET /datasets", "golden answers"],
+    ["experiment", "Experiment", "GET /experiments", "nightly run"],
+  ])("reads a next page of %s options by its cursor", async (kind, label, route, name) => {
+    const { api } = renderApp(
+      CREATE,
+      routes({
+        [route]: ({ query }: FakeRequest) =>
+          query.get("cursor") === "page-2"
+            ? { items: [{ id: DATASET_ID, name: "second" }], next_cursor: null }
+            : { items: [{ id: EXPERIMENT_ID, name }], next_cursor: "page-2" },
+      } as FakeRoutes),
+    );
+    await form();
+    fireEvent.change(screen.getByLabelText("Target"), { target: { value: kind } });
+    await screen.findByLabelText(label);
+    fireEvent.click(
+      await screen.findByRole("button", { name: `Load more ${label.toLowerCase()}s` }),
+    );
+    await screen.findByRole("option", { name: "second" });
+    expect(api.requestsTo(route).some((read) => read.query.get("cursor") === "page-2")).toBe(true);
+  });
+
+  it("marks a refusal deep inside the filter there too", async () => {
+    renderApp(
+      `${CREATE}&evaluator=${EVALUATOR_ID}`,
+      routes({
+        "POST /evaluator-rules": () =>
+          new ApiFailure(400, "invalid_request", "this field does not exist", {
+            details: { field: "filter.filters[1].field" },
+          }),
+      }),
+    );
+    await form();
+    await screen.findByRole("option", { name: "correctness" });
+    fireEvent.change(await screen.findByLabelText("Project"), { target: { value: PROJECT_ID } });
+    fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
+    const filter = screen.getByRole("region", { name: "Filter" });
+    expect(await within(filter).findByText("this field does not exist")).toBeTruthy();
   });
 
   it("shows a picker's failure where the picker would be, and retries it", async () => {

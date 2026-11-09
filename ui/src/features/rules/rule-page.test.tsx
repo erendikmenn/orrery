@@ -10,7 +10,8 @@ import { ApiFailure, type FakeRequest, type FakeRoutes, RawReply } from "../../t
 import { PROJECT_ID, WORKSPACE_ID, project, workspace } from "../../test/fixtures.ts";
 import { giveElementsASize } from "../../test/layout.ts";
 import { renderApp } from "../../test/render-app.tsx";
-import { statsPollInterval } from "./queries.ts";
+import { evaluatorRulesKey } from "../evaluators/queries.ts";
+import { ruleKey, rulesKey, statsPollInterval } from "./queries.ts";
 import { errorIsCurrent } from "./rule-page.tsx";
 
 type Stats = components["schemas"]["EvaluatorRuleStats"];
@@ -736,6 +737,46 @@ describe("backfill", () => {
     expect(within(dialog).queryByText(/Starting this one replaces it/)).toBeNull();
   });
 
+  it("reads the rule's list again once it has started", async () => {
+    const { queryClient } = renderApp(
+      PAGE,
+      routes({
+        "POST /evaluator-rules/{rule_id}/backfill": () => projectRule({ backfill: running }),
+      }),
+    );
+    const dialog = await openDialog();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    fireEvent.change(within(dialog).getByLabelText("From"), {
+      target: { value: "2026-10-01T00:00" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start backfill" }));
+    await screen.findByText("Backfill started.");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: rulesKey(WORKSPACE_ID) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ruleKey(WORKSPACE_ID, RULE_ID) });
+  });
+
+  it("starts once however often it is pressed", async () => {
+    let answer = () => {};
+    const { api } = renderApp(
+      PAGE,
+      routes({
+        "POST /evaluator-rules/{rule_id}/backfill": () =>
+          new Promise((resolve) => {
+            answer = () => resolve(projectRule());
+          }),
+      }),
+    );
+    const dialog = await openDialog();
+    fireEvent.change(within(dialog).getByLabelText("From"), {
+      target: { value: "2026-10-01T00:00" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start backfill" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Starting ..." }));
+    answer();
+    await screen.findByText("Backfill started.");
+    expect(api.requestsTo("POST /evaluator-rules/{rule_id}/backfill")).toHaveLength(1);
+  });
+
   it("reads the statistics again once it has started", async () => {
     const { api } = renderApp(
       PAGE,
@@ -823,6 +864,28 @@ describe("editing a rule", () => {
     await waitFor(() =>
       expect(api.requestsTo("GET /evaluator-rules/{rule_id}").length).toBeGreaterThanOrEqual(2),
     );
+  });
+
+  it("forgets a refused save when editing starts again", async () => {
+    renderApp(
+      PAGE,
+      routes({
+        "PUT /evaluator-rules/{rule_id}": () =>
+          new ApiFailure(400, "invalid_request", "that name is taken", {
+            details: { field: "name" },
+          }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByLabelText("Name");
+    await screen.findByRole("option", { name: "correctness" });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("that name is taken");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByLabelText("Name");
+    expect(screen.queryByText("that name is taken")).toBeNull();
   });
 
   it("refuses a cleared sampling rate, so a sampled rule cannot go to every run", async () => {
@@ -925,22 +988,47 @@ describe("deleting a rule", () => {
   });
 });
 
+describe("after a delete", () => {
+  it("reads the lists again and forgets the rule", async () => {
+    const { queryClient } = renderApp(
+      PAGE,
+      routes({ "DELETE /evaluator-rules/{rule_id}": () => undefined }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete rule" });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete rule" }));
+    await screen.findByRole("heading", { name: "Rules" });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: rulesKey(WORKSPACE_ID) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: evaluatorRulesKey(WORKSPACE_ID) });
+    expect(queryClient.getQueryState(ruleKey(WORKSPACE_ID, RULE_ID))).toBeUndefined();
+  });
+});
+
 describe("after a create", () => {
   it("reads the lists again, and opens the new rule", async () => {
-    const { api } = renderApp(
+    let created = false;
+    const { queryClient } = renderApp(
       `/w/${WORKSPACE_ID}/rules?create=true&evaluator=${EVALUATOR_ID}`,
-      routes({ "POST /evaluator-rules": () => rule() }),
+      routes({
+        "GET /evaluator-rules": () => ({ items: created ? [rule()] : [], next_cursor: null }),
+        "POST /evaluator-rules": () => {
+          created = true;
+          return rule();
+        },
+      }),
     );
     await screen.findByRole("form", { name: "Create rule" });
     await screen.findByRole("option", { name: "correctness" });
     fireEvent.change(await screen.findByLabelText("Project"), { target: { value: PROJECT_ID } });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
     await screen.findByRole("heading", { name: "score every run" });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: rulesKey(WORKSPACE_ID) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: evaluatorRulesKey(WORKSPACE_ID) });
+
     fireEvent.click(screen.getByRole("link", { name: "All rules" }));
     await screen.findByRole("heading", { name: "Rules" });
-    await waitFor(() =>
-      expect(api.requestsTo("GET /evaluator-rules").length).toBeGreaterThanOrEqual(1),
-    );
     expect(await screen.findByRole("row", { name: /score every run/ })).toBeTruthy();
   });
 });
