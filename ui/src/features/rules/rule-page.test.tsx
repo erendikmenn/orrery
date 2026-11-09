@@ -410,6 +410,23 @@ describe("backfill", () => {
     expect(api.requestsTo("POST /evaluator-rules/{rule_id}/backfill")).toHaveLength(0);
   });
 
+  it("refuses a To typed only in part, which the browser reports as empty", async () => {
+    const { api } = renderApp(
+      PAGE,
+      routes({ "POST /evaluator-rules/{rule_id}/backfill": () => projectRule() }),
+    );
+    const dialog = await openDialog();
+    fireEvent.change(within(dialog).getByLabelText("From"), {
+      target: { value: "2026-10-01T00:00" },
+    });
+    const to = within(dialog).getByLabelText<HTMLInputElement>("To");
+    Object.defineProperty(to, "validity", { value: { badInput: true } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start backfill" }));
+    expect(await within(dialog).findByText(/Finish this date/)).toBeTruthy();
+    expect(to.getAttribute("aria-invalid")).toBe("true");
+    expect(api.requestsTo("POST /evaluator-rules/{rule_id}/backfill")).toHaveLength(0);
+  });
+
   it("marks the field a 400 names", async () => {
     renderApp(
       PAGE,

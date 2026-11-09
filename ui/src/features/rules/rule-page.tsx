@@ -293,6 +293,8 @@ function BackfillDialog({
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [fromMissing, setFromMissing] = useState(false);
+  const [toUnfinished, setToUnfinished] = useState(false);
+  const toField = useRef<HTMLInputElement>(null);
   const start = useMutation({
     mutationFn: () =>
       inWorkspace(workspaceId).post("/evaluator-rules/{rule_id}/backfill", {
@@ -314,12 +316,13 @@ function BackfillDialog({
     if (start.isPending) {
       return;
     }
-    if (from === "") {
-      setFromMissing(true);
-      return;
+    // A browser reports a date typed only in part as an empty value, which here means now.
+    const unfinished = toField.current?.validity.badInput === true;
+    setFromMissing(from === "");
+    setToUnfinished(unfinished);
+    if (from !== "" && !unfinished) {
+      start.mutate();
     }
-    setFromMissing(false);
-    start.mutate();
   };
   const canRetry = start.error !== null && describeError(start.error).canRetry;
 
@@ -345,10 +348,15 @@ function BackfillDialog({
           onChange={(event) => setFrom(event.target.value)}
         />
         <TextField
+          ref={toField}
           label="To"
           type="datetime-local"
           value={to}
-          error={fieldError(start.error, "end_time")}
+          error={
+            toUnfinished
+              ? "Finish this date, or empty it to end at now."
+              : fieldError(start.error, "end_time")
+          }
           onChange={(event) => setTo(event.target.value)}
         />
         <p className="text-muted">Leave To empty to end at now.</p>
