@@ -59,6 +59,8 @@ export type DataTableProps<Row> = {
   listKey?: string;
   /** The table itself, which takes focus when the control that held it goes away. */
   tableRef?: Ref<HTMLDivElement>;
+  /** Its rows hold no link or control, so the wrapper takes the keyboard to scroll them. */
+  scrollable?: true;
 };
 
 const ARIA_SORT = { asc: "ascending", desc: "descending" } as const;
@@ -133,6 +135,7 @@ export function DataTable<Row extends RowData>({
   onLoadMore,
   listKey,
   tableRef,
+  scrollable,
 }: DataTableProps<Row>) {
   const tableColumns = useMemo(() => {
     const helper = createColumnHelper<typeof features, Row>();
@@ -193,7 +196,13 @@ export function DataTable<Row extends RowData>({
   const gridStyle = { "--table-grid": template, minWidth } as CSSProperties;
 
   return (
-    <div ref={scrollRef} className="min-h-64 flex-1 scroll-pt-15 overflow-auto px-2 pt-1 pb-6">
+    <div
+      ref={scrollRef}
+      tabIndex={scrollable ? 0 : undefined}
+      role={scrollable ? "group" : undefined}
+      aria-label={scrollable ? `${label}, scrollable` : undefined}
+      className="min-h-64 flex-1 scroll-pt-15 overflow-auto px-2 pt-1 pb-6"
+    >
       <div
         ref={tableRef}
         role="table"

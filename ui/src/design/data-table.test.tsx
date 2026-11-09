@@ -235,6 +235,23 @@ describe("a row that opens something", () => {
   });
 });
 
+describe("a table with nothing focusable in its rows", () => {
+  it("lets the keyboard into its wrapper, named, so the rows can be scrolled", () => {
+    renderTable(items(3), { scrollable: true });
+    const region = screen.getByRole("group", { name: "Items, scrollable" });
+    expect(region.tabIndex).toBe(0);
+    expect(region.contains(screen.getByRole("table"))).toBe(true);
+  });
+
+  it("adds no stop to a table whose rows have links", () => {
+    renderTable(items(3));
+    expect(screen.queryByRole("group")).toBeNull();
+    expect((screen.getByRole("table").parentElement as HTMLElement).hasAttribute("tabindex")).toBe(
+      false,
+    );
+  });
+});
+
 describe("the padding of the design", () => {
   it("is 4 px 8 px 24 px around the table", () => {
     renderTable(items(1));
