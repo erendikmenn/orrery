@@ -546,7 +546,7 @@ that never connect, so it needs no container. It shows that `/` and a deep link 
 that the headers above are present. The rules themselves are unit tests in `assets.rs`.
 
 **In a browser.** `just ui-e2e` (`scripts/ui-e2e.sh`) runs
-`js/e2e/tests/ui_browser.test.mjs` against the release binary, which embeds the UI,
+every `js/e2e/tests/ui_browser*.test.mjs` against the release binary, which embeds the UI,
 on a compose project of its own (`orrery-uiw`), in local mode and with API keys. It
 sends runs through the real `langsmith` SDK and drives headless Chromium through
 `playwright-core`: opening a project with no sign-in, the project and workspace
@@ -558,8 +558,13 @@ good and a bad key, a key refused later, and workspace settings: general, keys,
 credentials, feedback keys, model prices, and a queued job listed, cancelled and retried
 on its page, with no worker running. It also reads the headers, the caching
 and the font and licence files from the binary. Every page fails on a request to
-another origin, a content security policy report or a script error. Screenshots of
-both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
+another origin, a content security policy report or a script error.
+`ui_browser_admin.test.mjs` adds, with data made through the API and the SDK, every
+screen built so far at desktop and phone width and in both themes, the empty states,
+and each screen's main path: the sign-in by keyboard and Sign out, General, a key that
+works and then stops, a credential tested directly and through a worker, every feedback
+type with a rubric holding a key, and a job in each state, with a worker token standing
+in for a worker. Screenshots of both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a
 Chromium.
 
 ## 6. Shared states
