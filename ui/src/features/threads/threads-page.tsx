@@ -192,6 +192,7 @@ export function ThreadsPage() {
             onRetry={() =>
               threads.isFetchNextPageError ? threads.fetchNextPage() : threads.refetch()
             }
+            focusAfter={() => tableElement.current}
           />
         </div>
       ) : null}

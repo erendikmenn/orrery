@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { describeError } from "../api/errors.ts";
 import { Button } from "./button.tsx";
@@ -22,8 +22,48 @@ function Loading({ label }: { label: string }) {
   );
 }
 
-function Failure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+/** Where the keyboard goes when Try again goes away: docs/ui.md section 2.6. */
+export type FocusAfter = () => HTMLElement | null;
+
+/**
+ * For a Try again that goes away once its read succeeds. A layout cleanup still sees the
+ * button in the page, and a passive one runs once the new page is there: if the keyboard
+ * was on the button it goes to `focusAfter`, and to the page's title without one.
+ */
+function useTryAgainFocus(focusAfter: FocusAfter | undefined) {
+  const button = useRef<HTMLButtonElement>(null);
+  const held = useRef(false);
+  const target = useRef(focusAfter);
+  useEffect(() => {
+    target.current = focusAfter;
+  });
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      held.current = node !== null && document.activeElement === node;
+    };
+  });
+  useEffect(() => {
+    return () => {
+      if (held.current && document.activeElement === document.body) {
+        (target.current?.() ?? document.querySelector<HTMLElement>("main h1"))?.focus();
+      }
+    };
+  }, []);
+  return button;
+}
+
+function Failure({
+  error,
+  onRetry,
+  focusAfter,
+}: {
+  error: unknown;
+  onRetry?: () => void;
+  focusAfter?: FocusAfter;
+}) {
   const { title, message, requestId, canRetry } = describeError(error);
+  const button = useTryAgainFocus(focusAfter);
   return (
     <div role="alert" className="flex max-w-prose flex-col gap-1 p-5">
       <p className="font-medium text-accent">{title}</p>
@@ -35,7 +75,7 @@ function Failure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
       ) : null}
       {canRetry && onRetry ? (
         <div>
-          <Button strong onClick={onRetry} className="-ml-2.5">
+          <Button ref={button} strong onClick={onRetry} className="-ml-2.5">
             Try again
           </Button>
         </div>
@@ -47,7 +87,7 @@ function Failure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
 export type StateViewProps =
   | { kind: "loading"; label?: string }
   | { kind: "empty"; title: string; children?: ReactNode }
-  | { kind: "error"; error: unknown; onRetry?: () => void };
+  | { kind: "error"; error: unknown; onRetry?: () => void; focusAfter?: FocusAfter };
 
 /** Every screen's loading, empty and error state. docs/ui.md section 6. */
 export function StateView(props: StateViewProps) {
@@ -55,7 +95,7 @@ export function StateView(props: StateViewProps) {
     case "loading":
       return <Loading label={props.label ?? "Loading ..."} />;
     case "error":
-      return <Failure error={props.error} onRetry={props.onRetry} />;
+      return <Failure error={props.error} onRetry={props.onRetry} focusAfter={props.focusAfter} />;
     case "empty":
       return (
         <div className="flex max-w-prose flex-col gap-1 p-5">
@@ -67,8 +107,17 @@ export function StateView(props: StateViewProps) {
 }
 
 /** The line beside data that stayed on screen after a refresh failed. */
-export function StaleNote({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+export function StaleNote({
+  error,
+  onRetry,
+  focusAfter,
+}: {
+  error: unknown;
+  onRetry?: () => void;
+  focusAfter?: FocusAfter;
+}) {
   const { title, requestId, canRetry } = describeError(error);
+  const button = useTryAgainFocus(focusAfter);
   return (
     <div role="alert" className="flex flex-wrap items-center gap-2 px-5 text-muted">
       <span className="font-medium text-accent">{title}.</span>
@@ -78,7 +127,11 @@ export function StaleNote({ error, onRetry }: { error: unknown; onRetry?: () => 
           Request id <MonoValue>{requestId}</MonoValue>
         </span>
       ) : null}
-      {canRetry && onRetry ? <Button onClick={onRetry}>Try again</Button> : null}
+      {canRetry && onRetry ? (
+        <Button ref={button} onClick={onRetry}>
+          Try again
+        </Button>
+      ) : null}
     </div>
   );
 }

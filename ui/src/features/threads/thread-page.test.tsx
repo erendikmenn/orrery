@@ -287,6 +287,44 @@ describe("states", () => {
     await turnsList();
   });
 
+  it("hands the keyboard to the title when the first read's Try again succeeds", async () => {
+    let failing = true;
+    renderApp(
+      AT(),
+      routes(() =>
+        failing ? new ApiFailure(500, "internal", "storage failed") : detail([turn()]),
+      ),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await turnsList();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+  });
+
+  it("hands the keyboard to the title when a stale note's Try again succeeds", async () => {
+    useTheClock();
+    let failing = false;
+    renderApp(
+      AT(),
+      routes(() =>
+        failing
+          ? new ApiFailure(500, "internal", "storage failed")
+          : detail([turn({ status: "pending", end_time: null, latency_ms: null })]),
+      ),
+    );
+    await turnsList();
+    failing = true;
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByText(/may be out of date/)).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+  });
+
   it("keeps the turns and says they may be stale when a poll fails", async () => {
     useTheClock();
     let failing = false;
@@ -559,6 +597,54 @@ describe("large data", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Load more turns" }));
   });
 
+  it("hands the keyboard to Load more when a retried next page leaves more to come", async () => {
+    let failing = true;
+    renderApp(
+      AT(),
+      routes((request) => {
+        const cursor = request.query.get("cursor");
+        if (cursor === "page-2") {
+          return failing
+            ? new ApiFailure(500, "internal", "storage failed")
+            : detail(manyTurns(50), "page-3");
+        }
+        return detail(manyTurns(50), "page-2");
+      }),
+    );
+    await turnsList();
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(async () => expect(await turnItems()).toHaveLength(100));
+    await waitFor(() => expect(screen.queryByText(/may be out of date/)).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Load more turns" }));
+  });
+
+  it("hands the keyboard to the new turns when a retried next page was the last", async () => {
+    let failing = true;
+    renderApp(
+      AT(),
+      routes((request) => {
+        if (request.query.get("cursor")) {
+          return failing ? new ApiFailure(500, "internal", "storage failed") : detail([turn()]);
+        }
+        return detail(manyTurns(50), "page-2");
+      }),
+    );
+    await turnsList();
+    fireEvent.click(screen.getByRole("button", { name: "Load more turns" }));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(async () => expect(await turnItems()).toHaveLength(51));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Open trace of turn 51"),
+    );
+  });
+
   it("reports a failed next page beside its button, after the turns, not above them", async () => {
     renderApp(
       AT(),
@@ -719,6 +805,51 @@ describe("feedback and review queue", () => {
     const section = await screen.findByRole("region", { name: "Feedback" });
     await waitFor(() => expect(section.textContent).toMatch(/Something went wrong in orrery/));
     expect(await turnsList()).toBeTruthy();
+  });
+
+  it("hands the keyboard to Add feedback when the feedback read's Try again succeeds", async () => {
+    let failing = true;
+    renderApp(
+      AT(),
+      routes(() => detail([turn()]), {
+        "GET /feedback": () =>
+          failing
+            ? new ApiFailure(500, "internal", "feedback failed")
+            : { items: [entry()], next_cursor: null },
+      }),
+    );
+    const section = await screen.findByRole("region", { name: "Feedback" });
+    const retry = await within(section).findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(within(section).getAllByRole("listitem").length).toBeGreaterThan(0));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add feedback" }));
+  });
+
+  it("hands the keyboard to Add feedback when a failed next page's retry goes away", async () => {
+    let failing = true;
+    renderApp(
+      AT(),
+      routes(() => detail([turn()]), {
+        "GET /feedback": (request) => {
+          if (request.query.get("cursor") !== "page-2") {
+            return { items: [entry()], next_cursor: "page-2" };
+          }
+          return failing
+            ? new ApiFailure(500, "internal", "feedback failed")
+            : { items: [entry({ id: "00000000-0000-4000-8000-0000000000e2" })], next_cursor: null };
+        },
+      }),
+    );
+    const section = await screen.findByRole("region", { name: "Feedback" });
+    fireEvent.click(await screen.findByRole("button", { name: "Load more feedback" }));
+    const retry = await within(section).findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(within(section).getAllByRole("listitem")).toHaveLength(2));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add feedback" }));
   });
 
   it("adds feedback on the thread itself and refreshes the list", async () => {

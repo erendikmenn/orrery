@@ -255,7 +255,9 @@ particular.
   so does opening the app, until the first click or key.
 - A control that goes away once pressed hands focus to a control that stays, and a
   form that applies keeps focus where it was. Traces: Clear filters and Show 30 days
-  go to the Filters button, Refresh to the table.
+  go to the Filters button, Refresh to the table. Try again, gone once its read
+  succeeds, hands focus to the page's `h1`, or to the screen's nearest control that
+  stays: on Threads, the table, Load more turns or Add feedback.
 - A control that waits for a write is `aria-disabled`, never `disabled`, which would
   drop its focus to the body. It looks idle, ignores a press, and a live region beside
   it says "Sending ...". Projects: Try again hands focus to the form's submit button.

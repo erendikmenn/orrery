@@ -84,11 +84,17 @@ export function ThreadFeedback({
             onRetry={() =>
               void (isFetchNextPageError ? feedback.fetchNextPage() : feedback.refetch())
             }
+            focusAfter={() => addButton.current}
           />
         </div>
       ) : null}
       {feedback.isError && entries.length === 0 ? (
-        <StateView kind="error" error={feedback.error} onRetry={() => void feedback.refetch()} />
+        <StateView
+          kind="error"
+          error={feedback.error}
+          onRetry={() => void feedback.refetch()}
+          focusAfter={() => addButton.current}
+        />
       ) : null}
       {feedback.isSuccess && entries.length === 0 ? (
         <span className="text-muted">No feedback on this thread yet.</span>

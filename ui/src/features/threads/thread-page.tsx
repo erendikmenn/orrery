@@ -159,6 +159,7 @@ export function ThreadPage() {
   const { workspaceId, projectId, threadId } = useParams({ from: ROUTE });
   const detail = useThread(workspaceId, projectId, threadId);
   const list = useRef<HTMLOListElement>(null);
+  const loadMore = useRef<HTMLButtonElement>(null);
   /** The first turn of a page the user asked for, once Load more has gone away. */
   const handBackTo = useRef<number | null>(null);
 
@@ -179,6 +180,12 @@ export function ThreadPage() {
       handBackTo.current = null;
     }
   }, [hasNextPage, isFetchingNextPage]);
+
+  /** Where the keyboard goes when a retried next page goes away with its note. */
+  const afterNextPage = () =>
+    loadMore.current ??
+    list.current?.querySelectorAll<HTMLElement>("li a").item(handBackTo.current ?? 0) ??
+    null;
 
   return (
     <>
@@ -217,6 +224,7 @@ export function ThreadPage() {
           {hasNextPage ? (
             <div className="flex flex-col items-start gap-2 px-5 pb-4">
               <Button
+                ref={loadMore}
                 className="-ml-2.5"
                 waiting={isFetchingNextPage}
                 onClick={() => {
@@ -229,7 +237,11 @@ export function ThreadPage() {
               {/* In place, section 6: the reader is here, at the end of the turns. */}
               {isFetchNextPageError ? (
                 <div className="-mx-5">
-                  <StaleNote error={detail.error} onRetry={() => void detail.fetchNextPage()} />
+                  <StaleNote
+                    error={detail.error}
+                    onRetry={() => void detail.fetchNextPage()}
+                    focusAfter={afterNextPage}
+                  />
                 </div>
               ) : null}
             </div>

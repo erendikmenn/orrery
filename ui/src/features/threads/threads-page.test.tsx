@@ -375,6 +375,22 @@ describe("states", () => {
     await table();
   });
 
+  it("hands the keyboard to the title when the first read's Try again succeeds", async () => {
+    let failing = true;
+    renderApp(
+      THREADS,
+      routes(() =>
+        failing ? new ApiFailure(500, "internal", "storage read failed") : page([thread()]),
+      ),
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await table();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Threads" }));
+  });
+
   it("says a missing project is not in this workspace, with no count", async () => {
     renderApp(
       THREADS,
@@ -498,6 +514,30 @@ describe("large data", () => {
     // Try again read the page that failed, and nothing else.
     expect(queries(api)).toHaveLength(3);
     expect(queries(api)[2]?.cursor).toBe("1");
+  });
+
+  it("hands the keyboard to the table when a failed page's retry goes away", async () => {
+    let failing = true;
+    const items = Array.from({ length: 50 }, () => thread());
+    renderApp(
+      THREADS,
+      routes((request) => {
+        if (!(request.body as ThreadQuery).cursor) {
+          return page(items, "1");
+        }
+        return failing ? new ApiFailure(500, "internal", "page failed") : page([thread()]);
+      }),
+    );
+    await table();
+    await scrollToEnd();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    failing = false;
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(document.querySelector("main output")?.textContent).toBe("51 loaded"),
+    );
+    expect(document.activeElement).toBe(await table());
   });
 
   it("Refresh goes back to one fresh page, and moves the focus to the table", async () => {
