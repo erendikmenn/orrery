@@ -771,6 +771,23 @@ describe("deleting a key", () => {
     await waitFor(() => expect(api.requestsTo("GET /feedback-configs")).toHaveLength(2));
   });
 
+  it("drops an old refusal when the dialog is opened again", async () => {
+    renderApp(
+      PAGE,
+      withKeys([config()], {
+        "DELETE /feedback-configs/{feedback_key}": () =>
+          new ApiFailure(409, "conflict", "an annotation queue's rubric uses the feedback config"),
+      }),
+    );
+    const dialog = await askDelete();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete key" }));
+    await within(dialog).findByText(/A review queue's rubric uses this key/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const again = await askDelete();
+    expect(within(again).queryByText(/A review queue's rubric uses this key/)).toBeNull();
+  });
+
   it("keeps a failure of the server apart from the 409", async () => {
     renderApp(
       PAGE,

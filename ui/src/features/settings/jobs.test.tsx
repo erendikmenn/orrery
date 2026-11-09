@@ -1122,6 +1122,71 @@ describe("the page of one job", () => {
       expect(screen.queryByText("51 jobs")).toBeNull();
     });
 
+    it("drops an old refusal when the dialog is opened again", async () => {
+      renderApp(
+        JOB_PAGE,
+        withJob(job({ status: "failed" }), {
+          "POST /jobs/{job_id}/retry": () => new ApiFailure(409, "conflict", "not retryable"),
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Retry job" }));
+      const dialog = await screen.findByRole("dialog", { name: "Retry this job?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Retry job" }));
+      await within(dialog).findByText("That conflicts with the current state");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(await screen.findByRole("button", { name: "Retry job" }));
+      const again = await screen.findByRole("dialog", { name: "Retry this job?" });
+      expect(within(again).queryByText("That conflicts with the current state")).toBeNull();
+    });
+
+    it("keeps the dialog open until the job has been read again", async () => {
+      let answer = (_value: Job) => {};
+      const slow = new Promise<Job>((resolve) => {
+        answer = resolve;
+      });
+      let reads = 0;
+      renderApp(
+        JOB_PAGE,
+        routes({
+          "GET /jobs/{job_id}": () => {
+            reads += 1;
+            return reads === 1 ? job({ status: "failed" }) : slow;
+          },
+          "POST /jobs/{job_id}/retry": () => job({ status: "queued" }),
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Retry job" }));
+      const dialog = await screen.findByRole("dialog", { name: "Retry this job?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Retry job" }));
+      await waitFor(() => expect(reads).toBe(2));
+      expect(screen.getByRole("dialog", { name: "Retry this job?" })).toBeDefined();
+      await act(async () => answer(job({ status: "queued" })));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("leaves a question about one job behind on another", async () => {
+      const OTHER = "00000000-0000-4000-8000-000000000a22";
+      const { router } = renderApp(
+        JOB_PAGE,
+        routes({
+          "GET /jobs/{job_id}": (request) =>
+            job({ id: request.path.split("/").at(-1), status: "failed" }),
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Retry job" }));
+      await screen.findByRole("dialog", { name: "Retry this job?" });
+      await act(() =>
+        router.navigate({
+          to: "/w/$workspaceId/settings/jobs/$jobId",
+          params: { workspaceId: WORKSPACE_ID, jobId: OTHER },
+          search: {},
+        }),
+      );
+      await screen.findByText(OTHER);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     it("is not sent twice by a double press", async () => {
       let release = () => {};
       const gate = new Promise<void>((resolve) => {
