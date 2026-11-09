@@ -562,7 +562,7 @@ Errors only, a server-side sort both ways, the second page on scroll and Refresh
 runs view, a filter the server refuses, the theme choice across a reload with the fonts
 loaded from this origin, phone width with Menu and no sideways scroll, the Projects
 screen by keyboard alone at 360 px in both themes (create, a taken name, rename and
-delete, with the focus ring read from the page), sign-in with a good and a bad key, and a key refused later. It also reads the headers, the caching
+delete, with the focus ring read from the page), Threads by keyboard alone at 360 px in both themes on real threads (a free-text id with a slash and a space through the route and the API, turns in start order, a failed turn, an open turn that reads running, feedback added by keyboard), sign-in with a good and a bad key, and a key refused later. It also reads the headers, the caching
 and the font and licence files from the binary. Every page fails on a request to
 another origin, a content security policy report or a script error. Screenshots of
 both themes land in `ORRERY_UI_E2E_SHOTS`. It is not in CI yet, since it needs a

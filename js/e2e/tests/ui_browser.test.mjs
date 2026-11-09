@@ -1066,3 +1066,187 @@ test("a key refused later returns to sign-in, and back to the same page", { skip
   assert.equal(new URL(page.url()).pathname, before);
   await closePage(page);
 });
+
+async function sendTurn(client, project, threadId, turn) {
+  const startedAt = Date.now() - turn.agoMs;
+  const run = new RunTree({
+    name: turn.name,
+    run_type: "chain",
+    project_name: project,
+    client,
+    tracingEnabled: true,
+    inputs: { question: turn.input },
+    start_time: startedAt,
+    extra: { metadata: { thread_id: threadId } },
+  });
+  await run.postRun();
+  if (!turn.open) {
+    await run.end({ answer: turn.output }, turn.error, startedAt + 200);
+    await run.patchRun();
+  }
+}
+
+test("Threads by keyboard alone at 360 px, in paper and night", { skip }, async () => {
+  const threadsProject = `ui-threads-${suffix}`;
+  const failedThread = `thr/${suffix} one`;
+  const openThread = `thr-open-${suffix}`;
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const client = new Client({ apiUrl: `${endpoint}/langsmith`, apiKey: undefined });
+  await sendTurn(client, threadsProject, failedThread, {
+    name: "turn-one",
+    input: "first question",
+    output: "first answer",
+    agoMs: 20_000,
+  });
+  await sendTurn(client, threadsProject, failedThread, {
+    name: "turn-two",
+    input: "second question",
+    output: null,
+    error: "the tool failed",
+    agoMs: 10_000,
+  });
+  await sendTurn(client, threadsProject, openThread, {
+    name: "turn-open",
+    input: "still thinking",
+    open: true,
+    agoMs: 5000,
+  });
+  await client.awaitPendingTraceBatches();
+  const project = await until(
+    () => projectByName(endpoint, first.id, threadsProject),
+    "the threads project is created",
+  );
+  const list = `${endpoint}/w/${first.id}/p/${project.id}/threads`;
+  await until(async () => {
+    const to = new Date(Date.now() + 60_000).toISOString();
+    const from = new Date(Date.now() - 3_600_000).toISOString();
+    const body = { time_range: { from, to } };
+    const threads = await api(endpoint, `/projects/${project.id}/threads/query`, {
+      workspaceId: first.id,
+      body,
+    });
+    const failed = threads.items.find((item) => item.thread_id === failedThread);
+    return threads.items.length === 2 && failed?.turn_count === 2 && failed?.error_count === 1;
+  }, "the threads can be read");
+
+  const focusRing = (page) =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const rowRing = (page) =>
+    page.evaluate(() => {
+      const row = document.activeElement.closest('[role="row"]');
+      const style = getComputedStyle(row);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+  const focusedText = (page) => page.evaluate(() => document.activeElement?.textContent ?? "");
+  const focusedHref = (page) =>
+    page.evaluate(() => document.activeElement?.getAttribute?.("href") ?? "");
+  const pressTabUntil = async (page, check, what) => {
+    for (let presses = 0; presses < 80; presses += 1) {
+      if (await check()) {
+        return;
+      }
+      await page.keyboard.press("Tab");
+    }
+    assert.fail(`Tab did not reach ${what}`);
+  };
+
+  let added = 0;
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    await page.goto(list);
+    const table = page.getByRole("table", { name: "Threads" });
+    await table.getByRole("link").first().waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    await assertNoSidewaysScroll(page);
+    assert.equal(await table.getByRole("link").count(), 2);
+    await shot(page, `threads-list-phone-${theme}`);
+
+    // Tab reaches a thread's row link, with the ring on its row, and Enter opens it.
+    const encoded = encodeURIComponent(failedThread);
+    await pressTabUntil(
+      page,
+      async () => (await focusedHref(page)).endsWith(encoded),
+      "the thread's row",
+    );
+    assert.equal(await rowRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { level: 1, name: failedThread }).waitFor();
+    assert.ok(page.url().endsWith(encoded), page.url());
+
+    // The summary, the turns in start order, and the failure in the header.
+    await page.getByText("1 turn failed").waitFor();
+    await page.getByRole("heading", { name: "Turn 1" }).waitFor();
+    await page.getByRole("heading", { name: "Turn 2" }).waitFor();
+    const turnNames = await page
+      .getByRole("list", { name: "Turns" })
+      .getByRole("listitem")
+      .allTextContents();
+    assert.match(turnNames[0], /turn-one/);
+    assert.match(turnNames[1], /turn-two/);
+    assert.match(turnNames[1], /error/);
+    await assertNoSidewaysScroll(page);
+
+    // Add feedback by keyboard alone, and the keyboard returns to the button.
+    await page.keyboard.press("Tab");
+    await pressTabUntil(
+      page,
+      async () => (await focusedText(page)).trim() === "Add feedback",
+      "Add feedback",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    await page.keyboard.press("Enter");
+    await until(
+      async () => (await page.evaluate(() => document.activeElement?.tagName)) === "INPUT",
+      "the form takes the keyboard",
+    );
+    await page.keyboard.type(`helpful-${theme}`);
+    await page.keyboard.press("Enter");
+    added += 1;
+    const feedback = page.getByRole("region", { name: "Feedback" });
+    // It reads twice: as an entry, and in the summary above, which the add re-reads.
+    await feedback.getByText(`helpful-${theme}`).nth(1).waitFor();
+    assert.match(
+      await feedback.getByRole("list").first().textContent(),
+      new RegExp(`helpful-${theme}.*\\(1\\)`),
+    );
+    await until(
+      async () => (await focusedText(page)).trim() === "Add feedback",
+      "the keyboard returns to Add feedback",
+    );
+    assert.equal(await focusRing(page), "solid 2px");
+    assert.equal(await feedback.getByRole("list").nth(1).getByRole("listitem").count(), added);
+    await assertNoSidewaysScroll(page);
+    await shot(page, `thread-phone-${theme}`);
+
+    // The review queue action opens by keyboard and says there is nothing to pick from.
+    await pressTabUntil(
+      page,
+      async () => (await focusedText(page)).trim() === "Add to review queue",
+      "Add to review queue",
+    );
+    await page.keyboard.press("Enter");
+    await page.getByText("This workspace has no review queues yet.").waitFor();
+    await closePage(page);
+
+    // An open turn reads running, and nothing is called finished.
+    const open = await openPage(endpoint, { viewport: { width: 360, height: 740 }, colorScheme });
+    await open.goto(`${list}/${encodeURIComponent(openThread)}`);
+    await open.getByRole("heading", { name: "Turn 1" }).waitFor();
+    const turn = await open
+      .getByRole("list", { name: "Turns" })
+      .getByRole("listitem")
+      .first()
+      .textContent();
+    assert.match(turn, /running/);
+    assert.match(turn, /No output yet/);
+    assert.doesNotMatch(await open.locator("main").textContent(), /finished|completed/i);
+    await assertNoSidewaysScroll(open);
+    await closePage(open);
+  }
+});
