@@ -19,6 +19,7 @@ screen is still to come exists, and says so.
 | Evaluators ([section 7.10](#710-evaluators)): the list, the judge and code form, saving as a revision, reading earlier revisions, the rules of an evaluator, delete, and the test action | Built |
 | Rules ([section 7.11](#711-rules)): the list, the form with the Traces filter fields, a rule's page with its statistics, backfill, edit and delete | Built |
 | Experiments ([section 7.12](#712-experiments)): the list with its dataset filter, the form that starts one on orrery's runner, an experiment's page with its progress, per-example results, cancel, retry and delete | Built |
+| Comparison ([section 7.13](#713-comparison)): the band of aggregates, one row per example with outputs and scores against the baseline, picking and removing experiments | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -1127,21 +1128,36 @@ output, and per experiment its output and scores. The first id is the baseline, 
 score worse than the baseline reads in accent, since that is what the reader came to
 find. Each result links to its trace.
 
+The score columns are the three keys with the most entries, unless `keys` names others.
+Turning a key off narrows `feedback_keys`, and the known keys are those of the compared
+experiments' aggregates and `evaluator_keys`. A score compares as its first repetition's
+newest entry, the value its cell shows, against the baseline's first repetition's, and a
+boolean counts as 1 or 0. A score is worse by `is_lower_score_better`, and until the
+feedback configs have answered nothing reads as worse, since the direction is not known.
+It says the word beside the number, not only in colour. A key in the `keys` list is
+percent-encoded, so one with a comma survives the URL. A link naming more than ten
+experiments is refused before any read, and offers to keep the first ten. Experiments
+come from an experiment's Compare link, then Add an experiment, which lists its dataset's
+experiments. The first id stays the baseline: there is no control to change it.
+
 **States.**
 
 - Empty: one to ten experiments must be picked. An experiment without a run for an
   example has an empty list and reads "no run".
 - Loading: standard.
-- Error: a 400 means different datasets. A 404 means an id is gone: offer to drop it.
+- Error: a 400 means different datasets, and each id can be removed. A 404 means an id is
+  gone: the answer does not say which, so the page reads each with `getExperiment` and
+  offers to drop the ones that are gone.
 - Running spans: a `pending` result reads running. While an experiment runs, the band
   polls `getExperiment` as in 7.12, and the rows have a Refresh button, so a row does
   not change under the reader.
 - Large data:
   - Rows are virtualized, and pages may be short, since one stops before 2,000 runs.
   - A cell may hold up to 100 repetitions: show the first, and a count that expands.
-  - `truncated` entries load through `getFeedback`.
+  - `truncated` entries load through `getFeedback`, on request, from a run's details.
   - `feedback_truncated` is stated on the page.
-  - A null `inputs_preview` means the input is offloaded or the example is gone.
+  - A null `inputs_preview` means the input is offloaded or the example is gone: Load reads
+    the example at the compared version with `getExample`, and a 404 says it is not there.
   - Phone width scrolls the table inside its wrapper.
 
 **Unmerged API.** None.
