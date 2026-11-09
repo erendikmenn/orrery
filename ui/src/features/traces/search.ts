@@ -108,7 +108,9 @@ function comparison(
   return value === undefined ? [] : [{ op, field, value }];
 }
 
-const seconds = (value: number | undefined) => (value === undefined ? undefined : value * 1000);
+/** To milliseconds. A latency in seconds such as 0.07 must not come back as 70.00000000000001. */
+const seconds = (value: number | undefined) =>
+  value === undefined ? undefined : Number((value * 1000).toFixed(3));
 
 /** The contract's filter tree for what the page asks for, or null for nothing. */
 export function buildFilter(search: TracesSearch): RunFilter | null {
