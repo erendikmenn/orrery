@@ -1820,3 +1820,289 @@ test(
     await assert.rejects(closePage(thrown), /page error: deliberate error in a test/);
   },
 );
+
+/** The trace the walk reads: open, with a step that failed inside a step still running. */
+async function sendNestedTrace(client, project) {
+  const startedAt = Date.now() - 30_000;
+  const step = async (parent, name, runType, offsetMs, inputs) => {
+    const run = parent.createChild({
+      name,
+      run_type: runType,
+      inputs,
+      start_time: startedAt + offsetMs,
+    });
+    await run.postRun();
+    return run;
+  };
+  const finish = async (run, offsetMs, outputs, error) => {
+    await run.end(outputs, error, startedAt + offsetMs);
+    await run.patchRun();
+  };
+  const root = new RunTree({
+    name: "agent-run",
+    run_type: "chain",
+    project_name: project,
+    client,
+    tracingEnabled: true,
+    inputs: { question: "plan the walk" },
+    start_time: startedAt,
+  });
+  await root.postRun();
+  const plan = await step(root, "plan", "llm", 100, { prompt: "two steps please" });
+  await finish(plan, 400, {
+    answer: "fetch, then parse",
+    usage_metadata: { input_tokens: 21, output_tokens: 7, total_tokens: 28 },
+  });
+  const tools = await step(root, "tool-loop", "chain", 500, { tools: ["fetch", "parse"] });
+  const fetched = await step(tools, "fetch-doc", "tool", 600, { url: "doc-1" });
+  await finish(fetched, 900, { bytes: 2048 });
+  const parsed = await step(tools, "parse-doc", "tool", 1000, { page: 3 });
+  await finish(parsed, 1500, undefined, "the parser gave up on page 3");
+  return { traceId: root.trace_id, runId: plan.id };
+}
+
+test(
+  "every screen from a real trace, in paper and night, wide and at 360 px",
+  { skip },
+  async () => {
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const project = `ui-walk-${suffix}`;
+    const threadId = `walk-thread-${suffix}`;
+    const client = new Client({ apiUrl: `${endpoint}/langsmith`, apiKey: undefined });
+    const { traceId, runId } = await sendNestedTrace(client, project);
+    await sendTurn(client, project, threadId, {
+      name: "turn-first",
+      input: "where do we start",
+      output: "at the list",
+      agoMs: 20_000,
+    });
+    await sendTurn(client, project, threadId, {
+      name: "turn-second",
+      input: "and then",
+      output: "the tree",
+      agoMs: 10_000,
+    });
+    await client.awaitPendingTraceBatches();
+
+    const projectRow = await until(
+      () => projectByName(endpoint, first.id, project),
+      "the walk's project is created",
+    );
+    const traceRead = `/traces/${traceId}`;
+    await until(async () => {
+      const tree = await api(endpoint, traceRead, { workspaceId: first.id });
+      const failed = tree.runs.find((run) => run.name === "parse-doc");
+      return tree.runs.length === 5 && failed?.status === "error";
+    }, "the nested trace can be read");
+    // After the run is stored: an entry filed before it has no trace to be listed under.
+    await client.createFeedback(runId, "sdk-verdict", { score: 1, comment: "sent by the SDK" });
+    await until(async () => {
+      const page = await api(endpoint, `/feedback?project_id=${projectRow.id}&limit=10`, {
+        workspaceId: first.id,
+      });
+      return page.items.some((item) => item.key === "sdk-verdict");
+    }, "the SDK's feedback can be read");
+
+    const projectUrl = `${endpoint}/w/${first.id}/p/${projectRow.id}`;
+    const pictured = async (page, screen, tag, wide) => {
+      if (!wide) {
+        await assertNoSidewaysScroll(page);
+      }
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, `${screen}-${tag}`);
+    };
+
+    for (const [theme, colorScheme] of [
+      ["paper", "light"],
+      ["night", "dark"],
+    ]) {
+      for (const [width, viewport] of [
+        ["wide", { width: 1360, height: 860 }],
+        ["phone", { width: 360, height: 740 }],
+      ]) {
+        const wide = width === "wide";
+        const tag = `${theme}-${width}`;
+        const page = await openPage(endpoint, { viewport, colorScheme });
+        const nav = async (name) => {
+          if (!wide) {
+            await page.getByRole("button", { name: "Menu" }).click();
+          }
+          await page.getByRole("link", { name, exact: true }).click();
+        };
+
+        // The list, with the open trace reading running, and the trace opened from it.
+        await page.goto(`${projectUrl}/traces`);
+        await traces(page).waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+        const listed = await rowNamed(page, "agent-run").getByRole("cell").allTextContents();
+        assert.equal(listed[0], "agent-run");
+        assert.equal(listed[1], "running");
+        await pictured(page, "traces", tag, wide);
+        await openTraceRow(page, "agent-run");
+        assert.match(await page.locator("main header").textContent(), /1 step failed/);
+
+        // The tree: depth from the parents, a word for what is running and what failed.
+        const levels = {};
+        for (const name of ["agent-run", "plan", "tool-loop", "fetch-doc", "parse-doc"]) {
+          levels[name] = await stepNamed(page, name).getAttribute("aria-level");
+        }
+        assert.deepEqual(levels, {
+          "agent-run": "1",
+          plan: "2",
+          "tool-loop": "2",
+          "fetch-doc": "3",
+          "parse-doc": "3",
+        });
+        assert.match(await stepNamed(page, "tool-loop").textContent(), /running/);
+        assert.match(await stepNamed(page, "agent-run").textContent(), /running/);
+        assert.match(await stepNamed(page, "parse-doc").textContent(), /error/);
+        assert.doesNotMatch(await stepNamed(page, "plan").textContent(), /error|running/);
+
+        // A failed step is where the trace opens, and it says what failed.
+        const panel = detailPanel(page);
+        await panel.getByRole("heading", { level: 2, name: "parse-doc" }).waitFor();
+        await panel.getByText("the parser gave up on page 3").waitFor();
+        await panel.getByRole("group", { name: "Input" }).filter({ hasText: "page" }).waitFor();
+        await pictured(page, "trace-failed-step", tag, wide);
+
+        // The waterfall: bars in the order things started, the failed one in accent, and a
+        // running one reaching the last read.
+        const bars = await stepsGrid(page).evaluate((grid) =>
+          [...grid.querySelectorAll("[data-step]")].map((row) => {
+            const bar = row.querySelector("[aria-hidden] > span:only-child");
+            const within = bar.parentElement.getBoundingClientRect();
+            const box = bar.getBoundingClientRect();
+            return {
+              name: row.querySelector("a").textContent,
+              left: (box.left - within.left) / within.width,
+              right: (box.right - within.left) / within.width,
+              colour: getComputedStyle(bar).backgroundColor,
+            };
+          }),
+        );
+        assert.deepEqual(
+          bars.map((bar) => bar.name),
+          ["agent-run", "plan", "tool-loop", "fetch-doc", "parse-doc"],
+        );
+        assert.ok(bars[0].left < 0.01, `the root starts the axis: ${bars[0].left}`);
+        for (let index = 1; index < bars.length; index += 1) {
+          assert.ok(bars[index].left >= bars[index - 1].left, `${bars[index].name} starts later`);
+        }
+        for (const running of [bars[0], bars[2]]) {
+          assert.ok(running.right > 0.98, `${running.name} runs on: ${running.right}`);
+        }
+        // The two values of `accent` in docs/ui.md section 2.2.
+        const accent = theme === "paper" ? "rgb(189, 59, 24)" : "rgb(242, 135, 95)";
+        const accented = bars.filter((bar) => bar.colour === accent).map((bar) => bar.name);
+        assert.deepEqual(accented, ["parse-doc"]);
+        assert.equal(
+          (await stepsGrid(page).getByRole("columnheader").nth(1).locator("span").count()) === 5,
+          true,
+          "the axis has five ticks",
+        );
+
+        // A click on a bar moves the step, and the keyboard moves through the rows.
+        const planBar = stepNamed(page, "plan").getByRole("gridcell").nth(1);
+        await planBar.click();
+        await panel.getByRole("heading", { level: 2, name: "plan" }).waitFor();
+        await until(async () => /[?&]step=/.test(page.url()), "the URL names the step");
+        await panel
+          .getByRole("group", { name: "Output" })
+          .filter({ hasText: "fetch, then parse" })
+          .waitFor();
+        await stepNamed(page, "plan").focus();
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("Enter");
+        await panel.getByRole("heading", { level: 2, name: "fetch-doc" }).waitFor();
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Enter");
+        await panel.getByRole("heading", { level: 2, name: "tool-loop" }).waitFor();
+        await panel.getByText("No output yet").waitFor();
+        await panel.getByText(/Last event/).waitFor();
+        await pictured(page, "trace-running-step", tag, wide);
+
+        // Add and edit feedback on a step, against the real API.
+        await stepNamed(page, "plan").getByRole("gridcell").nth(1).click();
+        await panel.getByRole("heading", { level: 2, name: "plan" }).waitFor();
+        await panel.getByText("sent by the SDK").waitFor();
+        const key = `walk-${tag}`;
+        await panel.getByRole("button", { name: "Add feedback" }).click();
+        await panel.getByLabel(/^Key/).fill(key);
+        await panel.getByLabel("Value").fill("clear enough");
+        await panel.getByLabel("Comment").fill("first reading");
+        await panel.getByLabel("Comment").press("Enter");
+        const entry = panel.getByRole("listitem").filter({ hasText: key });
+        await entry.waitFor();
+        await entry.getByText("first reading").waitFor();
+        await panel.getByRole("button", { name: "Add feedback" }).waitFor();
+        await entry.getByRole("button", { name: "Edit" }).click();
+        await panel.getByLabel("Comment").fill("second reading");
+        await pictured(page, "trace-step-edit", tag, wide);
+        await panel.getByLabel("Comment").press("Enter");
+        await entry.getByText("second reading").waitFor();
+        await until(async () => {
+          const read = await api(endpoint, `/feedback?project_id=${projectRow.id}&limit=100`, {
+            workspaceId: first.id,
+          });
+          const stored = read.items.find((item) => item.key === key);
+          return stored?.comment === "second reading" && stored?.value === "clear enough";
+        }, "the edited comment is stored");
+        await pictured(page, "trace-step-feedback", tag, wide);
+
+        // Thread, Stats and Feedback, reached the way a reader reaches them.
+        await page.getByRole("link", { name: "All traces" }).click();
+        await traces(page).waitFor();
+        await nav("Threads");
+        const threads = page.getByRole("table", { name: "Threads" });
+        await threads.getByRole("link", { name: threadId }).waitFor();
+        await pictured(page, "threads", tag, wide);
+        await threads.getByRole("link", { name: threadId }).click();
+        await page.getByRole("heading", { level: 1, name: threadId }).waitFor();
+        await page.getByRole("heading", { name: "Turn 2" }).waitFor();
+        await pictured(page, "thread", tag, wide);
+
+        await nav("Stats");
+        await page.getByRole("heading", { level: 1, name: "Stats" }).waitFor();
+        await page.getByText("Runs", { exact: true }).waitFor();
+        assert.equal(await page.locator("figure").count(), 6);
+        await pictured(page, "stats", tag, wide);
+
+        await nav("Feedback");
+        const feedbackTable = page.getByRole("table", { name: "Feedback" });
+        await feedbackTable.getByRole("row").filter({ hasText: "sdk-verdict" }).waitFor();
+        await feedbackTable.getByRole("row").filter({ hasText: key }).waitFor();
+        await pictured(page, "feedback", tag, wide);
+
+        // A new project, and the traces page of a project with none.
+        await page.goto(`${endpoint}/w/${first.id}/projects`);
+        const projects = page.getByRole("table", { name: "Projects" });
+        await projects.getByRole("link", { name: project }).waitFor();
+        await pictured(page, "projects", tag, wide);
+        const created = `made-${tag}-${suffix}`;
+        await page.getByRole("button", { name: "New project" }).click();
+        await page.locator('input[name="name"]').fill(created);
+        await pictured(page, "projects-new", tag, wide);
+        await page.getByRole("button", { name: "Create project" }).click();
+        await projects.getByRole("link", { name: created, exact: true }).click();
+        await page.getByText("No traces yet").waitFor();
+        await pictured(page, "traces-empty", tag, wide);
+
+        await nav("Settings");
+        await page.getByRole("button", { name: "Paper", exact: true }).waitFor();
+        await pictured(page, "settings", tag, wide);
+
+        await page.goto(`${endpoint}/w/${first.id}/traces/${randomUUID()}`);
+        await page.getByText("Not found in this workspace").waitFor();
+        await pictured(page, "trace-not-found", tag, wide);
+        await closePage(page);
+
+        const signIn = await openPage(authEndpoint, { viewport, colorScheme });
+        await signIn.goto(`${authEndpoint}/`);
+        await signIn.getByRole("heading", { name: "Sign in" }).waitFor();
+        await pictured(signIn, "sign-in", tag, wide);
+        await closePage(signIn);
+      }
+    }
+  },
+);
