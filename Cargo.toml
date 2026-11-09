@@ -146,3 +146,7 @@ todo = "warn"
 unimplemented = "warn"
 unreachable = "warn"
 unwrap_used = "warn"
+
+# orrery never builds SQLite: see vendor/sqlx-sqlite-absent/README.md.
+[patch.crates-io]
+sqlx-sqlite = { path = "vendor/sqlx-sqlite-absent" }
