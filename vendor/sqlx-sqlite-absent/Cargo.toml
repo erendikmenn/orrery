@@ -1,0 +1,34 @@
+# Replaces sqlx-sqlite so that libsqlite3-sys never enters Cargo.lock. See README.md.
+[package]
+name = "sqlx-sqlite"
+version = "0.9.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+"_unstable-all-sqlite-features" = []
+"_unstable-all-types" = []
+"_unstable-docs" = []
+"any" = []
+"bigdecimal" = []
+"bundled" = []
+"chrono" = []
+"deserialize" = []
+"json" = []
+"load-extension" = []
+"migrate" = []
+"offline" = []
+"preupdate-hook" = []
+"regexp" = []
+"rust_decimal" = []
+"sqlx-toml" = []
+"time" = []
+"unbundled" = []
+"unlock-notify" = []
+"uuid" = []
