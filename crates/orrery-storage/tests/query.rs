@@ -588,6 +588,35 @@ async fn every_sort_pages_through_every_run_once() {
 
 #[tokio::test]
 #[ignore = "needs containers: just test-integration"]
+async fn a_page_that_ends_the_runs_has_no_cursor() {
+    let fixture = Fixture::new().await;
+    let mut query = Fixture::query();
+    query.limit = u32::try_from(fixture.runs.len()).unwrap();
+    let last = fixture
+        .db
+        .storage
+        .query_runs(&fixture.scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(last.items.len(), fixture.runs.len());
+    assert_eq!(
+        last.next_cursor, None,
+        "nothing follows a page that is full"
+    );
+    query.limit -= 1;
+    let short = fixture
+        .db
+        .storage
+        .query_runs(&fixture.scope, &query)
+        .await
+        .unwrap();
+    assert_eq!(short.items.len(), fixture.runs.len() - 1);
+    assert!(short.next_cursor.is_some(), "one run is left");
+    fixture.db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs containers: just test-integration"]
 async fn changed_runs_follow_the_receive_watermark() {
     let db = TestDb::new().await;
     let scope = common::scope();

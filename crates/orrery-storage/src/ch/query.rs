@@ -493,4 +493,36 @@ mod tests {
             "2026-10-27 17:44:24.932410"
         );
     }
+
+    fn plain_query() -> RunQuery {
+        RunQuery::new(
+            vec![orrery_core::ids::ProjectId::from_uuid(Uuid::from_u128(1))],
+            orrery_core::query::TimeRange {
+                from: Timestamp::from_micros(0),
+                to: Timestamp::from_micros(10),
+            },
+        )
+    }
+
+    fn filtered(value: serde_json::Value) -> RunQuery {
+        let mut query = plain_query();
+        query.filter = Some(serde_json::from_value(value).unwrap());
+        query
+    }
+
+    #[test]
+    fn only_usage_comparisons_read_the_rollups() {
+        assert!(!needs_rollups(&plain_query()));
+        assert!(!needs_rollups(&filtered(
+            serde_json::json!({"op": "eq", "field": "name", "value": "x"})
+        )));
+        for field in [SortField::TotalTokens, SortField::TotalCost] {
+            let mut query = plain_query();
+            query.sort.field = field;
+            assert!(needs_rollups(&query), "{field:?}");
+        }
+        assert!(needs_rollups(&filtered(serde_json::json!({
+            "op": "not", "filter": {"op": "gt", "field": "total_tokens", "value": 1}
+        }))));
+    }
 }

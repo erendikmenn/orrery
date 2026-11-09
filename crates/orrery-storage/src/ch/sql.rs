@@ -439,4 +439,21 @@ mod tests {
             serde_json::from_value(json!({"op": "search", "query": "x"})).unwrap();
         assert!(compile_filter(&mut Params::default(), &filter, None).is_err());
     }
+
+    #[test]
+    fn time_lists_bind_their_microseconds() {
+        let time = "2026-10-27T00:00:00Z";
+        let (sql, values) = compile(json!({"op": "in", "field": "end_time", "values": [time]}));
+        assert_eq!(
+            sql,
+            "ifNull(has({p0:Array(Int64)}, toUnixTimestamp64Micro(end_time)), 0)"
+        );
+        assert_eq!(
+            values,
+            [(
+                "p0".to_owned(),
+                Value::IntList(vec![Timestamp::parse(time).unwrap().as_micros()])
+            )]
+        );
+    }
 }
