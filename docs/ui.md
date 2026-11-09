@@ -18,6 +18,7 @@ screen is still to come exists, and says so.
 | Projects ([section 7.2](#72-projects)): the list, search, create, edit and delete | Built |
 | Trace detail ([section 7.4](#74-trace-detail)): tree and waterfall, step detail, feedback, the actions, running spans and the Web Worker, with the JSON viewer of [section 4.7](#47-payloads-numbers-and-text) | Built |
 | Threads ([section 7.5](#75-threads)): the list with search and range, and a thread's page with its summary, turns, feedback and review-queue action | Built |
+| Stats ([section 7.6](#76-stats)): the totals, the charts on one time axis with the reader of one interval, and the feedback tables | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -850,9 +851,15 @@ Then charts sharing one time axis: runs and errors, error rate, latency p50 and 
 first token p50, tokens, cost. Marks use `bar` and `ink`, and only errors use accent.
 Then a feedback table per key from `feedback_stats` and `project_feedback_stats`.
 
-The interval defaults to the smallest that gives about 120 buckets. The server
-refuses more than 2,000 buckets, so the selector hides intervals that would exceed
-that for the chosen range.
+The interval defaults to the one whose bucket count is closest to 120, by ratio; a tie
+goes to the shorter one. The server refuses more than 2,000 buckets, so the selector
+hides intervals that would exceed that for the chosen range, counting a range that
+does not start on a bucket boundary as one bucket more than it spans. A custom range
+that even 1 d cannot fit reads nothing and says it is too long to chart.
+
+A reader runs across all charts: pointing at one, or focusing it and using the arrow
+keys, shows the figures of that interval in words, since `bar` alone cannot carry a
+value. Each chart states the top of its scale, and its baseline is 0.
 
 **States.**
 

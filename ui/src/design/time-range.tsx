@@ -49,7 +49,8 @@ function toLocalInput(timestamp: string): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-const FIELD = "h-11 rounded-md border border-muted bg-panel px-2 text-body text-ink";
+/** A select or input in a screen's toolbar: a control beside the range. */
+export const TOOLBAR_FIELD = "h-11 rounded-md border border-muted bg-panel px-2 text-body text-ink";
 
 function CustomRange({
   value,
@@ -89,7 +90,7 @@ function CustomRange({
           name="from"
           required
           defaultValue={toLocalInput(shown.from)}
-          className={FIELD}
+          className={TOOLBAR_FIELD}
           {...invalid}
         />
       </label>
@@ -100,7 +101,7 @@ function CustomRange({
           name="to"
           required
           defaultValue={toLocalInput(shown.to)}
-          className={FIELD}
+          className={TOOLBAR_FIELD}
           {...invalid}
         />
       </label>
@@ -149,7 +150,7 @@ export function TimeRange({
               onChange({ range });
             }
           }}
-          className={FIELD}
+          className={TOOLBAR_FIELD}
         >
           {CHOICES.map((choice) => (
             <option key={choice} value={choice}>

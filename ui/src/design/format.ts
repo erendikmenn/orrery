@@ -34,6 +34,17 @@ export function formatCost(usd: number | null | undefined): string {
   return `$${usd.toFixed(4)}`;
 }
 
+/** `4.2%`, from a fraction. A positive rate that would round to zero says so. */
+export function formatRate(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined) {
+    return MISSING;
+  }
+  if (rate > 0 && rate < 0.0005) {
+    return "<0.1%";
+  }
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
 const KB = 1024;
 const MB = KB * 1024;
 const GB = MB * 1024;

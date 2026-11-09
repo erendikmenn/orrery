@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { formatBytes, formatCost, formatDuration, formatRelative, formatTokens } from "./format.ts";
+import {
+  formatBytes,
+  formatCost,
+  formatDuration,
+  formatRate,
+  formatRelative,
+  formatTokens,
+} from "./format.ts";
 
 describe("formatDuration", () => {
   it("shows seconds with two decimals", () => {
@@ -44,6 +51,22 @@ describe("formatCost", () => {
 
   it("does not round a real cost down to zero", () => {
     expect(formatCost(0.00001)).toBe("<$0.0001");
+  });
+});
+
+describe("formatRate", () => {
+  it("shows a fraction as a percentage with one decimal", () => {
+    expect(formatRate(0.042)).toBe("4.2%");
+    expect(formatRate(1)).toBe("100.0%");
+  });
+
+  it("keeps null apart from zero", () => {
+    expect(formatRate(null)).toBe("-");
+    expect(formatRate(0)).toBe("0.0%");
+  });
+
+  it("does not round a real rate down to zero", () => {
+    expect(formatRate(0.0001)).toBe("<0.1%");
   });
 });
 
