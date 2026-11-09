@@ -330,6 +330,24 @@ describe("sorting", () => {
     expect(head.querySelector("span[title]")?.className).toContain("truncate");
   });
 
+  it("cuts a long sortable head to its column and names it in full on hover", () => {
+    const long = "support_agent_gpt_4o_mini_temperature_0_7_nightly";
+    const onSort = vi.fn<(field: string) => void>();
+    renderTable(items(1), {
+      onSort,
+      sort: { field: "name", direction: "asc" },
+      columns: [{ id: "name", header: long, sortField: "name", cell: (item) => item.name }],
+    });
+
+    const button = screen.getByRole("button", { name: long });
+
+    expect(button.title).toBe(long);
+    expect((button.firstElementChild as HTMLElement).className).toContain("truncate");
+    // The arrow is what a sorted head adds, so it is not the part that gets cut.
+    expect((button.lastElementChild as HTMLElement).className).toContain("shrink-0");
+    expect(button.className).not.toContain("wrap");
+  });
+
   it("offers no control on a column the server cannot sort", () => {
     renderTable(items(1), { onSort: () => {} });
 

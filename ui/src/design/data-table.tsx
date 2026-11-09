@@ -84,12 +84,16 @@ function HeaderCell<Row>({
       {sortField !== undefined && onSort ? (
         <button
           type="button"
+          title={header}
           onClick={() => onSort(sortField)}
-          className={`min-h-11 w-full rounded-md hover:text-ink ${alignment} ${sorted ? "text-ink" : ""}`}
+          className={`flex min-h-11 w-full items-center rounded-md hover:text-ink ${align === "right" ? "justify-end" : ""} ${sorted ? "text-ink" : ""}`}
         >
-          {header}
+          {/* Cut like a head that cannot sort, or a long one prints over its neighbours. */}
+          <span className="truncate">{header}</span>
           {sorted ? (
-            <span aria-hidden="true">{sort?.direction === "asc" ? " ↑" : " ↓"}</span>
+            <span aria-hidden="true" className="shrink-0 whitespace-pre">
+              {sort?.direction === "asc" ? " ↑" : " ↓"}
+            </span>
           ) : null}
         </button>
       ) : (
