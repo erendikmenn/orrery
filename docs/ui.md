@@ -18,6 +18,7 @@ screen is still to come exists, and says so.
 | Datasets ([section 7.9](#79-datasets)): datasets, examples, versions, tags, import, the example editor | Built |
 | Evaluators ([section 7.10](#710-evaluators)): the list, the judge and code form, saving as a revision, reading earlier revisions, the rules of an evaluator, delete, and the test action | Built |
 | Rules ([section 7.11](#711-rules)): the list, the form with the Traces filter fields, a rule's page with its statistics, backfill, edit and delete | Built |
+| Experiments ([section 7.12](#712-experiments)): the list with its dataset filter, the form that starts one on orrery's runner, an experiment's page with its progress, per-example results, cancel, retry and delete | Built |
 | Serving the assets from the binary ([section 5](#5-serving-the-assets)) | Built |
 
 This document is what the UI is built from. It extends
@@ -1077,7 +1078,20 @@ carries outputs and feedback. Deleting an experiment is `deleteProject` on its i
 
 The form takes dataset, version or tag, splits, chat target, evaluators, repetitions
 and concurrency. Starting one spends money through the credential, and the button
-says so.
+says so, as does the dialog of Retry, which runs failed items again. `?dataset=` on the
+form chooses its dataset, as it filters the list. A name is optional, since the contract
+makes one up, and a repetition or concurrency left empty is refused rather than sent as
+the contract's default. Choosing a credential fills in its default model unless a model
+was typed.
+
+The feedback columns of the list and of the results are the three keys with the most
+entries among what is loaded. A deleted dataset reads `deleted`, since the list has no
+dataset names and one read per visible row asks for them. Results have one line per
+run, so repetitions are numbered rather than collapsed, and each line links to its
+trace. Polling covers the experiment, and the results only until they have a first row,
+so a row does not change under the reader; after that they have a Refresh button, as
+in 7.13. The list does not poll, because it is a heavy read. Jobs are a link to the
+filtered job list, as for a rule.
 
 **States.**
 
