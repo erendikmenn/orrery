@@ -1127,3 +1127,199 @@ test(
     }
   },
 );
+
+/** A select by its label alone: a select's label text also holds its options. */
+const picker = (form, label) =>
+  form.locator("label", { hasText: new RegExp(`^${label}`) }).locator("select");
+
+test(
+  "a rule is made through the form, refused where it is wrong, backfilled, edited and deleted",
+  { skip },
+  async () => {
+    const page = await openPage(endpoint);
+    const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+    const evaluator = await createCodeEvaluator(first, `rule_words_${suffix}`);
+    const name = `rule-${suffix}`;
+
+    // An evaluator's Create a rule opens the form with that evaluator chosen.
+    await page.goto(`${endpoint}/w/${first.id}/rules?create=true&evaluator=${evaluator.id}`);
+    const form = page.getByRole("form", { name: "Create rule" });
+    await picker(form, "Evaluator").waitFor();
+    assert.equal(await picker(form, "Evaluator").inputValue(), evaluator.id);
+    await form.getByText("root runs only").waitFor();
+    await form.getByLabel("Name", { exact: true }).fill(name);
+    await picker(form, "Project").selectOption({ label: mainProject });
+
+    // What the server refuses is marked where it was typed.
+    await form.getByLabel("Grace period (seconds)").fill("4000");
+    await form.getByRole("button", { name: "Create rule" }).click();
+    await form.getByText("must be 0 to 3600").waitFor();
+    assert.equal(
+      await form.getByLabel("Grace period (seconds)").getAttribute("aria-invalid"),
+      "true",
+    );
+    await form.getByLabel("Grace period (seconds)").fill("0");
+    await form.getByRole("button", { name: "Create rule" }).click();
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+
+    // The rule's page shows it keeps up, and offers its jobs.
+    const keepingUp = page.getByRole("region", { name: "Keeping up" });
+    await keepingUp.getByText("Watermark lag").waitFor();
+    const jobs = keepingUp.getByRole("link", { name: "See this rule's jobs" });
+    assert.match(await jobs.getAttribute("href"), /\/settings\/jobs\?rule_id=/);
+    await page.getByText("this rule evaluates root runs only").waitFor();
+
+    // A range ending in the future is refused on To; an open one starts.
+    const iso = (ms) => new Date(ms).toISOString().slice(0, 16);
+    const dayMs = 86_400_000;
+    await page.getByRole("button", { name: "Backfill" }).click();
+    const dialog = page.getByRole("dialog", { name: "Backfill" });
+    await dialog.getByText("At most 400 days").waitFor();
+    await dialog.getByLabel("From").fill(iso(Date.now() - dayMs));
+    await dialog.getByLabel("To").fill(iso(Date.now() + dayMs));
+    await dialog.getByRole("button", { name: "Start backfill" }).click();
+    await dialog.getByText("must not be in the future").waitFor();
+    assert.equal(await dialog.getByLabel("To").getAttribute("aria-invalid"), "true");
+    await dialog.getByLabel("To").fill("");
+    await dialog.getByRole("button", { name: /Start backfill|Try again/ }).click();
+    await page.getByText("Backfill started.").waitFor();
+    await until(
+      () => page.evaluate(() => !document.querySelector("dialog[open]")),
+      "the dialog closes",
+    );
+
+    // Its progress reaches the page as it polls, until the range is walked.
+    const progress = page.getByRole("region", { name: "Backfill" });
+    await progress.getByText("Runs scanned").waitFor();
+    await until(
+      async () => (await progress.getByText("done", { exact: true }).count()) === 1,
+      "the backfill finishes",
+      90_000,
+    );
+    assert.ok(
+      Number((await progress.getByText("Runs scanned").locator("..").textContent()).match(/\d+/)?.[0]) > 0,
+      "it scanned the project's runs",
+    );
+
+    // Editing writes the fields back; a filter set here is read back into them.
+    await page.getByRole("button", { name: "Edit" }).click();
+    const edit = page.getByRole("form", { name: "Save" });
+    await edit.getByLabel("Tag").fill("rule-tag");
+    await edit.getByLabel("Sampling rate").fill("0.5");
+    await edit.getByRole("button", { name: "Save" }).click();
+    await page.getByText("Saved.").waitFor();
+    await page.getByRole("region", { name: "Filter" }).getByText("rule-tag").waitFor();
+    await page.getByRole("button", { name: "Edit" }).click();
+    await page.getByRole("form", { name: "Save" }).getByLabel("Tag").waitFor();
+    assert.equal(
+      await page.getByRole("form", { name: "Save" }).getByLabel("Tag").inputValue(),
+      "rule-tag",
+    );
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    // The list reaches it; delete says what goes.
+    await page.getByRole("link", { name: "All rules" }).click();
+    await page.getByRole("table", { name: "Rules" }).waitFor();
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.getByRole("button", { name: "Delete" }).click();
+    const remove = page.getByRole("dialog", { name: "Delete rule" });
+    await remove.getByText("queued jobs are cancelled").waitFor();
+    await remove.getByRole("button", { name: "Delete rule" }).click();
+    await page.getByRole("heading", { name: "Rules", exact: true }).waitFor();
+    await until(
+      async () => (await page.getByRole("link", { name, exact: true }).count()) === 0,
+      "the rule is gone",
+    );
+    await closePage(page);
+  },
+);
+
+test("the rule screens hold at phone width, by keyboard, in both themes", { skip }, async () => {
+  const first = workspaces.find((item) => item.name !== "ui-e2e-second");
+  const evaluator = await createCodeEvaluator(first, `rule_phone_${suffix}`);
+  const created = await fetch(`${endpoint}/api/v1/evaluator-rules`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-workspace-id": first.id },
+    body: JSON.stringify({
+      name: `phone_rule_${suffix}_${"long_name_".repeat(10)}`,
+      evaluator_id: evaluator.id,
+      target_kind: "project",
+      project_id: mainProjectId,
+      filter: { op: "or", filters: [{ op: "has_tag", tag: "a" }, { op: "has_tag", tag: "b" }] },
+    }),
+  });
+  assert.equal(created.status, 201);
+  const rule = await created.json();
+
+  for (const [theme, colorScheme] of [
+    ["paper", "light"],
+    ["night", "dark"],
+  ]) {
+    const page = await openPage(endpoint, { viewport: { width: 360, height: 780 }, colorScheme });
+    await page.goto(`${endpoint}/w/${first.id}/rules`);
+    await page.getByRole("table", { name: "Rules" }).waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the list`);
+    await shot(page, `rules-${theme}-360`);
+
+    await page.goto(`${endpoint}/w/${first.id}/rules/${rule.id}`);
+    await page.getByRole("region", { name: "Keeping up" }).getByText("Watermark lag").waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the rule`);
+    await shot(page, `rule-${theme}-360`);
+
+    // Worked by keyboard, with the focus ring showing.
+    await page.getByRole("button", { name: "Edit" }).focus();
+    assert.equal(
+      await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle),
+      "solid",
+      `${theme}: the focus ring shows`,
+    );
+    await page.keyboard.press("Enter");
+    const form = page.getByRole("form", { name: "Save" });
+    await form.getByLabel("Name", { exact: true }).waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.tagName === "INPUT"),
+      `${theme}: focus moves into the form`,
+    );
+    await form.getByText("cannot show it").waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the form`);
+    await shot(page, `rule-edit-${theme}-360`);
+
+    // The filter the fields cannot show stays until it is replaced, and focus follows.
+    await form.getByRole("button", { name: "Replace it with fields" }).focus();
+    await page.keyboard.press("Enter");
+    await form.getByLabel("Run type").waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.getAttribute("name") === "run_type"),
+      `${theme}: focus moves to the first filter field`,
+    );
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Edit" }).waitFor();
+    await until(
+      () => page.evaluate(() => document.activeElement?.textContent === "Edit"),
+      `${theme}: focus returns to Edit`,
+    );
+
+    // The backfill dialog fits the phone, and a refused range is marked on its field.
+    await page.getByRole("button", { name: "Backfill" }).focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Backfill" });
+    await dialog.getByLabel("From").waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the dialog`);
+    await shot(page, `rule-backfill-${theme}-360`);
+    await dialog.getByRole("button", { name: "Start backfill" }).click();
+    await dialog.getByText("Choose where the range starts.").waitFor();
+    assert.equal(await dialog.getByLabel("From").getAttribute("aria-invalid"), "true");
+    await page.keyboard.press("Escape");
+    await until(
+      () => page.evaluate(() => !document.querySelector("dialog[open]")),
+      "the dialog closes",
+    );
+
+    // The new-rule form holds at phone width.
+    await page.goto(`${endpoint}/w/${first.id}/rules?create=true`);
+    await picker(page.getByRole("form", { name: "Create rule" }), "Evaluator").waitFor();
+    assert.ok(await noSidewaysScroll(page), `${theme}: no sideways scroll on the new form`);
+    await shot(page, `rule-new-${theme}-360`);
+    await closePage(page);
+  }
+});
