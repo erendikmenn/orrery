@@ -13,6 +13,12 @@ A run writes target/mutants/<group>/: the tool's own output, run.log and
 summary.json. It exits 0 when every scope of the group met its threshold, 1 when
 one did not, 3 when the run did not finish.
 
+Every process of a run has a hard limit on its address space (RLIMIT_AS, default
+8 GiB, ORRERY_MUTANTS_MEM_LIMIT_GIB overrides it): a mutant that allocates without
+bound dies by itself instead of taking the machine with it. The tool sets the
+limit on itself, so everything it starts inherits it; the containers of a group
+are started before it, by scripts/mutants.sh, and stay outside it.
+
 The score of a scope is caught / (caught + missed + timeout), in percent. Only
 a failing test counts as a kill. A timeout stays in the denominator but not in
 the numerator: on a shared machine it can be load, and a real hang that a
@@ -24,8 +30,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -50,6 +58,10 @@ WORKER = ROOT / "python" / "worker"
 MAX_JOBS = 8
 # The floor of scripts/lib/campaign_guard.py; ORRERY_MUTANTS_MIN_FREE_GIB overrides it.
 DEFAULT_MIN_FREE_GIB = 80
+# RLIMIT_AS of every process of a run. A mutant that allocates without bound dies
+# at this size; the rustc, linker and test peaks of a normal run stay below it.
+DEFAULT_MEM_LIMIT_GIB = 8.0
+MEM_LIMIT_VARIABLE = "ORRERY_MUTANTS_MEM_LIMIT_GIB"
 DISK_POLL_SECONDS = 30.0
 STOP_GRACE_SECONDS = 60.0
 # Compile and test slots per job, so eight jobs together stay within the 32 cores.
@@ -295,6 +307,31 @@ def min_free_gib() -> float:
     return float(os.environ.get("ORRERY_MUTANTS_MIN_FREE_GIB", DEFAULT_MIN_FREE_GIB))
 
 
+def memory_limit_bytes(environ: Mapping[str, str]) -> int:
+    """The address space allowed to one process of a run."""
+    text = environ.get(MEM_LIMIT_VARIABLE, str(DEFAULT_MEM_LIMIT_GIB))
+    try:
+        gib = float(text)
+    except ValueError:
+        raise ConfigError(f"{MEM_LIMIT_VARIABLE} is not a number of GiB: {text!r}") from None
+    if not (math.isfinite(gib) and gib > 0):
+        raise ConfigError(f"{MEM_LIMIT_VARIABLE} must be a positive number of GiB: {text!r}")
+    return int(gib * 1024**3)
+
+
+def limit_memory(limit: int) -> None:
+    """Hard-limit the address space of this process and of everything it starts.
+
+    A limit is inherited across fork and exec, so this one call covers cargo-mutants,
+    cargo, nextest, rustc, the linker, the test binaries, uv and mutmut. A stricter
+    limit already in place is kept.
+    """
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    if hard != resource.RLIM_INFINITY:
+        limit = min(limit, hard)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
 def stop_session(process: subprocess.Popen[bytes], grace: float) -> None:
     """Stop the tool and everything it started, by the session it leads."""
     with contextlib.suppress(ProcessLookupError):
@@ -496,6 +533,12 @@ def output_directory(group: Group, extra: list[str]) -> Path:
 
 
 def run_group(group: Group, jobs: int, extra: list[str]) -> int:
+    try:
+        memory_limit = memory_limit_bytes(os.environ)
+    except ConfigError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    limit_memory(memory_limit)
     floor_gib = min_free_gib()
     output = output_directory(group, extra)
     output.mkdir(parents=True, exist_ok=True)
@@ -519,6 +562,7 @@ def run_group(group: Group, jobs: int, extra: list[str]) -> int:
         "tool": group.tool,
         "commit": git_head(),
         "jobs": jobs,
+        "memory_limit_bytes": memory_limit,
         "needs_stack": group.needs_stack,
         "seconds": round(time.time() - started),
         "exit_code": code,

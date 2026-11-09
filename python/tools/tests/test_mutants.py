@@ -1,7 +1,8 @@
-"""A mutation score must be hard to overstate: scoring, groups and the disk floor."""
+"""A mutation score must be hard to overstate: scoring, groups, disk floor, memory limit."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import time
@@ -292,3 +293,90 @@ def test_a_finished_run_returns_its_exit_code(tmp_path: Path) -> None:
     )
     assert code == 2
     assert (tmp_path / "run.log").read_text() == "hello\n"
+
+
+def test_a_run_limits_every_process_before_either_runner_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    applied: list[int] = []
+    monkeypatch.setattr(mutants, "limit_memory", applied.append)
+    monkeypatch.setattr(mutants, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(mutants, "min_free_gib", lambda: 0.0)
+    seen_by_runner: list[list[int]] = []
+
+    def fake_runner(*_args: object) -> tuple[int, dict[str, mutants.Tally], list[str]]:
+        seen_by_runner.append(list(applied))
+        return 0, {"all": mutants.Tally(caught=1)}, []
+
+    for tool, runner in (
+        (mutants.CARGO_TOOL, "run_cargo_group"),
+        (mutants.MUTMUT_TOOL, "run_mutmut_group"),
+    ):
+        monkeypatch.setattr(mutants, runner, fake_runner)
+        monkeypatch.delenv(mutants.MEM_LIMIT_VARIABLE, raising=False)
+        applied.clear()
+        seen_by_runner.clear()
+        code = mutants.run_group(group(tool=tool, scope=[]), 1, [])
+        assert code == mutants.EXIT_PASSED
+        assert seen_by_runner == [[8 * 1024**3]]
+        monkeypatch.setenv(mutants.MEM_LIMIT_VARIABLE, "2.5")
+        applied.clear()
+        assert mutants.run_group(group(tool=tool, scope=[]), 1, []) == mutants.EXIT_PASSED
+        assert seen_by_runner[-1] == [int(2.5 * 1024**3)]
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "nan", "inf", "eight"])
+def test_a_limit_that_means_nothing_is_refused(value: str) -> None:
+    with pytest.raises(mutants.ConfigError, match=mutants.MEM_LIMIT_VARIABLE):
+        mutants.memory_limit_bytes({mutants.MEM_LIMIT_VARIABLE: value})
+
+
+def test_a_refused_limit_starts_no_runner(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(mutants.MEM_LIMIT_VARIABLE, "0")
+    monkeypatch.setattr(mutants, "limit_memory", lambda _limit: pytest.fail("limited"))
+    monkeypatch.setattr(mutants, "run_cargo_group", lambda *_args: pytest.fail("started"))
+    assert mutants.run_group(group(), 1, []) == 2
+    assert mutants.MEM_LIMIT_VARIABLE in capsys.readouterr().err
+
+
+LIMIT_PROBE = """
+import json, resource, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import mutants
+mutants.limit_memory(mutants.memory_limit_bytes({mutants.MEM_LIMIT_VARIABLE: "0.5"}))
+child = "import resource; print(resource.getrlimit(resource.RLIMIT_AS)[0]); bytearray(1 << 30)"
+result = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True)
+print(json.dumps({"code": result.returncode, "out": result.stdout, "err": result.stderr}))
+"""
+
+
+def test_the_limit_is_inherited_and_stops_an_allocation_past_it(tmp_path: Path) -> None:
+    tools = str(Path(__file__).resolve().parents[1])
+    result = subprocess.run(
+        [sys.executable, "-c", LIMIT_PROBE, tools],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    child = json.loads(result.stdout)
+    assert child["out"].strip() == str(1024**3 // 2)
+    assert child["code"] != 0
+    assert "MemoryError" in child["err"]
+
+
+def test_a_stricter_limit_already_in_place_is_kept(tmp_path: Path) -> None:
+    script = f"""
+import resource, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
+import mutants
+resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+mutants.limit_memory(2 << 30)
+print(resource.getrlimit(resource.RLIMIT_AS))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == str((1 << 30, 1 << 30))

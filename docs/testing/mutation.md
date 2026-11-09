@@ -71,6 +71,12 @@ refuses to start, and stops if already running, below 80 GiB free
 at most 4 compile tasks and 4 test threads per job, so eight jobs stay within
 32 cores.
 
+Every process of a run, whichever runner it is, has a hard address-space limit
+(`RLIMIT_AS`, inherited by everything `mutants.py` starts), 8 GiB by default
+(`ORRERY_MUTANTS_MEM_LIMIT_GIB` sets another). A mutant that allocates without
+bound aborts at the limit, in its test binary, instead of exhausting the machine.
+The compose stack is started before the tool and is outside the limit.
+
 ## Accepted survivors
 
 Kill a survivor with a test when it can be killed. An equivalent mutant goes
